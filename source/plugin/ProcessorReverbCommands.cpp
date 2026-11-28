@@ -58,8 +58,8 @@ bool AionProcessor::reverbRequest(const juce::var& request,juce::DynamicObject& 
  }else if(action=="engine"){
   const auto engineName=request.getProperty("engine",{}).toString();
   if(engineName!="machine"&&engineName!="convolution")return fail("Expected Reverb engine");
-  auto candidate=reverbSettings[track];candidate.engine=engineName=="machine"?aion::ReverbEngine::machine:aion::ReverbEngine::convolution;
-  candidate.preset=candidate.engine==aion::ReverbEngine::machine?candidate.machinePreset:candidate.convolutionPreset;
+  auto candidate=reverbSettings[track];
+  if(!aion::selectReverbEngine(candidate,engineName=="machine"?aion::ReverbEngine::machine:aion::ReverbEngine::convolution))return fail("Invalid retained Reverb settings");
   accepted=reverbOwner.assign(track,candidate,requestId);
  }else if(action=="room"){
   const auto room=request.getProperty("room",{});unsigned r=0;if(!room.isString())return fail("Expected Reverb room name");

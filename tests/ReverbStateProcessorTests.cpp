@@ -90,6 +90,12 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const unsigne
  {auto legacy=Fixture::xml(first);auto* bank=legacy->getChildByName("LoopReverbs");bank->setAttribute("version",2);
   for(auto* row=bank->getFirstChildElement();row;row=row->getNextElement()){row->removeAttribute("convolutionPreset");row->removeAttribute("machinePreset");}
   other.load(Fixture::binary(*legacy));other.settle();other.verify(one);}
+ {auto legacy=Fixture::xml(first);auto* bank=legacy->getChildByName("LoopReverbs");bank->setAttribute("version",1);
+  for(auto* row=bank->getFirstChildElement();row;row=row->getNextElement()){
+   row->removeAttribute("convolutionPreset");row->removeAttribute("machinePreset");row->removeAttribute("engine");
+   for(unsigned i=0;i<aion::plateControls.size();++i)row->removeAttribute("plate"+juce::String(i));
+  }
+  other.load(Fixture::binary(*legacy));other.settle();other.verify(one);}
  {auto stopped=std::make_unique<AionProcessor>();stopped->setStateInformation(first.getData(),static_cast<int>(first.getSize()));stopped->setPlayConfigDetails(2,2,8000,static_cast<int>(block));stopped->prepareToPlay(8000,static_cast<int>(block));
   f.p.swap(stopped);f.pump();f.settle();f.verify(one);f.p.swap(stopped);}
  unsigned rejected=0;auto invalid=[&](auto mutate){auto x=Fixture::xml(first);mutate(*x);x->getChildByName("LoopEqualizers")->getChildElement(0)->setAttribute("p1Gain",9);
@@ -110,6 +116,12 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const unsigne
  invalid([](auto& x){x.getChildByName("LoopReverbs")->getChildElement(19)->setAttribute("preset",18);});
  invalid([](auto& x){x.getChildByName("LoopReverbs")->getChildElement(5)->setAttribute("preset",1);});
  invalid([](auto& x){x.getChildByName("LoopReverbs")->getChildElement(19)->setAttribute("duration",6);});
+ invalid([](auto& x){x.getChildByName("LoopReverbs")->getChildElement(19)->setAttribute("machinePreset",1);});
+ invalid([](auto& x){auto* row=x.getChildByName("LoopReverbs")->getChildElement(19);row->setAttribute("engine","machine");row->setAttribute("convolutionPreset",7);});
+ invalid([](auto& x){x.getChildByName("LoopReverbs")->getChildElement(5)->setAttribute("convolutionPreset",1);});
+ for(const auto* field:{"engine","convolutionPreset","machinePreset","plate0","plate5"})invalid([&](auto& x){x.getChildByName("LoopReverbs")->getChildElement(19)->removeAttribute(field);});
+ invalid([](auto& x){x.getChildByName("LoopReverbs")->getChildElement(19)->setAttribute("engine","missing");});
+ invalid([](auto& x){x.getChildByName("LoopReverbs")->getChildElement(19)->setAttribute("plate0","nan");});
  f.verify(one);
  // A rejected candidate cannot cancel an admitted older load; the valid one
  // still commits, and a pre-B state restores original defaults.

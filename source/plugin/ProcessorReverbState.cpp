@@ -23,9 +23,7 @@ void AionProcessor::saveReverbs(juce::ValueTree& state){
   row.setProperty("track",static_cast<int>(id),nullptr);row.setProperty("enabled",settings.enabled,nullptr);
   row.setProperty("room",key(aion::reverbRooms[static_cast<unsigned>(settings.room)].name),nullptr);
   row.setProperty("engine",settings.engine==aion::ReverbEngine::machine?"machine":"convolution",nullptr);
-  const auto convolutionPreset=settings.engine==aion::ReverbEngine::convolution&&settings.preset&&!settings.convolutionPreset?settings.preset:settings.convolutionPreset;
-  const auto machinePreset=settings.engine==aion::ReverbEngine::machine&&settings.preset&&!settings.machinePreset?settings.preset:settings.machinePreset;
-  row.setProperty("preset",static_cast<int>(settings.preset),nullptr);row.setProperty("convolutionPreset",static_cast<int>(convolutionPreset),nullptr);row.setProperty("machinePreset",static_cast<int>(machinePreset),nullptr);
+  row.setProperty("preset",static_cast<int>(settings.preset),nullptr);row.setProperty("convolutionPreset",static_cast<int>(settings.convolutionPreset),nullptr);row.setProperty("machinePreset",static_cast<int>(settings.machinePreset),nullptr);
   for(unsigned p=0;p<aion::reverbControls.size();++p)row.setProperty(key(aion::reverbControls[p].name),exact(settings.values[p]),nullptr);
   for(unsigned p=0;p<aion::plateControls.size();++p)row.setProperty("plate"+juce::String(p),exact(settings.plate[p]),nullptr);
   bank.appendChild(row,nullptr);

@@ -35,7 +35,7 @@ bool ReverbSettingsOwner::enable(unsigned id,bool enabled,std::uint32_t request,
 }
 bool ReverbSettingsOwner::reset(unsigned id,std::uint32_t request,std::uint64_t frame) noexcept {
  if(id>=records.size())return false;
- ReverbSettings candidate;candidate.enabled=records[id].committed.enabled;return submit(id,candidate,request,frame);
+ auto candidate=records[id].committed;return resetReverbSettings(candidate)&&submit(id,candidate,request,frame);
 }
 bool ReverbSettingsOwner::restore(const Bank& candidate,std::uint32_t request,std::uint64_t frame) noexcept {
  if(!bound()||bank.active||!request)return false;

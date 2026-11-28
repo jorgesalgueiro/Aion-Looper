@@ -49,6 +49,8 @@ struct ReverbSettings {
  bool operator==(const ReverbSettings&)const noexcept=default;
 };
 bool validReverbSettings(const ReverbSettings&) noexcept;
+bool selectReverbEngine(ReverbSettings&,ReverbEngine) noexcept;
+bool resetReverbSettings(ReverbSettings&) noexcept; // Reset only the active bank, retaining engine/bypass.
 bool setReverbControl(ReverbSettings&,unsigned,double) noexcept;
 bool setPlateControl(ReverbSettings&,unsigned,double) noexcept;
 bool applyPlatePreset(ReverbSettings&,unsigned) noexcept;

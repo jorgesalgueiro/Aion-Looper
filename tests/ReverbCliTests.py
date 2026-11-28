@@ -45,4 +45,12 @@ assert cli('reverb', '20', 'engine', '--engine', 'convolution')['applied']
 assert cli('reverb', '20', 'preset', '--engine', 'convolution', '--preset', 'bright-plate')['applied']
 convolution = cli('reverb', '20', 'get')['reverb']
 assert convolution['engine'] == 'convolution' and convolution['preset'] == 'bright-plate'
+assert cli('reverb', '20', 'engine', '--engine', 'machine')['applied']
+assert cli('reverb', '20', 'get')['reverb']['platePreset'] == 'bright-plate'
+assert cli('reverb', '20', 'reset')['applied']
+reset = cli('reverb', '20', 'get')['reverb']
+assert reset['engine'] == 'machine' and reset['platePreset'] == '' and reset['plate']['decay'] == 2.5
+assert reset['values'] == convolution['values'] and reset['enabled'] == machine['enabled']
+assert cli('reverb', '20', 'engine', '--engine', 'convolution')['applied']
+assert cli('reverb', '20', 'get')['reverb']['preset'] == 'bright-plate'
 print('PASS external Reverb CLI: explicit engine switch and both bright-plate families')

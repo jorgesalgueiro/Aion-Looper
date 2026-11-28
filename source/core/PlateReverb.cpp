@@ -40,6 +40,7 @@ struct Peak {
  float cosw=0,alpha=0;bool active=false;
  float process(float x,unsigned channel) noexcept {const float y=b0*x+z1[channel];z1[channel]=b1*x-a1*y+z2[channel];z2[channel]=b2*x-a2*y;return y;}
  void clear() noexcept {z1={};z2={};}
+ void identity() noexcept {clear();b0=1;b1=b2=a1=a2=0;}
  void setup(float f,float sr,float q) noexcept {const float w=2*pi*f/sr;cosw=std::cos(w);alpha=std::sin(w)/(2*q);active=f<sr*.45f;}
  void gainDb(float db) noexcept {if(!active){b0=1;b1=b2=a1=a2=0;return;}const float A=std::pow(10.f,db/40.f),a0=1+alpha/A;
   b0=(1+alpha*A)/a0;b1=-2*cosw/a0;b2=(1-alpha*A)/a0;a1=-2*cosw/a0;a2=(1-alpha/A)/a0;}
@@ -124,7 +125,7 @@ struct PlateReverb::State {
   for(auto& l:lines){l.pos=l.valid=0;l.damp={};l.low={};l.feedback.reset(l.feedback.target);l.gain=static_cast<float>(l.feedback.value);}
   damping.reset(damping.target);lowCut.reset(lowCut.target);dampCoef=static_cast<float>(damping.value);lowCoef=static_cast<float>(lowCut.value);
   diffusionPos={};diffusionValid={};predelay.reset(predelaySamples);
-  for(auto& p:peaks)p.clear();
+  for(auto& p:peaks)p.identity();
   for(auto& a:analysis)a.clear();
   env={};unmaskCounter=0;modPhase=0;
   unmask.reset(settings.unmask);carverActive=settings.unmask>0.f;
@@ -153,7 +154,7 @@ struct PlateReverb::State {
   const double unmaskNow=unmask.next();
   const bool carver=unmaskNow>0.||unmask.remaining||settings.unmask>0.f;
   if(carver){for(unsigned b=0;b<bandCount;++b)if(bandActive[b]){const float v=std::abs(analysis[b].process(dryM));env[b]=v>env[b]?attCoef*env[b]+(1-attCoef)*v:relCoef*env[b]+(1-relCoef)*v;}}
-  else if(carverActive){for(auto& p:peaks)p.clear();for(auto& a:analysis)a.clear();env={};}
+  else if(carverActive){for(auto& p:peaks)p.identity();for(auto& a:analysis)a.clear();env={};unmaskCounter=0;}
   // Input diffusion then pre-delay.
   float xL=allpass(0,0,inL),xR=allpass(1,0,inR);xL=allpass(0,1,xL);xR=allpass(1,1,xR);
   predelay.set(predelaySamples);const auto delayed=predelay.tick(xL,xR);

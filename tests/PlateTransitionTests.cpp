@@ -120,9 +120,26 @@ static void unmaskRun(double rate,unsigned block){
  check(maxErr<5e-4,"settled unmask converges to the static carved tail");
  std::cout<<"PASS plate unmask transition: 20ms carver ramp, no sample step, static-tail/bypass convergence at "<<block<<" / "<<rate<<" Hz\n";
 }
+static void unmaskRearm(double rate,unsigned block){
+ aion::PlateSettings s;s.enabled=true;s.mix=1;s.decay=3;s.unmask=1;auto plainSettings=s;plainSettings.unmask=0;
+ aion::PlateReverb actual,plain;check(actual.prepare(rate,s)&&plain.prepare(rate,plainSettings),"prepare rearm pair");
+ std::array<float,128> l{},r{},a{},b{},c{},d{};std::size_t frame=0;
+ const auto render=[&](std::size_t frames,bool identical){while(frames){const auto count=std::min<std::size_t>(block,frames);
+  for(std::size_t i=0;i<count;++i){l[i]=float(.4*std::sin((frame+i)*.071)+.06);r[i]=float(.3*std::cos((frame+i)*.043)-.03);}
+  watched=true;actual.process(std::span(l).first(count),std::span(r).first(count),std::span(a).first(count),std::span(b).first(count));plain.process(std::span(l).first(count),std::span(r).first(count),std::span(c).first(count),std::span(d).first(count));watched=false;check(!heap,"rearm callback heap");
+  if(identical)for(std::size_t i=0;i<count;++i){if(a[i]!=c[i]||b[i]!=d[i]){std::cerr<<"rearm rate="<<rate<<" block="<<block<<" frame="<<frame+i<<" actual="<<a[i]<<" plain="<<c[i]<<'\n';check(false,"rearmed carver begins with identity coefficients and no previous attenuation");}}
+  frame+=count;frames-=count;
+ }};
+ render(static_cast<std::size_t>(rate*.4),false);s.unmask=0;watched=true;check(actual.set(s),"settle unmask to zero");watched=false;
+ render(static_cast<std::size_t>(std::ceil(.02*rate))+37,false);render(17,true);
+ s.unmask=1;watched=true;check(actual.set(s)&&actual.set(s),"rearm and repeat target");watched=false;
+ // Fresh analysis/filter state updates its gains every 32 samples. Until that
+ // first update both channels must be bit-exact to the uncarved live tank.
+ render(31,true);
+}
 int main(int argc,char** argv){check(argc==3,"MODE BLOCK required");const std::string_view mode=argv[1];const auto block=static_cast<unsigned>(std::atoi(argv[2]));
  check((mode=="mix"||mode=="enable"||mode=="recovery"||mode=="unmask")&&(block==64||block==128),"valid mode and block");
- if(mode=="unmask"){for(double rate:{8000.,48000.,384000.})unmaskRun(rate,block);return 0;}
+ if(mode=="unmask"){for(double rate:{8000.,48000.,384000.}){unmaskRun(rate,block);unmaskRearm(rate,block);}return 0;}
  for(double rate:{8000.,48000.,384000.})run(mode,rate,block);
  std::cout<<"PASS plate "<<mode<<": independent stereo PCM ramps, rapid/repeated edits, exact dry, reset and zero callback heap at "<<block<<" / 8,48,384 kHz\n";
 }

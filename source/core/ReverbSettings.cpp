@@ -31,12 +31,20 @@ bool validReverbSettings(const ReverbSettings& s) noexcept {
  for(unsigned p=0;p<s.values.size();++p)if(!std::isfinite(s.values[p])||s.values[p]<reverbControls[p].minimum||s.values[p]>reverbControls[p].maximum)return false;
  for(unsigned p=0;p<s.plate.size();++p)if(!std::isfinite(s.plate[p])||s.plate[p]<plateControls[p].minimum||s.plate[p]>plateControls[p].maximum)return false;
  if(s.convolutionPreset>presets.size()||s.machinePreset>platePresets.size())return false;
- if(s.engine==ReverbEngine::machine){
-  if(s.preset>platePresets.size())return false;
-  return !s.preset||s.plate==platePresets[s.preset-1];
- }
- if(s.preset>presets.size())return false;
- return !s.preset||(s.room==presets[s.preset-1].room&&s.values==presets[s.preset-1].values);
+ if(s.preset!=(s.engine==ReverbEngine::machine?s.machinePreset:s.convolutionPreset))return false;
+ if(s.convolutionPreset){const auto& p=presets[s.convolutionPreset-1];if(s.room!=p.room||s.values!=p.values)return false;}
+ if(s.machinePreset&&s.plate!=platePresets[s.machinePreset-1])return false;
+ return true;
+}
+bool selectReverbEngine(ReverbSettings& s,ReverbEngine engine) noexcept {
+ if(!validReverbSettings(s)||(engine!=ReverbEngine::convolution&&engine!=ReverbEngine::machine))return false;
+ s.engine=engine;s.preset=engine==ReverbEngine::machine?s.machinePreset:s.convolutionPreset;return true;
+}
+bool resetReverbSettings(ReverbSettings& s) noexcept {
+ if(!validReverbSettings(s))return false;
+ if(s.engine==ReverbEngine::machine){s.plate=plateDefaults();s.machinePreset=0;}
+ else {s.values=reverbDefaults();s.room=ReverbRoom::studio;s.convolutionPreset=0;}
+ s.preset=0;return true;
 }
 bool setReverbControl(ReverbSettings& s,unsigned p,double value) noexcept {
  if(!validReverbSettings(s))return false;

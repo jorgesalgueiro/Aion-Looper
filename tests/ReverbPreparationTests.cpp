@@ -35,6 +35,16 @@ struct Stats {double energy=0,dc=0,early=0,late=0;};
 static Stats stats(std::span<const float> samples){Stats result;for(std::size_t i=0;i<samples.size();++i){const double v=samples[i];check(std::isfinite(v),"finite IR coefficients");const double power=v*v;result.energy+=power;result.dc+=v;if(i<samples.size()/4)result.early+=power;if(i>=3*samples.size()/4)result.late+=power;}return result;}
 int main(int argc,char** argv){
  if(argc==2&&std::string_view(argv[1])=="catalog"){catalog();return 0;}
+ for(unsigned c=1;c<=reverbPresetNames.size();++c)for(unsigned m=1;m<=platePresetNames.size();++m)for(bool enabled:{false,true}){
+  Guard guard;ReverbSettings bank;bank.enabled=enabled;
+  check(applyReverbPreset(bank,c)&&applyPlatePreset(bank,m),"install both named banks");const auto original=bank;
+  check(selectReverbEngine(bank,ReverbEngine::convolution)&&bank.preset==c&&selectReverbEngine(bank,ReverbEngine::machine)&&bank==original,"all preset pairs survive engine roundtrip");
+  check(setPlateControl(bank,0,bank.plate[0])&&bank.machinePreset==0&&bank.convolutionPreset==c,"Machine edit clears only Machine identity");
+  bank=original;check(resetReverbSettings(bank)&&bank.engine==ReverbEngine::machine&&bank.enabled==enabled&&bank.plate==plateDefaults()&&bank.machinePreset==0&&bank.preset==0&&bank.values==original.values&&bank.room==original.room&&bank.convolutionPreset==c,"Machine Reset preserves inactive bank, engine and bypass");
+  bank=original;check(selectReverbEngine(bank,ReverbEngine::convolution)&&resetReverbSettings(bank)&&bank.engine==ReverbEngine::convolution&&bank.enabled==enabled&&bank.values==reverbDefaults()&&bank.room==ReverbRoom::studio&&bank.convolutionPreset==0&&bank.preset==0&&bank.plate==original.plate&&bank.machinePreset==m,"Convolution Reset preserves inactive bank, engine and bypass");
+  bank=original;bank.convolutionPreset=c==1?2:1;const auto invalid=bank;
+  check(!validReverbSettings(bank)&&!selectReverbEngine(bank,ReverbEngine::convolution)&&!resetReverbSettings(bank)&&bank==invalid,"false inactive identity cannot mutate settings");
+ }
  ReverbSettings s;check(validReverbSettings(s)&&!s.enabled&&s.room==ReverbRoom::studio,"disabled studio defaults");
  for(unsigned id=1;id<=reverbPresetNames.size();++id){s={};s.enabled=(id&1)!=0;const bool enabled=s.enabled;
   Guard guard;check(applyReverbPreset(s,id)&&s.enabled==enabled&&validReverbSettings(s),"all named presets preserve enable");

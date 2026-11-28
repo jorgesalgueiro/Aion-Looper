@@ -78,6 +78,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
  assert(await evaluate(`document.querySelector('#sel_reverb').options.length===8&&document.querySelector('#sel_reverb').options[1].value==='smooth-plate'`),'Machine preset family');
  await evaluate(`(()=>{const e=document.querySelector('#sel_reverb');e.value='bright-plate';e.dispatchEvent(new Event('change'));})()`);
  await until(s=>s.tracks[0].reverb.engine==='machine'&&s.tracks[0].reverb.platePreset==='bright-plate'&&s.tracks[0].reverbReady,'Machine bright-plate keeps its family');
+ const retainedConvolution=(await snapshot()).tracks[0].reverb.values;
+ await click('#native-reverb-reset');
+ const resetMachine=await until(s=>s.tracks[0].reverb.engine==='machine'&&s.tracks[0].reverb.platePreset===''&&s.tracks[0].reverb.plate.decay===2.5&&s.tracks[0].reverbReady,'Machine Reset retains selected engine');
+ assert.deepEqual(resetMachine.tracks[0].reverb.values,retainedConvolution,'Machine Reset preserves inactive convolution controls');
  assert(await evaluate(`document.querySelector('#reverbVolume').previousElementSibling.textContent==='Decay'&&document.querySelector('#reverbVolume').max==='10'`),'Machine control labels/ranges');
  await evaluate(`(()=>{const e=document.querySelector('#reverbVolume');e.value='4';e.dispatchEvent(new Event('input'));})()`);
  await until(s=>s.tracks[0].reverb.plate.decay===4,'Machine decay command');
@@ -91,6 +95,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
  assert.equal((await snapshot()).tracks[0].reverb.plate.unmask,expectedUnmask,'Machine Unmask CC applies live');
  await click('#reverbPredelay','right',8);await until(s=>s.midi.bindings[158]===0,'clear Machine Unmask binding');
  await setEngine('convolution');await until(s=>s.tracks[0].reverb.engine==='convolution'&&s.tracks[0].reverbReady,'Convolution switch back');
+ assert.deepEqual((await snapshot()).tracks[0].reverb.values,retainedConvolution,'convolution controls survive Machine Reset and edits');
  assert(await evaluate(`document.querySelector('#reverbVolume').previousElementSibling.textContent==='Vol'`),'Convolution labels restored');
  await wait(200);await click('#loop-0-reverb');const end=await until(s=>!s.tracks[0].reverb.enabled&&s.tracks[0].reverbReady,'bypass after reload');assert.equal(end.tracks[0].waveformId,take.tracks[0].waveformId);assert(!await evaluate(`!!window.state?.audioContext`));assert.deepEqual(errors,[]);
  console.log('PASS actual Reverb UI '+process.argv[2]+': B row/panel enable, preset catalogue, six original ranges, Custom-on-edit, preset/room, Reset, exact precision, panel bypass, reload, LIVE binding, host state save/load restore, B MIDI Learn/clear on live and prepared shape controls, Machine plate engine switch/labels/presets/decay/unmask, machine MIDI learn and unchanged native nonzero PCM/clip');

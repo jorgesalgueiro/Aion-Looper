@@ -28,6 +28,9 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const int blo
  s=snapshot();check(s["tracks"][0]["reverb"]["platePreset"].toString()=="vocal-plate","plate preset identity"); 
  check(request(R"({"operation":"reverb","track":0,"action":"preset","engine":"machine","preset":"bright-plate"})")["queued"],"Machine bright-plate accepted");settle();
  check(s["tracks"][0]["reverb"]["engine"].toString()=="machine"&&s["tracks"][0]["reverb"]["platePreset"].toString()=="bright-plate","ambiguous preset keeps its explicit Machine family");
+ check(request(R"({"operation":"reverb","track":0,"action":"reset"})")["queued"],"Machine Reset accepted");settle();
+ check(s["tracks"][0]["reverb"]["engine"].toString()=="machine"&&s["tracks"][0]["reverb"]["platePreset"].toString().isEmpty()&&static_cast<double>(s["tracks"][0]["reverb"]["plate"]["decay"])==2.5,"Reset retains Machine engine with default Custom bank");
+ check(p->inspectAudioThread(0).track.reverb.convolutionPreset==5,"Machine Reset retains convolution Hall identity");
  check(request(R"({"operation":"reverb","track":0,"action":"preset","preset":"vocal-plate"})")["queued"],"restore vocal plate identity");settle();
  check(request(R"({"operation":"reverb","track":0,"action":"enable","enabled":true})")["queued"],"enable actual Machine graph before save");settle();
  juce::MemoryBlock saved;p->getStateInformation(saved);auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
@@ -46,5 +49,11 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const int blo
  check(s["tracks"][0]["reverb"]["preset"].toString()=="hall"&&static_cast<double>(s["tracks"][0]["reverb"]["values"]["damp"])==5500,"convolution preset identity and values survive the machine visit");
  check(request(R"({"operation":"reverb","track":0,"action":"engine","engine":"machine"})")["queued"],"machine revisit accepted");settle();
  s=snapshot();check(s["tracks"][0]["reverb"]["platePreset"].toString()=="vocal-plate","machine preset identity survives the convolution visit");
+ bank->setAttribute("version",2);
+ for(auto* legacy=bank->getFirstChildElement();legacy;legacy=legacy->getNextElement()){legacy->removeAttribute("convolutionPreset");legacy->removeAttribute("machinePreset");}
+ juce::MemoryBlock v2;AionProcessor::copyXmlToBinary(*xml,v2);q->setStateInformation(v2.getData(),static_cast<int>(v2.getSize()));
+ for(unsigned n=0;n<3000;++n){qa.clear();q->processBlock(qa,qm);s=qs();if(!static_cast<bool>(s["tracks"][0]["reverbBusy"]))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+ auto migrated=p->inspectAudioThread(0).track.reverb;migrated.convolutionPreset=0;
+ check(!static_cast<bool>(s["tracks"][0]["reverbBusy"])&&q->inspectAudioThread(0).track.reverb==migrated,"v2 Machine migration preserves active identity and inactive values without guessing a name");
  std::cout<<"PASS Machine engine: command switch, plate set/preset, v3 save/restore and preset identity across engine switches at "<<block<<"\n";
 }

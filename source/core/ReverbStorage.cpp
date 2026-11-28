@@ -127,7 +127,7 @@ bool ReverbStorage::set(unsigned id, const ReverbSettings& settings) noexcept {
         if (!active[id]->plate || !active[id]->plate->set(plateFrom(settings))) return false;
         active[id]->settings = settings;
         if (auto* old = previous[id]; old && old->plate) {
-            auto oldSettings = old->settings; oldSettings.plate = settings.plate; oldSettings.preset = settings.preset; oldSettings.enabled = settings.enabled;
+            auto oldSettings = old->settings; oldSettings.plate = settings.plate; oldSettings.preset = settings.preset; oldSettings.machinePreset = settings.machinePreset; oldSettings.enabled = settings.enabled;
             (void)old->plate->set(plateFrom(oldSettings)); old->settings = oldSettings;
         }
         for (unsigned i = 0; i < 6; ++i) intents[id].plateValues[i] = settings.plate[i];
