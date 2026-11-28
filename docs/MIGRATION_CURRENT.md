@@ -145,8 +145,8 @@ the panel showed MACHINE PLATE (V). The test-only plate harness played 2,000
 callbacks at 44.1k to E2x2; a bright-source/Unmask-off pass was confirmed "Bright
 and plate-like now" after the initial sine/Unmask pass was judged dark. Details in
 VALIDATION.md. Not established: physical input recording, note/velocity/pedal,
-latency, real DAW (VST3 wrapper currently fails to link aion_audiofft), Linux
-hardware or other listening rooms. The empty user Standalone session was written
+latency, a real DAW (VST3 is deferred by owner until all features are complete),
+Linux hardware or other listening rooms. The empty user Standalone session was written
 (Machine, Unmask 0.8, CC 78); no loop audio was lost.
 
 ### Independent B integration audit / MIDI PCM acceptance — 27 November 2026

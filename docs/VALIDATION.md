@@ -7968,8 +7968,8 @@ physical devices. No synthetic MIDI was injected.
 
 Not established: physical audio input/recording, note/velocity/pedal behavior,
 physical monitoring latency, a real DAW session for the Machine build, Linux
-hardware, and listening on other systems. The deferred VST3 wrapper does not link
-in the current tree because `aion_audiofft` is not propagated to the JUCE VST3
-target; no DAW claim follows. The physical test wrote the real user's empty
+hardware, and listening on other systems. VST3/DAW is deferred by owner policy
+until all features are complete; it was not pursued in this physical pass and no
+DAW claim follows. The physical test wrote the real user's empty
 Standalone session (Machine, Unmask 0.8, Oxygen CC 78 learn); no loop audio was
 lost.
