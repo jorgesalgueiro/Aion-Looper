@@ -18,12 +18,14 @@ unsigned tankFrames(unsigned length,double rate) noexcept {
  // Two interpolation guards alone let that delay wrap into recent history.
  return length+static_cast<unsigned>(std::ceil(modulationSeconds*float(rate)))+2;
 }
-float fractionalTap(std::span<const float> data,unsigned pos,unsigned valid,float delay) noexcept {
+float fractionalTap(std::span<const float> data,unsigned pos,unsigned valid,double delay) noexcept {
  // Both pos and the prepared delay are below capacity: at most one wrap.
- // Double index arithmetic preserves the tap fraction at high sample rates.
- double rp=double(pos)-double(delay);if(rp<0)rp+=double(data.size());
- const auto i0=static_cast<unsigned>(rp);const auto i1=(i0+1)%data.size();const float f=static_cast<float>(rp-double(i0));
- return (i0<valid?data[i0]:0.f)*(1-f)+(i1<valid?data[i1]:0.f)*f;
+ // Split integer age/fraction before wrapping. Adding a tiny negative tap to
+ // capacity can round to capacity itself, producing an invalid array index.
+ const auto age=static_cast<unsigned>(delay),capacity=static_cast<unsigned>(data.size());
+ const auto at=pos>=age?pos-age:pos+capacity-age,older=at?at-1:capacity-1;
+ const double a=at<valid?data[at]:0.,b=older<valid?data[older]:0.;
+ return static_cast<float>(a+(delay-double(age))*(b-a));
 }
 struct Biquad {
  float b0=1,b1=0,b2=0,a1=0,a2=0,z1=0,z2=0;
@@ -56,6 +58,32 @@ struct LinearRamp {
   return result;
  }
 };
+struct PlatePredelay {
+ std::array<std::vector<float>,2> data;
+ unsigned write=0,valid=0,remaining=0,fadeFrames=1;
+ double wanted=0,current=0,next=0;
+ void reset(double delay) noexcept {write=valid=remaining=0;current=next=wanted=delay;}
+ void prepare(double rate,double delay) {
+  const auto frames=static_cast<std::size_t>(.1*rate)+4;
+  for(auto& channel:data)channel.assign(frames,0.f);
+  fadeFrames=static_cast<unsigned>(std::ceil(.02*rate));
+  reset(delay);
+ }
+ // Keep only the latest intent during a fade. Complete its two fixed taps
+ // before starting the next fade; no growing queue, moving tap or pitch bend.
+ void set(double delay) noexcept {wanted=delay;}
+ std::array<float,2> tick(float l,float r) noexcept {
+  data[0][write]=l;data[1][write]=r;if(valid<data[0].size())++valid;
+  if(!remaining&&current!=wanted){next=wanted;remaining=fadeFrames;}
+  const auto read=[&](unsigned channel,double delay){return fractionalTap(data[channel],write,valid,delay);};
+  const double blend=remaining?1.-double(remaining)/fadeFrames:0.;
+  std::array<float,2> result{};
+  for(unsigned c=0;c<2;++c){const double a=read(c,current);result[c]=remaining?static_cast<float>(a+blend*(double(read(c,next))-a)):static_cast<float>(a);}
+  if(remaining&&!--remaining)current=next;
+  if(++write==data[0].size())write=0;
+  return result;
+ }
+};
 }
 struct PlateReverb::State {
  double sr=48000;PlateSettings settings{};
@@ -64,21 +92,19 @@ struct PlateReverb::State {
  std::array<std::array<std::vector<float>,2>,2> diffusion; // [channel][stage]
  std::array<std::array<unsigned,2>,2> diffusionPos{};
  std::array<std::array<unsigned,2>,2> diffusionValid{};
- std::array<std::vector<float>,2> predelay;
- std::array<unsigned,2> predelayPos{};
- std::array<unsigned,2> predelayValid{};
+ PlatePredelay predelay;
  std::array<Peak,bandCount> peaks;
  std::array<Biquad,bandCount> analysis;
  std::array<float,bandCount> env{};
  std::array<bool,bandCount> bandActive{};
  float dampCoef=.5f,lowCoef=.1f,attCoef=.9f,relCoef=.999f;
  LinearRamp mix,enable;unsigned rampFrames=1;bool asleep=true;
- unsigned predelaySamples=0,unmaskCounter=0;float modPhase=0;
+ double predelaySamples=0;unsigned unmaskCounter=0;float modPhase=0;
  void setCoefficients() noexcept {
   for(auto& l:lines){const float sec=float(l.len)/float(sr);l.gain=std::min(.9995f,std::pow(10.f,-3.f*sec/std::max(.1f,settings.decay)));}
   dampCoef=std::exp(-2*pi*std::min(settings.damping,float(sr*.45))/float(sr));
   lowCoef=std::exp(-2*pi*std::max(20.f,settings.lowCut)/float(sr));
-  predelaySamples=static_cast<unsigned>(std::clamp(settings.predelay,0.f,.1f)*sr);
+  predelaySamples=double(settings.predelay)*sr;
   attCoef=std::exp(-1.f/(.002f*float(sr)));relCoef=std::exp(-1.f/(.15f*float(sr)));
   for(unsigned b=0;b<bandCount;++b){bandActive[b]=bandHz[b]<float(sr)*.45f;peaks[b].setup(bandHz[b],float(sr),1.2f);
    if(bandActive[b])analysis[b].bandpass(bandHz[b],float(sr));else analysis[b]={};}
@@ -87,7 +113,7 @@ struct PlateReverb::State {
   // Sequential writes make [0,valid) the complete readable prefix after a
   // reset. Old samples remain inaccessible without scanning any delay memory.
   for(auto& l:lines){l.pos=l.valid=0;l.damp={};l.low={};}
-  diffusionPos={};diffusionValid={};predelayPos={};predelayValid={};
+  diffusionPos={};diffusionValid={};predelay.reset(predelaySamples);
   for(auto& p:peaks)p.clear();
   for(auto& a:analysis)a.clear();
   env={};unmaskCounter=0;modPhase=0;
@@ -105,7 +131,7 @@ struct PlateReverb::State {
   sr=rate;rampFrames=static_cast<unsigned>(std::ceil(.02*sr));
   for(unsigned i=0;i<8;++i){const auto n=std::max(8u,static_cast<unsigned>(lineMs[i]*.001f*float(sr)));lines[i].data.assign(tankFrames(n,sr),0.f);lines[i].pos=0;lines[i].len=n;}
   for(unsigned c=0;c<2;++c)for(unsigned s=0;s<2;++s){const auto n=std::max(4u,static_cast<unsigned>(diffuseMs[s]*.001f*float(sr)));diffusion[c][s].assign(n,0.f);}
-  const auto pn=static_cast<size_t>(.1*sr)+4;for(auto& p:predelay)p.assign(pn,0.f);
+  predelay.prepare(sr,0);
   setCoefficients();clear();
  }
  void process(float inL,float inR,float& outL,float& outR) noexcept {
@@ -116,10 +142,8 @@ struct PlateReverb::State {
   if(settings.unmask>0.f)for(unsigned b=0;b<bandCount;++b)if(bandActive[b]){const float v=std::abs(analysis[b].process(dryM));env[b]=v>env[b]?attCoef*env[b]+(1-attCoef)*v:relCoef*env[b]+(1-relCoef)*v;}
   // Input diffusion then pre-delay.
   float xL=allpass(0,0,inL),xR=allpass(1,0,inR);xL=allpass(0,1,xL);xR=allpass(1,1,xR);
-  auto writePred=[&](unsigned ch,float x){auto& d=predelay[ch];d[predelayPos[ch]]=x;predelayPos[ch]=(predelayPos[ch]+1)%d.size();if(predelayValid[ch]<d.size())++predelayValid[ch];};
-  writePred(0,xL);writePred(1,xR);
-  const auto readPred=[&](unsigned ch){auto& d=predelay[ch];const auto p=(predelayPos[ch]+d.size()-1-predelaySamples)%d.size();return p<predelayValid[ch]?d[p]:0.f;};
-  const float pL=readPred(0),pR=readPred(1);
+  predelay.set(predelaySamples);const auto delayed=predelay.tick(xL,xR);
+  const float pL=delayed[0],pR=delayed[1];
   // Tank.
   modPhase+=2*pi*.7f/float(sr);if(modPhase>2*pi)modPhase-=2*pi;
   const float mod=std::sin(modPhase)*modulationSeconds*float(sr);

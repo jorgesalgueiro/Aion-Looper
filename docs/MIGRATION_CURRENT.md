@@ -11,6 +11,32 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Machine pre-delay transition/timing repair — 28 November 2026
+
+Continued at `1284eee`. Reproduced abrupt pre-delay tap changes at 64/128 with
+the independent chronological-history oracle (build/plate-predelay-before.txt).
+A second failing regression reproduced fractional-sample truncation
+(build/plate-predelay-fractional-before.txt). Pre-delay now crossfades two fixed
+taps for 20 ms, retaining only the latest wanted target during the active fade.
+It finishes that fade before the next, matching native convolution semantics:
+constant-sum weights, no moving-tap pitch bend, bounded work/intent storage.
+Fractional positions are interpolated rather than rounded down by up to a sample.
+The shared tap reader splits integer age/fraction before wrapping, avoiding a
+rounded-to-capacity index for tiny positive delays. Stored values/IDs, presets,
+UI/CLI/MIDI routes and state versions are unchanged. Native Machine PCM changes
+to correct pre-delay timing and edits; no original-sound identity claim.
+
+Windows affected core 12/12 (5.88s): stereo integer/fractional history oracle,
+rapid/repeated/coalesced edits, startup/wraps, half-sample/tiny/max endpoints,
+block-vs-single-sample public PCM, rejected NaN/empty spans, mid-fade reset,
+settled bypass/wake, preserved modulation/musical/Mix/bypass/OOM/reservation and
+Engine MIDI PCM. New oracle limit 2e-6; existing tolerances unchanged. No tracked
+callback heap operations; two vectors are still prepared off audio, with lazy
+reset. Production/Linux/sanitizer verification follows in REVERB.md.
+Untracked output assets remain untouched; no dependencies or reused code added.
+Next: Decay/Damping/Low Cut coefficient transitions, then Unmask and per-engine
+preset/legacy B/V compatibility. Listening/device/Linux WebKit remain pending.
+
 ### Machine Mix/bypass transition repair — 28 November 2026
 
 Reproduced abrupt Mix and enable/disable changes with six failing public stereo

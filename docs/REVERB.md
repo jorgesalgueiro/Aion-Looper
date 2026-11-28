@@ -1695,3 +1695,51 @@ ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build
 
 The sanitizer commands retain the existing core-only Debug configuration with
 `-fsanitize=address,undefined -fno-omit-frame-pointer` and matching linker flags.
+
+### Machine pre-delay transitions and fractional timing — 28 November 2026
+
+Continued at `1284eee`. The immediate pre-delay reader failed the new independent
+stereo chronological-history oracle at 64/128 (8 kHz, frame 17: expected the old
+tap -0.607422, actual 0; build/plate-predelay-before.txt). Extracting its two
+existing prepare-time vectors into an internal stereo tap owner preserved that
+baseline behavior before applying the fix. Two fixed taps now crossfade for
+20 ms using constant-sum weights. Edits during a fade coalesce into one latest
+wanted target; the active fade completes before the next begins. Repeated values
+do not extend a fade. This follows the native convolution pre-delay approach;
+it never slides a tap or adds Doppler pitch bends, queues or callback storage.
+
+The fractional-history extension then failed the integer-only path at 64/128
+(8 kHz, frame 199: expected -0.00835876, actual -0.13374;
+build/plate-predelay-fractional-before.txt). Targets now retain their fractional
+sample positions. The shared fractional reader separates integer age and fraction
+before wrapping, rather than adding a tiny negative floating position to buffer
+capacity (which can round to an invalid capacity index). This also serves the
+tank taps; their retained independent modulation-history tests still pass.
+Native pre-delay steady timing can change by less than one sample from the old
+truncation, and edit transitions intentionally change from a hard switch. No
+stored value, control range, preset, ID, state version, GUI/CLI/MIDI route or
+reference/UI asset changes. No third-party code/dependency was added.
+
+Reset invalidates the ring with fixed metadata and latches the latest target,
+discarding pending fades. Settled bypass and re-enable retain the accepted clean
+wake lifecycle. Two vectors remain worker-prepared; all existing 15 allocation
+failure sites, conservative memory reservation and worker rollback tests remain.
+
+`plate_predelay_64/128` tests 8/48/384 kHz, independent chronological stereo input
+and explicit fixed-tap fade schedules (2e-6 absolute), signed audio, startup,
+three ring traversals, rapid/repeated/coalesced edits, integer/fractional/half-
+sample/tiny-positive/max delays and stale-history reset. Public processor checks
+use nonzero stereo audio and verify an audible difference from a static graph,
+bit-exact 64/128 vs single-sample partitions, invalid NaN/empty-span protection,
+mid-edit reset against fresh target PCM and bypass/edit/wake against a clean
+asleep graph. Heap instrumentation covers processing/edits/reset; no callback
+allocation/free. Source review retains fixed work/ownership; instrumentation
+alone does not establish lock freedom or callback deadlines.
+
+Windows Release affected core 12/12 (5.88s,
+build/plate-predelay-final-windows.txt): new pre-delay tests and all retained
+musical/safety/storage/Mix/bypass/MIDI PCM checks, unchanged tolerances. Production
+and Linux/sanitizer results follow after execution. No GUI code changed; prior
+actual WebView2 results are retained, not claimed rerun. Listening, devices,
+DAWs, Linux WebKit and release acceptance remain separate. Next: remaining
+Decay/Damping/Low Cut/Unmask transition quality and preset/legacy B/V compatibility.
