@@ -11,6 +11,40 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### DeepSeek audit: Unmask reactivation and retained Reverb banks — 28 November 2026
+
+Reviewed the Unmask transition and per-engine preset/state changes through
+`3a728ea`. Two added regressions failed at both 64/128 before repair: settled-zero
+Unmask retained old peaking coefficients on reactivation, and state v3 accepted
+false inactive-engine preset identities, publishing invalid pending ownership.
+The carver now clears coefficients to identity and restarts its bounded update
+cadence when retiring/resetting; state validates both banks and the active alias
+before mutation. No PCM tolerance or historical case was removed or relaxed.
+
+Continued native bank compatibility: shared GUI/CLI Reset now resets only the
+selected engine to Custom defaults, retaining engine selection, bypass and the
+other engine's exact controls, room and preset identity. Engine selection uses a
+validated core helper. State saving writes canonical IDs directly; v1/v2 migrate
+only their recorded active identity, preserving inactive values without guessing
+a name. The added fixed-work settings checks exercise every 17-by-7 preset pair
+with bypass on/off. Production state coverage retains atomic rejection and adds
+v1 convolution and v2 Machine compatibility, missing/invalid fields and inactive
+identity failures. Source checkpoint: `2a6094c`.
+
+Windows core/reference passes 25/25 (12.65 s); production engine, state,
+commands/external CLI, MIDI and adjacent Delay/joint-bank checks pass 12/12
+(47.33 s). Actual WebView2 Reverb and adjacent Delay UI pass at both 64/128,
+including enabled Machine Reset and preservation of convolution controls.
+Linux passes the combined core/reference/processor set 37/37 (24.27 s).
+Windows and Linux Standalone targets build successfully. These tests retain
+zero tracked callback heap work, stereo PCM and prior ownership regressions.
+Linux core-only Debug ASan/UBSan with leak detection passes the same selected
+core/reference set 25/25 (142.72 s), with no sanitizer report.
+
+Legacy browser B/V import and independently ordered B+V chains remain separate
+work. This native session repair does not claim lossless browser conversion,
+new listening/device acceptance or deferred-wrapper validation.
+
 ### Per-engine preset identity and state v3 — 28 November 2026
 
 Convolution and Machine shared one `preset` field, so switching engines reset the
