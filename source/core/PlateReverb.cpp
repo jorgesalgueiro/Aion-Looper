@@ -87,7 +87,7 @@ struct PlatePredelay {
 }
 struct PlateReverb::State {
  double sr=48000;PlateSettings settings{};
- struct Line {std::vector<float> data;unsigned pos=0,len=1,valid=0;float gain=0;OnePole damp,low;};
+ struct Line {std::vector<float> data;unsigned pos=0,len=1,valid=0;float gain=0;LinearRamp feedback;OnePole damp,low;};
  std::array<Line,8> lines;
  std::array<std::array<std::vector<float>,2>,2> diffusion; // [channel][stage]
  std::array<std::array<unsigned,2>,2> diffusionPos{};
@@ -98,21 +98,31 @@ struct PlateReverb::State {
  std::array<float,bandCount> env{};
  std::array<bool,bandCount> bandActive{};
  float dampCoef=.5f,lowCoef=.1f,attCoef=.9f,relCoef=.999f;
+ LinearRamp damping,lowCut;
  LinearRamp mix,enable;unsigned rampFrames=1;bool asleep=true;
  double predelaySamples=0;unsigned unmaskCounter=0;float modPhase=0;
- void setCoefficients() noexcept {
-  for(auto& l:lines){const float sec=float(l.len)/float(sr);l.gain=std::min(.9995f,std::pow(10.f,-3.f*sec/std::max(.1f,settings.decay)));}
-  dampCoef=std::exp(-2*pi*std::min(settings.damping,float(sr*.45))/float(sr));
-  lowCoef=std::exp(-2*pi*std::max(20.f,settings.lowCut)/float(sr));
-  predelaySamples=double(settings.predelay)*sr;
-  attCoef=std::exp(-1.f/(.002f*float(sr)));relCoef=std::exp(-1.f/(.15f*float(sr)));
-  for(unsigned b=0;b<bandCount;++b){bandActive[b]=bandHz[b]<float(sr)*.45f;peaks[b].setup(bandHz[b],float(sr),1.2f);
-   if(bandActive[b])analysis[b].bandpass(bandHz[b],float(sr));else analysis[b]={};}
+ void setCoefficients(const PlateSettings* previous=nullptr) noexcept {
+  // Derive finite, stable targets only at accepted control edits. The render
+  // path interpolates coefficients; no powers/trigonometry per ramp sample.
+  if(!previous||previous->decay!=settings.decay)for(auto& l:lines){const float sec=float(l.len)/float(sr);
+   const float target=std::min(.9995f,std::pow(10.f,-3.f*sec/std::max(.1f,settings.decay)));
+   if(previous)l.feedback.set(target,rampFrames);else {l.feedback.reset(target);l.gain=target;}}
+  if(!previous||previous->damping!=settings.damping){const float target=std::exp(-2*pi*std::min(settings.damping,float(sr*.45))/float(sr));
+   if(previous)damping.set(target,rampFrames);else {damping.reset(target);dampCoef=target;}}
+  if(!previous||previous->lowCut!=settings.lowCut){const float target=std::exp(-2*pi*std::max(20.f,settings.lowCut)/float(sr));
+   if(previous)lowCut.set(target,rampFrames);else {lowCut.reset(target);lowCoef=target;}}
+  if(!previous||previous->predelay!=settings.predelay)predelaySamples=double(settings.predelay)*sr;
+  if(!previous){
+   attCoef=std::exp(-1.f/(.002f*float(sr)));relCoef=std::exp(-1.f/(.15f*float(sr)));
+   for(unsigned b=0;b<bandCount;++b){bandActive[b]=bandHz[b]<float(sr)*.45f;peaks[b].setup(bandHz[b],float(sr),1.2f);
+    if(bandActive[b])analysis[b].bandpass(bandHz[b],float(sr));else analysis[b]={};}
+  }
  }
  void clear() noexcept {
   // Sequential writes make [0,valid) the complete readable prefix after a
   // reset. Old samples remain inaccessible without scanning any delay memory.
-  for(auto& l:lines){l.pos=l.valid=0;l.damp={};l.low={};}
+  for(auto& l:lines){l.pos=l.valid=0;l.damp={};l.low={};l.feedback.reset(l.feedback.target);l.gain=static_cast<float>(l.feedback.value);}
+  damping.reset(damping.target);lowCut.reset(lowCut.target);dampCoef=static_cast<float>(damping.value);lowCoef=static_cast<float>(lowCut.value);
   diffusionPos={};diffusionValid={};predelay.reset(predelaySamples);
   for(auto& p:peaks)p.clear();
   for(auto& a:analysis)a.clear();
@@ -145,6 +155,8 @@ struct PlateReverb::State {
   predelay.set(predelaySamples);const auto delayed=predelay.tick(xL,xR);
   const float pL=delayed[0],pR=delayed[1];
   // Tank.
+  dampCoef=static_cast<float>(damping.next());lowCoef=static_cast<float>(lowCut.next());
+  for(auto& line:lines)line.gain=static_cast<float>(line.feedback.next());
   modPhase+=2*pi*.7f/float(sr);if(modPhase>2*pi)modPhase-=2*pi;
   const float mod=std::sin(modPhase)*modulationSeconds*float(sr);
   std::array<float,8> r{};
@@ -185,7 +197,7 @@ bool PlateReverb::prepare(double sampleRate,const PlateSettings& s,const std::at
 }
 bool PlateReverb::set(const PlateSettings& s) noexcept {
  if(!state||!validPlateSettings(s))return false;
- state->settings=s;state->setCoefficients();
+ const auto previous=state->settings;state->settings=s;state->setCoefficients(&previous);
  if(state->asleep&&s.enabled){state->clear();state->enable.reset(0);state->asleep=false;}
  state->mix.set(s.mix,state->rampFrames);state->enable.set(s.enabled?1.:0.,state->rampFrames);return true;
 }

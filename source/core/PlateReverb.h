@@ -32,6 +32,7 @@ public:
  bool prepare(double sampleRate,const PlateSettings&,const std::atomic<bool>* cancelled=nullptr) noexcept;
  // Live controls; no allocation, no FFT/graph rebuild. Invalid edits reject atomically.
  // Mix and enable ramp for 20 ms; settings() immediately reports the target.
+ // Decay/Damping/Low Cut interpolate cached stable coefficients over 20 ms.
  // Settled bypass discards the tank history; a rapid reversal retains it.
  bool set(const PlateSettings&) noexcept;
  // Zero-latency scalar block path. One audio owner, no locks.
@@ -42,6 +43,7 @@ public:
  double sampleRate() const noexcept;
  static std::size_t preparationBytes(double,const PlateSettings&) noexcept;
 private:
+ friend struct PlateCoefficientTestAccess; // Private coefficient/lifecycle regression only.
  struct State;
  std::unique_ptr<State> state;
 };

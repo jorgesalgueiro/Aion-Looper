@@ -1780,3 +1780,47 @@ private DSP translation unit follows the existing PlateSafetyTests pattern;
 its existing GCC anonymous-namespace subobject warnings are retained, with no
 suppression or unrelated refactor. These are not callback deadline/latency or
 physical audio-quality measurements. No routine push or package.
+
+### Machine tank coefficient transitions — 28 November 2026
+
+At `32a6bf3`, Decay/Damping/Low Cut still replaced audio coefficients abruptly.
+New independent event-time tests failed 8/8 before implementation at 64/128
+(build/plate-coeff-negative.txt). They inspect the coefficients actually used by
+the tank, computing expected targets separately from sample rate/line lengths
+and the public control formulas, then applying an absolute-sample 20 ms envelope.
+The coefficient limit is 2e-7; no existing PCM tolerance was changed.
+
+The eight feedback gains and two one-pole coefficients now ramp in the stable
+coefficient domain for ceil(20ms * rate) samples, starting at the current value.
+Repeat targets do not postpone completion; unrelated Mix/enable/Pre-delay/Unmask
+edits do not restart these ramps. Target powers/exponentials are cached at
+changed-control admission; fixed analysis/sidechain coefficients are prepared
+once. Render work/storage is fixed, with no coefficient derivation per sample.
+Reset latches requested targets and clears histories through the existing lazy
+metadata path. Dormant edits remain exact dry; wake latches the latest target
+coefficients and retains the established bypass ramp. Requested settings and
+owner receipts are immediate, preserving GUI/CLI/MIDI/state semantics and IDs.
+Steady-state formulas are unchanged; live Machine transition sound is repaired.
+
+`plate_coeff_{decay,damping,lowcut,all}_{64,128}` covers 8/48/384 kHz, all eight
+feedback lines, stable coefficient bounds, rapid/repeated/unrelated edits,
+invalid-NaN atomicity, empty spans, sample-exact public stereo block-vs-scalar
+PCM, nonzero audio, mid-ramp reset/fresh PCM, settled dry and dormant/wake targets.
+Private test access supplements the public PCM checks, existing musical gates
+and the unchanged 1e-6 Engine scheduled-owner vs MIDI/Learn PCM oracle. Callback
+new/delete remains zero; this is not a measured callback-deadline claim.
+
+Windows Release affected core 20/20 passed (7.70s,
+build/plate-coeff-windows.txt). Production Machine command/MIDI/enabled-state
+restore 2/2 passed (1.53s, build/plate-coeff-native-windows.txt); Standalone links.
+The initial new-test configure failed because the recently added physical JUCE
+harness referenced AionLooper even when AION_BUILD_PLUGIN=OFF. Guarding that
+optional target restores core-only configuration; no native target was removed.
+That configure failure was Not Run, not DSP evidence. All eight subsequent
+negative coefficient cases built and failed on the old DSP before repair.
+
+Final Linux and sanitizer evidence follows after the committed-snapshot checks.
+Prior actual UI and Oxygen/E2x2 listening evidence is retained, not claimed rerun
+for this coefficient change. Unmask, per-engine preset/legacy B/V compatibility,
+new physical listening, device/DAW and Linux WebKit remain separate. No new
+dependency, reused code, preserved-asset edit, package or push.

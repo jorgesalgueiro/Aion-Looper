@@ -11,6 +11,34 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Machine Decay/Damping/Low Cut transitions — 28 November 2026
+
+Continued at `32a6bf3`. Eight new 64/128 cases reproduced abrupt tank coefficient
+changes before repair (build/plate-coeff-negative.txt). Decay's eight feedback
+gains, Damping and Low Cut now interpolate stable cached coefficient targets over
+20 ms from the current audio value. Repeated targets and unrelated edits cannot
+restart a ramp; power/exponential derivation runs only when the corresponding
+requested control changes. Static band/envelope coefficients are prepared once.
+Requested settings/receipts remain immediate; reset and settled bypass/wake latch
+the latest targets with fixed work. No controls, preset values, IDs, state schema
+or GUI/CLI/MIDI route changed. Machine transition PCM intentionally changes;
+settled targets retain the previous coefficient formulas.
+
+Windows core passes 20/20 (7.70s), including the eight independent event-time
+coefficient cases at 8/48/384 kHz, stable bounds, rapid/repeated/unrelated edits,
+NaN/empty spans, stereo block-vs-sample exact PCM, reset and dormant/wake coverage.
+All retained musical/modulation/pre-delay/Mix/bypass/OOM/storage/MIDI PCM cases
+remain, with zero tracked callback heap work and unchanged old tolerances.
+Production command/MIDI/enabled-state restore passes 2/2 (1.53s); Standalone links.
+Final native Linux/sanitizer evidence is recorded in REVERB.md.
+
+Also guarded the new physical JUCE harness with AION_BUILD_PLUGIN: its unguarded
+target broke core-only CMake generation. The original configuration error is in
+build/plate-coeff-before-build.txt; it was corrected before running the eight
+actual negative DSP cases. Output assets and prior physical evidence are retained.
+Next: Unmask transitions, then per-engine preset/legacy B/V compatibility. No
+new physical listening, device/DAW, Linux WebKit, push or package claim.
+
 ### Machine pre-delay transition/timing repair — 28 November 2026
 
 Continued at `1284eee`. Reproduced abrupt pre-delay tap changes at 64/128 with
