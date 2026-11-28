@@ -99,7 +99,8 @@ irregular partition equality, finite extremes, measured Haunt image rejection
 39.16/39.23/39.69 dB at 44.1/48/96 kHz, neutral/live pan, bypass and reset.
 Linux passes the same three K core cases 3/3 (0.84 s). K3 core chain stage is
 connected in `LoopBank`/Engine (`dusk_engine_contract`: finite stereo PCM through
-a `K` chain stage, peak 0.0549, max diff 0.1238 versus disabled). K4/K5 (native
+a `K` chain stage, peak 0.0549, max diff 0.1238 versus disabled). Linux passes
+all four K core cases 4/4 (0.92 s). K4/K5 (native
 state/coordinated restore, Processor/CLI, GUI, MIDI 159–166) are **not connected**;
 this is not a shipped K panel.
 

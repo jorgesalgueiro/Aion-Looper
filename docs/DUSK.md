@@ -93,7 +93,8 @@ Presets store exact values, including fractional pan speeds:
   captured/played through a `K` SignalChain stage produces finite stereo PCM
   (peak 0.0549) and differs from the same loop with K disabled (max diff 0.1238).
   `LoopBank` owns live per-track `Dusk`, validates epoch/request, applies full
-  settings and ticks the user-ordered chain; clear/reset are connected.
+  settings and ticks the user-ordered chain; clear/reset are connected. Linux
+  passes the four K core cases 4/4 (0.92 s).
 - K4/K5 are **not connected**: no native K state bank/coordinated restore, no
   Processor/CLI `dusk` command or snapshot, no K panel, and no MIDI IDs
   159–166/schema migration. There is no user-visible K yet.

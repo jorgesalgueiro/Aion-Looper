@@ -587,6 +587,8 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
             // The audible grid does not deliver the independent message callback.
             if(meterQueuedIds[id])publishMeterQueueEnd(id,MeterGraphEventKind::queuedStop);else publishImmediateMeterStop(id);
             stop(t);return true;
+        case LoopAction::dusk:
+            return false; // Dusk uses the validated setDusk path, not scalar apply.
         case LoopAction::stop:
             if((s==LoopState::playing||(s==LoopState::queued&&!t.info.stopPending&&!meterQueuedIds[id]&&meterImmediateTickets[id]
                 &&meterImmediateTickets[id]==meterGraphTickets[id]))&&sync.settings.mode!=SyncMode::off){
