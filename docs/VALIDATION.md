@@ -7940,3 +7940,36 @@ frontend, actual Standalone CLI/UI, both mouse-workflow, asset and retained PCM
 gates and records source/log/binary hashes in `build/cli-evidence.json`. Older
 plugin-format binaries remain their earlier snapshots; rebuild them before
 future host validation. No release or full-feature acceptance is claimed.
+
+
+## Physical Machine acceptance — 28 November 2026
+
+Real Windows hardware, user present. The Standalone was launched with its normal
+settings (the session was empty); the Oxygen 49 and TOPPING E2x2 were the selected
+physical devices. No synthetic MIDI was injected.
+
+- **Oxygen 49 controller:** enabled through the native Standalone device manager.
+  A real knob produced 250 messages / 61 actions with zero rejected actions; the
+  Machine Unmask learn (target 158) captured **CC 78, any channel** (binding 314)
+  and the live value moved 0.5 → 0.8425. After a normal close/reopen the engine
+  stayed Machine, the binding stayed 314, and Oxygen remained enabled; a subsequent
+  command-set Unmask 0.8 also survived the restart. This confirms physical CC
+  learn/live application and state persistence, not note/velocity or pedal input.
+- **E2x2 output, real Standalone:** the panel showed Loop 1 — MACHINE PLATE (V)
+  with Decay/Damping/Low Cut/PreDly/Mix/Unmask. With master 0.3 the Standalone
+  metronome was audible through Playback 1/2 (E2x2); the user confirmed it.
+- **Plate listening harness** (`aion_physical_plate_test`, test-only): opened
+  Playback 1/2 (E2x2) at the device-selected 44.1 kHz/441 frames, ran 2,000 real
+  callbacks over 20 s (peak 0.237). The first pass used a pure 220 Hz sine with
+  Unmask 0.6 and was reported dark/"like a well"; a second pass used a bright
+  ten-harmonic pluck with Unmask off and the user reported **"Bright and
+  plate-like now."** This isolates the earlier darkness to the narrow source plus
+  dry-aware carving rather than the plate tail; no DSP change was made for it.
+
+Not established: physical audio input/recording, note/velocity/pedal behavior,
+physical monitoring latency, a real DAW session for the Machine build, Linux
+hardware, and listening on other systems. The deferred VST3 wrapper does not link
+in the current tree because `aion_audiofft` is not propagated to the JUCE VST3
+target; no DAW claim follows. The physical test wrote the real user's empty
+Standalone session (Machine, Unmask 0.8, Oxygen CC 78 learn); no loop audio was
+lost.

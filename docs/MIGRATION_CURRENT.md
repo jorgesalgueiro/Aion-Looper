@@ -135,6 +135,20 @@ bright-plate family ownership; retained Delay WebView2 also passes at 64/128.
 Both Standalone Release targets link. Exact commands and limits are in REVERB.md.
 Physical listening/controllers, drivers/DAWs and Linux WebKit remain separate.
 
+### Physical Machine acceptance — 28 November 2026
+
+Real Oxygen 49 + TOPPING E2x2 on Windows, user listening. Physical CC 78 (any
+channel) learned to Machine Unmask (target 158, binding 314); 250 messages/61
+actions/0 rejected; Unmask moved 0.5 -> 0.8425 and the learned binding/engine
+survived a normal restart. The real Standalone metronome was audible on E2x2 and
+the panel showed MACHINE PLATE (V). The test-only plate harness played 2,000
+callbacks at 44.1k to E2x2; a bright-source/Unmask-off pass was confirmed "Bright
+and plate-like now" after the initial sine/Unmask pass was judged dark. Details in
+VALIDATION.md. Not established: physical input recording, note/velocity/pedal,
+latency, real DAW (VST3 wrapper currently fails to link aion_audiofft), Linux
+hardware or other listening rooms. The empty user Standalone session was written
+(Machine, Unmask 0.8, CC 78); no loop audio was lost.
+
 ### Independent B integration audit / MIDI PCM acceptance — 27 November 2026
 
 Reviewed the B panel, joint Arp/Delay/B restore and conservative MIDI changes

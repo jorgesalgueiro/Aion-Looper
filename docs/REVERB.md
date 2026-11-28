@@ -1460,9 +1460,13 @@ labels/ranges/presets, Decay/Unmask controls and machine MIDI learn. Delay UI
 this commit) builds the same sources and passes the machine/state/command/MIDI/
 joint/plate/storage/loopbank set 14/14 (14.38 s).
 
-Limits: no listening, physical-controller, device/DAW or Linux WebKit acceptance.
-The legacy browser-only V bank is not a native state source; version 1 native
-sessions migrate to convolution, not to a guessed machine preset.
+Limits: physical controller (Oxygen 49 CC) and E2x2 output/listening are now
+verified on Windows; physical audio input, note/velocity/pedal, latency, a real
+DAW session and Linux hardware remain pending. The deferred VST3 wrapper does not
+link in the current tree (aion_audiofft is not propagated to the JUCE VST3
+target), so no DAW claim follows. The legacy browser-only V bank is not a native
+state source; version 1 native sessions migrate to convolution, not to a guessed
+machine preset.
 
 ### Machine audit repairs — 28 November 2026
 
