@@ -139,38 +139,42 @@ int main(int argc, char **argv) {
                 check(db >= 30, "Haunt image rejection >=30 dB across declared interior band");
             }
     } else if (mode == "stop") {
-        auto e = std::make_unique<aion::Engine>();
-        e->prepare(8000, 16384);
-        e->setMonitoring(false);
-        e->setAutoPlay(false);
-        std::array<float, 64> l{}, r{};
-        float *ch[]{l.data(), r.data()};
-        auto pump = [&](bool input = false) {
-            for (unsigned i = 0; i < 64; ++i) {
-                l[i] = input ? float(.2 * std::sin((e->clock() + i) * .071)) : 0;
-                r[i] = input ? .1f : 0;
-            }
-            e->process(ch, 2, 64, {}, true);
-        };
-        check(e->enqueue({0, 1}) && e->enqueueLoop({aion::LoopAction::record, 0, 1, e->generation()}),
-              "record");
-        for (unsigned n = 0; n < 32; ++n)
-            pump(true);
-        check(e->enqueueLoop({aion::LoopAction::finish, 0, 2, e->generation()}), "finish");
-        for (unsigned n = 0; n < 100; ++n)
-            pump();
-        aion::LoopCommand c{aion::LoopAction::dusk, 0, 3, e->generation()};
-        c.dusk = s;
-        c.duskCheckEpoch = false;
-        check(e->enqueueLoop(c) && e->enqueueLoop({aion::LoopAction::play, 0, 4, e->generation()}),
-              "play wet");
-        for (unsigned n = 0; n < 100; ++n)
-            pump();
-        check(e->enqueueLoop({aion::LoopAction::stopImmediate, 0, 5, e->generation()}), "stop");
-        for (unsigned n = 0; n < 100; ++n)
-            pump();
-        for (unsigned i = 0; i < 64; ++i)
-            check(l[i] == 0 && r[i] == 0, "STOP must not leak K tail after source gate closes");
+        for (unsigned block : {64u, 128u}) {
+            auto e = std::make_unique<aion::Engine>();
+            e->prepare(8000, 16384);
+            e->setMonitoring(false);
+            e->setAutoPlay(false);
+            std::array<float, 128> l{}, r{};
+            float *ch[]{l.data(), r.data()};
+            auto pump = [&](bool input = false) {
+                for (unsigned i = 0; i < block; ++i) {
+                    l[i] = input ? float(.2 * std::sin((e->clock() + i) * .071)) : 0;
+                    r[i] = input ? .1f : 0;
+                }
+                watch = true;
+                e->process(ch, 2, block, {}, true);
+                watch = false;
+            };
+            check(e->enqueue({0, 1}) && e->enqueueLoop({aion::LoopAction::record, 0, 1, e->generation()}),
+                  "record");
+            for (unsigned n = 0; n < 32; ++n)
+                pump(true);
+            check(e->enqueueLoop({aion::LoopAction::finish, 0, 2, e->generation()}), "finish");
+            for (unsigned n = 0; n < 100; ++n)
+                pump();
+            aion::LoopCommand c{aion::LoopAction::dusk, 0, 3, e->generation()};
+            c.dusk = s;
+            c.duskCheckEpoch = false;
+            check(e->enqueueLoop(c) && e->enqueueLoop({aion::LoopAction::play, 0, 4, e->generation()}),
+                  "play wet");
+            for (unsigned n = 0; n < 100; ++n)
+                pump();
+            check(e->enqueueLoop({aion::LoopAction::stopImmediate, 0, 5, e->generation()}), "stop");
+            for (unsigned n = 0; n < 100; ++n)
+                pump();
+            for (unsigned i = 0; i < block; ++i)
+                check(l[i] == 0 && r[i] == 0, "STOP must not leak K tail after source gate closes");
+        }
     } else if (mode == "oom") {
         unsigned failed = 0;
         for (int n = 0; n < 24; ++n) {
