@@ -1738,8 +1738,42 @@ alone does not establish lock freedom or callback deadlines.
 
 Windows Release affected core 12/12 (5.88s,
 build/plate-predelay-final-windows.txt): new pre-delay tests and all retained
-musical/safety/storage/Mix/bypass/MIDI PCM checks, unchanged tolerances. Production
-and Linux/sanitizer results follow after execution. No GUI code changed; prior
+musical/safety/storage/Mix/bypass/MIDI PCM checks, unchanged tolerances. Source
+`05ed8af` additionally passes Windows production Machine command/MIDI/enabled
+joint state restore 2/2 (0.71s, build/plate-predelay-native-windows.txt). Native
+WSL Linux passes all 14 affected core/production cases (4.29s,
+build/plate-predelay-linux.txt). Core-only Debug ASan/UBSan/leak passes all 12
+core cases (71.16s, build/plate-predelay-sanitized.txt), without reported errors
+or added suppressions. Both Standalone Release targets link. No GUI code changed; prior
 actual WebView2 results are retained, not claimed rerun. Listening, devices,
 DAWs, Linux WebKit and release acceptance remain separate. Next: remaining
 Decay/Damping/Low Cut/Unmask transition quality and preset/legacy B/V compatibility.
+
+Reproducible commands (existing configured caches; CMake configure is needed
+for the new test target):
+
+```powershell
+cmake -S . -B build/windows-core
+cmake --build build/windows-core --config Release --target aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 4
+ctest --test-dir build/windows-core -C Release -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract)$' --output-on-failure --no-tests=error
+cmake --build build/windows --config Release --target AionLooper_Standalone aion_plate_engine_processor_tests --parallel 4
+ctest --test-dir build/windows -C Release -R '^native_plate_engine_(64|128)$' --output-on-failure --no-tests=error
+```
+
+After local commit and documented WSL snapshot sync, in the native Linux root:
+
+```sh
+cmake -S . -B build/linux
+cmake --build build/linux --target AionLooper_Standalone aion_plate_engine_processor_tests aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 2
+ctest --test-dir build/linux -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract|native_plate_engine_(64|128))$' --output-on-failure --no-tests=error
+cmake -S . -B build/drive-sanitized
+cmake --build build/drive-sanitized --target aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 2
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/drive-sanitized -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract)$' --output-on-failure --no-tests=error
+```
+
+Sanitizer cache flags remain core-only/plugin-OFF Debug, address+undefined,
+frame pointers and matching linker instrumentation. Test-only inclusion of the
+private DSP translation unit follows the existing PlateSafetyTests pattern;
+its existing GCC anonymous-namespace subobject warnings are retained, with no
+suppression or unrelated refactor. These are not callback deadline/latency or
+physical audio-quality measurements. No routine push or package.

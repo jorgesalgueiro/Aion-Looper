@@ -32,7 +32,11 @@ block-vs-single-sample public PCM, rejected NaN/empty spans, mid-fade reset,
 settled bypass/wake, preserved modulation/musical/Mix/bypass/OOM/reservation and
 Engine MIDI PCM. New oracle limit 2e-6; existing tolerances unchanged. No tracked
 callback heap operations; two vectors are still prepared off audio, with lazy
-reset. Production/Linux/sanitizer verification follows in REVERB.md.
+reset. Source `05ed8af`: Windows production command/MIDI/enabled state restore
+2/2 (0.71s), native WSL Linux affected core/production 14/14 (4.29s), core-only
+Debug ASan/UBSan/leak 12/12 (71.16s), without reported errors/suppressions.
+Both Standalone Release targets link. Exact commands/results are in REVERB.md.
+Prior actual UI evidence is retained, not rerun; no push or package.
 Untracked output assets remain untouched; no dependencies or reused code added.
 Next: Decay/Damping/Low Cut coefficient transitions, then Unmask and per-engine
 preset/legacy B/V compatibility. Listening/device/Linux WebKit remain pending.
