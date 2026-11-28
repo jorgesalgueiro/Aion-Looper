@@ -1795,7 +1795,8 @@ coefficient domain for ceil(20ms * rate) samples, starting at the current value.
 Repeat targets do not postpone completion; unrelated Mix/enable/Pre-delay/Unmask
 edits do not restart these ramps. Target powers/exponentials are cached at
 changed-control admission; fixed analysis/sidechain coefficients are prepared
-once. Render work/storage is fixed, with no coefficient derivation per sample.
+once. Render work/storage is fixed, with no target derivation for these three
+controls per sample; the separate modulation/carver math is unchanged.
 Reset latches requested targets and clears histories through the existing lazy
 metadata path. Dormant edits remain exact dry; wake latches the latest target
 coefficients and retains the established bypass ramp. Requested settings and
@@ -1819,7 +1820,31 @@ optional target restores core-only configuration; no native target was removed.
 That configure failure was Not Run, not DSP evidence. All eight subsequent
 negative coefficient cases built and failed on the old DSP before repair.
 
-Final Linux and sanitizer evidence follows after the committed-snapshot checks.
+Source `04017e7`: the clean native WSL mirror synced using SetupWslWorkspace.
+Linux affected core/production 22/22 passes (5.36s, build/plate-coeff-linux.txt);
+Standalone Release links. Core-only Debug ASan/UBSan/leak affected core 20/20
+passes (94.57s, build/plate-coeff-sanitized.txt), with no reported errors or added
+suppressions. The existing plugin-OFF Debug, address+undefined/frame-pointer and
+matching linker flags were verified and retained; the physical harness guard
+also restores this core-only configuration. This is not a sanitized JUCE run.
+
+```powershell
+cmake --build build/windows-core --config Release --target aion_plate_coefficient_tests aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 2
+ctest --test-dir build/windows-core -C Release -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract)$' --output-on-failure --no-tests=error
+cmake --build build/windows --config Release --target aion_plate_engine_processor_tests AionLooper_Standalone --parallel 2
+ctest --test-dir build/windows -C Release -R '^native_plate_engine_(64|128)$' --output-on-failure --no-tests=error
+```
+
+After committed-snapshot sync, run from the native Linux root:
+
+```sh
+cmake --build build/linux --target aion_plate_coefficient_tests aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests aion_plate_engine_processor_tests AionLooper_Standalone --parallel 2
+ctest --test-dir build/linux -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract|native_plate_engine_(64|128))$' --output-on-failure --no-tests=error
+cmake -S . -B build/drive-sanitized
+cmake --build build/drive-sanitized --target aion_plate_coefficient_tests aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 2
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/drive-sanitized -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract)$' --output-on-failure --no-tests=error
+```
+
 Prior actual UI and Oxygen/E2x2 listening evidence is retained, not claimed rerun
 for this coefficient change. Unmask, per-engine preset/legacy B/V compatibility,
 new physical listening, device/DAW and Linux WebKit remain separate. No new

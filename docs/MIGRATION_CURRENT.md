@@ -30,7 +30,10 @@ NaN/empty spans, stereo block-vs-sample exact PCM, reset and dormant/wake covera
 All retained musical/modulation/pre-delay/Mix/bypass/OOM/storage/MIDI PCM cases
 remain, with zero tracked callback heap work and unchanged old tolerances.
 Production command/MIDI/enabled-state restore passes 2/2 (1.53s); Standalone links.
-Final native Linux/sanitizer evidence is recorded in REVERB.md.
+Source `04017e7`: native WSL Linux affected core/production passes 22/22 (5.36s),
+and core-only Debug ASan/UBSan/leak passes 20/20 (94.57s), with no reported errors
+or added suppressions. Both Standalone Release targets link. Exact commands and
+limits are recorded in REVERB.md; prior UI/physical evidence is retained.
 
 Also guarded the new physical JUCE harness with AION_BUILD_PLUGIN: its unguarded
 target broke core-only CMake generation. The original configuration error is in
