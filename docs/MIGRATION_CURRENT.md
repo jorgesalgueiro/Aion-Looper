@@ -97,7 +97,7 @@ Windows: `dusk_settings_contract`, `js_dusk_reference` and `dusk_dsp_contract`
 pass; the DSP test covers 8/48/384 kHz at 64/128, zero callback heap, 1/64/128/
 irregular partition equality, finite extremes, measured Haunt image rejection
 39.16/39.23/39.69 dB at 44.1/48/96 kHz, neutral/live pan, bypass and reset.
-Linux results are recorded after sync. K3–K6 (LoopBank/Engine chain stage, native
+Linux passes the same three K core cases 3/3 (0.84 s). K3–K6 (LoopBank/Engine chain stage, native
 state/coordinated restore, GUI/CLI, MIDI IDs 159–166 and final integration) are
 **not connected yet**; this checkpoint is the core DSP slice, not a shipped panel.
 

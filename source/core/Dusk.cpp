@@ -41,11 +41,13 @@ struct Shifter {
 struct Grain {bool active=false;double pos=0;float speed=1;unsigned life=0,maxLife=1;};
 double wrapPos(double p,std::size_t n) noexcept {if(!std::isfinite(p))return 0;const double d=double(n);p=std::fmod(p,d);if(p<0)p+=d;return p;}
 float readLinear(const std::vector<float>& b,double pos) noexcept {
- if(b.empty())return 0;const auto n=b.size();pos=wrapPos(pos,n);const auto i=static_cast<std::size_t>(pos),j=(i+1)%n;const float f=float(pos-double(i));
+ if(b.empty())return 0;
+ const auto n=b.size();pos=wrapPos(pos,n);const auto i=static_cast<std::size_t>(pos),j=(i+1)%n;const float f=float(pos-double(i));
  return b[i]+f*(b[j]-b[i]);
 }
 float saturate(float x) noexcept { // bounded quality repair for the reference rational
- if(!std::isfinite(x))return 0;x=std::clamp(x,-3.f,3.f);const float x2=x*x;return x*(27.f+x2)/(27.f+9.f*x2);
+ if(!std::isfinite(x))return 0;
+ x=std::clamp(x,-3.f,3.f);const float x2=x*x;return x*(27.f+x2)/(27.f+9.f*x2);
 }
 }
 struct Dusk::State {
@@ -104,7 +106,8 @@ struct Dusk::State {
   }
  }
  void process(float inL,float inR,float& outL,float& outR) noexcept {
-  if(!std::isfinite(inL))inL=0;if(!std::isfinite(inR))inR=0;
+  if(!std::isfinite(inL))inL=0;
+  if(!std::isfinite(inR))inR=0;
   if(asleep&&!settings.enabled){outL=inL;outR=inR;return;}
   const double amount=enable.next();
   const double gm=grainMix.next(),gs=grainSize.next(),ha=haunt.next(),sh=shimmer.next(),vm=verbMix.next(),ps=panSpeed.next(),pd=panDepth.next(),fb=feedback.next();
@@ -149,7 +152,8 @@ Dusk::Dusk() noexcept=default;Dusk::~Dusk()=default;
 bool Dusk::prepare(double rate,const DuskSettings& s,std::uint32_t seed,const std::atomic<bool>* cancelled) noexcept {
  if(!std::isfinite(rate)||rate<8000||rate>384000||!validDuskSettings(s)||(cancelled&&cancelled->load(std::memory_order_acquire)))return false;
  try{auto next=std::make_unique<State>();next->settings=s;next->seed=seed?seed:1;next->prepare(rate);
-  if(cancelled&&cancelled->load(std::memory_order_acquire))return false;state=std::move(next);return true;}catch(const std::bad_alloc&){return false;}
+  if(cancelled&&cancelled->load(std::memory_order_acquire))return false;
+  state=std::move(next);return true;}catch(const std::bad_alloc&){return false;}
 }
 bool Dusk::set(const DuskSettings& s) noexcept {
  if(!state||!validDuskSettings(s))return false;
