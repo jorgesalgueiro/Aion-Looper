@@ -64,6 +64,7 @@ struct AionJointEffectsProcessorTestAccess {
  static auto record(AionProcessor& p,unsigned id){std::lock_guard guard(p.midiSettingsMutex);return *p.delayOwner.track(id);}
  static bool bound(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.delayOwner.bound()&&p.arpOwner.bound();}
  static bool failed(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.delayRestoreFailed;}
+ static bool duskFailedAndFenced(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.duskRestoreFailed&&!p.engine.duskMidiEnabled();}
  static auto view(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.latest;}
  static aion::EngineView takeViews(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);aion::EngineView view{};while(p.engine.popView(view)){}return view;}
  static void setView(AionProcessor& p,const aion::EngineView& view){std::lock_guard guard(p.midiSettingsMutex);p.latest=view;}
@@ -116,7 +117,7 @@ static void supersession(unsigned block){Fixture f(block);const auto one=scene(1
  f.wait([&]{f.pump();check(nativeMatches(*f.p,one)||nativeMatches(*f.p,three),"no obsolete or partial scene while late allocations finish");f.service();return !Access::pending(*f.p);},"latest joint scene recovery");f.fade();f.verify(three);
 }
 static void failureAndPrepare(unsigned block){Fixture f(block);const auto one=scene(1),two=scene(2),three=scene(3);f.load(one);
- failBytes=allocationSize();Access::stage(*f.p,two);f.service();f.settle();check(!failBytes&&Access::failed(*f.p),"real D allocation failure reported");f.verify(one);const auto revision=f.p->inspectAudioThread(0).track.delaySettingsRevision;f.fade();check(f.p->inspectAudioThread(0).track.delaySettingsRevision==revision,"no automatic failed-load retry");
+ failBytes=allocationSize();Access::stage(*f.p,two);f.service();f.settle();check(!failBytes&&Access::failed(*f.p),"real D allocation failure reported");check(Access::duskFailedAndFenced(*f.p),"failed joint preparation keeps K MIDI fenced against retained intent");f.verify(one);const auto revision=f.p->inspectAudioThread(0).track.delaySettingsRevision;f.fade();check(f.p->inspectAudioThread(0).track.delaySettingsRevision==revision,"no automatic failed-load retry");
  f.load(three);check(!Access::failed(*f.p),"explicit later load recovers after failure");
  entered=false;released=false;pauseBytes=allocationSize();Access::stage(*f.p,two);f.service();f.pump();f.wait([&]{return entered.load(std::memory_order_acquire);},"pause before host prepare");released.store(true,std::memory_order_release);
  f.p->prepareToPlay(48000,static_cast<int>(block));f.settle();f.fade();f.verify(two);check(!Access::failed(*f.p),"prepare re-stages newest accepted joint intent in new generation");

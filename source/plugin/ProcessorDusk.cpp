@@ -49,7 +49,7 @@ void AionProcessor::serviceDusk() {
         if (p.request) {
             if (p.generation != engine.generation() || audio.clearEpoch > p.epoch ||
                 latest.lastRequestId >= p.request ||
-                audio.duskRequest == p.request && audio.duskSettingsRevision > p.revision) {
+                (audio.duskRequest == p.request && audio.duskSettingsRevision > p.revision)) {
                 duskAccepted[id] =
                     p.generation == engine.generation() &&
                     (p.clearing ? audio.clearEpoch > p.epoch

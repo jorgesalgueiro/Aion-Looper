@@ -47,6 +47,12 @@ int main(int argc, char **argv) {
         }
         check(false, "Dusk restore deadline");
     };
+    unsigned queued=0;
+    for(;queued<300;++queued)if(!static_cast<bool>(command(R"({"operation":"loop","track":0,"action":"volume","value":1})")["ok"]))break;
+    check(queued>0&&queued<300,"bounded ordinary queue saturated while processing paused");
+    check(!static_cast<bool>(command(R"({"operation":"dusk","track":0,"action":"toggle"})")["ok"]),"full queue rejects K before intent mutation");
+    check(!static_cast<bool>(snap()["tracks"][0]["dusk"]["enabled"]),"failed admission preserves message intent");
+    for(unsigned n=0;n<32;++n)pump();s=snap();
     check(command(R"({"operation":"dusk","track":0,"action":"enable","enabled":true})")["queued"], "enable");
     settle();
     for (unsigned i = 0; i < 8; ++i) {
