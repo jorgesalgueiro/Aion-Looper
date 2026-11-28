@@ -13,6 +13,9 @@ constexpr std::array<float,bandCount> bandHz{125,250,500,1000,2000,4000,8000,120
 constexpr std::array<float,8> lineMs{31.7f,37.1f,41.3f,43.7f,47.9f,53.3f,59.9f,67.1f};
 constexpr std::array<float,2> diffuseMs{4.7f,12.7f};
 constexpr float modulationSeconds=.0002f;
+// Match the sibling convolution processor's numerical guard, far above normal
+// audio levels. Sanitize before stateful filters, not only at the final output.
+float cleanAudio(float x) noexcept {return std::isfinite(x)?std::clamp(x,-1e6f,1e6f):0.f;}
 unsigned tankFrames(unsigned length,double rate) noexcept {
  // The interpolated tap must retain the oldest positive modulation excursion.
  // Two interpolation guards alone let that delay wrap into recent history.
@@ -211,8 +214,13 @@ bool PlateReverb::set(const PlateSettings& s) noexcept {
 }
 bool PlateReverb::process(std::span<const float> left,std::span<const float> right,std::span<float> outLeft,std::span<float> outRight) noexcept {
  if(left.size()!=right.size()||left.size()!=outLeft.size()||left.size()!=outRight.size())return false;
- if(!state){for(size_t i=0;i<left.size();++i){outLeft[i]=left[i];outRight[i]=right[i];}return true;}
- for(size_t i=0;i<left.size();++i){float l=0,r=0;state->process(left[i],right[i],l,r);outLeft[i]=l;outRight[i]=r;}
+ for(size_t i=0;i<left.size();++i){
+  // Capture BOTH channels before either write, including swapped in-place dry
+  // paths. A malformed sample must not poison diffusion/analysis/tank history.
+  const float inL=cleanAudio(left[i]),inR=cleanAudio(right[i]);float l=inL,r=inR;
+  if(state)state->process(inL,inR,l,r);
+  outLeft[i]=cleanAudio(l);outRight[i]=cleanAudio(r);
+ }
  return true;
 }
 void PlateReverb::reset() noexcept {if(state)state->clear();}

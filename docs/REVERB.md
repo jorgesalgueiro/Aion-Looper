@@ -1,4 +1,61 @@
-# B / convolution reverb migration
+# B / Reverb migration
+
+## Current native software scope — 28 November 2026
+
+The integrated native Reverb software feature is implemented for its stated
+Standalone scope; earlier internal-stage "B disabled" notes below are historical.
+Convolution and Machine plate share the existing panel/commands and user-ordered
+B stage. This is not complete Ascii-Looper project conversion or release acceptance.
+
+| Area | Native status / evidence |
+| --- | --- |
+| DSP, worker ownership and editable routing | Both engines connected, bounded prepared adoption/retirement, stereo musical/PCM/OOM/reset tests; all Machine live controls have validated ramps/crossfades |
+| GUI, running-app CLI and MIDI | Connected shared processor, selected-loop six-control Learn, same-block/offset PCM, documented actual WebView2 checks; prior Oxygen/E2x2 evidence retains its stated limits |
+| Native sessions and presets | v3 keeps both engines' settings/identities; v1/v2 migrate only recorded identities; engine switch and selected-engine Reset retain the inactive bank; malformed state rejects atomically |
+| Numerical audio safety | Final Machine guard repair and public extreme-input/recovery oracle below; cross-platform verification recorded after execution |
+| Legacy browser B/V projects | Not imported. Independent settings, enable flags and B+V order require the future lossless project-import workflow; no guessing/collapse or new placeholder command |
+| Release/hardware/platform gates | Prior physical evidence is limited; broader devices, Linux WebKit, full-project/wet export, deferred wrappers, stress and licensing/release checks remain separate |
+
+The completion label here applies to implemented native software functionality,
+not to the entire migration, every historical JS workflow, all platforms or zero
+bugs. The chronological implementation and acceptance record follows.
+
+## Machine numerical safety closeout — 28 November 2026
+
+At `871c918`, Machine accepted non-finite audio into its stateful diffusion and
+carver filters. The added public PCM regression failed at both 64/128 (NaN at
+8 kHz frames 81/145, build/plate-numerical-before.txt). Inputs are now sanitized
+before any filter/history write, and output bounded with the same +/-1e6 safety
+range and non-finite-to-silence policy as native convolution. Normal audio is
+unchanged. Both input channels are captured before either output write, keeping
+swapped in-place dry paths correct even before preparation or during bypass.
+No control, preset, ID, state version, bridge/UI/CLI/MIDI route, dependency or
+third-party attribution changed. Unrelated output images remain untouched.
+
+`plate_numerical_64/128` covers active/bypassed/unprepared processing at
+8/48/384 kHz, NaN, both infinities, positive/negative float maximum and large
+finite samples, independent stereo channels and callback boundaries. Actual
+PCM must equal the same engine fed independently sanitized input exactly through
+the faults and recovery. Both channels must keep rendering normal audio without
+reset; explicit reset must also restore ordinary PCM. Additional swapped
+in-place output must equal the disjoint stereo oracle. Output must stay finite
+and bounded, with zero tracked callback allocation/free. Existing numerical,
+musical, ownership, OOM and transition tolerances are unchanged.
+
+Windows affected DSP 24/24 passes (10.81s, build/plate-numerical-windows.txt).
+The final strengthened two-channel no-reset recovery cases pass 2/2 (0.68s,
+build/plate-numerical-final-windows.txt); unchanged passing cases were not repeated
+for that test-only addition. Production Machine command/MIDI/enabled native state
+restore 2/2 passes (0.53s, build/plate-numerical-native-windows.txt); Standalone
+Release links. Linux/sanitizer results are recorded after execution. Previous
+actual UI and Oxygen/E2x2 evidence remains scoped and is not claimed rerun.
+
+This closes the identified native Machine DSP/state integration repairs, while
+retaining the implementation/acceptance distinctions in the table above. It does
+not implement browser project import or collapse independently ordered B/V
+stages. Remaining browser conversion belongs to lossless project persistence;
+full-workspace/wet exports, other loop FX and release/platform acceptance remain
+separate work. Broad CPU tuning remains deferred by the owner.
 
 ## Owner-approved unified Reverb direction — 24 November 2026
 

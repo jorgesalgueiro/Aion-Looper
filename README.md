@@ -52,6 +52,11 @@ workspace, playable with a mouse, keyboard, MIDI controller or command line.
   the FX chain, and retain its settings in native state. This is a development
   preview. Right-click its six sliders to learn MIDI CCs for the selected loop;
   physical-controller and listening acceptance remain pending.
+- **Choose your reverb space.** B / Reverb combines Convolution and Machine plate
+  modes in one panel. Keep separate settings and presets for each, switch engines,
+  shape the plate with dry-aware Unmask, and learn MIDI CCs on its six controls.
+  The UI and CLI share the same engine; native sessions retain both banks.
+  See [the reverb guide](docs/REVERB.md) for tested scope and remaining limits.
 - **Control the running app from a terminal.** The development CLI shares the
   Standalone's session, devices and native command layer.
 

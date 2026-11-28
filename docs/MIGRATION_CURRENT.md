@@ -11,6 +11,37 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Native Reverb software-scope closeout: numerical protection — 28 November 2026
+
+At `871c918`, Machine live transitions, native per-engine presets/reset and
+v1/v2/v3 state compatibility were already implemented and verified. Do not
+restart those slices from older chronological notes. The final numerical audit
+reproduced non-finite output at 64/128 from a NaN input (frames 81/145 at 8 kHz;
+build/plate-numerical-before.txt). Machine now applies the same +/-1e6 safety
+range/non-finite-to-silence policy as convolution, before stateful filters and
+at output. Ordinary audio, requested controls, presets, IDs and state are
+unchanged. Both input channels are captured before either write, covering
+swapped in-place unprepared/bypassed paths as well as the active tank.
+
+The new public numerical oracle compares exact stereo PCM against manually
+sanitized input, through faults, subsequent normal input, reset and swapped
+aliasing, in active/bypassed/unprepared modes at 8/48/384 kHz and 64/128. Windows
+affected DSP 24/24 passes (10.81s), retaining all musical, transition, ownership,
+OOM and MIDI PCM cases/tolerances, with zero tracked callback heap work.
+Final strengthened no-reset recovery 2/2 passes (0.68s); Windows production
+command/MIDI/enabled state restore 2/2 passes (0.53s), and Standalone links.
+Linux/sanitizer verification is recorded in REVERB.md after execution.
+
+README/PARITY now describe the connected B product scope. Native B GUI/CLI/MIDI,
+DSP and native state functionality is implemented; legacy browser-project import
+is a separate unimplemented project workflow, including preserving independent
+B+V settings/order. No browser conversion or release-ready claim is implied.
+Prior actual UI and Oxygen/E2x2 evidence is reused for its documented scope, not
+rerun/expanded. No preserved UI/reference, output assets, dependency, ID, notice
+or state-version changes. No package/push. Next: legacy project-import design/
+lossless B/V ownership, then the remaining unported loop effects; broader
+hardware/Linux WebKit/release checks stay explicit, and broad CPU work deferred.
+
 ### DeepSeek audit: Unmask reactivation and retained Reverb banks — 28 November 2026
 
 Reviewed the Unmask transition and per-engine preset/state changes through
