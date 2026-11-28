@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "Dusk.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <new>
+#include <vector>
+namespace aion {
+namespace {
+constexpr double pi=3.14159265358979323846;
+constexpr std::array<unsigned,4> tapBase{1109,1453,1777,2213};
+// Original windowed Hilbert FIR pair: flat phase split in the audio band, no
+// third-party coefficients. The real path is delayed by the FIR centre.
+constexpr unsigned hilbertTapsMax=127;
+constexpr unsigned windowSize=1024,maxGrains=8,quantum=128;
+struct Ramp {
+ double value=0,target=0,step=0;unsigned remaining=0;
+ void reset(double x) noexcept {value=target=x;step=0;remaining=0;}
+ void set(double x,unsigned frames) noexcept {if(x==target)return;target=x;remaining=std::max(1u,frames);step=(target-value)/double(remaining);}
+ double next() noexcept {const double out=value;if(remaining){if(!--remaining)value=target;else value+=step;}return out;}
+};
+struct Shifter {
+ std::array<float,hilbertTapsMax> delay{},h{};unsigned taps=63,centre=31,pos=0,norm=0;double c=1,s=0;
+ void prepare(double sr) noexcept {
+  taps=sr>=64000?127:63;centre=taps/2;delay={};h={};
+  for(unsigned m=1;m<=centre;++m){if((m&1u)==0)continue;const double w=.42-.5*std::cos(2*pi*double(centre+m)/double(taps-1))+.08*std::cos(4*pi*double(centre+m)/double(taps-1));
+   const float a=float((2.0/pi)*w/double(m));h[centre+m]=a;h[centre-m]=-a;}
+  reset();
+ }
+ void reset() noexcept {delay={};pos=0;norm=0;c=1;s=0;}
+ float process(float x,double cd,double sd) noexcept {
+  delay[pos]=std::isfinite(x)?x:0.f;
+  float imag=0;
+  for(unsigned k=0;k<taps;++k){const auto idx=(pos+taps-k)%taps;imag+=h[k]*delay[idx];}
+  const float real=delay[(pos+taps-centre)%taps];pos=(pos+1)%taps;
+  const double nc=c*cd-s*sd,ns=s*cd+c*sd;c=nc;s=ns;
+  if(++norm>=64){norm=0;const double amp=c*c+s*s;if(amp>0){const double inv=1.0/std::sqrt(amp);c*=inv;s*=inv;}}
+  return float(double(real)*c-double(imag)*s);
+ }
+};
+struct Grain {bool active=false;double pos=0;float speed=1;unsigned life=0,maxLife=1;};
+double wrapPos(double p,std::size_t n) noexcept {if(!std::isfinite(p))return 0;const double d=double(n);p=std::fmod(p,d);if(p<0)p+=d;return p;}
+float readLinear(const std::vector<float>& b,double pos) noexcept {
+ if(b.empty())return 0;const auto n=b.size();pos=wrapPos(pos,n);const auto i=static_cast<std::size_t>(pos),j=(i+1)%n;const float f=float(pos-double(i));
+ return b[i]+f*(b[j]-b[i]);
+}
+float saturate(float x) noexcept { // bounded quality repair for the reference rational
+ if(!std::isfinite(x))return 0;x=std::clamp(x,-3.f,3.f);const float x2=x*x;return x*(27.f+x2)/(27.f+9.f*x2);
+}
+}
+struct Dusk::State {
+ double sr=48000;DuskSettings settings{};std::uint32_t seed=1;
+ std::array<std::vector<float>,4> tank;std::array<unsigned,4> taps{};unsigned write=0;
+ std::vector<float> history;unsigned historyWrite=0;
+ std::array<float,windowSize> window{};
+ std::array<Grain,maxGrains> grains{};
+ std::array<Shifter,2> shifters{};
+ Ramp feedback,grainMix,grainSize,haunt,shimmer,verbMix,panSpeed,panDepth,enable;
+ double feedbackTarget=0,panPhase=0;std::uint64_t rng=1,sampleCounter=0;unsigned quantumPos=0;double spawnAccum=0;bool asleep=false;
+ unsigned rampFrames=1;double cosDt=1,sinDt=0;
+ void deriveTargets() noexcept {
+  const double time=std::clamp(settings.values[0],10.0,5000.0);
+  feedbackTarget=std::pow(.001,1500.0/(time*sr*.001));
+ }
+ void resetRamps() noexcept {
+  feedback.reset(feedbackTarget);
+  const unsigned idx[8]={1,2,3,4,5,6,7,0};
+  grainMix.reset(settings.values[1]);grainSize.reset(settings.values[2]);haunt.reset(settings.values[3]);shimmer.reset(settings.values[4]);
+  verbMix.reset(settings.values[5]);panSpeed.reset(settings.values[6]);panDepth.reset(settings.values[7]);
+  enable.reset(settings.enabled?1.:0.);
+  (void)idx;
+ }
+ void clearAudio() noexcept {
+  for(auto& t:tank)std::fill(t.begin(),t.end(),0.f);
+  write=0;std::fill(history.begin(),history.end(),0.f);historyWrite=0;grains={};for(auto& s:shifters)s.reset();
+  panPhase=0;sampleCounter=0;quantumPos=0;spawnAccum=0;rng=seed;asleep=!settings.enabled;
+  resetRamps();
+ }
+ void prepare(double rate) {
+  sr=rate;rampFrames=static_cast<unsigned>(std::ceil(.02*sr));
+  const double scale=sr/48000.0;unsigned maxTap=8;
+  for(unsigned i=0;i<4;++i){taps[i]=std::max(8u,static_cast<unsigned>(std::floor(double(tapBase[i])*scale)));maxTap=std::max(maxTap,taps[i]);}
+  const auto ring=static_cast<std::size_t>(maxTap)+4;
+  for(auto& t:tank)t.assign(ring,0.f);
+  history.assign(static_cast<std::size_t>(std::ceil(3.0*sr)),0.f);
+  for(auto& s:shifters)s.prepare(sr);
+  for(unsigned i=0;i<windowSize;++i)window[i]=float(.5*(1.-std::cos(2*pi*double(i)/double(windowSize-1))));
+  deriveTargets();clearAudio();
+ }
+ double rand01() noexcept {rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;return double(rng>>11)/double(1ull<<53);}
+ void spawn(double sizeNow) noexcept {
+  if(grains.empty())return;
+  const double chance=(.0005*(44100.0/sr))/(sizeNow+.1);
+  spawnAccum+=chance*double(quantum);
+  unsigned guard=0;
+  while(spawnAccum>=1.0&&guard++<maxGrains){
+   spawnAccum-=1.0;unsigned slot=maxGrains;
+   for(unsigned i=0;i<maxGrains;++i)if(!grains[i].active){slot=i;break;}
+   if(slot==maxGrains)break;
+   auto& g=grains[slot];const double offset=100.0+rand01()*(double(history.size())*.8*sizeNow);
+   g.pos=wrapPos(double(historyWrite)-offset,history.size());
+   const double life=(2000.0+rand01()*4000.0*sizeNow)*sr/48000.0;
+   g.maxLife=static_cast<unsigned>(std::max(32.0,life));g.life=g.maxLife;g.speed=float(.5+rand01());g.active=true;
+  }
+ }
+ void process(float inL,float inR,float& outL,float& outR) noexcept {
+  if(!std::isfinite(inL))inL=0;if(!std::isfinite(inR))inR=0;
+  if(asleep&&!settings.enabled){outL=inL;outR=inR;return;}
+  const double amount=enable.next();
+  const double gm=grainMix.next(),gs=grainSize.next(),ha=haunt.next(),sh=shimmer.next(),vm=verbMix.next(),ps=panSpeed.next(),pd=panDepth.next(),fb=feedback.next();
+  const float inMono=(inL+inR)*.5f;
+  const bool dryOnly=vm<.001&&gm<.001;
+  float wetBaseL=inL,wetBaseR=inR;
+  if(!dryOnly){
+   if(++quantumPos>=quantum){quantumPos=0;spawn(gs);}
+   float grainOut=0;
+   if(gm>.001){
+    for(auto& g:grains)if(g.active){const float s=readLinear(history,g.pos);const unsigned wi=std::min(windowSize-1u,static_cast<unsigned>((double(g.life)/double(g.maxLife))*double(windowSize-1)));grainOut+=s*window[wi];g.pos=wrapPos(g.pos+g.speed,history.size());if(!--g.life)g.active=false;}
+    history[historyWrite]=std::isfinite(inMono)?inMono:0.f;if(++historyWrite>=history.size())historyWrite=0;
+   }
+   float wet=inMono+grainOut*float(gm);
+   float l=wet*.5f,r=wet*.5f;
+   if(ha>1.0){if((sampleCounter&31)==0){const double dt=2*pi*ha/sr;cosDt=std::cos(dt);sinDt=std::sin(dt);}l=shifters[0].process(l,cosDt,sinDt);r=shifters[1].process(r,cosDt,sinDt);}
+   const float dO0=readLinear(tank[0],double(write)-double(taps[0]));
+   const float dO1=readLinear(tank[1],double(write)-double(taps[1]));
+   const float dO2=readLinear(tank[2],double(write)-double(taps[2]));
+   const float dO3=readLinear(tank[3],double(write)-double(taps[3]));
+   const float s0=dO0+dO1+dO2+dO3,s1=-dO0+dO1-dO2+dO3,s2=-dO0-dO1+dO2+dO3,s3=dO0-dO1-dO2+dO3;
+   const float shim=float(sh*.12),f=float(fb);
+   const float t0=l+s0*f*.5f+s3*shim,t1=r+s1*f*.5f+s2*shim,t2=l+s2*f*.5f-s1*shim,t3=r+s3*f*.5f-s0*shim;
+   const float d0=saturate(t0),d1=saturate(t1),d2=saturate(t2),d3=saturate(t3);
+   tank[0][write]=d0;tank[1][write]=d1;tank[2][write]=d2;tank[3][write]=d3;
+   if(++write>=tank[0].size())write=0;
+   const float verbL=dO0+dO2,verbR=dO1+dO3;
+   wetBaseL=inMono*(1.f-float(vm))+verbL*float(vm);wetBaseR=inMono*(1.f-float(vm))+verbR*float(vm);
+  }
+  float pan=0;
+  if(ps>.0001){panPhase+=2*pi*ps/sr;if(panPhase>2*pi)panPhase-=2*pi;pan=float(pd*std::sin(panPhase));}else panPhase=0;
+  const double x=(double(pan)+1.0)*.5,gL=std::cos(x*pi*.5),gR=std::sin(x*pi*.5);
+  const double monoScale=dryOnly?1.0:1.4142135623730951;
+  const float pannedL=float(double(wetBaseL)*gL*monoScale),pannedR=float(double(wetBaseR)*gR*monoScale);
+  outL=float(double(inL)+(double(pannedL)-double(inL))*amount);
+  outR=float(double(inR)+(double(pannedR)-double(inR))*amount);
+  ++sampleCounter;
+  if(!settings.enabled&&enable.value==0)asleep=true;
+ }
+};
+Dusk::Dusk() noexcept=default;Dusk::~Dusk()=default;
+bool Dusk::prepare(double rate,const DuskSettings& s,std::uint32_t seed,const std::atomic<bool>* cancelled) noexcept {
+ if(!std::isfinite(rate)||rate<8000||rate>384000||!validDuskSettings(s)||(cancelled&&cancelled->load(std::memory_order_acquire)))return false;
+ try{auto next=std::make_unique<State>();next->settings=s;next->seed=seed?seed:1;next->prepare(rate);
+  if(cancelled&&cancelled->load(std::memory_order_acquire))return false;state=std::move(next);return true;}catch(const std::bad_alloc&){return false;}
+}
+bool Dusk::set(const DuskSettings& s) noexcept {
+ if(!state||!validDuskSettings(s))return false;
+ const auto previous=state->settings;state->settings=s;
+ if(previous.values[0]!=s.values[0])state->deriveTargets();
+ state->feedback.set(state->feedbackTarget,state->rampFrames);
+ if(previous.values[1]!=s.values[1])state->grainMix.set(s.values[1],state->rampFrames);
+ if(previous.values[2]!=s.values[2])state->grainSize.set(s.values[2],state->rampFrames);
+ if(previous.values[3]!=s.values[3])state->haunt.set(s.values[3],state->rampFrames);
+ if(previous.values[4]!=s.values[4])state->shimmer.set(s.values[4],state->rampFrames);
+ if(previous.values[5]!=s.values[5])state->verbMix.set(s.values[5],state->rampFrames);
+ if(previous.values[6]!=s.values[6])state->panSpeed.set(s.values[6],state->rampFrames);
+ if(previous.values[7]!=s.values[7])state->panDepth.set(s.values[7],state->rampFrames);
+ if(previous.enabled!=s.enabled){if(s.enabled&&state->asleep){state->enable.reset(0);state->asleep=false;}state->enable.set(s.enabled?1.:0.,state->rampFrames);}
+ return true;
+}
+bool Dusk::process(std::span<const float> left,std::span<const float> right,std::span<float> outLeft,std::span<float> outRight) noexcept {
+ if(left.size()!=right.size()||left.size()!=outLeft.size()||left.size()!=outRight.size())return false;
+ if(!state){for(std::size_t i=0;i<left.size();++i){outLeft[i]=left[i];outRight[i]=right[i];}return true;}
+ for(std::size_t i=0;i<left.size();++i){float l=0,r=0;state->process(left[i],right[i],l,r);outLeft[i]=l;outRight[i]=r;}
+ return true;
+}
+void Dusk::reset() noexcept {if(state)state->clearAudio();}
+const DuskSettings& Dusk::settings() const noexcept {static const DuskSettings empty{};return state?state->settings:empty;}
+double Dusk::sampleRate() const noexcept {return state?state->sr:0;}
+std::size_t Dusk::preparationBytes(double rate,const DuskSettings&) noexcept {
+ if(!std::isfinite(rate)||rate<8000||rate>384000)return 0;
+ unsigned maxTap=8;const double scale=rate/48000.0;for(unsigned t:tapBase)maxTap=std::max(maxTap,static_cast<unsigned>(std::floor(double(t)*scale)));
+ return (std::size_t(maxTap+4)*4+std::size_t(std::ceil(3.0*rate))+windowSize)*sizeof(float)+sizeof(State)+4096;
+}
+}

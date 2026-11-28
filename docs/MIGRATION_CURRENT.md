@@ -81,6 +81,26 @@ Legacy browser B/V import and independently ordered B+V chains remain separate
 work. This native session repair does not claim lossless browser conversion,
 new listening/device acceptance or deferred-wrapper validation.
 
+### K / Dusk core — 28 November 2026
+
+Implemented K0–K2 of `docs/DUSK_IMPLEMENTATION_PLAN.md` from baseline
+`f07cfd0`: `DuskSettings` (eight exact controls, eight exact presets including
+fractional pan speeds, Custom/enable/invalid atomicity), an unchanged-JS
+reference fixture, and `Dusk` prepared DSP (four compact feedback lines, eight
+seeded grains from a 3 s mono history on a virtual 128-sample schedule, Haunt
+frequency shifting, cross-feedback Shimmer, serial equal-power autopanner, live
+20 ms smoothing, bounded saturation, non-finite guards, deterministic reset).
+The phase splitter is an original windowed Hilbert FIR (63/127 taps), not copied
+reference coefficients.
+
+Windows: `dusk_settings_contract`, `js_dusk_reference` and `dusk_dsp_contract`
+pass; the DSP test covers 8/48/384 kHz at 64/128, zero callback heap, 1/64/128/
+irregular partition equality, finite extremes, measured Haunt image rejection
+39.16/39.23/39.69 dB at 44.1/48/96 kHz, neutral/live pan, bypass and reset.
+Linux results are recorded after sync. K3–K6 (LoopBank/Engine chain stage, native
+state/coordinated restore, GUI/CLI, MIDI IDs 159–166 and final integration) are
+**not connected yet**; this checkpoint is the core DSP slice, not a shipped panel.
+
 ### Per-engine preset identity and state v3 — 28 November 2026
 
 Convolution and Machine shared one `preset` field, so switching engines reset the
