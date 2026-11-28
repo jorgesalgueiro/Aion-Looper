@@ -99,7 +99,7 @@ struct PlateReverb::State {
  std::array<bool,bandCount> bandActive{};
  float dampCoef=.5f,lowCoef=.1f,attCoef=.9f,relCoef=.999f;
  LinearRamp damping,lowCut;
- LinearRamp mix,enable;unsigned rampFrames=1;bool asleep=true;
+ LinearRamp mix,enable,unmask;unsigned rampFrames=1;bool asleep=true,carverActive=false;
  double predelaySamples=0;unsigned unmaskCounter=0;float modPhase=0;
  void setCoefficients(const PlateSettings* previous=nullptr) noexcept {
   // Derive finite, stable targets only at accepted control edits. The render
@@ -127,6 +127,7 @@ struct PlateReverb::State {
   for(auto& p:peaks)p.clear();
   for(auto& a:analysis)a.clear();
   env={};unmaskCounter=0;modPhase=0;
+  unmask.reset(settings.unmask);carverActive=settings.unmask>0.f;
   mix.reset(settings.mix);enable.reset(settings.enabled?1.:0.);asleep=!settings.enabled;
  }
  float readLine(unsigned i,float modSamples) noexcept {
@@ -149,7 +150,10 @@ struct PlateReverb::State {
   const float dryL=inL,dryR=inR;
   // Dry analysis for the carver (mono sum, pre-reverb).
   const float dryM=(inL+inR)*.5f;
-  if(settings.unmask>0.f)for(unsigned b=0;b<bandCount;++b)if(bandActive[b]){const float v=std::abs(analysis[b].process(dryM));env[b]=v>env[b]?attCoef*env[b]+(1-attCoef)*v:relCoef*env[b]+(1-relCoef)*v;}
+  const double unmaskNow=unmask.next();
+  const bool carver=unmaskNow>0.||unmask.remaining||settings.unmask>0.f;
+  if(carver)for(unsigned b=0;b<bandCount;++b)if(bandActive[b]){const float v=std::abs(analysis[b].process(dryM));env[b]=v>env[b]?attCoef*env[b]+(1-attCoef)*v:relCoef*env[b]+(1-relCoef)*v;}
+  else if(carverActive){for(auto& p:peaks)p.clear();for(auto& a:analysis)a.clear();env={};}
   // Input diffusion then pre-delay.
   float xL=allpass(0,0,inL),xR=allpass(1,0,inR);xL=allpass(0,1,xL);xR=allpass(1,1,xR);
   predelay.set(predelaySamples);const auto delayed=predelay.tick(xL,xR);
@@ -169,10 +173,11 @@ struct PlateReverb::State {
    writeLine(i,inject+lines[i].gain*y);}
   // Wet stereo from the two halves.
   float wetL=(r[0]-r[1]+r[2]-r[3])*.25f,wetR=(r[4]-r[5]+r[6]-r[7])*.25f;
-  if(settings.unmask>0.f){if(++unmaskCounter>=32){unmaskCounter=0;
+  if(carver){if(++unmaskCounter>=32){unmaskCounter=0;
     for(unsigned b=0;b<bandCount;++b){const float db=env[b]>1e-9f?20*std::log10(env[b]):-120.f;
-     const float n=std::clamp((db+50.f)/35.f,0.f,1.f);peaks[b].gainDb(-12.f*settings.unmask*n);}}
+     const float n=std::clamp((db+50.f)/35.f,0.f,1.f);peaks[b].gainDb(-12.f*static_cast<float>(unmaskNow)*n);}}
     for(unsigned b=0;b<bandCount;++b){wetL=peaks[b].process(wetL,0);wetR=peaks[b].process(wetR,1);}}
+  carverActive=carver;
   const double blend=mix.next(),amount=enable.next();
   const double effectL=double(dryL)+(double(wetL)-double(dryL))*blend;
   const double effectR=double(dryR)+(double(wetR)-double(dryR))*blend;
@@ -199,7 +204,8 @@ bool PlateReverb::set(const PlateSettings& s) noexcept {
  if(!state||!validPlateSettings(s))return false;
  const auto previous=state->settings;state->settings=s;state->setCoefficients(&previous);
  if(state->asleep&&s.enabled){state->clear();state->enable.reset(0);state->asleep=false;}
- state->mix.set(s.mix,state->rampFrames);state->enable.set(s.enabled?1.:0.,state->rampFrames);return true;
+ state->mix.set(s.mix,state->rampFrames);state->enable.set(s.enabled?1.:0.,state->rampFrames);
+ if(previous.unmask!=s.unmask)state->unmask.set(s.unmask,state->rampFrames);return true;
 }
 bool PlateReverb::process(std::span<const float> left,std::span<const float> right,std::span<float> outLeft,std::span<float> outRight) noexcept {
  if(left.size()!=right.size()||left.size()!=outLeft.size()||left.size()!=outRight.size())return false;

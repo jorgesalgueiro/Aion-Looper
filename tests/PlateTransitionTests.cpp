@@ -87,8 +87,41 @@ static void run(std::string_view mode,double rate,unsigned block){
   check(a==c&&b==d&&!heap,"reset cancels ramps without heap work or stale audio");
  }
 }
+static void unmaskRun(double rate,unsigned block){
+ // The carver is after the tank, so both references share identical tank
+ // history. A 20 ms Unmask ramp must not step the wet output, must converge to
+ // the static carved tail (0->1), and must settle bit-exactly to the uncarved
+ // path once the carver is bypassed (1->0).
+ const auto ramp=static_cast<std::size_t>(std::ceil(.02*rate));
+ const auto warm=static_cast<std::size_t>(rate*.25),settle=static_cast<std::size_t>(rate*.5);
+ const auto frames=warm+ramp+settle+ramp+settle+block;
+ std::vector<float> l(frames),r(frames);
+ for(std::size_t n=0;n<frames;++n){l[n]=float(.2*std::sin(.071*double(n))+.06);r[n]=float(.14*std::cos(.043*double(n))-.03);}
+ aion::PlateSettings closedS;closedS.enabled=true;closedS.mix=.55f;closedS.decay=3.f;closedS.unmask=0.f;
+ auto openS=closedS;openS.unmask=1.f;
+ aion::PlateReverb actual,open,closed;check(actual.prepare(rate,closedS)&&open.prepare(rate,openS)&&closed.prepare(rate,closedS),"prepare unmask transition pair");
+ std::size_t event1=warm,event2=warm+ramp+settle;
+ double maxStep=0;float previous=0;bool havePrevious=false;
+ for(std::size_t n=0;n<frames;){
+  if(n==event1){auto s=closedS;s.unmask=1;watched=true;check(actual.set(s),"unmask up accepted");watched=false;check(actual.settings().unmask==1,"requested unmask is immediate");}
+  if(n==event2){auto s=closedS;s.unmask=0;watched=true;check(actual.set(s),"unmask down accepted");watched=false;check(actual.settings().unmask==0,"requested unmask down is immediate");}
+  const auto next=n<event1?event1:n<event2?event2:frames;
+  auto count=std::min<std::size_t>(block,frames-n);count=std::min(count,next-n);if((n%7)==0)count=std::min<std::size_t>(count,1);
+  const auto a=std::span(l).subspan(n,count),b=std::span(r).subspan(n,count);
+  std::array<float,128> ao{},bo{},oo{},po{},co{},do_{};
+  watched=true;check(actual.process(a,b,std::span(ao).first(count),std::span(bo).first(count))&&open.process(a,b,std::span(oo).first(count),std::span(po).first(count))&&closed.process(a,b,std::span(co).first(count),std::span(do_).first(count)),"unmask transition blocks");watched=false;check(!heap,"unmask transition has zero callback heap");
+  for(unsigned i=0;i<count;++i){const float value=ao[i];if(havePrevious){const double step=std::abs(double(value)-double(previous));if(n+i>event1&&n+i<event1+ramp+2)maxStep=std::max(maxStep,step);if(n+i>event2&&n+i<event2+ramp+2)maxStep=std::max(maxStep,step);}previous=value;havePrevious=true;
+   if(n+i>=event1+ramp+static_cast<std::size_t>(rate*.3)&&n+i<event2)check(std::abs(double(ao[i])-double(oo[i]))<2e-4,"settled unmask matches static carved tail");
+   if(n+i>=event2+ramp+static_cast<std::size_t>(rate*.2))check(std::abs(double(ao[i])-double(co[i]))<1e-6,"settled unmask bypass is bit-exact uncarved");
+  }
+  n+=count;
+ }
+ check(maxStep<.05,"unmask edit has no audible sample step");
+ std::cout<<"PASS plate unmask transition: 20ms carver ramp, no sample step, static-tail/bypass convergence at "<<block<<" / "<<rate<<" Hz\n";
+}
 int main(int argc,char** argv){check(argc==3,"MODE BLOCK required");const std::string_view mode=argv[1];const auto block=static_cast<unsigned>(std::atoi(argv[2]));
- check((mode=="mix"||mode=="enable"||mode=="recovery")&&(block==64||block==128),"valid mode and block");
+ check((mode=="mix"||mode=="enable"||mode=="recovery"||mode=="unmask")&&(block==64||block==128),"valid mode and block");
+ if(mode=="unmask"){for(double rate:{8000.,48000.,384000.})unmaskRun(rate,block);return 0;}
  for(double rate:{8000.,48000.,384000.})run(mode,rate,block);
  std::cout<<"PASS plate "<<mode<<": independent stereo PCM ramps, rapid/repeated edits, exact dry, reset and zero callback heap at "<<block<<" / 8,48,384 kHz\n";
 }

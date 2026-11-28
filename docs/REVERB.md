@@ -1846,6 +1846,25 @@ ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build
 ```
 
 Prior actual UI and Oxygen/E2x2 listening evidence is retained, not claimed rerun
-for this coefficient change. Unmask, per-engine preset/legacy B/V compatibility,
-new physical listening, device/DAW and Linux WebKit remain separate. No new
+for this coefficient change. Per-engine preset/legacy B/V compatibility, new
+physical listening, device/DAW and Linux WebKit remain separate. No new
 dependency, reused code, preserved-asset edit, package or push.
+
+### Machine Unmask transition — 28 November 2026
+
+Unmask changed the carver depth in one step and switched the eight peaking filters
+on/off abruptly at zero. Unmask now advances through a 20 ms sample-counted ramp;
+the 32-sample carver coefficient update uses the current ramped amount. A settled
+zero clears the peaking/analysis state and bypasses the carver; a later rise
+starts from identity, so 0->active has no filter-state step. Requested settings
+and receipts remain immediate, repeated targets do not restart the ramp, and the
+static analysis/envelope coefficients are still prepared once. No control, preset,
+ID, state, command or MIDI route changed.
+
+Windows core: new `plate_transition_unmask` 64/128 at 8/48/384 kHz passes
+(independent stereo PCM; no sample step across either edit; after the up-ramp the
+tail matches a statically carved reference within 2e-4; after the down-ramp it is
+bit-exact to the uncarved path within 1e-6; zero callback heap). Existing Mix,
+enable/recovery, musical, safety, coefficient and pre-delay cases pass, and the
+production Machine command/MIDI/v2 state case passes at 64/128. Linux and
+sanitizer results are recorded after the committed sync.

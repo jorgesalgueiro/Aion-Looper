@@ -11,6 +11,18 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Machine Unmask transition — 28 November 2026
+
+Unmask previously stepped the carver depth and switched its eight peaking filters
+at zero. It now ramps over 20 ms; the carver coefficient update uses the ramped
+amount, a settled zero clears analysis/filter state and bypasses, and re-enable
+starts from identity. Requested settings/receipts stay immediate and repeated
+targets do not restart the ramp. `plate_transition_unmask` passes 64/128 at
+8/48/384 kHz with no sample step and static-tail/bypass convergence; existing
+plate Mix/enable/recovery/musical/safety/coefficient/pre-delay and production
+Machine 64/128 cases pass. Next: per-engine preset/legacy B/V compatibility.
+Linux/sanitizer results are recorded after the sync.
+
 ### Machine Decay/Damping/Low Cut transitions — 28 November 2026
 
 Continued at `32a6bf3`. Eight new 64/128 cases reproduced abrupt tank coefficient
