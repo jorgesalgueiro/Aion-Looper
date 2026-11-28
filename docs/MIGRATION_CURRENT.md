@@ -19,8 +19,17 @@ them. Added failing-then-fixed dry/reset/rate/DEL/numerical/Haunt/STOP regressio
 pinned credited 0BSD Signalsmith Hilbert, and connected K4/K5 commands, exact
 LoopDusks v1, coordinated restore, CLI, original-style panel and MIDI v11 append
 159–166 with older schemas retained. Windows production/CLI/joint/MIDI PCM and
-real WebView2 64/128 checks pass for the recorded scope. Linux/sanitizer and final
-diff verification are in progress; do not label the whole application release-ready.
+real WebView2 64/128 checks pass for the recorded scope. Linux Standalone links;
+affected core/frontend/production/CLI 18/18 pass (14.34s), plus joint owner 64/128
+passes. Core-only Debug ASan/UBSan/leak 14/14 pass (25.74s), no added suppressions.
+Full-queue K rejection/intent rollback and failed-load MIDI fencing pass in both
+production platforms. Remaining: listening/physical controllers, Linux WebKit K
+interaction and broader release checks. Do not label the application release-ready.
+Current-schema test assertions advance to v11; v1–v10 loading is retained/expanded,
+never replaced by v11-only tests. Additional retained controller suites pass:
+Windows 3/3 (34.77s) plus B 64/128; Linux 5/5 (37.79s). Next implementation follows remaining reference
+loop FX order after K (Z/G), with Wet SAVE/project import and other unported flows
+still separately tracked. Do not restart K0–K5 or broaden CPU tuning here.
 Preserved reference/resources/ui/output assets are untouched. No package/push.
 
 ### Native Reverb software-scope closeout: numerical protection — 28 November 2026

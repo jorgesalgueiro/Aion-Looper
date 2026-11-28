@@ -908,6 +908,8 @@ install(FILES resources/ui/LICENSE DESTINATION ${notice_dir} RENAME Ascii-Looper
 install(FILES third_party/notices/WebAudio-Compressor-BSD.txt third_party/notices/Chromium-BSD.txt third_party/notices/AMD-Compressor-Log10-BSD.txt third_party/notices/WebAudio-Resampling-BSD.txt DESTINATION ${notice_dir})
 install(FILES third_party/audiofft/COPYING.txt DESTINATION ${notice_dir} RENAME AudioFFT-MIT.txt)
 install(FILES third_party/notices/AudioFFT-Ooura.txt DESTINATION ${notice_dir})
+install(FILES third_party/notices/Signalsmith-Hilbert-0BSD.txt DESTINATION ${notice_dir})
+install(FILES third_party/notices/Signalsmith-Hilbert-0BSD.txt DESTINATION ${notice_dir})
 install(FILES "${juce_SOURCE_DIR}/LICENSE.md" DESTINATION ${notice_dir} RENAME JUCE-LICENSE.md)
 if(AION_BUILD_CLAP)
     install(FILES "${clap_juce_extensions_SOURCE_DIR}/LICENSE.md" DESTINATION ${notice_dir} RENAME CLAP-extension-LICENSE.txt)

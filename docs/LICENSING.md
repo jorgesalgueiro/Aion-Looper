@@ -37,6 +37,11 @@ Primary sources:
   compatible separation before claiming the combined application is cleared.
   The user's selection above does not authorize relicensing anyone else's work.
 - CLAP extensions are upstream MIT-licensed; retain their notices.
+- K / Dusk reuses Signalsmith Audio / Geraint Luff's unmodified 0BSD Hilbert IIR,
+  pinned at `9e42e09714c8215d51eaa1b52a3d54ae8dd2a3a3`. Source, hashes and
+  upstream LICENSE/README/SUPPORT remain in third_party/signalsmith-hilbert.
+  CMake install and the preview-package helper include the complete 0BSD notice;
+  CREDITS.md names the author, role and Aion's separate integration code.
 - The internal convolution kernel reuses unmodified AudioFFT from pinned
   FFTConvolver commit `f2cdeb04c42141d2caec19ca4f137398b2a76b85` under MIT.
   Its portable Ooura implementation has an additional author permission and

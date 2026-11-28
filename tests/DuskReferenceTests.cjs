@@ -5,6 +5,12 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const path=require('node:path');
 const source=path.resolve(__dirname,'../.reference/Ascii-Looper/Modules/effects.js');
 const text=fs.readFileSync(source,'utf8');
+// Reused kernel bytes/notices remain pinned, including cross-platform checkout.
+const vendor=path.resolve(__dirname,'../third_party/signalsmith-hilbert'),provenance=JSON.parse(fs.readFileSync(path.join(vendor,'PROVENANCE.json'),'utf8'));
+for(const file of provenance.files)assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(vendor,file.file))).digest('hex').toUpperCase(),file.Hash);
+const notice='third_party/notices/Signalsmith-Hilbert-0BSD.txt',root=path.resolve(__dirname,'..');
+assert.deepEqual(fs.readFileSync(path.join(root,notice)),fs.readFileSync(path.join(vendor,'LICENSE.txt')));
+for(const manifest of ['CMakeLists.txt','tools/PackageStandalone.ps1'])assert(fs.readFileSync(path.join(root,manifest),'utf8').includes(notice),'upstream notice is included in '+manifest);
 const presetMatch=text.match(/const DUSK_PRESETS = (\{[\s\S]*?\n\});/);
 assert(presetMatch,'DUSK_PRESETS block');
 const presets=vm.runInNewContext('('+presetMatch[1]+')',{});
