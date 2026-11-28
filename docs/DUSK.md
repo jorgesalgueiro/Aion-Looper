@@ -88,5 +88,12 @@ Presets store exact values, including fractional pan speeds:
   zero callback heap, deterministic block partitions, Haunt ratios above,
   neutral/live pan, bypass and reset; preparation reservation covers the
   allocations. Grain scheduling is bounded to eight voices and a 128-sample
-  virtual quantum. K3+ chain/state/command/GUI/MIDI integration is **not yet
-  connected**; this is a core DSP slice, not a shipped K panel.
+  virtual quantum.
+- K3 core chain stage: `dusk_engine_contract` passes; a real Engine loop
+  captured/played through a `K` SignalChain stage produces finite stereo PCM
+  (peak 0.0549) and differs from the same loop with K disabled (max diff 0.1238).
+  `LoopBank` owns live per-track `Dusk`, validates epoch/request, applies full
+  settings and ticks the user-ordered chain; clear/reset are connected.
+- K4/K5 are **not connected**: no native K state bank/coordinated restore, no
+  Processor/CLI `dusk` command or snapshot, no K panel, and no MIDI IDs
+  159–166/schema migration. There is no user-visible K yet.

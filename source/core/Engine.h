@@ -57,6 +57,9 @@ struct LoopCommand {
     std::uint64_t delayClearEpoch=0,delaySettingsRevision=0,delayTransaction=0;
     ReverbSettings reverb{};
     std::uint64_t reverbClearEpoch=0,reverbSettingsRevision=0,reverbTransaction=0;
+    DuskSettings dusk{};
+    std::uint64_t duskClearEpoch=0;
+    bool duskCheckEpoch=true,duskMidi=false;
 };
 struct WaveformEvent {std::uint32_t generation=0,track=0;std::uint64_t id=0;std::array<float,LoopBank::waveformWidth> peaks{};};
 struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;};

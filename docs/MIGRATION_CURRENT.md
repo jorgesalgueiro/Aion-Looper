@@ -97,9 +97,11 @@ Windows: `dusk_settings_contract`, `js_dusk_reference` and `dusk_dsp_contract`
 pass; the DSP test covers 8/48/384 kHz at 64/128, zero callback heap, 1/64/128/
 irregular partition equality, finite extremes, measured Haunt image rejection
 39.16/39.23/39.69 dB at 44.1/48/96 kHz, neutral/live pan, bypass and reset.
-Linux passes the same three K core cases 3/3 (0.84 s). K3–K6 (LoopBank/Engine chain stage, native
-state/coordinated restore, GUI/CLI, MIDI IDs 159–166 and final integration) are
-**not connected yet**; this checkpoint is the core DSP slice, not a shipped panel.
+Linux passes the same three K core cases 3/3 (0.84 s). K3 core chain stage is
+connected in `LoopBank`/Engine (`dusk_engine_contract`: finite stereo PCM through
+a `K` chain stage, peak 0.0549, max diff 0.1238 versus disabled). K4/K5 (native
+state/coordinated restore, Processor/CLI, GUI, MIDI 159–166) are **not connected**;
+this is not a shipped K panel.
 
 ### Per-engine preset identity and state v3 — 28 November 2026
 

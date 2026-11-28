@@ -44,6 +44,7 @@ void LoopBank::prepare(std::uint32_t frames,std::uint32_t fadeFrames,double samp
     (void)arpStorage->prepareStopped(rate);
     (void)delayStorage->prepareStopped(rate);
     (void)reverbStorage->prepareStopped(rate);
+    for(unsigned id=0;id<trackCount;++id)(void)(*dusks)[id].prepare(rate,DuskSettings{},0x9e3779b9u+id);
     resetTimeline();previousInput=olderInput={};
     owned.reserve(128);stopping.store(false,std::memory_order_release);
     worker=std::thread([this]{workerLoop();});
@@ -464,6 +465,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     else {cancelDelay(id);delayStorage->clear(id);}
     if(preserveArp)resetReverb(id);
     else {cancelReverb(id);reverbStorage->clear(id);}
+    (*dusks)[id].reset();
     (*meterWindows)[id].reset();meterGraphTickets[id]=meterImmediateTickets[id]=0;meterGraphFrames[id]=0;
     meterPanicKnown[id]=false;
     meterQueuedIds[id]=meterQueuedBufferIds[id]=0;
@@ -1105,6 +1107,7 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             else if(code=='A')equalized=tickArp(id,equalized,eqSource);
             else if(code=='D'){if(delayStorage->hasOwner(id))equalized=tickDelay(id,equalized,eqSource);}
             else if(code=='B'){if(reverbStorage->hasOwner(id))equalized=tickReverb(id,equalized,eqSource);}
+            else if(code=='K')equalized=tickDusk(id,equalized);
             // Keep the first preparation after clear/cancel. Only skip a
             // prepared processor whose own tick is an exact, stateless bypass.
             else if(code=='T'){if(!driveBank.prepared||!driveBank.filters[0].isBypassed())equalized=tickDrive(id,0,equalized,eqSource);}

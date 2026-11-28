@@ -19,12 +19,13 @@
 #include "core/SignalChain.h"
 #include "core/Drive.h"
 #include "core/ArpRenderSettings.h"
+#include "core/Dusk.h"
 
 namespace aion {
 // Application queues wait for explicit source creation; direct DSP clients may schedule at the grid.
 enum class QueuedStartMode { sampleGrid, messageCallback };
 enum class LoopState : std::uint8_t { empty, recording, playing, stopped, overdubbing, substituting, finalizing, multiplying, armed, queued, stopping };
-enum class LoopAction : std::uint8_t { record, finish, play, stop, overdub, substitute, clear, stopAll, volume, feedback, mute, clearAll, solo, retrigger, pan, speed, normalize, reverse, undo, redo, undoGlobal, redoGlobal, multiply, stopImmediate, startDelay, applyStart, quantizeStart, nudgeStart, stutterStart, stutterStop, merge, clearMergedSource, sourceRestart, meterGraphStart, meterQueuedWindowStart, meterQueuedWindowRequest, meterQueuedGraphRequest, equalizer, compressor, signalChain, arpDelay, drive, delay, delayBank, reverb, reverbBank }; // Append-only. Source/reset primitives remain core-only.
+enum class LoopAction : std::uint8_t { record, finish, play, stop, overdub, substitute, clear, stopAll, volume, feedback, mute, clearAll, solo, retrigger, pan, speed, normalize, reverse, undo, redo, undoGlobal, redoGlobal, multiply, stopImmediate, startDelay, applyStart, quantizeStart, nudgeStart, stutterStart, stutterStop, merge, clearMergedSource, sourceRestart, meterGraphStart, meterQueuedWindowStart, meterQueuedWindowRequest, meterQueuedGraphRequest, equalizer, compressor, signalChain, arpDelay, drive, delay, delayBank, reverb, reverbBank, dusk }; // Append-only. Source/reset primitives remain core-only.
 constexpr bool isMeterCommand(LoopAction action) noexcept {return action==LoopAction::meterGraphStart||action==LoopAction::meterQueuedWindowStart||action==LoopAction::meterQueuedWindowRequest||action==LoopAction::meterQueuedGraphRequest;}
 struct Stereo { float left = 0, right = 0; };
 struct LoopView {
@@ -64,6 +65,9 @@ struct LoopView {
     std::uint64_t reverbSettingsRevision=0;
     std::uint32_t reverbRequest=0;
     bool reverbTransitioning=false; // Audio-owned readiness only; never persisted.
+    DuskSettings dusk{};
+    std::uint64_t duskSettingsRevision=0;
+    std::uint32_t duskRequest=0;
 };
 // Audio owns capture blocks/state; the worker borrows pinned takes and owns immutable clips.
 // Capture storage is allocated in prepare; clip allocation/deletion stays off the callback.
@@ -97,6 +101,12 @@ public:
     bool requestReverb(unsigned,const ReverbSettings&,std::uint64_t clearEpoch,std::uint64_t revision,std::uint32_t request,std::uint32_t seed=0) noexcept;
     bool setReverb(unsigned,const ReverbSettings&,std::uint64_t clearEpoch,std::uint64_t revision,std::uint32_t request,bool midi=false) noexcept;
     void cancelReverb(unsigned) noexcept;
+    // K is live/scalar: no prepared replacement is needed. The audio owner
+    // validates epoch/request, applies the full settings atomically and bumps
+    // the per-track revision.
+    bool setDusk(unsigned,const DuskSettings&,std::uint32_t request,std::uint64_t clearEpoch=0,bool checkEpoch=true,bool midi=false) noexcept;
+    void resetDusk(unsigned) noexcept;
+    const Dusk* duskOwner(unsigned id) const noexcept {return id<trackCount?&(*dusks)[id]:nullptr;}
     ReverbStorage::View reverbStorageView(unsigned id) const noexcept {return reverbStorage->view(id);}
     // All-or-nothing coordinated B restore across all twenty tracks. Product
     // state/GUI/CLI remain gated; this is the internal transaction used by them.
@@ -516,6 +526,8 @@ private:
     struct TrackDrives {std::array<Drive,3> filters{};bool prepared=false;};
     std::unique_ptr<std::array<TrackDrives,trackCount>> drives=std::make_unique<std::array<TrackDrives,trackCount>>();
     Stereo tickDrive(unsigned,unsigned,Stereo,bool sourceActive)noexcept;
+    std::unique_ptr<std::array<Dusk,trackCount>> dusks=std::make_unique<std::array<Dusk,trackCount>>();
+    Stereo tickDusk(unsigned,Stereo)noexcept;
     std::array<std::uint16_t, maxBlocks> freeBlocks{};
     std::vector<float> audio;
     std::uint32_t totalBlocks = 0, freeCount = 0, fadeLength = 240;
