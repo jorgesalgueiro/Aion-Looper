@@ -152,7 +152,7 @@ struct PlateReverb::State {
   const float dryM=(inL+inR)*.5f;
   const double unmaskNow=unmask.next();
   const bool carver=unmaskNow>0.||unmask.remaining||settings.unmask>0.f;
-  if(carver)for(unsigned b=0;b<bandCount;++b)if(bandActive[b]){const float v=std::abs(analysis[b].process(dryM));env[b]=v>env[b]?attCoef*env[b]+(1-attCoef)*v:relCoef*env[b]+(1-relCoef)*v;}
+  if(carver){for(unsigned b=0;b<bandCount;++b)if(bandActive[b]){const float v=std::abs(analysis[b].process(dryM));env[b]=v>env[b]?attCoef*env[b]+(1-attCoef)*v:relCoef*env[b]+(1-relCoef)*v;}}
   else if(carverActive){for(auto& p:peaks)p.clear();for(auto& a:analysis)a.clear();env={};}
   // Input diffusion then pre-delay.
   float xL=allpass(0,0,inL),xR=allpass(1,0,inR);xL=allpass(0,1,xL);xR=allpass(1,1,xR);
@@ -205,7 +205,8 @@ bool PlateReverb::set(const PlateSettings& s) noexcept {
  const auto previous=state->settings;state->settings=s;state->setCoefficients(&previous);
  if(state->asleep&&s.enabled){state->clear();state->enable.reset(0);state->asleep=false;}
  state->mix.set(s.mix,state->rampFrames);state->enable.set(s.enabled?1.:0.,state->rampFrames);
- if(previous.unmask!=s.unmask)state->unmask.set(s.unmask,state->rampFrames);return true;
+ if(previous.unmask!=s.unmask)state->unmask.set(s.unmask,state->rampFrames);
+ return true;
 }
 bool PlateReverb::process(std::span<const float> left,std::span<const float> right,std::span<float> outLeft,std::span<float> outRight) noexcept {
  if(left.size()!=right.size()||left.size()!=outLeft.size()||left.size()!=outRight.size())return false;

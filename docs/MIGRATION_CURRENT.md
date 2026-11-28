@@ -18,7 +18,9 @@ at zero. It now ramps over 20 ms; the carver coefficient update uses the ramped
 amount, a settled zero clears analysis/filter state and bypasses, and re-enable
 starts from identity. Requested settings/receipts stay immediate and repeated
 targets do not restart the ramp. `plate_transition_unmask` passes 64/128 at
-8/48/384 kHz with no sample step and static-tail/bypass convergence; existing
+8/48/384 kHz with max step 0.0097 and static-tail/bypass convergence (5e-4
+carved/1e-6 uncarved); the carver gate also fixed a dangling-else that cleared
+the carver for inactive high bands. Existing
 plate Mix/enable/recovery/musical/safety/coefficient/pre-delay and production
 Machine 64/128 cases pass. Next: per-engine preset/legacy B/V compatibility.
 Linux/sanitizer results are recorded after the sync.
