@@ -12,7 +12,7 @@ B stage. This is not complete Ascii-Looper project conversion or release accepta
 | DSP, worker ownership and editable routing | Both engines connected, bounded prepared adoption/retirement, stereo musical/PCM/OOM/reset tests; all Machine live controls have validated ramps/crossfades |
 | GUI, running-app CLI and MIDI | Connected shared processor, selected-loop six-control Learn, same-block/offset PCM, documented actual WebView2 checks; prior Oxygen/E2x2 evidence retains its stated limits |
 | Native sessions and presets | v3 keeps both engines' settings/identities; v1/v2 migrate only recorded identities; engine switch and selected-engine Reset retain the inactive bank; malformed state rejects atomically |
-| Numerical audio safety | Final Machine guard repair and public extreme-input/recovery oracle below; cross-platform verification recorded after execution |
+| Numerical audio safety | Machine guard and exact public extreme-input/recovery oracle pass on Windows/Linux and under core-only ASan/UBSan/leak checks; details below |
 | Legacy browser B/V projects | Not imported. Independent settings, enable flags and B+V order require the future lossless project-import workflow; no guessing/collapse or new placeholder command |
 | Release/hardware/platform gates | Prior physical evidence is limited; broader devices, Linux WebKit, full-project/wet export, deferred wrappers, stress and licensing/release checks remain separate |
 
@@ -47,7 +47,11 @@ The final strengthened two-channel no-reset recovery cases pass 2/2 (0.68s,
 build/plate-numerical-final-windows.txt); unchanged passing cases were not repeated
 for that test-only addition. Production Machine command/MIDI/enabled native state
 restore 2/2 passes (0.53s, build/plate-numerical-native-windows.txt); Standalone
-Release links. Linux/sanitizer results are recorded after execution. Previous
+Release links. Source `c20fe3f`: native WSL Linux passes all 26 affected
+DSP/production cases (8.27s, build/plate-numerical-linux.txt) and links
+Standalone. Core-only Debug ASan/UBSan/leak passes all 24 core cases (138.86s,
+build/plate-numerical-sanitized.txt) without reported errors or added suppressions.
+The instrumented cache flags were verified and retained. Previous
 actual UI and Oxygen/E2x2 evidence remains scoped and is not claimed rerun.
 
 This closes the identified native Machine DSP/state integration repairs, while
@@ -55,7 +59,35 @@ retaining the implementation/acceptance distinctions in the table above. It does
 not implement browser project import or collapse independently ordered B/V
 stages. Remaining browser conversion belongs to lossless project persistence;
 full-workspace/wet exports, other loop FX and release/platform acceptance remain
-separate work. Broad CPU tuning remains deferred by the owner.
+separate work. Next loop feature is K / Dusk in the unchanged reference chain;
+do not discard or reinterpret V while the project importer is pending. Broad
+CPU tuning remains deferred by the owner.
+
+Reproducible affected-target checks (existing configured caches; configuration
+needed only for the new CMake test target):
+
+```powershell
+cmake -S . -B build/windows-core
+cmake --build build/windows-core --config Release --target aion_plate_numerical_tests aion_plate_coefficient_tests aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 4
+ctest --test-dir build/windows-core -C Release -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract)$' --output-on-failure --no-tests=error
+cmake --build build/windows --config Release --target AionLooper_Standalone aion_plate_engine_processor_tests --parallel 4
+ctest --test-dir build/windows -C Release -R '^native_plate_engine_(64|128)$' --output-on-failure --no-tests=error
+```
+
+After local commit and SetupWslWorkspace sync, in the native Linux root:
+
+```sh
+cmake -S . -B build/linux
+cmake --build build/linux --target AionLooper_Standalone aion_plate_engine_processor_tests aion_plate_numerical_tests aion_plate_coefficient_tests aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 2
+ctest --test-dir build/linux -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract|native_plate_engine_(64|128))$' --output-on-failure --no-tests=error
+cmake -S . -B build/drive-sanitized
+cmake --build build/drive-sanitized --target aion_plate_numerical_tests aion_plate_coefficient_tests aion_plate_predelay_tests aion_plate_transition_tests aion_plate_reverb_tests aion_plate_safety_tests aion_reverb_storage_tests aion_reverb_midi_audio_tests --parallel 2
+ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/drive-sanitized -R '^(plate_.*|reverb_storage_contract|reverb_midi_audio_contract)$' --output-on-failure --no-tests=error
+```
+
+The sanitizer configuration remains core-only/plugin-OFF Debug, address+undefined,
+frame pointers and matching linker flags. No new suppression or test-tolerance
+adjustment; test wall times do not measure callback deadlines or device latency.
 
 ## Owner-approved unified Reverb direction — 24 November 2026
 

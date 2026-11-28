@@ -30,7 +30,11 @@ affected DSP 24/24 passes (10.81s), retaining all musical, transition, ownership
 OOM and MIDI PCM cases/tolerances, with zero tracked callback heap work.
 Final strengthened no-reset recovery 2/2 passes (0.68s); Windows production
 command/MIDI/enabled state restore 2/2 passes (0.53s), and Standalone links.
-Linux/sanitizer verification is recorded in REVERB.md after execution.
+Source `c20fe3f`: Linux affected DSP/production 26/26 passes (8.27s), and
+core-only Debug ASan/UBSan/leak 24/24 passes (138.86s), without reported errors
+or added suppressions. Both Standalone Release targets link. Exact commands and
+scoped completion evidence are in REVERB.md. No newly failed acceptance remains
+for this native software slice; the separate project/release gaps below remain.
 
 README/PARITY now describe the connected B product scope. Native B GUI/CLI/MIDI,
 DSP and native state functionality is implemented; legacy browser-project import
@@ -38,9 +42,10 @@ is a separate unimplemented project workflow, including preserving independent
 B+V settings/order. No browser conversion or release-ready claim is implied.
 Prior actual UI and Oxygen/E2x2 evidence is reused for its documented scope, not
 rerun/expanded. No preserved UI/reference, output assets, dependency, ID, notice
-or state-version changes. No package/push. Next: legacy project-import design/
-lossless B/V ownership, then the remaining unported loop effects; broader
-hardware/Linux WebKit/release checks stay explicit, and broad CPU work deferred.
+or state-version changes. No package/push. Next loop feature: K / Dusk, followed
+by remaining FX in reference order. Legacy B/V ownership/conversion stays on
+the lossless project-import backlog; broader hardware/Linux WebKit/release
+checks stay explicit, and broad CPU work remains deferred.
 
 ### DeepSeek audit: Unmask reactivation and retained Reverb banks — 28 November 2026
 
