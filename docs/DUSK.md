@@ -1,8 +1,53 @@
 # K / Dusk implementation contract
 
-Baseline: `f07cfd0` (28 November 2026), before this assignment. K is the
-unchanged reference `DuskProcessor` worklet plus `_createDusk`'s serial
-autopanner, not a renamed plate/octave shifter.
+Baseline: `f07cfd0` (28 November 2026), before this assignment. K retains the
+reference `DuskProcessor` controls, tank/grain character and serial autopanner;
+it is not a renamed plate/octave shifter. Native quality repairs below intentionally
+change DSP arithmetic; unchanged-JS control/preset coverage is not browser PCM parity.
+
+## Connected audit — 28 November 2026
+
+Incoming `cddd643` contained K0–K3 only. Seven added audit cases all failed before
+repair: centered dry stereo lost level; reset scanned history; decay feedback
+ignored scaled tap duration; DEL left DSP enabled; extreme inputs overflowed;
+200 Hz Haunt image rejection was only 4.13 dB; STOP leaked K tails.
+The repaired component uses lazy valid-history bounds, sample-rate-aware decay,
+stable cached feedback coefficients, bounded input/output, correct stereo pan,
+source gating and crossfaded dry/mono, pan-zero and Haunt transitions.
+
+K4/K5 are now connected: `dusk` commands/snapshots, exact `LoopDusks` v1 state,
+coordinated atomic effects restore, external CLI, main/LIVE toggles, eight sliders,
+eight presets/Reset, tagged exact bridge JSON and MIDI targets 159–166. MIDI v11
+retains v1–v10 counts; missing K state defaults disabled. Partial control masks
+preserve unrelated concurrent MIDI edits. Failed restore keeps prior native
+audio/retained intent and fences K MIDI until explicit recovery.
+
+Windows executed: core/reference/audit cases; production commands and external
+Python CLI at 64/128; all eight mapped and provisional-Learn controls against
+scheduled stereo PCM (<=1e-6) at 8/48 kHz and 64/128, zero tracked callback heap;
+joint all-effects OOM/clear/supersession/prepare/closed-editor Timer tests extended
+with K; actual WebView2 trusted eight sliders, presets/reset, exact bridge, all
+eight MIDI learns, reload and LIVE toggles at 64/128. Existing B MIDI and frontend/
+bridge cases retained. Linux and sanitizer results are recorded below when run.
+
+Reproduce using the existing configured caches:
+```
+cmake --build build/windows-core --config Release --target aion_dusk_audit_tests aion_dusk_tests aion_dusk_engine_tests aion_dusk_midi_audio_tests aion_dusk_settings_tests
+ctest --test-dir build/windows-core -C Release -R "^(dusk_.*|js_dusk_reference|native_frontend_commands|native_bridge_lifecycle)$" --output-on-failure
+cmake --build build/windows --config Release --target AionLooper_Standalone aion_dusk_processor_tests aion_joint_effects_processor_tests aion_mouse_host
+build/windows/Release/aion_dusk_processor_tests.exe 64
+build/windows/Release/aion_dusk_processor_tests.exe 128
+build/windows/Release/aion_joint_effects_processor_tests.exe 64
+build/windows/Release/aion_joint_effects_processor_tests.exe 128
+pwsh -File tools/TestDuskUi.ps1
+python tools/aion.py instances
+python tools/aion.py --instance INSTANCE dusk 1 preset --preset ghost-choir
+python tools/aion.py --instance INSTANCE dusk 1 on
+python tools/aion.py --instance INSTANCE dusk 1 set --parameter haunt --value 250
+```
+CLI track arguments are 1-based; bridge/native IDs remain 0-based. No wrapper,
+physical MIDI device, driver latency, listening audition or release acceptance
+is implied. Reference and preserved UI resources are unchanged; no package/push.
 
 ## Controls and presets
 
@@ -43,8 +88,9 @@ Presets store exact values, including fractional pan speeds:
   within 1e-6 across 1/64/128/irregular partitions.
 - Haunt: at least 30 dB rejection of the unwanted image in 200 Hz–8 kHz interior
   bands at 44.1/48/96 kHz, with DC/Nyquist-adjacent bins excluded and documented.
-  Measured at 1 kHz input / 300 Hz shift: **39.16 dB @44.1k, 39.23 dB @48k,
-  39.69 dB @96k**.
+  The initial FIR measurements at 1 kHz (39 dB) failed to establish this band:
+  the audit found 4.13 dB at 200 Hz. The replacement IIR passes the expanded
+  direct image test at 200/1000/8000 Hz for all three declared rates.
 - Tank feedback strictly bounded; finite output for extreme/non-finite input;
   no hidden NaN/denormal propagation. Reset is fixed-work.
 - Compact per-line tank storage (max tap + guard), 3 s mono grain history,
@@ -55,9 +101,9 @@ Presets store exact values, including fractional pan speeds:
 
 ## Intentional native differences
 
-- The frequency shifter uses an original windowed Hilbert FIR (63 taps below
-  64 kHz, 127 taps above), delaying the real path by 31/63 samples rather than
-  copying the reference allpass coefficients. Exact phase rotation and periodic
+- The frequency shifter uses the credited pinned Signalsmith Hilbert IIR,
+  prepared outside processing, rather than the reference allpass coefficients.
+  Exact phase rotation and periodic
   normalization replace the small-angle oscillator; bounded rational saturation
   replaces the unbounded reference nonlinearity.
 - Grain lifetimes are scaled from the 48 kHz reference to the actual rate; a
@@ -71,14 +117,16 @@ Presets store exact values, including fractional pan speeds:
 
 ## Source / credit inventory
 
-- Reference behavior: project-owned Ascii-Looper `effects.js` / `loopTracks.js`
-  (AGPL-3.0-only), read-only.
-- The native phase splitter is an original windowed Hilbert FIR design; no
-  third-party source, coefficients or assets are reused. The reference's
-  comments naming Saike/Niemitalo/Hutchins are not relied on for permission.
+- Reference behavior: preserved Ascii-Looper `effects.js` / `loopTracks.js`,
+  read-only, with their GPL-2.0 notices and unresolved combined-distribution
+  permission checks retained (see LICENSING.md). Aion does not relicense them.
+- Native phase splitter: Signalsmith Audio / Geraint Luff, unmodified 0BSD
+  `hilbert-iir` revision `9e42e09714c8215d51eaa1b52a3d54ae8dd2a3a3`.
+  Source, hashes, LICENSE/README/SUPPORT are in third_party/signalsmith-hilbert;
+  full distribution notice is in third_party/notices. See CREDITS.md.
 - New files remain AGPL-3.0-only; no CLAP/VST3/LV2 work is included.
 
-## K0 baseline
+## Historical DeepSeek K0–K3 evidence (before this audit)
 
 - HEAD `f07cfd0`, clean except untracked assignment/output notes.
 - Reference files unchanged. No native K code existed before this assignment.
@@ -95,6 +143,6 @@ Presets store exact values, including fractional pan speeds:
   `LoopBank` owns live per-track `Dusk`, validates epoch/request, applies full
   settings and ticks the user-ordered chain; clear/reset are connected. Linux
   passes the four K core cases 4/4 (0.92 s).
-- K4/K5 are **not connected**: no native K state bank/coordinated restore, no
+- At that checkpoint K4/K5 were **not connected**: no native K state bank/coordinated restore, no
   Processor/CLI `dusk` command or snapshot, no K panel, and no MIDI IDs
-  159–166/schema migration. There is no user-visible K yet.
+  159–166/schema migration. The connected work above supersedes that limitation.

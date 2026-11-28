@@ -177,6 +177,12 @@ def main(argv=None):
     reverb.add_argument('--room', help='Original room name, e.g. cathedral')
     reverb.add_argument('--parameter', help='Original control name, e.g. mix or duration')
     reverb.add_argument('--value', type=strict_json, help='Numeric control value')
+    dusk = commands.add_parser('dusk', help='Per-loop Dusk on the running audio engine')
+    dusk.add_argument('track', type=track)
+    dusk.add_argument('action', choices=('get', 'on', 'off', 'toggle', 'reset', 'preset', 'set'))
+    dusk.add_argument('--preset', help='Dusk preset, e.g. ghost-choir')
+    dusk.add_argument('--parameter', choices=('time', 'grainMix', 'grainSize', 'haunt', 'shimmer', 'verbMix', 'panSpeed', 'panDepth'))
+    dusk.add_argument('--value', type=strict_json, help='Numeric control value')
     chain = commands.add_parser('chain', help='Per-loop effect order on the running audio engine (Q/C/A/T/O/F/D/B preview)')
     chain.add_argument('track', type=track)
     chain.add_argument('action', choices=('get', 'set', 'reset'))
@@ -236,11 +242,11 @@ def main(argv=None):
             request.update(action=args.action, value=args.value, expiresAt=int(time.time() * 1000) + 4000)
         else:
             request.update(waveformId=status['tracks'][args.track]['waveformId'], filename=args.filename)
-    elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'distortion', 'overdrive', 'fuzz'):
+    elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'distortion', 'overdrive', 'fuzz'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):
             return status
-        if args.command in ('arp', 'delay', 'reverb') and args.action != 'get':
+        if args.command in ('arp', 'delay', 'reverb', 'dusk') and args.action != 'get':
             generation, epoch = status['generation'], status['tracks'][args.track]['clearEpoch']
             deadline = time.monotonic() + 3
             while status['tracks'][args.track].get(args.command + 'Busy'):
@@ -252,7 +258,7 @@ def main(argv=None):
                     return status
                 if status.get('generation') != generation or status['tracks'][args.track]['clearEpoch'] != epoch:
                     return {'ok': False, 'applied': False, 'error': args.command + ' ownership changed before command admission'}
-        request = {'operation': {'eq': 'equalizer', 'comp': 'compressor', 'chain': 'signalChain', 'arp': 'arp', 'delay': 'delay', 'reverb': 'reverb', 'distortion': 'drive', 'overdrive': 'drive', 'fuzz': 'drive'}[args.command], 'track': args.track, 'generation': status['generation'],
+        request = {'operation': {'eq': 'equalizer', 'comp': 'compressor', 'chain': 'signalChain', 'arp': 'arp', 'delay': 'delay', 'reverb': 'reverb', 'dusk': 'dusk', 'distortion': 'drive', 'overdrive': 'drive', 'fuzz': 'drive'}[args.command], 'track': args.track, 'generation': status['generation'],
                    'action': args.action, 'expiresAt': int(time.time() * 1000) + 4000}
         if args.command in ('distortion', 'overdrive', 'fuzz'):
             request['effect'] = args.command
@@ -275,7 +281,7 @@ def main(argv=None):
         elif args.action == 'room' and args.command == 'reverb':
             request['room'] = args.room
         elif args.action == 'set':
-            if args.command in ('arp', 'delay', 'reverb'):
+            if args.command in ('arp', 'delay', 'reverb', 'dusk'):
                 request.update(parameter=args.parameter, value=args.value)
             else:
                 request['values'] = args.values
@@ -295,7 +301,7 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
-    if args.command in ('arp', 'delay', 'reverb') and reply.get('ok') and reply.get('queued'):
+    if args.command in ('arp', 'delay', 'reverb', 'dusk') and reply.get('ok') and reply.get('queued'):
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
             observed = invoke(endpoint, {'operation': 'snapshot'})

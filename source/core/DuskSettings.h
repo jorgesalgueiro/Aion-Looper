@@ -18,6 +18,7 @@ inline constexpr std::array<std::string_view,8> duskPresetNames{
  "default","shimmer-pad","ghost-choir","horror-drone",
  "glitch-verb","deep-space","eerie-whisper","frozen-texture"};
 constexpr DuskValues duskDefaults() noexcept {DuskValues v{};for(unsigned p=0;p<v.size();++p)v[p]=duskControls[p].initial;return v;}
+constexpr double duskMidiValue(unsigned p,unsigned cc) noexcept {return duskControls[p].minimum+(cc/127.0)*(duskControls[p].maximum-duskControls[p].minimum);}
 inline constexpr std::array<DuskValues,8> duskPresetValues{{
  {1500,.2,.5,0,0,.4,0,.8},
  {1400,0,.5,0,.7,.7,0,.8},
@@ -37,4 +38,5 @@ struct DuskSettings {
 bool validDuskSettings(const DuskSettings&) noexcept;
 bool setDuskControl(DuskSettings&,unsigned,double) noexcept;
 bool applyDuskPreset(DuskSettings&,unsigned) noexcept;
+bool patchDuskSettings(DuskSettings&,const DuskSettings&,std::uint16_t mask) noexcept;
 }

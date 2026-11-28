@@ -11,6 +11,18 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### K / Dusk connected audit — 28 November 2026
+
+Resume from docs/DUSK.md, not the historical B closeout below. Incoming DeepSeek
+K0–K3 had seven reproduced DSP/lifecycle defects; retained original tests missed
+them. Added failing-then-fixed dry/reset/rate/DEL/numerical/Haunt/STOP regressions,
+pinned credited 0BSD Signalsmith Hilbert, and connected K4/K5 commands, exact
+LoopDusks v1, coordinated restore, CLI, original-style panel and MIDI v11 append
+159–166 with older schemas retained. Windows production/CLI/joint/MIDI PCM and
+real WebView2 64/128 checks pass for the recorded scope. Linux/sanitizer and final
+diff verification are in progress; do not label the whole application release-ready.
+Preserved reference/resources/ui/output assets are untouched. No package/push.
+
 ### Native Reverb software-scope closeout: numerical protection — 28 November 2026
 
 At `871c918`, Machine live transitions, native per-engine presets/reset and

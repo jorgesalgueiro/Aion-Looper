@@ -44,7 +44,8 @@ void LoopBank::prepare(std::uint32_t frames,std::uint32_t fadeFrames,double samp
     (void)arpStorage->prepareStopped(rate);
     (void)delayStorage->prepareStopped(rate);
     (void)reverbStorage->prepareStopped(rate);
-    for(unsigned id=0;id<trackCount;++id)(void)(*dusks)[id].prepare(rate,DuskSettings{},0x9e3779b9u+id);
+    if(Dusk::preparationBytes(rate,DuskSettings{})>128u*1024u*1024u/trackCount)throw std::bad_alloc();
+    for(unsigned id=0;id<trackCount;++id)if(!(*dusks)[id].prepare(rate,DuskSettings{},0x9e3779b9u+id))throw std::bad_alloc();
     resetTimeline();previousInput=olderInput={};
     owned.reserve(128);stopping.store(false,std::memory_order_release);
     worker=std::thread([this]{workerLoop();});
@@ -428,12 +429,14 @@ void LoopBank::cancelArmed(Track& track) noexcept {
     const auto arp=track.info.arp;const auto arpRevision=track.info.arpSettingsRevision;const auto arpRequest=track.info.arpRequest;
     const auto delay=track.info.delay;const auto delayRevision=track.info.delaySettingsRevision;const auto delayRequest=track.info.delayRequest;
     const auto reverb=track.info.reverb;const auto reverbRevision=track.info.reverbSettingsRevision;const auto reverbRequest=track.info.reverbRequest;
+    const auto dusk=track.info.dusk;const auto duskRevision=track.info.duskSettingsRevision;const auto duskRequest=track.info.duskRequest;
     clear(track,true);track.info.signalChain=chain;track.info.chainRequest=chainRequest;track.info.equalizer=settings;track.info.eqRequest=request;
     track.info.compressor=compressor;track.info.compressorRequest=compressorRequest;
     track.info.drives=drive;track.info.driveRequest=driveRequest;
     track.info.arp=arp;track.info.arpSettingsRevision=arpRevision;track.info.arpRequest=arpRequest;
     track.info.delay=delay;track.info.delaySettingsRevision=delayRevision;track.info.delayRequest=delayRequest;
     track.info.reverb=reverb;track.info.reverbSettingsRevision=reverbRevision;track.info.reverbRequest=reverbRequest;
+    track.info.dusk=dusk;track.info.duskSettingsRevision=duskRevision;track.info.duskRequest=duskRequest;
 }
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     cancelArpBank();
@@ -465,6 +468,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     else {cancelDelay(id);delayStorage->clear(id);}
     if(preserveArp)resetReverb(id);
     else {cancelReverb(id);reverbStorage->clear(id);}
+    if(!preserveArp)(void)(*dusks)[id].set(DuskSettings{});
     (*dusks)[id].reset();
     (*meterWindows)[id].reset();meterGraphTickets[id]=meterImmediateTickets[id]=0;meterGraphFrames[id]=0;
     meterPanicKnown[id]=false;
@@ -488,6 +492,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
         resetDrives(next);
         resetDelay(next);
         resetReverb(next);
+        resetDusk(next);
         if(tracks[next].info.arp.enabled){cancelArpStorage(next);if(auto* graph=arpStorage->graph(next))(void)graph->reset(tracks[next].info.arp.seed,frame);}
         }return true;}
     if(action==LoopAction::clearAll){undoSize=redoSize=0;for(auto& track:tracks){++track.clearEpoch;clear(track);}return true;}
@@ -990,6 +995,7 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     if(settings.contains('A')&&!previous.contains('A')&&t.info.arp.enabled){if(auto* graph=arpStorage->graph(id))(void)graph->reset(t.info.arp.seed,frame);}
     if(settings.contains('D')&&!previous.contains('D'))resetDelay(id,true);
     if(settings.contains('B')&&!previous.contains('B'))resetReverb(id);
+    if(settings.contains('K')&&!previous.contains('K'))resetDusk(id);
     for(unsigned k=0;k<3;++k)if(settings.contains(driveCodes[k])&&!previous.contains(driveCodes[k])){
         auto& bank=(*drives)[id];(void)bank.filters[k].prepare(rate,static_cast<DriveKind>(k),t.info.drives[k]);
     }
@@ -1109,7 +1115,7 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             else if(code=='A')equalized=tickArp(id,equalized,eqSource);
             else if(code=='D'){if(delayStorage->hasOwner(id))equalized=tickDelay(id,equalized,eqSource);}
             else if(code=='B'){if(reverbStorage->hasOwner(id))equalized=tickReverb(id,equalized,eqSource);}
-            else if(code=='K')equalized=tickDusk(id,equalized);
+            else if(code=='K'){equalized=tickDusk(id,equalized);if(!eqSource)equalized={};}
             // Keep the first preparation after clear/cancel. Only skip a
             // prepared processor whose own tick is an exact, stateless bypass.
             else if(code=='T'){if(!driveBank.prepared||!driveBank.filters[0].isBypassed())equalized=tickDrive(id,0,equalized,eqSource);}

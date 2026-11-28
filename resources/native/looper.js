@@ -136,6 +136,7 @@
                 if(c.action==='arp')return sendArp(c.track,c.arp);
                 if(c.action==='delay')return sendDelay(c.track,c.delay);
                 if(c.action==='reverb')return sendReverb(c.track,c.reverb);
+                if(c.action==='dusk')return sendDusk(c.track,c.dusk);
                 if(c.action==='signalChain')return sendChain(c.track,c.order);
                 if(c.action==='exportLoop'){
                     const reply=await rpc({operation:'exportLoop',track:c.track,generation:c.generation,waveformId:c.waveformId,filename:c.filename});
@@ -199,6 +200,8 @@
             enqueue:(track,delay,key)=>scheduler.enqueue(()=>snapshot.tracks[track].delayBusy?window.AionCommandQueue.wait:({action:'delay',track,delay}),{track,key:key?`${track}:${key}`:undefined})});
         const reverb=window.AionReverbUI({current:()=>snapshot,equalizer,
             enqueue:(track,reverb,key)=>scheduler.enqueue(()=>snapshot.tracks[track].reverbBusy?window.AionCommandQueue.wait:({action:'reverb',track,reverb}),{track,key:key?`${track}:${key}`:undefined})});
+        const dusk=window.AionDuskUI({current:()=>snapshot,equalizer,
+            enqueue:(track,dusk,key)=>scheduler.enqueue(()=>snapshot.tracks[track].duskBusy?window.AionCommandQueue.wait:({action:'dusk',track,dusk}),{track,key:key?`${track}:${key}`:undefined})});
         const signalChain=window.AionSignalChainUI({current:()=>snapshot,select:id=>equalizer.select(id),
             enqueue:(track,order)=>scheduler.enqueue(()=>({action:'signalChain',track,order}),{track})});
         async function sendChain(track,order){
@@ -217,6 +220,13 @@
                 if(!reply.ok)throw Error(reply.error||'Delay command rejected');
                 await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,delayTrack:track,resolve,reject,deadline:Date.now()+4000};});
             } finally {delay.commandSettled(settings);}
+        }
+        async function sendDusk(track,settings){
+            if(!enabled())return;
+            error='';const generation=snapshot.generation;
+            const reply=await rpc({operation:'dusk',track,...settings,generation,expiresAt:Date.now()+3000});
+            if(!reply.ok)throw Error(reply.error||'Dusk command rejected');
+            await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,duskTrack:track,resolve,reject,deadline:Date.now()+4000};});
         }
         async function sendReverb(track,settings){
             if(!enabled())return;
@@ -358,6 +368,7 @@
                 arp.bindRow(row,i);
                 delay.bindRow(row,i);
                 reverb.bindRow(row,i);
+                dusk.bindRow(row,i);
                 const bind=(element,callback,event='click') => {element.dataset.nativeControl='true';element.title=element.getAttribute('aria-label')||element.textContent.trim();element.addEventListener(event,callback);return element;};
                 // Original header background/state text is also a short-action target.
                 // Nested controls and the waveform keep their own actions; main clicks
@@ -459,6 +470,7 @@
                 arp.bindRow(row,i);
                 delay.bindRow(row,i);
                 reverb.bindRow(row,i);
+                dusk.bindRow(row,i);
                 header.addEventListener('click',()=>{if(enabled())mainAction(i);});
                 row.addEventListener('pointerdown',()=>{selected=i;});
                 const reverse=row.querySelector(`#live-loop-${i}-reverse`);
@@ -473,7 +485,7 @@
             drive.update();
             arp.update();
             delay.update();
-            reverb.update();
+            reverb.update();dusk.update();
             signalChain.update();
             const active=enabled();
             if(document.activeElement!==master)master.value=snapshot.masterGain;
@@ -601,6 +613,12 @@
                         if(t.delayRequestId!==pending.id){pending.reject(Error('Delay outcome was superseded; check state before retrying'));pending=null;}
                         else if(!t.delayPending){t.delayReady?pending.resolve():pending.reject(Error('Delay edit failed, was busy or cancelled'));pending=null;}
                         else if(Date.now()>pending.deadline)error='Delay is still preparing; check state before retrying.';
+                    }
+                    else if(pending.duskTrack!==undefined){
+                        const t=reply.tracks[pending.duskTrack];
+                        if(t.duskRequestId!==pending.id){pending.reject(Error('Dusk outcome was superseded; inspect state before retrying'));pending=null;}
+                        else if(!t.duskPending){t.duskReady?pending.resolve():pending.reject(Error('Dusk edit failed or was cancelled'));pending=null;}
+                        else if(Date.now()>pending.deadline)error='Dusk is waiting for audio; inspect state before retrying.';
                     }
                     else if(pending.reverbTrack!==undefined){
                         const t=reply.tracks[pending.reverbTrack];

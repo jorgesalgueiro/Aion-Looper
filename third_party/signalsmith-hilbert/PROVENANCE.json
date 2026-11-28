@@ -1,0 +1,22 @@
+{
+  "repository": "https://github.com/Signalsmith-Audio/hilbert-iir",
+  "files": [
+    {
+      "file": "hilbert.h",
+      "Hash": "FB58E324ED7761D84692CC8C7795DA5C084B6A968C6232CB0BC4CC60907A503C"
+    },
+    {
+      "file": "LICENSE.txt",
+      "Hash": "8E9A5671402052C3612F50F5DCA9674DEF8A2BA81CF1F936AD384B9BA36B768E"
+    },
+    {
+      "file": "README.md",
+      "Hash": "D4AAF9E9DD0B37FC2F709BC5E269CC40C6049B95FA3F697917BEE0C4329694A2"
+    },
+    {
+      "file": "SUPPORT.txt",
+      "Hash": "7253FE3804BF8E24DAB5FC3A2BDDCBAF5E76361E1C2F8C30E453F3F2C65AEFAE"
+    }
+  ],
+  "revision": "9e42e09714c8215d51eaa1b52a3d54ae8dd2a3a3"
+}

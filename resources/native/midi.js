@@ -27,6 +27,9 @@ window.AionMidiSliderTarget=id=>{
  if(window.AionReverbMachineEngine){const pos=['volume','mix','duration','decay','damp','predelay'].indexOf(id.startsWith('reverb')?id[6].toLowerCase()+id.slice(7):'');if(pos>=0)return 153+pos;}
  return previousSliderTargetThree(id);
 };
+window.AionMidiDuskParameters=['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'];
+const previousDuskTarget=window.AionMidiSliderTarget;
+window.AionMidiSliderTarget=id=>{const p=window.AionMidiDuskParameters.findIndex(p=>id==='dusk'+p[0].toUpperCase()+p.slice(1));return p>=0?159+p:previousDuskTarget(id);};
 window.AionMidiLearnTarget=id=>{const mute=/^live_mm_mute_l_(\d+)$/.exec(id);if(mute)return Number(mute[1])<20?73+Number(mute[1]):-1;const m=/^loop-action-(\d+)$/.exec(id);return m?(Number(m[1])<20?Number(m[1]):-1):window.AionMidiSliderTarget(id);};
 // Original main MUTE has no ID; recognise its bound button in its owning card.
 window.AionMidiMuteButton=row=>[...(row?.querySelectorAll?.('button')||[])].find(e=>e.dataset?.nativeControl==='true'&&['MUTE','UNM'].includes(e.textContent?.trim()))||null;
@@ -165,6 +168,11 @@ window.AionMidiSetup=({rpc,notify,setMode})=>{
             const slider=document.getElementById('delay'+p[0].toUpperCase()+p.slice(1));if(!slider)continue;
             const target=147+i,b=midi.bindings[target]||0;slider.style.outline=midi.learnTarget===target?'2px solid #f0f':'';
             slider.title=`Right-click: learn MIDI CC for selected loop tab; Shift+right-click: clear${b?` | CC ${(b>>2)&127}${b>>9?' CH '+(b>>9):' ANY'}`:''}`;
+        }
+        for(const [i,p] of window.AionMidiDuskParameters.entries()){
+            const slider=document.getElementById('dusk'+p[0].toUpperCase()+p.slice(1));if(!slider)continue;
+            const target=159+i,b=midi.bindings[target]||0;slider.style.outline=midi.learnTarget===target?'2px solid #f0f':'';
+            slider.title='Right-click: learn MIDI CC for selected loop; Shift+right-click: clear'+(b?' | CC '+((b>>2)&127):'');
         }
         window.AionMidiMuteStatus(midi,document);
     }};

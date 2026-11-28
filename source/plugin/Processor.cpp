@@ -81,7 +81,7 @@ bool AionProcessor::updateMidi(aion::MidiSettings next){
     next.revision=midiSettings.revision+1;if(!next.revision)++next.revision;
     if(!engine.configureMidi(next))return false;
     bool replacedShapeBinding=false;
-    for(unsigned id=aion::MidiSettings::reverbBase;id<aion::MidiSettings::bindingCount;++id)
+    for(unsigned id=aion::MidiSettings::reverbBase;id<aion::MidiSettings::duskBase;++id)
         replacedShapeBinding|=midiSettings.bindings[id]&&midiSettings.bindings[id]!=next.bindings[id];
     if(!next.enabled||replacedShapeBinding||next.eqTrack!=midiSettings.eqTrack)engine.cancelReverbMidiShapes();
     midiSettings=next;midiSettings.modeOverride=-1;startTimer(25);return true;
@@ -200,6 +200,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
      (void)serviceEffectsRestore(); // Retire unread joint facts before changing generation; preparedGeneration=0 prevents new submission.
      if(arpOwner.bound()&&!arpRestorePending&&!effectsRestore.active)for(unsigned id=0;id<arpSettings.size();++id)if(!arpOwner.track(id)->pending)arpSettings[id]=arpOwner.track(id)->committed;
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
+     engine.prepareDuskBank(duskSettings);duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(true);duskRestorePending=duskRestoreFailed=false;
      bool delayedClear=false;for(auto& clear:pendingDelayClears){delayedClear|=clear.request!=0;clear={};}
      delayRestorePending=delayedClear||delaySettings!=aion::DelaySettingsOwner::Bank{};delayRestoreFailed=false;
      reverbRestorePending=reverbSettings!=aion::ReverbSettingsOwner::Bank{};reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);
@@ -399,7 +400,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     std::lock_guard stateGuard(midiSettingsMutex);
     auto state=parameters.copyState();juce::ValueTree stored("MidiSettings");
     {std::lock_guard guard(midiSettingsMutex);stored.setProperty("enabled",midiSettings.enabled,nullptr);
-     stored.setProperty("version",10,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
+     stored.setProperty("version",11,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
      for(unsigned i=0;i<aion::MidiSettings::bindingCount;++i)stored.setProperty("binding"+juce::String(i),static_cast<int>(midiSettings.bindings[i]),nullptr);}
     state.removeChild(state.getChildWithName("MidiSettings"),nullptr);state.appendChild(stored,nullptr);
     saveEqualizers(state);
@@ -409,24 +410,27 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveArps(state);
     saveDelays(state);
     saveReverbs(state);
+    saveDusks(state);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
     if (size <= 0 || size > 1024 * 1024) return;
     if (auto xml = getXmlFromBinary(data, size); xml && xml->hasTagName("AionState")) {
-        auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;
-        if(!readEqualizers(state,restoredEq)||!readCompressors(state,restoredCompressor)||!readChains(state,restoredChains)||!readArps(state,restoredArps)||!readDrives(state,restoredDrives)||!readDelays(state,restoredDelays)||!readReverbs(state,restoredReverbs))return;
+        auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;DuskBank restoredDusks;
+        if(!readEqualizers(state,restoredEq)||!readCompressors(state,restoredCompressor)||!readChains(state,restoredChains)||!readArps(state,restoredArps)||!readDrives(state,restoredDrives)||!readDelays(state,restoredDelays)||!readReverbs(state,restoredReverbs)||!readDusks(state,restoredDusks))return;
         aion::MidiSettings next;const auto stored=state.getChildWithName("MidiSettings");
         if(stored.isValid()){
             const auto enabled=stored.getProperty("enabled").toString();if(enabled!="0"&&enabled!="1")return;next.enabled=enabled=="1";
-            const auto version=stored.getProperty("version",1).toString();if(version!="1"&&version!="2"&&version!="3"&&version!="4"&&version!="5"&&version!="6"&&version!="7"&&version!="8"&&version!="9"&&version!="10")return;
-            const unsigned count=version=="10"?aion::MidiSettings::bindingCount:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
+            const auto version=stored.getProperty("version",1).toString();if(version!="1"&&version!="2"&&version!="3"&&version!="4"&&version!="5"&&version!="6"&&version!="7"&&version!="8"&&version!="9"&&version!="10"&&version!="11")return;
+            const unsigned count=version=="11"?aion::MidiSettings::bindingCount:version=="10"?aion::MidiSettings::duskBase:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
             for(unsigned i=0;i<count;++i){const auto value=stored.getProperty("binding"+juce::String(i)).toString();if(value.isEmpty()||!value.containsOnly("0123456789")||value.getLargeIntValue()>65535)return;next.bindings[i]=static_cast<std::uint16_t>(value.getIntValue());}
-            if(version=="4"||version=="5"||version=="6"||version=="7"||version=="8"||version=="9"||version=="10") {const auto value=stored.getProperty("eqTrack").toString();if(value.isEmpty()||value.length()>2||!value.containsOnly("0123456789")||value.getIntValue()>=static_cast<int>(aion::LoopBank::trackCount))return;next.eqTrack=static_cast<unsigned>(value.getIntValue());}
+            if(version=="4"||version=="5"||version=="6"||version=="7"||version=="8"||version=="9"||version=="10"||version=="11") {const auto value=stored.getProperty("eqTrack").toString();if(value.isEmpty()||value.length()>2||!value.containsOnly("0123456789")||value.getIntValue()>=static_cast<int>(aion::LoopBank::trackCount))return;next.eqTrack=static_cast<unsigned>(value.getIntValue());}
         }
         {
             std::lock_guard guard(midiSettingsMutex);next.learnToken=midiSettings.learnToken+1;
-            if(!updateMidi(next))return;
+            const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);
+            if(!updateMidi(next)){engine.enableDuskMidi(duskMidiWasEnabled);return;}
+            duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             delayOwner.suspendMidi(true); // Keep joint revision proof exclusive until its enclosing owner confirms.
             reverbOwner.suspendMidi(true); // Same exclusivity for B until the joint receipt is adopted.
             eqSettings=restoredEq;eqRestorePending=true;eqPending.fill(0);eqClearing.fill(false);
@@ -583,12 +587,15 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             arpSnapshot(*object,static_cast<unsigned>(trackIndex));
             delaySnapshot(*object,static_cast<unsigned>(trackIndex));
             reverbSnapshot(*object,static_cast<unsigned>(trackIndex));
+            duskSnapshot(*object,static_cast<unsigned>(trackIndex));
             object->setProperty("finalizationFailed", t.finalizationFailed); object->setProperty("solo", t.solo); object->setProperty("muted", t.muted); object->setProperty("peak", t.peak);
             tracks.add(juce::var(object));
         }
         result->setProperty("tracks", juce::var(tracks));
     } else if(operation=="delay") {
         result->setProperty("ok",delayRequest(request,*result));
+    } else if(operation=="dusk") {
+        result->setProperty("ok",duskRequest(request,*result));
     } else if(operation=="reverb") {
         result->setProperty("ok",reverbRequest(request,*result));
     } else if(operation=="arp") {
@@ -690,6 +697,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         else if(actionName=="clearAll"||actionName=="clear")delayCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="stopAll"){engine.cancelReverbEdit();std::lock_guard shapeGuard(midiSettingsMutex);clearPendingReverbShapes(0,true);}
         if(actionName=="clearAll"||actionName=="clear")reverbCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
+        if(actionName=="clearAll"||actionName=="clear")duskCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clear"||actionName=="clearAll")equalizerCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clear"||actionName=="clearAll")compressorCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clear"||actionName=="clearAll")driveCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);

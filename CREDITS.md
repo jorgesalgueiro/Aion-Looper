@@ -30,6 +30,14 @@ library vector alignment prefixes; no Microsoft STL implementation was copied.
 
 ## Optional components and platform dependencies
 
+Dusk's Haunt frequency shifter uses the unmodified **Signalsmith Audio**
+`HilbertIIR<double>` from [hilbert-iir](https://github.com/Signalsmith-Audio/hilbert-iir),
+pinned at `9e42e09714c8215d51eaa1b52a3d54ae8dd2a3a3`, under the Zero-Clause BSD
+license. [Original source, license and hashes](third_party/signalsmith-hilbert/PROVENANCE.json)
+are retained. Aion supplies the oscillator, ramps, Dusk tank and bounded ownership;
+the upstream Hilbert implementation is unchanged. The full 0BSD notice is shipped
+in `third_party/notices/Signalsmith-Hilbert-0BSD.txt`.
+
 These are not all active effects or enabled plugin formats. Retain their own
 notices when used; platform/framework dependencies also include nested notices.
 

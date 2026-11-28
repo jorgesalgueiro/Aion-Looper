@@ -12,12 +12,13 @@ bool Engine::enqueueArpBank(ArpBankRequest request) noexcept {
  request.cancellation=arpBankCancellation.load(std::memory_order_acquire);
  coordinatedDelayBank.store(delays,std::memory_order_release);
  coordinatedReverbBank.store(reverbs,std::memory_order_release);
- if(!arpBankRequests->push(request)){coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return false;}
+ coordinatedDuskBank.store(request.restoreEffects&&request.effects.restoreDusks,std::memory_order_release);
+ if(!arpBankRequests->push(request)){coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return false;}
  outstandingArpBank=true;return true;
 }
 bool Engine::popArpBank(ArpBankResult& result) noexcept {
  if(!arpBankResults->pop(result))return false;
- outstandingArpBank=false;coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
+ outstandingArpBank=false;coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
 }
 void Engine::cancelArpBank() noexcept {arpBankCancellation.fetch_add(1,std::memory_order_release);}
 void Engine::finishArpBank(ArpPreparationStatus status) noexcept {
@@ -30,6 +31,8 @@ void Engine::finishArpBank(ArpPreparationStatus status) noexcept {
   completion.callbackSerial=activeCallbackSerial;
   completion.includesDelays=r.restoreEffects&&r.effects.restoreDelays;
   completion.includesReverbs=r.restoreEffects&&r.effects.restoreReverbs;
+  completion.includesDusks=r.restoreEffects&&r.effects.restoreDusks;
+  for(unsigned id=0;id<LoopBank::trackCount;++id)completion.duskSettingsRevisions[id]=loops.trackView(id).duskSettingsRevision;
   for(unsigned id=0;id<LoopBank::trackCount;++id){const auto view=loops.trackView(id);completion.clearEpochs[id]=view.clearEpoch;completion.settingsRevisions[id]=view.arpSettingsRevision;completion.delaySettingsRevisions[id]=view.delaySettingsRevision;completion.reverbSettingsRevisions[id]=view.reverbSettingsRevision;}
   pendingArpBank.finished=true;pendingArpBank.status=status;
  }
@@ -43,6 +46,7 @@ void Engine::cancelStaleArpBank() noexcept {
  for(unsigned id=0;id<LoopBank::trackCount;++id){const auto info=loops.trackView(id);stale|=r.clearEpochs[id]!=info.clearEpoch||r.settingsRevisions[id]!=info.arpSettingsRevision;}
  if(r.restoreEffects&&r.effects.restoreDelays)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.delayRevisions[id]!=loops.trackView(id).delaySettingsRevision;
  if(r.restoreEffects&&r.effects.restoreReverbs)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.reverbRevisions[id]!=loops.trackView(id).reverbSettingsRevision;
+ if(r.restoreEffects&&r.effects.restoreDusks)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.duskRevisions[id]!=loops.trackView(id).duskSettingsRevision;
  if(stale){loops.cancelArpBank();finishArpBank(ArpPreparationStatus::cancelled);}
 }
 void Engine::serviceArpBank() noexcept {
@@ -61,6 +65,7 @@ void Engine::serviceArpBank() noexcept {
   if(r.clearEpochs[id]!=info.clearEpoch||r.settingsRevisions[id]!=info.arpSettingsRevision||r.settingsRevisions[id]==UINT64_MAX){finishArpBank(ArpPreparationStatus::stale);return;}
   if(r.restoreEffects&&r.effects.restoreDelays&&r.effects.delayRevisions[id]!=info.delaySettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
   if(r.restoreEffects&&r.effects.restoreReverbs&&r.effects.reverbRevisions[id]!=info.reverbSettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
+  if(r.restoreEffects&&r.effects.restoreDusks&&r.effects.duskRevisions[id]!=info.duskSettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
  }
  if(r.tempoOnly){finishArpBank(loops.applyArpTempoBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId)?ArpPreparationStatus::ready:ArpPreparationStatus::stale);return;}
  if(!loops.requestArpBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId,r.restoreEffects?&r.effects:nullptr)){finishArpBank(ArpPreparationStatus::busy);return;}

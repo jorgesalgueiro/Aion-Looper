@@ -26,6 +26,7 @@ public:
  double sampleRate() const noexcept;
  static std::size_t preparationBytes(double,const DuskSettings&) noexcept;
 private:
+ friend struct DuskAuditAccess;
  struct State;
  std::unique_ptr<State> state;
 };

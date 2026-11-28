@@ -34,6 +34,7 @@ struct Scene {
  std::array<aion::EqSettings,20> eq{};std::array<aion::CompressorSettings,20> comp{};
  std::array<aion::SignalChain,20> chains{};aion::LoopBank::DriveBanks drives=aion::LoopBank::defaultDriveBanks();
  aion::ArpSettingsOwner::Bank arps{};aion::DelaySettingsOwner::Bank delays{};
+ std::array<aion::DuskSettings,20> dusks{};
 };
 static Scene scene(unsigned variant){Scene result;
  for(unsigned id=0;id<20;++id){const bool active=id==0||id==19;
@@ -45,6 +46,8 @@ static Scene scene(unsigned variant){Scene result;
   a.controls.voicing=id%2?aion::ArpVoicing::loose:aion::ArpVoicing::original;
   auto& d=result.delays[id];d.enabled=active;d.values[0]=.012345678901+variant*.001+id*.0001;
   if(id==19){d.repeatMode=aion::DelayRepeatMode::exact;d.repeatCount=2;}
+  result.dusks[id].enabled=active;result.dusks[id].values[0]=537+variant*100+id;
+  result.dusks[id].values[3]=variant*50;
  }return result;
 }
 struct AionJointEffectsProcessorTestAccess {
@@ -54,8 +57,9 @@ struct AionJointEffectsProcessorTestAccess {
   p.eqSettings=s.eq;p.compressorSettings=s.comp;p.chainSettings=s.chains;p.driveSettings=s.drives;p.arpSettings=s.arps;p.delaySettings=s.delays;
   p.eqRestorePending=p.compressorRestorePending=p.chainRestorePending=p.driveRestorePending=p.arpRestorePending=true;
   p.delayRestorePending=false;p.delayRestoreFailed=false;++p.effectsIntent;p.engine.cancelArpPreparation();p.engine.cancelDelayEdit();
+  p.engine.enableDuskMidi(false);p.duskSettings=s.dusks;p.duskRestorePending=true;p.duskRestoreFailed=false;
  }
- static bool pending(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.effectsRestore.active||p.eqRestorePending||p.compressorRestorePending||p.chainRestorePending||p.driveRestorePending||p.arpRestorePending||p.delayRestorePending;}
+ static bool pending(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.effectsRestore.active||p.eqRestorePending||p.compressorRestorePending||p.chainRestorePending||p.driveRestorePending||p.arpRestorePending||p.delayRestorePending||p.duskRestorePending;}
  static auto delays(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.delaySettings;}
  static auto record(AionProcessor& p,unsigned id){std::lock_guard guard(p.midiSettingsMutex);return *p.delayOwner.track(id);}
  static bool bound(AionProcessor& p){std::lock_guard guard(p.midiSettingsMutex);return p.delayOwner.bound()&&p.arpOwner.bound();}
@@ -70,6 +74,7 @@ struct AionJointEffectsProcessorTestAccess {
 using Access=AionJointEffectsProcessorTestAccess;
 static bool nativeMatches(AionProcessor& p,const Scene& s,bool cleared=false){
  for(unsigned id=0;id<20;++id){const auto info=p.inspectAudioThread(id).track;
+  if(info.dusk!=(cleared&&id==19?aion::DuskSettings{}:s.dusks[id]))return false;
   if(cleared&&id==19){if(info.delay!=aion::DelaySettings{}||info.arp!=aion::ArpRenderSettings{}||info.equalizer!=aion::EqSettings{}||info.compressor!=aion::CompressorSettings{}||info.drives!=aion::defaultDriveBank()||info.signalChain!=aion::SignalChain{})return false;continue;}
   aion::ArpRenderSettings arp;if(!aion::compileArpSettings(s.arps[id].controls,s.arps[id].bpm,s.arps[id].seed,arp))return false;
   if(info.delay!=s.delays[id]||info.arp!=arp||info.equalizer!=s.eq[id]||info.compressor!=s.comp[id]||info.signalChain!=s.chains[id]||info.drives!=s.drives[id])return false;

@@ -3,6 +3,7 @@
 #include <cmath>
 namespace aion {
 void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLatency reportedOutputLatency) {
+    enableDuskMidi(false);
     cancelAllArpPreparations();
     cancelAllDelayEdits();
     cancelAllReverbEdits();
@@ -44,7 +45,7 @@ bool Engine::enqueueLoop(LoopCommand command) noexcept {
     if(command.action==LoopAction::signalChain&&!validSignalChain(command.signalChain))return false;
     if(command.action==LoopAction::drive&&(!validDriveBank(command.drives)||(command.driveMask&~allDriveFields)))return false;
     if(command.action==LoopAction::arpDelay&&(!validArpRenderSettings(command.arp)||(command.arpMask&~arpAllParameters)||(command.arpPreset&&command.arpMask!=arpAllParameters)))return false;
-    if(command.action==LoopAction::dusk&&!validDuskSettings(command.dusk))return false;
+    if(command.action==LoopAction::dusk&&(!validDuskSettings(command.dusk)||!command.duskMask||(command.duskMask&~0x1ff)))return false;
     if(isMeterCommand(command.action)&&!command.meterGraphTicket)return false;
     if((command.action==LoopAction::meterQueuedWindowStart||command.action==LoopAction::meterQueuedWindowRequest||command.action==LoopAction::meterQueuedGraphRequest)
         &&(command.frame||!command.meterQueueId||!command.meterBufferId))return false;
@@ -243,7 +244,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                       :pendingLoop.action==LoopAction::drive
                       ?loops.setDrives(pendingLoop.track,pendingLoop.drives,pendingLoop.requestId,pendingLoop.driveClearEpoch,pendingLoop.driveCheckEpoch,pendingLoop.driveMask)
                       :pendingLoop.action==LoopAction::dusk
-                      ?loops.setDusk(pendingLoop.track,pendingLoop.dusk,pendingLoop.requestId,pendingLoop.duskClearEpoch,pendingLoop.duskCheckEpoch,pendingLoop.duskMidi)
+                      ?loops.setDusk(pendingLoop.track,pendingLoop.dusk,pendingLoop.requestId,pendingLoop.duskClearEpoch,pendingLoop.duskCheckEpoch,pendingLoop.duskMidi,pendingLoop.duskMask)
                       :applyLoop(pendingLoop.action,pendingLoop.track,pendingLoop.value)));
             }
             if(nonRealtime)loops.completeOfflineEdits();

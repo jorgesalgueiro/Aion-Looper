@@ -104,7 +104,7 @@ public:
     // K is live/scalar: no prepared replacement is needed. The audio owner
     // validates epoch/request, applies the full settings atomically and bumps
     // the per-track revision.
-    bool setDusk(unsigned,const DuskSettings&,std::uint32_t request,std::uint64_t clearEpoch=0,bool checkEpoch=true,bool midi=false) noexcept;
+    bool setDusk(unsigned,const DuskSettings&,std::uint32_t request,std::uint64_t clearEpoch=0,bool checkEpoch=true,bool midi=false,std::uint16_t mask=0x1ff) noexcept;
     void resetDusk(unsigned) noexcept;
     const Dusk* duskOwner(unsigned id) const noexcept {return id<trackCount?&(*dusks)[id]:nullptr;}
     ReverbStorage::View reverbStorageView(unsigned id) const noexcept {return reverbStorage->view(id);}
@@ -147,6 +147,9 @@ public:
         ReverbBank reverbs{};
         ArpEpochs reverbRevisions{};
         bool restoreReverbs=false; // Opt-in; historical/Delay callers retain separate B.
+        std::array<DuskSettings,trackCount> dusks{};
+        ArpEpochs duskRevisions{};
+        bool restoreDusks=false;
         bool operator==(const EffectsBank&) const noexcept=default;
     };
     static bool validEffectsBank(const EffectsBank&) noexcept;

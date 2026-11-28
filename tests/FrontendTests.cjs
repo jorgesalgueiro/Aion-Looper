@@ -1302,6 +1302,11 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(cmake.includes('resources/native/reverb.js'));
  assert(web.includes('AionUi::reverb_js'));
  assert(web.includes('"arp","delay","reverb"'));
- assert(bridge.includes("['arp','delay','reverb']"));
+ assert(bridge.includes("['arp','delay','reverb','dusk']"));
  console.log('PASS: B adapter is embedded, loaded before the looper, wired to main/LIVE rows and shipped with exact tagged reverb JSON');
+}
+{
+ const midi=fs.readFileSync(path.join(root,'resources/native/midi.js'),'utf8');const context={window:{}};vm.runInNewContext(midi,context);
+ for(const [p,key]of ['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'].entries())assert.equal(context.window.AionMidiSliderTarget('dusk'+key[0].toUpperCase()+key.slice(1)),159+p);
+ console.log('PASS: K sliders append 159..166 without changing earlier MIDI IDs');
 }

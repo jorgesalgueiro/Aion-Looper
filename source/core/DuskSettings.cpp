@@ -2,6 +2,14 @@
 #include "DuskSettings.h"
 #include <cmath>
 namespace aion {
+bool patchDuskSettings(DuskSettings& s,const DuskSettings& patch,std::uint16_t mask) noexcept {
+ if(!mask||(mask&~0x1ff)||!validDuskSettings(s)||!validDuskSettings(patch))return false;
+ auto next=s;
+ if((mask&0xff)==0xff){next.values=patch.values;next.preset=patch.preset;}
+ else for(unsigned p=0;p<8;++p)if(mask&(1u<<p)){next.values[p]=patch.values[p];next.preset=0;}
+ if(mask&0x100)next.enabled=patch.enabled;
+ if(!validDuskSettings(next))return false;s=next;return true;
+}
 bool validDuskSettings(const DuskSettings& s) noexcept {
  for(unsigned p=0;p<s.values.size();++p)if(!std::isfinite(s.values[p])||s.values[p]<duskControls[p].minimum||s.values[p]>duskControls[p].maximum)return false;
  if(s.preset>duskPresetValues.size())return false;

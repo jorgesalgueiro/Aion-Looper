@@ -7,6 +7,7 @@ bool LoopBank::validEffectsBank(const EffectsBank& bank) noexcept {
  for(unsigned id=0;id<trackCount;++id)if(!validEqSettings(bank.equalizers[id])||!validCompressorSettings(bank.compressors[id])||!validSignalChain(bank.chains[id])||!validDriveBank(bank.drives[id]))return false;
  if(bank.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(!validDelaySettings(bank.delays[id])||bank.delayRevisions[id]==UINT64_MAX)return false;
  if(bank.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(!validReverbSettings(bank.reverbs[id])||bank.reverbRevisions[id]==UINT64_MAX)return false;
+ if(bank.restoreDusks)for(unsigned id=0;id<trackCount;++id)if(!validDuskSettings(bank.dusks[id])||bank.duskRevisions[id]==UINT64_MAX)return false;
  return true;
 }
 bool LoopBank::applyArpTempoBank(const ArpBank& settings,const ArpEpochs& epochs,const ArpEpochs& revisions,std::uint32_t request) noexcept {
@@ -32,6 +33,8 @@ bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,co
     revisions[id]!=tracks[id].info.arpSettingsRevision||revisions[id]==UINT64_MAX)return false;
  const bool delays=effects&&effects->restoreDelays;
  const bool reverbs=effects&&effects->restoreReverbs;
+ if(effects&&effects->restoreDusks)for(unsigned id=0;id<trackCount;++id)
+  if(effects->duskRevisions[id]!=tracks[id].info.duskSettingsRevision||(*dusks)[id].sampleRate()!=rate)return false;
  if(delays){
   if(pendingDelayBank->active)return false;
   for(unsigned id=0;id<trackCount;++id)if(pendingDelays[id].active||effects->delayRevisions[id]!=tracks[id].info.delaySettingsRevision)return false;
@@ -76,6 +79,7 @@ void LoopBank::pollArps() noexcept {
   if(pendingArpBank.active&&(pendingArpBank.epochs[id]!=tracks[id].clearEpoch||pendingArpBank.revisions[id]!=tracks[id].info.arpSettingsRevision))cancelArpBank();
   if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays&&pendingArpBank.effects.delayRevisions[id]!=tracks[id].info.delaySettingsRevision)cancelArpBank();
   if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs&&pendingArpBank.effects.reverbRevisions[id]!=tracks[id].info.reverbSettingsRevision)cancelArpBank();
+  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDusks&&pendingArpBank.effects.duskRevisions[id]!=tracks[id].info.duskSettingsRevision)cancelArpBank();
   const auto& p=pendingArpSettings[id];
   if(p.active&&(p.clearEpoch!=tracks[id].clearEpoch||p.revision!=tracks[id].info.arpSettingsRevision))cancelArpStorage(id);
  }
@@ -116,6 +120,7 @@ void LoopBank::pollArps() noexcept {
     (void)setCompressor(id,fx.compressors[id],compressorAllParameters,pendingArpBank.request,tracks[id].clearEpoch);
     (void)setSignalChain(id,fx.chains[id],pendingArpBank.request,tracks[id].clearEpoch);
     (void)setDrives(id,fx.drives[id],pendingArpBank.request,tracks[id].clearEpoch);
+    if(fx.restoreDusks)(void)setDusk(id,fx.dusks[id],pendingArpBank.request,tracks[id].clearEpoch);
    }
   }
   bankArpResult={pendingArpBank.request,completion.bankInstalled?ArpBankStatus::ready:ArpBankStatus::failed};pendingArpBank={};

@@ -60,6 +60,7 @@ struct LoopCommand {
     DuskSettings dusk{};
     std::uint64_t duskClearEpoch=0;
     bool duskCheckEpoch=true,duskMidi=false;
+    std::uint16_t duskMask=0x1ff;
 };
 struct WaveformEvent {std::uint32_t generation=0,track=0;std::uint64_t id=0;std::array<float,LoopBank::waveformWidth> peaks{};};
 struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;};
@@ -150,6 +151,8 @@ struct ArpBankResult {
     LoopBank::ArpEpochs delaySettingsRevisions{};
     LoopBank::ReverbEpochs reverbSettingsRevisions{};
     bool includesDelays=false,includesReverbs=false;
+    LoopBank::ArpEpochs duskSettingsRevisions{};
+    bool includesDusks=false;
 };
 struct PreparedArpInspection {bool active=false;ArpModValues targets{};ArpState state{};std::uint64_t frame=0;};
 struct AudioInspection {LoopView track{};std::uint64_t frame=0;float masterPeak=0;unsigned countInFlash=0;};
@@ -231,6 +234,11 @@ public:
     void prepareChainBank(const std::array<SignalChain,LoopBank::trackCount>& settings) noexcept {
         for(unsigned i=0;i<settings.size();++i)(void)loops.setSignalChain(i,settings[i],0,0,false);
     }
+    void prepareDuskBank(const std::array<DuskSettings,LoopBank::trackCount>& settings) noexcept {
+        for(unsigned id=0;id<settings.size();++id){(void)loops.setDusk(id,settings[id],0,0,false,true);loops.resetDusk(id);}
+    } // Stopped lifecycle only; all buffers already prepared by LoopBank.
+    void enableDuskMidi(bool on) noexcept {duskMidiGeneration.store(on?generation():0,std::memory_order_release);}
+    bool duskMidiEnabled() const noexcept {return generation()&&duskMidiGeneration.load(std::memory_order_acquire)==generation();}
     void prepareEqBank(const std::array<EqSettings,LoopBank::trackCount>& settings) noexcept {
         for(unsigned i=0;i<settings.size();++i)(void)loops.setEqualizer(i,settings[i],eqAllParameters,0,0,false);
     } // Stopped prepare owner only; never a message-thread shortcut into audio.
@@ -335,7 +343,10 @@ private:
     bool midiInputAvailable=true;
     bool applyLoop(LoopAction,std::uint32_t,double) noexcept;
     bool applyMidi(LoopAction,std::uint32_t,double) noexcept;
-    MidiController::Dispatch midiDispatch() noexcept {return {loops,frame,preparedRate,generation(),this,[](void* context,LoopAction action,std::uint32_t track,double value){return static_cast<Engine*>(context)->applyMidi(action,track,value);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyArpMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDelayMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyReverbMidi(track,p,cc);}};}
+    MidiController::Dispatch midiDispatch() noexcept {return {loops,frame,preparedRate,generation(),this,[](void* context,LoopAction action,std::uint32_t track,double value){return static_cast<Engine*>(context)->applyMidi(action,track,value);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyArpMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDelayMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyReverbMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDuskMidi(track,p,cc);}};}
+    bool applyDuskMidi(unsigned,unsigned,unsigned) noexcept;
+    std::atomic<std::uint32_t> duskMidiGeneration{0};
+    std::atomic<bool> coordinatedDuskBank{false};
     bool applyDelayMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> delayMidiGeneration{0};
     std::unique_ptr<SpscQueue<DelayMidiReceipt,512>> delayMidiResults=std::make_unique<SpscQueue<DelayMidiReceipt,512>>();

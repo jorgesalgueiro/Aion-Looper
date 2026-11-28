@@ -5,6 +5,8 @@ bool AionProcessor::serviceEffectsRestore(){
     // setters publish FX intent/cancellation under that mutex, never a second FX
     // request producer. The original settings owner is the sole Arp receipt consumer.
     for(unsigned n=0;n<8&&engine.popView(latest);++n){} // Bounded Timer service also owns closed-editor Arp edits/clears.
+    serviceDusk();
+    engine.enableDuskMidi(false);
     bool retainedDelayFailure=false;
     if(delayRestoreFailed){bool pending=false;
         for(unsigned id=0;id<delaySettings.size();++id){retainedDelayFailure|=delaySettings[id]!=delayOwner.track(id)->committed;pending|=delayOwner.track(id)->pending;}
@@ -48,6 +50,11 @@ bool AionProcessor::serviceEffectsRestore(){
             // frame. Fence with the producing callback serial, not global IDs.
             if(latest.generation!=result.generation||latest.callbackClock.serial<result.callbackSerial)return false;
             if(result.status==aion::ArpPreparationStatus::ready){
+                if(effectsRestore.includesDusks){
+                    if(!result.includesDusks)return false;
+                    for(unsigned id=0;id<duskSettings.size();++id)
+                        if(result.clearEpochs[id]!=effectsRestore.duskEpochs[id]||result.duskSettingsRevisions[id]!=effectsRestore.duskRevisions[id]+1)return false;
+                }
                 if(!delayOwner.acceptEffectsRestore(latest,effectsRestore.delays,result,effectsRestore.delayEpochs,effectsRestore.delayRevisions))return false;
                 if(effectsRestore.includesReverbs&&!reverbOwner.acceptEffectsRestore(latest,effectsRestore.reverbs,result,effectsRestore.reverbEpochs,effectsRestore.reverbRevisions))return false;
             }
@@ -58,7 +65,10 @@ bool AionProcessor::serviceEffectsRestore(){
                 bool newerReverbClear=false;
                 if(effectsRestore.includesReverbs)for(unsigned id=0;id<reverbSettings.size();++id)
                     if(reverbOwner.track(id)->clearEpoch>effectsRestore.reverbEpochs[id]){newerReverbClear=true;break;}
-                const bool clearRace=result.status==aion::ArpPreparationStatus::cancelled&&newerReverbClear;
+                bool newerDuskClear=false;
+                if(effectsRestore.includesDusks)for(unsigned id=0;id<duskSettings.size();++id)
+                    newerDuskClear|=latest.tracks[id].clearEpoch>effectsRestore.duskEpochs[id];
+                const bool clearRace=result.status==aion::ArpPreparationStatus::cancelled&&(newerReverbClear||newerDuskClear);
                 const bool retainReverb=effectsRestore.retainReverbOnFailure&&(result.status==aion::ArpPreparationStatus::failed||result.status==aion::ArpPreparationStatus::busy||clearRace);
                 for(unsigned i=0;i<eqSettings.size();++i){
                     eqSettings[i]=latest.tracks[i].equalizer;compressorSettings[i]=latest.tracks[i].compressor;chainSettings[i]=latest.tracks[i].signalChain;
@@ -67,15 +77,18 @@ bool AionProcessor::serviceEffectsRestore(){
                     const bool retain=effectsRestore.retainDelayOnFailure&&(result.status==aion::ArpPreparationStatus::failed||result.status==aion::ArpPreparationStatus::busy);
                     if(!retain&&!pendingDelayClears[i].request)delaySettings[i]=delayOwner.track(i)->committed;
                     if(effectsRestore.includesReverbs&&!retainReverb&&!pendingReverbClears[i].request)reverbSettings[i]=reverbOwner.track(i)->committed;
+                    if(effectsRestore.includesDusks&&result.status==aion::ArpPreparationStatus::ready&&!duskPending[i].request){duskSettings[i]=latest.tracks[i].dusk;duskAccepted[i]=true;}
                 }
                 delayRestorePending=false;delayRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;
                 if(effectsRestore.includesReverbs&&!clearRace){reverbRestorePending=false;reverbRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
+                if(effectsRestore.includesDusks&&!clearRace){duskRestorePending=false;duskRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
                 eqRestorePending=compressorRestorePending=chainRestorePending=arpRestorePending=driveRestorePending=false;
             }
             effectsRestore={};
         }
     }
-    if(!(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending)){
+    if(!(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending)){
+        engine.enableDuskMidi(!duskRestoreFailed&&meterPrepared()&&latest.generation==engine.generation());
         delayOwner.suspendMidi(retainedDelayFailure);
         // Include a failure delivered in this very service: there must be no
         // callback window where MIDI owns the old graph against retained intent.
@@ -98,6 +111,11 @@ bool AionProcessor::serviceEffectsRestore(){
         effects.restoreReverbs=true;effects.reverbs=reverbSettings;
         for(unsigned id=0;id<reverbSettings.size();++id)effects.reverbRevisions[id]=reverbOwner.track(id)->revision;
     }
+    if(duskRestorePending){
+        for(const auto& pending:duskPending)if(pending.request)return false;
+        effects.restoreDusks=true;effects.dusks=duskSettings;
+        for(unsigned id=0;id<duskSettings.size();++id)effects.duskRevisions[id]=latest.tracks[id].duskSettingsRevision;
+    }
     if(!arpOwner.restore(arpSettings,nextRequest+1,&effects))return false;
     lastEffectsRequest=++nextRequest;
     effectsRestore={};effectsRestore.active=true;effectsRestore.request=nextRequest;effectsRestore.generation=engine.generation();effectsRestore.intent=effectsIntent;
@@ -106,5 +124,7 @@ bool AionProcessor::serviceEffectsRestore(){
     effectsRestore.includesReverbs=reverbRestorePending;
     effectsRestore.reverbs=reverbSettings;effectsRestore.reverbRevisions=effects.reverbRevisions;effectsRestore.retainReverbOnFailure=reverbRestorePending;
     for(unsigned id=0;id<reverbSettings.size();++id)effectsRestore.reverbEpochs[id]=reverbOwner.track(id)->clearEpoch;
+    effectsRestore.includesDusks=duskRestorePending;effectsRestore.dusks=duskSettings;effectsRestore.duskRevisions=effects.duskRevisions;
+    for(unsigned id=0;id<duskSettings.size();++id)effectsRestore.duskEpochs[id]=latest.tracks[id].clearEpoch;
     return false;
 }
