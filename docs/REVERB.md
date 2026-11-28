@@ -1868,5 +1868,7 @@ converges to a statically carved reference within 5e-4 (measured 3.9e-4 at 8k,
 uncarved path within 1e-6; zero callback heap). The carver gate also fixes a
 dangling-else that cleared the carver whenever an inactive high band was tested. Existing Mix,
 enable/recovery, musical, safety, coefficient and pre-delay cases pass, and the
-production Machine command/MIDI/v2 state case passes at 64/128. Linux and
-sanitizer results are recorded after the committed sync.
+production Machine command/MIDI/v2 state case passes at 64/128. Linux passes the
+eight Mix/enable/recovery/Unmask transition cases 8/8 (2.59 s; Unmask 0.99/1.00 s),
+and the core-only Debug ASan/UBSan/leak Unmask cases pass 2/2 (35.63 s) without
+reported errors or added suppressions.

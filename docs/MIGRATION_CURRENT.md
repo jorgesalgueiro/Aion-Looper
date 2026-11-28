@@ -22,8 +22,9 @@ targets do not restart the ramp. `plate_transition_unmask` passes 64/128 at
 carved/1e-6 uncarved); the carver gate also fixed a dangling-else that cleared
 the carver for inactive high bands. Existing
 plate Mix/enable/recovery/musical/safety/coefficient/pre-delay and production
-Machine 64/128 cases pass. Next: per-engine preset/legacy B/V compatibility.
-Linux/sanitizer results are recorded after the sync.
+Machine 64/128 cases pass. Linux transitions pass 8/8 (2.59 s) and core-only
+Debug ASan/UBSan/leak Unmask 2/2 (35.63 s). Next: per-engine preset/legacy B/V
+compatibility.
 
 ### Machine Decay/Damping/Low Cut transitions — 28 November 2026
 
