@@ -11,6 +11,24 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Per-engine preset identity and state v3 — 28 November 2026
+
+Convolution and Machine shared one `preset` field, so switching engines reset the
+active identity and lost the other engine's preset name. `ReverbSettings` now
+carries `convolutionPreset` and `machinePreset`; `preset` remains the active
+engine's ID for existing commands/GUI. Engine switching restores the target
+engine's identity; control/room edits clear only the active engine's identity.
+`LoopReverbs` v3 persists both identities; v1/v2 load the active identity (the
+inactive one starts unassigned, never guessed). Native sessions never carried a
+separate browser V bank, so no V data is invented.
+
+Windows: `aion_plate_engine_processor_tests` 64/128 sets a Convolution preset,
+switches to Machine, sets a plate preset, saves/restores v3 and verifies both
+identities survive round trips; Reverb state 64/128 covers v3 roundtrip and a v2
+migration; commands, GUI host-state/preset flows, storage and Machine MIDI PCM
+pass. Linux/build results are recorded after the sync. Legacy browser B/V import,
+physical listening and VST3 remain separate.
+
 ### Machine Unmask transition — 28 November 2026
 
 Unmask previously stepped the carver depth and switched its eight peaking filters

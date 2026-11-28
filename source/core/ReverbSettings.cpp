@@ -30,6 +30,7 @@ bool validReverbSettings(const ReverbSettings& s) noexcept {
  if(s.engine!=ReverbEngine::convolution&&s.engine!=ReverbEngine::machine)return false;
  for(unsigned p=0;p<s.values.size();++p)if(!std::isfinite(s.values[p])||s.values[p]<reverbControls[p].minimum||s.values[p]>reverbControls[p].maximum)return false;
  for(unsigned p=0;p<s.plate.size();++p)if(!std::isfinite(s.plate[p])||s.plate[p]<plateControls[p].minimum||s.plate[p]>plateControls[p].maximum)return false;
+ if(s.convolutionPreset>presets.size()||s.machinePreset>platePresets.size())return false;
  if(s.engine==ReverbEngine::machine){
   if(s.preset>platePresets.size())return false;
   return !s.preset||s.plate==platePresets[s.preset-1];
@@ -41,23 +42,23 @@ bool setReverbControl(ReverbSettings& s,unsigned p,double value) noexcept {
  if(!validReverbSettings(s))return false;
  if(s.engine==ReverbEngine::machine)return setPlateControl(s,p,value);
  if(p>=s.values.size()||!std::isfinite(value)||value<reverbControls[p].minimum||value>reverbControls[p].maximum)return false;
- s.values[p]=value==0?0:value;s.preset=0;return true;
+ s.values[p]=value==0?0:value;s.preset=0;s.convolutionPreset=0;return true;
 }
 bool setPlateControl(ReverbSettings& s,unsigned p,double value) noexcept {
  if(!validReverbSettings(s)||s.engine!=ReverbEngine::machine||p>=s.plate.size()||!std::isfinite(value)||value<plateControls[p].minimum||value>plateControls[p].maximum)return false;
- s.plate[p]=value==0?0:value;s.preset=0;return true;
+ s.plate[p]=value==0?0:value;s.preset=0;s.machinePreset=0;return true;
 }
 bool setReverbRoom(ReverbSettings& s,ReverbRoom room) noexcept {
  if(!validReverbSettings(s)||s.engine!=ReverbEngine::convolution||static_cast<unsigned>(room)>=reverbRooms.size())return false;
- const auto& r=reverbRooms[static_cast<unsigned>(room)];s.room=room;s.values[2]=r.duration;s.values[3]=r.decay;s.preset=0;return true;
+ const auto& r=reverbRooms[static_cast<unsigned>(room)];s.room=room;s.values[2]=r.duration;s.values[3]=r.decay;s.preset=0;s.convolutionPreset=0;return true;
 }
 bool applyReverbPreset(ReverbSettings& s,unsigned id) noexcept {
  if(!validReverbSettings(s)||!id)return false;
  if(id<=presets.size()){
-  const auto& p=presets[id-1];s.engine=ReverbEngine::convolution;s.values=p.values;s.room=p.room;s.preset=static_cast<std::uint8_t>(id);return true;
+  const auto& p=presets[id-1];s.engine=ReverbEngine::convolution;s.values=p.values;s.room=p.room;s.preset=static_cast<std::uint8_t>(id);s.convolutionPreset=static_cast<std::uint8_t>(id);return true;
  }
  if(id<=presets.size()+platePresets.size()){
-  s.engine=ReverbEngine::machine;s.plate=platePresets[id-presets.size()-1];s.preset=static_cast<std::uint8_t>(id-presets.size());return true;
+  s.engine=ReverbEngine::machine;s.plate=platePresets[id-presets.size()-1];s.preset=static_cast<std::uint8_t>(id-presets.size());s.machinePreset=s.preset;return true;
  }
  return false;
 }

@@ -56,7 +56,7 @@ struct Fixture {
  static juce::MemoryBlock binary(const juce::XmlElement& x){juce::MemoryBlock b;AionProcessor::copyXmlToBinary(x,b);return b;}
  void load(const juce::MemoryBlock& b){p->setStateInformation(b.getData(),static_cast<int>(b.getSize()));}
  void verify(const Bank& expected){check(Access::bound(*p),"reverb owner bound");
-  auto saved=xml(save());auto* bank=saved->getChildByName("LoopReverbs");check(bank&&bank->getIntAttribute("version")==2&&bank->getNumChildElements()==20,"versioned complete B bank");
+  auto saved=xml(save());auto* bank=saved->getChildByName("LoopReverbs");check(bank&&bank->getIntAttribute("version")==3&&bank->getNumChildElements()==20,"versioned complete B bank");
   for(unsigned id=0;id<20;++id){const auto native=p->inspectAudioThread(id).track;const auto* row=bank->getChildElement(static_cast<int>(id));const auto& s=expected[id];
    check(native.reverb==s,"native B matches serialized candidate exactly");
    check(row->getIntAttribute("track")==static_cast<int>(id)&&row->getBoolAttribute("enabled")==s.enabled&&row->getIntAttribute("preset")==s.preset,"B identity/enabled/preset persisted");
@@ -75,6 +75,7 @@ static juce::MemoryBlock stateWith(const juce::MemoryBlock& base,const Bank& set
  auto x=Fixture::xml(base);auto* bank=x->getChildByName("LoopReverbs");check(bank,"new save includes B schema");
  for(unsigned id=0;id<20;++id){auto* row=bank->getChildElement(static_cast<int>(id));const auto& s=settings[id];
   row->setAttribute("enabled",s.enabled?1:0);row->setAttribute("preset",s.preset);
+  row->setAttribute("convolutionPreset",static_cast<int>(s.convolutionPreset));row->setAttribute("machinePreset",static_cast<int>(s.machinePreset));
   row->setAttribute("room",key(aion::reverbRooms[static_cast<unsigned>(s.room)].name));
   for(unsigned j=0;j<aion::reverbControls.size();++j){std::ostringstream text;text<<std::setprecision(std::numeric_limits<double>::max_digits10)<<s.values[j];row->setAttribute(key(aion::reverbControls[j].name),juce::String(text.str()));}
  }
@@ -86,13 +87,16 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const unsigne
  {auto immediate=Fixture::xml(f.save());check(immediate->getChildByName("LoopReverbs")->getChildElement(19)->getDoubleAttribute("mix")==one[19].values[1],"accepted not-yet-admitted B intent saved immediately");}
  f.settle();f.verify(one);
  const auto first=f.save();other.load(first);other.settle();other.verify(one);
+ {auto legacy=Fixture::xml(first);auto* bank=legacy->getChildByName("LoopReverbs");bank->setAttribute("version",2);
+  for(auto* row=bank->getFirstChildElement();row;row=row->getNextElement()){row->removeAttribute("convolutionPreset");row->removeAttribute("machinePreset");}
+  other.load(Fixture::binary(*legacy));other.settle();other.verify(one);}
  {auto stopped=std::make_unique<AionProcessor>();stopped->setStateInformation(first.getData(),static_cast<int>(first.getSize()));stopped->setPlayConfigDetails(2,2,8000,static_cast<int>(block));stopped->prepareToPlay(8000,static_cast<int>(block));
   f.p.swap(stopped);f.pump();f.settle();f.verify(one);f.p.swap(stopped);}
  unsigned rejected=0;auto invalid=[&](auto mutate){auto x=Fixture::xml(first);mutate(*x);x->getChildByName("LoopEqualizers")->getChildElement(0)->setAttribute("p1Gain",9);
   const auto before=f.save();const bool wasPending=Access::pending(*f.p);const auto bad=Fixture::binary(*x);f.load(bad);
   check(Access::pending(*f.p)==wasPending,"malformed state preserves pending ownership");check(before==f.save(),"malformed B rejects entire state unchanged");++rejected;
  };
- invalid([](auto& x){x.getChildByName("LoopReverbs")->setAttribute("version",3);});
+ invalid([](auto& x){x.getChildByName("LoopReverbs")->setAttribute("version",4);});
  invalid([](auto& x){x.getChildByName("LoopReverbs")->removeAttribute("version");});
  invalid([](auto& x){x.addChildElement(new juce::XmlElement(*x.getChildByName("LoopReverbs")));});
  invalid([](auto& x){x.getChildByName("LoopReverbs")->removeChildElement(x.getChildByName("LoopReverbs")->getChildElement(19),true);});

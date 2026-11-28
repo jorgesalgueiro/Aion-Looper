@@ -43,6 +43,9 @@ struct ReverbSettings {
  ReverbValues values=reverbDefaults();ReverbRoom room=ReverbRoom::studio;
  bool enabled=false;std::uint8_t preset=0;
  ReverbEngine engine=ReverbEngine::convolution;ReverbValues plate=plateDefaults();
+ // Per-engine preset identity; `preset` remains the active engine's ID for
+ // existing state/commands/GUI. Zero means custom/unassigned.
+ std::uint8_t convolutionPreset=0,machinePreset=0;
  bool operator==(const ReverbSettings&)const noexcept=default;
 };
 bool validReverbSettings(const ReverbSettings&) noexcept;

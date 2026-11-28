@@ -1417,7 +1417,7 @@ full unrelated suite, sanitizer rerun, package, push or release-ready claim.
 
 The Machine backend is now a native plate design (not a convolution preset),
 connected to the unified Reverb panel: engine selector, six plate controls and
-presets, v2 persistence and live MIDI.
+presets, v3 per-engine preset identity/persistence and live MIDI.
 
 - Topology: two input diffusers per channel, an eight-line feedback network with
   Householder mixing, per-line RT60 gain, one-pole damping and low cut, gentle
@@ -1445,14 +1445,16 @@ seven presets; `ReverbStorage` prepares a plate graph, exposes it via
 through the existing prepared-slot path. The Processor accepts
 `{"operation":"reverb","action":"engine","engine":"machine"|"convolution"}`,
 plate control names on `set`, the plate preset names, and publishes
-`engine`/`plate`/`platePreset` in the snapshot. `LoopReverbs` version 2 persists
-the engine and plate values; version 1 sessions load as convolution with plate
-defaults. The panel adds the engine selector, swaps the six slider labels/ranges/
+`engine`/`plate`/`platePreset` in the snapshot. `LoopReverbs` version 3 persists
+the engine, both per-engine preset identities and the plate values. Version 1/2
+sessions load as convolution (or their saved engine) with the active preset
+identity migrated; the inactive identity starts unassigned rather than guessing. The panel adds the engine selector, swaps the six slider labels/ranges/
 values to Decay/Damping/Low Cut/Pre-delay/Mix/Unmask, and swaps the preset family.
 Machine MIDI maps targets 153–158 to the six plate controls in order, all live.
 
 Executed (Windows Release): `native_plate_engine` 64/128 passes (engine command,
-plate set/preset, live MIDI, v2 save/restore and switch back);
+plate set/preset, live MIDI, v3 save/restore, both preset identities and switch
+back);
 `plate_reverb_contract`, `reverb_storage_contract`, Reverb state/commands, joint
 effects and Reverb MIDI pass; Reverb UI 64/128 passes the engine switch, machine
 labels/ranges/presets, Decay/Unmask controls and machine MIDI learn. Delay UI
@@ -1583,8 +1585,8 @@ lazy-reset/fresh-PCM regressions remain, without relaxed tolerances. Windows
 Release plate musical/safety/storage passes 3/3 (2.59s,
 build/plate-modulation-windows.txt). Production and Linux/sanitizer results are
 below. No physical listening/driver, GUI or release validation is implied.
-Live-control transition quality, per-engine preset identity and legacy B/V
-compatibility still need their own acceptance slices.
+Legacy browser B/V data and the remaining physical driver/DAW checks still need
+their own acceptance slices; the native per-engine preset identity is covered.
 
 Verification of `85cd483`:
 
@@ -1671,9 +1673,8 @@ suppressions. Existing instrumented cache flags were verified and retained.
 These are test wall times, not callback deadline/latency measurements. No GUI
 code changed; prior real WebView2 results are retained, not claimed rerun.
 
-Remaining: Decay/Damping/Low Cut/Pre-delay/Unmask transition quality, per-engine
-preset identity and legacy B/V compatibility, physical listening/controllers,
-drivers/DAWs and Linux WebKit. No full-suite/release-ready or zero-bug claim.
+Remaining: legacy browser B/V data, physical listening/controllers, drivers/DAWs
+and Linux WebKit. No full-suite/release-ready or zero-bug claim.
 
 Reproducible affected-target commands (configure only for the added CMake tests):
 
@@ -1868,7 +1869,7 @@ converges to a statically carved reference within 5e-4 (measured 3.9e-4 at 8k,
 uncarved path within 1e-6; zero callback heap). The carver gate also fixes a
 dangling-else that cleared the carver whenever an inactive high band was tested. Existing Mix,
 enable/recovery, musical, safety, coefficient and pre-delay cases pass, and the
-production Machine command/MIDI/v2 state case passes at 64/128. Linux passes the
+production Machine command/MIDI/v3 state case passes at 64/128. Linux passes the
 eight Mix/enable/recovery/Unmask transition cases 8/8 (2.59 s; Unmask 0.99/1.00 s),
 and the core-only Debug ASan/UBSan/leak Unmask cases pass 2/2 (35.63 s) without
 reported errors or added suppressions.
