@@ -5,7 +5,10 @@
 #include <iostream>
 #include <limits>
 #include <thread>
-static bool watch = false;
+// Track only the calling audio thread. Immutable capture finalization allocates
+// on the worker concurrently; a process-global flag falsely counts that legal
+// work as callback allocation. Other production PCM tests use this same scope.
+static thread_local bool watch = false;
 static unsigned heap = 0;
 static int failCountdown = -1;
 void *operator new(std::size_t n) {
