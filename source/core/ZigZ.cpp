@@ -23,7 +23,8 @@ struct ZigZ::State {
  }
  void clear() noexcept {resetMod();}
  void process(float inL,float inR,float& outL,float& outR) noexcept {
-  if(!std::isfinite(inL))inL=0;if(!std::isfinite(inR))inR=0;
+  if(!std::isfinite(inL))inL=0;
+  if(!std::isfinite(inR))inR=0;
   if(asleep&&!settings.enabled){outL=inL;outR=inR;return;}
   const double amount=enable.next();const double r=rate.next(),d=depth.next();
   const double freq=1.0/(std::max(.05,r)*beatSeconds());

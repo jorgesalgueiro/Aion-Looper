@@ -41,7 +41,7 @@ Windows `zigz_dsp_contract` passes at 8/48/96/384 kHz, 64/128 and arbitrary
 partitions (analytic pan, 2 s period at 120 BPM/4 beats, phase restart, depth
 zero, bypass, finite extremes). `zigz_engine_contract` passes: through the real
 Engine final route, Z enabled produces max |L-R| 0.2713 while Z disabled retains
-max |L-R| 0. Linux results are recorded after sync.
+max |L-R| 0. Linux passes the DSP, Engine and reference cases 3/3 (0.57 s).
 
 ## Not connected yet
 

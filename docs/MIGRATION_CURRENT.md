@@ -125,7 +125,7 @@ Windows: `zigz_dsp_contract` and `zigz_engine_contract` pass; the Engine test
 measures max |L-R| 0.2713 with Z enabled and 0 with Z disabled. `js_zigz_reference`
 passes. Z3–Z5 (Processor commands/snapshot/CLI, LoopZigZs v1/joint restore, panel,
 MIDI 167–169/v12) are **not implemented**; no user-visible Z control exists. Linux
-results are recorded after sync.
+passes ZigZ DSP/Engine/reference 3/3 (0.57 s).
 
 ### K / Dusk core — 28 November 2026
 
