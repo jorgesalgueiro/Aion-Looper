@@ -22,15 +22,23 @@ int main(int argc,char** argv){
   for(auto* child:xml->getChildByName("LoopEqualizers")->getChildIterator()){child->setAttribute("enabled",1);child->setAttribute("preset",0);child->setAttribute("p1Gain",gain);}
   for(auto* child:xml->getChildByName("LoopCompressors")->getChildIterator()){child->setAttribute("enabled",1);child->setAttribute("preset",0);child->setAttribute("threshold",threshold);}
   for(auto* child:xml->getChildByName("LoopSignalChains")->getChildIterator())child->setAttribute("order",order);
+  for(auto* child:xml->getChildByName("LoopReverbs")->getChildIterator())child->setAttribute("mix",gain==3?.25:gain==8?.5:.75);
+  for(auto* child:xml->getChildByName("LoopZigZs")->getChildIterator())child->setAttribute("phase",gain==3?.25:gain==8?.5:.75);
   juce::MemoryBlock bytes;p->copyXmlToBinary(*xml,bytes);return bytes;
  };
  const auto a=saved(3,-30,"CQ"),b=saved(8,-24,"QC"),c=saved(-3,-12,"CQA");
  auto load=[&](const juce::MemoryBlock& bytes){p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));};
- unsigned matchStage=0;auto matches=[&](int gain,int threshold,const char* order){++matchStage;
+ unsigned matchStage=0;auto matches=[&](int gain,int threshold,const char* order,bool stopped=false){++matchStage;
   for(unsigned id=0;id<20;++id){const auto info=p->inspectAudioThread(id).track;
    if(!(info.equalizer.enabled&&info.equalizer.values[4]==gain&&info.compressor.enabled&&info.compressor.values[0]==threshold&&info.signalChain.text()==order))std::cerr<<"FX stage="<<matchStage<<" track="<<id<<" EQ="<<info.equalizer.values[4]<<" C="<<info.compressor.values[0]<<" chain="<<info.signalChain.text()<<'\n';
    check(info.equalizer.enabled&&info.equalizer.values[4]==gain&&info.compressor.enabled&&info.compressor.values[0]==threshold&&info.signalChain.text()==order,"all twenty native FX records match");
    check(info.eqRequest==info.compressorRequest&&info.eqRequest==info.chainRequest&&info.eqRequest==info.arpRequest,"one exact bank identity across Q/C/chain/A");}
+  for(unsigned id=0;id<20;++id){const auto info=p->inspectAudioThread(id).track;const auto value=gain==3?.25:gain==8?.5:.75;
+   if(info.reverb.values[1]!=value||info.zigZ.values[2]!=value)std::cerr<<"B/Z stage="<<matchStage<<" track="<<id<<" expected="<<value<<" B="<<info.reverb.values[1]<<" Z="<<info.zigZ.values[2]<<'\n';
+   check(info.reverb.values[1]==value&&info.zigZ.values[2]==value,"joint restore includes exact B/Z controls");
+   check(info.reverbRequest==info.eqRequest,"one exact bank identity also owns B");
+   // STOP ALL calls resetZigZ: retire the LFO request, retain its controls.
+   check(info.zigZRequest==(stopped?0:info.eqRequest),"Z owns the joint identity until STOP ALL explicitly resets it");}
  };
  // Ordinary commands accepted before a state load must settle first, even when
  // the host invokes setStateInformation on a different non-audio thread.
@@ -50,16 +58,23 @@ int main(int argc,char** argv){
  // for a global acknowledgement of an ID owned only by the bank protocol.
  load(b);snapshot();process();snapshot();matches(8,-24,"QC");load(a);snapshot();process();snapshot();matches(3,-30,"CQ");
  auto cleanup=[&](const char* action){auto v=juce::JSON::parse(R"({"operation":"loop","track":0})");auto* o=v.getDynamicObject();o->setProperty("action",action);o->setProperty("generation",generation);o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));return p->request({v});};
- load(c);snapshot();check(cleanup("stopAll")["ok"],"STOP ALL bypasses pending FX restore");process();snapshot();matches(-3,-12,"CQA");
+ load(c);snapshot();check(cleanup("stopAll")["ok"],"STOP ALL bypasses pending FX restore");process();snapshot();matches(-3,-12,"CQA",true);
  load(b);snapshot();check(cleanup("clear")["ok"],"DEL bypasses pending FX restore");process();snapshot();
  check(p->inspectAudioThread(0).track.equalizer==aion::EqSettings{}&&p->inspectAudioThread(19).track.equalizer.values[4]==8,"DEL wins its own track after restore");
+ check(p->inspectAudioThread(0).track.reverb==aion::ReverbSettings{}&&p->inspectAudioThread(0).track.zigZ==aion::ZigZSettings{}
+  &&p->inspectAudioThread(19).track.reverb.values[1]==.5&&p->inspectAudioThread(19).track.zigZ.values[2]==.5,"DEL clears B/Z only on its own track after joint restore");
  load(a);snapshot();check(cleanup("clearAll")["ok"],"DEL ALL bypasses pending FX restore");process();snapshot();
- for(unsigned id=0;id<20;++id){const auto info=p->inspectAudioThread(id).track;check(info.equalizer==aion::EqSettings{}&&info.compressor==aion::CompressorSettings{}&&info.signalChain==aion::SignalChain{},"DEL ALL cannot revive restored FX");}
+ for(unsigned id=0;id<20;++id){const auto info=p->inspectAudioThread(id).track;check(info.equalizer==aion::EqSettings{}&&info.compressor==aion::CompressorSettings{}&&info.signalChain==aion::SignalChain{}&&info.reverb==aion::ReverbSettings{}&&info.zigZ==aion::ZigZSettings{},"DEL ALL cannot revive restored FX");}
  // Zero-frame callbacks have distinct serials despite identical sample clocks.
  load(c);snapshot();process(true);snapshot();matches(-3,-12,"CQA");
  // prepare applies accepted pending state on its stopped owner. An obsolete
  // unread result cannot overwrite it when message servicing resumes.
- load(b);snapshot();process();load(a);p->prepareToPlay(32000,block);process();snapshot();matches(3,-30,"CQ");
+ load(b);snapshot();process();load(a);p->prepareToPlay(32000,block);process();snapshot();
+ for(unsigned id=0;id<20;++id){const auto info=p->inspectAudioThread(id).track;
+  check(info.equalizer.enabled&&info.equalizer.values[4]==3&&info.compressor.enabled&&info.compressor.values[0]==-30&&info.signalChain.text()=="CQ","prepare applies stopped Q/C/chain intent immediately");
+  check(info.eqRequest==info.compressorRequest&&info.eqRequest==info.chainRequest&&info.eqRequest==info.arpRequest,"prepare retains original Q/C/chain/A identity gate");}
+ // B uses the coordinated bank after prepare; Z must join that same restore.
+ process();snapshot();matches(3,-30,"CQ");
  // No editor or snapshot polling: only the production Timer drains receipts
  // and telemetry, permitting a later host load to progress.
  load(b);bool second=false;unsigned ticks=0;

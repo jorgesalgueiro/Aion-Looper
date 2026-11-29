@@ -6,7 +6,9 @@ void AionProcessor::clearPendingReverbShapes(unsigned track,bool all){
 void AionProcessor::reverbCleared(unsigned track,bool all,std::uint32_t request){
  std::lock_guard guard(midiSettingsMutex);
  clearPendingReverbShapes(track,all);
- reverbOwner.cancel(all?aion::LoopBank::trackCount:track);
+ // Match Delay: audio orders a ready joint bank before the FIFO clear, or
+ // cancels a still-preparing bank there. Do not cancel it ahead of the clear.
+ if(!effectsRestore.active)reverbOwner.cancel(all?aion::LoopBank::trackCount:track);
  for(unsigned id=0;id<reverbSettings.size();++id)if(all||id==track){
   reverbSettings[id]={};pendingReverbClears[id]={request,engine.generation(),reverbOwner.track(id)->clearEpoch};
  }
