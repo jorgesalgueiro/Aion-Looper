@@ -189,6 +189,12 @@ def main(argv=None):
     zigz.add_argument('--preset', help='zigZ preset, e.g. wide-drift')
     zigz.add_argument('--parameter', choices=('rate', 'depth', 'phase'))
     zigz.add_argument('--value', type=strict_json, help='Numeric control value')
+    griz = commands.add_parser('griz', help='Per-loop Gristleizer on the running audio engine')
+    griz.add_argument('track', type=track)
+    griz.add_argument('action', choices=('get', 'on', 'off', 'toggle', 'reset', 'preset', 'set'))
+    griz.add_argument('--preset', help='Griz preset, e.g. vinyl-crackle')
+    griz.add_argument('--parameter', choices=('rate', 'wave', 'depth', 'bias', 'drive', 'vcfMode', 'makeup', 'slewLimit', 'mix'))
+    griz.add_argument('--value', type=strict_json, help='Numeric control value')
     chain = commands.add_parser('chain', help='Per-loop effect order on the running audio engine (Q/C/A/T/O/F/D/B preview)')
     chain.add_argument('track', type=track)
     chain.add_argument('action', choices=('get', 'set', 'reset'))
@@ -248,12 +254,12 @@ def main(argv=None):
             request.update(action=args.action, value=args.value, expiresAt=int(time.time() * 1000) + 4000)
         else:
             request.update(waveformId=status['tracks'][args.track]['waveformId'], filename=args.filename)
-    elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'zigz', 'distortion', 'overdrive', 'fuzz'):
+    elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz', 'distortion', 'overdrive', 'fuzz'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):
             return status
-        effect_key = 'zigZ' if args.command == 'zigz' else args.command
-        if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz') and args.action != 'get':
+        effect_key = {'zigz': 'zigZ', 'griz': 'griz'}.get(args.command, args.command)
+        if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz') and args.action != 'get':
             generation, epoch = status['generation'], status['tracks'][args.track]['clearEpoch']
             deadline = time.monotonic() + 3
             while status['tracks'][args.track].get(effect_key + 'Busy'):
@@ -265,7 +271,7 @@ def main(argv=None):
                     return status
                 if status.get('generation') != generation or status['tracks'][args.track]['clearEpoch'] != epoch:
                     return {'ok': False, 'applied': False, 'error': args.command + ' ownership changed before command admission'}
-        request = {'operation': {'eq': 'equalizer', 'comp': 'compressor', 'chain': 'signalChain', 'arp': 'arp', 'delay': 'delay', 'reverb': 'reverb', 'dusk': 'dusk', 'zigz': 'zigZ', 'distortion': 'drive', 'overdrive': 'drive', 'fuzz': 'drive'}[args.command], 'track': args.track, 'generation': status['generation'],
+        request = {'operation': {'eq': 'equalizer', 'comp': 'compressor', 'chain': 'signalChain', 'arp': 'arp', 'delay': 'delay', 'reverb': 'reverb', 'dusk': 'dusk', 'zigz': 'zigZ', 'griz': 'griz', 'distortion': 'drive', 'overdrive': 'drive', 'fuzz': 'drive'}[args.command], 'track': args.track, 'generation': status['generation'],
                    'action': args.action, 'expiresAt': int(time.time() * 1000) + 4000}
         if args.command in ('distortion', 'overdrive', 'fuzz'):
             request['effect'] = args.command
@@ -288,7 +294,7 @@ def main(argv=None):
         elif args.action == 'room' and args.command == 'reverb':
             request['room'] = args.room
         elif args.action == 'set':
-            if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz'):
+            if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz'):
                 request.update(parameter=args.parameter, value=args.value)
             else:
                 request['values'] = args.values
@@ -308,8 +314,8 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
-    if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz') and reply.get('ok') and reply.get('queued'):
-        effect_key = 'zigZ' if args.command == 'zigz' else args.command
+    if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz') and reply.get('ok') and reply.get('queued'):
+        effect_key = {'zigz': 'zigZ', 'griz': 'griz'}.get(args.command, args.command)
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
             observed = invoke(endpoint, {'operation': 'snapshot'})

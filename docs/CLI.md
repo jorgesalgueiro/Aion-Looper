@@ -79,6 +79,23 @@ persist in native state and keep working without an editor. Existing channel
 filters/conflict rules apply; physical controller verification remains separate.
 CC120/123 retain the existing native panic behavior and cannot be learned as EQ.
 
+### Gristleizer (G)
+
+```sh
+python tools/aion.py griz 1 preset --preset vinyl-crackle
+python tools/aion.py griz 1 on
+python tools/aion.py griz 1 set --parameter rate --value 7.123456789012345
+python tools/aion.py griz 1 set --parameter wave --value 2
+python tools/aion.py griz 1 get
+python tools/aion.py griz 1 reset
+python tools/aion.py griz 1 off
+```
+
+G has nine controls (rate, wave, depth, bias, drive, vcfMode, makeup,
+slewLimit, mix) and six presets. `vinyl-crackle` reports the stored
+`slewLimit=5`; ordinary `set` accepts the panel range 0–1. The snapshot uses
+`griz`, `grizBusy`, `grizPending`, `grizReady` and `grizRequestId`.
+
 Delay (D) has development GUI/CLI access to the same native per-loop owner:
 
 ```sh

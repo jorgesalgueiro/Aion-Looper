@@ -127,6 +127,22 @@ passes. Z3–Z5 (Processor commands/snapshot/CLI, LoopZigZs v1/joint restore, pa
 MIDI 167–169/v12) are **not implemented**; no user-visible Z control exists. Linux
 passes ZigZ DSP/Engine/reference 3/3 (0.57 s).
 
+### G / Gristleizer connected feature — 29 November 2026
+
+G is connected from baseline `27f7e9c`: nine exact controls and six exact
+presets (including the documented stored `vinyl-crackle` slew 5 versus panel
+max 1), prepared per-track native LFO/nonlinear VCA/LP/BP filter with external
+dry/wet, user-orderable `G` chain stage, Processor `griz` commands/snapshot,
+`LoopGriz` v1 coordinated restore/fencing, lowercase `griz` CLI, original-style
+nine-slider panel with main/LIVE toggles, and MIDI v13 (179 bindings; v12 frozen
+at 170; G targets 170–178; Z [167,170), K [159,167); v1–v12 retained).
+
+Windows `griz_dsp_contract`, `griz_engine_contract`, `griz_processor_64/128`,
+real WebView2 64/128, Z/K/Delay/Reverb/MIDI and joint restore regressions pass.
+G/Z/K engine route checks measure G bypass difference 0.514561 and G+Z stereo
+1.86713. Details, provenance and limits are in `docs/GRIZ.md`; Linux/ASan results
+are recorded after sync.
+
 ### Z / zigZ connected feature — 29 November 2026
 
 Z is connected end to end from baseline `c1e5057`: exact three-control settings

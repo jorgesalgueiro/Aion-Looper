@@ -9,6 +9,7 @@ bool LoopBank::validEffectsBank(const EffectsBank& bank) noexcept {
  if(bank.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(!validReverbSettings(bank.reverbs[id])||bank.reverbRevisions[id]==UINT64_MAX)return false;
  if(bank.restoreDusks)for(unsigned id=0;id<trackCount;++id)if(!validDuskSettings(bank.dusks[id])||bank.duskRevisions[id]==UINT64_MAX)return false;
  if(bank.restoreZigZs)for(unsigned id=0;id<trackCount;++id)if(!validZigZSettings(bank.zigZs[id])||bank.zigZRevisions[id]==UINT64_MAX)return false;
+ if(bank.restoreGrizs)for(unsigned id=0;id<trackCount;++id)if(!validGrizSettings(bank.grizs[id])||bank.grizRevisions[id]==UINT64_MAX)return false;
  return true;
 }
 bool LoopBank::applyArpTempoBank(const ArpBank& settings,const ArpEpochs& epochs,const ArpEpochs& revisions,std::uint32_t request) noexcept {
@@ -38,6 +39,8 @@ bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,co
   if(effects->duskRevisions[id]!=tracks[id].info.duskSettingsRevision||(*dusks)[id].sampleRate()!=rate)return false;
  if(effects&&effects->restoreZigZs)for(unsigned id=0;id<trackCount;++id)
   if(effects->zigZRevisions[id]!=tracks[id].info.zigZSettingsRevision||(*zigzs)[id].sampleRate()!=rate)return false;
+ if(effects&&effects->restoreGrizs)for(unsigned id=0;id<trackCount;++id)
+  if(effects->grizRevisions[id]!=tracks[id].info.grizSettingsRevision||(*grizs)[id].sampleRate()!=rate)return false;
  if(delays){
   if(pendingDelayBank->active)return false;
   for(unsigned id=0;id<trackCount;++id)if(pendingDelays[id].active||effects->delayRevisions[id]!=tracks[id].info.delaySettingsRevision)return false;
@@ -84,6 +87,7 @@ void LoopBank::pollArps() noexcept {
   if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs&&pendingArpBank.effects.reverbRevisions[id]!=tracks[id].info.reverbSettingsRevision)cancelArpBank();
   if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDusks&&pendingArpBank.effects.duskRevisions[id]!=tracks[id].info.duskSettingsRevision)cancelArpBank();
   if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreZigZs&&pendingArpBank.effects.zigZRevisions[id]!=tracks[id].info.zigZSettingsRevision)cancelArpBank();
+  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreGrizs&&pendingArpBank.effects.grizRevisions[id]!=tracks[id].info.grizSettingsRevision)cancelArpBank();
   const auto& p=pendingArpSettings[id];
   if(p.active&&(p.clearEpoch!=tracks[id].clearEpoch||p.revision!=tracks[id].info.arpSettingsRevision))cancelArpStorage(id);
  }
@@ -126,6 +130,7 @@ void LoopBank::pollArps() noexcept {
     (void)setDrives(id,fx.drives[id],pendingArpBank.request,tracks[id].clearEpoch);
     if(fx.restoreDusks)(void)setDusk(id,fx.dusks[id],pendingArpBank.request,tracks[id].clearEpoch);
     if(fx.restoreZigZs)(void)setZigZ(id,fx.zigZs[id],pendingArpBank.request,tracks[id].clearEpoch,true,false,0xf);
+    if(fx.restoreGrizs)(void)setGriz(id,fx.grizs[id],pendingArpBank.request,tracks[id].clearEpoch,true,false,0x3ff);
    }
   }
   bankArpResult={pendingArpBank.request,completion.bankInstalled?ArpBankStatus::ready:ArpBankStatus::failed};pendingArpBank={};

@@ -47,6 +47,7 @@ bool Engine::enqueueLoop(LoopCommand command) noexcept {
     if(command.action==LoopAction::arpDelay&&(!validArpRenderSettings(command.arp)||(command.arpMask&~arpAllParameters)||(command.arpPreset&&command.arpMask!=arpAllParameters)))return false;
     if(command.action==LoopAction::dusk&&(!validDuskSettings(command.dusk)||!command.duskMask||(command.duskMask&~0x1ff)))return false;
     if(command.action==LoopAction::zigZ&&(!validZigZSettings(command.zigZ)||!command.zigZMask||(command.zigZMask&~0xfu)))return false;
+    if(command.action==LoopAction::griz&&(!validGrizSettings(command.griz)||!command.grizMask||(command.grizMask&~0x3ffu)))return false;
     if(isMeterCommand(command.action)&&!command.meterGraphTicket)return false;
     if((command.action==LoopAction::meterQueuedWindowStart||command.action==LoopAction::meterQueuedWindowRequest||command.action==LoopAction::meterQueuedGraphRequest)
         &&(command.frame||!command.meterQueueId||!command.meterBufferId))return false;
@@ -248,6 +249,8 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                       ?loops.setDusk(pendingLoop.track,pendingLoop.dusk,pendingLoop.requestId,pendingLoop.duskClearEpoch,pendingLoop.duskCheckEpoch,pendingLoop.duskMidi,pendingLoop.duskMask)
                       :pendingLoop.action==LoopAction::zigZ
                       ?loops.setZigZ(pendingLoop.track,pendingLoop.zigZ,pendingLoop.requestId,pendingLoop.zigZClearEpoch,pendingLoop.zigZCheckEpoch,pendingLoop.zigZMidi,pendingLoop.zigZMask)
+                      :pendingLoop.action==LoopAction::griz
+                      ?loops.setGriz(pendingLoop.track,pendingLoop.griz,pendingLoop.requestId,pendingLoop.grizClearEpoch,pendingLoop.grizCheckEpoch,pendingLoop.grizMidi,pendingLoop.grizMask)
                       :applyLoop(pendingLoop.action,pendingLoop.track,pendingLoop.value)));
             }
             if(nonRealtime)loops.completeOfflineEdits();

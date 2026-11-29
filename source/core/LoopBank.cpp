@@ -47,6 +47,7 @@ void LoopBank::prepare(std::uint32_t frames,std::uint32_t fadeFrames,double samp
     if(Dusk::preparationBytes(rate,DuskSettings{})>128u*1024u*1024u/trackCount)throw std::bad_alloc();
     for(unsigned id=0;id<trackCount;++id)if(!(*dusks)[id].prepare(rate,DuskSettings{},0x9e3779b9u+id))throw std::bad_alloc();
     for(unsigned id=0;id<trackCount;++id)if(!(*zigzs)[id].prepare(rate,ZigZSettings{}))throw std::bad_alloc();
+    for(unsigned id=0;id<trackCount;++id)if(!(*grizs)[id].prepare(rate,GrizSettings{}))throw std::bad_alloc();
     resetTimeline();previousInput=olderInput={};
     owned.reserve(128);stopping.store(false,std::memory_order_release);
     worker=std::thread([this]{workerLoop();});
@@ -472,6 +473,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     if(!preserveArp)(void)(*dusks)[id].set(DuskSettings{});
     (*dusks)[id].reset();
     (*zigzs)[id].reset();
+    (*grizs)[id].reset();
     track.zigZRoute=0;
     (*meterWindows)[id].reset();meterGraphTickets[id]=meterImmediateTickets[id]=0;meterGraphFrames[id]=0;
     meterPanicKnown[id]=false;
@@ -497,6 +499,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
         resetReverb(next);
         resetDusk(next);
         resetZigZ(next);
+        resetGriz(next);
         if(tracks[next].info.arp.enabled){cancelArpStorage(next);if(auto* graph=arpStorage->graph(next))(void)graph->reset(tracks[next].info.arp.seed,frame);}
         }return true;}
     if(action==LoopAction::clearAll){undoSize=redoSize=0;for(auto& track:tracks){++track.clearEpoch;clear(track);}return true;}
@@ -600,6 +603,8 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
             return false; // Dusk uses the validated setDusk path, not scalar apply.
         case LoopAction::zigZ:
             return false; // Z uses the validated setZigZ path, not scalar apply.
+        case LoopAction::griz:
+            return false; // G uses the validated setGriz path, not scalar apply.
         case LoopAction::stop:
             if((s==LoopState::playing||(s==LoopState::queued&&!t.info.stopPending&&!meterQueuedIds[id]&&meterImmediateTickets[id]
                 &&meterImmediateTickets[id]==meterGraphTickets[id]))&&sync.settings.mode!=SyncMode::off){
@@ -1123,6 +1128,7 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             else if(code=='B'){if(reverbStorage->hasOwner(id))equalized=tickReverb(id,equalized,eqSource);}
             else if(code=='K'){equalized=tickDusk(id,equalized);if(!eqSource)equalized={};}
             else if(code=='Z'){equalized=tickZigZ(id,equalized);if(!eqSource)equalized={};}
+            else if(code=='G'){equalized=tickGriz(id,equalized);if(!eqSource)equalized={};}
             // Keep the first preparation after clear/cancel. Only skip a
             // prepared processor whose own tick is an exact, stateless bypass.
             else if(code=='T'){if(!driveBank.prepared||!driveBank.filters[0].isBypassed())equalized=tickDrive(id,0,equalized,eqSource);}

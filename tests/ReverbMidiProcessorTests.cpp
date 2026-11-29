@@ -62,7 +62,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const int blo
  auto request=[&](const char* json){auto r=juce::JSON::parse(json);r.getDynamicObject()->setProperty("generation",s["generation"]);r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));return p->request({r});};
  auto cc=[&](int channel,int controller,int value,int offset=17){midi.addEvent(juce::MidiMessage::controllerEvent(channel,controller,value),offset);};
  auto settle=[&]{for(unsigned n=0;n<2000;++n){pump();s=snapshot();if(!static_cast<bool>(s["tracks"][19]["reverbBusy"]))return;std::this_thread::sleep_for(std::chrono::milliseconds(1));}check(false,"Reverb MIDI restore deadline");};
- check(aion::MidiSettings::duskBase==159&&aion::MidiSettings::zigZBase==167&&aion::MidiSettings::bindingCount==170&&aion::MidiSettings::reverbBase==153,"appended K/Z keeps reverb targets 153..158 and all earlier IDs");
+ check(aion::MidiSettings::duskBase==159&&aion::MidiSettings::zigZBase==167&&aion::MidiSettings::grizBase==170&&aion::MidiSettings::bindingCount==179&&aion::MidiSettings::reverbBase==153,"appended K/Z/G keeps reverb targets 153..158 and all earlier IDs");
  check(request(R"({"operation":"midiConfig","action":"enable","enabled":true})")["ok"],"MIDI enabled");
  check(request(R"({"operation":"midiConfig","action":"eqTrack","track":19})")["ok"],"selected expanded loop");
  check(request(R"({"operation":"midiConfig","action":"learn","target":153})")["ok"],"Reverb Volume learn");pump();
@@ -70,7 +70,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const int blo
  {const int learned=static_cast<int>(s["midi"]["bindings"][153]);if(learned!=aion::midiBinding(2,20))std::cerr<<"DEBUG binding="<<learned<<" expected="<<aion::midiBinding(2,20)<<" learnTarget="<<static_cast<int>(s["midi"]["learnTarget"])<<" messages="<<static_cast<int>(s["midi"]["messages"])<<" rejected="<<static_cast<int>(s["midi"]["rejected"])<<'\n';check(learned==aion::midiBinding(2,20),"Reverb Volume CC learn accepted");}
  check(p->inspectAudioThread(19).track.reverb.values[0]==aion::reverbMidiValue(0,127),"same-block learned CC applies after the consumed first packet");
  juce::MemoryBlock saved;p->getStateInformation(saved);auto x=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
- auto* mappings=x->getChildByName("MidiSettings");check(mappings&&mappings->getIntAttribute("version")==12,"schema v12; v11/v10 explicitly retained");
+ auto* mappings=x->getChildByName("MidiSettings");check(mappings&&mappings->getIntAttribute("version")==13,"schema v13; v12/v11/v10 retained");
  for(unsigned j=0;j<6;++j)mappings->setAttribute("binding"+juce::String(153+j),static_cast<int>(aion::midiBinding(2,20+j)));
  // Enable B on the selected track so prepared shape edits have a graph.
  auto* reverbRows=x->getChildByName("LoopReverbs");auto* selectedRow=reverbRows?reverbRows->getChildElement(19):nullptr;check(selectedRow,"reverb row present");
@@ -97,7 +97,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const int blo
  for(unsigned n=0;n<12;++n){cc(1,24,static_cast<int>(n*7));pump();}
  for(unsigned n=0;n<1200;++n){pump();s=snapshot();if(!static_cast<bool>(s["tracks"][19]["reverbBusy"])&&p->inspectAudioThread(19).track.reverb.values[2]==aion::reverbMidiValue(4,77))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
  check(p->inspectAudioThread(19).track.reverb.values[2]==aion::reverbMidiValue(4,77),"shape CC burst coalesces to the newest intent");
- check(!request(R"({"operation":"midiConfig","action":"learn","target":170})")["ok"],"absent slots stay unmapped after K/Z targets");
+ check(!request(R"({"operation":"midiConfig","action":"learn","target":179})")["ok"],"absent slots stay unmapped after K/Z/G targets");
  for(unsigned t=0;t<20;++t)if(t!=19)check(p->inspectAudioThread(t).track.reverb==aion::ReverbSettings{},"unselected tracks never receive the MIDI edit");
  // Bounded receipt saturation: 600 same-block controls exceed the 512-result
  // queue; service drains it, then a fresh control applies exactly.
@@ -116,7 +116,7 @@ int main(int argc,char** argv){juce::ScopedJuceInitialiser_GUI gui;const int blo
  oldMappings->setAttribute("version",8);oldMappings->setAttribute("binding152",static_cast<int>(aion::midiBinding(2,25)));for(unsigned j=0;j<4;++j)oldMappings->removeAttribute("binding"+juce::String(153+j));
  juce::MemoryBlock oldBytes;p->copyXmlToBinary(*old,oldBytes);p->setStateInformation(oldBytes.getData(),static_cast<int>(oldBytes.getSize()));settle();
  juce::MemoryBlock migrated;p->getStateInformation(migrated);auto mx=p->getXmlFromBinary(migrated.getData(),static_cast<int>(migrated.getSize()));auto* mm=mx->getChildByName("MidiSettings");
- check(mm->getIntAttribute("version")==12,"v8 migrates to v12");for(unsigned j=0;j<17;++j)check(mm->getIntAttribute("binding"+juce::String(153+j),-1)==0,"new B/K slots start unassigned in v8 states");
+ check(mm->getIntAttribute("version")==13,"v8 migrates to v13");for(unsigned j=0;j<26;++j)check(mm->getIntAttribute("binding"+juce::String(153+j),-1)==0,"new B/K slots start unassigned in v8 states");
  check(mm->getIntAttribute("binding152",-1)==aion::midiBinding(2,25),"legacy Delay binding survives migration");
  check(p->getActiveEditor()==nullptr,"Reverb MIDI works without an editor");
  failedRestore(static_cast<unsigned>(block));

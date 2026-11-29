@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
     check(xml && xml->getChildByName("LoopDusks") &&
               xml->getChildByName("LoopDusks")->getIntAttribute("version") == 1,
           "LoopDusks v1");
-    check(xml->getChildByName("MidiSettings")->getIntAttribute("version") == 12, "MIDI v12");
+    check(xml->getChildByName("MidiSettings")->getIntAttribute("version") == 13, "MIDI v13");
     check(command(R"({"operation":"dusk","track":0,"action":"reset"})")["queued"], "reset");
     settle();
     check(p->inspectAudioThread(0).track.dusk.values == aion::duskDefaults() &&

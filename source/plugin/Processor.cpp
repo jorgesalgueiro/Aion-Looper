@@ -206,6 +206,9 @@ void AionProcessor::prepareToPlay(double rate, int) {
      // prepare resets the render bank. Retain accepted Z controls for the
      // coordinated restore, including a host load not yet adopted by audio.
      zigZRestorePending=pendingZigZ||zigZSettings!=ZigZBank{};zigZRestoreFailed=false;
+     bool pendingGriz=grizRestorePending;for(const auto& edit:grizPending)pendingGriz|=edit.request!=0;
+     grizPending.fill({});grizLastRequest.fill(0);grizAccepted.fill(true);
+     grizRestorePending=pendingGriz||grizSettings!=GrizBank{};grizRestoreFailed=false;
      bool delayedClear=false;for(auto& clear:pendingDelayClears){delayedClear|=clear.request!=0;clear={};}
      delayRestorePending=delayedClear||delaySettings!=aion::DelaySettingsOwner::Bank{};delayRestoreFailed=false;
      reverbRestorePending=reverbSettings!=aion::ReverbSettingsOwner::Bank{};reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);
@@ -405,7 +408,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     std::lock_guard stateGuard(midiSettingsMutex);
     auto state=parameters.copyState();juce::ValueTree stored("MidiSettings");
     {std::lock_guard guard(midiSettingsMutex);stored.setProperty("enabled",midiSettings.enabled,nullptr);
-     stored.setProperty("version",12,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
+     stored.setProperty("version",13,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
      for(unsigned i=0;i<aion::MidiSettings::bindingCount;++i)stored.setProperty("binding"+juce::String(i),static_cast<int>(midiSettings.bindings[i]),nullptr);}
     state.removeChild(state.getChildWithName("MidiSettings"),nullptr);state.appendChild(stored,nullptr);
     saveEqualizers(state);
@@ -417,29 +420,33 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveReverbs(state);
     saveDusks(state);
     saveZigZs(state);
+    saveGriz(state);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
     if (size <= 0 || size > 1024 * 1024) return;
     if (auto xml = getXmlFromBinary(data, size); xml && xml->hasTagName("AionState")) {
-        auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;DuskBank restoredDusks;ZigZBank restoredZigZs;
-        if(!readEqualizers(state,restoredEq)||!readCompressors(state,restoredCompressor)||!readChains(state,restoredChains)||!readArps(state,restoredArps)||!readDrives(state,restoredDrives)||!readDelays(state,restoredDelays)||!readReverbs(state,restoredReverbs)||!readDusks(state,restoredDusks)||!readZigZs(state,restoredZigZs))return;
+        auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;DuskBank restoredDusks;ZigZBank restoredZigZs;GrizBank restoredGriz;
+        if(!readEqualizers(state,restoredEq)||!readCompressors(state,restoredCompressor)||!readChains(state,restoredChains)||!readArps(state,restoredArps)||!readDrives(state,restoredDrives)||!readDelays(state,restoredDelays)||!readReverbs(state,restoredReverbs)||!readDusks(state,restoredDusks)||!readZigZs(state,restoredZigZs)||!readGriz(state,restoredGriz))return;
         aion::MidiSettings next;const auto stored=state.getChildWithName("MidiSettings");
         if(stored.isValid()){
             const auto enabled=stored.getProperty("enabled").toString();if(enabled!="0"&&enabled!="1")return;next.enabled=enabled=="1";
-            const auto version=stored.getProperty("version",1).toString();if(version!="1"&&version!="2"&&version!="3"&&version!="4"&&version!="5"&&version!="6"&&version!="7"&&version!="8"&&version!="9"&&version!="10"&&version!="11"&&version!="12")return;
-            const unsigned count=version=="12"?aion::MidiSettings::bindingCount:version=="11"?aion::MidiSettings::zigZBase:version=="10"?aion::MidiSettings::duskBase:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
+            const auto version=stored.getProperty("version",1).toString();if(version!="1"&&version!="2"&&version!="3"&&version!="4"&&version!="5"&&version!="6"&&version!="7"&&version!="8"&&version!="9"&&version!="10"&&version!="11"&&version!="12"&&version!="13")return;
+            const unsigned count=version=="13"?aion::MidiSettings::bindingCount:version=="12"?aion::MidiSettings::grizBase:version=="11"?aion::MidiSettings::zigZBase:version=="10"?aion::MidiSettings::duskBase:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
             for(unsigned i=0;i<count;++i){const auto value=stored.getProperty("binding"+juce::String(i)).toString();if(value.isEmpty()||!value.containsOnly("0123456789")||value.getLargeIntValue()>65535)return;next.bindings[i]=static_cast<std::uint16_t>(value.getIntValue());}
-            if(version=="4"||version=="5"||version=="6"||version=="7"||version=="8"||version=="9"||version=="10"||version=="11"||version=="12") {const auto value=stored.getProperty("eqTrack").toString();if(value.isEmpty()||value.length()>2||!value.containsOnly("0123456789")||value.getIntValue()>=static_cast<int>(aion::LoopBank::trackCount))return;next.eqTrack=static_cast<unsigned>(value.getIntValue());}
+            if(version=="4"||version=="5"||version=="6"||version=="7"||version=="8"||version=="9"||version=="10"||version=="11"||version=="12"||version=="13") {const auto value=stored.getProperty("eqTrack").toString();if(value.isEmpty()||value.length()>2||!value.containsOnly("0123456789")||value.getIntValue()>=static_cast<int>(aion::LoopBank::trackCount))return;next.eqTrack=static_cast<unsigned>(value.getIntValue());}
         }
         {
             std::lock_guard guard(midiSettingsMutex);next.learnToken=midiSettings.learnToken+1;
             const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);
             const bool zigZMidiWasEnabled=engine.zigZMidiEnabled();engine.enableZigZMidi(false);
-            if(!updateMidi(next)){engine.enableDuskMidi(duskMidiWasEnabled);engine.enableZigZMidi(zigZMidiWasEnabled);return;}
+            const bool grizMidiWasEnabled=engine.grizMidiEnabled();engine.enableGrizMidi(false);
+            if(!updateMidi(next)){engine.enableDuskMidi(duskMidiWasEnabled);engine.enableZigZMidi(zigZMidiWasEnabled);engine.enableGrizMidi(grizMidiWasEnabled);return;}
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
+            bool grizDirty=false;for(unsigned id=0;id<restoredGriz.size();++id)grizDirty|=restoredGriz[id]!=latest.tracks[id].griz;
+            grizSettings=restoredGriz;grizRestorePending=grizDirty;grizRestoreFailed=false;grizPending.fill({});grizLastRequest.fill(0);grizAccepted.fill(!grizDirty);
             delayOwner.suspendMidi(true); // Keep joint revision proof exclusive until its enclosing owner confirms.
             reverbOwner.suspendMidi(true); // Same exclusivity for B until the joint receipt is adopted.
             eqSettings=restoredEq;eqRestorePending=true;eqPending.fill(0);eqClearing.fill(false);
@@ -598,6 +605,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             reverbSnapshot(*object,static_cast<unsigned>(trackIndex));
             duskSnapshot(*object,static_cast<unsigned>(trackIndex));
             zigZSnapshot(*object,static_cast<unsigned>(trackIndex));
+            grizSnapshot(*object,static_cast<unsigned>(trackIndex));
             object->setProperty("finalizationFailed", t.finalizationFailed); object->setProperty("solo", t.solo); object->setProperty("muted", t.muted); object->setProperty("peak", t.peak);
             tracks.add(juce::var(object));
         }
@@ -608,6 +616,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("ok",duskRequest(request,*result));
     } else if(operation=="zigZ") {
         result->setProperty("ok",zigZRequest(request,*result));
+    } else if(operation=="griz") {
+        result->setProperty("ok",grizRequest(request,*result));
     } else if(operation=="reverb") {
         result->setProperty("ok",reverbRequest(request,*result));
     } else if(operation=="arp") {
@@ -716,6 +726,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         if(actionName=="clearAll"||actionName=="clear")reverbCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clearAll"||actionName=="clear")duskCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clearAll"||actionName=="clear")zigZCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
+        if(actionName=="clearAll"||actionName=="clear")grizCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clear"||actionName=="clearAll")equalizerCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clear"||actionName=="clearAll")compressorCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clear"||actionName=="clearAll")driveCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);

@@ -7,14 +7,16 @@ bool AionProcessor::serviceEffectsRestore(){
     for(unsigned n=0;n<8&&engine.popView(latest);++n){} // Bounded Timer service also owns closed-editor Arp edits/clears.
     serviceDusk();
     serviceZigZ();
+    serviceGriz();
     engine.enableDuskMidi(false);
     engine.enableZigZMidi(false);
+    engine.enableGrizMidi(false);
     bool retainedDelayFailure=false;
     if(delayRestoreFailed){bool pending=false;
         for(unsigned id=0;id<delaySettings.size();++id){retainedDelayFailure|=delaySettings[id]!=delayOwner.track(id)->committed;pending|=delayOwner.track(id)->pending;}
         if(!retainedDelayFailure&&!pending)delayRestoreFailed=false;
     }
-    delayOwner.suspendMidi(retainedDelayFailure||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||zigZRestorePending);
+    delayOwner.suspendMidi(retainedDelayFailure||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||zigZRestorePending||grizRestorePending);
     const auto retainedReverbFailure=[&]{
         if(!reverbRestoreFailed)return false;
         bool differs=false,pending=false;
@@ -22,7 +24,7 @@ bool AionProcessor::serviceEffectsRestore(){
         if(!differs&&!pending)reverbRestoreFailed=false;
         return differs;
     };
-    reverbOwner.suspendMidi(retainedReverbFailure()||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||zigZRestorePending);
+    reverbOwner.suspendMidi(retainedReverbFailure()||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||zigZRestorePending||grizRestorePending);
     serviceDelay();
     serviceReverb();
     arpOwner.service(latest);
@@ -62,6 +64,11 @@ bool AionProcessor::serviceEffectsRestore(){
                     for(unsigned id=0;id<zigZSettings.size();++id)
                         if(result.clearEpochs[id]!=effectsRestore.zigZEpochs[id]||result.zigZSettingsRevisions[id]!=effectsRestore.zigZRevisions[id]+1)return false;
                 }
+                if(effectsRestore.includesGrizs){
+                    if(!result.includesGrizs)return false;
+                    for(unsigned id=0;id<grizSettings.size();++id)
+                        if(result.clearEpochs[id]!=effectsRestore.grizEpochs[id]||result.grizSettingsRevisions[id]!=effectsRestore.grizRevisions[id]+1)return false;
+                }
                 if(!delayOwner.acceptEffectsRestore(latest,effectsRestore.delays,result,effectsRestore.delayEpochs,effectsRestore.delayRevisions))return false;
                 if(effectsRestore.includesReverbs&&!reverbOwner.acceptEffectsRestore(latest,effectsRestore.reverbs,result,effectsRestore.reverbEpochs,effectsRestore.reverbRevisions))return false;
             }
@@ -78,7 +85,10 @@ bool AionProcessor::serviceEffectsRestore(){
                 bool newerZigZClear=false;
                 if(effectsRestore.includesZigZs)for(unsigned id=0;id<zigZSettings.size();++id)
                     newerZigZClear|=latest.tracks[id].clearEpoch>effectsRestore.zigZEpochs[id];
-                const bool clearRace=result.status==aion::ArpPreparationStatus::cancelled&&(newerReverbClear||newerDuskClear||newerZigZClear);
+                bool newerGrizClear=false;
+                if(effectsRestore.includesGrizs)for(unsigned id=0;id<grizSettings.size();++id)
+                    newerGrizClear|=latest.tracks[id].clearEpoch>effectsRestore.grizEpochs[id];
+                const bool clearRace=result.status==aion::ArpPreparationStatus::cancelled&&(newerReverbClear||newerDuskClear||newerZigZClear||newerGrizClear);
                 const bool retainReverb=effectsRestore.retainReverbOnFailure&&(result.status==aion::ArpPreparationStatus::failed||result.status==aion::ArpPreparationStatus::busy||clearRace);
                 for(unsigned i=0;i<eqSettings.size();++i){
                     eqSettings[i]=latest.tracks[i].equalizer;compressorSettings[i]=latest.tracks[i].compressor;chainSettings[i]=latest.tracks[i].signalChain;
@@ -89,19 +99,22 @@ bool AionProcessor::serviceEffectsRestore(){
                     if(effectsRestore.includesReverbs&&!retainReverb&&!pendingReverbClears[i].request)reverbSettings[i]=reverbOwner.track(i)->committed;
                     if(effectsRestore.includesDusks&&result.status==aion::ArpPreparationStatus::ready&&!duskPending[i].request){duskSettings[i]=latest.tracks[i].dusk;duskAccepted[i]=true;}
                     if(effectsRestore.includesZigZs&&result.status==aion::ArpPreparationStatus::ready&&!zigZPending[i].request){zigZSettings[i]=latest.tracks[i].zigZ;zigZAccepted[i]=true;}
+                    if(effectsRestore.includesGrizs&&result.status==aion::ArpPreparationStatus::ready&&!grizPending[i].request){grizSettings[i]=latest.tracks[i].griz;grizAccepted[i]=true;}
                 }
                 delayRestorePending=false;delayRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;
                 if(effectsRestore.includesReverbs&&!clearRace){reverbRestorePending=false;reverbRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
                 if(effectsRestore.includesDusks&&!clearRace){duskRestorePending=false;duskRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
                 if(effectsRestore.includesZigZs&&!clearRace){zigZRestorePending=false;zigZRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
+                if(effectsRestore.includesGrizs&&!clearRace){grizRestorePending=false;grizRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
                 eqRestorePending=compressorRestorePending=chainRestorePending=arpRestorePending=driveRestorePending=false;
             }
             effectsRestore={};
         }
     }
-    if(!(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending||zigZRestorePending)){
+    if(!(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending||zigZRestorePending||grizRestorePending)){
         engine.enableDuskMidi(!duskRestoreFailed&&meterPrepared()&&latest.generation==engine.generation());
         engine.enableZigZMidi(!zigZRestoreFailed&&meterPrepared()&&latest.generation==engine.generation());
+        engine.enableGrizMidi(!grizRestoreFailed&&meterPrepared()&&latest.generation==engine.generation());
         delayOwner.suspendMidi(retainedDelayFailure);
         // Include a failure delivered in this very service: there must be no
         // callback window where MIDI owns the old graph against retained intent.
@@ -134,6 +147,11 @@ bool AionProcessor::serviceEffectsRestore(){
         effects.restoreZigZs=true;effects.zigZs=zigZSettings;
         for(unsigned id=0;id<zigZSettings.size();++id)effects.zigZRevisions[id]=latest.tracks[id].zigZSettingsRevision;
     }
+    if(grizRestorePending){
+        for(const auto& pending:grizPending)if(pending.request)return false;
+        effects.restoreGrizs=true;effects.grizs=grizSettings;
+        for(unsigned id=0;id<grizSettings.size();++id)effects.grizRevisions[id]=latest.tracks[id].grizSettingsRevision;
+    }
     if(!arpOwner.restore(arpSettings,nextRequest+1,&effects))return false;
     lastEffectsRequest=++nextRequest;
     effectsRestore={};effectsRestore.active=true;effectsRestore.request=nextRequest;effectsRestore.generation=engine.generation();effectsRestore.intent=effectsIntent;
@@ -146,5 +164,7 @@ bool AionProcessor::serviceEffectsRestore(){
     for(unsigned id=0;id<duskSettings.size();++id)effectsRestore.duskEpochs[id]=latest.tracks[id].clearEpoch;
     effectsRestore.includesZigZs=zigZRestorePending;effectsRestore.zigZs=zigZSettings;effectsRestore.zigZRevisions=effects.zigZRevisions;
     for(unsigned id=0;id<zigZSettings.size();++id)effectsRestore.zigZEpochs[id]=latest.tracks[id].clearEpoch;
+    effectsRestore.includesGrizs=grizRestorePending;effectsRestore.grizs=grizSettings;effectsRestore.grizRevisions=effects.grizRevisions;
+    for(unsigned id=0;id<grizSettings.size();++id)effectsRestore.grizEpochs[id]=latest.tracks[id].clearEpoch;
     return false;
 }

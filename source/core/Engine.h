@@ -65,6 +65,10 @@ struct LoopCommand {
     std::uint64_t zigZClearEpoch=0;
     bool zigZCheckEpoch=true,zigZMidi=false;
     std::uint16_t zigZMask=0xf;
+    GrizSettings griz{};
+    std::uint64_t grizClearEpoch=0;
+    bool grizCheckEpoch=true,grizMidi=false;
+    std::uint16_t grizMask=0x3ff;
 };
 struct WaveformEvent {std::uint32_t generation=0,track=0;std::uint64_t id=0;std::array<float,LoopBank::waveformWidth> peaks{};};
 struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;};
@@ -159,6 +163,8 @@ struct ArpBankResult {
     bool includesDusks=false;
     LoopBank::ArpEpochs zigZSettingsRevisions{};
     bool includesZigZs=false;
+    LoopBank::ArpEpochs grizSettingsRevisions{};
+    bool includesGrizs=false;
 };
 struct PreparedArpInspection {bool active=false;ArpModValues targets{};ArpState state{};std::uint64_t frame=0;};
 struct AudioInspection {LoopView track{};std::uint64_t frame=0;float masterPeak=0;unsigned countInFlash=0;};
@@ -247,6 +253,8 @@ public:
     bool duskMidiEnabled() const noexcept {return generation()&&duskMidiGeneration.load(std::memory_order_acquire)==generation();}
     void enableZigZMidi(bool on) noexcept {zigZMidiGeneration.store(on?generation():0,std::memory_order_release);}
     bool zigZMidiEnabled() const noexcept {return generation()&&zigZMidiGeneration.load(std::memory_order_acquire)==generation();}
+    void enableGrizMidi(bool on) noexcept {grizMidiGeneration.store(on?generation():0,std::memory_order_release);}
+    bool grizMidiEnabled() const noexcept {return generation()&&grizMidiGeneration.load(std::memory_order_acquire)==generation();}
     void prepareEqBank(const std::array<EqSettings,LoopBank::trackCount>& settings) noexcept {
         for(unsigned i=0;i<settings.size();++i)(void)loops.setEqualizer(i,settings[i],eqAllParameters,0,0,false);
     } // Stopped prepare owner only; never a message-thread shortcut into audio.
@@ -351,13 +359,16 @@ private:
     bool midiInputAvailable=true;
     bool applyLoop(LoopAction,std::uint32_t,double) noexcept;
     bool applyMidi(LoopAction,std::uint32_t,double) noexcept;
-    MidiController::Dispatch midiDispatch() noexcept {return {loops,frame,preparedRate,generation(),this,[](void* context,LoopAction action,std::uint32_t track,double value){return static_cast<Engine*>(context)->applyMidi(action,track,value);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyArpMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDelayMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyReverbMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDuskMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyZigZMidi(track,p,cc);}};}
+    MidiController::Dispatch midiDispatch() noexcept {return {loops,frame,preparedRate,generation(),this,[](void* context,LoopAction action,std::uint32_t track,double value){return static_cast<Engine*>(context)->applyMidi(action,track,value);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyArpMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDelayMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyReverbMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDuskMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyZigZMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyGrizMidi(track,p,cc);}};}
     bool applyDuskMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> duskMidiGeneration{0};
     bool applyZigZMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> zigZMidiGeneration{0};
+    bool applyGrizMidi(unsigned,unsigned,unsigned) noexcept;
+    std::atomic<std::uint32_t> grizMidiGeneration{0};
     std::atomic<bool> coordinatedDuskBank{false};
     std::atomic<bool> coordinatedZigZBank{false};
+    std::atomic<bool> coordinatedGrizBank{false};
     bool applyDelayMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> delayMidiGeneration{0};
     std::unique_ptr<SpscQueue<DelayMidiReceipt,512>> delayMidiResults=std::make_unique<SpscQueue<DelayMidiReceipt,512>>();

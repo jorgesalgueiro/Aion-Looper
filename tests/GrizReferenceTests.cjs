@@ -1,0 +1,16 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path'),crypto=require('node:crypto');
+const text=fs.readFileSync(path.resolve(__dirname,'../.reference/Ascii-Looper/Modules/effects.js'),'utf8');
+const m=text.match(/const GRIZ_PRESETS = (\{[\s\S]*?\n\});/);assert(m,'GRIZ_PRESETS');const presets=vm.runInNewContext('('+m[1]+')',{});
+const names=['default','slow-grind','fast-chop','bandpass-sweep','stutter','vinyl-crackle'];
+const keys=['rate','wave','depth','bias','drive','vcfMode','makeup','slewLimit','mix'];
+const values=[[4,1,.8,.5,10,0,1,0,1],[.5,3,1,.2,30,1,1,0,1],[12,3,1,.5,5,0,1,0,1],[2,0,.9,.5,20,2,1,0,.8],[8,3,1,.8,15,0,1,0,1],[16,1,.4,.3,8,1,1.2,5,.7]];
+assert.deepEqual(Object.keys(presets),names,'preset names/order');names.forEach((n,i)=>keys.forEach((k,j)=>assert.equal(presets[n][k],values[i][j],n+'.'+k)));
+assert.equal(presets['vinyl-crackle'].slewLimit,5,'stored out-of-panel slew retained');
+const d=text.match(/    griz: \{([^}]*)\}/);assert(d,'griz defaults');const defaults=vm.runInNewContext('({'+d[1]+'})',{});
+keys.forEach((k,i)=>assert.equal(defaults[k],values[0][i],'default '+k));
+const k0=text.indexOf("'G': { key: 'griz'");assert(k0>=0,'G definition');const c=text.indexOf('controls: [',k0);const e=text.indexOf(']',c);
+const controls=vm.runInNewContext('['+text.slice(c+'controls: ['.length,e)+']',{});
+assert.equal(JSON.stringify(controls.map(x=>[x.p,x.min,x.max,x.step])),JSON.stringify([['rate',.1,20,.1],['wave',0,3,1],['depth',0,1,.01],['bias',0,1,.01],['drive',1,50,.1],['vcfMode',0,2,1],['makeup',0,4,.1],['slewLimit',0,1,.01],['mix',0,1,.01]]),'panel control ranges');
+assert(text.includes("{ name: 'lfoFreq', defaultValue: 4.0, minValue: 0.1, maxValue: 100.0 }")&&text.includes("{ name: 'makeupGain', defaultValue: 1.0, minValue: 0.0, maxValue: 24.0 }"),'wider worklet descriptors retained');
+console.log('PASS Griz reference: nine controls, six presets, stored slew=5 versus panel max 1, defaults and wider worklet ranges');
+console.log('SHA256 effects.js '+crypto.createHash('sha256').update(fs.readFileSync(path.resolve(__dirname,'../.reference/Ascii-Looper/Modules/effects.js'))).digest('hex'));

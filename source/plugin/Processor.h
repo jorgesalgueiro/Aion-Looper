@@ -153,6 +153,9 @@ private:
         std::array<aion::ZigZSettings,aion::LoopBank::trackCount> zigZs{};
         aion::LoopBank::ArpEpochs zigZEpochs{},zigZRevisions{};
         bool includesZigZs=false;
+        std::array<aion::GrizSettings,aion::LoopBank::trackCount> grizs{};
+        aion::LoopBank::ArpEpochs grizEpochs{},grizRevisions{};
+        bool includesGrizs=false;
         std::uint64_t intent=0;
         std::uint32_t request=0,generation=0;
         bool active=false,completed=false;
@@ -235,6 +238,14 @@ private:
     static bool readZigZs(const juce::ValueTree&,ZigZBank&);
     void zigZSnapshot(juce::DynamicObject&,unsigned);
     bool zigZRequest(const juce::var&,juce::DynamicObject&);
+    using GrizBank=std::array<aion::GrizSettings,aion::LoopBank::trackCount>;
+    GrizBank grizSettings{};
+    bool grizRestorePending=false,grizRestoreFailed=false;
+    struct GrizPending {std::uint32_t request=0,generation=0;std::uint64_t epoch=0,revision=0;std::uint16_t mask=0;bool clearing=false;};
+    std::array<GrizPending,aion::LoopBank::trackCount> grizPending{};
+    std::array<std::uint32_t,aion::LoopBank::trackCount> grizLastRequest{};
+    std::array<bool,aion::LoopBank::trackCount> grizAccepted{};
+    void serviceGriz();void grizCleared(unsigned,bool,std::uint32_t);void saveGriz(juce::ValueTree&);static bool readGriz(const juce::ValueTree&,GrizBank&);void grizSnapshot(juce::DynamicObject&,unsigned);bool grizRequest(const juce::var&,juce::DynamicObject&);
     void arpSnapshot(juce::DynamicObject&,unsigned);
     bool arpRequest(const juce::var&,juce::DynamicObject&);
     void serviceEqualizer();

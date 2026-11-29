@@ -23,7 +23,7 @@ int main(int argc,char** argv){
  check(!static_cast<bool>(command(R"({"operation":"zigZ","track":0,"action":"set","parameter":"depth","value":1.01})")["ok"]),"reject range");pump();check(p->inspectAudioThread(0).track.zigZ==before,"rejection atomicity");
  juce::MemoryBlock saved;p->getStateInformation(saved);auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
  check(xml&&xml->getChildByName("LoopZigZs")&&xml->getChildByName("LoopZigZs")->getIntAttribute("version")==1,"LoopZigZs v1");
- check(xml->getChildByName("MidiSettings")->getIntAttribute("version")==12,"MIDI v12");
+ check(xml->getChildByName("MidiSettings")->getIntAttribute("version")==13,"MIDI v13");
  check(command(R"({"operation":"zigZ","track":0,"action":"reset"})")["queued"],"reset");settle();check(p->inspectAudioThread(0).track.zigZ.values==aion::zigZDefaults()&&p->inspectAudioThread(0).track.zigZ.enabled,"reset preserves enabled");
  p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));settle();check(p->inspectAudioThread(0).track.zigZ==before,"joint state restore");
  auto bad=std::make_unique<juce::XmlElement>(*xml);bad->getChildByName("LoopZigZs")->getChildElement(0)->setAttribute("rate","nan");juce::MemoryBlock corrupt;AionProcessor::copyXmlToBinary(*bad,corrupt);p->setStateInformation(corrupt.getData(),static_cast<int>(corrupt.getSize()));pump();s=snap();check(p->inspectAudioThread(0).track.zigZ==before&&!static_cast<bool>(s["tracks"][0]["zigZPending"]),"malformed restore unchanged");
