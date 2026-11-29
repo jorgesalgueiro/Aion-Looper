@@ -5,7 +5,12 @@
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <thread>
+static thread_local bool watch=false;static unsigned heap=0;
+void* operator new(std::size_t n){if(watch)++heap;if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void* operator new[](std::size_t n){return ::operator new(n);}void operator delete(void* p)noexcept{if(watch&&p)++heap;std::free(p);}
+void operator delete[](void* p)noexcept{::operator delete(p);}void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
 static void check(bool b,const char* why){if(!b){std::cerr<<why<<'\n';std::exit(1);}}
+#include "GrizMidiPcm.h"
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;const int block=argc==2?juce::String(argv[1]).getIntValue():64;check(block==64||block==128,"block");
  auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
@@ -39,5 +44,6 @@ int main(int argc,char** argv){
  {aion::LocalCommandServer server([&](const juce::var& v){return p->request({v});},root);check(server.ready(),"G CLI server");juce::ChildProcess child;check(child.start(juce::StringArray{AION_CLI_PYTHON,AION_GRIZ_CLI_TEST,root.getFullPathName(),server.id()}),"CLI start");
   const auto deadline=juce::Time::getMillisecondCounterHiRes()+40000;struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;timer.tick=[&]{pump();if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>deadline)juce::MessageManager::getInstance()->stopDispatchLoop();};timer.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();timer.stopTimer();const bool timedOut=child.isRunning();if(timedOut)child.kill();std::cout<<child.readAllProcessOutput();check(!timedOut&&child.getExitCode()==0,"external CLI acceptance");}
  check(root.deleteRecursively(),"remove CLI fixture");
+ grizMidiPcm(block);
  std::cout<<"PASS Griz production commands/presets/state v1/MIDI v13/MidiBuffer learn/prepare retention/CLI at "<<block<<'\n';
 }

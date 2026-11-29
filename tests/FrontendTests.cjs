@@ -1302,7 +1302,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(cmake.includes('resources/native/reverb.js'));
  assert(web.includes('AionUi::reverb_js'));
  assert(web.includes('"arp","delay","reverb"'));
- assert(bridge.includes("['arp','delay','reverb','dusk']"));
+ assert(bridge.includes("['arp','delay','reverb','dusk','zigZ','griz']"));
  console.log('PASS: B adapter is embedded, loaded before the looper, wired to main/LIVE rows and shipped with exact tagged reverb JSON');
 }
 {

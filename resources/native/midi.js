@@ -30,6 +30,12 @@ window.AionMidiSliderTarget=id=>{
 window.AionMidiDuskParameters=['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'];
 const previousDuskTarget=window.AionMidiSliderTarget;
 window.AionMidiSliderTarget=id=>{const p=window.AionMidiDuskParameters.findIndex(p=>id==='dusk'+p[0].toUpperCase()+p.slice(1));return p>=0?159+p:previousDuskTarget(id);};
+window.AionMidiModulationParameters=[['zigZ',167,['rate','depth','phase']],['griz',170,['rate','wave','depth','bias','drive','vcfMode','makeup','slewLimit','mix']]];
+const previousModulationTarget=window.AionMidiSliderTarget;
+window.AionMidiSliderTarget=id=>{
+ for(const [prefix,base,parameters]of window.AionMidiModulationParameters){const p=parameters.findIndex(p=>id===prefix+p[0].toUpperCase()+p.slice(1));if(p>=0)return base+p;}
+ return previousModulationTarget(id);
+};
 window.AionMidiLearnTarget=id=>{const mute=/^live_mm_mute_l_(\d+)$/.exec(id);if(mute)return Number(mute[1])<20?73+Number(mute[1]):-1;const m=/^loop-action-(\d+)$/.exec(id);return m?(Number(m[1])<20?Number(m[1]):-1):window.AionMidiSliderTarget(id);};
 // Original main MUTE has no ID; recognise its bound button in its owning card.
 window.AionMidiMuteButton=row=>[...(row?.querySelectorAll?.('button')||[])].find(e=>e.dataset?.nativeControl==='true'&&['MUTE','UNM'].includes(e.textContent?.trim()))||null;
@@ -173,6 +179,11 @@ window.AionMidiSetup=({rpc,notify,setMode})=>{
             const slider=document.getElementById('dusk'+p[0].toUpperCase()+p.slice(1));if(!slider)continue;
             const target=159+i,b=midi.bindings[target]||0;slider.style.outline=midi.learnTarget===target?'2px solid #f0f':'';
             slider.title='Right-click: learn MIDI CC for selected loop; Shift+right-click: clear'+(b?' | CC '+((b>>2)&127):'');
+        }
+        for(const [prefix,base,parameters]of window.AionMidiModulationParameters)for(const [i,p]of parameters.entries()){
+            const slider=document.getElementById(prefix+p[0].toUpperCase()+p.slice(1));if(!slider)continue;
+            const target=base+i,b=midi.bindings[target]||0;slider.style.outline=midi.learnTarget===target?'2px solid #f0f':'';
+            slider.title=`Right-click: learn MIDI CC for selected loop; Shift+right-click: clear${b?` | CC ${(b>>2)&127}${b>>9?' CH '+(b>>9):' ANY'}`:''}`;
         }
         window.AionMidiMuteStatus(midi,document);
     }};

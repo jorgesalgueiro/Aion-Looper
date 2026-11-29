@@ -9,35 +9,43 @@ constexpr double pi=3.14159265358979323846;
 struct Ramp{double value=0,target=0,step=0;unsigned remaining=0;void reset(double x)noexcept{value=target=x;step=0;remaining=0;}void set(double x,unsigned n)noexcept{if(x==target)return;target=x;remaining=std::max(1u,n);step=(target-value)/remaining;}double next()noexcept{const double o=value;if(remaining){if(!--remaining)value=target;else value+=step;}return o;}};
 }
 struct Griz::State{
- double sr=48000,phase=0,currentMod=0,transition=1;int previousWave=1,previousMode=0;GrizSettings settings{};Ramp rate,depth,bias,drive,makeup,slew,mix,enable;unsigned rampFrames=1;bool asleep=true;
+ double sr=48000,phase=0,currentMod=0,lastCutoff=-1,filterCoefficient=0;GrizSettings settings{};Ramp rate,depth,bias,drive,makeup,slew,mix,enable;unsigned rampFrames=1;bool asleep=true;
+ std::array<Ramp,4> waves{};std::array<Ramp,3> modes{};
  struct Filter{double lp=0,bp=0;};
  std::array<Filter,2> filters{};
- void clear(){rate.reset(settings.values[0]);depth.reset(settings.values[2]);bias.reset(settings.values[3]);drive.reset(settings.values[4]);makeup.reset(settings.values[6]);slew.reset(settings.values[7]);mix.reset(settings.values[8]);enable.reset(settings.enabled?1.:0.);phase=0;currentMod=0;filters={};asleep=!settings.enabled;previousWave=static_cast<int>(settings.values[1]);previousMode=static_cast<int>(settings.values[5]);transition=1;}
+ void clear(){rate.reset(settings.values[0]);depth.reset(settings.values[2]);bias.reset(settings.values[3]);drive.reset(settings.values[4]);makeup.reset(settings.values[6]);slew.reset(settings.values[7]);mix.reset(settings.values[8]);enable.reset(settings.enabled?1.:0.);phase=0;currentMod=0;filters={};asleep=!settings.enabled;lastCutoff=-1;
+  for(unsigned i=0;i<waves.size();++i)waves[i].reset(i==static_cast<unsigned>(settings.values[1])?1:0);
+  for(unsigned i=0;i<modes.size();++i)modes[i].reset(i==static_cast<unsigned>(settings.values[5])?1:0);
+ }
  void process(float inL,float inR,float& outL,float& outR){
   if(!std::isfinite(inL))inL=0;
   if(!std::isfinite(inR))inR=0;
+  inL=std::clamp(inL,-1e6f,1e6f);inR=std::clamp(inR,-1e6f,1e6f);
   if(asleep&&!settings.enabled){outL=inL;outR=inR;return;}
   const double amt=enable.next(),r=rate.next(),d=depth.next(),b=bias.next(),dr=drive.next(),mk=makeup.next(),sl=std::min(1.0,slew.next()),mx=mix.next();
   phase+=r/sr;if(phase>=1)phase-=std::floor(phase);
-  if(transition<1)transition=std::min(1.0,transition+1.0/rampFrames);
   const auto waveAt=[](int w,double ph){switch(w){case 0:return 2*std::abs(2*ph-1)-1;case 1:return 1-2*ph;case 2:return 2*ph-1;default:return ph<.5?1.0:-1.0;}};
-  const int wave=static_cast<int>(settings.values[1]);double lfo=waveAt(wave,phase);if(transition<1)lfo=waveAt(previousWave,phase)+(lfo-waveAt(previousWave,phase))*transition;
+  double lfo=0;for(unsigned i=0;i<waves.size();++i)lfo+=waves[i].next()*waveAt(static_cast<int>(i),phase);
   double target=b+d*lfo*.5;target=std::clamp(target,0.0,1.0);
   const double alpha=1-sl*.999;currentMod+=(target-currentMod)*alpha;if(!std::isfinite(currentMod))currentMod=0;
-  const double cutoff=100+currentMod*7900,fc=std::min(1.99,2*std::sin(cutoff*pi/sr));
-  const double q=2+dr*.1;const int mode=static_cast<int>(settings.values[5]);
-  const float dryL=inL,dryR=inR;float wetL=0,wetR=0;
-  const auto modeValue=[](int m,double distorted,double mod,double lp,double bp){return m==0?distorted*mod:(m==1?lp:bp);};
+  // The reference Chamberlin update is stable only below a damping-dependent
+  // coefficient bound. f <= 2*sin(pi*.2) stays below that bound for Q=2.1..7,
+  // and prevents cutoff foldback at low rates. At >=40 kHz retain its equation.
+  const double cutoff=std::min(100+currentMod*7900,.2*sr);
+  if(cutoff!=lastCutoff){lastCutoff=cutoff;filterCoefficient=2*std::sin(cutoff*pi/sr);}
+  const double fc=filterCoefficient,q=2+dr*.1;
+  std::array<double,3> modeWeights{};for(unsigned i=0;i<modes.size();++i)modeWeights[i]=modes[i].next();
+  double wetL=0,wetR=0;
   for(int ch=0;ch<2;++ch){const double x=ch?inR:inL;const double tx=x*dr,tx2=tx*tx;const double distorted=tx*(27+tx2)/(27+9*tx2);
    auto& st=filters[static_cast<std::size_t>(ch)];const double hp=distorted-st.lp-(1.0/q)*st.bp;st.bp+=fc*hp;st.lp+=fc*st.bp;
-   if(std::abs(st.lp)<1e-9||!std::isfinite(st.lp))st.lp=0;
-   if(std::abs(st.bp)<1e-9||!std::isfinite(st.bp))st.bp=0;
-   double y=modeValue(mode,distorted,currentMod,st.lp,st.bp);
-   if(transition<1){const double old=modeValue(previousMode,distorted,currentMod,st.lp,st.bp);y=old+(y-old)*transition;}
-   y*=mk;y=std::isfinite(y)?y:0;if(ch)wetR=float(y);else wetL=float(y);
+   if(!std::isfinite(st.lp)||!std::isfinite(st.bp)||std::abs(st.lp)>1e9||std::abs(st.bp)>1e9)st={};
+   if(std::abs(st.lp)<1e-9)st.lp=0;
+   if(std::abs(st.bp)<1e-9)st.bp=0;
+   const double y=(modeWeights[0]*distorted*currentMod+modeWeights[1]*st.lp+modeWeights[2]*st.bp)*mk;
+   if(ch)wetR=y;else wetL=y;
   }
-  const float outDL=float(dryL*(1-mx)+wetL*mx),outDR=float(dryR*(1-mx)+wetR*mx);
-  outL=float(double(inL)+(outDL-inL)*amt);outR=float(double(inR)+(outDR-inR)*amt);
+  const auto output=[&](double dry,double wet){const double value=dry+((dry*(1-mx)+wet*mx)-dry)*amt;return static_cast<float>(std::isfinite(value)?std::clamp(value,-1e6,1e6):0);};
+  outL=output(inL,wetL);outR=output(inR,wetR);
   if(!settings.enabled&&enable.value==0)asleep=true;
  }
 };
@@ -52,7 +60,8 @@ bool Griz::set(const GrizSettings& s) noexcept{
  auto ramp=[&](Ramp& r,double value){if(value!=r.target)r.set(value,state->rampFrames);};
  ramp(state->rate,s.values[0]);ramp(state->depth,s.values[2]);ramp(state->bias,s.values[3]);ramp(state->drive,s.values[4]);ramp(state->makeup,s.values[6]);ramp(state->slew,s.values[7]);ramp(state->mix,s.values[8]);
  if(old.enabled!=s.enabled){if(s.enabled&&state->asleep){state->enable.reset(0);state->asleep=false;}ramp(state->enable,s.enabled?1.:0.);}
- if(old.values[1]!=s.values[1]||old.values[5]!=s.values[5]){state->previousWave=static_cast<int>(old.values[1]);state->previousMode=static_cast<int>(old.values[5]);state->transition=0;}
+ if(old.values[1]!=s.values[1])for(unsigned i=0;i<state->waves.size();++i)ramp(state->waves[i],i==static_cast<unsigned>(s.values[1])?1:0);
+ if(old.values[5]!=s.values[5])for(unsigned i=0;i<state->modes.size();++i)ramp(state->modes[i],i==static_cast<unsigned>(s.values[5])?1:0);
  return true;
 }
 bool Griz::process(std::span<const float> left,std::span<const float> right,std::span<float> outLeft,std::span<float> outRight) noexcept{

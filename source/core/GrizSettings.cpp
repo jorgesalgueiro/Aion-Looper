@@ -23,7 +23,7 @@ bool applyGrizPreset(GrizSettings& s,unsigned id) noexcept {
  s.values=grizPresetValues[id-1];s.preset=static_cast<std::uint8_t>(id);return true;
 }
 bool patchGrizSettings(GrizSettings& target,const GrizSettings& source,std::uint16_t mask) noexcept {
- if(mask&~0x1ffu)return false;
+ if(mask&~0x3ffu)return false;
  auto next=target;for(unsigned p=0;p<9;++p)if(mask&(1u<<p))next.values[p]=source.values[p];
  if(mask&0x200u)next.enabled=source.enabled;
  next.preset=(mask&0x1ffu)==0x1ffu?source.preset:0;
