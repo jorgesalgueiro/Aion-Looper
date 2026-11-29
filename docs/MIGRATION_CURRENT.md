@@ -32,6 +32,13 @@ loop FX order after K (Z/G), with Wet SAVE/project import and other unported flo
 still separately tracked. Do not restart K0–K5 or broaden CPU tuning here.
 Preserved reference/resources/ui/output assets are untouched. No package/push.
 
+Next delegated assignment (prepared 28 November at c1e5057): Z / zigZ PAN,
+end to end, before G. See ZIGZ_IMPLEMENTATION_PLAN.md and
+DEEPSEEK_ZIGZ_PROMPT.txt. These are assignments, not implemented/passing Z.
+DeepSeek owns coding/tests through the connected feature; Codex then audits and
+repairs independently. Do not run both tools editing the publishing checkout at
+once. Existing K assignment files are historical; do not restart K0–K5.
+
 ### Native Reverb software-scope closeout: numerical protection — 28 November 2026
 
 At `871c918`, Machine live transitions, native per-engine presets/reset and
@@ -101,6 +108,24 @@ core/reference set 25/25 (142.72 s), with no sanitizer report.
 Legacy browser B/V import and independently ordered B+V chains remain separate
 work. This native session repair does not claim lossless browser conversion,
 new listening/device acceptance or deferred-wrapper validation.
+
+### Z / zigZ core chain and final stereo route — 29 November 2026
+
+Implemented Z0–Z2 core from baseline `c1e5057`: `ZigZSettings` (three exact
+controls, seven exact presets including fractional phase/rate values), a
+reference fixture over the unchanged `effects.js`, and `ZigZ` DSP (triangle LFO
+into an equal-power stereo panner, beats/cycle tempo mapping, initial phase,
+live-phase restart-at-now, 20 ms ramps, reset, non-finite guards). Z is a real
+user-ordered `Z` SignalChain stage; LoopBank owns prepared per-track instances,
+validates epoch/request/masks and applies masked settings. The final route now
+preserves stereo per-channel gain when Z is enabled instead of unconditionally
+downmixing, while Z disabled keeps the previous mono manual pan and stored value.
+
+Windows: `zigz_dsp_contract` and `zigz_engine_contract` pass; the Engine test
+measures max |L-R| 0.2713 with Z enabled and 0 with Z disabled. `js_zigz_reference`
+passes. Z3–Z5 (Processor commands/snapshot/CLI, LoopZigZs v1/joint restore, panel,
+MIDI 167–169/v12) are **not implemented**; no user-visible Z control exists. Linux
+results are recorded after sync.
 
 ### K / Dusk core — 28 November 2026
 

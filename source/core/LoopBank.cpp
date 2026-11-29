@@ -46,6 +46,7 @@ void LoopBank::prepare(std::uint32_t frames,std::uint32_t fadeFrames,double samp
     (void)reverbStorage->prepareStopped(rate);
     if(Dusk::preparationBytes(rate,DuskSettings{})>128u*1024u*1024u/trackCount)throw std::bad_alloc();
     for(unsigned id=0;id<trackCount;++id)if(!(*dusks)[id].prepare(rate,DuskSettings{},0x9e3779b9u+id))throw std::bad_alloc();
+    for(unsigned id=0;id<trackCount;++id)if(!(*zigzs)[id].prepare(rate,ZigZSettings{}))throw std::bad_alloc();
     resetTimeline();previousInput=olderInput={};
     owned.reserve(128);stopping.store(false,std::memory_order_release);
     worker=std::thread([this]{workerLoop();});
@@ -470,6 +471,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     else {cancelReverb(id);reverbStorage->clear(id);}
     if(!preserveArp)(void)(*dusks)[id].set(DuskSettings{});
     (*dusks)[id].reset();
+    (*zigzs)[id].reset();
     (*meterWindows)[id].reset();meterGraphTickets[id]=meterImmediateTickets[id]=0;meterGraphFrames[id]=0;
     meterPanicKnown[id]=false;
     meterQueuedIds[id]=meterQueuedBufferIds[id]=0;
@@ -594,6 +596,8 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
             stop(t);return true;
         case LoopAction::dusk:
             return false; // Dusk uses the validated setDusk path, not scalar apply.
+        case LoopAction::zigZ:
+            return false; // Z uses the validated setZigZ path, not scalar apply.
         case LoopAction::stop:
             if((s==LoopState::playing||(s==LoopState::queued&&!t.info.stopPending&&!meterQueuedIds[id]&&meterImmediateTickets[id]
                 &&meterImmediateTickets[id]==meterGraphTickets[id]))&&sync.settings.mode!=SyncMode::off){
@@ -1116,6 +1120,7 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             else if(code=='D'){if(delayStorage->hasOwner(id))equalized=tickDelay(id,equalized,eqSource);}
             else if(code=='B'){if(reverbStorage->hasOwner(id))equalized=tickReverb(id,equalized,eqSource);}
             else if(code=='K'){equalized=tickDusk(id,equalized);if(!eqSource)equalized={};}
+            else if(code=='Z'){equalized=tickZigZ(id,equalized);if(!eqSource)equalized={};}
             // Keep the first preparation after clear/cancel. Only skip a
             // prepared processor whose own tick is an exact, stateless bypass.
             else if(code=='T'){if(!driveBank.prepared||!driveBank.filters[0].isBypassed())equalized=tickDrive(id,0,equalized,eqSource);}
@@ -1143,7 +1148,8 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         const float desired=v.muted||excluded?0:v.volume;
         const float step=fadeLength?1.0f/static_cast<float>(fadeLength*4):2;
         t.gain+=std::clamp(desired-t.gain,-step,step);
-        const float mono=(out.left+out.right)*0.5f;out={mono*t.panGain.left*t.gain,mono*t.panGain.right*t.gain};
+        if(t.info.zigZ.enabled)out={out.left*t.gain,out.right*t.gain}; // Z owns stereo pan; keep the stored manual pan for later.
+        else {const float mono=(out.left+out.right)*0.5f;out={mono*t.panGain.left*t.gain,mono*t.panGain.right*t.gain};}
         // Observe each loop after gain/pan, before MASTER/monitor/click mixing.
         (*meterWindows)[static_cast<unsigned>(&t-tracks.data())].pushStereo(out.left,out.right);
         v.peak=std::max(v.peak,std::max(std::abs(out.left),std::abs(out.right)));mix.left+=out.left;mix.right+=out.right;
@@ -1154,6 +1160,7 @@ void LoopBank::configureSync(SyncSettings settings) noexcept {
     const auto previousBpm=sync.settings.bpm;
     sync.configure(settings,frame);for(auto& track:tracks)updateRate(track);
     if(previousBpm!=sync.settings.bpm)for(unsigned id=0;id<trackCount;++id)(void)delayStorage->setTempo(id,sync.settings.bpm);
+    for(unsigned id=0;id<trackCount;++id)(*zigzs)[id].setBpm(sync.settings.bpm);
 }
 double LoopBank::effectiveRateFor(const Track& track,std::uint32_t length) const noexcept {
     double target=track.info.playbackRate;

@@ -61,6 +61,10 @@ struct LoopCommand {
     std::uint64_t duskClearEpoch=0;
     bool duskCheckEpoch=true,duskMidi=false;
     std::uint16_t duskMask=0x1ff;
+    ZigZSettings zigZ{};
+    std::uint64_t zigZClearEpoch=0;
+    bool zigZCheckEpoch=true,zigZMidi=false;
+    std::uint16_t zigZMask=0xf;
 };
 struct WaveformEvent {std::uint32_t generation=0,track=0;std::uint64_t id=0;std::array<float,LoopBank::waveformWidth> peaks{};};
 struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;};

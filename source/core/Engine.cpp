@@ -46,6 +46,7 @@ bool Engine::enqueueLoop(LoopCommand command) noexcept {
     if(command.action==LoopAction::drive&&(!validDriveBank(command.drives)||(command.driveMask&~allDriveFields)))return false;
     if(command.action==LoopAction::arpDelay&&(!validArpRenderSettings(command.arp)||(command.arpMask&~arpAllParameters)||(command.arpPreset&&command.arpMask!=arpAllParameters)))return false;
     if(command.action==LoopAction::dusk&&(!validDuskSettings(command.dusk)||!command.duskMask||(command.duskMask&~0x1ff)))return false;
+    if(command.action==LoopAction::zigZ&&(!validZigZSettings(command.zigZ)||!command.zigZMask||(command.zigZMask&~0xfu)))return false;
     if(isMeterCommand(command.action)&&!command.meterGraphTicket)return false;
     if((command.action==LoopAction::meterQueuedWindowStart||command.action==LoopAction::meterQueuedWindowRequest||command.action==LoopAction::meterQueuedGraphRequest)
         &&(command.frame||!command.meterQueueId||!command.meterBufferId))return false;
@@ -245,6 +246,8 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                       ?loops.setDrives(pendingLoop.track,pendingLoop.drives,pendingLoop.requestId,pendingLoop.driveClearEpoch,pendingLoop.driveCheckEpoch,pendingLoop.driveMask)
                       :pendingLoop.action==LoopAction::dusk
                       ?loops.setDusk(pendingLoop.track,pendingLoop.dusk,pendingLoop.requestId,pendingLoop.duskClearEpoch,pendingLoop.duskCheckEpoch,pendingLoop.duskMidi,pendingLoop.duskMask)
+                      :pendingLoop.action==LoopAction::zigZ
+                      ?loops.setZigZ(pendingLoop.track,pendingLoop.zigZ,pendingLoop.requestId,pendingLoop.zigZClearEpoch,pendingLoop.zigZCheckEpoch,pendingLoop.zigZMidi,pendingLoop.zigZMask)
                       :applyLoop(pendingLoop.action,pendingLoop.track,pendingLoop.value)));
             }
             if(nonRealtime)loops.completeOfflineEdits();

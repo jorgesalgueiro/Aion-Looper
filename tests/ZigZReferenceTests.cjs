@@ -1,0 +1,15 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path'),crypto=require('node:crypto');
+const text=fs.readFileSync(path.resolve(__dirname,'../.reference/Ascii-Looper/Modules/effects.js'),'utf8');
+const m=text.match(/const ZIGZ_PRESETS = (\{[\s\S]*?\n\});/);assert(m,'ZIGZ_PRESETS');
+const presets=vm.runInNewContext('('+m[1]+')',{});
+const names=['default','slow-pan','fast-chop','offset-mid','subtle-sway','tremolo-pulse','wide-drift'];
+const values=[[4,.7,0],[.5,.8,0],[.25,1,0],[2,1,.5],[8,.3,0],[6,.9,0],[.2,.6,.25]];
+assert.deepEqual(Object.keys(presets),names,'preset names/order');
+names.forEach((n,i)=>{assert.equal(presets[n].rate,values[i][0],n+'.rate');assert.equal(presets[n].depth,values[i][1],n+'.depth');assert.equal(presets[n].phase,values[i][2],n+'.phase');});
+const d=text.match(/    zigZ: \{([^}]*)\}/);assert(d,'effects.zigZ defaults');const defaults=vm.runInNewContext('({'+d[1]+'})',{});
+assert.deepEqual([defaults.rate,defaults.depth,defaults.phase],[4,.7,0],'defaults');
+const k=text.indexOf("'Z': { key: 'zigZ'");assert(k>=0,'Z definition');const c=text.indexOf('controls: [',k);const e=text.indexOf(']',c);
+const controls=vm.runInNewContext('['+text.slice(c+'controls: ['.length,e)+']',{});
+assert.equal(JSON.stringify(controls.map(x=>[x.p,x.min,x.max,x.step])),JSON.stringify([['rate',.05,32,.05],['depth',0,1,.01],['phase',0,1,.01]]),'control ranges');
+console.log('PASS ZigZ reference: exact controls/defaults/seven presets and fractional stored values');
+console.log('SHA256 effects.js '+crypto.createHash('sha256').update(fs.readFileSync(path.resolve(__dirname,'../.reference/Ascii-Looper/Modules/effects.js'))).digest('hex'));

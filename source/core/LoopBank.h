@@ -20,12 +20,13 @@
 #include "core/Drive.h"
 #include "core/ArpRenderSettings.h"
 #include "core/Dusk.h"
+#include "core/ZigZ.h"
 
 namespace aion {
 // Application queues wait for explicit source creation; direct DSP clients may schedule at the grid.
 enum class QueuedStartMode { sampleGrid, messageCallback };
 enum class LoopState : std::uint8_t { empty, recording, playing, stopped, overdubbing, substituting, finalizing, multiplying, armed, queued, stopping };
-enum class LoopAction : std::uint8_t { record, finish, play, stop, overdub, substitute, clear, stopAll, volume, feedback, mute, clearAll, solo, retrigger, pan, speed, normalize, reverse, undo, redo, undoGlobal, redoGlobal, multiply, stopImmediate, startDelay, applyStart, quantizeStart, nudgeStart, stutterStart, stutterStop, merge, clearMergedSource, sourceRestart, meterGraphStart, meterQueuedWindowStart, meterQueuedWindowRequest, meterQueuedGraphRequest, equalizer, compressor, signalChain, arpDelay, drive, delay, delayBank, reverb, reverbBank, dusk }; // Append-only. Source/reset primitives remain core-only.
+enum class LoopAction : std::uint8_t { record, finish, play, stop, overdub, substitute, clear, stopAll, volume, feedback, mute, clearAll, solo, retrigger, pan, speed, normalize, reverse, undo, redo, undoGlobal, redoGlobal, multiply, stopImmediate, startDelay, applyStart, quantizeStart, nudgeStart, stutterStart, stutterStop, merge, clearMergedSource, sourceRestart, meterGraphStart, meterQueuedWindowStart, meterQueuedWindowRequest, meterQueuedGraphRequest, equalizer, compressor, signalChain, arpDelay, drive, delay, delayBank, reverb, reverbBank, dusk, zigZ }; // Append-only. Source/reset primitives remain core-only.
 constexpr bool isMeterCommand(LoopAction action) noexcept {return action==LoopAction::meterGraphStart||action==LoopAction::meterQueuedWindowStart||action==LoopAction::meterQueuedWindowRequest||action==LoopAction::meterQueuedGraphRequest;}
 struct Stereo { float left = 0, right = 0; };
 struct LoopView {
@@ -68,6 +69,9 @@ struct LoopView {
     DuskSettings dusk{};
     std::uint64_t duskSettingsRevision=0;
     std::uint32_t duskRequest=0;
+    ZigZSettings zigZ{};
+    std::uint64_t zigZSettingsRevision=0;
+    std::uint32_t zigZRequest=0;
 };
 // Audio owns capture blocks/state; the worker borrows pinned takes and owns immutable clips.
 // Capture storage is allocated in prepare; clip allocation/deletion stays off the callback.
@@ -107,6 +111,9 @@ public:
     bool setDusk(unsigned,const DuskSettings&,std::uint32_t request,std::uint64_t clearEpoch=0,bool checkEpoch=true,bool midi=false,std::uint16_t mask=0x1ff) noexcept;
     void resetDusk(unsigned) noexcept;
     const Dusk* duskOwner(unsigned id) const noexcept {return id<trackCount?&(*dusks)[id]:nullptr;}
+    bool setZigZ(unsigned,const ZigZSettings&,std::uint32_t request,std::uint64_t clearEpoch=0,bool checkEpoch=true,bool midi=false,std::uint16_t mask=0xf) noexcept;
+    void resetZigZ(unsigned) noexcept;
+    const ZigZ* zigZOwner(unsigned id) const noexcept {return id<trackCount?&(*zigzs)[id]:nullptr;}
     ReverbStorage::View reverbStorageView(unsigned id) const noexcept {return reverbStorage->view(id);}
     // All-or-nothing coordinated B restore across all twenty tracks. Product
     // state/GUI/CLI remain gated; this is the internal transaction used by them.
@@ -150,6 +157,9 @@ public:
         std::array<DuskSettings,trackCount> dusks{};
         ArpEpochs duskRevisions{};
         bool restoreDusks=false;
+        std::array<ZigZSettings,trackCount> zigZs{};
+        ArpEpochs zigZRevisions{};
+        bool restoreZigZs=false;
         bool operator==(const EffectsBank&) const noexcept=default;
     };
     static bool validEffectsBank(const EffectsBank&) noexcept;
@@ -531,6 +541,8 @@ private:
     Stereo tickDrive(unsigned,unsigned,Stereo,bool sourceActive)noexcept;
     std::unique_ptr<std::array<Dusk,trackCount>> dusks=std::make_unique<std::array<Dusk,trackCount>>();
     Stereo tickDusk(unsigned,Stereo)noexcept;
+    std::unique_ptr<std::array<ZigZ,trackCount>> zigzs=std::make_unique<std::array<ZigZ,trackCount>>();
+    Stereo tickZigZ(unsigned,Stereo)noexcept;
     std::array<std::uint16_t, maxBlocks> freeBlocks{};
     std::vector<float> audio;
     std::uint32_t totalBlocks = 0, freeCount = 0, fadeLength = 240;
