@@ -11,6 +11,35 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### G independent software audit and repairs — 29 November 2026
+
+Resume from this audit and `docs/GRIZ.md`, rather than older K/Z/G assignment
+entries below. Incoming `ebbbe7c` had reproduced gaps in G patch masks,
+low-rate VCF behavior, overload/recovery, interrupted wave/mode fades and
+unprepared stereo aliasing. Repairs are in `7e0870a` and `ef0bc15`. Original
+controls, six presets, IDs, native state/MIDI versions and existing regression
+limits remain intact. The low-rate cutoff cap is a documented native safety
+difference; no exact original VCF sound claim is made for that region.
+
+Actual Learn testing also exposed missing frontend G/Z slider target routing
+and an intermittent idle K/Z/G gate drop. The 128-sample real UI run captured an
+accepted Z binding with its following value rejected; a concurrent production
+regression reproduced 36 rejected events in 1,906 callbacks. `87cf1c6` keeps idle
+gates open while retaining real restore/failure fencing. Final Windows 25/25
+(56.68 s) and Linux 25/25 (42.44 s) pass, including concurrent snapshot/MIDI,
+nonzero stereo PCM equality (max error 0), joint restore, frontend, bridge and
+adjacent K/Z/Delay/Reverb/general MIDI. Both Standalones link. Core-only Debug
+ASan/UBSan/leak G DSP/Engine/audit cases pass 6/6 (10.94 s).
+
+The repaired real WebView2 Learn workflow passes at 64/128 for all nine G
+controls plus Z Depth, actual DOM positions, Escape/clear, reload and mapped
+replay, LIVE toggles and unchanged clip identity. A separate original
+AudioWorklet oracle in loopback-only headless Chrome confirms stored Slew 5
+has effective Slew 1 with PCM error 0. Exact scopes, source hash, commands,
+logs and earlier full panel evidence are in `GRIZ.md`. Physical/listening,
+Linux WebKit/UI, wrappers and release checks remain unexecuted. No package/push;
+do not restart G or infer release readiness from this software acceptance.
+
 ### K / Dusk connected audit — 28 November 2026
 
 Resume from docs/DUSK.md, not the historical B closeout below. Incoming DeepSeek

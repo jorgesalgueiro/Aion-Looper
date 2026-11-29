@@ -91,6 +91,9 @@ The selected tests cover `native_effects_restore_processor`,
 The restore test retains its zero callback new/delete check. This repair changes
 state/admission ownership, without changing DSP or frontend controls.
 
-Linux WebKit/UI, physical devices/listening, MIDI-clock sync and a real-WebView2
-MIDI-learn gesture were not executed. The processor/MidiBuffer same-block learn
-covers native mapping and audio; Dusk UI Learn is separate evidence.
+Linux WebKit/UI, physical devices/listening and MIDI-clock sync remain unexecuted.
+The 29 November G audit also repaired missing Z slider Learn routing and the
+idle K/Z/G gate race. Actual WebView2 Z Depth right-click Learn and same-block
+CC application pass at 64/128; see `GRIZ.md`. Processor/MidiBuffer tests retain
+all three Z Learn targets. Actual GUI Learn of Z Rate/Phase is not inferred from
+the Depth gesture.
