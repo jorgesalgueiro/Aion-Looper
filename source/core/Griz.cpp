@@ -14,7 +14,8 @@ struct Griz::State{
  std::array<Filter,2> filters{};
  void clear(){rate.reset(settings.values[0]);depth.reset(settings.values[2]);bias.reset(settings.values[3]);drive.reset(settings.values[4]);makeup.reset(settings.values[6]);slew.reset(settings.values[7]);mix.reset(settings.values[8]);enable.reset(settings.enabled?1.:0.);phase=0;currentMod=0;filters={};asleep=!settings.enabled;}
  void process(float inL,float inR,float& outL,float& outR){
-  if(!std::isfinite(inL))inL=0;if(!std::isfinite(inR))inR=0;
+  if(!std::isfinite(inL))inL=0;
+  if(!std::isfinite(inR))inR=0;
   if(asleep&&!settings.enabled){outL=inL;outR=inR;return;}
   const double amt=enable.next(),r=rate.next(),d=depth.next(),b=bias.next(),dr=drive.next(),mk=makeup.next(),sl=std::min(1.0,slew.next()),mx=mix.next();
   phase+=r/sr;if(phase>=1)phase-=std::floor(phase);
@@ -28,7 +29,8 @@ struct Griz::State{
   for(int ch=0;ch<2;++ch){const double x=ch?inR:inL;const double tx=x*dr,tx2=tx*tx;const double distorted=tx*(27+tx2)/(27+9*tx2);double y=0;
    if(mode==0)y=distorted*currentMod;
    else{auto& st=filters[static_cast<std::size_t>(ch)];const double hp=distorted-st.lp-(1.0/q)*st.bp;st.bp+=fc*hp;st.lp+=fc*st.bp;
-    if(std::abs(st.lp)<1e-9||!std::isfinite(st.lp))st.lp=0;if(std::abs(st.bp)<1e-9||!std::isfinite(st.bp))st.bp=0;
+    if(std::abs(st.lp)<1e-9||!std::isfinite(st.lp))st.lp=0;
+    if(std::abs(st.bp)<1e-9||!std::isfinite(st.bp))st.bp=0;
     y=mode==1?st.lp:st.bp;}
    y*=mk;y=std::isfinite(y)?y:0;if(ch)wetR=float(y);else wetL=float(y);
   }
@@ -43,7 +45,8 @@ bool Griz::prepare(double rate,const GrizSettings& s,const std::atomic<bool>* ca
  try{auto next=std::make_unique<State>();next->sr=rate;next->settings=s;next->rampFrames=static_cast<unsigned>(std::ceil(.02*rate));next->clear();state=std::move(next);return true;}catch(const std::bad_alloc&){return false;}
 }
 bool Griz::set(const GrizSettings& s) noexcept{
- if(!state||!validGrizSettings(s))return false;const auto old=state->settings;state->settings=s;
+ if(!state||!validGrizSettings(s))return false;
+ const auto old=state->settings;state->settings=s;
  auto ramp=[&](Ramp& r,double value){if(value!=r.target)r.set(value,state->rampFrames);};
  ramp(state->rate,s.values[0]);ramp(state->depth,s.values[2]);ramp(state->bias,s.values[3]);ramp(state->drive,s.values[4]);ramp(state->makeup,s.values[6]);ramp(state->slew,s.values[7]);ramp(state->mix,s.values[8]);
  if(old.enabled!=s.enabled){if(s.enabled&&state->asleep){state->enable.reset(0);state->asleep=false;}ramp(state->enable,s.enabled?1.:0.);}

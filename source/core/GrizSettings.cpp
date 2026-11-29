@@ -27,6 +27,7 @@ bool patchGrizSettings(GrizSettings& target,const GrizSettings& source,std::uint
  auto next=target;for(unsigned p=0;p<9;++p)if(mask&(1u<<p))next.values[p]=source.values[p];
  if(mask&0x200u)next.enabled=source.enabled;
  next.preset=(mask&0x1ffu)==0x1ffu?source.preset:0;
- if(!validGrizSettings(next))return false;target=next;return true;
+ if(!validGrizSettings(next))return false;
+ target=next;return true;
 }
 }
