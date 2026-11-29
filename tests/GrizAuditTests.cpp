@@ -30,6 +30,9 @@ int main(int argc,char** argv){
    check(peak<2&&std::abs(tail/127-want)<1e-5,"VCF bounded DC response: LP unity, BP zero");
   }
  }else if(test=="numeric"){
+  // The unprepared identity path must also read both channels before either
+  // write: swapped channel pointers are legal in-place stereo routing.
+  {aion::Griz g;float l=.25f,r=-.5f;check(g.process({&l,1},{&r,1},{&r,1},{&l,1}),"unprepared swapped process");check(l==-.5f&&r==.25f,"unprepared swapped stereo identity");}
   for(int mode:{0,1,2}){aion::GrizSettings s;s.enabled=true;s.values[5]=mode;s.values[4]=50;s.values[6]=4;aion::Griz g,reference;check(g.prepare(48000,s)&&reference.prepare(48000,s),"prepare");
    for(unsigned i=0;i<8192;++i){float l=i<16?std::numeric_limits<float>::max():.1f,r=-l;if(i==0)l=std::numeric_limits<float>::quiet_NaN();if(i==1)r=std::numeric_limits<float>::infinity();
     const auto clean=[](float v){return std::isfinite(v)?std::clamp(v,-1e6f,1e6f):0.f;};const auto a=tick(g,l,r),b=tick(reference,clean(l),clean(r));

@@ -7,6 +7,8 @@ if((Get-NetTCPConnection -LocalPort 9236 -State Listen -ErrorAction SilentlyCont
 $savedArguments=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 $savedProfile=$env:WEBVIEW2_USER_DATA_FOLDER
 $savedTestRun=$env:AION_MOUSE_TEST_RUN
+& 'C:/Program Files/nodejs/node.exe' (Join-Path $repo 'tests/GrizWorkletOracle.cjs')
+if($LASTEXITCODE -ne 0){throw 'Isolated original Griz worklet oracle failed.'}
 foreach($block in $Blocks){
  if($block -notin @(64,128)){throw 'Use 64/128 samples.'}
  $preview=$null

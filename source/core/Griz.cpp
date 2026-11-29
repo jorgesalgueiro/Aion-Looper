@@ -66,7 +66,7 @@ bool Griz::set(const GrizSettings& s) noexcept{
 }
 bool Griz::process(std::span<const float> left,std::span<const float> right,std::span<float> outLeft,std::span<float> outRight) noexcept{
  if(left.size()!=right.size()||left.size()!=outLeft.size()||left.size()!=outRight.size())return false;
- if(!state){for(std::size_t i=0;i<left.size();++i){outLeft[i]=left[i];outRight[i]=right[i];}return true;}
+ if(!state){for(std::size_t i=0;i<left.size();++i){const float l=left[i],r=right[i];outLeft[i]=l;outRight[i]=r;}return true;}
  for(std::size_t i=0;i<left.size();++i){float l=0,r=0;state->process(left[i],right[i],l,r);outLeft[i]=l;outRight[i]=r;}return true;
 }
 void Griz::reset() noexcept{if(state)state->clear();}
