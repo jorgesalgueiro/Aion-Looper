@@ -140,8 +140,9 @@ at 170; G targets 170–178; Z [167,170), K [159,167); v1–v12 retained).
 Windows `griz_dsp_contract`, `griz_engine_contract`, `griz_processor_64/128`,
 real WebView2 64/128, Z/K/Delay/Reverb/MIDI and joint restore regressions pass.
 G/Z/K engine route checks measure G bypass difference 0.514561 and G+Z stereo
-1.86713. Details, provenance and limits are in `docs/GRIZ.md`; Linux/ASan results
-are recorded after sync.
+1.86713, with both GZ and ZG orders. Linux 15/15 affected tests pass (41.42 s),
+the Linux Standalone links, and fresh ASan/UBSan/leak G DSP+Engine tests pass.
+Details, provenance and limits are in `docs/GRIZ.md`.
 
 ### Z / zigZ connected feature — 29 November 2026
 

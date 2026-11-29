@@ -60,8 +60,13 @@ finite extremes, zero heap); `griz_engine_contract` (real chain + G/Z order,
 peak 0.601977, bypass difference 0.514561, G+Z stereo 1.86713);
 `griz_processor_64/128` (presets incl stored slew 5, state v1/v12 defaults,
 same-block nine-target Learn and preassigned replay, CLI); real WebView2
-64/128 panel/range/preset/reset/reload/LIVE. Z/K/Delay/Reverb/MIDI/joint
-restore regressions pass. Linux and ASan are recorded after sync.
+64/128 panel/range/preset/reset/reload/LIVE. G+Z is tested in both chain orders
+(GZ and ZG), with stereo and order-dependent PCM. Z/K/Delay/Reverb/MIDI/joint
+restore regressions pass (Windows 13-test focused set).
+
+Linux WSL native checkout: 15/15 affected tests pass (41.42 s), including both G
+processor block sizes and the external CLI; the Linux Standalone links. Fresh
+ASan/UBSan/leak build: G DSP and Engine tests pass with no reported errors.
 
 ## Limits
 
