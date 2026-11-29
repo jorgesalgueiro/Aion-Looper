@@ -44,7 +44,9 @@ retains its stereo/manual-pan route.
 ## Implemented/verified
 
 - Prepared per-track native G, real `G` SignalChain stage, STOP/clear/prepare
-  lifecycle, persistent effect memory across ordinary playback.
+  lifecycle, persistent effect memory across ordinary playback. Continuous
+  controls and bypass use 20 ms ramps; discrete wave/mode changes crossfade over
+  the same interval instead of switching hard.
 - Processor `griz` commands/snapshot (busy/pending/ready/request), exact
   presets/doubles, `LoopGriz` v1, coordinated restore/fencing, old-session
   disabled defaults, malformed rejection.
@@ -68,6 +70,8 @@ restore regressions pass (Windows 13-test focused set).
 Linux WSL native checkout: 15/15 affected tests pass (41.42 s), including both G
 processor block sizes and the external CLI; the Linux Standalone links. Fresh
 ASan/UBSan/leak build: G DSP and Engine tests pass with no reported errors.
+The final G processor 64/128 runs and real WebView2 64/128 also pass after the
+wave/mode crossfade.
 
 ## Limits
 
