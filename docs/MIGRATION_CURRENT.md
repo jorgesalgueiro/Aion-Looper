@@ -127,6 +127,23 @@ passes. Z3–Z5 (Processor commands/snapshot/CLI, LoopZigZs v1/joint restore, pa
 MIDI 167–169/v12) are **not implemented**; no user-visible Z control exists. Linux
 passes ZigZ DSP/Engine/reference 3/3 (0.57 s).
 
+### Z / zigZ connected feature — 29 November 2026
+
+Z is connected end to end from baseline `c1e5057`: exact three-control settings
+and seven presets, native triangle-LFO stereo panner at the user-orderable `Z`
+chain position, smooth final stereo/manual-pan route, Processor `zigZ` commands
+and snapshot receipts, `LoopZigZs` v1 coordinated restore/fencing, lowercase
+`zigz` CLI, original-style embedded panel with main/LIVE toggles, and MIDI
+targets 167–169 in a v12 schema (170 bindings; v11 frozen at 167; Dusk bounded to
+[159,167); v1–v10 retained).
+
+Windows `zigz_dsp_contract`, `zigz_engine_contract`, `zigz_processor_64/128`,
+`js_zigz_reference`, real WebView2 64/128, Delay/Reverb/Dusk/general MIDI and
+`native_midi_processor` pass. Engine final route measures max |L-R| 0.2713 with
+Z enabled and 0 disabled. `native_effects_restore_processor_*` fails its
+STOP-ALL stage-6 case at baseline too; it is retained as a pre-existing failure.
+Linux results and exact commands are recorded in `docs/ZIGZ.md`.
+
 ### K / Dusk core — 28 November 2026
 
 Implemented K0–K2 of `docs/DUSK_IMPLEMENTATION_PLAN.md` from baseline

@@ -10,6 +10,7 @@ inline constexpr std::array<ZigZControl,3> zigZControls{{
 }};
 using ZigZValues=std::array<double,3>;
 constexpr ZigZValues zigZDefaults() noexcept {return {4,.7,0};}
+constexpr double zigZMidiValue(unsigned p,unsigned cc) noexcept {const auto& c=zigZControls[p];return c.minimum+(cc/127.0)*(c.maximum-c.minimum);}
 inline constexpr std::array<std::string_view,7> zigZPresetNames{
  "default","slow-pan","fast-chop","offset-mid","subtle-sway","tremolo-pulse","wide-drift"};
 inline constexpr std::array<ZigZValues,7> zigZPresetValues{{
@@ -22,6 +23,7 @@ struct ZigZSettings {
  bool operator==(const ZigZSettings&)const noexcept=default;
 };
 bool validZigZSettings(const ZigZSettings&) noexcept;
+bool patchZigZSettings(ZigZSettings&,const ZigZSettings&,std::uint16_t mask) noexcept;
 bool setZigZControl(ZigZSettings&,unsigned,double) noexcept;
 bool applyZigZPreset(ZigZSettings&,unsigned) noexcept;
 }

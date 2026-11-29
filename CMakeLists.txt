@@ -58,7 +58,7 @@ target_sources(aion_core PRIVATE source/core/LoopBankDelayBank.cpp)
 target_sources(aion_core PRIVATE source/core/LoopBankReverb.cpp source/core/LoopBankReverbBank.cpp)
 target_sources(aion_core PRIVATE source/core/LoopBankDusk.cpp source/core/LoopBankZigZ.cpp)
 target_sources(aion_core PRIVATE source/core/EngineDelayEdit.cpp)
-target_sources(aion_core PRIVATE source/core/EngineReverbEdit.cpp source/core/EngineReverbBank.cpp source/core/EngineDusk.cpp)
+target_sources(aion_core PRIVATE source/core/EngineReverbEdit.cpp source/core/EngineReverbBank.cpp source/core/EngineDusk.cpp source/core/EngineZigZ.cpp)
 target_sources(aion_core PRIVATE source/core/EngineDelayBank.cpp)
 target_sources(aion_core PRIVATE source/core/DelaySettingsOwner.cpp)
 target_sources(aion_core PRIVATE source/core/ReverbSettingsOwner.cpp)
@@ -559,7 +559,7 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/too
     --source "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui"
     --manifest "${CMAKE_CURRENT_SOURCE_DIR}/resources/reference-manifest.json"
     --output "${ui_archive}" COMMAND_ERROR_IS_FATAL ANY)
-juce_add_binary_data(AionUi NAMESPACE AionUi HEADER_NAME UiData.h SOURCES "${ui_archive}" resources/native/bridge.js resources/native/loop-view.js resources/native/controls.js resources/native/midi-view.js resources/native/midi.js resources/native/equalizer.js resources/native/compressor.js resources/native/drive.js resources/native/arp.js resources/native/delay.js resources/native/reverb.js resources/native/dusk.js resources/native/signal-chain.js resources/native/looper.js)
+juce_add_binary_data(AionUi NAMESPACE AionUi HEADER_NAME UiData.h SOURCES "${ui_archive}" resources/native/bridge.js resources/native/loop-view.js resources/native/controls.js resources/native/midi-view.js resources/native/midi.js resources/native/equalizer.js resources/native/compressor.js resources/native/drive.js resources/native/arp.js resources/native/delay.js resources/native/reverb.js resources/native/dusk.js resources/native/zigz.js resources/native/signal-chain.js resources/native/looper.js)
 juce_add_plugin(AionLooper
     COMPANY_NAME "Jorge Salgueiro"
     COMPANY_WEBSITE "https://github.com/jorgesalgueiro/Aion-Looper"
@@ -587,7 +587,7 @@ include(cmake/StandaloneClock.cmake)
 include(cmake/DeviceDelivery.cmake)
 
 target_sources(AionLooper PRIVATE source/plugin/Processor.cpp source/plugin/ProcessorEqualizer.cpp source/plugin/ProcessorCompressor.cpp source/plugin/ProcessorDrive.cpp source/plugin/ProcessorSignalChain.cpp source/plugin/ProcessorEffectsRestore.cpp source/plugin/ProcessorArpState.cpp source/plugin/ProcessorDelayState.cpp source/plugin/ProcessorArp.cpp source/plugin/ProcessorArpTempo.cpp source/ui/WebEditor.cpp)
-target_sources(AionLooper PRIVATE source/plugin/ProcessorDelay.cpp source/plugin/ProcessorDelayCommands.cpp source/plugin/ProcessorReverb.cpp source/plugin/ProcessorReverbState.cpp source/plugin/ProcessorReverbCommands.cpp source/plugin/ProcessorDusk.cpp)
+target_sources(AionLooper PRIVATE source/plugin/ProcessorDelay.cpp source/plugin/ProcessorDelayCommands.cpp source/plugin/ProcessorReverb.cpp source/plugin/ProcessorReverbState.cpp source/plugin/ProcessorReverbCommands.cpp source/plugin/ProcessorDusk.cpp source/plugin/ProcessorZigZ.cpp)
 target_include_directories(AionLooper PRIVATE source)
 target_compile_definitions(AionLooper PUBLIC
     JUCE_WEB_BROWSER=1 JUCE_USE_WIN_WEBVIEW2_WITH_STATIC_LINKING=1
@@ -646,6 +646,12 @@ if(BUILD_TESTING AND (WIN32 OR linux_desktop))
     target_link_libraries(aion_dusk_processor_tests PRIVATE AionLooper)
     add_test(NAME dusk_processor_64 COMMAND aion_dusk_processor_tests 64)
     add_test(NAME dusk_processor_128 COMMAND aion_dusk_processor_tests 128)
+    add_executable(aion_zigz_processor_tests EXCLUDE_FROM_ALL tests/ZigZProcessorTests.cpp)
+    target_include_directories(aion_zigz_processor_tests PRIVATE source "$<TARGET_PROPERTY:AionLooper,INCLUDE_DIRECTORIES>")
+    target_compile_definitions(aion_zigz_processor_tests PRIVATE JucePlugin_Build_Standalone=1 JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1 AION_CLI_PYTHON="${Python3_EXECUTABLE}" AION_ZIGZ_CLI_TEST="${CMAKE_CURRENT_SOURCE_DIR}/tests/ZigZCliTests.py")
+    target_link_libraries(aion_zigz_processor_tests PRIVATE AionLooper)
+    add_test(NAME zigz_processor_64 COMMAND aion_zigz_processor_tests 64)
+    add_test(NAME zigz_processor_128 COMMAND aion_zigz_processor_tests 128)
     target_include_directories(aion_plate_engine_processor_tests PRIVATE source "$<TARGET_PROPERTY:AionLooper,INCLUDE_DIRECTORIES>")
     target_compile_definitions(aion_plate_engine_processor_tests PRIVATE JucePlugin_Build_Standalone=1 JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
     target_link_libraries(aion_plate_engine_processor_tests PRIVATE AionLooper)

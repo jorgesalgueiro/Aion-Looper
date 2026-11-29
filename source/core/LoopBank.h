@@ -366,6 +366,7 @@ private:
         std::uint32_t rateRemaining = 0, panRemaining = 0;
         Stereo panGain{0.7071067811865475f, 0.7071067811865475f};
         Stereo panTarget = panGain, panIncrement{};
+        float zigZRoute = 0; // Audio-owned smoothed crossfade from manual-pan to Z stereo route.
     };
     struct Job {
         std::array<std::uint16_t,maxBlocks> blocks{};

@@ -6,13 +6,15 @@ bool AionProcessor::serviceEffectsRestore(){
     // request producer. The original settings owner is the sole Arp receipt consumer.
     for(unsigned n=0;n<8&&engine.popView(latest);++n){} // Bounded Timer service also owns closed-editor Arp edits/clears.
     serviceDusk();
+    serviceZigZ();
     engine.enableDuskMidi(false);
+    engine.enableZigZMidi(false);
     bool retainedDelayFailure=false;
     if(delayRestoreFailed){bool pending=false;
         for(unsigned id=0;id<delaySettings.size();++id){retainedDelayFailure|=delaySettings[id]!=delayOwner.track(id)->committed;pending|=delayOwner.track(id)->pending;}
         if(!retainedDelayFailure&&!pending)delayRestoreFailed=false;
     }
-    delayOwner.suspendMidi(retainedDelayFailure||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending);
+    delayOwner.suspendMidi(retainedDelayFailure||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||zigZRestorePending);
     const auto retainedReverbFailure=[&]{
         if(!reverbRestoreFailed)return false;
         bool differs=false,pending=false;
@@ -20,7 +22,7 @@ bool AionProcessor::serviceEffectsRestore(){
         if(!differs&&!pending)reverbRestoreFailed=false;
         return differs;
     };
-    reverbOwner.suspendMidi(retainedReverbFailure()||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending);
+    reverbOwner.suspendMidi(retainedReverbFailure()||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||zigZRestorePending);
     serviceDelay();
     serviceReverb();
     arpOwner.service(latest);
@@ -55,6 +57,11 @@ bool AionProcessor::serviceEffectsRestore(){
                     for(unsigned id=0;id<duskSettings.size();++id)
                         if(result.clearEpochs[id]!=effectsRestore.duskEpochs[id]||result.duskSettingsRevisions[id]!=effectsRestore.duskRevisions[id]+1)return false;
                 }
+                if(effectsRestore.includesZigZs){
+                    if(!result.includesZigZs)return false;
+                    for(unsigned id=0;id<zigZSettings.size();++id)
+                        if(result.clearEpochs[id]!=effectsRestore.zigZEpochs[id]||result.zigZSettingsRevisions[id]!=effectsRestore.zigZRevisions[id]+1)return false;
+                }
                 if(!delayOwner.acceptEffectsRestore(latest,effectsRestore.delays,result,effectsRestore.delayEpochs,effectsRestore.delayRevisions))return false;
                 if(effectsRestore.includesReverbs&&!reverbOwner.acceptEffectsRestore(latest,effectsRestore.reverbs,result,effectsRestore.reverbEpochs,effectsRestore.reverbRevisions))return false;
             }
@@ -68,7 +75,10 @@ bool AionProcessor::serviceEffectsRestore(){
                 bool newerDuskClear=false;
                 if(effectsRestore.includesDusks)for(unsigned id=0;id<duskSettings.size();++id)
                     newerDuskClear|=latest.tracks[id].clearEpoch>effectsRestore.duskEpochs[id];
-                const bool clearRace=result.status==aion::ArpPreparationStatus::cancelled&&(newerReverbClear||newerDuskClear);
+                bool newerZigZClear=false;
+                if(effectsRestore.includesZigZs)for(unsigned id=0;id<zigZSettings.size();++id)
+                    newerZigZClear|=latest.tracks[id].clearEpoch>effectsRestore.zigZEpochs[id];
+                const bool clearRace=result.status==aion::ArpPreparationStatus::cancelled&&(newerReverbClear||newerDuskClear||newerZigZClear);
                 const bool retainReverb=effectsRestore.retainReverbOnFailure&&(result.status==aion::ArpPreparationStatus::failed||result.status==aion::ArpPreparationStatus::busy||clearRace);
                 for(unsigned i=0;i<eqSettings.size();++i){
                     eqSettings[i]=latest.tracks[i].equalizer;compressorSettings[i]=latest.tracks[i].compressor;chainSettings[i]=latest.tracks[i].signalChain;
@@ -78,17 +88,20 @@ bool AionProcessor::serviceEffectsRestore(){
                     if(!retain&&!pendingDelayClears[i].request)delaySettings[i]=delayOwner.track(i)->committed;
                     if(effectsRestore.includesReverbs&&!retainReverb&&!pendingReverbClears[i].request)reverbSettings[i]=reverbOwner.track(i)->committed;
                     if(effectsRestore.includesDusks&&result.status==aion::ArpPreparationStatus::ready&&!duskPending[i].request){duskSettings[i]=latest.tracks[i].dusk;duskAccepted[i]=true;}
+                    if(effectsRestore.includesZigZs&&result.status==aion::ArpPreparationStatus::ready&&!zigZPending[i].request){zigZSettings[i]=latest.tracks[i].zigZ;zigZAccepted[i]=true;}
                 }
                 delayRestorePending=false;delayRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;
                 if(effectsRestore.includesReverbs&&!clearRace){reverbRestorePending=false;reverbRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
                 if(effectsRestore.includesDusks&&!clearRace){duskRestorePending=false;duskRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
+                if(effectsRestore.includesZigZs&&!clearRace){zigZRestorePending=false;zigZRestoreFailed=result.status!=aion::ArpPreparationStatus::ready;}
                 eqRestorePending=compressorRestorePending=chainRestorePending=arpRestorePending=driveRestorePending=false;
             }
             effectsRestore={};
         }
     }
-    if(!(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending)){
+    if(!(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending||zigZRestorePending)){
         engine.enableDuskMidi(!duskRestoreFailed&&meterPrepared()&&latest.generation==engine.generation());
+        engine.enableZigZMidi(!zigZRestoreFailed&&meterPrepared()&&latest.generation==engine.generation());
         delayOwner.suspendMidi(retainedDelayFailure);
         // Include a failure delivered in this very service: there must be no
         // callback window where MIDI owns the old graph against retained intent.
@@ -116,6 +129,11 @@ bool AionProcessor::serviceEffectsRestore(){
         effects.restoreDusks=true;effects.dusks=duskSettings;
         for(unsigned id=0;id<duskSettings.size();++id)effects.duskRevisions[id]=latest.tracks[id].duskSettingsRevision;
     }
+    if(zigZRestorePending){
+        for(const auto& pending:zigZPending)if(pending.request)return false;
+        effects.restoreZigZs=true;effects.zigZs=zigZSettings;
+        for(unsigned id=0;id<zigZSettings.size();++id)effects.zigZRevisions[id]=latest.tracks[id].zigZSettingsRevision;
+    }
     if(!arpOwner.restore(arpSettings,nextRequest+1,&effects))return false;
     lastEffectsRequest=++nextRequest;
     effectsRestore={};effectsRestore.active=true;effectsRestore.request=nextRequest;effectsRestore.generation=engine.generation();effectsRestore.intent=effectsIntent;
@@ -126,5 +144,7 @@ bool AionProcessor::serviceEffectsRestore(){
     for(unsigned id=0;id<reverbSettings.size();++id)effectsRestore.reverbEpochs[id]=reverbOwner.track(id)->clearEpoch;
     effectsRestore.includesDusks=duskRestorePending;effectsRestore.dusks=duskSettings;effectsRestore.duskRevisions=effects.duskRevisions;
     for(unsigned id=0;id<duskSettings.size();++id)effectsRestore.duskEpochs[id]=latest.tracks[id].clearEpoch;
+    effectsRestore.includesZigZs=zigZRestorePending;effectsRestore.zigZs=zigZSettings;effectsRestore.zigZRevisions=effects.zigZRevisions;
+    for(unsigned id=0;id<zigZSettings.size();++id)effectsRestore.zigZEpochs[id]=latest.tracks[id].clearEpoch;
     return false;
 }

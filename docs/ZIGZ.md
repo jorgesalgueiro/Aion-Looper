@@ -1,50 +1,72 @@
-# Z / zigZ PAN contract
+# Z / zigZ PAN
 
 Baseline: `c1e5057`. Z is a triangle-LFO stereo panner inserted at the user's
-chosen SignalChain position, not a tremolo or a mono pan replacement.
+chosen SignalChain position. It is now connected end to end.
 
-## Controls and presets
+## Contract
 
-`rate` (beats per cycle, 0.05–32, default 4), `depth` (0–1, default 0.7),
-`phase` (0–1, default 0). Seven exact presets: default (4,.7,0), slow-pan
-(.5,.8,0), fast-chop (.25,1,0), offset-mid (2,1,.5), subtle-sway (8,.3,0),
-tremolo-pulse (6,.9,0), wide-drift (.2,.6,.25).
+Controls: `rate` (beats per cycle, 0.05–32, default 4), `depth` (0–1, default
+0.7), `phase` (0–1, default 0). Seven exact presets: default (4,.7,0),
+slow-pan (.5,.8,0), fast-chop (.25,1,0), offset-mid (2,1,.5), subtle-sway
+(8,.3,0), tremolo-pulse (6,.9,0), wide-drift (.2,.6,.25).
 
-Frequency is `bpm / (60 * rate)`; a non-positive BPM uses the original 0.5 s
-beat fallback. Initial Phase positions the LFO; a **live Phase edit restarts the
-LFO at the current sample** and does not apply the numeric offset until a later
-graph, matching the reference replace-at-now behavior.
+Frequency is `bpm / (60 * rate)`; non-positive BPM uses the original 0.5 s beat
+fallback. Initial Phase positions the LFO. A **live Phase edit restarts the LFO
+at now**, preserving the documented reference replace-at-now behavior rather
+than applying the new numeric offset until a later graph.
 
-## Routing
+The reference bypasses the loop's final manual pan while the Z **enabled** flag
+is true, including omitted-Z chains; the stored manual pan resumes when Z is
+disabled. The native final route crossfades (20 ms) from the mono manual-pan path
+to per-channel stereo, so no panner output is lost and the disabled path retains
+the old behavior exactly.
 
-- Z panner processes the complete chain signal at its actual chain position.
-- The original bypasses the loop's final manual pan while the Z **enabled flag**
-  is true, including when Z is omitted from the chain; the stored manual pan
-  resumes when Z is disabled. Z-audio therefore keeps its stereo channels.
-- The native final route applies per-channel gain/volume when Z is enabled and
-  the historical mono manual-pan path otherwise.
+Native DSP uses equal-power gains normalized to unity at center; this is a
+declared native choice, not a claim of bit-identical WebAudio StereoPanner. The
+triangle is a naive native LFO (not band-limited and not a browser oracle).
+Rate/depth/enable use 20 ms ramps; reset is fixed work; non-finite input is
+sanitized; no callback heap, locks, I/O or unbounded work.
 
-## Native choices and tolerances
+## Connected surface
 
-- The panner uses equal-power gains with the mono normalization (center unity),
-  applied per stereo channel. This is a declared native choice; it is not a
-  claim of bit-identical WebAudio StereoPanner behavior.
-- Live rate/depth/enable are 20 ms ramps; Phase edits restart at now. Reset is
-  fixed-work and returns to the stored Phase.
-- Block-partition equality target is 1e-6; analytic first-sample pan check is
-  2e-6; depth zero is unity; bypass is exact dry; non-finite input is sanitized.
-- No callback heap/locks/I/O; three scalar controls need no worker/storage pool.
+- `LoopBank`/Engine: prepared per-track `ZigZ`, real user-ordered `Z` stage,
+  epoch/request/mask validation, smooth final route, STOP/clear/prepare lifecycle.
+- Processor: `zigZ` commands (`get`, `enable`/`toggle`, `set`, `preset`,
+  `reset`) with `zigZBusy`, `zigZPending`, `zigZReady`, `zigZRequestId`,
+  `zigZFailed`.
+- State: `LoopZigZs` v1 (20 rows, exact controls/enable/preset), coordinated
+  effects restore and failure fencing; absent old sessions load disabled defaults.
+- CLI: lowercase `zigz` maps to the camel-case `zigZ` operation/snapshot.
+- GUI: original-style panel, main/LIVE row toggles, three sliders, seven presets,
+  Reset, exact double bridge and MIDI Learn.
+- MIDI: targets 167 rate, 168 depth, 169 phase; v12 saves 170 bindings. V11 is
+  frozen at 167; Dusk dispatch is bounded to [159,167); v1–v10 counts retained.
 
 ## Evidence
 
-Windows `zigz_dsp_contract` passes at 8/48/96/384 kHz, 64/128 and arbitrary
-partitions (analytic pan, 2 s period at 120 BPM/4 beats, phase restart, depth
-zero, bypass, finite extremes). `zigz_engine_contract` passes: through the real
-Engine final route, Z enabled produces max |L-R| 0.2713 while Z disabled retains
-max |L-R| 0. Linux passes the DSP, Engine and reference cases 3/3 (0.57 s).
+Windows:
 
-## Not connected yet
+- `zigz_dsp_contract`: analytic pan, 2 s period at 120 BPM/4 beats, phase
+  restart, depth-zero unity, bypass, 8/48/96/384 kHz, 64/128 and 1/7/127
+  partitions, finite extremes, zero callback heap.
+- `zigz_engine_contract`: real Engine final route max |L-R| **0.2713** with Z
+  enabled and **0** disabled.
+- `zigz_processor_64/128`: commands, seven exact presets, exact doubles, state
+  v1, v11 defaults, same-block MIDI Learn on 167–169, reset/clear and external
+  `zigz` CLI; both block sizes pass.
+- `js_zigz_reference`: unchanged `effects.js` controls/defaults/presets and
+  SHA256 `45f136f3…`.
+- Real WebView2 64/128 via `tools/TestZigZUi.ps1`: trusted three sliders,
+  seven presets, Reset, exact bridge, reload persistence, main/LIVE toggles,
+  nonzero audio and no PCM edits.
+- `native_midi_processor` passes with v1–v11 historical counts and v12 output;
+  Delay/Reverb/Dusk/general MIDI suites pass.
 
-Z3 Processor commands/snapshot/`LoopZigZs` v1/joint restore/CLI, Z4 panel and
-main/LIVE toggles, and Z5 MIDI targets 167–169/v12 are **not implemented** in this
-checkpoint. No user-visible Z control exists yet.
+Linux results are recorded after sync.
+
+## Known boundary
+
+`native_effects_restore_processor_* ` fails at its stage-6 STOP-ALL case both
+at baseline `4f80c0c` and with this work; it is a pre-existing failure, not a Z
+regression. It is retained and reported rather than weakened. Other unexecuted
+checks are listed in `docs/ZIGZ.md` handoff/MIGRATION.

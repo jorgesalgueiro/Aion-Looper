@@ -183,6 +183,12 @@ def main(argv=None):
     dusk.add_argument('--preset', help='Dusk preset, e.g. ghost-choir')
     dusk.add_argument('--parameter', choices=('time', 'grainMix', 'grainSize', 'haunt', 'shimmer', 'verbMix', 'panSpeed', 'panDepth'))
     dusk.add_argument('--value', type=strict_json, help='Numeric control value')
+    zigz = commands.add_parser('zigz', help='Per-loop zigZ PAN on the running audio engine')
+    zigz.add_argument('track', type=track)
+    zigz.add_argument('action', choices=('get', 'on', 'off', 'toggle', 'reset', 'preset', 'set'))
+    zigz.add_argument('--preset', help='zigZ preset, e.g. wide-drift')
+    zigz.add_argument('--parameter', choices=('rate', 'depth', 'phase'))
+    zigz.add_argument('--value', type=strict_json, help='Numeric control value')
     chain = commands.add_parser('chain', help='Per-loop effect order on the running audio engine (Q/C/A/T/O/F/D/B preview)')
     chain.add_argument('track', type=track)
     chain.add_argument('action', choices=('get', 'set', 'reset'))
@@ -242,14 +248,15 @@ def main(argv=None):
             request.update(action=args.action, value=args.value, expiresAt=int(time.time() * 1000) + 4000)
         else:
             request.update(waveformId=status['tracks'][args.track]['waveformId'], filename=args.filename)
-    elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'distortion', 'overdrive', 'fuzz'):
+    elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'zigz', 'distortion', 'overdrive', 'fuzz'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):
             return status
-        if args.command in ('arp', 'delay', 'reverb', 'dusk') and args.action != 'get':
+        effect_key = 'zigZ' if args.command == 'zigz' else args.command
+        if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz') and args.action != 'get':
             generation, epoch = status['generation'], status['tracks'][args.track]['clearEpoch']
             deadline = time.monotonic() + 3
-            while status['tracks'][args.track].get(args.command + 'Busy'):
+            while status['tracks'][args.track].get(effect_key + 'Busy'):
                 if time.monotonic() >= deadline:
                     return {'ok': False, 'applied': False, 'error': args.command + ' is still busy; command was not submitted'}
                 time.sleep(.01)
@@ -258,7 +265,7 @@ def main(argv=None):
                     return status
                 if status.get('generation') != generation or status['tracks'][args.track]['clearEpoch'] != epoch:
                     return {'ok': False, 'applied': False, 'error': args.command + ' ownership changed before command admission'}
-        request = {'operation': {'eq': 'equalizer', 'comp': 'compressor', 'chain': 'signalChain', 'arp': 'arp', 'delay': 'delay', 'reverb': 'reverb', 'dusk': 'dusk', 'distortion': 'drive', 'overdrive': 'drive', 'fuzz': 'drive'}[args.command], 'track': args.track, 'generation': status['generation'],
+        request = {'operation': {'eq': 'equalizer', 'comp': 'compressor', 'chain': 'signalChain', 'arp': 'arp', 'delay': 'delay', 'reverb': 'reverb', 'dusk': 'dusk', 'zigz': 'zigZ', 'distortion': 'drive', 'overdrive': 'drive', 'fuzz': 'drive'}[args.command], 'track': args.track, 'generation': status['generation'],
                    'action': args.action, 'expiresAt': int(time.time() * 1000) + 4000}
         if args.command in ('distortion', 'overdrive', 'fuzz'):
             request['effect'] = args.command
@@ -281,7 +288,7 @@ def main(argv=None):
         elif args.action == 'room' and args.command == 'reverb':
             request['room'] = args.room
         elif args.action == 'set':
-            if args.command in ('arp', 'delay', 'reverb', 'dusk'):
+            if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz'):
                 request.update(parameter=args.parameter, value=args.value)
             else:
                 request['values'] = args.values
@@ -301,18 +308,19 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
-    if args.command in ('arp', 'delay', 'reverb', 'dusk') and reply.get('ok') and reply.get('queued'):
+    if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz') and reply.get('ok') and reply.get('queued'):
+        effect_key = 'zigZ' if args.command == 'zigz' else args.command
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
             observed = invoke(endpoint, {'operation': 'snapshot'})
             if not observed.get('ok') or observed.get('generation') != request['generation']:
                 break
             record = observed['tracks'][args.track]
-            if record.get(args.command + 'RequestId') != reply['requestId']:
+            if record.get(effect_key + 'RequestId') != reply['requestId']:
                 break  # Only the exact Arp receipt can confirm this request.
-            if not record.get(args.command + 'Pending'):
-                if record.get(args.command + 'Ready'):
-                    return dict(reply, **{'queued': False, 'applied': True, args.command: record[args.command]})
+            if not record.get(effect_key + 'Pending'):
+                if record.get(effect_key + 'Ready'):
+                    return dict(reply, **{'queued': False, 'applied': True, args.command: record[effect_key]})
                 return dict(reply, ok=False, applied=False, error=args.command + ' preparation/edit failed or was cancelled')
             time.sleep(.01)
         return dict(reply, ok=False, error=args.command + ' outcome is unconfirmed; inspect status before retrying')

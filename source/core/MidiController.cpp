@@ -86,7 +86,11 @@ void MidiController::main(unsigned id,int requestedMode,Dispatch& d) noexcept {
     else apply(A::finish,id,0,d);
 }
 void MidiController::continuous(int target,std::uint8_t cc,Dispatch& d) noexcept {
-    if(target>=static_cast<int>(MidiSettings::duskBase)&&target<static_cast<int>(MidiSettings::bindingCount)){
+    if(target>=static_cast<int>(MidiSettings::zigZBase)&&target<static_cast<int>(MidiSettings::bindingCount)){
+        if(d.zigZ&&d.zigZ(d.context,settings.eqTrack,static_cast<unsigned>(target)-MidiSettings::zigZBase,cc))++actions;else ++rejections;
+        return;
+    }
+    if(target>=static_cast<int>(MidiSettings::duskBase)&&target<static_cast<int>(MidiSettings::zigZBase)){
         if(d.dusk&&d.dusk(d.context,settings.eqTrack,static_cast<unsigned>(target)-MidiSettings::duskBase,cc))++actions;else ++rejections;
         return;
     }

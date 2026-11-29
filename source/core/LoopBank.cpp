@@ -472,6 +472,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     if(!preserveArp)(void)(*dusks)[id].set(DuskSettings{});
     (*dusks)[id].reset();
     (*zigzs)[id].reset();
+    track.zigZRoute=0;
     (*meterWindows)[id].reset();meterGraphTickets[id]=meterImmediateTickets[id]=0;meterGraphFrames[id]=0;
     meterPanicKnown[id]=false;
     meterQueuedIds[id]=meterQueuedBufferIds[id]=0;
@@ -495,6 +496,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
         resetDelay(next);
         resetReverb(next);
         resetDusk(next);
+        resetZigZ(next);
         if(tracks[next].info.arp.enabled){cancelArpStorage(next);if(auto* graph=arpStorage->graph(next))(void)graph->reset(tracks[next].info.arp.seed,frame);}
         }return true;}
     if(action==LoopAction::clearAll){undoSize=redoSize=0;for(auto& track:tracks){++track.clearEpoch;clear(track);}return true;}
@@ -1148,8 +1150,12 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         const float desired=v.muted||excluded?0:v.volume;
         const float step=fadeLength?1.0f/static_cast<float>(fadeLength*4):2;
         t.gain+=std::clamp(desired-t.gain,-step,step);
-        if(t.info.zigZ.enabled)out={out.left*t.gain,out.right*t.gain}; // Z owns stereo pan; keep the stored manual pan for later.
-        else {const float mono=(out.left+out.right)*0.5f;out={mono*t.panGain.left*t.gain,mono*t.panGain.right*t.gain};}
+        const float routeTarget=t.info.zigZ.enabled?1.f:0.f;const float routeStep=1.f/float(std::max(1u,fadeLength));
+        t.zigZRoute=std::clamp(t.zigZRoute+std::clamp(routeTarget-t.zigZRoute,-routeStep,routeStep),0.f,1.f);
+        const float mono=(out.left+out.right)*0.5f;
+        const Stereo manual{mono*t.panGain.left*t.gain,mono*t.panGain.right*t.gain};
+        const Stereo stereo{out.left*t.gain,out.right*t.gain};
+        out={manual.left+(stereo.left-manual.left)*t.zigZRoute,manual.right+(stereo.right-manual.right)*t.zigZRoute};
         // Observe each loop after gain/pan, before MASTER/monitor/click mixing.
         (*meterWindows)[static_cast<unsigned>(&t-tracks.data())].pushStereo(out.left,out.right);
         v.peak=std::max(v.peak,std::max(std::abs(out.left),std::abs(out.right)));mix.left+=out.left;mix.right+=out.right;
