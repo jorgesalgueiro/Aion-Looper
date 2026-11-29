@@ -59,7 +59,8 @@ VCA/LP/BP, anti-phase stereo, 8/48/96/384 kHz, 64/128, 1/7/127 partitions,
 finite extremes, zero heap); `griz_engine_contract` (real chain + G/Z order,
 peak 0.601977, bypass difference 0.514561, G+Z stereo 1.86713);
 `griz_processor_64/128` (presets incl stored slew 5, state v1/v12 defaults,
-same-block nine-target Learn and preassigned replay, CLI); real WebView2
+same-block nine-target Learn and preassigned replay, changed-rate and same-rate
+prepare retention, CLI); real WebView2
 64/128 panel/range/preset/reset/reload/LIVE. G+Z is tested in both chain orders
 (GZ and ZG), with stereo and order-dependent PCM. Z/K/Delay/Reverb/MIDI/joint
 restore regressions pass (Windows 13-test focused set).

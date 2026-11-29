@@ -25,6 +25,9 @@ int main(int argc,char** argv){
  check(xml->getChildByName("MidiSettings")->getIntAttribute("version")==13,"MIDI v13");
  check(command(R"({"operation":"griz","track":0,"action":"reset"})")["queued"],"reset");settle();check(p->inspectAudioThread(0).track.griz.values==aion::grizDefaults()&&p->inspectAudioThread(0).track.griz.enabled,"reset preserves enabled");
  p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));settle();check(p->inspectAudioThread(0).track.griz==before,"joint state restore");
+ p->prepareToPlay(96000,block);pump();settle();check(p->inspectAudioThread(0).track.griz==before,"changed-rate prepare retains G");
+ p->prepareToPlay(96000,block);pump();settle();check(p->inspectAudioThread(0).track.griz==before,"same-rate prepare retains pending G");
+ p->prepareToPlay(8000,block);pump();settle();
  auto bad=std::make_unique<juce::XmlElement>(*xml);bad->getChildByName("LoopGriz")->getChildElement(0)->setAttribute("rate","nan");juce::MemoryBlock corrupt;AionProcessor::copyXmlToBinary(*bad,corrupt);p->setStateInformation(corrupt.getData(),static_cast<int>(corrupt.getSize()));pump();s=snap();check(p->inspectAudioThread(0).track.griz==before&&!static_cast<bool>(s["tracks"][0]["grizPending"]),"malformed restore unchanged");
  auto legacy=std::make_unique<juce::XmlElement>(*xml);legacy->removeChildElement(legacy->getChildByName("LoopGriz"),true);auto* mappings=legacy->getChildByName("MidiSettings");mappings->setAttribute("version",12);for(unsigned i=aion::MidiSettings::grizBase;i<aion::MidiSettings::bindingCount;++i)mappings->removeAttribute("binding"+juce::String(i));juce::MemoryBlock old;AionProcessor::copyXmlToBinary(*legacy,old);p->setStateInformation(old.getData(),static_cast<int>(old.getSize()));settle();check(p->inspectAudioThread(0).track.griz==aion::GrizSettings{},"v12 defaults G disabled");
  check(command(R"({"operation":"midiConfig","action":"enable","enabled":true})")["ok"],"MIDI enable");
@@ -36,5 +39,5 @@ int main(int argc,char** argv){
  {aion::LocalCommandServer server([&](const juce::var& v){return p->request({v});},root);check(server.ready(),"G CLI server");juce::ChildProcess child;check(child.start(juce::StringArray{AION_CLI_PYTHON,AION_GRIZ_CLI_TEST,root.getFullPathName(),server.id()}),"CLI start");
   const auto deadline=juce::Time::getMillisecondCounterHiRes()+40000;struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;timer.tick=[&]{pump();if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>deadline)juce::MessageManager::getInstance()->stopDispatchLoop();};timer.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();timer.stopTimer();const bool timedOut=child.isRunning();if(timedOut)child.kill();std::cout<<child.readAllProcessOutput();check(!timedOut&&child.getExitCode()==0,"external CLI acceptance");}
  check(root.deleteRecursively(),"remove CLI fixture");
- std::cout<<"PASS Griz production commands/presets/state/v12/MidiBuffer learn/CLI at "<<block<<'\n';
+ std::cout<<"PASS Griz production commands/presets/state v1/MIDI v13/MidiBuffer learn/prepare retention/CLI at "<<block<<'\n';
 }
