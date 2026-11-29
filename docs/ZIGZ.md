@@ -70,9 +70,26 @@ Linux (WSL native checkout, commit `11911dc`): the Z/Dusk/MIDI set passes 11/11
 
 ## Known boundaries
 
-`native_effects_restore_processor_* ` fails at its stage-6 STOP-ALL case both
-at baseline `4f80c0c` and with this work; it is a pre-existing failure, not a Z
-regression. It is retained and reported rather than weakened.
+The original delivery recorded a stage-6 STOP-ALL failure in
+`native_effects_restore_processor_*`, also reproduced at baseline `4f80c0c`.
+The 29 November repair preserves the joint bank until the audio
+owner orders STOP ALL/DEL/DEL ALL, matching Delay's existing guard. Individual
+Reverb edits still cancel on STOP ALL. The extended regression checks exact B/Z
+controls across all twenty tracks, scoped clears and shared restore identities;
+STOP ALL explicitly retires Z's request identity while retaining its controls.
+It also exposed and repairs lost Z intent on sample-rate prepare: Z now rejoins
+the coordinated restore after the render bank resets. A pending default load
+also survives same-rate prepare, which can retain the previous render graph.
+The original immediate
+Q/C/chain/A prepare assertions remain, followed by coordinated B/Z assertions.
+
+Windows and Linux affected state/processor regressions pass **10/10** each,
+including the restore and Z processor tests at both 64/128. Both Standalones link.
+The selected tests cover `native_effects_restore_processor`,
+`native_reverb_state_processor`, `native_delay_state_processor`,
+`native_joint_effects_processor` and `zigz_processor`, each at both block sizes.
+The restore test retains its zero callback new/delete check. This repair changes
+state/admission ownership, without changing DSP or frontend controls.
 
 Linux WebKit/UI, physical devices/listening, MIDI-clock sync and a real-WebView2
 MIDI-learn gesture were not executed. The processor/MidiBuffer same-block learn

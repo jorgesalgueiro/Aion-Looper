@@ -201,10 +201,11 @@ void AionProcessor::prepareToPlay(double rate, int) {
      if(arpOwner.bound()&&!arpRestorePending&&!effectsRestore.active)for(unsigned id=0;id<arpSettings.size();++id)if(!arpOwner.track(id)->pending)arpSettings[id]=arpOwner.track(id)->committed;
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
      engine.prepareDuskBank(duskSettings);duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(true);duskRestorePending=duskRestoreFailed=false;
+     bool pendingZigZ=zigZRestorePending;for(const auto& edit:zigZPending)pendingZigZ|=edit.request!=0;
      zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(true);
      // prepare resets the render bank. Retain accepted Z controls for the
      // coordinated restore, including a host load not yet adopted by audio.
-     zigZRestorePending=zigZSettings!=ZigZBank{};zigZRestoreFailed=false;
+     zigZRestorePending=pendingZigZ||zigZSettings!=ZigZBank{};zigZRestoreFailed=false;
      bool delayedClear=false;for(auto& clear:pendingDelayClears){delayedClear|=clear.request!=0;clear={};}
      delayRestorePending=delayedClear||delaySettings!=aion::DelaySettingsOwner::Bank{};delayRestoreFailed=false;
      reverbRestorePending=reverbSettings!=aion::ReverbSettingsOwner::Bank{};reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);

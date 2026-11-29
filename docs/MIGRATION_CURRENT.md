@@ -140,8 +140,12 @@ targets 167–169 in a v12 schema (170 bindings; v11 frozen at 167; Dusk bounded
 Windows `zigz_dsp_contract`, `zigz_engine_contract`, `zigz_processor_64/128`,
 `js_zigz_reference`, real WebView2 64/128, Delay/Reverb/Dusk/general MIDI and
 `native_midi_processor` pass. Engine final route measures max |L-R| 0.2713 with
-Z enabled and 0 disabled. `native_effects_restore_processor_*` fails its
-STOP-ALL stage-6 case at baseline too; it is retained as a pre-existing failure.
+Z enabled and 0 disabled. The original delivery's pre-existing
+`native_effects_restore_processor_*` STOP-ALL stage-6 failure is repaired in
+the 29 November repair: Reverb now preserves audio ordering for joint restore
+barriers, and Z intent survives sample-rate prepare. Extended restore, Z,
+Reverb/Delay state and joint-effects tests pass 10/10 on Windows and Linux at
+64/128; both Standalones link. See `docs/ZIGZ.md` for repair evidence and limits.
 Linux Z/Dusk/MIDI passes 11/11 (44.27 s), the Linux Standalone links, and fresh
 ASan/UBSan/leak Z DSP+Engine tests pass. Details in `docs/ZIGZ.md`.
 

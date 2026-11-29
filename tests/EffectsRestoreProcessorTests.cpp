@@ -81,6 +81,10 @@ int main(int argc,char** argv){
  struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} pump;
  pump.tick=[&]{process();if(++ticks==20){load(c);second=true;}if(ticks==60)juce::MessageManager::getInstance()->stopDispatchLoop();};
  pump.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();pump.stopTimer();check(second,"second editor-closed host intent");matches(-3,-12,"CQA");
+ // A same-rate prepare retains the old render graph. An accepted default Z
+ // load still owns intent and must replace that graph when service resumes.
+ load(original);p->prepareToPlay(32000,block);process();snapshot();process();snapshot();
+ for(unsigned id=0;id<20;++id)check(p->inspectAudioThread(id).track.zigZ==aion::ZigZSettings{},"pending default Z load survives same-rate prepare");
  check(allocations==0,"zero production callback new/delete");
  std::cout<<"PASS production FX restore: exact bank, older FIFO ordering, off-message host intent, latest wins, unread/saturated telemetry, zero-frame serials, prepare and editor-closed Timer / "<<block<<"\n";
 }
