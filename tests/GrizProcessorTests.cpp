@@ -11,8 +11,10 @@ void* operator new[](std::size_t n){return ::operator new(n);}void operator dele
 void operator delete[](void* p)noexcept{::operator delete(p);}void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
 static void check(bool b,const char* why){if(!b){std::cerr<<why<<'\n';std::exit(1);}}
 #include "GrizMidiPcm.h"
+#include "GrizMidiGate.h"
 int main(int argc,char** argv){
- juce::ScopedJuceInitialiser_GUI gui;const int block=argc==2?juce::String(argv[1]).getIntValue():64;check(block==64||block==128,"block");
+ juce::ScopedJuceInitialiser_GUI gui;const int block=argc>=2?juce::String(argv[1]).getIntValue():64;check(block==64||block==128,"block");
+ if(argc==3){grizMidiGate(block);return 0;}
  auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
  juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
  auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};pump();auto s=snap();
@@ -45,5 +47,6 @@ int main(int argc,char** argv){
   const auto deadline=juce::Time::getMillisecondCounterHiRes()+40000;struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;timer.tick=[&]{pump();if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>deadline)juce::MessageManager::getInstance()->stopDispatchLoop();};timer.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();timer.stopTimer();const bool timedOut=child.isRunning();if(timedOut)child.kill();std::cout<<child.readAllProcessOutput();check(!timedOut&&child.getExitCode()==0,"external CLI acceptance");}
  check(root.deleteRecursively(),"remove CLI fixture");
  grizMidiPcm(block);
+ grizMidiGate(block);
  std::cout<<"PASS Griz production commands/presets/state v1/MIDI v13/MidiBuffer learn/prepare retention/CLI at "<<block<<'\n';
 }

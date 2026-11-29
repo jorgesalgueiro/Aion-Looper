@@ -21,12 +21,15 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
  await click('#loop-action-0');await until(s=>s.tracks[0].state==='recording','record');await wait(300);await click('#loop-action-0');await until(s=>s.tracks[0].state==='stopped','capture');await click('#loop-action-0');
  const take=await until(s=>s.tracks[0].state==='playing'&&s.outputPeak>.001,'audible dry playback');
  await click('#loop-0-griz');await until(s=>s.tracks[0].griz.enabled&&s.tracks[0].grizReady&&s.outputPeak>.001,'Z row enable');await click('#loop-0-griz + span');
- await focus('#grizRate');await key('Home','Home',36);await key('Tab','Tab',9);await until(s=>s.tracks[0].griz.values.rate===.1&&s.tracks[0].grizReady,'trusted rate slider');
  const controls=[['rate',.1,20],['wave',0,3],['depth',0,1],['bias',0,1],['drive',1,50],['vcfMode',0,2],['makeup',0,4],['slewLimit',0,1],['mix',0,1]];
+ const learnOnly=process.argv.includes('--learn-only');
+ if(!learnOnly){
+ await focus('#grizRate');await key('Home','Home',36);await key('Tab','Tab',9);await until(s=>s.tracks[0].griz.values.rate===.1&&s.tracks[0].grizReady,'trusted rate slider');
  for(const [parameter,min,max]of controls)for(const [button,value]of [['Home',min],['End',max]]){const selector='#griz'+parameter[0].toUpperCase()+parameter.slice(1);await focus(selector);await key(button,button,button==='Home'?36:35);await key('Tab','Tab',9);await until(s=>s.tracks[0].griz.values[parameter]===value&&s.tracks[0].grizReady,'trusted '+parameter+' '+button);}
  await focus('#sel_griz');await key('End','End',35);await key('Tab','Tab',9);await until(s=>s.tracks[0].griz.preset==='vinyl-crackle'&&s.tracks[0].griz.values.slewLimit===5&&s.tracks[0].grizReady,'stored slew preset');
  await click('#native-griz-reset');await until(s=>s.tracks[0].grizReady&&s.tracks[0].griz.enabled&&s.tracks[0].griz.values.rate===4&&s.tracks[0].griz.preset==='','Reset retains enable');
  const precise=7.123456789012345,s=await snapshot(),r=await rpc({operation:'griz',track:0,action:'set',parameter:'rate',value:precise,generation:s.generation,expiresAt:Date.now()+3000});assert(r.ok);await until(s=>s.tracks[0].grizReady&&s.tracks[0].griz.values.rate===precise,'exact double bridge');
+ }
  assert((await rpc({operation:'midiConfig',action:'enable',enabled:true})).ok);
  for(const [i,[parameter,min,max]]of controls.entries()){
   const selector='#griz'+parameter[0].toUpperCase()+parameter.slice(1),target=170+i;
@@ -47,5 +50,5 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
  await inject([[177,60,127,3,17]]);await until(s=>s.tracks[0].griz.values.rate===20,'learned G after reload');await click('#grizRate','right',8);await until(s=>s.midi.bindings[170]===0,'G Shift-right-click clears');
  await evaluate("[...document.querySelectorAll('.main-tab-btn')].find(e=>e.textContent.trim()==='LIVE PERFORMANCE').click()");await click('#live-loop-0-griz');await until(s=>!s.tracks[0].griz.enabled&&s.tracks[0].grizReady,'LIVE toggle');
  assert.equal((await snapshot()).tracks[0].waveformId,take.tracks[0].waveformId,'controls never edit PCM');assert.deepEqual(errors,[],'no browser exceptions');
- console.log('PASS Griz real WebView2 '+process.argv[2]+': all nine slider endpoints, preset/reset, exact bridge, nine G + Z pointer Learn/MidiBuffer/DOM, Escape/clear, reload/live toggles, nonzero audio');
+ console.log('PASS Griz real WebView2 '+process.argv[2]+': '+(learnOnly?'targeted Learn regression':'all nine slider endpoints, preset/reset, exact bridge')+', nine G + Z pointer Learn/MidiBuffer/DOM, Escape/clear, reload/live toggles, nonzero audio');
 })().catch(error=>{console.error(error);console.error('browser exceptions',JSON.stringify(errors));process.exitCode=1;}).finally(()=>socket?.close());

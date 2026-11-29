@@ -8,9 +8,14 @@ bool AionProcessor::serviceEffectsRestore(){
     serviceDusk();
     serviceZigZ();
     serviceGriz();
-    engine.enableDuskMidi(false);
-    engine.enableZigZMidi(false);
-    engine.enableGrizMidi(false);
+    // An idle snapshot/Timer service must not briefly close these audio gates:
+    // concurrent real MIDI can arrive between the disable and re-enable stores.
+    // State setters already suspend before publishing intent; preserve that
+    // suspension here only while ownership really is pending or failed.
+    const bool pending=effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending||zigZRestorePending||grizRestorePending||!meterPrepared()||latest.generation!=engine.generation();
+    if(pending||duskRestoreFailed)engine.enableDuskMidi(false);
+    if(pending||zigZRestoreFailed)engine.enableZigZMidi(false);
+    if(pending||grizRestoreFailed)engine.enableGrizMidi(false);
     bool retainedDelayFailure=false;
     if(delayRestoreFailed){bool pending=false;
         for(unsigned id=0;id<delaySettings.size();++id){retainedDelayFailure|=delaySettings[id]!=delayOwner.track(id)->committed;pending|=delayOwner.track(id)->pending;}
