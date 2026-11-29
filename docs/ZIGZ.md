@@ -38,7 +38,8 @@ sanitized; no callback heap, locks, I/O or unbounded work.
   effects restore and failure fencing; absent old sessions load disabled defaults.
 - CLI: lowercase `zigz` maps to the camel-case `zigZ` operation/snapshot.
 - GUI: original-style panel, main/LIVE row toggles, three sliders, seven presets,
-  Reset, exact double bridge and MIDI Learn.
+  Reset and exact double bridge. MIDI Learn is verified through the production
+  processor/MidiBuffer path, not through a final real-WebView2 learn gesture.
 - MIDI: targets 167 rate, 168 depth, 169 phase; v12 saves 170 bindings. V11 is
   frozen at 167; Dusk dispatch is bounded to [159,167); v1–v10 counts retained.
 
@@ -62,11 +63,17 @@ Windows:
 - `native_midi_processor` passes with v1–v11 historical counts and v12 output;
   Delay/Reverb/Dusk/general MIDI suites pass.
 
-Linux results are recorded after sync.
+Linux (WSL native checkout, commit `11911dc`): the Z/Dusk/MIDI set passes 11/11
+(44.27 s), including both production processor block sizes and the external
+`zigz` CLI; the Linux Standalone target links. Fresh ASan/UBSan/leak build:
+`aion_zigz_tests` and `aion_zigz_engine_tests` pass with no reported errors.
 
-## Known boundary
+## Known boundaries
 
 `native_effects_restore_processor_* ` fails at its stage-6 STOP-ALL case both
 at baseline `4f80c0c` and with this work; it is a pre-existing failure, not a Z
-regression. It is retained and reported rather than weakened. Other unexecuted
-checks are listed in `docs/ZIGZ.md` handoff/MIGRATION.
+regression. It is retained and reported rather than weakened.
+
+Linux WebKit/UI, physical devices/listening, MIDI-clock sync and a real-WebView2
+MIDI-learn gesture were not executed. The processor/MidiBuffer same-block learn
+covers native mapping and audio; Dusk UI Learn is separate evidence.

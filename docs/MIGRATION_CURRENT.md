@@ -142,7 +142,8 @@ Windows `zigz_dsp_contract`, `zigz_engine_contract`, `zigz_processor_64/128`,
 `native_midi_processor` pass. Engine final route measures max |L-R| 0.2713 with
 Z enabled and 0 disabled. `native_effects_restore_processor_*` fails its
 STOP-ALL stage-6 case at baseline too; it is retained as a pre-existing failure.
-Linux results and exact commands are recorded in `docs/ZIGZ.md`.
+Linux Z/Dusk/MIDI passes 11/11 (44.27 s), the Linux Standalone links, and fresh
+ASan/UBSan/leak Z DSP+Engine tests pass. Details in `docs/ZIGZ.md`.
 
 ### K / Dusk core — 28 November 2026
 
