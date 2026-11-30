@@ -1226,3 +1226,52 @@ reset/clean, blanket staging, push or packages.
 NEXT
 Codex audit of this repair, then the original GUI selector, pending state/name
 persistence, running-app CLI and real WebView2 acceptance at 64/128.
+FINAL VERIFICATION ADDENDUM — DeepSeek, 2026-11-30
+Repair checkpoint: 1053cfa (baseline 3dd0903). Windows and native Linux both ran
+the new cases; this addendum records the post-commit platform evidence.
+
+NATIVE LINUX (committed snapshot 1053cfa via tools/SetupWslWorkspace.sh,
+Ubuntu WSL, /home/jorge/projects/Aion-Looper, Release/Ninja)
+- cmake --preset linux -DFETCHCONTENT_SOURCE_DIR_JUCE=<abs>/.deps/JUCE
+  -DFETCHCONTENT_UPDATES_DISCONNECTED=ON  -> exit 0
+- Built the affected targets (aion_full_preset_processor_tests,
+  aion_full_preset_owner_tests, aion_full_preset_catalog_tests, joint effects,
+  delay/reverb state, effects restore, delay processor, delay/reverb MIDI
+  processors, arp processor, loop_fx audit + transaction, delay/reverb owner,
+  arp owner + arp owner bank, midi processor): 56/56 ninja edges, exit 0.
+- Focused selection, same 48-test regex as Windows: 100% passed, 48/48,
+  73.87 s (log /tmp/fp-member-focused-linux.log).
+- Linux Standalone target AionLooper_Standalone links
+  (build/linux/AionLooper_artefacts/Release/Standalone/Aion-Looper).
+- Windows Standalone target AionLooper_Standalone also links
+  (build/windows/AionLooper_artefacts/Release/Standalone/Aion-Looper.exe).
+
+FOCUSED SANITIZERS (Linux Debug, ASan+UBSan+leak: -fsanitize=address,undefined,
+build/zigz-asan, committed source)
+- aion_full_preset_owner_tests: rc=0, 2 PASS lines, 0 sanitizer diagnostics,
+  0 JUCE assertions.
+- aion_full_preset_processor_tests 64 and 128: rc=0, full case pass including all
+  four newer-member cases and both refused-while-pending cases, 0 AddressSanitizer/
+  LeakSanitizer/UBSan diagnostics. Each run still prints at shutdown
+  "*** Leaked objects detected: 1 instance(s) of class MessageManager" plus two
+  JUCE Singleton assertions. That is the process-wide JUCE MessageManager created
+  by the test binary's message-thread API, not a case/product object and not a
+  sanitizer finding; it does not affect the exit code. This differs from the
+  previous "aborts in JUCE Singleton before exercising the case" note: the case
+  body now runs to completion at both block sizes. It is not a malloc/leak
+  certificate for the plugin.
+
+PLATFORM LIMITS FOR THIS CHECKPOINT
+- No Windows ASan run for this repair (the Linux ASan build is the sanitizer
+  evidence). No real GUI/CLI/WebView2, physical MIDI, DAW, device, listening or
+  packaging evidence. No P1/P2 Windows-Ninja/Linux wrapper build.
+- Windows Release is the primary editing/platform run; Linux is the native build
+  mirror on the committed snapshot.
+
+REMAINING OPEN (unchanged)
+- Reverb shape edits requiring worker preparation, accepted-pending serialization,
+  target clear, broader STOP/panic/prepare/tempo lifecycle, durable
+  audio-completion evidence beyond the sole receipt, readiness-driven retry,
+  pending state/name persistence, GUI selector, running-app CLI and real
+  WebView2 at 64/128. Three Machine presets stay unavailable. Harmony stays
+  owner-deferred; the bounded .afx file-defined effect requirement is untouched.

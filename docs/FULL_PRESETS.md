@@ -384,13 +384,20 @@ terminal-status chain supersession with owner coherence and saved state, the
 immediate-repeat policy, the settled second preset, needs-decision rejection and
 the catalog/JS oracle.
 
-Verification (Windows Release): `full_preset_processor_64/128` pass, and the
+Verification: Windows Release `full_preset_processor_64/128` pass, and the
 focused 48-test selection (full-preset processor/owner/catalog/JS, `loop_fx`
 audit and transaction, Delay/Reverb owner, Arp owner/owner-bank, joint effects,
 effects restore, Delay/Reverb state, Delay/Reverb MIDI processors, Arp processor,
-MIDI processor) passes 48/48. Native-Linux, sanitizer and Standalone-link results
-for this checkpoint are recorded in the `deepchat.txt` handoff. Earlier platform
-passes do not cover these new cases.
+MIDI processor) passes 48/48 in 108 s. Native Linux on the committed snapshot
+`1053cfa` runs the same 48-test selection 48/48 in 74 s, and the Linux Standalone
+links. The Windows Standalone links. A Linux Debug ASan/UBSan/leak build runs
+`aion_full_preset_owner_tests` (rc=0, no diagnostics) and
+`aion_full_preset_processor_tests` at 64 and 128 (rc=0, all case assertions,
+no AddressSanitizer/LeakSanitizer/UBSan diagnostic); that process still prints
+JUCE's `Leaked objects detected: 1 instance(s) of class MessageManager` shutdown
+assertion, which is a process-wide JUCE singleton in the test binary, not a
+product object or sanitizer finding. Earlier platform passes do not cover these
+new cases.
 
 Limits: this is a Processor/owner regression, not real GUI/CLI/WebView2, physical
 MIDI, DAW, device or listening evidence. Reverb shape edits that require worker
