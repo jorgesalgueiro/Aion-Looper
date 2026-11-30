@@ -57,7 +57,13 @@ catalog name whose order matches the current chain, matching the reference
   pending save/restore, legacy/malformed, rates, DEL, queue/CLI.
 - `SignalChainUi.cjs` real WebView2 at 64/128: main/LIVE dropdowns, 27 options,
   pointer/keyboard selection, duplicate first-name display, field/toggle sync,
-  no transport, reload, LIVE reinsertion, existing OD/SUB/MULT/STOP edits.
+  no transport, reload, LIVE reinsertion, existing OD/SUB/MULT/STOP edits, and
+  all 27 presets applied during real playing PCM with nonzero output.
+- Windows focused chain set passes 5/5 (15.37 s); native WSL Linux passes 5/5
+  (8.21 s) and the Linux Standalone links. A focused ASan/UBSan/leak build of
+  `aion_signal_chain_tests` passes with no reported errors.
+- Processor 64/128 applies every preset and the matching manual order through the
+  same chain path; CLI `presets`/`preset` list and apply exact names.
 
 Limits: no physical hardware, listening, Linux WebKit or release claim. The
 existing native B/V simultaneous-ownership limitation is unchanged.
