@@ -197,7 +197,8 @@ Verification:
   invalid names/BPM/seed and name boundaries.
 - `js_full_preset_catalog_reference` independently extracts the unchanged JS and
   compares all 21 merged raw records, chains and active masks to the native dump.
-- Windows build/CTest: 2/2 pass. Linux/sanitizer results recorded after sync.
+- Windows build/CTest: 2/2 pass; Linux build/CTest: 2/2 pass (0.20 s) and the Linux
+  Standalone links. Focused ASan/UBSan/leak native and JS-reference tests pass.
 
 Remaining D2b: resolve the four decisions, connect catalog/compile results through
 the audited per-track transaction and native state/name owners, then GUI/CLI and

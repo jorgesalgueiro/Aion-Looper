@@ -24,7 +24,8 @@ explicit decisions for active browser-only Griz or Machine-reverb fields. No
 product UI/CLI/name/state application is enabled.
 
 Windows `full_preset_catalog_contract` and the independent JS reference fixture
-pass 2/2; Linux/sanitizers are recorded after sync. D2b remains catalog integration
+pass 2/2; Linux also passes 2/2 (0.20 s), the Standalone links, and focused
+ASan/UBSan/leak native/reference tests pass. D2b remains catalog integration
 and real product acceptance.
 
 
