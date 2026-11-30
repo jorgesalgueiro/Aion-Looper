@@ -239,6 +239,12 @@ Owner contract:
   target scalar edit at/after audio adoption wins and is never overwritten.
   Names are intentionally not changed in D2b1.
 
+D2b2 name contract (not implemented): apply the reference name only after the exact
+ready receipt, fenced by target generation/clear epoch and a newer name edit;
+replace only empty names or names starting with the exact ASCII `Loop ` prefix,
+preserve arbitrary custom UTF-8 names, and never rename on failure, cancellation,
+stale receipt or a replaced/reused track.
+
 Verification:
 
 - `full_preset_owner_contract` uses real Engine callbacks/workers and production
@@ -250,8 +256,10 @@ Verification:
 - `full_preset_processor_tests` drives the production Processor at 64/128:
   ready admission, callback/owner service, cache/audio adoption and atomic
   rejection of a needs-decision Machine preset.
-- Windows owner/Processor and existing A/D/B-V/joint/state/restore/MIDI focuses
-  pass; Linux and sanitizer results are recorded after sync.
+- Windows owner/Processor and existing owner/restore/joint/MIDI focused selection:
+  **34/34**, 22.81 s at 64/128. Linux: **12/12** focused owner/Processor/restore/
+  MIDI tests pass; Linux Standalone links. Focused ASan/UBSan/leak owner test passes.
+- Both Windows and Linux Standalones link with the new production owner file.
 
 Remaining D2b2: pending state/name intent, shared Processor command/snapshot,
 original FULL PRESET selector, running-app CLI, real WebView2 acceptance. The

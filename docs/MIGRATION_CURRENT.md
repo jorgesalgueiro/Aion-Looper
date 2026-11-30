@@ -23,9 +23,9 @@ newer post-clear values. The production Processor has one internal
 public RPC/GUI/CLI remain untouched. The three Machine presets are rejected
 before admission.
 
-Windows owner/Processor and existing owner/restore/MIDI focuses pass; Linux and
-sanitizer evidence follow after sync. D2b2 remains pending state/name/GUI/CLI and
-real WebView2 acceptance.
+Windows focused owner/Processor/restore/MIDI selection passes 34/34; Linux 12/12;
+both Standalones link and focused ASan/UBSan/leak owner tests pass. D2b2 remains
+pending state/name/GUI/CLI and real WebView2 acceptance.
 
 
 ### FULL PRESET D2a factory catalog/compiler — 30 November 2026
