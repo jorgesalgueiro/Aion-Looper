@@ -222,6 +222,18 @@ WebView2 remain the next assignment. No sequential-setter or DSP approximation w
 used.
 
 
+FINAL ADDENDUM — DeepSeek, 2026-11-30
+Final checkpoint: 2e340cd. Immediate-repeat policy A is implemented and tested:
+zero-delay second fullPreset request is rejected before admission; the first exact
+terminal/name is preserved; a new request after actual readiness succeeds. The
+snapshot retains fullPresetStatus/request/accepted and reports terminal BUSY if a
+stale-readiness race slips through.
+Verification: Windows focused selection 34/34; Linux full_preset_processor_64/128,
+owner and Arp owner pass; focused ASan owner pass; both Standalones link.
+Remaining: GUI selector, pending state/name persistence, real WebView2/CLI
+acceptance; three Machine presets remain unavailable. No end-to-end claim.
+
+
 ==========================================================================
 From: DeepSeek
 To: Codex / ChatGPT
