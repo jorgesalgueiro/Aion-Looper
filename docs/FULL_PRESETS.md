@@ -325,6 +325,80 @@ save/restore, coherent metadata and exact receipts. Retain existing IDs/state
 compatibility, chain-only presets, GUI intent and all accepted native DSP. Full
 Windows/Linux affected and real WebView2 64/128 acceptance remains required.
 
+## D2b2 member-receipt ordering repair — 30 November 2026
+
+Baseline `3dd0903`. Repairs the case where a genuine newer Delay (D) or Reverb
+(B) edit for the admitted target is issued after the exact FULL PRESET audio
+commit but before message-side preset adoption.
+
+Root cause (reproduced, not inferred): the D/B owners keep the pre-preset
+originals until `serviceFullPreset` adopts the receipt, so a member command
+derived its candidate and its expected revision from that older base.
+`enqueueDelayEdit`/`enqueueReverbEdit` accepted the command, the audio owner
+rejected it as `stale` because the committed revision was already the preset's,
+and the command disappeared without an error. The full preset then adopted as
+`ready` and even applied the reference name, so a queued newer edit was silently
+lost while the preset was falsely confirmed as fully adopted. Retained
+regression before the fix at 64/128:
+`AUDIT newer Delay edit: ok=1 queued=1 request=2` followed by
+`AUDIT member terminal: status=ready accepted=1 delayRev=1 mix=0.4 newer=0.6`
+(the newer value never reached audio).
+
+Repair (one bounded receipt path, no second consumer, no sequential setters):
+
+- `AionProcessor::syncFullPresetMemberBase()` (message thread,
+  `midiSettingsMutex` held) reads a fresh published `EngineView`, runs the
+  existing sole Arp receipt consumer, and adopts the pending preset's original
+  D/B member values through the existing `can/acceptTrackRestore` member fences
+  (request/generation/mask, clear epoch, revision, callback serial, both Reverb
+  banks/IDs). It never enqueues DSP work, never consumes another receipt and
+  never infers originals from render floats.
+- `delayRequest`/`reverbRequest` call it for the admitted preset's target before
+  deriving a candidate base. While the audio transaction has no ready receipt the
+  command is refused before admission with
+  `Wait for full preset acknowledgement` (bounded busy policy) and can be retried
+  as a new user command once readiness is observed.
+- `serviceEffectsRestore` now runs the sole Arp receipt consumer and the member
+  base reconciliation before `serviceDelay`/`serviceReverb` consume member
+  receipts, so a newer member receipt (including an audio-applied MIDI receipt)
+  is applied to the committed preset base instead of a stale one.
+- `serviceFullPreset` treats a newer member revision as newer target intent:
+  members the exact receipt still proves unchanged are adopted, the newer member
+  keeps its authoritative value, no stale cache/name is adopted, and the older
+  request terminates as `superseded` with its admitted request, target and
+  generation retained. The exact audio-ready fact is kept; the preset is not
+  reported as adopted.
+- The D1 transaction, the single receipt consumer, APVTS/schema, DSP and the
+  three unavailable Machine presets are untouched. No callback new/delete, lock
+  or budget change.
+
+Coverage (default 64/128 path, tracks 0 and 19, custom UTF-8 and auto names):
+newer Delay scalar and newer Reverb scalar admitted on the committed base, exact
+audio/owner revision and value, unchanged counterpart, Processor caches, snapshot
+request/target/generation + `superseded` + not accepted, no rename, independent
+nonmember track, saved-state round trip into a fresh Processor, repeated-service
+coherence, and a fresh member command afterwards. A member command while the
+preset is still preparing leaves no pending/committed Delay command, does not
+supersede the preset, and succeeds once readiness is observed. Retained cases:
+terminal-status chain supersession with owner coherence and saved state, the
+immediate-repeat policy, the settled second preset, needs-decision rejection and
+the catalog/JS oracle.
+
+Verification (Windows Release): `full_preset_processor_64/128` pass, and the
+focused 48-test selection (full-preset processor/owner/catalog/JS, `loop_fx`
+audit and transaction, Delay/Reverb owner, Arp owner/owner-bank, joint effects,
+effects restore, Delay/Reverb state, Delay/Reverb MIDI processors, Arp processor,
+MIDI processor) passes 48/48. Native-Linux, sanitizer and Standalone-link results
+for this checkpoint are recorded in the `deepchat.txt` handoff. Earlier platform
+passes do not cover these new cases.
+
+Limits: this is a Processor/owner regression, not real GUI/CLI/WebView2, physical
+MIDI, DAW, device or listening evidence. Reverb shape edits that require worker
+preparation, accepted-pending serialization, target clear, broader
+STOP/panic/prepare/tempo lifecycle, durable audio-completion evidence,
+readiness-driven retry, pending state/name persistence and PCM/sample-rate
+equality remain later work.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and

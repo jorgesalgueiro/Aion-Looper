@@ -30,10 +30,15 @@ bool AionProcessor::serviceEffectsRestore(){
         return differs;
     };
     reverbOwner.suspendMidi(retainedReverbFailure()||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||zigZRestorePending||grizRestorePending);
+    // The sole Arp receipt consumer runs first so the pending single-track preset
+    // can publish its exact member originals before Delay/Reverb consume a newer
+    // member receipt. Maintenance is still retired before a new FX restore can
+    // own the bank receipt.
+    arpOwner.service(latest);
+    serviceArpTempo(false);
+    (void)syncFullPresetMemberBase();
     serviceDelay();
     serviceReverb();
-    arpOwner.service(latest);
-    serviceArpTempo(false); // Retire maintenance before a new FX restore can own the bank receipt.
     if(!arpOwner.bound()){
         // A changed-rate prepare resets graphs; a same-rate prepare can retain
         // them. Choose only confirmed originals or known reset defaults, never

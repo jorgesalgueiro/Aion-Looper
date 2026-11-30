@@ -29,7 +29,12 @@ bool AionProcessor::delayRequest(const juce::var& request,juce::DynamicObject& r
  double expires=0;const auto now=static_cast<double>(juce::Time::currentTimeMillis());
  if(!numeric(request.getProperty("expiresAt",{}),expires)||expires<now||expires>now+5000)return fail("Delay command expired");
  const auto generation=request.getProperty("generation",{});
- if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation())||latest.generation!=engine.generation()||!meterPrepared()||!delayOwner.bound())return fail("Audio generation changed");
+ if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation())||latest.generation!=engine.generation()||!meterPrepared())return fail("Audio generation changed");
+ // A member command for the admitted preset's target must derive its base from
+ // the exact audio-committed preset, not from an older default/cache. While that
+ // receipt is still preparing this returns the documented bounded busy error.
+ if(fullPreset.active&&fullPreset.track==track&&!syncFullPresetMemberBase())return fail("Wait for full preset acknowledgement");
+ if(!delayOwner.bound())return fail("Audio generation changed");
  if(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||effectsRestore.active||pendingDelayClears[track].request||delayOwner.track(track)->pending||latest.tracks[track].delayTransitioning||latest.tracks[track].delaySettingsRevision<delayOwner.track(track)->revision)return fail("Wait for Delay restore/edit/clear/transition acknowledgement");
  if(nextRequest==UINT32_MAX)return fail("Delay request IDs exhausted");
  const auto requestId=nextRequest+1;bool accepted=false;

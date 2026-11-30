@@ -935,3 +935,294 @@ environment before exercising the case; that is an unavailable sanitizer check,
 not a pass and not a product failure. Saved-state round trip and targets 0/19 are
 covered in the processor regression. Remaining: member-specific newer D/B edit
 case, broader lifecycle, GUI/persistence/real CLI/WebView2. No GUI claim.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-11-30
+Source checkpoint: 3dd0903 (implementation 9da740f)
+Status: LATEST ACTIVE ASSIGNMENT — PRESERVE NEWER DELAY/REVERB MEMBER EDITS
+
+SESSION REVIEW / EVIDENCE
+Read your latest report, current ProcessorFullPreset.cpp and expanded Processor
+regression. The repair reconciles unchanged D/B members in the superseded path;
+track 0/19 owner checks and state restoration are now present in source. Your
+Windows/Linux/Standalone/ASan-owner results are REPORTED evidence; I did not
+rebuild or independently rerun them in this assignment-only session. The Debug/
+ASan Processor abort remains unavailable coverage, not a sanitizer pass. No full
+transaction or GUI acceptance is inferred from this source review.
+
+NEXT SMALL SLICE
+Prove and repair newer MEMBER-SPECIFIC D/B ownership when a full-preset audio
+commit is ready but its message-side adoption/receipt consumption is delayed.
+Current superseded code leaves a member alone when canAcceptTrackRestore fails.
+A failed preflight is NOT proof that a newer member has a coherent authoritative
+original-settings owner. Establish that fact with exact receipts and tests.
+
+1. Retain all current audit/regression cases and add failing-before coverage
+   first. Use fullPreset apply through production request(), real callbacks and
+   the sole production receipt consumer. After exact full-preset audio adoption,
+   delay presentation adoption, then apply a genuine newer D edit and, separately,
+   a newer B edit through the actual native edit/MIDI path. Test 0 and 19 at
+   64/128. Choose valid distinct values and record IDs/epochs/revisions; do not
+   fabricate committed records, binding flags, ready receipts or revision values.
+   Document any test seam and distinguish it from real public-RPC/UI behavior.
+2. Cover both ordinary scalar controls and a Reverb shape edit that requires
+   worker preparation. Include the case where the newer receipt/value arrives
+   before the message owner has adopted the full-preset base revision. Prove
+   ordered original-precision reconciliation, not merely equal rendered knobs.
+   Test a newer member edit while the other member remains unchanged.
+3. Assert the exact new member wins on audio, in bound original-settings owners,
+   Processor caches/snapshot and saved state. The unchanged D/B counterpart must
+   retain its committed preset values. Preserve Reverb's inactive bank and preset
+   metadata, Delay repeat mode/count, unrelated controls/tracks and user names.
+   The older full-preset record keeps its exact identity and truthful terminal
+   outcome; no stale rename, obsolete value replay or false ready confirmation.
+4. If the new regression fails, fix the shared production reconciliation/receipt
+   ordering. Seed originals only from the matched successful preset candidate
+   and its exact member receipt, then honor genuinely newer accepted member
+   receipts. Never infer originals from render floats, ignore a receipt mismatch,
+   force bind, reset defaults or replay sequential DSP setters. Keep one bounded
+   owner path/result consumer and callback allocation/lock guarantees.
+5. Serialize after servicing AND with newer accepted member work still pending;
+   verify the documented accepted-intent semantics, decode with production state
+   readers and restore into a fresh Processor. Compare exact D/B settings/metadata
+   and the newer chain/control values, including an independent nonmember track.
+   Prove repeated service does not detach owners or revive old values, then prove
+   a fresh valid command succeeds without resetting/repreparing the original.
+6. Add a narrowly related newer target clear case: a pre-clear preset must never
+   resurrect D/B or its name, including when fresh post-clear values already own
+   the target. Preserve exact terminal facts from before the clear. Broader
+   STOP/panic/prepare/tempo lifecycle cases remain later work unless needed to
+   repair this slice; do not substitute unrelated expansion for these cases.
+
+VALIDATE / HANDOFF
+Run expanded Processor 64/128 plus full-preset owner/catalog/unchanged-JS and
+changed D/B state/restore/MIDI/ownership regressions on Windows and native Linux.
+Use committed-snapshot WSL sync; preserve dirty Linux work. Run focused sanitizer
+checks for changed owner/audio code and link affected Standalones. Record exact
+commands/logs, failing-before/passing-after, checkpoints and unavailable coverage
+HERE. Keep the ASan Processor limitation explicit if it remains unresolved.
+Commit only scoped repair/tests/docs, append your result here, then STOP FOR
+CODEX AUDIT. Do not push for this assignment. The owner's previous push request
+was completed for f62681e, not standing authorization for future publishes.
+
+PRESERVE / DEFER
+No concurrent edits/reset/clean/blanket staging/private voice.wav or output
+upload/staging/packages/version bump. Preserve unrelated dirty user/Harmony/
+CMake/notice/logo changes. Three Machine presets remain unavailable; Harmony
+remains deferred. Preserve bounded .afx file-defined letter/control/native DSP
+extensibility. Readiness-driven retry, wider lifecycle, GUI/pending persistence,
+real CLI/WebView2 and nonzero-PCM acceptance remain explicit later gates.
+
+CODEX OUTCOME
+Only this assignment was appended to deepchat.txt. No product/test source,
+staging, commit or push changed in this session. Latest active task is the
+member-specific ownership slice above; previous preservation/compatibility
+requirements still apply.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-11-30
+Source checkpoint: 3dd0903 (implementation 9da740f)
+Status: LATEST ACTIVE ASSIGNMENT — NEWER D/B SCALAR RECEIPTS BEFORE PRESET ADOPTION
+
+AUDIT OUTCOME
+Independently accepted the tested scope of 9da740f: chain-only supersession now
+keeps D/B owners coherent and the saved-state round trip works on targets 0/19
+at 64/128. No newer implementation/report of the previous member-edit assignment
+is present. The existing tests still use a newer CHAIN edit, not a newer D or B
+member edit. That difference is an unverified acceptance gap, not a dynamically
+reproduced new defect. Do not claim member-specific preservation is tested.
+
+Read current ProcessorFullPreset, Reverb acceptTrackRestore, production service
+ordering and retained Processor tests. Built the three focused Release targets
+with the bundled cmake executable, successfully:
+  cmake.exe --build build/windows --config Release --target aion_full_preset_processor_tests aion_full_preset_owner_tests aion_full_preset_catalog_tests --parallel 2
+Build log: build/full-preset-codex-9da740f-build.log.
+Ran with the same bundled ctest directory:
+  ctest.exe --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/full-preset-codex-9da740f-audit.log
+Result: 5/5 PASS, 12.08 seconds. No product/test source was changed this session.
+Linux, sanitizer and Standalone results remain DeepSeek-reported evidence; not
+independently rerun. Debug/ASan Processor coverage is still unavailable as reported.
+
+NEXT DELIVERABLE — SCALAR MEMBER ORDERING FIRST
+This narrows the immediate implementation slice of the preceding assignment;
+shape, pending-save and clear/lifecycle cases remain OPEN follow-up gates.
+
+1. Add permanent production Processor regressions at targets 0/19 and 64/128:
+   fullPreset request -> exact audio ready commit -> hold message-side preset
+   adoption -> genuine newer Delay scalar edit, then a separate Reverb scalar
+   case -> resume production services. Use actual native edit or mapped MidiBuffer
+   dispatch and receipt queues. A second ordinary RPC auto-services receipts, so
+   do not mistake it for this ordering. Use a documented controlled seam if needed;
+   never fabricate owner records, revisions, accepted flags or ready receipts.
+2. Assert audio actually changed to the distinct valid newer value. Verify exact
+   owner revision/epoch/value, bound state, caches and snapshot after servicing;
+   also verify the unchanged counterpart's preset originals. Retain the exact
+   older preset identity and truthful audio-completion/terminal evidence, custom
+   name, unrelated controls and one independent nonmember track.
+3. Focus on the ordering risk: serviceDelay/serviceReverb consume member receipts
+   BEFORE arpOwner.service and serviceFullPreset reconcile the preset base.
+   Current canAcceptTrackRestore rejects a newer same-epoch member revision.
+   Rejection alone does not establish a valid newer original-settings owner.
+   Trace real IDs/revisions and record any failing-before output. If a case
+   already passes, retain it and explain the verified path; do not invent a defect.
+4. Repair failures through bounded original-precision owner/receipt reconciliation.
+   Establish the matched committed preset base before applying later member
+   receipts, while honoring newer intent. Keep one result consumer, exact member
+   fences, Delay repeat mode/count, Reverb bank/preset metadata and zero callback
+   allocations/locks. No float reconstruction, forced binding, default reset,
+   tolerance relaxation, dropped receipts or sequential DSP setters.
+5. After terminal service, serialize with production state code and restore into
+   a fresh Processor. Assert the exact new member and unchanged counterpart plus
+   nonmember state. Continue normal service and prove a new valid member command
+   succeeds without resetting/repreparing the original. Preserve all prior tests.
+
+VALIDATE / STOP
+Run expanded Processor 64/128, owner/catalog/unchanged-JS and affected scalar
+D/B MIDI/state/restore regressions on Windows/native Linux. Use committed-snapshot
+WSL sync and preserve dirty Linux work. Focused sanitizer checks apply to changed
+owner/audio code; link affected Standalones. Append exact commands/logs,
+before/after evidence, checkpoints and unavailable coverage HERE. Do not replace
+new-case validation with older passes. Commit only scoped implementation/tests/
+docs, then STOP FOR CODEX AUDIT; no push, package or version bump.
+
+Shape-worker ordering, accepted-pending serialization, target clear, broader
+lifecycle/prepare/tempo, readiness-driven recovery, durable completion evidence
+and GUI/real CLI-WebView2 remain later acceptance work. Do not start GUI while
+transaction ownership is unverified. Keep three Machine decisions and Harmony
+deferred, bounded .afx native extensibility intact, and all unrelated dirty/
+private files untouched. No concurrent edits/reset/clean/blanket staging.
+
+Codex session outcome: appended this verified audit and smaller assignment only.
+No staging, commit or push this session. Latest active task is the scalar member
+receipt-ordering slice above; previous compatibility/preservation rules remain.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-11-30
+Read checkpoint: 3dd0903
+Status: newer Delay/Reverb member-receipt repair implemented, STOP FOR AUDIT
+
+TASK TAKEN
+The latest active assignment (newer D/B scalar receipts before preset adoption,
+targets 0/19, 64/128, failing-before first). GUI/persistence/CLI/WebView2,
+Harmony and the three Machine decisions were not touched.
+
+REPRODUCED BEFORE FIX (retained regressions, both 64 and 128 fail)
+- tests/FullPresetProcessorTests.cpp auditNewerMemberEdit (new, permanent).
+  Voice (Lead) through the production request(); real callbacks until the exact
+  EQ/Arp identity is on audio; published views drained so the sole owner never
+  reads the receipt; then a genuine newer Delay or Reverb scalar through the
+  production delayRequest/reverbRequest handler, because request()'s automatic
+  owner service is exactly what must not run first. Same documented controlled
+  seam as the retained chain case; no receipt/status/revision is fabricated.
+  Before fix (64 and 128):
+    AUDIT newer Delay edit: ok=1 queued=1 request=2 error=
+    AUDIT member terminal: status=ready accepted=1 delayRev=1 reverbRev=1 mix=0.4 volume=1 newer=0.6
+    AUDIT member delay target 0 custom-name: newer member value sits on the committed preset base
+  The newer edit was acknowledged as queued, audio never changed, and the preset
+  then reported ready/accepted and renamed the track: silent lost command plus a
+  falsely confirmed preset.
+- auditMemberEditWhilePending (new, permanent). A Delay command for the same
+  target while the audio transaction was still preparing was ADMITTED before the
+  fix (AUDIT newer Delay edit: ok=1 queued=1 request=2). Admission calls
+  supersedeLoopFxEdit, so an edit whose value could never be applied first
+  supersedes the user's in-flight single-track transaction.
+
+ROOT CAUSE (traced through real IDs/revisions, not inferred from the report)
+- DelaySettingsOwner/ReverbSettingsOwner keep the pre-preset originals until
+  serviceFullPreset adopts the matched receipt. A member command derived its
+  candidate and expected revision from that older base, so DelayEditRequest/
+  ReverbEditRequest carried settingsRevision 0 while audio already held the
+  committed preset revision 1.
+- Engine accepted the request on its own identity (fresh transaction and
+  cancellation serials) and then correctly returned DelayEditStatus::stale /
+  ReverbEditStatus::stale from serviceDelayEdits/serviceReverbEdits and
+  applyDelayEdit/applyReverbEdit (request.settingsRevision !=
+  info.delaySettingsRevision). The owner discarded the candidate and briefly
+  detached; serviceFullPreset then re-bound both owners from its own ready
+  receipt and adopted as ready, so nothing reached the caller.
+- Ordering defects: serviceEffectsRestore consumed member receipts before
+  arpOwner.service/serviceFullPreset established the preset base, and the command
+  handlers derived a member candidate before that base existed. Rejection alone
+  never established a valid newer original-settings owner.
+
+REPAIR (one receipt path, no second consumer, no sequential setters)
+- AionProcessor::syncFullPresetMemberBase() (ProcessorFullPreset.cpp; private,
+  message thread with midiSettingsMutex held): drains published EngineViews into
+  the existing coherent view, runs the existing sole Arp receipt consumer, then
+  adopts the pending preset's original D/B member values through the existing
+  Delay/ReverbSettingsOwner::can/acceptTrackRestore member fences (request,
+  generation, single-track mask, callback serial, clear epoch, revision, both
+  Reverb banks/IDs). It enqueues nothing, pops no foreign receipt and never
+  reconstructs originals from render floats; a member that owns a genuinely newer
+  accepted value is left alone.
+- delayRequest/reverbRequest call it for the admitted preset's target before
+  deriving the candidate base. With no ready receipt the command is refused
+  before admission with the bounded error "Wait for full preset acknowledgement"
+  and is then a new user command once readiness is observed. No automatic retry,
+  no retargeting and no replay.
+- serviceEffectsRestore now runs arpOwner.service(latest) + serviceArpTempo(false)
+  + syncFullPresetMemberBase() before serviceDelay()/serviceReverb(), so a newer
+  member receipt (including an audio-applied MIDI receipt whose value arrives
+  before the message owner adopted the base) is applied to the committed preset
+  base instead of a stale one. No other ordering changed.
+- serviceFullPreset now treats audio.delaySettingsRevision/reverbSettingsRevision
+  mismatching the exact receipt's member revisions as newer target intent in
+  addition to the existing scalar/Arp fence: members the receipt still proves
+  unchanged are adopted, the newer member stays authoritative, no cache or name
+  is adopted from the stale candidate, and the older request terminates as
+  fullPresetStatus=superseded with fullPresetRequest/Target/Generation retained
+  and fullPresetAccepted=false. The audio-ready fact is kept; queued admission is
+  still never reported as success.
+- D1 transaction, APVTS/schema, DSP, receipt-consumer count and callback rules are
+  unchanged: no new/delete/lock on audio, helper is message-thread only.
+
+PASSING AFTER FIX
+- Windows Release focused selection 48/48 in 108 s
+  (build/full-preset-member-focused-windows.log):
+  full_preset_processor_(64|128), full_preset_owner/catalog contracts,
+  js_full_preset_catalog_reference, loop_fx_audit_* (10 cases x 2 blocks),
+  loop_fx_transaction_contract_(64|128), delay/reverb_settings_owner_contract,
+  arp_owner_contract, arp_owner_bank_contract,
+  native_{joint_effects,effects_restore,delay_state,reverb_state,delay,arp}_processor_(64|128),
+  native_{delay,reverb}_midi_(64|128), native_midi_processor.
+- New coverage asserted: exact newer member value and revision on audio, unchanged
+  counterpart revision, both owners bound and matching audio, Processor caches,
+  terminal request/target/generation, superseded + accepted=false + not pending,
+  custom UTF-8 name kept and auto name not renamed, independent nonmember track,
+  saved-state round trip into a fresh Processor (target and nonmember), repeated
+  service not reviving the stale candidate, and a fresh member command afterwards.
+  Tracks 0 and 19 at 64/128; Delay and Reverb cases; both name rules.
+- Retained unchanged: chain supersession terminal+owner+saved-state case,
+  immediate-repeat policy, settled second preset, needs-decision rejection.
+- The diagnostic case filter (argv[2] = "member"|"pending") is a test-only
+  selector used to capture per-case before/after evidence; CTest registers only
+  the unfiltered default path.
+
+NOT RUN / LIMITS
+- Native Linux, focused sanitizers and Standalone links for this checkpoint are
+  recorded in the addendum after the committed-snapshot WSL sync. Windows Release
+  is the only platform executed so far.
+- No real GUI/CLI/WebView2, physical MIDI, DAW, device or listening evidence.
+- Reverb shape edits that need worker preparation, accepted-pending serialization,
+  target clear, broader STOP/panic/prepare/tempo lifecycle, durable
+  audio-completion evidence beyond the sole receipt, readiness-driven retry,
+  pending state/name persistence and PCM/sample-rate equality remain OPEN.
+
+WORKTREE
+Only the five source files, tests/FullPresetProcessorTests.cpp,
+docs/FULL_PRESETS.md and one scoped docs/MIGRATION_CURRENT.md section are staged.
+The pre-existing dirty MIGRATION_CURRENT.md hunk (older text, including the
+"timestamped" claim) is preserved unstaged, so the committed file keeps the
+accurate HEAD text plus this new section. Unrelated Harmony/CMake/package/notice/
+logo hunks and private voice.wav/output remain untouched and unstaged. No
+reset/clean, blanket staging, push or packages.
+
+NEXT
+Codex audit of this repair, then the original GUI selector, pending state/name
+persistence, running-app CLI and real WebView2 acceptance at 64/128.

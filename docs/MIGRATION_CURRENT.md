@@ -31,6 +31,29 @@ plus saved-state round trip at 64/128. Retained audit regression passes.
 
 
 
+### FULL PRESET D2b2 newer Delay/Reverb member edits — 30 November 2026
+
+Repaired a silent lost-command path: a genuine newer D or B edit for the admitted
+target arrived after the exact FULL PRESET audio commit but before message-side
+adoption, was admitted as queued, was then rejected as `stale` by the audio owner
+because its base revision was still pre-preset, and the preset reported `ready`
+and applied its name anyway. `syncFullPresetMemberBase()` now seeds the preset's
+original D/B member values from the exact matched receipt before a member command
+derives its candidate base or a member receipt is consumed, and
+`serviceEffectsRestore` runs it before Delay/Reverb receipt consumption. A member
+command while the transaction has no ready receipt is refused before admission
+with a bounded `Wait for full preset acknowledgement` and retried after
+readiness. A newer member revision terminates the older preset as `superseded`
+with request/target/generation retained, its audio-ready fact kept, the unchanged
+member adopted from the receipt and the newer member left authoritative; no
+rename and no stale cache. Windows `full_preset_processor_64/128` cover newer D/B
+edits on tracks 0/19 with custom and auto names, saved-state round trip,
+nonmember isolation, repeated service, recovery and the refused-while-preparing
+case; the focused 48-test selection passes 48/48. Both 64/128 failed before the
+fix with the newer Delay value absent from audio while the preset reported
+`ready`. GUI/CLI/WebView2, Reverb shape-worker ordering, lifecycle cases and
+pending state/name persistence remain later work.
+
 ### FULL PRESET D2b1 single-track owner receipts — 30 November 2026
 
 Connected the audited D1 transaction to original-precision owners. `restoreTrack`

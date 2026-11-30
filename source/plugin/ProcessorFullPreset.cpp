@@ -16,6 +16,29 @@ bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
  fullPresetStatus="queued";fullPresetLastRequest=request;fullPresetLastAccepted=false;
  nextRequest=request;return true;
 }
+bool AionProcessor::syncFullPresetMemberBase(){
+ // The admitted single-track preset owns one exact audio receipt. Adopt the
+ // original Delay/Reverb member values from that receipt before a newer member
+ // command is derived from a base or its receipt is consumed, so a member edit
+ // is never applied on a stale default/preset base or silently rejected as stale.
+ // A member that already owns a genuinely newer accepted value is left alone.
+ if(!fullPreset.active)return true;
+ if(latest.generation!=engine.generation()||!arpOwner.bound())return false;
+ // Fresh published view: a delayed consumer may still hold an older callback.
+ {aion::EngineView view{};while(engine.popView(view))latest=view;}
+ arpOwner.service(latest); // Sole receipt consumer, message thread.
+ if(arpOwner.restoring())return false;
+ const auto& receipt=arpOwner.restoreReceipt();
+ if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation||receipt.status!=aion::ArpPreparationStatus::ready)return false;
+ const auto track=fullPreset.track;
+ if(track>=aion::LoopBank::trackCount)return false;
+ const auto& fx=fullPreset.candidate;
+ if(delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision))
+  (void)delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision);
+ if(reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision))
+  (void)reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision);
+ return true;
+}
 void AionProcessor::serviceFullPreset(){
  if(!fullPreset.active||arpOwner.restoring())return;
  const auto receipt=arpOwner.restoreReceipt();
@@ -23,13 +46,16 @@ void AionProcessor::serviceFullPreset(){
  if(receipt.status!=aion::ArpPreparationStatus::ready){fullPresetStatus=receipt.status==aion::ArpPreparationStatus::busy?"busy":receipt.status==aion::ArpPreparationStatus::stale?"stale":receipt.status==aion::ArpPreparationStatus::cancelled?"cancelled":"failed";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
  if(latest.generation!=fullPreset.generation||latest.callbackClock.generation!=fullPreset.generation||latest.callbackClock.serial<receipt.callbackSerial)return;
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
- // A newer scalar edit after audio adoption wins. Do not overwrite caches or
- // owners with the older candidate; normal services reconcile the actual view.
- if(audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track]){
-  // Audio already committed the exact full preset, but a newer scalar/Arp edit
-  // superseded presentation adoption. Reconcile unchanged prepared members from
-  // the matched receipt; never copy the stale chain/EQ/Arp candidate over newer
-  // intent, and never rename.
+ // Newer target intent after the audio commit wins: an aggregate scalar/Arp
+ // edit, or a Delay/Reverb member edit the audio owner accepted on top of the
+ // committed preset. Reconcile only the members the exact receipt still proves
+ // unchanged; never copy the stale candidate over newer intent, and never rename.
+ const bool scalarNewer=audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track];
+ const bool delayNewer=audio.delaySettingsRevision!=receipt.delaySettingsRevisions[track];
+ const bool reverbNewer=audio.reverbSettingsRevision!=receipt.reverbSettingsRevisions[track];
+ if(scalarNewer||delayNewer||reverbNewer){
+  // Audio already committed the exact full preset, but newer intent superseded
+  // whole-preset presentation adoption; the audio-ready fact is retained.
   const auto& fx=fullPreset.candidate;
   const bool dAccepted=delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
    &&delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision);

@@ -184,6 +184,11 @@ private:
     std::uint32_t lastEffectsRequest=0;
     std::uint32_t lastOrdinaryRequest=0; // Arp preparation/bank IDs are not ordinary FIFO acknowledgements.
     bool serviceEffectsRestore();
+    // Seeds the admitted single-track preset's original Delay/Reverb member
+    // values from its exact matched receipt before a newer member command derives
+    // a candidate base or consumes a member receipt. Message thread only, with
+    // midiSettingsMutex held; never enqueues DSP work or fabricates a receipt.
+    bool syncFullPresetMemberBase();
     aion::DelaySettingsOwner delayOwner{engine}; // Sole non-audio D producer/result consumer.
     aion::DelaySettingsOwner::Bank delaySettings{}; // Confirmed settings / prepare-time restore intent.
     bool delayRestorePending=false,delayRestoreFailed=false;
