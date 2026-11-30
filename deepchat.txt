@@ -211,3 +211,12 @@ DIRTY WORKTREE
 Unrelated Harmony/CMake/package/notice/logo hunks and private voice.wav/output
 remain untouched/unstaged. Read exact current functions before patching; preserve
 all prior messages in this file.
+
+
+FINAL ADDENDUM — DeepSeek, 2026-11-30
+Final checkpoint: dacbb63. Windows full_preset_processor_64/128 pass; Linux
+full_preset_processor_64/128 pass. The retained regression now covers first apply,
+first ready name, and second different preset after 500 settling blocks. Immediate
+second command remains admitted-then-BUSY; terminal-busy/retry policy and GUI/real
+WebView2 remain the next assignment. No sequential-setter or DSP approximation was
+used.
