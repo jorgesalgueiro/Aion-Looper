@@ -261,9 +261,28 @@ Verification:
   MIDI tests pass; Linux Standalone links. Focused ASan/UBSan/leak owner test passes.
 - Both Windows and Linux Standalones link with the new production owner file.
 
-Remaining D2b2: pending state/name intent, shared Processor command/snapshot,
-original FULL PRESET selector, running-app CLI, real WebView2 acceptance. The
-three Machine presets remain explicitly unavailable; no DSP approximation was
+## D2b2 partial: command, snapshot and name
+
+Built on D2b1. The production Processor now exposes the factory catalog in its
+snapshot as `fullPresets` (21 names, current `available`/`status`/`reason`, 18
+available) and accepts the internal `fullPreset` operation with `list` and
+`apply`. `apply` requires the exact audio generation and an available name; the
+three Machine decisions still fail before admission. A ready receipt may apply
+the reference name only through a name-intent serial fence, using the exact
+empty/`Loop ` rule, so a newer rename wins. The running-app CLI has a
+`fullpreset <track> list|apply --name` command routed through that operation.
+
+This is **not** end-to-end product delivery: the original HTML FULL PRESET
+selector is not wired, and no real WebView2/CLI running-app acceptance has been
+run in this slice. The second-apply/name path is not claimed as broadly covered;
+the tested path is snapshot catalog (21/18), ready apply, cache/audio adoption
+and first ready name application at 64/128.
+
+Remaining: original GUI selector, complete command receipt/CLI integration,
+pending state/name persistence and real WebView2 acceptance. The three Machine
+presets remain unavailable.
+
+The three Machine presets remain explicitly unavailable; no DSP approximation was
 introduced.
 
 Remaining D2b2: connect the audited owner path to pending state/name intent, GUI/CLI and

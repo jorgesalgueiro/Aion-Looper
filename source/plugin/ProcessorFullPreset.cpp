@@ -13,7 +13,7 @@ bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
  aion::ArpOwnedSettings arp;arp.controls=compiled.arp;arp.bpm=in.bpm;arp.seed=in.seed;arp.fresh=false;
  const auto request=nextRequest+1;
  if(!arpOwner.restoreTrack(latest,track,arp,compiled.settings,request))return false;
- fullPreset={true,false,track,request,latest.generation,observed,compiled.settings,arp};
+ fullPreset={true,false,track,request,latest.generation,observed,compiled.settings,arp,std::string(name),nameSerials[track]};
  nextRequest=request;return true;
 }
 void AionProcessor::serviceFullPreset(){
@@ -34,5 +34,6 @@ void AionProcessor::serviceFullPreset(){
  eqSettings[track]=fx.eq;compressorSettings[track]=fx.compressor;chainSettings[track]=fx.chain;driveSettings[track]=fx.drives;
  delaySettings[track]=delayOwner.track(track)->committed;reverbSettings[track]=reverbOwner.track(track)->committed;
  duskSettings[track]=fx.dusk;zigZSettings[track]=fx.zigZ;grizSettings[track]=fx.griz;arpSettings[track]=arpOwner.track(track)->committed;
+ if(fullPreset.nameSerial==nameSerials[track]&&aion::shouldReplaceLoopName(trackNames[track].toStdString()))trackNames[track]=juce::String::fromUTF8(fullPreset.name.c_str(),static_cast<int>(fullPreset.name.size()));
  fullPreset.accepted=true;fullPreset.active=false;
 }

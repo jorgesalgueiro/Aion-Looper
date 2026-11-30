@@ -11,6 +11,16 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### FULL PRESET D2b2 partial command/snapshot/name — 30 November 2026
+
+Added the production Processor `fullPresets` snapshot (21/18), internal
+`fullPreset` list/apply operation, name-intent serial fence and running-app CLI
+`fullpreset` command. Tested snapshot catalog at 21/18 and first ready apply/name
+at 64/128. GUI selector and real WebView2/CLI acceptance remain; second-apply and
+full pending-state integration are not claimed. Three Machine presets stay
+unavailable.
+
+
 ### FULL PRESET D2b1 single-track owner receipts — 30 November 2026
 
 Connected the audited D1 transaction to original-precision owners. `restoreTrack`

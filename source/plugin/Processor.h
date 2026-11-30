@@ -172,8 +172,9 @@ private:
     struct FullPresetPending {
         bool active=false,accepted=false;
         unsigned track=0;std::uint32_t request=0,generation=0;
-        aion::LoopView admission{};aion::LoopFxSettings candidate{};aion::ArpOwnedSettings arp{};
+        aion::LoopView admission{};aion::LoopFxSettings candidate{};aion::ArpOwnedSettings arp{};std::string name{};std::uint64_t nameSerial=0;
     } fullPreset{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
     std::uint64_t effectsIntent=0;
     std::uint32_t lastEffectsRequest=0;
     std::uint32_t lastOrdinaryRequest=0; // Arp preparation/bank IDs are not ordinary FIFO acknowledgements.

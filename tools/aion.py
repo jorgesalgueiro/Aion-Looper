@@ -200,6 +200,10 @@ def main(argv=None):
     chain.add_argument('action', choices=('get', 'set', 'reset', 'presets', 'preset'))
     chain.add_argument('order', nargs='?', help='Original effect codes, e.g. CQ or QCATFODBVKZG')
     chain.add_argument('--name', help='Factory chain preset name, e.g. "Master Glue"')
+    full_preset = commands.add_parser('fullpreset', help='Factory loop FULL PRESET: list or apply an available entry')
+    full_preset.add_argument('track', type=track)
+    full_preset.add_argument('action', choices=('list', 'apply'))
+    full_preset.add_argument('--name', help='Factory full preset name, e.g. "Voice (Lead)"')
     midi = commands.add_parser('midi')
     midi.add_argument('action'); midi.add_argument('--data', type=strict_json, default={})
     for name in ('metronome', 'release-stutter', 'cancel-export'):
@@ -255,6 +259,17 @@ def main(argv=None):
             request.update(action=args.action, value=args.value, expiresAt=int(time.time() * 1000) + 4000)
         else:
             request.update(waveformId=status['tracks'][args.track]['waveformId'], filename=args.filename)
+    elif args.command == 'fullpreset':
+        if args.action == 'list':
+            request = {'operation': 'fullPreset', 'action': 'list'}
+        else:
+            if args.name is None:
+                raise ValueError('fullpreset apply requires --name')
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            request = {'operation': 'fullPreset', 'action': 'apply', 'track': args.track,
+                       'name': args.name, 'generation': status['generation']}
     elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz', 'distortion', 'overdrive', 'fuzz'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):

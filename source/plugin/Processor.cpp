@@ -1,5 +1,6 @@
 #include "plugin/Processor.h"
 #include "plugin/LocalCommandServer.h"
+#include "core/FullPresetCatalog.h"
 #include "core/DeviceCallbackScope.h"
 #include "plugin/DeviceOutputLatency.h"
 #include "ui/WebEditor.h"
@@ -495,7 +496,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         nameGeneration = latest.generation;
     }
     for (std::size_t i=0; i<trackNames.size(); ++i) {
-        if (nameClearEpochs[i] != latest.tracks[i].clearEpoch) trackNames[i].clear();
+        if (nameClearEpochs[i] != latest.tracks[i].clearEpoch){trackNames[i].clear();++nameSerials[i];}
         nameClearEpochs[i] = latest.tracks[i].clearEpoch;
     }
     if (operation == "hello" || operation == "snapshot") {
@@ -611,6 +612,19 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         }
         result->setProperty("tracks", juce::var(tracks));
         {juce::Array<juce::var> presets;for(const auto& p:aion::factoryChainPresets){auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));presets.add(juce::var(o));}result->setProperty("chainPresets",juce::var(presets));}
+        {juce::Array<juce::var> full;aion::FullPresetCompileInput in;in.bpm=latest.sync.settings.bpm;for(std::size_t i=0;i<aion::fullPresetCount();++i){const auto& record=aion::fullPresetAt(i);const auto compiled=aion::compileFullPreset(record.name,in);auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(record.name.data(),static_cast<int>(record.name.size())));o->setProperty("available",compiled.status==aion::FullPresetStatus::ready);o->setProperty("status",compiled.status==aion::FullPresetStatus::ready?"ready":compiled.status==aion::FullPresetStatus::needsDecision?"needsDecision":"invalid");o->setProperty("reason",juce::String::fromUTF8(compiled.reason.data(),static_cast<int>(compiled.reason.size())));full.add(juce::var(o));}result->setProperty("fullPresets",juce::var(full));}
+    } else if(operation=="fullPreset") {
+        const auto trackValue=request.getProperty("track",{});
+        const auto name=request.getProperty("name",{});
+        const auto action=request.getProperty("action","apply").toString();
+        if(action=="list"){juce::Array<juce::var> full;aion::FullPresetCompileInput in;in.bpm=latest.sync.settings.bpm;for(std::size_t i=0;i<aion::fullPresetCount();++i){const auto& record=aion::fullPresetAt(i);const auto compiled=aion::compileFullPreset(record.name,in);auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(record.name.data(),static_cast<int>(record.name.size())));o->setProperty("available",compiled.status==aion::FullPresetStatus::ready);o->setProperty("status",compiled.status==aion::FullPresetStatus::ready?"ready":compiled.status==aion::FullPresetStatus::needsDecision?"needsDecision":"invalid");o->setProperty("reason",juce::String::fromUTF8(compiled.reason.data(),static_cast<int>(compiled.reason.size())));full.add(juce::var(o));}result->setProperty("presets",juce::var(full));result->setProperty("ok",true);return reply;
+        }
+        if(action!="apply")return fail("Unknown full preset action");
+        if(!trackValue.isInt()||static_cast<int>(trackValue)<0||static_cast<int>(trackValue)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid full preset track");
+        if(!name.isString()||name.toString().isEmpty()||name.toString().getNumBytesAsUTF8()>128)return fail("Expected factory full preset name");
+        const auto generation=request.getProperty("generation",{});if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation()))return fail("Audio generation changed");
+        if(!applyFullPresetTrack(static_cast<unsigned>(static_cast<int>(trackValue)),name.toString().toStdString()))return fail("Full preset unavailable or busy");
+        result->setProperty("queued",true);result->setProperty("requestId",static_cast<juce::int64>(fullPreset.request));result->setProperty("name",name);result->setProperty("ok",true);
     } else if(operation=="delay") {
         result->setProperty("ok",delayRequest(request,*result));
     } else if(operation=="dusk") {
@@ -650,7 +664,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         const auto name = request.getProperty("name", {});
         if (!id.isInt() || static_cast<int>(id)<0 || static_cast<int>(id)>=static_cast<int>(trackNames.size())) return fail("Invalid track");
         if (!name.isString() || name.toString().getNumBytesAsUTF8()>4096) return fail("Expected a loop name of at most 4096 UTF-8 bytes");
-        trackNames[static_cast<std::size_t>(static_cast<int>(id))] = name.toString();
+        const auto nameTrack=static_cast<std::size_t>(static_cast<int>(id));trackNames[nameTrack]=name.toString();++nameSerials[nameTrack];
         result->setProperty("ok", true);
     } else if (operation == "toggleMetronome") {
         // Serialize rapid button/key toggles against the native value, not a stale UI snapshot.
