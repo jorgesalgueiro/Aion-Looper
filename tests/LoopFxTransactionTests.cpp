@@ -53,7 +53,7 @@ static void success(unsigned block,double rate){
  const auto s=candidate();const std::uint32_t req=10;check(e.enqueueLoopFxTransaction(0,s,req),"transaction admitted");check(sameFx(e.inspectAudioThread(0).track,before),"pre-boundary state unchanged");
  aion::ArpBankResult result{};bool got=false;std::array<float,128> l{},r{};float* audio[]{l.data(),r.data()};
  for(unsigned n=0;n<8000&&!got;++n){e.process(audio,2,block);got=e.popArpBank(result);if(!got)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
- check(got&&result.requestId==req&&result.status==aion::ArpPreparationStatus::ready,"transaction ready");
+ check(got&&result.requestId==req&&result.status==aion::ArpPreparationStatus::ready,"transaction ready");check(result.trackMask==aion::singleLoopTrack(0)&&!(result.trackMask&aion::singleLoopTrack(1)),"receipt identifies only target track");
  const auto after=e.inspectAudioThread(0).track;
  check(after.signalChain==s.chain&&after.equalizer==s.eq&&after.compressor==s.compressor&&after.drives==s.drives&&after.delay==s.delay&&after.reverb==s.reverb&&after.dusk==s.dusk&&after.zigZ==s.zigZ&&after.griz==s.griz,"all target settings committed");
  check(after.waveformId==before.waveformId&&after.length==before.length&&after.undoCount==before.undoCount,"target PCM/history unchanged");
