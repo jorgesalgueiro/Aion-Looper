@@ -11,6 +11,35 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### FULL PRESET D0 started; DeepSeek D1 assigned — 30 November 2026
+
+`fd507e8` adds selected-track bank preparation/commit to Arp, Delay and Reverb
+storage. The optional mask defaults to all tracks, preserving legacy restore
+callers. Nonmembers retain their owners/tails/phase/settings and may prepare
+ordinary changes independently; their cancel/clear does not cancel this target.
+Selected candidates commit only after preflight; worker OOM/cancellation retains
+old sound. No pool/budget increase, new DSP/dependency, product command/state ID
+or FULL PRESET UI enablement. This is a prerequisite, not end-to-end presets.
+
+Windows affected storage/joint-bank tests pass 26/26 plus production restore
+64/128 2/2; native Linux combined selection passes 28/28. Both Standalones link;
+fresh Linux masked-storage Debug ASan/UBSan/leak passes 1/1. Exact scope/logs and
+the 48 new isolation/cancel/OOM cases are in `FULL_PRESETS.md`. UI, physical,
+listening/wrappers/release are not newly claimed; Harmony remains deferred.
+
+DeepSeek's bounded next task is `DEEPSEEK_FULL_PRESET_TRANSACTION_PROMPT.txt`:
+propagate target membership through Engine/LoopBank admission, revisions,
+MIDI/cancellation fencing and exact receipts, then atomically adopt this track's
+prepared graphs and scalar FX together. Stop for audit before D2 factory
+mapping/Processor/GUI/CLI/state/name integration. The old FULL_PRESETS_HANDOFF
+describes the pre-D0 blocker and is historical, not a reason to restart storage.
+
+Owner reminder: `.afx` files must define an effect letter and generate its
+control UI. `AGENTS.md` and `AFX_IMPORT.md` retain this as required future native
+functionality, including actual DSP and a bounded registry extension seam.
+Native `.afx` import is not yet implemented; do not claim a panel alone loads a
+working effect. This requirement does not resume Harmony or replace D1.
+
 ### Factory chain preset audit complete; next: factory FULL PRESET — 30 November 2026
 
 Audited DeepSeek's `ddc8526`; fixes in `bbea73c` and `8959323` bind the original

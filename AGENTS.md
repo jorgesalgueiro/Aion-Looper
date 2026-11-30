@@ -1,3 +1,17 @@
+# Owner file-defined effects requirement — 30 November 2026
+
+The program must support loading `.afx` effect files that define an effect's
+chain letter and parameters, and generate the control UI from those definitions.
+Keep native effects/presets extensible to a bounded custom-effect registry;
+do not make the built-in letter/control catalog a permanent file-format limit.
+Preserve stable built-in IDs and the shared native GUI/CLI/audio ownership path.
+An imported panel alone does not establish working effect DSP. The native DSP
+backend/schema compatibility need explicit implementation and validation; do not
+create a product AudioContext to execute a legacy worklet in the presentation.
+See docs/AFX_IMPORT.md for observed original schemas and remaining work. This
+requirement does not resume the owner-deferred Harmony research or replace the
+currently assigned full-preset transaction slice.
+
 # Owner Delay quality clarification — 23 November 2026
 
 For D / Delay, prefer a better-quality native effect over reproducing the

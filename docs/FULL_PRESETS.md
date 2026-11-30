@@ -1,6 +1,9 @@
 # Factory loop FULL PRESET implementation
 
 Started 30 November 2026 from `3a05ae9`. Product FULL PRESET remains disabled.
+The owner also requires file-defined `.afx` effects: chain letter plus generated
+control UI. See `AFX_IMPORT.md`; built-in factory mapping must not close that
+future registry/descriptor extension seam. This reminder does not replace D0/D1.
 Harmony remains owner-deferred; do not touch its research/private recordings.
 The umbrella scope is `DEEPSEEK_FULL_PRESETS_PROMPT.txt`; implementation is split
 into independently reviewable prerequisites within this one feature.
@@ -34,8 +37,32 @@ Predeclared D0 contract:
   stereo PCM/owner/installation isolation at 64/128, sparse and disabled masks,
   individual requests, cancellation, worker OOM, invalid masks and recovery.
 
-Validation results will be recorded after the D0 tests run. No new UI/CLI,
+No new UI/CLI,
 state version, MIDI target, dependency or sound-parity claim belongs to D0.
+
+### D0 verified checkpoint — `fd507e8`
+
+Windows storage/coordinated-bank selection passes 26/26 (102.16 s), including
+all retained full-bank cases. Production coordinated restore passes at 64/128,
+2/2 (1.51 s). Native Linux runs the combined selection, 28/28 (26.39 s).
+Both Standalones link. A fresh Linux Debug ASan/UBSan/leak build runs the new
+masked-storage contract 1/1 (6.00 s), with no reported diagnostics.
+
+The new contract executes 48 cases: 64/128 blocks, six scenarios, Arp, Delay,
+convolution and Machine storage. It checks exact stereo output for nonmembers
+and failed/cancelled targets against separately initialized reference storage,
+owner identity/installation, sparse readiness, disabled adoption, independent
+nonmember preparations, nonmember cancel/clear, late member cancellation,
+injected worker OOM and fresh recovery. Callback new/delete watches pass.
+Legacy budget, full-pool and joint-owner tests are retained unchanged.
+
+Windows logs: `build/full-preset-d0-affected-test.log`,
+`full-preset-d0-processor-test.log`, `full-preset-d0-standalone-build.log`.
+Linux logs: `build/full-preset-d0-build.log`, `full-preset-d0-test.log`,
+`full-preset-d0-asan-{configure,build,test}.log`. Native Linux tests use committed
+source `fd507e8`; uncommitted Harmony research/private audio was not copied.
+No DSP algorithms/reference assets were changed. No real UI, physical device,
+listening, wrapper or release acceptance is implied by this core prerequisite.
 
 ## D1: Engine/LoopBank transaction (next DeepSeek task)
 

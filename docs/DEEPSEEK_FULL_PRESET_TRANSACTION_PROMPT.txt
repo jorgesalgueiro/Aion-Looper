@@ -4,6 +4,10 @@ Continue the FULL PRESET feature from Codex's D0 masked-storage prerequisite.
 This is a bounded core transaction assignment, NOT the entire GUI/catalog port.
 Finish the core contract and its verification, then stop for Codex audit.
 Do not edit this checkout while Codex is still running the D0 work.
+Owner reminder: `.afx` files must eventually define an effect letter and generate
+the control UI. Read docs/AFX_IMPORT.md. Keep a bounded descriptor/prepared-owner
+extension seam; don't turn built-in codes into a permanent file-format whitelist.
+Do not implement/import arbitrary worklets or resume Harmony inside D1.
 
 START HERE
 Read AGENTS.md, docs/FULL_PRESETS.md, docs/DEVELOPMENT_WORKFLOW.md,
@@ -12,6 +16,9 @@ docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt describes eventual product acceptance;
 this D1 assignment explicitly narrows the current deliverable. The older
 FULL_PRESETS_HANDOFF.txt explains the original blocker; its statement that no
 implementation exists is now historical. Record current HEAD/status yourself.
+D0 implementation source is fd507e8. Windows affected 26/26 + production restore
+2/2, Linux combined 28/28, fresh masked-storage ASan/UBSan/leak 1/1 pass; both
+Standalones link. Reuse that evidence and retain all D0/legacy assertions.
 
 Preserve accepted K/Z/G/chain presets. Harmony is deferred/hidden/disabled and
 its known research pitch-test failure remains deferred, not passed. Protect
