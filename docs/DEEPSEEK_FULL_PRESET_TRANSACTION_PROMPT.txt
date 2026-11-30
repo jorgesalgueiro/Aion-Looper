@@ -1,0 +1,136 @@
+DEEPSEEK ASSIGNMENT D1 — SINGLE-TRACK NATIVE FX TRANSACTION
+
+Continue the FULL PRESET feature from Codex's D0 masked-storage prerequisite.
+This is a bounded core transaction assignment, NOT the entire GUI/catalog port.
+Finish the core contract and its verification, then stop for Codex audit.
+Do not edit this checkout while Codex is still running the D0 work.
+
+START HERE
+Read AGENTS.md, docs/FULL_PRESETS.md, docs/DEVELOPMENT_WORKFLOW.md,
+docs/MIGRATION_CURRENT.md and the latest D0 validation checkpoint. The umbrella
+docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt describes eventual product acceptance;
+this D1 assignment explicitly narrows the current deliverable. The older
+FULL_PRESETS_HANDOFF.txt explains the original blocker; its statement that no
+implementation exists is now historical. Record current HEAD/status yourself.
+
+Preserve accepted K/Z/G/chain presets. Harmony is deferred/hidden/disabled and
+its known research pitch-test failure remains deferred, not passed. Protect
+dirty research, notices, user logo, untracked documents, voice.wav and output/.
+NEVER stage/upload/package private audio. No reset/clean/blanket staging, push,
+package, dependency upgrade, broad CPU tuning or wrapper work.
+
+D0 API YOU CAN NOW USE (VERIFY CURRENT SOURCE)
+source/core/LoopTrackMask.h: allLoopTracks, singleLoopTrack(id), mask validation.
+ArpDelayStorage::requestBank(bank, mask=allLoopTracks)
+DelayStorage::{canRequestBank,requestBank}(bank, bpm, mask=allLoopTracks)
+ReverbStorage::{canRequestBank,requestBank}(bank, mask=allLoopTracks)
+Existing defer-poll / prepareBankCommit / commitBank / cancelBank seams remain.
+
+One selected bank per storage remains the limit. D0 validates/reserves only
+members, commits only members, reports pending only for members, lets nonmember
+individual preparation proceed, and scopes cancel/clear to membership. Selected
+disabled entries retire-to-dry; unselected entries are ignored, not defaults.
+Existing calls without a mask retain all-track behavior. Budgets/slot capacities
+and sole-worker protocol are unchanged. masked_storage_bank_contract protects
+exact nonmember PCM, ownership/installation, sparse/disabled masks, worker OOM,
+late cancellation, concurrent individual work and recovery at 64/128.
+
+D0 DOES NOT MAKE ARP/DELAY/REVERB ATOMIC TOGETHER. Your D1 work does that.
+
+DELIVERABLE / ACCEPTANCE CONTRACT
+Expose a bounded Engine -> LoopBank native transaction API for ONE target
+track's complete existing native FX state: Q, C, T/O/F, A, D, B/V active engine
+and settings, K, Z, G and signal chain. Validate all selected settings first,
+stage all required prepared owners, preflight every candidate and scalar change,
+then commit them at ONE audio boundary. No partial prefix may become audible
+or appear as committed settings if any candidate/admission/prepare fails.
+
+Prefer extending the existing coordinated Arp/EffectsBank machinery with an
+explicit target mask over a second independent DSP/state pipeline. An equivalent
+small dedicated coordinator is acceptable only with clear ownership and reuse
+of existing prepared owners. Preserve the legacy all-20-track restore path and
+all old call sites by default; never implement a one-track apply by copying the
+other 19 tracks into a full replacement bank.
+
+No factory catalog, reference-control mapping, loop naming, Processor command,
+GUI/CLI enablement, preset-library feature or product saved-state schema in D1.
+Use native settings directly in tests. Those product concerns are D2, after
+this coordinator passes. Do not claim FULL PRESET end-to-end complete.
+
+SPECIFIC OWNERSHIP WORK
+- Inspect Engine.h/EngineArpBank.cpp/EngineArpPreparation.cpp,
+  LoopBank.h/LoopBankArp.cpp, Engine/LoopBank Delay/Reverb bank/edit paths,
+  scalar effect setters, MIDI routes and transport/prepare cancellation paths.
+  Verify actual definitions/paths before editing; don't guess file names.
+- Carry target identity through queue admission, pending state, candidate
+  ownership, exact terminal result and callback-serial receipt. Bound queues
+  and keep large transaction storage on construction/prepare-time heap, not a
+  larger audio stack. Preserve request-ID exhaustion and overflow rejection.
+- Check generation, target clear epoch and every relevant accepted FX revision
+  before starting AND immediately before commit. Later edits to the selected
+  track must cancel/supersede the older prepared preset, including EQ/C/drive/
+  chain changes and same-block MIDI. Existing Arp/D/B/K/Z/G revisions alone do
+  not fence the other scalar controls: inspect and add a coherent internal
+  target FX mutation serial if needed. IDs and APVTS parameters remain stable.
+- Nonmember revision/epoch changes must not cancel or stale this transaction.
+  Nonmember ordinary controls, MIDI, graph preparation, transport and DEL must
+  continue normally. Do not close global MIDI gates or rebuild their graphs
+  simply because this target is preparing. Explicit global panic/reset/session
+  restore still cancels or excludes the transaction coherently.
+- Audit existing unconditional cancelArpBank(), outstandingArpBank and
+  coordinatedDelay/Reverb/Dusk/ZigZ/Griz booleans: these currently assume a
+  whole-bank restore. Propagate membership through admission/cancellation/
+  stale checks and MIDI fences rather than only masking the final copy loop.
+- Existing storage preflight can reject a selected transition/busy owner.
+  Reject atomically or defer via bounded existing ownership; never spin, force
+  finish a fade, reset unrelated tails, or adopt candidates one at a time.
+- One full-FX transaction in flight globally is an acceptable D1 limit, with
+  explicit busy rejection and recovery. This must not block unrelated ordinary
+  per-track preparations or controls. Retain exact terminal results until read;
+  cancellation or a late worker completion cannot complete a newer request.
+- No callback allocation/free, locks, logging, file/network/UI work or PCM scans.
+  Worker destroys retired candidates. Failure preserves active graphs, controls,
+  PCM/history and transport. Keep established bypass/fade/persistent-memory rules.
+
+TESTS: FAILING FIRST WHERE PRACTICAL, FIX, RETEST
+Add focused Engine/LoopBank transaction tests at 64/128. Target tracks 0 and 19;
+run a different nonmember with nonzero stereo tails/modulation concurrently.
+Use independent native owners or a paired unchanged engine for nonmember PCM,
+graph identity/clock/installation, revision, settings and transport assertions.
+
+Required cases:
+1. Successful coherent adoption of all selected settings/order; all-off/mixed
+   effects, convolution and Machine B/V, Z before/after G. Before the boundary
+   all old state/sound remains; after it every selected setting is new.
+2. A/D/B candidates become ready in different orders; no prefix commit. Late
+   worker OOM, failed scalar/graph preflight, slot/byte/queue exhaustion and
+   selected transitions preserve old sound/settings and publish one exact result.
+3. New target GUI-equivalent scalar edits AND real Engine MIDI at sample offsets
+   while preparation is delayed win over the older transaction. Include updates
+   whose parameter values return to their original values (ABA), not just an
+   equality check. No overwritten newer intent or stale completion revival.
+4. Nonmember control/MIDI/preparation/transport/DEL during staging stays effective
+   and never cancels or gets overwritten by this target's commit. Nonmember exact
+   stereo PCM/phase/tails must match its independent reference throughout.
+5. Target DEL/clear/re-record, panic/reset, changed/same-rate prepare, a conflicting
+   global restore, unread results, cancellation before/after worker ready and
+   fresh recovery. Preserve source PCM/history and correct scheduled STOP frames.
+6. Zero watched callback new/delete; prepared storage and bounded work. Existing
+   all-track Arp/Delay/Reverb coordinated bank/owner/processor restore tests pass
+   unchanged. Never loosen tolerances, remove failures or modify the reference.
+
+Run affected Windows/Linux core contracts, focused ASan/UBSan/leak, and existing
+production coordinated-restore/adjacent ownership regressions at 64/128; link
+both Standalones because public core request structures change. Use committed
+snapshots and native WSL build directories; refuse dirty Linux sync. Reuse
+unchanged DSP/UI evidence and don't rerun broad hardware/wrapper/UI suites for
+this core-only API slice. No physical/listening/UI/release claim follows.
+
+HANDOFF AND STOP
+Update docs/FULL_PRESETS.md and MIGRATION_CURRENT with the actual D1 API,
+semantics, source checkpoint, exact tests/results, PCM error/ownership evidence
+and remaining D2 work. Protect mixed-file Harmony hunks when staging. Report
+reproduced problems and failures honestly. If any core gate fails, keep fixing
+D1; do not skip it or wire the product selector to sequential setters.
+Stop after D1 for audit. D2 catalog mapping, native GUI/CLI/state/name integration
+and actual WebView2 acceptance will be assigned separately.

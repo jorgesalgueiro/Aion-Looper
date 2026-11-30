@@ -2,6 +2,7 @@
 #pragma once
 #include "PlateReverb.h"
 #include "Reverb.h"
+#include "LoopTrackMask.h"
 #include <optional>
 
 namespace aion {
@@ -14,6 +15,7 @@ namespace aion {
 class ReverbStorage {
 public:
     static constexpr unsigned trackCount = 20, capacity = 40;
+    static_assert(trackCount==loopTrackMaskCount);
     static constexpr std::size_t defaultBudget = 256u * 1024u * 1024u;
     struct View {
         bool active = false, pending = false, failed = false, transitioning = false;
@@ -31,11 +33,11 @@ public:
     // held through retirement/reclamation, not released at audio cancellation.
     static std::size_t reservationBytes(double sampleRate, const ReverbSettings&) noexcept;
     bool request(unsigned track, const ReverbSettings&, std::uint32_t seed) noexcept;
-    // All-or-nothing coordinated restore. Disabled members publish no slot and
-    // fade any old owner to dry at commit. Individual requests stay excluded
-    // while a bank is active, and vice versa.
-    bool requestBank(const Bank&) noexcept;
-    bool canRequestBank(const Bank&) const noexcept;
+    // All-or-nothing selected set (default: legacy full bank). Disabled members
+    // publish no slot and fade old -> dry at commit. Nonmember ordinary work is
+    // independent; cancellation of a member invalidates the whole selected set.
+    bool requestBank(const Bank&,LoopTrackMask tracks=allLoopTracks) noexcept;
+    bool canRequestBank(const Bank&,LoopTrackMask tracks=allLoopTracks) const noexcept;
     enum class BankStatus { none, pending, ready, failed };
     BankStatus bankStatus() const noexcept;
     bool prepareBankCommit() noexcept;
@@ -93,7 +95,8 @@ private:
     std::array<Slot*, trackCount> active{}, pending{}, previous{};
     std::array<Slot*, trackCount> bankSlots{};
     bool bankActive = false, bankPrepared = false;
-    bool collectBankSlots(const Bank&, std::array<Slot*, trackCount>&) const noexcept;
+    LoopTrackMask bankTracks=0;
+    bool collectBankSlots(const Bank&,LoopTrackMask,std::array<Slot*, trackCount>&) const noexcept;
     void pollBank(Completion&) noexcept;
     std::array<unsigned, trackCount> remaining{};
     std::array<bool, trackCount> failed{};

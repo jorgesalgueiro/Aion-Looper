@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "Delay.h"
+#include "LoopTrackMask.h"
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -10,6 +11,7 @@ namespace aion {
 class DelayStorage {
 public:
  static constexpr unsigned trackCount=20,capacity=40;
+ static_assert(trackCount==loopTrackMaskCount);
  static constexpr std::size_t defaultBudget=256u*1024u*1024u;
  struct View {bool active=false,pending=false,failed=false;std::uint64_t installation=0;bool transitioning=false;};
  struct Completion {std::uint32_t installed=0,failed=0;bool bankInstalled=false,bankFailed=false;};
@@ -23,8 +25,10 @@ public:
  // Audio-only. Fixed slot and ring-byte limits reject before mutation. One
  // pending preparation per track; old owner survives cancellation or failure.
  bool request(unsigned track,const DelaySettings&,double bpm) noexcept;
- bool requestBank(const Bank&,double bpm) noexcept;
- bool canRequestBank(const Bank&,double bpm) const noexcept;
+ // Selected set only; nonmembers retain owners/transitions and ordinary work.
+ // Default mask preserves existing all-track restores. Empty/invalid reject.
+ bool requestBank(const Bank&,double bpm,LoopTrackMask tracks=allLoopTracks) noexcept;
+ bool canRequestBank(const Bank&,double bpm,LoopTrackMask tracks=allLoopTracks) const noexcept;
  enum class BankStatus {none,pending,ready,failed};
  BankStatus bankStatus() const noexcept;
  bool prepareBankCommit(double bpm=0) noexcept;
@@ -58,8 +62,9 @@ private:
  std::array<Slot*,trackCount> active{},pending{},previous{};
  std::array<Slot*,trackCount> bankSlots{};
  bool bankActive=false;
+ LoopTrackMask bankTracks=0;
  bool bankPrepared=false;
- bool collectBankSlots(const Bank&,double,std::array<Slot*,trackCount>&) const noexcept;
+ bool collectBankSlots(const Bank&,double,LoopTrackMask,std::array<Slot*,trackCount>&) const noexcept;
  void pollBank(double bpm,Completion&) noexcept;
  std::array<unsigned,trackCount> remaining{};
  std::array<bool,trackCount> failed{};

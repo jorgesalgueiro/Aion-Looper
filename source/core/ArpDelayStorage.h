@@ -2,6 +2,7 @@
 #pragma once
 #include "ArpDelayGraph.h"
 #include "ArpRenderSettings.h"
+#include "LoopTrackMask.h"
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -13,6 +14,7 @@ namespace aion {
 class ArpDelayStorage {
 public:
  static constexpr unsigned trackCount=20,capacity=trackCount*2;
+ static_assert(trackCount==loopTrackMaskCount);
  struct View {bool active=false,pending=false,failed=false;std::uint64_t installation=0;};
  using Bank=std::array<ArpRenderSettings,trackCount>;
  struct Completion {std::uint32_t installed=0,failed=0;bool bankInstalled=false,bankFailed=false;};
@@ -26,9 +28,10 @@ public:
  // Audio only. At most one pending request per track. Rejection is atomic;
  // callers must cancel explicitly before replacing a pending request.
  bool request(unsigned track,const ArpModValues&,std::uint32_t seed,ArpVoicing=ArpVoicing::original) noexcept;
- // One all-or-nothing bank, mutually exclusive with individual preparations.
- // Admission reserves all needed slots before publishing any worker work.
- bool requestBank(const Bank&) noexcept;
+ // One all-or-nothing selected set. Nonmember individual work is independent.
+ // Admission reserves all selected slots before publishing any worker work;
+ // omitted mask retains the legacy full-bank behavior.
+ bool requestBank(const Bank&,LoopTrackMask tracks=allLoopTracks) noexcept;
  enum class BankStatus {none,pending,ready,failed};
  BankStatus bankStatus() const noexcept;
  bool prepareBankCommit(std::uint64_t firstFrame) noexcept;
@@ -61,6 +64,7 @@ private:
  std::array<Slot*,trackCount> active{},pending{}; // audio owner only
  std::array<Slot*,trackCount> bankSlots{};
  bool bankActive=false;
+ LoopTrackMask bankTracks=0;
  bool bankPrepared=false;
  void pollBank(std::uint64_t firstFrame,Completion&) noexcept;
  std::array<bool,trackCount> failed{};

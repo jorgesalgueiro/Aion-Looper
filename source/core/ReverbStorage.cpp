@@ -27,7 +27,7 @@ void ReverbStorage::releaseStopped() noexcept {
     for (auto& slot : *slots) { slot.graph.reset(); slot.plate.reset(); slot.phase.store(Phase::free, std::memory_order_relaxed); }
     active.fill(nullptr); pending.fill(nullptr); previous.fill(nullptr); remaining.fill(0);
     failed.fill(false); installations.fill(0); intents = {}; rate = 0; cursor = fadeFrames = 0; serial = 0;
-    bankSlots.fill(nullptr); bankActive = bankPrepared = false;
+    bankSlots.fill(nullptr); bankTracks=0; bankActive = bankPrepared = false;
 }
 std::size_t ReverbStorage::reservationBytes(double sr, const ReverbSettings& s) noexcept {
     if (s.engine == ReverbEngine::machine) {
@@ -44,7 +44,7 @@ std::size_t ReverbStorage::reservedBytes() const noexcept {
     return total;
 }
 bool ReverbStorage::request(unsigned id, const ReverbSettings& s, std::uint32_t seed) noexcept {
-    if (id >= trackCount || !rate || bankActive || pending[id] || remaining[id]
+    if (id >= trackCount || !rate || (bankActive&&includesLoopTrack(bankTracks,id)) || pending[id] || remaining[id]
         || serial == std::numeric_limits<std::uint64_t>::max()
         || installations[id] == std::numeric_limits<std::uint64_t>::max()) return false;
     const auto bytes = reservationBytes(rate, s);
@@ -63,6 +63,7 @@ bool ReverbStorage::request(unsigned id, const ReverbSettings& s, std::uint32_t 
 }
 void ReverbStorage::cancel(unsigned id) noexcept {
     if (id >= trackCount) return;
+    if (includesLoopTrack(bankTracks,id)) cancelBank();
     if (auto* slot = pending[id]) slot->cancelled.store(true, std::memory_order_release);
     pending[id] = nullptr; failed[id] = false;
 }
@@ -217,7 +218,7 @@ bool ReverbStorage::process(unsigned id, std::span<const float> left, std::span<
     return true;
 }
 ReverbStorage::View ReverbStorage::view(unsigned id) const noexcept {
-    return id < trackCount ? View{active[id] != nullptr, pending[id] != nullptr || bankActive, failed[id], remaining[id] != 0, installations[id], active[id] ? active[id]->seed : 0} : View{};
+    return id < trackCount ? View{active[id] != nullptr, pending[id] != nullptr || (bankActive&&includesLoopTrack(bankTracks,id)), failed[id], remaining[id] != 0, installations[id], active[id] ? active[id]->seed : 0} : View{};
 }
 bool ReverbStorage::tick(unsigned id, float left, float right, float& outLeft, float& outRight) noexcept {
     return process(id, std::span<const float>(&left, 1), std::span<const float>(&right, 1),

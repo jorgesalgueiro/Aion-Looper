@@ -9,11 +9,11 @@ bool DelayStorage::prepareStopped(double sr) noexcept {
 }
 void DelayStorage::releaseStopped() noexcept {
  for(auto& slot:*slots){slot.graph.reset();slot.phase.store(Phase::free,std::memory_order_relaxed);}
- active.fill(nullptr);pending.fill(nullptr);previous.fill(nullptr);remaining.fill(0);bankSlots.fill(nullptr);bankActive=bankPrepared=false;
+ active.fill(nullptr);pending.fill(nullptr);previous.fill(nullptr);remaining.fill(0);bankSlots.fill(nullptr);bankTracks=0;bankActive=bankPrepared=false;
  failed.fill(false);installations.fill(0);cursor=fadeFrames=0;rate=0;bankTempo=120;
 }
 bool DelayStorage::request(unsigned track,const DelaySettings& settings,double bpm) noexcept {
- if(track>=trackCount||!rate||bankActive||pending[track]||remaining[track]||!std::isfinite(bpm)||bpm<10||bpm>999)return false;
+ if(track>=trackCount||!rate||(bankActive&&includesLoopTrack(bankTracks,track))||pending[track]||remaining[track]||!std::isfinite(bpm)||bpm<10||bpm>999)return false;
  const auto frames=Delay::requiredStorageFrames(rate,settings);if(!frames)return false;
  const auto bytes=frames*sizeof(std::array<float,2>);std::size_t reserved=0;Slot* available=nullptr;
  for(auto& slot:*slots){
@@ -27,7 +27,7 @@ bool DelayStorage::request(unsigned track,const DelaySettings& settings,double b
 }
 void DelayStorage::cancel(unsigned track) noexcept {
  if(track>=trackCount)return;
- cancelBank();
+ if(includesLoopTrack(bankTracks,track))cancelBank();
  if(auto* slot=pending[track])slot->cancelled.store(true,std::memory_order_release);
  pending[track]=nullptr;failed[track]=false;
 }
@@ -70,7 +70,7 @@ DelayStorage::Completion DelayStorage::poll(double bankBpm,bool deferBank) noexc
 }
 Delay* DelayStorage::graph(unsigned track) noexcept {return track<trackCount&&active[track]?&*active[track]->graph:nullptr;}
 DelayStorage::View DelayStorage::view(unsigned track) const noexcept {
- return track<trackCount?View{active[track]!=nullptr,pending[track]!=nullptr||bankActive,failed[track],installations[track],remaining[track]!=0}:View{};
+ return track<trackCount?View{active[track]!=nullptr,pending[track]!=nullptr||(bankActive&&includesLoopTrack(bankTracks,track)),failed[track],installations[track],remaining[track]!=0}:View{};
 }
 void DelayStorage::tick(unsigned track,float left,float right,float& outLeft,float& outRight) noexcept {
  if(track>=trackCount){outLeft=left;outRight=right;return;}

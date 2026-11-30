@@ -10,11 +10,11 @@ bool ArpDelayStorage::prepareStopped(double sampleRate) noexcept {
 }
 void ArpDelayStorage::releaseStopped() noexcept {
  for(auto& slot:*slots){slot.graph.reset();slot.phase.store(Phase::free,std::memory_order_relaxed);}
- active.fill(nullptr);pending.fill(nullptr);bankSlots.fill(nullptr);bankActive=bankPrepared=false;failed.fill(false);installations.fill(0);
+ active.fill(nullptr);pending.fill(nullptr);bankSlots.fill(nullptr);bankTracks=0;bankActive=bankPrepared=false;failed.fill(false);installations.fill(0);
  outstanding=workerCursor=0;rate=0;
 }
 bool ArpDelayStorage::request(unsigned track,const ArpModValues& values,std::uint32_t seed,ArpVoicing voicing) noexcept {
- if(track>=trackCount||!rate||bankActive||pending[track]||!validArpModValues(values)||!validArpVoicing(voicing))return false;
+ if(track>=trackCount||!rate||(bankActive&&includesLoopTrack(bankTracks,track))||pending[track]||!validArpModValues(values)||!validArpVoicing(voicing))return false;
  for(auto& slot:*slots)if(slot.phase.load(std::memory_order_acquire)==Phase::free){
   slot.track=track;slot.seed=seed;slot.values=values;slot.bankMember=false;slot.voicing=voicing;
   slot.cancelled.store(false,std::memory_order_relaxed);
@@ -25,7 +25,7 @@ bool ArpDelayStorage::request(unsigned track,const ArpModValues& values,std::uin
 }
 void ArpDelayStorage::cancel(unsigned track) noexcept {
  if(track>=trackCount)return;
- cancelBank(); // A track cancellation invalidates the whole staged replacement.
+ if(includesLoopTrack(bankTracks,track))cancelBank(); // Only a member invalidates this staged replacement.
  if(auto* slot=pending[track])slot->cancelled.store(true,std::memory_order_release);
  pending[track]=nullptr;failed[track]=false;
 }
@@ -60,7 +60,7 @@ ArpDelayGraph* ArpDelayStorage::graph(unsigned track) noexcept {
  return track<trackCount&&active[track]?&*active[track]->graph:nullptr;
 }
 ArpDelayStorage::View ArpDelayStorage::view(unsigned track) const noexcept {
- return track<trackCount?View{active[track]!=nullptr,pending[track]!=nullptr||bankActive,failed[track],installations[track]}:View{};
+ return track<trackCount?View{active[track]!=nullptr,pending[track]!=nullptr||(bankActive&&includesLoopTrack(bankTracks,track)),failed[track],installations[track]}:View{};
 }
 void ArpDelayStorage::serviceWorker() noexcept {
  for(auto& slot:*slots)if(slot.phase.load(std::memory_order_acquire)==Phase::retired){
