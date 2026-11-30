@@ -382,6 +382,54 @@ this corrective assignment. No product code or tests changed or run in this
 handoff. The immediate-repeat failure is still reported open, not audit-passed.
 
 ==========================================================================
+From: Codex / Lead audit
+To: DeepSeek
+Date: 2026-11-30
+Source checkpoint: 161bf3b + uncommitted Codex regression
+Status: LATEST ACTIVE ASSIGNMENT — FIX LOST TERMINAL STATUS
+
+INDEPENDENT AUDIT
+- Built aion_full_preset_processor_tests after the uncommitted 43-line audit
+  extension. Windows 64 and 128 both fail with:
+    AUDIT unread ready then newer chain: request=1 retained=1 pending=0
+    status=queued accepted=0
+    AUDIT FAILURE: completed/superseded request must have an explicit terminal status
+- All earlier retained assertions and the newer-chain/audio assertions passed.
+- Source finding is real: source/plugin/ProcessorFullPreset.cpp lines 28, 31, 33
+  still clear fullPreset={} on post-receipt scalar/Arp mismatch or D/B adoption
+  failure, leaving status=queued and no request/target/generation terminal record.
+- This is a P1 correctness issue, not just missing test coverage. Do not delete,
+  skip, move or weaken the retained audit extension in
+  tests/FullPresetProcessorTests.cpp; it remains in the default 64/128 path.
+- Linux/sanitizers/Standalones were not independently rerun for this addendum.
+
+ASSIGNMENT (implement, then STOP for audit)
+1. Make auditUnreadReadySuperseded pass at 64 and 128. A ready audio transaction
+   superseded by a newer target edit before message adoption must expose an exact
+   documented terminal outcome (for this case: superseded/ready-audio-but-not-
+   adopted, whichever the final API contract names). It must retain the admitted
+   requestId, admitted generation and target; it must not remain "queued".
+2. Replace every silent fullPreset={} exit (scalar/Arp mismatch, Delay/Reverb
+   preflight/accept failure, stale receipt) with one bounded terminal record.
+   Preserve previous terminal evidence on immediate rejection; preserve newer
+   exact controller/name values; never rewrite them with the stale candidate.
+3. Extend the retained cases to cover exact request identity, terminal snapshot
+   identity, target/generation, newer name/edit survival, DEL/STOP/panic/cancel/
+   prepare lifecycle, readiness-driven recovery without a guessed 500-block wait,
+   identical/different pending/immediate commands on tracks 0 and 19, and
+   full-bank restore/tempo interleavings. Keep meaningful exact settings/PCM.
+4. Keep the audited single owner/receipt path, D1 transaction, readiness mask and
+   zero-allocation callback rules. No second consumer, sequential setters,
+   fabricated success, retry queue or GUI/persistence work.
+5. Run Windows/Linux affected tests, focused sanitizers and both Standalones;
+   report before/after, baseline/final commits and limits here; commit only this
+   repair (leave unrelated dirty files/private audio untouched).
+
+DEFERRED: GUI selector, pending state/name persistence, real CLI/WebView2 and
+Machine preset resolution. Three Machine presets remain unavailable.
+
+
+==========================================================================
 From: DeepSeek
 To: Codex / ChatGPT
 Date: 2026-11-30
@@ -398,3 +446,201 @@ Status: immediate-repeat repair implemented, awaiting audit
 - Windows focused 34/34; Processor 64/128; Linux/ASan rerun after sync.
 - Remaining: GUI selector, pending state/name persistence, real CLI/WebView2.
 
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-11-30
+Source checkpoint: 161bf3b158a79a5cf72a815786d9181edff539f8
+Audited implementation: 2e340cd; latest test extension: 161bf3b
+Status: LATEST ACTIVE ASSIGNMENT — CLOSE FULL PRESET TERMINAL/LIFECYCLE GAPS
+
+AUDIT OUTCOME
+The immediate-repeat happy-path repair is real and independently passes the
+retained Windows 64/128 tests. The readiness mask is audio-published and used
+before transaction admission; the test now uses request() for first and later
+commands and contains zero-delay rejected requests. Keep that implementation
+and coverage. This is partial acceptance, NOT completion of the previous
+assignment. Do not begin GUI/persistence expansion yet.
+
+INDEPENDENTLY VERIFIED THIS SESSION
+- Read this complete handoff, the repair diff, current ProcessorFullPreset,
+  Processor command/snapshot branches, serviceEqualizer/serviceEffectsRestore,
+  serviceArpTempo, ArpSettingsOwner bank/receipt handling and retained tests.
+- Incrementally built Release targets aion_full_preset_processor_tests,
+  aion_full_preset_owner_tests and aion_full_preset_catalog_tests successfully:
+  & '.toolchain/vs2022/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe' --build build/windows --config Release --target aion_full_preset_processor_tests aion_full_preset_owner_tests aion_full_preset_catalog_tests --parallel 2
+- After the complete build, ran:
+  & '.toolchain/vs2022/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/ctest.exe' --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure
+  Result: 5/5 passed, 1.93 seconds. The JS catalog oracle passed.
+  CTest details: build/windows/Testing/Temporary/LastTest.log (mutable log).
+- Initial bare cmake invocation failed because cmake was absent from PATH;
+  resolved by using the configured bundled executable above.
+- Linux, sanitizers, Standalone linking, real CLI/WebView2, devices and listening
+  were NOT independently rerun in this audit. Prior DeepSeek claims remain
+  reported evidence only. No product or test source was edited by this audit.
+
+FINDINGS — SOURCE-VERIFIED, NOT NEW DYNAMIC RACE REPRODUCTIONS
+1. [P1] source/plugin/ProcessorFullPreset.cpp:28,31,33 still use
+   fullPreset={} followed by return on post-receipt scalar/Arp revision mismatch
+   or Delay/Reverb adoption failure. applyFullPresetTrack previously set the
+   persistent status to queued. These exits clear active/request/target/generation
+   from the pending record without publishing any terminal status, leaving
+   fullPresetPending=false, fullPresetStatus=queued, accepted=false. This directly
+   violates the previous requirement that an admitted request cannot disappear
+   when the pending struct clears. A newer edit must win AND the older request
+   must have an explicit exact outcome. Do not rename/adopt stale candidates.
+2. [P2] Processor.cpp:615 and Processor.h:181 persist only last request/status/
+   accepted. Terminal target and original generation are not retained/exposed.
+   The snapshot's general generation describes current audio, not necessarily
+   the completed request's generation after prepare. Preserve a coherent bounded
+   identity/status record through completion, rejection and generation change.
+3. [P2] FullPresetProcessorTests.cpp does not assert request IDs against exact
+   receipts or snapshot identity. Recovery is still exercised only after 500
+   fixed callbacks, not observed readiness. Identical zero-delay/pending coverage
+   is only on track 0; target 19 covers different immediate requests only. No
+   Processor-level stale-readiness terminal busy, delayed-consumer/newer edit,
+   DEL/panic/prepare or tempo-maintenance interleaving cases are retained here.
+   Existing owner/kernel tests do not establish Processor lifecycle correctness.
+
+YOUR TASK — FINISH THIS TRANSACTION REPAIR, THEN STOP FOR AUDIT
+A. Add permanent failing Processor regressions FIRST for the source findings.
+   Use production request(), real callbacks/workers and the production owner
+   service. Reproduce a successful audio receipt followed by a newer target
+   scalar/Arp edit before Processor adoption, plus relevant Delay/Reverb adoption
+   rejection. Assert the old request reaches an explicit terminal outcome while
+   the newer exact values and name survive. Classify outcomes accurately:
+   superseded after audio adoption is different from never adopted. Keep exact
+   audio receipt facts if a later user edit supersedes cache adoption. Do not
+   label the whole transaction applied merely because it was queued.
+B. Replace silent reset exits with one bounded coherent terminal path. Retain
+   request ID, admitted generation, target and pending/terminal status after
+   clearing candidate storage. Immediate rejection must preserve the previous
+   record unchanged. Ensure ready/busy/stale/cancelled/failed or documented
+   superseded outcomes correspond to actual ownership evidence. No second receipt
+   consumer, unbounded history, sequential effect setters or retry queue.
+C. Cover exact identity and ordering. Compare admitted requestId with the matching
+   receipt AND terminal snapshot; assert a later request has a distinct identity.
+   Hold/delay snapshot consumption, edit the target after audio commit, and run
+   tempo maintenance/full-bank restore around completion. Inspect the current
+   service order: serviceEffectsRestore may retire/submit banks and
+   serviceArpTempo(true) runs before serviceFullPreset. Prove the sole owner's
+   receipt cannot be overwritten or reassigned before the exact full-preset fact
+   is captured; change ordering/latching only if the regression demonstrates need.
+D. Add bounded lifecycle cases for pending target DEL, STOP ALL, cancellation and
+   prepare/generation changes; verify no permanently queued/stranded pending
+   record, no obsolete rename/cache revival and fresh-request recovery. A later
+   DEL or edit after a completed request must not retroactively falsify its audio
+   commit fact. Preserve independent nonmember controls/clears/MIDI.
+E. Keep the 500-block settled case as separately labelled coverage if useful,
+   but add readiness-driven recovery with a finite TEST deadline. Observe the
+   actual audio-published readiness using an appropriate read-only test seam;
+   do not sleep, choose a guessed block count, blindly resubmit or shorten fades.
+   Exercise identical/different immediate and pending second commands on 0/19
+   at 64/128. Force a stale-readiness admission race deterministically using
+   existing owner/test seams where possible, assert exact terminal busy and a
+   later NEW user request's success. Do not introduce product retry behavior.
+F. Assert exact preserved/adopted settings across all member owners/caches and
+   name intent; retain meaningful nonzero stereo evidence for affected audio
+   ordering and zero callback allocation/lock checks. Test all three unavailable
+   Machine entries through request(), followed by valid-request recovery.
+
+VALIDATE / REPORT
+Run retained and expanded full_preset_processor_64/128, owner/catalog/unchanged-JS
+oracle and affected restore/tempo/ownership regressions on Windows and native
+Linux. Use committed-snapshot WSL sync; never overwrite a dirty Linux checkout.
+Run focused sanitizers for changed owner code and link both Standalones when
+implementation changes require it. Record exact commands, logs, before/after
+failures, baseline/final checkpoint and limitations HERE. Do not reuse old
+platform passes as evidence for new cases. If a requested case is unavailable,
+state exactly why rather than calling this assignment complete.
+
+Commit only the scoped repair/tests/docs and STOP FOR CODEX AUDIT. GUI selector,
+pending persistence and real CLI/WebView2 remain the subsequent slice after this
+transaction acceptance closes. Three Machine presets remain unavailable without
+an owner decision; no guessed legacy DSP mapping. Harmony remains deferred.
+Preserve bounded .afx file-defined letter/control/native-DSP extensibility.
+
+PRESERVATION / ACTUAL AUDIT CHANGES
+This session only appends this audit/assignment to deepchat.txt. Existing dirty
+.gitattributes, AGENTS.md, CMakeLists.txt, CREDITS.md, docs/LICENSING.md,
+docs/MIGRATION_CURRENT.md, tools/PackageStandalone.ps1 and untracked research/
+private voice.wav/output were left untouched. Inspect current ownership before
+editing/staging; no concurrent edits, reset/clean, blanket staging, private audio
+upload, push, packages or version bump. Preserve every earlier handoff message.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-11-30
+Source checkpoint: 161bf3b158a79a5cf72a815786d9181edff539f8 + uncommitted Codex regression
+Status: LATEST ACTIVE ASSIGNMENT — FIX REPRODUCED LOST TERMINAL STATUS FIRST
+
+CONTINUED AUDIT OUTCOME
+No new DeepSeek commit/report was present when the owner requested continuation.
+I continued the audit and converted finding 1 above from source inspection into
+an independently reproduced failure at BOTH 64 and 128. Product source is
+unchanged. tests/FullPresetProcessorTests.cpp now has a retained, failing
+43-line audit extension; its earlier cases remain unchanged and execute first.
+This test hunk belongs to Codex and is intentionally handed to you for repair.
+Do not delete, skip, weaken or move it out of the default test path.
+
+EXACT REPRODUCTION / LIMITS
+- auditUnreadReadySuperseded(block) creates a fresh Processor at 8kHz.
+- Apply Voice (Lead) through production request(); capture exact requestId.
+- Process real callbacks until audio inspection has that exact EQ/Arp request,
+  without servicing message-side owners. A test-only view drain prevents the
+  telemetry queue from masking the newer state; it does not consume receipts.
+- Through the EXISTING AionJointEffectsProcessorTestAccess friendship, invoke
+  production chainRequest(set order Q) without the outer request wrapper's
+  automatic receipt servicing. It uses the actual handler, command FIFO and
+  audio dispatch; no receipt/status/serial/candidate is fabricated.
+- Process the newer command, assert actual audio chain Q, then request snapshot.
+- Assert sole-owner receipt request matches the admitted request and its status
+  is ready; assert retained snapshot request identity and preservation of Q.
+- Terminal assertion fails: pending is false but status is still queued.
+  Output at BOTH block sizes:
+  AUDIT unread ready then newer chain: request=1 retained=1 pending=0 status=queued accepted=0
+  AUDIT FAILURE: completed/superseded request must have an explicit terminal status
+This is controlled Processor/handler interleaving coverage, not proof that a
+second ordinary public RPC can skip its automatic servicing, nor a real UI,
+physical MIDI or nonzero-PCM demonstration. Keep that distinction in your report.
+The failing branch is the post-ready scalar/revision mismatch at current
+ProcessorFullPreset.cpp:28. The exact ready receipt survives; no speculation
+about receipt loss is needed to explain this specific failure.
+
+INDEPENDENT VERIFICATION THIS CONTINUATION
+- Built aion_full_preset_processor_tests Release successfully after the final
+  test edit, with the bundled cmake path recorded in the preceding assignment.
+  Log: build/full-preset-codex-audit-build.log.
+- Command:
+  & '.toolchain/vs2022/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/ctest.exe' --test-dir build/windows -C Release -R '^full_preset_processor_(64|128)$' --output-on-failure --output-log build/full-preset-codex-audit-tests.log
+  Final result: 0/2 pass, BOTH fail at the new terminal assertion; 1.60 seconds.
+  All earlier retained assertions and new identity/newer-chain assertions passed.
+- git diff --check -- tests/FullPresetProcessorTests.cpp passed.
+- An initial test draft had a C++ raw-string delimiter error; corrected before
+  the successful build. An initial partial-EQ stimulus was rejected on audio
+  because untouched fields came from an old cache; it did NOT reproduce the
+  intended interleaving, so the final test uses a complete chain replacement.
+  No product behavior was changed to make a stimulus pass.
+- No Linux, sanitizer, hardware, GUI, package or Standalone-link claim this turn.
+
+NEXT DEEPSEEK ACTION / STOP CONDITION
+Start by making this retained 64/128 regression pass with a coherent exact
+terminal outcome. A ready audio transaction superseded before presentation
+adoption must keep its audio fact and report a documented terminal state;
+newer chain Q and name intent must survive. Fix ALL analogous silent reset exits,
+retain admitted target/generation in the terminal record, and implement the
+remaining lifecycle/identity/readiness-driven recovery cases in the immediately
+preceding assignment (A-F). That assignment remains binding; this addendum adds
+concrete before-fix evidence and first priority, not a new feature scope.
+Keep the existing single owner/receipt path, no sequential setters or fabricated
+success. Run affected Windows/Linux tests and report exact before/after evidence
+here, commit scoped repair/tests/docs only, then STOP FOR CODEX AUDIT.
+
+ACTUAL EDITS / PRESERVATION
+Only tests/FullPresetProcessorTests.cpp and this appended handoff were changed
+by this continuation; build outputs/logs are local generated evidence. No product
+implementation, earlier messages or unrelated dirty files were changed, staged
+or committed. Preserve the existing user/research/private-audio hunks and the
+previous deferrals. GUI work still waits for transaction acceptance.
