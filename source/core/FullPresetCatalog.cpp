@@ -42,7 +42,8 @@ FullPresetCompileResult compileFullPreset(std::string_view name,const FullPreset
   else if(f.effect==5||f.effect==6||f.effect==7)ok=driveField(f.effect,f.name,f.number);
   else if(f.effect==8)ok=machineField(f.name,f.number);else if(f.effect==9)ok=arpField(f.name,f.number);
   else if(f.effect==10)ok=zigField(f.name,f.number);else if(f.effect==11)ok=grizField(f.name,f.number);
-  else if(f.effect==12)ok=false;if(!ok){supported=false;break;}
+  else if(f.effect==12)ok=false;
+  if(!ok){supported=false;break;}
  }
  if(supported&&active(9)){ArpSettings arp;arp.enabled=true;arp.values=arpValues; if(!compileArpSettings(arp,input.bpm,input.seed,s.arp))supported=false;}
  if(supported&&s.eq.enabled&&!validEqSettings(s.eq))supported=false;
