@@ -1,0 +1,128 @@
+DEEPSEEK D2a — FACTORY FULL PRESET CATALOG AND VERIFIED NATIVE COMPILER
+
+Implement the next bounded slice after the audited D1 transaction. Deliver the
+21-entry native factory catalog, reference extraction/mapping, a pure native
+compiler and tests. Stop for Codex audit before connecting product apply/UI/CLI.
+This separates the real mapping decisions from prepared-owner integration;
+do not restart the transaction or bypass it with sequential setters.
+
+START / SOURCE OF TRUTH
+Read AGENTS.md, docs/FULL_PRESETS.md (latest independent D1 audit),
+docs/AFX_IMPORT.md, docs/REVERB.md, docs/DEVELOPMENT_WORKFLOW.md and
+docs/MIGRATION_CURRENT.md. Record current HEAD/status; preserve newer repairs.
+The umbrella DEEPSEEK_FULL_PRESETS_PROMPT.txt describes eventual end-to-end
+acceptance; this assignment explicitly limits the current deliverable to D2a.
+Do not edit concurrently with Codex or another agent in the checkout.
+
+IMPORTANT D1 AUDIT FIXES TO RETAIN
+enqueueLoopFxTransaction now REQUIRES an EngineView published by the audio SPSC
+snapshot stream. Admission must never read LoopBank or an audio-owned pending
+record from the message thread. Q/C/chain/drive ABA identity is published as
+LoopView::fxScalarSerial. ArpBankResult::scalarSerials describes the actual
+terminal audio state, not the request's older admission fence.
+Nonmember DEL/cancellation and Arp/Reverb prepared edits no longer cancel or
+block the target. Accepted target MIDI/prepared edits supersede older D1 work;
+failed queue admission does not cancel it. Keep the combined atomic membership/
+transaction-kind publication and all loop_fx_audit regressions, including
+real MIDI, exact nonmember stereo PCM, worker OOM, generation and concurrency.
+Use the current audit checkpoint, not the earlier D1 success claims alone.
+
+PROTECT EXISTING WORK
+Harmony is owner-deferred and remains hidden/disabled. Preserve its deliberately
+dirty sources, CMake/notice hunks and known deferred pitch-test failure. NEVER
+stage/upload/package voice.wav or output/ private recordings. No reset/clean,
+blanket staging, push, package, version bump or unrelated formatting. Preserve
+accepted effects, chain presets, IDs, all historic state/MIDI schemas and assets.
+
+OWNER'S .AFX REQUIREMENT
+An .afx file must eventually define a chain letter and generate the effect UI
+from parameter descriptors, with working native DSP. Do not make this builtin
+factory catalog a permanent file-format whitelist or duplicate DSP in JS.
+Keep effect identity separate from assignable chain letters and leave a bounded
+descriptor/registry extension seam. Native .afx import/runtime remains a later
+explicit slice; do not execute worklet strings, create an AudioContext, import
+the deferred Harmony bundle, or choose a new DSP dependency during D2a.
+
+IMPLEMENTATION OWNERSHIP / NON-GOALS
+Prefer new focused files such as source/core/FullPresetCatalog.h/.cpp,
+tests/FullPresetCatalogTests.cpp, tests/FullPresetCatalogReference.cjs and a
+test-only dump/probe if needed; add the smallest CMake target/fixture hooks.
+Update FULL_PRESETS.md and a concise machine-readable mapping report/fixture.
+Do not modify Engine/LoopBank transaction, MIDI, existing DSP, resources/ui,
+preserved .reference, production Processor commands, frontend or tools/aion.py.
+If a concrete prerequisite defect is reproduced, document it with a failing
+case and report it rather than starting an unrelated redesign.
+
+REFERENCE CONTRACT: ESTABLISH BEFORE MAPPING
+Inspect unchanged .reference/Ascii-Looper/Modules/effects.js:
+effects defaults, DEFAULT_GLOBAL_PRESETS, applyGlobalPreset, safe-default merge,
+enabled flags, chain normalization and the exact naming rule. Source SHA256 is
+45f136f3006b75d54771bf5e59704bfa1e1cbc423b163b0894ff89765a1239cf;
+verify current bytes and relevant native settings definitions yourself.
+There are 21 names in insertion order, Init / Clean through Voice (Radio).
+No factory enables Harmony or both reverbs simultaneously; reverify with the
+independent extraction. Keep all original records, including inactive defaults.
+
+Build a fixture from unchanged JS that produces every fully merged source
+record and effective control values. Do not duplicate the candidate C++ table
+as its own oracle, change the original, or assert only names/count/first/last.
+Keep the original factory records distinct from compiled render settings.
+
+CATALOG / COMPILER CONTRACT
+1. One immutable native catalog with exact names/order, chain and raw source
+   settings/flags. Exact name lookup rejects unknown names. No GUI-only copy.
+2. Pure deterministic compilation into existing validated LoopFxSettings PLUS
+   the original-precision metadata required by existing owners/persistence
+   (notably ArpSettings and both Reverb parameter/preset banks). Provide explicit
+   current BPM/voicing/seed inputs where needed, using existing compiler helpers;
+   do not introduce hidden randomness, global engine reads or audio work.
+3. Map by control identity and units, never by guessed index or preset label.
+   Classify every source field as mapped, unused-by-reference, deferred, or
+   requiring an explicit semantic decision. Keep original data for fields that
+   cannot currently render. Do not silently drop inactive settings or invent DSP.
+4. Reverb: retain independent B and V banks; choose the active engine from the
+   flags. Apply room defaults and explicit duration/decay overrides in the verified
+   reference order. Keep per-engine preset IDs and active alias canonical/Custom;
+   do not invent a named component preset identity from numeric coincidence.
+5. Native Machine/Delay quality changes have documented scope. Verify actual
+   stored/effective source semantics before translating. Do not equate unrelated
+   controls (for example legacy warp with native Unmask). If no approved mapping
+   exists, return a precise needs-decision status with the relevant source fields
+   and concrete native alternatives. Finish the representable catalog and report;
+   do not falsely label all 21 semantically supported or hide the limitation.
+6. Preserve repeated-delay modes and the current native control domains. Prove
+   whether extra legacy fields are genuinely unused by the original DSP before
+   classifying them as inaudible. Disabled controls are still persisted intent.
+7. Name policy: a pure helper/report covering the exact reference empty/default
+   Loop-name condition. No actual renaming, metadata publication or I/O in D2a.
+   Preserve custom UTF-8 names and test the exact original prefix/case semantics.
+8. Reject malformed compile input atomically; output remains unchanged on failure.
+   Factory data cannot enable H or silently coerce an unsupported effect into a
+   different one. Document intentional native differences explicitly.
+
+TESTS / VERIFICATION
+Predeclare field/unit expectations from the independent fixture. Cover every
+factory entry and every field, inactive banks/defaults, canonical chain/flags,
+exact names/order, both Reverb engines, room/explicit-shape precedence, BPM/
+sync and Arp compile precision, original naming boundaries, and unknown names/
+invalid BPM/seed/enum/NaN/Inf/range inputs as applicable. Declare conversion
+tolerances from existing native types; never loosen them to fit the candidate.
+Check deterministic recompile, no partial output on rejection, raw-field
+retention and explicit unsupported/needs-decision reporting.
+
+Run the new native/reference contracts on Windows/Linux and the relevant
+existing settings/compiler + loop_fx_audit/transaction + chain regressions.
+Use focused sanitizer checks for new parsing/compilation code and existing
+native WSL committed-snapshot workflow. No wrapper/hardware/full UI run is
+required for this data/compiler-only slice; no such acceptance may be claimed.
+Keep all tests/tolerances and private audio untouched. Credit reference-derived
+data/code consistently with CREDITS.md and retain existing license notices.
+
+DELIVER / STOP
+Report baseline/final source, exact catalog count/coverage, field mapping and
+semantic-decision table, new compiler API/results, tests/commands and platform
+limits. Update FULL_PRESETS.md and MIGRATION_CURRENT.md with actual D2a scope.
+Stage only D2a changes; preserve mixed research hunks. Stop for audit.
+D2b will separately connect native catalog/compile results through the audited
+transaction and existing native state/name owners, then GUI/CLI and real
+WebView2 acceptance. Do not enable FULL PRESET or claim end-to-end delivery now.
