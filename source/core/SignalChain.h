@@ -40,7 +40,8 @@ inline constexpr std::array<ChainPreset,27> factoryChainPresets{{
  {"Master Glue","QCG"}
 }};
 constexpr const ChainPreset* findChainPreset(std::string_view name) noexcept {
- for(const auto& p:factoryChainPresets)if(p.name==name)return &p;return nullptr;
+ for(const auto& p:factoryChainPresets)if(p.name==name)return &p;
+ return nullptr;
 }
 // Message/test owner normalizer, mirroring the original built-in chain setter.
 // Admission limits external input length before this function is called.
