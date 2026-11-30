@@ -291,6 +291,16 @@ accepted; tracks 0 and 19 at 64/128.
 
 Remaining: original GUI selector, complete command receipt/CLI integration,
 pending state/name persistence and real WebView2 acceptance.
+Superseded owner reconciliation: when a newer scalar/Arp edit wins after audio
+committed the exact full preset, the unchanged Delay and Reverb members are still
+accepted independently from the matched receipt (member epoch/revision, original
+precision, both Reverb banks/IDs). Their Processor caches are reconciled without
+copying the stale chain/EQ/Arp candidate or renaming. A genuinely newer member
+edit remains authoritative and is not overwritten. The audit regression covers
+this on tracks 0 and 19 at 64/128, asserts owner binding/revisions/values against
+audio, and round-trips the serialized state into a fresh Processor to verify the
+reconciled Delay/Reverb values plus newer chain Q.
+
 Post-receipt terminal handling: a ready audio transaction that is superseded by a
 newer target scalar/Arp edit before message adoption reports exactly
 `fullPresetStatus=superseded`; it retains the admitted request, target and

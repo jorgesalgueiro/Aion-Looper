@@ -25,7 +25,20 @@ void AionProcessor::serviceFullPreset(){
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
  // A newer scalar edit after audio adoption wins. Do not overwrite caches or
  // owners with the older candidate; normal services reconcile the actual view.
- if(audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track]){fullPresetStatus="superseded";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
+ if(audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track]){
+  // Audio already committed the exact full preset, but a newer scalar/Arp edit
+  // superseded presentation adoption. Reconcile unchanged prepared members from
+  // the matched receipt; never copy the stale chain/EQ/Arp candidate over newer
+  // intent, and never rename.
+  const auto& fx=fullPreset.candidate;
+  const bool dAccepted=delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
+   &&delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision);
+  const bool bAccepted=reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)
+   &&reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision);
+  if(dAccepted)delaySettings[track]=delayOwner.track(track)->committed;
+  if(bAccepted)reverbSettings[track]=reverbOwner.track(track)->committed;
+  fullPresetStatus="superseded";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;
+ }
  const auto& fx=fullPreset.candidate;
  if(!delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
   ||!reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPresetStatus="adoptionRejected";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}

@@ -25,7 +25,9 @@ presets stay unavailable.
 Post-receipt terminal handling added: ready audio superseded before message
 adoption reports fullPresetStatus=superseded with retained request/target/
 generation and no stale cache/name adoption; D/B adoption rejection reports
-adoptionRejected. Retained 64/128 audit regression passes.
+adoptionRejected. Superseded commits now reconcile unchanged Delay/Reverb owners
+independently from the exact receipt, preserve newer edits, and pass tracks 0/19
+plus saved-state round trip at 64/128. Retained audit regression passes.
 
 
 
