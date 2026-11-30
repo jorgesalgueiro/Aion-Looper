@@ -262,6 +262,7 @@ public:
     bool zigZMidiEnabled() const noexcept {return generation()&&zigZMidiGeneration.load(std::memory_order_acquire)==generation();}
     void enableGrizMidi(bool on) noexcept {grizMidiGeneration.store(on?generation():0,std::memory_order_release);}
     bool grizMidiEnabled() const noexcept {return generation()&&grizMidiGeneration.load(std::memory_order_acquire)==generation();}
+    bool applyGrizMidi(unsigned,unsigned,unsigned) noexcept;
     void prepareEqBank(const std::array<EqSettings,LoopBank::trackCount>& settings) noexcept {
         for(unsigned i=0;i<settings.size();++i)(void)loops.setEqualizer(i,settings[i],eqAllParameters,0,0,false);
     } // Stopped prepare owner only; never a message-thread shortcut into audio.
@@ -372,7 +373,6 @@ private:
     std::atomic<std::uint32_t> duskMidiGeneration{0};
     bool applyZigZMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> zigZMidiGeneration{0};
-    bool applyGrizMidi(unsigned,unsigned,unsigned) noexcept;
     bool transactionOwnsTrack(unsigned track) const noexcept {const auto mask=coordinatedTransactionMask.load(std::memory_order_acquire);if(mask&&includesLoopTrack(mask,track))return true;return pendingArpBank.active&&includesLoopTrack(pendingArpBank.request.trackMask,track);}
     std::atomic<std::uint32_t> grizMidiGeneration{0};
     std::atomic<bool> coordinatedDuskBank{false};
