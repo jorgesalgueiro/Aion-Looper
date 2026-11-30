@@ -16,8 +16,8 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 Added the production Processor `fullPresets` snapshot (21/18), internal
 `fullPreset` list/apply operation, name-intent serial fence and running-app CLI
 `fullpreset` command. Tested snapshot catalog at 21/18, first command through `request`, zero-delay
-second rejection before admission with first terminal/name preserved, and settled
-second acceptance at 64/128 (tracks 0/19). Audio-published `loopFxReadyMask` plus
+identical/different and pending-second rejection before admission with first
+terminal/name preserved, and settled second acceptance at 64/128 (tracks 0/19). Audio-published `loopFxReadyMask` plus
 Arp/Delay/Reverb `readyForTrack` fences admission; terminal status is retained in
 snapshot. GUI selector and real WebView2/CLI acceptance remain. Three Machine
 presets stay unavailable.

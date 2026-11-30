@@ -284,9 +284,10 @@ race admits a request that still terminates busy, the exact terminal status is
 retained in the snapshot (`fullPresetStatus`, `fullPresetRequest`,
 `fullPresetAccepted`) and is never reported as adopted.
 
-Tested: snapshot 21/18; first command through `request`; zero-delay second command
-rejected with first terminal/name preserved; settled second command accepted;
-tracks 0 and 19 at 64/128.
+Tested: snapshot 21/18; first command through `request`; zero-delay identical and
+different second commands rejected with first terminal/name preserved; rapid
+second request while the first is pending rejected; settled second command
+accepted; tracks 0 and 19 at 64/128.
 
 Remaining: original GUI selector, complete command receipt/CLI integration,
 pending state/name persistence and real WebView2 acceptance. The three Machine
