@@ -63,8 +63,8 @@ bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,co
  if(allOff)pollArps(); // No allocations/worker wait; preserve one-callback inactive state loads.
  return true;
 }
-void LoopBank::cancelArpBank() noexcept {
- if(!pendingArpBank.active)return;
+void LoopBank::cancelArpBank(unsigned track) noexcept {
+ if(!pendingArpBank.active||(track!=trackCount&&!includesLoopTrack(pendingArpBank.trackMask,track)))return;
  if(pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays)delayStorage->cancelBank();
  if(pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs)reverbStorage->cancelBank();
  arpStorage->cancelBank();bankArpResult={pendingArpBank.request,ArpBankStatus::cancelled};pendingArpBank={};
@@ -165,7 +165,7 @@ bool LoopBank::setArp(unsigned id,const ArpRenderSettings& settings,std::uint32_
   if(preset){for(const auto& write:arpPresetWrites(settings))(void)graph->setTarget(write.parameter,write.value);}
   else for(unsigned p=0;p<12;++p)if(mask&(1u<<p))(void)graph->setTarget(p,settings.values[p]);
  }else{
-  cancelArpBank();arpStorage->clear(id);pendingArpSettings[id]={}; // Worker reclaims; never delete here.
+  cancelArpBank(id);arpStorage->clear(id);pendingArpSettings[id]={}; // Worker reclaims; never delete here.
  }
  info.arp=settings;info.arpRequest=request;++info.arpSettingsRevision;return true;
 }

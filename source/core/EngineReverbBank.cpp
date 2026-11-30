@@ -20,7 +20,7 @@ bool Engine::popReverbBank(ReverbBankResult& result) noexcept {
  if(!reverbBankResults->pop(result))return false;
  outstandingReverbBank=false;return true;
 }
-void Engine::cancelReverbBank() noexcept {reverbBankCancellation.fetch_add(1,std::memory_order_release);if(coordinatedReverbBank.load(std::memory_order_acquire))cancelArpBank();}
+void Engine::cancelReverbBank(unsigned track) noexcept {reverbBankCancellation.fetch_add(1,std::memory_order_release);if(coordinatedReverbBank.load(std::memory_order_acquire))cancelArpBank(track);}
 void Engine::finishReverbBank(ReverbEditStatus status) noexcept {
  auto& p=*pendingReverbBank;
  if(!p.finished){

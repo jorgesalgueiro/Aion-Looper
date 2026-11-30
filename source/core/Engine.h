@@ -170,7 +170,7 @@ struct ArpBankResult {
     LoopBank::ArpEpochs scalarSerials{};
 };
 struct LoopFxSettings {
- EqSettings eq{};CompressorSettings compressor{};SignalChain chain{};DriveBank drives{};
+ EqSettings eq{};CompressorSettings compressor{};SignalChain chain{};DriveBank drives=defaultDriveBank();
  DelaySettings delay{};ReverbSettings reverb{};DuskSettings dusk{};ZigZSettings zigZ{};GrizSettings griz{};ArpRenderSettings arp{};
 };
 struct PreparedArpInspection {bool active=false;ArpModValues targets{};ArpState state{};std::uint64_t frame=0;};
@@ -240,10 +240,10 @@ public:
     // Same sole message owner for the coordinated B restore bank.
     bool enqueueReverbBank(ReverbBankRequest,std::uint64_t& transaction) noexcept;
     bool popReverbBank(ReverbBankResult&) noexcept;
-    void cancelReverbBank() noexcept;
+    void cancelReverbBank(unsigned track=LoopBank::trackCount) noexcept;
     bool enqueueDelayBank(DelayBankRequest,std::uint64_t& transaction) noexcept;
     bool popDelayBank(DelayBankResult&) noexcept;
-    void cancelDelayBank() noexcept;
+    void cancelDelayBank(unsigned track=LoopBank::trackCount) noexcept;
     bool enqueueEqBank(const std::array<EqSettings,LoopBank::trackCount>&,std::uint32_t firstRequest) noexcept;
     bool enqueueEffectsBank(const std::array<EqSettings,LoopBank::trackCount>&,
                             const std::array<CompressorSettings,LoopBank::trackCount>&,std::uint32_t firstRequest) noexcept;
@@ -262,7 +262,7 @@ public:
     bool zigZMidiEnabled() const noexcept {return generation()&&zigZMidiGeneration.load(std::memory_order_acquire)==generation();}
     void enableGrizMidi(bool on) noexcept {grizMidiGeneration.store(on?generation():0,std::memory_order_release);}
     bool grizMidiEnabled() const noexcept {return generation()&&grizMidiGeneration.load(std::memory_order_acquire)==generation();}
-    bool applyGrizMidi(unsigned,unsigned,unsigned) noexcept;
+    bool applyGrizMidi(unsigned,unsigned,unsigned) noexcept; // Audio owner only, like MIDI dispatch.
     void prepareEqBank(const std::array<EqSettings,LoopBank::trackCount>& settings) noexcept {
         for(unsigned i=0;i<settings.size();++i)(void)loops.setEqualizer(i,settings[i],eqAllParameters,0,0,false);
     } // Stopped prepare owner only; never a message-thread shortcut into audio.
@@ -290,9 +290,10 @@ public:
     // receipt excludes either kind of preparation. Commit occurs at beginBlock,
     // before ordinary FIFO commands, not as an ordered product restore command.
     bool enqueueArpBank(ArpBankRequest) noexcept;
-    bool enqueueLoopFxTransaction(unsigned track,const LoopFxSettings&,std::uint32_t request) noexcept;
+    // Sole message owner supplies a published snapshot, never reads LoopBank.
+    bool enqueueLoopFxTransaction(unsigned track,const LoopFxSettings&,std::uint32_t request,const EngineView& observed) noexcept;
     bool popArpBank(ArpBankResult&) noexcept;
-    void cancelArpBank() noexcept;
+    void cancelArpBank(unsigned track=LoopBank::trackCount) noexcept;
     PreparedArpInspection inspectPreparedArpAudioThread(unsigned track) noexcept;
     bool popExport(WavExport& output) noexcept;
     void cancelStutter(std::uint32_t track = LoopBank::trackCount) noexcept {
@@ -373,7 +374,10 @@ private:
     std::atomic<std::uint32_t> duskMidiGeneration{0};
     bool applyZigZMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> zigZMidiGeneration{0};
-    bool transactionOwnsTrack(unsigned track) const noexcept {const auto mask=coordinatedTransactionMask.load(std::memory_order_acquire);if(mask&&includesLoopTrack(mask,track))return true;return pendingArpBank.active&&includesLoopTrack(pendingArpBank.request.trackMask,track);}
+    static constexpr LoopTrackMask loopFxTransactionFlag=LoopTrackMask{1}<<31;
+    bool transactionOwnsTrack(unsigned track) const noexcept {return includesLoopTrack(coordinatedTransactionMask.load(std::memory_order_acquire),track);}
+    bool transactionBlocksEdit(unsigned track) const noexcept {const auto state=coordinatedTransactionMask.load(std::memory_order_acquire);return includesLoopTrack(state,track)&&!(state&loopFxTransactionFlag);}
+    void supersedeLoopFxEdit(unsigned track) noexcept;
     std::atomic<std::uint32_t> grizMidiGeneration{0};
     std::atomic<bool> coordinatedDuskBank{false};
     std::atomic<bool> coordinatedZigZBank{false};

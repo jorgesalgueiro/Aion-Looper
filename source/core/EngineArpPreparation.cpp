@@ -4,7 +4,9 @@
 namespace aion {
 bool Engine::enqueueArpPreparation(ArpPreparationRequest request) noexcept {
     if(request.edit||request.transaction||request.track>=LoopBank::trackCount||!request.requestId||!request.generation
-       ||request.generation!=generation()||transactionOwnsTrack(request.track)||outstandingArp[request.track]||!validArpModValues(request.values)||!validArpVoicing(request.voicing))return false;
+       ||request.generation!=generation()||transactionBlocksEdit(request.track)||outstandingArp[request.track]||!validArpModValues(request.values)||!validArpVoicing(request.voicing))return false;
+    if(!arpRequests->canPush())return false;
+    supersedeLoopFxEdit(request.track);
     request.cancellation=arpCancellations[request.track].load(std::memory_order_acquire);
     if(!arpRequests->push(request))return false;
     outstandingArp[request.track]=true;return true;
@@ -14,7 +16,7 @@ bool Engine::popArpPreparation(ArpPreparationResult& result) noexcept {
     outstandingArp[result.track]=false;return true;
 }
 void Engine::cancelArpPreparation(unsigned track) noexcept {
-    if(track<=LoopBank::trackCount)cancelArpBank();
+    if(track<=LoopBank::trackCount)cancelArpBank(track);
     if(track<LoopBank::trackCount)arpCancellations[track].fetch_add(1,std::memory_order_release);
     else if(track==LoopBank::trackCount)for(auto& revision:arpCancellations)revision.fetch_add(1,std::memory_order_release);
 }

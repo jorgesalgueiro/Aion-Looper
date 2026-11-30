@@ -17,7 +17,7 @@ bool Engine::popDelayBank(DelayBankResult& result) noexcept {
  if(!delayBankResults->pop(result))return false;
  outstandingDelayBank=false;return true;
 }
-void Engine::cancelDelayBank() noexcept {delayBankCancellation.fetch_add(1,std::memory_order_release);if(coordinatedDelayBank.load(std::memory_order_acquire))cancelArpBank();}
+void Engine::cancelDelayBank(unsigned track) noexcept {delayBankCancellation.fetch_add(1,std::memory_order_release);if(coordinatedDelayBank.load(std::memory_order_acquire))cancelArpBank(track);}
 void Engine::finishDelayBank(DelayEditStatus status) noexcept {
  auto& p=*pendingDelayBank;
  if(!p.finished){

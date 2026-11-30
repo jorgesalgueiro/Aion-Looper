@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Engine.h"
 namespace aion {
-bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& settings,std::uint32_t request) noexcept {
- if(track>=LoopBank::trackCount||!request||!generation())return false;
+bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& settings,std::uint32_t request,const EngineView& observed) noexcept {
+ if(track>=LoopBank::trackCount||!request||!observed.generation||observed.generation!=generation())return false;
  if(!validEqSettings(settings.eq)||!validCompressorSettings(settings.compressor)||!validSignalChain(settings.chain)||!validDriveBank(settings.drives)||
     !validDelaySettings(settings.delay)||!validReverbSettings(settings.reverb)||!validDuskSettings(settings.dusk)||!validZigZSettings(settings.zigZ)||!validGrizSettings(settings.griz)||!validArpRenderSettings(settings.arp))return false;
- const auto view=loops.trackView(track);if(request==UINT32_MAX)return false;
- ArpBankRequest r;r.requestId=request;r.generation=generation();r.trackMask=singleLoopTrack(track);r.restoreEffects=true;
+ const auto& view=observed.tracks[track];if(request==UINT32_MAX)return false;
+ ArpBankRequest r;r.requestId=request;r.generation=observed.generation;r.trackMask=singleLoopTrack(track);r.restoreEffects=true;
  r.settings[track]=settings.arp;r.clearEpochs[track]=view.clearEpoch;r.settingsRevisions[track]=view.arpSettingsRevision;
  auto& fx=r.effects;fx.equalizers[track]=settings.eq;fx.compressors[track]=settings.compressor;fx.chains[track]=settings.chain;fx.drives[track]=settings.drives;
  fx.delays[track]=settings.delay;fx.delayRevisions[track]=view.delaySettingsRevision;fx.restoreDelays=true;
@@ -14,11 +14,12 @@ bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& setti
  fx.dusks[track]=settings.dusk;fx.duskRevisions[track]=view.duskSettingsRevision;fx.restoreDusks=true;
  fx.zigZs[track]=settings.zigZ;fx.zigZRevisions[track]=view.zigZSettingsRevision;fx.restoreZigZs=true;
  fx.grizs[track]=settings.griz;fx.grizRevisions[track]=view.grizSettingsRevision;fx.restoreGrizs=true;
- fx.restoreMask=r.trackMask;fx.scalarFence=true;fx.scalarSerials[track]=loops.fxSerial(track);
+ fx.restoreMask=r.trackMask;fx.scalarFence=true;fx.scalarSerials[track]=view.fxScalarSerial;
  return enqueueArpBank(r);
 }
 bool Engine::enqueueArpBank(ArpBankRequest request) noexcept {
  if(outstandingArpBank||!request.requestId||!request.generation||request.generation!=generation()||!validLoopTrackMask(request.trackMask))return false;
+ if(request.tempoOnly&&request.trackMask!=allLoopTracks)return false;
  if((request.tempoOnly&&request.restoreEffects)||(request.restoreEffects&&!LoopBank::validEffectsBank(request.effects,request.trackMask)))return false;
  const bool delays=request.restoreEffects&&request.effects.restoreDelays;
  if(delays){if(outstandingDelayBank)return false;for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(request.trackMask,id)&&outstandingDelay[id])return false;}
@@ -26,7 +27,7 @@ bool Engine::enqueueArpBank(ArpBankRequest request) noexcept {
  if(reverbs){if(outstandingReverbBank)return false;for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(request.trackMask,id)&&outstandingReverb[id])return false;}
  for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(request.trackMask,id)&&(outstandingArp[id]||!validArpRenderSettings(request.settings[id])))return false;
  request.cancellation=arpBankCancellation.load(std::memory_order_acquire);
- coordinatedTransactionMask.store(request.trackMask,std::memory_order_release);
+ coordinatedTransactionMask.store(request.trackMask|(request.restoreEffects&&request.effects.scalarFence?loopFxTransactionFlag:0),std::memory_order_release);
  coordinatedDelayBank.store(delays,std::memory_order_release);
  coordinatedReverbBank.store(reverbs,std::memory_order_release);
  coordinatedDuskBank.store(request.restoreEffects&&request.effects.restoreDusks,std::memory_order_release);
@@ -39,7 +40,11 @@ bool Engine::popArpBank(ArpBankResult& result) noexcept {
  if(!arpBankResults->pop(result))return false;
  outstandingArpBank=false;coordinatedTransactionMask.store(0,std::memory_order_release);coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
 }
-void Engine::cancelArpBank() noexcept {arpBankCancellation.fetch_add(1,std::memory_order_release);}
+void Engine::cancelArpBank(unsigned track) noexcept {if(track==LoopBank::trackCount||transactionOwnsTrack(track))arpBankCancellation.fetch_add(1,std::memory_order_release);}
+void Engine::supersedeLoopFxEdit(unsigned track) noexcept {
+ const auto state=coordinatedTransactionMask.load(std::memory_order_acquire);
+ if(includesLoopTrack(state,track)&&(state&loopFxTransactionFlag))cancelArpBank(track);
+}
 void Engine::finishArpBank(ArpPreparationStatus status) noexcept {
  // Exactly one admitted transaction owns the sole result slot until read.
  // No new bank or per-track preparation can be admitted in that interval.
@@ -53,7 +58,7 @@ void Engine::finishArpBank(ArpPreparationStatus status) noexcept {
   completion.includesDusks=r.restoreEffects&&r.effects.restoreDusks;
   completion.includesZigZs=r.restoreEffects&&r.effects.restoreZigZs;
   completion.includesGrizs=r.restoreEffects&&r.effects.restoreGrizs;
-  completion.trackMask=r.trackMask;for(unsigned id=0;id<LoopBank::trackCount;++id)completion.scalarSerials[id]=r.effects.scalarSerials[id];
+  completion.trackMask=r.trackMask;for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id))completion.scalarSerials[id]=loops.fxSerial(id);
   for(unsigned id=0;id<LoopBank::trackCount;++id)completion.duskSettingsRevisions[id]=loops.trackView(id).duskSettingsRevision;
   for(unsigned id=0;id<LoopBank::trackCount;++id)completion.zigZSettingsRevisions[id]=loops.trackView(id).zigZSettingsRevision;
   for(unsigned id=0;id<LoopBank::trackCount;++id)completion.grizSettingsRevisions[id]=loops.trackView(id).grizSettingsRevision;

@@ -6,7 +6,7 @@ namespace aion {
 bool Engine::applyReverbMidi(unsigned track,unsigned slider,unsigned cc) noexcept {
  if(track>=LoopBank::trackCount||slider>=reverbMidiControls.size()||cc>127||!generation()
   ||reverbMidiGeneration.load(std::memory_order_acquire)!=generation()
-  ||transactionOwnsTrack(track)||pendingReverbBank->active
+  ||transactionBlocksEdit(track)||pendingReverbBank->active
   ||(*pendingReverb)[track].active||!reverbMidiResults->canPush())return false;
  const auto old=loops.trackView(track);
  // Machine exposes all six plate controls live; targets 153..158 map by position.
@@ -21,8 +21,10 @@ bool Engine::applyReverbMidi(unsigned track,unsigned slider,unsigned cc) noexcep
  // the impulse transaction and its normal receipt owns adoption.
  if(parameter==2||parameter==3){
   if(!reverbMidiShapeRequests->canPush())return false;
-  return reverbMidiShapeRequests->push({track,parameter,value,generation(),old.clearEpoch,old.reverbSettingsRevision,
+  const bool accepted=reverbMidiShapeRequests->push({track,parameter,value,generation(),old.clearEpoch,old.reverbSettingsRevision,
    reverbCancellations[track].load(std::memory_order_acquire),midiCancellation.load(std::memory_order_acquire),reverbShapeIntents[track].load(std::memory_order_acquire)});
+  if(accepted)supersedeLoopFxEdit(track);
+  return accepted;
  }
  auto settings=old.reverb;
  if(!setReverbControl(settings,parameter,value)||!loops.setReverb(track,settings,old.clearEpoch,old.reverbSettingsRevision,old.reverbRequest,true))return false;
@@ -32,9 +34,10 @@ bool Engine::enqueueReverbEdit(LoopCommand command,std::uint64_t& transaction) n
  if(command.action!=LoopAction::reverb||command.track>=LoopBank::trackCount||!command.requestId
   ||!command.generation||command.generation!=generation()||command.arpTransaction||command.delayTransaction
   ||command.reverbTransaction||!validReverbSettings(command.reverb)||command.reverbSettingsRevision==UINT64_MAX
-  ||coordinatedReverbBank.load(std::memory_order_acquire)
+  ||transactionBlocksEdit(command.track)
   ||outstandingReverb[command.track]||outstandingReverbBank||nextReverbTransaction==UINT64_MAX)return false;
  if(!reverbRequests->canPush()||!loopCommands->canPush())return false;
+ supersedeLoopFxEdit(command.track);
  command.reverbTransaction=nextReverbTransaction+1;
  ReverbEditRequest request{command.track,command.requestId,command.generation,command.reverbClearEpoch,
   command.reverbSettingsRevision,command.reverbTransaction,reverbCancellations[command.track].load(std::memory_order_acquire)};
@@ -49,7 +52,7 @@ bool Engine::popReverbEdit(ReverbEditResult& result) noexcept {
  outstandingReverb[result.track]=false;return true;
 }
 void Engine::cancelReverbEdit(unsigned track) noexcept {
- if(track<=LoopBank::trackCount)cancelReverbBank();
+ if(track<=LoopBank::trackCount)cancelReverbBank(track);
  if(track<LoopBank::trackCount)reverbCancellations[track].fetch_add(1,std::memory_order_release);
  else if(track==LoopBank::trackCount)for(auto& serial:reverbCancellations)serial.fetch_add(1,std::memory_order_release);
 }

@@ -5,6 +5,9 @@
 #include <iostream>
 #include <thread>
 static void check(bool ok,const char* why){if(!ok){std::cerr<<why<<'\n';std::exit(1);}}
+static bool admit(aion::Engine& e,unsigned track,const aion::LoopFxSettings& s,unsigned request){
+ static aion::EngineView published;while(e.popView(published)){};return e.enqueueLoopFxTransaction(track,s,request,published);
+}
 static void seed(aion::Engine& e,unsigned block,double rate){
  e.prepare(rate,16384);e.setMonitoring(false);e.setAutoPlay(false);
  check(e.enqueue({0,1})&&e.enqueueLoop({aion::LoopAction::record,0,1,e.generation()}),"seed capture");
@@ -27,30 +30,30 @@ static aion::LoopFxSettings candidate(){
 static bool drain(aion::Engine& e,unsigned block,aion::ArpBankResult& result){std::array<float,128> l{},r{};float* audio[]{l.data(),r.data()};for(unsigned n=0;n<8000;++n){e.process(audio,2,block);if(e.popArpBank(result))return true;std::this_thread::sleep_for(std::chrono::milliseconds(1));}return false;}
 static void supersede(unsigned block,double rate){
  aion::Engine e;seed(e,block,rate);const auto before=e.inspectAudioThread(0).track;const auto s=candidate();
- check(e.enqueueLoopFxTransaction(0,s,40),"supersede transaction");aion::LoopCommand edit{aion::LoopAction::signalChain,0,41,e.generation()};edit.signalChain=aion::normalizedSignalChain("CQ");check(e.enqueueLoop(edit),"target scalar edit");
+ check(admit(e,0,s,40),"supersede transaction");aion::LoopCommand edit{aion::LoopAction::signalChain,0,41,e.generation()};edit.signalChain=aion::normalizedSignalChain("CQ");check(e.enqueueLoop(edit),"target scalar edit");
  aion::ArpBankResult r{};check(drain(e,block,r),"supersede terminal");check(r.status==aion::ArpPreparationStatus::cancelled||r.status==aion::ArpPreparationStatus::stale,"target edit supersedes transaction");const auto after=e.inspectAudioThread(0).track;check(after.signalChain.text()=="CQ"&&after.equalizer==before.equalizer&&after.compressor==before.compressor,"newer target intent wins, old transaction rejected");
  std::cout<<"PASS single-track FX transaction target supersession "<<rate<<" / "<<block<<'\n';
 }
 static void aba(unsigned block,double rate){
  aion::Engine e;seed(e,block,rate);const auto before=e.inspectAudioThread(0).track;const auto s=candidate();
- check(e.enqueueLoopFxTransaction(0,s,50),"ABA transaction");aion::LoopCommand a{aion::LoopAction::signalChain,0,51,e.generation()};a.signalChain=aion::normalizedSignalChain("CQ");check(e.enqueueLoop(a),"ABA edit A");aion::LoopCommand b{aion::LoopAction::signalChain,0,52,e.generation()};b.signalChain=before.signalChain;check(e.enqueueLoop(b),"ABA edit B");
+ check(admit(e,0,s,50),"ABA transaction");aion::LoopCommand a{aion::LoopAction::signalChain,0,51,e.generation()};a.signalChain=aion::normalizedSignalChain("CQ");check(e.enqueueLoop(a),"ABA edit A");aion::LoopCommand b{aion::LoopAction::signalChain,0,52,e.generation()};b.signalChain=before.signalChain;check(e.enqueueLoop(b),"ABA edit B");
  aion::ArpBankResult r{};check(drain(e,block,r),"ABA terminal");check(r.status==aion::ArpPreparationStatus::cancelled||r.status==aion::ArpPreparationStatus::stale,"ABA supersedes despite restored value");check(e.inspectAudioThread(0).track.signalChain==before.signalChain&&sameFx(e.inspectAudioThread(0).track,before),"ABA leaves original settings");
  std::cout<<"PASS single-track FX transaction ABA supersession "<<rate<<" / "<<block<<'\n';
 }
 static void targetDelete(unsigned block,double rate){
- aion::Engine e;seed(e,block,rate);const auto s=candidate();check(e.enqueueLoopFxTransaction(0,s,60),"delete transaction");check(e.enqueueLoop({aion::LoopAction::clear,0,61,e.generation()}),"target DEL");
+ aion::Engine e;seed(e,block,rate);const auto s=candidate();check(admit(e,0,s,60),"delete transaction");check(e.enqueueLoop({aion::LoopAction::clear,0,61,e.generation()}),"target DEL");
  aion::ArpBankResult r{};check(drain(e,block,r),"delete terminal");const auto v=e.inspectAudioThread(0).track;check((r.status==aion::ArpPreparationStatus::cancelled||r.status==aion::ArpPreparationStatus::stale)&&v.state==aion::LoopState::empty&&v.signalChain==aion::SignalChain{},"DEL cancels transaction and keeps deletion");
  std::cout<<"PASS single-track FX transaction target DEL "<<rate<<" / "<<block<<'\n';
 }
 static void cancelBeforeBoundary(unsigned block,double rate){
- aion::Engine e;seed(e,block,rate);const auto before=e.inspectAudioThread(0).track;const auto s=candidate();check(e.enqueueLoopFxTransaction(0,s,70),"cancel transaction");e.cancelArpBank();
+ aion::Engine e;seed(e,block,rate);const auto before=e.inspectAudioThread(0).track;const auto s=candidate();check(admit(e,0,s,70),"cancel transaction");e.cancelArpBank();
  aion::ArpBankResult r{};check(drain(e,block,r),"cancel terminal");check(r.status==aion::ArpPreparationStatus::cancelled&&sameFx(e.inspectAudioThread(0).track,before),"cancel before boundary preserves old state");
  std::cout<<"PASS single-track FX transaction cancellation "<<rate<<" / "<<block<<'\n';
 }
 static void success(unsigned block,double rate){
  aion::Engine e;seed(e,block,rate);
  const auto before=e.inspectAudioThread(0).track;const auto otherBefore=e.inspectAudioThread(1).track;
- const auto s=candidate();const std::uint32_t req=10;check(e.enqueueLoopFxTransaction(0,s,req),"transaction admitted");check(sameFx(e.inspectAudioThread(0).track,before),"pre-boundary state unchanged");
+ const auto s=candidate();const std::uint32_t req=10;check(admit(e,0,s,req),"transaction admitted");check(sameFx(e.inspectAudioThread(0).track,before),"pre-boundary state unchanged");
  aion::ArpBankResult result{};bool got=false;std::array<float,128> l{},r{};float* audio[]{l.data(),r.data()};
  for(unsigned n=0;n<8000&&!got;++n){e.process(audio,2,block);got=e.popArpBank(result);if(!got)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
  check(got&&result.requestId==req&&result.status==aion::ArpPreparationStatus::ready,"transaction ready");check(result.trackMask==aion::singleLoopTrack(0)&&!(result.trackMask&aion::singleLoopTrack(1)),"receipt identifies only target track");
@@ -62,12 +65,12 @@ static void success(unsigned block,double rate){
 }
 static void atomicReject(unsigned block,double rate){
  aion::Engine e;seed(e,block,rate);const auto before=e.inspectAudioThread(0).track;
- auto bad=candidate();bad.chain.size=14;check(!e.enqueueLoopFxTransaction(0,bad,20),"invalid chain rejected");check(sameFx(e.inspectAudioThread(0).track,before),"invalid admission leaves state");
- bad=candidate();bad.eq.values[0]=-1;check(!e.enqueueLoopFxTransaction(0,bad,21),"invalid eq rejected");check(sameFx(e.inspectAudioThread(0).track,before),"invalid eq leaves state");
+ auto bad=candidate();bad.chain.size=14;check(!admit(e,0,bad,20),"invalid chain rejected");check(sameFx(e.inspectAudioThread(0).track,before),"invalid admission leaves state");
+ bad=candidate();bad.eq.values[0]=-1;check(!admit(e,0,bad,21),"invalid eq rejected");check(sameFx(e.inspectAudioThread(0).track,before),"invalid eq leaves state");
  std::cout<<"PASS single-track FX transaction atomic admission "<<rate<<" / "<<block<<'\n';
 }
 static void nonmemberEditDuringStaging(unsigned block,double rate){
- aion::Engine e;seed(e,block,rate);const auto s=candidate();check(e.enqueueLoopFxTransaction(0,s,30),"staging transaction");e.enableGrizMidi(true);check(e.applyGrizMidi(1,0,100),"nonmember G MIDI during staging");
+ aion::Engine e;seed(e,block,rate);const auto s=candidate();check(admit(e,0,s,30),"staging transaction");e.enableGrizMidi(true);check(e.applyGrizMidi(1,0,100),"nonmember G MIDI during staging");
  aion::LoopCommand other{aion::LoopAction::signalChain,1,31,e.generation()};other.signalChain=aion::normalizedSignalChain("CQ");check(e.enqueueLoop(other),"nonmember edit admitted");
  aion::ArpBankResult result{};bool got=false;std::array<float,128> l{},r{};float* audio[]{l.data(),r.data()};
  for(unsigned n=0;n<8000&&!got;++n){e.process(audio,2,block);got=e.popArpBank(result);if(!got)std::this_thread::sleep_for(std::chrono::milliseconds(1));}

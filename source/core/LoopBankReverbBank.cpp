@@ -12,7 +12,8 @@ bool LoopBank::requestReverbBank(const ReverbBank& settings,const ReverbEpochs& 
  pending.request=request;pending.transaction=transaction;pending.active=true;
  bankReverbResult={request,transaction,ReverbBankStatus::pending};return true;
 }
-void LoopBank::cancelReverbBank() noexcept {
+void LoopBank::cancelReverbBank(unsigned track) noexcept {
+ if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs)cancelArpBank(track);
  if(!pendingReverbBank->active)return;
  reverbStorage->cancelBank();
  bankReverbResult={pendingReverbBank->request,pendingReverbBank->transaction,ReverbBankStatus::cancelled};

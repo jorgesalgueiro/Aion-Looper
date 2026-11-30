@@ -3,7 +3,7 @@
 #include <cmath>
 namespace aion {
 bool Engine::applyArpMidi(unsigned track,unsigned slider,unsigned cc) noexcept {
- if(track>=LoopBank::trackCount||slider>=arpMidiControls.size()||cc>127||transactionOwnsTrack(track)||pendingArp[track].active||!arpMidiResults->canPush())return false;
+ if(track>=LoopBank::trackCount||slider>=arpMidiControls.size()||cc>127||transactionBlocksEdit(track)||pendingArp[track].active||!arpMidiResults->canPush())return false;
  const auto old=loops.trackView(track);const auto parameter=arpMidiControls[slider];const double value=arpMidiValue(slider,cc),bpm=loops.syncView().settings.bpm;
  auto settings=old.arp;const auto render=arpControls[parameter].renderIndex;
  settings.values[render]=static_cast<float>(parameter==1?value/11.1:value);settings.values[6]=static_cast<float>(std::clamp(bpm,30.,300.));
@@ -15,9 +15,10 @@ bool Engine::applyArpMidi(unsigned track,unsigned slider,unsigned cc) noexcept {
 }
 bool Engine::enqueueArpEdit(LoopCommand command,std::uint64_t& transaction) noexcept {
  if(command.action!=LoopAction::arpDelay||command.track>=LoopBank::trackCount||!command.requestId||!command.generation||command.generation!=generation()
-    ||transactionOwnsTrack(command.track)||outstandingArp[command.track]||nextArpTransaction==UINT64_MAX||!std::isfinite(command.value)
+    ||transactionBlocksEdit(command.track)||outstandingArp[command.track]||nextArpTransaction==UINT64_MAX||!std::isfinite(command.value)
     ||!validArpRenderSettings(command.arp)||(command.arpMask&~arpAllParameters)||(command.arpPreset&&command.arpMask!=arpAllParameters))return false;
  if(!arpRequests->canPush()||!loopCommands->canPush())return false;
+ supersedeLoopFxEdit(command.track);
  command.arpTransaction=nextArpTransaction+1;
  ArpPreparationRequest request;request.track=command.track;request.requestId=command.requestId;request.generation=command.generation;
  request.seed=command.arp.seed;request.values=command.arp.values;request.clearEpoch=command.arpClearEpoch;request.settingsRevision=command.arpSettingsRevision;request.voicing=command.arp.voicing;

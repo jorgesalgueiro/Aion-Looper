@@ -12,8 +12,8 @@ bool LoopBank::requestDelayBank(const DelayBank& settings,const DelayEpochs& epo
  pending.request=request;pending.transaction=transaction;pending.active=true;
  bankDelayResult={request,transaction,DelayBankStatus::pending};return true;
 }
-void LoopBank::cancelDelayBank() noexcept {
- if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays)cancelArpBank();
+void LoopBank::cancelDelayBank(unsigned track) noexcept {
+ if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays)cancelArpBank(track);
  if(!pendingDelayBank->active)return;
  delayStorage->cancelBank();bankDelayResult={pendingDelayBank->request,pendingDelayBank->transaction,DelayBankStatus::cancelled};
  pendingDelayBank->active=false;

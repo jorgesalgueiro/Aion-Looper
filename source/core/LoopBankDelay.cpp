@@ -10,7 +10,7 @@ bool LoopBank::requestDelay(unsigned id,const DelaySettings& settings,std::uint6
 void LoopBank::cancelDelay(unsigned id) noexcept {
  if(id>=trackCount)return;
  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays&&includesLoopTrack(pendingArpBank.trackMask,id))cancelArpBank();
- cancelDelayBank();
+ cancelDelayBank(id);
  delayStorage->cancel(id);pendingDelays[id]={};
 }
 bool LoopBank::setDelay(unsigned id,const DelaySettings& settings,std::uint64_t epoch,std::uint64_t revision,std::uint32_t request,bool midi) noexcept {

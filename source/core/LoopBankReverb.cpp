@@ -9,7 +9,7 @@ bool LoopBank::requestReverb(unsigned id,const ReverbSettings& settings,std::uin
 }
 void LoopBank::cancelReverb(unsigned id) noexcept {
  if(id>=trackCount)return;
- cancelReverbBank();
+ cancelReverbBank(id);
  reverbStorage->cancel(id);pendingReverbs[id]={};
 }
 bool LoopBank::setReverb(unsigned id,const ReverbSettings& settings,std::uint64_t epoch,std::uint64_t revision,std::uint32_t request,bool midi) noexcept {

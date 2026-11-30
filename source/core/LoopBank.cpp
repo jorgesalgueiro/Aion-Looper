@@ -441,7 +441,7 @@ void LoopBank::cancelArmed(Track& track) noexcept {
     track.info.dusk=dusk;track.info.duskSettingsRevision=duskRevision;track.info.duskRequest=duskRequest;
 }
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
-    cancelArpBank();
+    cancelArpBank(static_cast<unsigned>(&track-tracks.data()));
     (*equalizers)[static_cast<unsigned>(&track-tracks.data())]={};
     (*compressors)[static_cast<unsigned>(&track-tracks.data())]={};
     (*drives)[static_cast<unsigned>(&track-tracks.data())]={};
@@ -1252,7 +1252,7 @@ bool LoopBank::copyWaveform(std::uint32_t id,std::uint64_t expected,std::array<f
 std::array<LoopView,LoopBank::trackCount> LoopBank::view() const noexcept {
     std::array<LoopView,trackCount> views{};
     for(std::uint32_t i=0;i<trackCount;++i){views[i]=tracks[i].info;views[i].waveformId=tracks[i].clip?tracks[i].clip->waveformId:0;views[i].solo=soloTrack==static_cast<int>(i);views[i].effectiveRate=static_cast<float>(tracks[i].phaseRate);
-        views[i].clearEpoch=tracks[i].clearEpoch;views[i].sourceRevision=tracks[i].sourceRevision;views[i].scheduledFrame=tracks[i].startAt?tracks[i].startAt:tracks[i].endAt;
+        views[i].clearEpoch=tracks[i].clearEpoch;views[i].sourceRevision=tracks[i].sourceRevision;views[i].fxScalarSerial=fxSerials[i];views[i].scheduledFrame=tracks[i].startAt?tracks[i].startAt:tracks[i].endAt;
         const auto& t=tracks[i];auto& v=views[i];v.queuedSourceReady=hasPreparedQueuedSource(t);
         v.delayTransitioning=delayStorage->view(i).transitioning;
         v.reverbTransitioning=reverbStorage->view(i).transitioning;

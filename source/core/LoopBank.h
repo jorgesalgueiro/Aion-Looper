@@ -77,6 +77,7 @@ struct LoopView {
     GrizSettings griz{};
     std::uint64_t grizSettingsRevision=0;
     std::uint32_t grizRequest=0;
+    std::uint64_t fxScalarSerial=0; // Published Q/C/chain/drive ABA fence.
 };
 // Audio owns capture blocks/state; the worker borrows pinned takes and owns immutable clips.
 // Capture storage is allocated in prepare; clip allocation/deletion stays off the callback.
@@ -130,14 +131,14 @@ public:
     enum class ReverbBankStatus {none,pending,ready,failed,cancelled};
     struct ReverbBankResult {std::uint32_t request=0;std::uint64_t transaction=0;ReverbBankStatus status=ReverbBankStatus::none;};
     bool requestReverbBank(const ReverbBank&,const ReverbEpochs&,const ReverbEpochs&,std::uint32_t request,std::uint64_t transaction) noexcept;
-    void cancelReverbBank() noexcept;
+    void cancelReverbBank(unsigned track=trackCount) noexcept;
     ReverbBankResult reverbBankResult() const noexcept {return bankReverbResult;}
     using DelayBank=DelayStorage::Bank;
     using DelayEpochs=std::array<std::uint64_t,trackCount>;
     enum class DelayBankStatus {none,pending,ready,failed,cancelled};
     struct DelayBankResult {std::uint32_t request=0;std::uint64_t transaction=0;DelayBankStatus status=DelayBankStatus::none;};
     bool requestDelayBank(const DelayBank&,const DelayEpochs&,const DelayEpochs&,std::uint32_t request,std::uint64_t transaction) noexcept;
-    void cancelDelayBank() noexcept;
+    void cancelDelayBank(unsigned track=trackCount) noexcept;
     DelayBankResult delayBankResult() const noexcept {return bankDelayResult;}
     void resetDrives(unsigned)noexcept;
     using DriveBanks=std::array<DriveBank,trackCount>;
@@ -146,7 +147,7 @@ public:
     // remain disabled until product-level connected acceptance.
     bool requestArpStorage(unsigned id,const ArpModValues&,std::uint32_t seed,std::uint64_t clearEpoch,
                            bool activate=false,std::uint64_t settingsRevision=0,std::uint32_t request=0,ArpVoicing=ArpVoicing::original) noexcept;
-    void cancelArpStorage(unsigned id) noexcept {if(id<trackCount){cancelArpBank();arpStorage->cancel(id);pendingArpSettings[id]={};}}
+    void cancelArpStorage(unsigned id) noexcept {if(id<trackCount){cancelArpBank(id);arpStorage->cancel(id);pendingArpSettings[id]={};}}
     bool setArp(unsigned id,const ArpRenderSettings&,std::uint32_t mask,std::uint32_t request,
                 std::uint64_t clearEpoch,std::uint64_t settingsRevision,bool preset=false) noexcept;
     using ArpBank=ArpDelayStorage::Bank;
@@ -182,7 +183,7 @@ public:
     bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr,LoopTrackMask tracks=allLoopTracks) noexcept;
     std::uint64_t fxSerial(unsigned id) const noexcept {return id<trackCount?fxSerials[id]:UINT64_MAX;}
     bool applyArpTempoBank(const ArpBank&,const ArpEpochs&,const ArpEpochs&,std::uint32_t request) noexcept;
-    void cancelArpBank() noexcept;
+    void cancelArpBank(unsigned track=trackCount) noexcept;
     ArpBankResult arpBankResult() const noexcept {return bankArpResult;}
     ArpDelayStorage::View arpStorageView(unsigned id) const noexcept {return arpStorage->view(id);}
     ArpDelayGraph* preparedArp(unsigned id) noexcept {return arpStorage->graph(id);} // audio-local borrow
@@ -268,7 +269,7 @@ public:
     bool meterGraphCurrent(std::uint32_t generation,unsigned id,std::uint32_t ticket) const noexcept {return meterGraphEvents->owns(generation,id,ticket);}
     std::uint32_t meterGraphTicket(unsigned id) const noexcept {return id<trackCount?meterGraphTickets[id]:0;}
     std::uint64_t meterGraphFrame(unsigned id) const noexcept {return id<trackCount?meterGraphFrames[id]:0;}
-    LoopView trackView(std::uint32_t id) const noexcept {if(id>=trackCount)return {};auto v=tracks[id].info;v.clearEpoch=tracks[id].clearEpoch;v.sourceRevision=tracks[id].sourceRevision;v.waveformId=tracks[id].clip?tracks[id].clip->waveformId:0;v.delayTransitioning=delayStorage->view(id).transitioning;v.reverbTransitioning=reverbStorage->view(id).transitioning;return v;}
+    LoopView trackView(std::uint32_t id) const noexcept {if(id>=trackCount)return {};auto v=tracks[id].info;v.fxScalarSerial=fxSerials[id];v.clearEpoch=tracks[id].clearEpoch;v.sourceRevision=tracks[id].sourceRevision;v.waveformId=tracks[id].clip?tracks[id].clip->waveformId:0;v.delayTransitioning=delayStorage->view(id).transitioning;v.reverbTransitioning=reverbStorage->view(id).transitioning;return v;}
     std::uint32_t capacity() const noexcept { return totalBlocks * blockFrames; }
     std::uint32_t available() const noexcept;
     int nextUndo() const noexcept { return undoSize?undoOrder[undoSize-1]:-1; }
