@@ -149,6 +149,60 @@ Remaining D2: 21-entry catalog extraction/mapping, factory name rule, Processor
 command/snapshot, native FULL PRESET GUI/CLI, pending saved intent, and actual
 WebView2/CLI acceptance. D1 is not end-to-end FULL PRESET delivery.
 
+
+## D2a: factory catalog and pure native compiler
+
+Baseline `cd657a6` (independent D1 audit + 59c5119/ecc4412 repairs retained). This
+slice is data/compiler only: it does not enable the product selector, Processor
+command, state/name application, GUI or CLI. The audited D1 transaction is not
+modified.
+
+Native API:
+
+- `source/core/FullPresetCatalog.h/.cpp` exposes the immutable 21-entry catalog
+  and a deterministic, allocation-free `compileFullPreset(name, bpm, seed)`.
+- `source/core/FullPresetCatalogData.inc` is generated from the unchanged
+  reference by `tests/FullPresetCatalogReference.cjs`; it stores each exact merged
+  `active`/parameter object, compact raw JSON, canonical chain, active mask and
+  typed name/value fields. It is reference-derived AGPL data, not runtime JS.
+- `FullPresetCompileResult` returns `ready`, `needsDecision` or `invalid`, a
+  `LoopFxSettings` candidate, and a stable reason. A caller must never apply a
+  non-ready candidate. `shouldReplaceLoopName` encodes the exact reference rule
+  (empty or leading `Loop `).
+
+Mapping/decision table:
+
+| Category | Decision |
+| --- | --- |
+| 21 names/order/chains/active flags | Exact; no Harmony; no factory entry selects both B and V |
+| Init / Clean | `ready`; all effects disabled |
+| EQ, compressor, T/O/F, A, D, K, Z, G | Mapped by control name, then native validation; 16 entries lossless |
+| Convolution B | `room` maps to the native room enum; volume/mix/duration/decay/damp/predelay map by name |
+| Machine V | Decay/mix/lowCut/predelay map to plate controls; `feedback`, `warp`, `highCut` are explicit `needsDecision` (Ambient Wash) |
+| Arp Delay | Source controls map to `ArpSettings`, then `compileArpSettings(bpm,seed)` |
+| Guitar (Noise), Lo-Fi Tape, Drone (Deep Space) | `needsDecision` because active Griz includes browser `grainSize`/`density`/`spread` with no native control |
+| Inactive effects | Exact source values retained in raw catalog; not applied |
+| Harmony | Absent from every factory entry; compiler rejects an unexpected active H |
+| Empty/custom names | Empty or `Loop ` prefix may be replaced; other names preserved |
+
+Counts: **21 catalog entries; 16 ready; 4 explicit decisions; 0 invalid.**
+The four decisions are not silently approximated or dropped fields. D2b must
+decide whether to implement the missing native controls or keep those entries
+unavailable.
+
+Verification:
+
+- `full_preset_catalog_contract` checks count/order, canonical chains, raw data,
+  no H/no dual reverb, exact 16/4 classification, mapped Voice/Pulse/Pad values,
+  invalid names/BPM/seed and name boundaries.
+- `js_full_preset_catalog_reference` independently extracts the unchanged JS and
+  compares all 21 merged raw records, chains and active masks to the native dump.
+- Windows build/CTest: 2/2 pass. Linux/sanitizer results recorded after sync.
+
+Remaining D2b: resolve the four decisions, connect catalog/compile results through
+the audited per-track transaction and native state/name owners, then GUI/CLI and
+real WebView2 acceptance. Product FULL PRESET remains disabled.
+
 Only after D1 and that field-by-field fixture: one native catalog/command owner,
 original FULL PRESET control in place, running-Standalone CLI, pending intent
 save/restore, coherent metadata and exact receipts. Retain existing IDs/state
