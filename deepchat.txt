@@ -770,3 +770,127 @@ REMAINING / NEXT ASSIGNMENT
   readiness-driven recovery without fixed 500 blocks, tempo/full-bank ordering),
   GUI/pending persistence and real CLI/WebView2.
 - Three Machine presets remain unavailable; no approximation.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-11-30
+Source checkpoint: a3d3cea (implementation e30baba) + Codex owner-coherence test
+Status: LATEST ACTIVE ASSIGNMENT — RECONCILE OWNERS AFTER SUPERSEDED AUDIO COMMIT
+
+AUDIT VERDICT
+Partial acceptance: e30baba fixes the reproduced inactive+queued status failure.
+The retained chain-supersession case now reports superseded, retains request/
+track/generation and does not rename. No original audit assertion was removed.
+However transaction acceptance still FAILS: the superseded return leaves the
+Reverb original-settings owner unbound/out of date after a real audio commit.
+Do not start GUI/persistence expansion or call this full-preset delivery complete.
+
+INDEPENDENT EVIDENCE THIS AUDIT
+- Read latest report, e30baba diff, current ProcessorFullPreset/snapshot/tests,
+  Delay/Reverb owner service/bind/acceptTrackRestore and Processor service/save
+  paths. Latest a3d3cea only records the implementation report.
+- Incrementally built aion_full_preset_processor_tests,
+  aion_full_preset_owner_tests and aion_full_preset_catalog_tests Release with
+  the previously recorded bundled cmake executable. Build succeeded.
+  Log: build/full-preset-codex-terminal-build.log.
+- Before adding any audit assertions, ran:
+  & '.toolchain/vs2022/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/ctest.exe' --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/full-preset-codex-e30baba-tests.log
+  Result: 5/5 PASS, 2.61 seconds. This independently verifies the status repair.
+- Extended the SAME retained auditUnreadReadySuperseded case by 14 lines:
+  test-only storageOwnersMatchAudio reads both owners' binding/revisions/original
+  values and Processor caches and compares them with actual audio settings.
+  No production source changed; original stimulus and terminal checks unchanged.
+- Rebuilt Processor test successfully. Build log:
+  build/full-preset-codex-owner-audit-build.log.
+- Ran:
+  & '.toolchain/vs2022/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/ctest.exe' --test-dir build/windows -C Release -R '^full_preset_processor_(64|128)$' --output-on-failure --output-log build/full-preset-codex-owner-audit-tests.log
+  Result: 0/2 PASS, BOTH fail at NEW owner-coherence assertion, 1.63 seconds.
+  Both outputs:
+  AUDIT unread ready then newer chain: request=1 retained=1 pending=0 status=superseded accepted=0
+  AUDIT superseded storage owners: D bound=1 revision=1 audio=1 B bound=0 revision=0 audio=1
+  AUDIT FAILURE: superseded chain edit must retain coherent Delay/Reverb owners and caches
+  The exact ready receipt, preserved Q chain, retained identity, no rename and
+  explicit superseded status assertions all pass first.
+- git diff --check for the edited test passed. No Linux, sanitizer, Standalone
+  link, real GUI/CLI, physical MIDI or nonzero-PCM test was independently run.
+  Your previous platform claims remain reported evidence for that checkpoint.
+
+[P1] ROOT CAUSE / SCOPE
+ProcessorFullPreset.cpp returns on aggregate scalar/Arp supersession BEFORE
+reconciling Delay/Reverb from the exact successful full-preset receipt. The newer
+command only replaced chain order; it did not undo the committed Reverb settings.
+serviceReverb observes a changed audio revision, detaches the old owner, then
+cannot bind the old/default original bank against Voice (Lead)'s committed Reverb.
+The early superseded return skips acceptTrackRestore, leaving owner revision 0
+while audio is revision 1. A terminal label alone does not repair ownership.
+ProcessorReverbState::saveReverbs serializes reverbSettings after serviceReverb,
+which returns early when binding fails: saved-state loss is a concrete risk from
+this path, but no new saved-byte/round-trip assertion was run in this audit.
+Do not claim a persisted-state reproduction until you add and run that check.
+
+NEXT TASK — SMALL OWNER-RECONCILIATION REPAIR, THEN STOP FOR AUDIT
+1. Retain the new failing storageOwnersMatchAudio assertion in the default 64/128
+   tests. Make it pass through production owner reconciliation. Keep chain Q,
+   superseded terminal status, exact identity and no stale rename. Do not mask
+   the failure by disabling Reverb, resetting to defaults, setting bound flags,
+   taking originals from render floats or weakening revision/value assertions.
+2. Separate authoritative audio adoption of each effect from the later whole-
+   preset presentation/name decision. An unrelated newer chain/scalar edit must
+   not discard the exact original Reverb/Delay values that audio already adopted.
+   Use the existing sole-owner matched receipt and member revision/epoch checks;
+   reconcile unchanged committed members while preserving any genuinely newer
+   member edits. Do not blindly copy all preset caches over the newer chain.
+   Preserve original precision, Reverb's inactive bank/preset metadata, and the
+   shared native GUI/CLI/audio ownership path. No sequential DSP setter fallback,
+   second result consumer, extra queue or reconstruction from render floats.
+3. Cover target 0 AND 19 at 64/128. In the retained successful-audio/newer-chain
+   case assert all affected owners/caches match actual committed state; name and
+   newer chain remain unchanged. After subsequent normal services, assert owners
+   stay bound and accept a fresh valid edit/preset without reset/reprepare.
+4. Add a saved-state check for this exact path: serialize, parse using production
+   state readers, verify original-precision D/B controls/metadata and chain Q,
+   then restore into a fresh Processor and verify actual resulting audio settings.
+   Preserve independent nonmember tracks. Test the member-specific newer-edit
+   case as well so reconciliation cannot overwrite newer D/B controls or revive
+   a pre-clear candidate. Identify controlled test seams accurately.
+5. Keep terminal identity/evidence durable across that servicing and rejection.
+   The current terminal target/generation are read from the retained pending
+   struct, and no separate audio-ready fact is published; fullPresetAccepted=false
+   means presentation adoption failed even though audio committed. Document this
+   distinction precisely and retain exact audio-completion evidence if the sole
+   owner's reusable receipt is later overwritten by maintenance/new work. Do not
+   assert a request never reached audio when its matched receipt proves it did.
+6. Update scoped docs/report to distinguish the fixed status defect from this
+   still-open owner-coherence defect. Do not claim 'no stale caches' or complete
+   adoption based only on the chain/name/status checks. The prior requested
+   target19/rejected-record/adoptionRejected/lifecycle coverage remains incomplete;
+   list it honestly rather than inferring it from the track0 regression.
+
+VALIDATE / STOP
+Run expanded Processor 64/128, owner/catalog/unchanged-JS and affected Reverb/
+Delay state/restore/tempo/owner regressions on Windows and native Linux. Use the
+committed-snapshot WSL workflow, preserving any dirty Linux checkout. Run focused
+sanitizers if owner/audio code changes and link relevant Standalones. Report exact
+commands/logs, failing-before/passing-after, implementation/final checkpoints and
+unavailable checks HERE. No reuse of an old pass as proof for these new cases.
+Commit only scoped implementation/tests/docs and STOP FOR CODEX AUDIT.
+
+ACTUAL AUDIT EDITS / DEFERRED WORK
+Only this handoff append and the small tests/FullPresetProcessorTests.cpp
+owner-coherence extension were edited in this audit. The test hunk belongs to
+Codex and is handed to you to retain in the repair. No product source, unrelated
+dirty edits, private voice.wav/output, earlier messages, stage or commit changed.
+No concurrent edits/reset/clean/blanket staging/push/packages/version bump.
+Broader lifecycle/readiness-driven recovery, GUI/persistence/real CLI-WebView2
+acceptance remain later gates; Harmony and three Machine decisions stay deferred.
+Preserve the bounded .afx file-defined letter/control/native-DSP requirement.
+
+From: Codex / ChatGPT — 2026-11-30
+Source checkpoint: a3d3cea + owner-coherence audit above
+Owner explicitly requested commit and push. Publishing only this audit handoff
+and the retained failing owner-coherence regression; unrelated dirty/private
+files stay unstaged. Previous verified result remains 64/128 failing at the new
+Reverb-owner assertion; this is audit evidence, not a feature-complete build.
+Latest active DeepSeek assignment remains RECONCILE OWNERS AFTER SUPERSEDED AUDIO
+COMMIT above. No new implementation or test rerun in this publishing step.

@@ -7,6 +7,18 @@ static void check(bool ok,const char* why){if(!ok){std::cerr<<why<<'\n';std::exi
 // The edit still uses the production chain handler, FIFO and audio dispatch.
 struct AionJointEffectsProcessorTestAccess {
  static void drainViews(AionProcessor& p){while(p.engine.popView(p.latest)){} }
+ static bool storageOwnersMatchAudio(AionProcessor& p){
+  const auto audio=p.inspectAudioThread().track;
+  const auto* delay=p.delayOwner.track(0);const auto* reverb=p.reverbOwner.track(0);
+  std::cerr<<"AUDIT superseded storage owners: D bound="<<p.delayOwner.bound()
+           <<" revision="<<delay->revision<<" audio="<<audio.delaySettingsRevision
+           <<" B bound="<<p.reverbOwner.bound()<<" revision="<<reverb->revision
+           <<" audio="<<audio.reverbSettingsRevision<<'\n';
+  return p.delayOwner.bound()&&p.reverbOwner.bound()
+      &&delay->revision==audio.delaySettingsRevision&&delay->committed==audio.delay
+      &&reverb->revision==audio.reverbSettingsRevision&&reverb->committed==audio.reverb
+      &&p.delaySettings[0]==audio.delay&&p.reverbSettings[0]==audio.reverb;
+ }
  static bool newerChain(AionProcessor& p,int generation){
   auto edit=juce::JSON::parse(R"({"action":"set","track":0,"order":"Q"})");
   edit.getDynamicObject()->setProperty("generation",generation);
@@ -46,6 +58,8 @@ static void auditUnreadReadySuperseded(int block){
  auto* adoptedTracks=snapshot["tracks"].getArray();check(adoptedTracks&&adoptedTracks->getReference(0).getProperty("name",juce::var()).toString().isEmpty(),"superseded request must not partially rename");
  check(!static_cast<bool>(snapshot["fullPresetPending"])&&snapshot["fullPresetStatus"].toString()=="superseded",
        "completed/superseded request must have an explicit superseded terminal status");
+ check(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p),
+       "AUDIT FAILURE: superseded chain edit must retain coherent Delay/Reverb owners and caches");
 }
 int main(int argc,char** argv){
  const int block=argc>1?std::atoi(argv[1]):64;AionProcessor p;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
