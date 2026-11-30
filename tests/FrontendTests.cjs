@@ -3,6 +3,18 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const root=path.resolve(__dirname,'..');
+// Retain the failing real-WebView2 delayed-preset case at the ownership layer
+// too: old completions, cancelled queues and clear epochs cannot revive choices.
+{const scope={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),scope);
+ let time=0;const state={generation:3,tracks:[{clearEpoch:4},{clearEpoch:8}]};
+ const owner=new scope.window.AionChainPresetIntent({now:()=>time});
+ const a=owner.choose(0,'Master Glue',state);assert.equal(owner.get(0,state),a);owner.start(a,state);time=9000;assert.equal(owner.get(0,state),a,'in-flight choice survives delayed native receipt');
+ const b=owner.choose(0,'Vocal Air',state);owner.settle(a);assert.equal(owner.get(0,state),b,'old completion cannot erase newer choice');owner.start(b,state);owner.settle(b);assert.equal(owner.get(0,state),null,'completion or rejection releases choice');
+ const c=owner.choose(0,'Master Glue',state);time+=3001;assert.equal(owner.get(0,state),null,'cancelled unsent choice expires');owner.start(c,state);assert.equal(owner.get(0,state),null,'late dispatch cannot revive expired intent');
+ owner.choose(0,'Master Glue',state);assert.equal(owner.get(0,{...state,generation:4}),null,'reprepare retires intent');
+ owner.choose(0,'Master Glue',state);assert.equal(owner.get(0,{...state,tracks:[{clearEpoch:5},state.tracks[1]]}),null,'DEL invalidates choice');
+ owner.choose(0,'Master Glue',state);const other=owner.choose(1,'Vocal Air',state);owner.clear(0);assert.equal(owner.get(0,state),null);assert.equal(owner.get(1,state),other,'manual edit releases only its track');
+ console.log('PASS: chain preset intent retains delayed choices with revision-safe completion, expiry, manual edit and generation/clear fencing');}
 // Repeat selectors synchronize with CLI/presets after exact GUI completion,
 // without treating focus as ownership or letting older callbacks retire a newer
 // coalesced choice. Queue cancellation/expiry must not leave an eternal shadow.

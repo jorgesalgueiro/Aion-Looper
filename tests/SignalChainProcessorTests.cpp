@@ -27,6 +27,9 @@ int main(int argc,char** argv){
  check(request(R"({"operation":"signalChain","action":"preset","track":19,"preset":"Vocal Air"})")["ok"],"factory preset accepted");state=process();check(p->inspectAudioThread(19).track.signalChain.text()=="CQATFODBVKZG","factory preset reaches audio owner");
  check(request(R"({"operation":"signalChain","action":"preset","track":19,"preset":"Guitar Clean"})")["ok"],"duplicate order preset accepted");state=process();check(state["tracks"][19]["signalChain"].toString()=="CQATFODBVKZG","duplicate order applies same canonical chain");
  check(!static_cast<bool>(request(R"({"operation":"signalChain","action":"preset","track":19,"preset":"Missing"})")["ok"]),"unknown preset rejected");process();check(p->inspectAudioThread(19).track.signalChain.text()=="CQATFODBVKZG","unknown preset preserves order");
+ for(const char* invalid:{R"({"operation":"signalChain","action":"preset","track":19})",R"({"operation":"signalChain","action":"preset","track":19,"preset":123})",R"({"operation":"signalChain","action":"preset","track":19,"preset":null})",R"({"operation":"signalChain","action":"preset","track":19,"preset":"vocal air"})"}){
+  check(!static_cast<bool>(request(invalid)["ok"]),"missing, non-string and non-exact factory names reject");check(snapshot()["tracks"][19]["signalChain"].toString()=="CQATFODBVKZG","malformed preset cannot mutate accepted intent");
+ }
  check(request(R"({"operation":"signalChain","action":"preset","track":19,"preset":"Master Glue"})")["ok"],"Master Glue accepted");state=process();check(p->inspectAudioThread(19).track.signalChain.text()=="QCG","Master Glue is QCG");
  check(request(R"({"operation":"signalChain","action":"set","track":19,"order":" c q a c ! "})")["ok"],"expanded track chain normalized");
  juce::MemoryBlock saved;p->getStateInformation(saved); // Pending intent saved without an audio callback.
@@ -34,6 +37,13 @@ int main(int argc,char** argv){
  check(state["tracks"][0]["signalChain"].toString()=="QCATFODBVKZG","track isolation");
  for(const char* bad:{R"({"operation":"signalChain","action":"set","track":20,"order":"Q"})",R"({"operation":"signalChain","action":"set","track":19,"order":123})",R"({"operation":"signalChain","action":"wat","track":19})"})check(!static_cast<bool>(request(bad)["ok"]),"malformed request rejected");
  check(request(R"({"operation":"signalChain","action":"reset","track":19})")["ok"],"reset accepted");process();
+ // Pause audio while filling the real command FIFO with preset choices. A
+ // rejected final choice must not leak into snapshots or immediately saved state.
+ juce::String acceptedOrder;bool full=false;
+ for(unsigned n=0;n<260;++n){const bool glue=(n%2)==0;const auto reply=request(glue?R"({"operation":"signalChain","action":"preset","track":19,"preset":"Master Glue"})":R"({"operation":"signalChain","action":"preset","track":19,"preset":"Vocal Air"})");if(!static_cast<bool>(reply["ok"])){check(reply["error"].toString().contains("queue is full"),"bounded preset rejection is the actual FIFO capacity");full=true;break;}acceptedOrder=glue?"QCG":"CQATFODBVKZG";}
+ check(full&&!acceptedOrder.isEmpty(),"preset choices saturate the bounded FIFO");check(snapshot()["tracks"][19]["signalChain"].toString()==acceptedOrder,"queue-full preset keeps last accepted intent");
+ juce::MemoryBlock pendingPreset;p->getStateInformation(pendingPreset);const auto pendingXml=p->getXmlFromBinary(pendingPreset.getData(),static_cast<int>(pendingPreset.getSize()));check(pendingXml!=nullptr,"pending preset serializes");const auto* pendingBank=pendingXml->getChildByName("LoopSignalChains");check(pendingBank&&pendingBank->getChildElement(19)->getStringAttribute("order")==acceptedOrder,"saved preset intent excludes rejected choice");
+ for(unsigned n=0;n<8;++n)process();check(p->inspectAudioThread(19).track.signalChain.text()==acceptedOrder.toStdString(),"audio FIFO settles at last accepted preset");
  p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));snapshot();state=process();
  check(state["tracks"][19]["signalChain"].toString()=="CQA"&&p->inspectAudioThread(19).track.signalChain.text()=="CQA","versioned restore follows audio acknowledgement");
  auto load=[&](juce::XmlElement& xml){juce::MemoryBlock bytes;p->copyXmlToBinary(xml,bytes);p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));snapshot();return process();};

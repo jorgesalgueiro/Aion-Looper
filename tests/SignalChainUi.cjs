@@ -50,10 +50,22 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     await click(field);await key('a','KeyA',65,2);await call('Input.insertText',{text:'CQ'});await wait(250);assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'CQ','snapshots cannot erase uncommitted typing');assert.equal((await snapshot()).tracks[0].signalChain,'QC');await key('Tab','Tab',9);await until(s=>s.tracks[0].signalChain==='CQ','draft commit');
     await evaluate('window.chainOld=true');await call('Page.reload');for(let n=0;n<100;++n){if(await evaluate(`!window.chainOld&&document.querySelector(${JSON.stringify(field)})?.value==='CQ'`))break;await wait(100);}
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'CQ','reopened editor shows native chain');assert.equal((await snapshot()).tracks[19].signalChain,'CQA');
-    const presetSel='#loop-0 select[aria-label="Loop FX Chain Preset"]';
+    const presetSel='#loop-0 select[aria-label="Apply FX Preset"]';
+    assert.equal(await evaluate(`[...document.querySelectorAll('#loop-0 select')].filter(s=>s.options[0]?.textContent==='CHAIN PRESET').length`),1,'reuse the original chain preset control rather than adding a second disabled selector');
     assert(await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(presetSel)});return !!s&&s.options.length===28&&s.options[1].textContent==='[CHAIN] Vocal Air'&&s.options[27].textContent==='[CHAIN] Master Glue';})()`),'native 27-name chain preset dropdown');
+    await click('#fx-tabs-container .tab-btn:nth-child(2)');await until(s=>s.midi.eqTrack===1,'select another FX tab');
+    await click(presetSel);await key('Escape','Escape',27);await until(s=>s.midi.eqTrack===0,'original preset click selects its loop FX tab');
     const enabledBefore=await snapshot();assert(enabledBefore.tracks[0].compressor.enabled&&enabledBefore.tracks[0].equalizer.enabled,'Q/C enabled for order-only check');
+    // Hold one real bridge send while snapshots continue. A slow command must
+    // not reset keyboard navigation to the old preset before it can be sent.
+    await evaluate(`(()=>{const b=window.__JUCE__.backend,old=b.emitEvent;b.emitEvent=function(name,message){if(message?.params?.[0]?.operation==='signalChain'&&message.params[0].action==='preset'){b.emitEvent=old;window.chainRelease=()=>old.call(b,name,message);return;}return old.call(b,name,message);};})()`);
     await evaluate(`document.querySelector(${JSON.stringify(presetSel)}).focus()`);await key('End','End',35);await key('Tab','Tab',9);
+    // Native Windows selects commit on closing the popup. Observe capture
+    // before checking snapshots, so a harness failure cannot mimic a DSP/UI bug.
+    for(let n=0;n<50&&!await evaluate(`typeof window.chainRelease==='function'`);++n)await wait(20);
+    assert(await evaluate(`typeof window.chainRelease==='function'`),'test held a real native preset request');await wait(350);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(presetSel)}).value`),'Master Glue','repeated old snapshots must preserve active preset navigation during a delayed send');
+    await evaluate('window.chainRelease();delete window.chainRelease');await key('Tab','Tab',9);
     const mastered=await until(s=>s.tracks[0].signalChain==='QCG','Master Glue chain preset');assert.equal(mastered.tracks[0].state,'playing','preset selection cannot trigger transport');assert.equal(mastered.tracks[0].waveformId,before.tracks[0].waveformId);assert.equal(mastered.tracks[0].compressor.enabled,enabledBefore.tracks[0].compressor.enabled);assert.equal(mastered.tracks[0].equalizer.enabled,enabledBefore.tracks[0].equalizer.enabled);assert.equal(mastered.tracks[0].delay.enabled,enabledBefore.tracks[0].delay.enabled);await wait(120);
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'QCG','manual field follows preset');
     await untilChildren('#loop-fx-container-0',['reverse','eq','compressor','griz'],'toggle order follows QCG');
@@ -62,7 +74,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     await enter(field,'CQ');await until(s=>s.tracks[0].signalChain==='CQ','restore CQ before LIVE');await wait(120);
     await click('.main-tab-btn:nth-child(4)');await wait(150);
     await untilChildren('#live-loop-fx-container-0',['reverse','compressor','eq'],'LIVE card reflects persisted order');
-    const livePreset='#live-loop-0 select[aria-label="Loop FX Chain Preset"]';const liveOk=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(livePreset)});return !!s&&s.options.length===28;})()`);if(!liveOk)console.error('live preset diag',JSON.stringify(await evaluate(`({selects:[...document.querySelectorAll('#live-loop-0 select')].map(s=>({aria:s.getAttribute('aria-label'),n:s.options.length,html:s.outerHTML.slice(0,180)})),inputs:[...document.querySelectorAll('#live-loop-0 input')].map(i=>i.getAttribute('aria-label')),row:document.querySelector('#live-loop-0')?.outerHTML.slice(0,300)})`)));assert(liveOk,'LIVE chain preset dropdown');
+    const livePreset='#live-loop-0 select[aria-label="Apply FX Preset"]';const liveOk=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(livePreset)});return !!s&&s.options.length===28&&!!s.closest('.loop-controls');})()`);assert(liveOk,'LIVE chain preset dropdown stays inside the original controls');
     await evaluate(`document.querySelector(${JSON.stringify(livePreset)}).focus()`);await key('End','End',35);await key('Tab','Tab',9);await until(s=>s.tracks[0].signalChain==='QCG','LIVE Master Glue chain preset');await wait(120);
     await untilChildren('#live-loop-fx-container-0',['reverse','eq','compressor','griz'],'LIVE toggles follow preset order');
     let live=await snapshot();assert((await rpc({operation:'signalChain',action:'set',track:0,order:'A',generation:live.generation,expiresAt:Date.now()+3000})).ok);await until(s=>s.tracks[0].signalChain==='A','external writer updates LIVE order');await wait(350);
