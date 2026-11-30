@@ -24,9 +24,9 @@ callers. Nonmember edits, MIDI and prepared work are not cancelled or rebuilt.
 Target scalar edits (including ABA), DEL, panic, generation changes and conflicting
 restores supersede the transaction; failure preserves old state/PCM/history.
 
-Windows `loop_fx_transaction_contract_64/128` pass at 48/96 kHz; focused existing
-Delay/Reverb state, joint effects, effects restore, signal-chain and MIDI tests
-pass 12/12. Both Standalones link; Linux/ASan evidence is recorded after sync.
+Windows `loop_fx_transaction_contract_64/128` and the focused legacy selection
+pass 12/12 (23.93 s). Linux passes the same selection 12/12 (16.80 s) and links
+the Standalone. Focused ASan/UBSan/leak transaction tests pass at 64/128.
 Product FULL PRESET catalog/GUI/CLI remains D2 and is not claimed complete.
 
 

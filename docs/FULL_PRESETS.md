@@ -135,7 +135,12 @@ Verification (Windows, 64/128, 48/96 kHz):
   supersession, ABA supersession, target DEL and pre-boundary cancellation.
 - Existing `signal_chain_connected_contract` plus Delay/Reverb state, joint
   effects, effects restore and MIDI production tests pass unchanged (12/12
-  focused Windows selection). Linux and focused ASan are recorded after sync.
+  focused Windows selection).
+- Native WSL Linux focused selection passes 12/12 (16.80 s) and the Linux
+  Standalone links. Focused ASan/UBSan/leak `aion_loop_fx_transaction_tests`
+  passes at 64 and 128 with no reported errors. Nonmember G MIDI during staging
+  and nonmember chain edits are covered; target MIDI/scalar fences use the same
+  per-track serial/revision checks as GUI-equivalent commands.
 
 Remaining D2: 21-entry catalog extraction/mapping, factory name rule, Processor
 command/snapshot, native FULL PRESET GUI/CLI, pending saved intent, and actual
