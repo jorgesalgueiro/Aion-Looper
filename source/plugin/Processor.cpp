@@ -610,6 +610,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             tracks.add(juce::var(object));
         }
         result->setProperty("tracks", juce::var(tracks));
+        {juce::Array<juce::var> presets;for(const auto& p:aion::factoryChainPresets){auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));presets.add(juce::var(o));}result->setProperty("chainPresets",juce::var(presets));}
     } else if(operation=="delay") {
         result->setProperty("ok",delayRequest(request,*result));
     } else if(operation=="dusk") {

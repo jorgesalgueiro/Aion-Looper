@@ -140,6 +140,7 @@
                 if(c.action==='zigZ')return sendZigZ(c.track,c.zigZ);
                 if(c.action==='griz')return sendGriz(c.track,c.griz);
                 if(c.action==='signalChain')return sendChain(c.track,c.order);
+                if(c.action==='signalChainPreset')return sendChainPreset(c.track,c.preset);
                 if(c.action==='exportLoop'){
                     const reply=await rpc({operation:'exportLoop',track:c.track,generation:c.generation,waveformId:c.waveformId,filename:c.filename});
                     if(!reply.ok&&!reply.exportBusy)throw Error(reply.error||'WAV export unavailable');
@@ -209,12 +210,20 @@
         const griz=window.AionGrizUI({current:()=>snapshot,equalizer,
             enqueue:(track,griz,key)=>scheduler.enqueue(()=>snapshot.tracks[track].grizBusy?window.AionCommandQueue.wait:({action:'griz',track,griz}),{track,key:key?`${track}:${key}`:undefined})});
         const signalChain=window.AionSignalChainUI({current:()=>snapshot,select:id=>equalizer.select(id),
-            enqueue:(track,order)=>scheduler.enqueue(()=>({action:'signalChain',track,order}),{track})});
+            enqueue:(track,order)=>scheduler.enqueue(()=>({action:'signalChain',track,order}),{track}),
+            enqueuePreset:(track,preset)=>scheduler.enqueue(()=>({action:'signalChainPreset',track,preset}),{track})});
         async function sendChain(track,order){
             if(!enabled())return;
             error='';const generation=snapshot.generation;
             const reply=await rpc({operation:'signalChain',action:'set',track,order,generation,expiresAt:Date.now()+3000});
             if(!reply.ok)throw Error(reply.error||'Chain command rejected');
+            await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,resolve,reject,deadline:Date.now()+4000};});
+        }
+        async function sendChainPreset(track,preset){
+            if(!enabled())return;
+            error='';const generation=snapshot.generation;
+            const reply=await rpc({operation:'signalChain',action:'preset',track,preset,generation,expiresAt:Date.now()+3000});
+            if(!reply.ok)throw Error(reply.error||'Chain preset rejected');
             await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,resolve,reject,deadline:Date.now()+4000};});
         }
         async function sendDelay(track,settings){

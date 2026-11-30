@@ -1,0 +1,10 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path'),{execFileSync}=require('node:child_process');
+const exe=process.argv[2];assert(exe,'native test executable');
+const text=fs.readFileSync(path.resolve(__dirname,'../.reference/Ascii-Looper/Modules/effects.js'),'utf8');
+const m=text.match(/const DEFAULT_FX_PRESETS = (\{[\s\S]*?\n\});/);assert(m,'DEFAULT_FX_PRESETS');
+const reference=vm.runInNewContext('('+m[1]+')',{});const names=Object.keys(reference);assert.equal(names.length,27,'27 reference presets');
+const native=execFileSync(exe,['catalog'],{encoding:'utf8'}).trim().split(/\r?\n/).map(line=>line.split('\t'));
+assert.deepEqual(native.map(x=>x[0]),names,'native names/order match unchanged JS');
+assert.deepEqual(native.map(x=>x[1]),names.map(n=>reference[n]),'native canonical orders match unchanged JS');
+assert.equal(reference['Master Glue'],'QCG');assert.equal(new Set(names).size,27);assert.equal(reference['Vocal Air'],reference['Guitar Clean'],'duplicate order retained');
+console.log('PASS factory chain preset reference: exact 27 names/orders, duplicates, Master Glue QCG');

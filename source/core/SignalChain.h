@@ -24,6 +24,24 @@ constexpr bool validSignalChain(const SignalChain& chain) noexcept {
     }
     return true;
 }
+struct ChainPreset {std::string_view name;std::string_view order;};
+// Unchanged DEFAULT_FX_PRESETS from reference effects.js. Order only; names are
+// UI/CLI identifiers, not effect-state or full-preset requests.
+inline constexpr std::array<ChainPreset,27> factoryChainPresets{{
+ {"Vocal Air","CQATFODBVKZG"},{"Vocal Crunch","CQOTFADBVKZG"},{"Vocal Space","KCQATFODBVGZ"},
+ {"Guitar Clean","CQATFODBVKZG"},{"Guitar Crunch","OCQATFDBVKZG"},{"Guitar Lead","OCQDATFBVKZG"},
+ {"Shoegaze","FDBKQCATVOZG"},{"Metal Lead","OTDQCAFBVKZG"},
+ {"Bass Heavy","CQOATFDBVKZG"},{"Bass Fuzz","FCQOATDBVKZG"},
+ {"Dub Echo","DQCATFBVKZG"},{"Slapback","DCQATFOBVKZG"},{"Arp Cascade","AKDQCTFOBVGZ"},
+ {"Ethereal","KBAQCTFODVZG"},{"Drone Void","KVDQCATFOBZG"},{"Drone Grit","FTVQCAODBKZG"},{"Deep Space","KVDBQCATFOZG"},
+ {"Lo-Fi Tape","ZGCQDATFOVBK"},{"Lo-Fi Vinyl","GZVQCATFODBK"},{"Tape Sludge","FOCQATDBVKZG"},
+ {"Exp Granular","AKZQCTFODBVG"},{"Glitch Storm","ZAFQCTODBVGK"},{"Broken Radio","QTCAFODBVKZG"},
+ {"Width","ZKQCATFODBVG"},{"Crystal Pluck","ACQKFTODBVZG"},{"Techno Kick","TQCAFODBVKZG"},
+ {"Master Glue","QCG"}
+}};
+constexpr const ChainPreset* findChainPreset(std::string_view name) noexcept {
+ for(const auto& p:factoryChainPresets)if(p.name==name)return &p;return nullptr;
+}
 // Message/test owner normalizer, mirroring the original built-in chain setter.
 // Admission limits external input length before this function is called.
 constexpr SignalChain normalizedSignalChain(std::string_view input) noexcept {

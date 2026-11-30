@@ -11,6 +11,17 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Factory loop chain presets — 30 November 2026
+
+Connected the 27 unchanged `DEFAULT_FX_PRESETS` as order-only loop chain
+shortcuts from baseline `fb6d147`. Native catalog/validation, Processor
+`signalChain presets|preset` on the existing owner/queue/receipt path, lowercase
+CLI list/apply, main/LIVE embedded dropdowns, duplicate first-name selection,
+manual-field/toggle synchronization, and legacy `LoopSignalChains` v1 retention.
+No effect enable/parameter/mix/transport/PCM edits, no new APVTS/MIDI/state
+version. Documentation and evidence are in `CHAIN_PRESETS.md`.
+
+
 ### G independent software audit and repairs — 29 November 2026
 
 Resume from this audit and `docs/GRIZ.md`, rather than older K/Z/G assignment

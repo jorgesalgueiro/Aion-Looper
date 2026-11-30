@@ -79,6 +79,20 @@ persist in native state and keep working without an editor. Existing channel
 filters/conflict rules apply; physical controller verification remains separate.
 CC120/123 retain the existing native panic behavior and cannot be learned as EQ.
 
+
+### Factory chain presets
+
+```sh
+python tools/aion.py chain 1 presets
+python tools/aion.py chain 1 preset --name "Master Glue"
+python tools/aion.py chain 1 preset --name "Vocal Air"
+python tools/aion.py chain 1 get
+```
+
+Factory chain presets change routing order only. They do not enable effects or
+load effect parameters. `presets` returns the 27 validated names/canonical
+orders; unknown names are rejected without changing the chain.
+
 ### Gristleizer (G)
 
 ```sh

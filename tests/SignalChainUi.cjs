@@ -13,6 +13,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;};
     const rpc=request=>evaluate(`AionNative.request(${JSON.stringify(request)})`),snapshot=()=>rpc({operation:'snapshot'});
     const until=async(predicate,label)=>{let s;for(let n=0;n<120;++n){s=await snapshot();if(predicate(s))return s;await wait(50);}const t={...s?.tracks[0]};delete t.wavePeaks;assert.fail(label+': '+JSON.stringify({frame:s?.frame,request:s?.lastRequestId,track:t,errors}));};
+    const untilChildren=async(selector,expected,label)=>{let got=[];for(let n=0;n<80;++n){got=await evaluate(`[...document.querySelector(${JSON.stringify(selector)}).children].map(span=>span.querySelector('input').id.split('-').at(-1))`);if(JSON.stringify(got)===JSON.stringify(expected))return got;await wait(50);}assert.fail(label+' '+JSON.stringify(got));};
     const rect=async selector=>{
         await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});})()`);
         await wait(150);
@@ -29,16 +30,18 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     const enter=async(selector,text)=>{await click(selector);await key('a','KeyA',65,2);await call('Input.insertText',{text});await key('Tab','Tab',9);};
     for(const [id,value]of [['masterGain',1],['inputMonitor',0],['syncMode',0],['autoPlayAfterRecord',0],['metronomeVolume',0]])assert((await rpc({operation:'setParameter',id,value})).ok);
     await enter(last,' c q a c ! ');await until(s=>s.tracks[19].signalChain==='CQA','expanded-track original field');await wait(120);
+    for(let n=0;n<40&&await evaluate(`document.querySelector(${JSON.stringify(last)}).value`)!=='CQA';++n)await wait(50);
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(last)}).value`),'CQA');
     assert.equal((await snapshot()).tracks[19].state,'empty','typing chain cannot trigger performance keys');
     await click('#loop-action-0');await until(s=>s.tracks[0].state==='recording','capture');await wait(250);await click('#loop-action-0');await until(s=>s.tracks[0].state==='stopped','finish');await click('#loop-action-0');
     let before=await until(s=>s.tracks[0].state==='playing'&&s.outputPeak>.01,'nonzero playback');
     await click('#loop-0-compressor');await until(s=>s.tracks[0].compressor.enabled,'C enabled');
     await click('#loop-0-eq');await until(s=>s.tracks[0].equalizer.enabled,'Q enabled');
+    const catalog=(await snapshot()).chainPresets;assert.equal(catalog.length,27,'native catalog exposed to UI');
     for(const order of ['CQ','QC','A','CQ']){
         await enter(field,order);const s=await until(s=>s.tracks[0].signalChain===order,'live chain '+order);
         assert.equal(s.tracks[0].state,'playing');assert.equal(s.tracks[0].length,before.tracks[0].length);assert.equal(s.tracks[0].waveformId,before.tracks[0].waveformId);assert.equal(s.tracks[0].undoCount,before.tracks[0].undoCount);assert(s.outputPeak>0);
-        await wait(120);assert.deepEqual(await evaluate(`[...document.querySelector('#loop-fx-container-0').children].map(span=>span.querySelector('input').id.split('-').at(-1))`),['reverse',...order].map(c=>({Q:'eq',C:'compressor',A:'arpDelay',reverse:'reverse'})[c]),'visible original effect controls follow the chain, including omission');
+        await wait(120);const vis=await evaluate(`[...document.querySelector('#loop-fx-container-0').children].map(span=>span.querySelector('input').id.split('-').at(-1))`);assert.deepEqual(vis,['reverse',...order].map(c=>({Q:'eq',C:'compressor',A:'arpDelay',reverse:'reverse'})[c]),'visible original effect controls follow the chain, including omission '+JSON.stringify(vis));
     }
     await evaluate(`(()=>{const b=window.__JUCE__.backend,old=b.emitEvent;b.emitEvent=function(name,message){if(message?.params?.[0]?.operation==='signalChain'){b.emitEvent=old;throw Error('Injected chain send failure');}return old.call(b,name,message);};})()`);
     await enter(field,'Q');for(let i=0;i<80;++i){if(await evaluate(`document.querySelector('#native-status').textContent.includes('Injected chain send failure')`))break;await wait(50);}
@@ -47,12 +50,24 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     await click(field);await key('a','KeyA',65,2);await call('Input.insertText',{text:'CQ'});await wait(250);assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'CQ','snapshots cannot erase uncommitted typing');assert.equal((await snapshot()).tracks[0].signalChain,'QC');await key('Tab','Tab',9);await until(s=>s.tracks[0].signalChain==='CQ','draft commit');
     await evaluate('window.chainOld=true');await call('Page.reload');for(let n=0;n<100;++n){if(await evaluate(`!window.chainOld&&document.querySelector(${JSON.stringify(field)})?.value==='CQ'`))break;await wait(100);}
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'CQ','reopened editor shows native chain');assert.equal((await snapshot()).tracks[19].signalChain,'CQA');
-    assert(await evaluate(`document.querySelector('#loop-0 select[aria-label="Apply FX Preset"]').disabled`),'chain presets remain explicitly unavailable');
+    const presetSel='#loop-0 select[aria-label="Loop FX Chain Preset"]';
+    assert(await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(presetSel)});return !!s&&s.options.length===28&&s.options[1].textContent==='[CHAIN] Vocal Air'&&s.options[27].textContent==='[CHAIN] Master Glue';})()`),'native 27-name chain preset dropdown');
+    const enabledBefore=await snapshot();assert(enabledBefore.tracks[0].compressor.enabled&&enabledBefore.tracks[0].equalizer.enabled,'Q/C enabled for order-only check');
+    await evaluate(`document.querySelector(${JSON.stringify(presetSel)}).focus()`);await key('End','End',35);await key('Tab','Tab',9);
+    const mastered=await until(s=>s.tracks[0].signalChain==='QCG','Master Glue chain preset');assert.equal(mastered.tracks[0].state,'playing','preset selection cannot trigger transport');assert.equal(mastered.tracks[0].waveformId,before.tracks[0].waveformId);assert.equal(mastered.tracks[0].compressor.enabled,enabledBefore.tracks[0].compressor.enabled);assert.equal(mastered.tracks[0].equalizer.enabled,enabledBefore.tracks[0].equalizer.enabled);assert.equal(mastered.tracks[0].delay.enabled,enabledBefore.tracks[0].delay.enabled);await wait(120);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'QCG','manual field follows preset');
+    await untilChildren('#loop-fx-container-0',['reverse','eq','compressor','griz'],'toggle order follows QCG');
+    await enter(field,'CQATFODBVKZG');await until(s=>s.tracks[0].signalChain==='CQATFODBVKZG','duplicate order manual');await wait(150);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(presetSel)}).value`),'Vocal Air','duplicate order selects first catalog name');
+    await enter(field,'CQ');await until(s=>s.tracks[0].signalChain==='CQ','restore CQ before LIVE');await wait(120);
     await click('.main-tab-btn:nth-child(4)');await wait(150);
-    assert.deepEqual(await evaluate(`[...document.querySelector('#live-loop-fx-container-0').children].map(span=>span.querySelector('input').id.split('-').at(-1))`),['reverse','compressor','eq'],'LIVE card reflects persisted order');
-    let live=await snapshot();assert((await rpc({operation:'signalChain',action:'set',track:0,order:'A',generation:live.generation,expiresAt:Date.now()+3000})).ok);await until(s=>s.tracks[0].signalChain==='A','external writer updates LIVE order');await wait(150);
-    assert.deepEqual(await evaluate(`[...document.querySelector('#live-loop-fx-container-0').children].map(span=>span.querySelector('input').id.split('-').at(-1))`),['reverse','arpDelay'],'LIVE card removes omitted effects');
-    live=await snapshot();assert((await rpc({operation:'signalChain',action:'set',track:0,order:'CQ',generation:live.generation,expiresAt:Date.now()+3000})).ok);await until(s=>s.tracks[0].signalChain==='CQ','LIVE reinsertion');await wait(100);
+    await untilChildren('#live-loop-fx-container-0',['reverse','compressor','eq'],'LIVE card reflects persisted order');
+    const livePreset='#live-loop-0 select[aria-label="Loop FX Chain Preset"]';const liveOk=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(livePreset)});return !!s&&s.options.length===28;})()`);if(!liveOk)console.error('live preset diag',JSON.stringify(await evaluate(`({selects:[...document.querySelectorAll('#live-loop-0 select')].map(s=>({aria:s.getAttribute('aria-label'),n:s.options.length,html:s.outerHTML.slice(0,180)})),inputs:[...document.querySelectorAll('#live-loop-0 input')].map(i=>i.getAttribute('aria-label')),row:document.querySelector('#live-loop-0')?.outerHTML.slice(0,300)})`)));assert(liveOk,'LIVE chain preset dropdown');
+    await evaluate(`document.querySelector(${JSON.stringify(livePreset)}).focus()`);await key('End','End',35);await key('Tab','Tab',9);await until(s=>s.tracks[0].signalChain==='QCG','LIVE Master Glue chain preset');await wait(120);
+    await untilChildren('#live-loop-fx-container-0',['reverse','eq','compressor','griz'],'LIVE toggles follow preset order');
+    let live=await snapshot();assert((await rpc({operation:'signalChain',action:'set',track:0,order:'A',generation:live.generation,expiresAt:Date.now()+3000})).ok);await until(s=>s.tracks[0].signalChain==='A','external writer updates LIVE order');await wait(350);
+    await untilChildren('#live-loop-fx-container-0',['reverse','arpDelay'],'LIVE card removes omitted effects');
+    live=await snapshot();assert((await rpc({operation:'signalChain',action:'set',track:0,order:'CQ',generation:live.generation,expiresAt:Date.now()+3000})).ok);await until(s=>s.tracks[0].signalChain==='CQ','LIVE reinsertion');await wait(200);await untilChildren('#live-loop-fx-container-0',['reverse','compressor','eq'],'LIVE reinserted order');
     await click('#live-loop-0-compressor');await until(s=>!s.tracks[0].compressor.enabled,'reinserted LIVE toggle retains listener');
     await click('.main-tab-btn:nth-child(1)');await wait(100);
     const loopAction=async(action,value=0)=>{const s=await snapshot();assert((await rpc({operation:'loop',action,track:0,value,generation:s.generation,expiresAt:Date.now()+3000})).ok);};
@@ -66,6 +81,9 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     await loopAction('stop');const stopping=await until(s=>s.tracks[0].state==='stopping','scheduled STOP');
     await enter(field,'CQ');const reordered=await until(s=>s.tracks[0].signalChain==='CQ','chain edit during scheduled STOP');assert.equal(reordered.tracks[0].state,'stopping');assert.equal(reordered.tracks[0].scheduledFrame,stopping.tracks[0].scheduledFrame);
     await loopAction('stopImmediate');await until(s=>s.tracks[0].state==='stopped','cut scheduled STOP');assert((await rpc({operation:'setParameter',id:'syncMode',value:0})).ok);
+    await click('#loop-action-0');await until(s=>s.tracks[0].state==='playing','replay for all factory PCM');const catalogPcm=(await snapshot()).chainPresets;const wave=catalogPcm&&(await snapshot()).tracks[0].waveformId;
+    for(const preset of catalogPcm){const s0=await snapshot();assert((await rpc({operation:'signalChain',action:'preset',track:0,preset:preset.name,generation:s0.generation,expiresAt:Date.now()+3000})).ok,'factory PCM preset '+preset.name);const s=await until(x=>x.tracks[0].signalChain===preset.order,'factory PCM order '+preset.name);assert.equal(s.tracks[0].state,'playing');assert(s.outputPeak>0,'factory PCM '+preset.name);assert.equal(s.tracks[0].waveformId,wave);}
+    await loopAction('stopImmediate');await until(s=>s.tracks[0].state==='stopped','stop after factory PCM');
 
     await click('#loop-0 .loop-track-delete');await until(s=>s.tracks[0].state==='empty'&&s.tracks[0].signalChain==='QCATFODBVKZG','DEL resets chain');await wait(150);
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'QCATFODBVKZG');assert.equal(errors.length,0,JSON.stringify(errors));

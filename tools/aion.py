@@ -197,8 +197,9 @@ def main(argv=None):
     griz.add_argument('--value', type=strict_json, help='Numeric control value')
     chain = commands.add_parser('chain', help='Per-loop effect order on the running audio engine (Q/C/A/T/O/F/D/B preview)')
     chain.add_argument('track', type=track)
-    chain.add_argument('action', choices=('get', 'set', 'reset'))
+    chain.add_argument('action', choices=('get', 'set', 'reset', 'presets', 'preset'))
     chain.add_argument('order', nargs='?', help='Original effect codes, e.g. CQ or QCATFODBVKZG')
+    chain.add_argument('--name', help='Factory chain preset name, e.g. "Master Glue"')
     midi = commands.add_parser('midi')
     midi.add_argument('action'); midi.add_argument('--data', type=strict_json, default={})
     for name in ('metronome', 'release-stutter', 'cancel-export'):
@@ -279,6 +280,10 @@ def main(argv=None):
             if args.order is None:
                 raise ValueError('chain set requires an order (use reset for the default)')
             request['order'] = args.order
+        elif args.command == 'chain' and args.action == 'preset':
+            if args.name is None:
+                raise ValueError('chain preset requires --name')
+            request['preset'] = args.name
         elif args.action in ('on', 'off'):
             request.update(action='enable', enabled=args.action == 'on')
         elif args.action == 'voice' and args.command == 'arp':

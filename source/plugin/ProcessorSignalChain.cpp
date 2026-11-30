@@ -53,6 +53,7 @@ bool AionProcessor::chainRequest(const juce::var& request,juce::DynamicObject& r
     const auto track=static_cast<unsigned>(static_cast<int>(id));auto next=chainSettings[track];
     const auto action=request.getProperty("action","get").toString();
     if(action=="get"){result.setProperty("signalChain",chainText(next));return true;}
+    if(action=="presets"){juce::Array<juce::var> list;for(const auto& p:aion::factoryChainPresets){auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));list.add(juce::var(o));}result.setProperty("presets",juce::var(list));return true;}
     const auto expires=request.getProperty("expiresAt",{});const auto now=static_cast<double>(juce::Time::currentTimeMillis());
     if(!(expires.isDouble()||expires.isInt64()||expires.isInt())||!std::isfinite(static_cast<double>(expires))||static_cast<double>(expires)<now||static_cast<double>(expires)>now+5000)return fail("Chain command expired");
     const auto generation=request.getProperty("generation",{});
@@ -63,6 +64,10 @@ bool AionProcessor::chainRequest(const juce::var& request,juce::DynamicObject& r
         const auto order=request.getProperty("order",{});if(!order.isString()||order.toString().getNumBytesAsUTF8()>256)return fail("Expected bounded chain text");
         // Unicode case conversion stays off audio; built-in codes are ASCII.
         next=aion::normalizedSignalChain(order.toString().toUpperCase().toStdString());
+    }else if(action=="preset"){
+        const auto name=request.getProperty("preset",{});if(!name.isString())return fail("Expected factory chain preset name");
+        const auto text=name.toString().toStdString();const auto* preset=aion::findChainPreset(text);if(!preset)return fail("Unknown factory chain preset");
+        next=aion::normalizedSignalChain(preset->order);
     }else return fail("Unknown chain action");
     if(nextRequest==UINT32_MAX)return fail("Request IDs exhausted");
     aion::LoopCommand command{aion::LoopAction::signalChain,track,nextRequest+1,engine.generation()};

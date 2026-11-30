@@ -179,8 +179,17 @@ static void liveRouting(unsigned block,aion::LoopAction action){
  check(haveA&&haveB&&!a.bytes.empty()&&a.bytes==b.bytes,"routing never enters capture/feedback or changes stored WAV bytes");
  std::cout<<"PASS live chain state "<<static_cast<unsigned>(expectedState)<<" / "<<block<<": peak "<<error<<", audible reorder "<<changed<<'\n';
 }
+static void factoryCatalog(){
+ using namespace aion;check(factoryChainPresets.size()==27,"27 factory chain presets");
+ struct Expected{std::string_view n,o;};const Expected expected[]={{"Vocal Air","CQATFODBVKZG"},{"Vocal Crunch","CQOTFADBVKZG"},{"Vocal Space","KCQATFODBVGZ"},{"Guitar Clean","CQATFODBVKZG"},{"Guitar Crunch","OCQATFDBVKZG"},{"Guitar Lead","OCQDATFBVKZG"},{"Shoegaze","FDBKQCATVOZG"},{"Metal Lead","OTDQCAFBVKZG"},{"Bass Heavy","CQOATFDBVKZG"},{"Bass Fuzz","FCQOATDBVKZG"},{"Dub Echo","DQCATFBVKZG"},{"Slapback","DCQATFOBVKZG"},{"Arp Cascade","AKDQCTFOBVGZ"},{"Ethereal","KBAQCTFODVZG"},{"Drone Void","KVDQCATFOBZG"},{"Drone Grit","FTVQCAODBKZG"},{"Deep Space","KVDBQCATFOZG"},{"Lo-Fi Tape","ZGCQDATFOVBK"},{"Lo-Fi Vinyl","GZVQCATFODBK"},{"Tape Sludge","FOCQATDBVKZG"},{"Exp Granular","AKZQCTFODBVG"},{"Glitch Storm","ZAFQCTODBVGK"},{"Broken Radio","QTCAFODBVKZG"},{"Width","ZKQCATFODBVG"},{"Crystal Pluck","ACQKFTODBVZG"},{"Techno Kick","TQCAFODBVKZG"},{"Master Glue","QCG"}};
+ for(unsigned i=0;i<27;++i){check(factoryChainPresets[i].name==expected[i].n&&factoryChainPresets[i].order==expected[i].o,"factory name/order/position");const auto normalized=normalizedSignalChain(factoryChainPresets[i].order);check(normalized.text()==expected[i].o,"factory canonical order");check(findChainPreset(expected[i].n)!=nullptr,"factory name resolves");}
+ check(findChainPreset("Vocal Air")->order==findChainPreset("Guitar Clean")->order,"duplicate order retained");check(findChainPreset("Unknown")==nullptr,"unknown name rejected");check(std::string_view(findChainPreset("Master Glue")->order)=="QCG","Master Glue is QCG");
+ std::cout<<"PASS factory chain catalog: 27 exact names/orders, duplicate first-match selection, Master Glue QCG\n";
+}
 int main(int argc,char** argv){
+ if(argc==2&&std::string_view(argv[1])=="catalog"){for(const auto& p:aion::factoryChainPresets)std::cout<<p.name<<'\t'<<p.order<<'\n';return 0;}
  if(argc==2&&std::string_view(argv[1])=="normalize"){std::string s;while(std::getline(std::cin,s))std::cout<<aion::normalizedSignalChain(s).text()<<'\n';return 0;}
+ factoryCatalog();
  for(double rate:{32000.,48000.,96000.})for(unsigned block:{64u,128u})connected(block,rate);
  bankAdmission();
  for(unsigned block:{64u,128u})for(auto action:{aion::LoopAction::overdub,aion::LoopAction::substitute,aion::LoopAction::multiply,aion::LoopAction::stop})liveRouting(block,action);
