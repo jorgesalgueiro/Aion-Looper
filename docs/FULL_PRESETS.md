@@ -374,7 +374,9 @@ Repair (one bounded receipt path, no second consumer, no sequential setters):
 
 Coverage (default 64/128 path, tracks 0 and 19, custom UTF-8 and auto names):
 newer Delay scalar and newer Reverb scalar admitted on the committed base, exact
-audio/owner revision and value, unchanged counterpart, Processor caches, snapshot
+audio/owner revision and value, unchanged counterpart, Processor D/B caches and
+the unrelated target control caches (EQ, compressor, chain, drives, Dusk, ZigZ,
+Griz), snapshot
 request/target/generation + `superseded` + not accepted, no rename, independent
 nonmember track, saved-state round trip into a fresh Processor, repeated-service
 coherence, and a fresh member command afterwards. A member command while the

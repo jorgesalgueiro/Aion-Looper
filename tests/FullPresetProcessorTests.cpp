@@ -30,6 +30,14 @@ struct AionJointEffectsProcessorTestAccess {
  static const aion::DelaySettings& delayCache(AionProcessor& p,unsigned track){return p.delaySettings[track];}
  static const aion::ReverbSettings& reverbCache(AionProcessor& p,unsigned track){return p.reverbSettings[track];}
  static const aion::DelayOwnedTrack& delayOwned(AionProcessor& p,unsigned track){return *p.delayOwner.track(track);}
+ // Unrelated target controls must keep matching the audio the preset committed;
+ // the newer member edit may not leave a stale scalar cache behind.
+ static bool scalarCachesMatchAudio(AionProcessor& p,unsigned track){
+  const auto audio=p.inspectAudioThread(track).track;
+  return p.eqSettings[track]==audio.equalizer&&p.compressorSettings[track]==audio.compressor
+   &&p.chainSettings[track].text()==audio.signalChain.text()&&p.driveSettings[track]==audio.drives
+   &&p.duskSettings[track]==audio.dusk&&p.zigZSettings[track]==audio.zigZ&&p.grizSettings[track]==audio.griz;
+ }
  static bool newerDelay(AionProcessor& p,int generation,unsigned target,const char* parameter,double value){
   auto edit=juce::JSON::parse(R"({"action":"set"})");auto* object=edit.getDynamicObject();
   object->setProperty("track",static_cast<int>(target));object->setProperty("parameter",juce::String(parameter));
@@ -164,6 +172,7 @@ static void auditNewerMemberEdit(int block,unsigned target,bool reverbCase,bool 
  expect(reverbCase?after.delaySettingsRevision==before.delaySettingsRevision:after.reverbSettingsRevision==before.reverbSettingsRevision,
         "unchanged member revision is retained");
  expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p,target),"member owners/caches match audio after the newer edit");
+ expect(AionJointEffectsProcessorTestAccess::scalarCachesMatchAudio(*p,target),"unrelated target controls keep their committed preset values");
  expect(AionJointEffectsProcessorTestAccess::delayCache(*p,target)==after.delay&&AionJointEffectsProcessorTestAccess::reverbCache(*p,target)==after.reverb,"Processor member caches match audio");
  snapshot=p->request({snapshotRequest});
  expect(static_cast<juce::int64>(snapshot["fullPresetRequest"])==request,"terminal keeps the admitted request identity");
