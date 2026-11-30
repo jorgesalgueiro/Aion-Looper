@@ -11,9 +11,17 @@ bool ArpSettingsOwner::tempo(double bpm,std::uint32_t request) noexcept {
   command.clearEpochs[id]=r.clearEpoch;command.settingsRevisions[id]=r.revision;
  }
  if(!engine.enqueueArpBank(command))return false;
- bank={candidate,command.clearEpochs,command.settingsRevisions,generation,request,true,true};
+ bank={candidate,command.clearEpochs,command.settingsRevisions,generation,request,true,true};bank.mask=allLoopTracks;
  for(auto& r:records)r.pending=true; // Maintenance never replaces a user's exact command acknowledgement.
  return true;
+}
+bool ArpSettingsOwner::restoreTrack(const EngineView& view,unsigned track,const ArpOwnedSettings& candidate,const LoopFxSettings& settings,std::uint32_t request) noexcept {
+ if(!bound()||bank.active||track>=records.size()||!request||records[track].pending||view.generation!=generation||generation!=engine.generation())return false;
+ ArpRenderSettings render;if(!compileArpSettings(candidate.controls,candidate.bpm,candidate.seed,render)||render!=settings.arp)return false;
+ if(!engine.enqueueLoopFxTransaction(track,settings,request,view))return false;
+ bank.candidate[track]=candidate;bank.epochs[track]=view.tracks[track].clearEpoch;bank.revisions[track]=view.tracks[track].arpSettingsRevision;
+ bank.generation=generation;bank.request=request;bank.active=true;bank.mask=singleLoopTrack(track);
+ records[track].pending=true;records[track].requestId=request;return true;
 }
 bool ArpSettingsOwner::restore(const Bank& candidate,std::uint32_t request,const LoopBank::EffectsBank* effects) noexcept {
  if(!bound()||bank.active||!request)return false;
@@ -26,21 +34,23 @@ bool ArpSettingsOwner::restore(const Bank& candidate,std::uint32_t request,const
  }
  if(!engine.enqueueArpBank(command))return false;
  bank={candidate,command.clearEpochs,command.settingsRevisions,generation,request,true};
- for(auto& r:records){r.pending=true;r.requestId=request;}
+ bank.mask=allLoopTracks;for(auto& r:records){r.pending=true;r.requestId=request;}
  return true;
 }
 void ArpSettingsOwner::serviceBank() noexcept {
  ArpBankResult result;if(!engine.popArpBank(result))return;
  bankReceipt=result;
- if(!bank.active||result.requestId!=bank.request||result.generation!=bank.generation){attached=false;return;}
+ if(!bank.active){attached=false;return;}
+ const auto fail=[&]{for(unsigned id=0;id<records.size();++id)if(includesLoopTrack(bank.mask,id)){records[id].pending=false;records[id].status=ArpPreparationStatus::failed;}bank={};attached=false;};
+ if(result.requestId!=bank.request||result.generation!=bank.generation||result.trackMask!=bank.mask){fail();return;}
  bool committed=result.status==ArpPreparationStatus::ready;
- // Validate the entire immutable completion before changing any original value.
- // A same-generation clear observed after adoption wins only on its own track;
- // the other nineteen accepted records must still keep their original precision.
- if(committed)for(unsigned id=0;id<records.size();++id)
-  if(result.clearEpochs[id]!=bank.epochs[id]||result.settingsRevisions[id]!=bank.revisions[id]+1){committed=false;attached=false;break;}
- bankStatus=committed?ArpPreparationStatus::ready:result.status==ArpPreparationStatus::ready?ArpPreparationStatus::failed:result.status;
- for(unsigned id=0;id<records.size();++id){auto& r=records[id];
+ // Validate only the owned members before changing any original value.
+ if(committed)for(unsigned id=0;id<records.size();++id)if(includesLoopTrack(bank.mask,id)){
+  if(result.clearEpochs[id]!=bank.epochs[id]||result.settingsRevisions[id]!=bank.revisions[id]+1){committed=false;break;}
+  if(bank.mask!=allLoopTracks&&(!result.includesDelays||!result.includesReverbs||!result.includesDusks||!result.includesZigZs||!result.includesGrizs||!result.scalarSerials[id]))committed=false;
+ }
+ if(!committed&&result.status==ArpPreparationStatus::ready)bankStatus=ArpPreparationStatus::failed;else bankStatus=result.status;
+ for(unsigned id=0;id<records.size();++id)if(includesLoopTrack(bank.mask,id)){auto& r=records[id];
   const bool cleared=r.clearEpoch>bank.epochs[id];
   if(committed&&!cleared){r.committed=bank.candidate[id];r.clearEpoch=result.clearEpochs[id];r.revision=result.settingsRevisions[id];}
   if(!bank.tempoOnly)r.status=cleared?ArpPreparationStatus::cancelled:bankStatus;

@@ -34,11 +34,15 @@ public:
  bool preset(unsigned track,unsigned preset,double bpm,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool enable(unsigned track,bool enabled,double bpm,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool voice(unsigned track,ArpVoicing,std::uint32_t request,std::uint64_t frame=0) noexcept;
- const ArpOwnedSettings* intent(unsigned id) const noexcept {return id<records.size()?(bank.active?&bank.candidate[id]:records[id].pending?&pending[id].candidate:&records[id].committed):nullptr;}
+ const ArpOwnedSettings* intent(unsigned id) const noexcept {if(id>=records.size())return nullptr;if(bank.active&&includesLoopTrack(bank.mask,id))return &bank.candidate[id];return records[id].pending?&pending[id].candidate:&records[id].committed;}
  // Internal restore: prepare all Arp graphs, optionally stage Q/C/user chains,
  // commit original Arp settings on the exact receipt. Product state binding and
  // the legacy importer are separate; this method never parses session files.
  bool restore(const Bank&,std::uint32_t request,const LoopBank::EffectsBank* effects=nullptr) noexcept;
+ // One selected member through the audited Engine full-FX transaction. The
+ // published view and original candidate are required; never reconstruct from
+ // render floats. All nonmembers retain their pending/committed ownership.
+ bool restoreTrack(const EngineView&,unsigned track,const ArpOwnedSettings&,const LoopFxSettings&,std::uint32_t request) noexcept;
  bool tempo(double bpm,std::uint32_t request) noexcept; // Immediate BPM on enabled graphs only; preserves originals/presets.
  bool restoring() const noexcept{return bank.active;}
  bool tempoPending() const noexcept{return bank.active&&bank.tempoOnly;}
@@ -58,7 +62,7 @@ private:
   Bank candidate{};
   LoopBank::ArpEpochs epochs{},revisions{};
   std::uint32_t generation=0,request=0;
-  bool active=false,tempoOnly=false;
+  bool active=false,tempoOnly=false;LoopTrackMask mask=allLoopTracks;
  } bank{};
  ArpPreparationStatus bankStatus=ArpPreparationStatus::ready;
  ArpBankResult bankReceipt{}; // Immutable terminal evidence for the enclosing FX owner.

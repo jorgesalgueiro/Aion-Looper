@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "plugin/Processor.h"
+#include "core/FullPresetCatalog.h"
+#include <cmath>
+bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
+ std::lock_guard guard(midiSettingsMutex);
+ if(fullPreset.active||effectsRestore.active||track>=aion::LoopBank::trackCount||!arpOwner.bound()||latest.generation!=engine.generation())return false;
+ fullPreset.accepted=false;
+ const auto& observed=latest.tracks[track];
+ const aion::FullPresetCompileInput in{latest.sync.settings.bpm,observed.arp.seed,observed.arp.voicing};
+ const auto compiled=aion::compileFullPreset(name,in);
+ if(compiled.status!=aion::FullPresetStatus::ready||nextRequest==UINT32_MAX)return false;
+ aion::ArpOwnedSettings arp;arp.controls=compiled.arp;arp.bpm=in.bpm;arp.seed=in.seed;arp.fresh=false;
+ const auto request=nextRequest+1;
+ if(!arpOwner.restoreTrack(latest,track,arp,compiled.settings,request))return false;
+ fullPreset={true,false,track,request,latest.generation,observed,compiled.settings,arp};
+ nextRequest=request;return true;
+}
+void AionProcessor::serviceFullPreset(){
+ if(!fullPreset.active||arpOwner.restoring())return;
+ const auto receipt=arpOwner.restoreReceipt();
+ if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation){fullPreset={};return;}
+ if(receipt.status!=aion::ArpPreparationStatus::ready){fullPreset={};return;}
+ if(latest.generation!=fullPreset.generation||latest.callbackClock.generation!=fullPreset.generation||latest.callbackClock.serial<receipt.callbackSerial)return;
+ const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
+ // A newer scalar edit after audio adoption wins. Do not overwrite caches or
+ // owners with the older candidate; normal services reconcile the actual view.
+ if(audio.fxScalarSerial!=receipt.scalarSerials[track]){fullPreset={};return;}
+ const auto& fx=fullPreset.candidate;
+ if(!delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
+  ||!reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPreset={};return;}
+ if(!delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
+  ||!reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPreset={};return;}
+ eqSettings[track]=fx.eq;compressorSettings[track]=fx.compressor;chainSettings[track]=fx.chain;driveSettings[track]=fx.drives;
+ delaySettings[track]=delayOwner.track(track)->committed;reverbSettings[track]=reverbOwner.track(track)->committed;
+ duskSettings[track]=fx.dusk;zigZSettings[track]=fx.zigZ;grizSettings[track]=fx.griz;arpSettings[track]=arpOwner.track(track)->committed;
+ fullPreset.accepted=true;fullPreset.active=false;
+}

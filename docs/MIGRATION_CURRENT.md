@@ -11,6 +11,23 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### FULL PRESET D2b1 single-track owner receipts — 30 November 2026
+
+Connected the audited D1 transaction to original-precision owners. `restoreTrack`
+uses a published `EngineView`, member `LoopTrackMask`, Arp candidate and full FX
+candidate through `enqueueLoopFxTransaction`; its receipt commits only the member
+and no longer detaches unrelated owners. Delay/Reverb gained idempotent
+single-member `can/acceptTrackRestore` methods that preserve both Reverb banks and
+newer post-clear values. The production Processor has one internal
+`applyFullPresetTrack` entry and `serviceFullPreset` preflight/adoption; names and
+public RPC/GUI/CLI remain untouched. The three Machine presets are rejected
+before admission.
+
+Windows owner/Processor and existing owner/restore/MIDI focuses pass; Linux and
+sanitizer evidence follow after sync. D2b2 remains pending state/name/GUI/CLI and
+real WebView2 acceptance.
+
+
 ### FULL PRESET D2a factory catalog/compiler — 30 November 2026
 
 Added the immutable 21-entry native catalog at current HEAD `cd657a6`. The

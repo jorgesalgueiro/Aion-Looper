@@ -69,6 +69,25 @@ bool DelaySettingsOwner::acceptEffectsRestore(const EngineView& view,const Bank&
  }
  generation=receipt.generation;attached=true;suspendMidi(midiSuspended);return true;
 }
+bool DelaySettingsOwner::canAcceptTrackRestore(const EngineView& view,unsigned track,const DelaySettings& candidate,const ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision) const noexcept {
+ if(bank.active||track>=records.size()||!receipt.requestId||!receipt.includesDelays||receipt.status!=ArpPreparationStatus::ready
+  ||receipt.trackMask!=singleLoopTrack(track)||receipt.generation!=engine.generation()||view.generation!=receipt.generation
+  ||view.callbackClock.generation!=receipt.generation||!receipt.callbackSerial||view.callbackClock.serial<receipt.callbackSerial
+  ||!validDelaySettings(candidate)||epoch==UINT64_MAX||revision==UINT64_MAX||receipt.clearEpochs[track]!=epoch
+  ||receipt.delaySettingsRevisions[track]!=revision+1||records[track].pending)return false;
+ const auto& audio=view.tracks[track];const auto& record=records[track];
+ if(audio.clearEpoch<epoch)return false;
+ if(audio.clearEpoch==epoch)return audio.delaySettingsRevision==receipt.delaySettingsRevisions[track]&&audio.delay==candidate;
+ if(audio.delaySettingsRevision==0)return audio.delay==DelaySettings{};
+ return record.clearEpoch==audio.clearEpoch&&record.revision==audio.delaySettingsRevision&&record.committed==audio.delay;
+}
+bool DelaySettingsOwner::acceptTrackRestore(const EngineView& view,unsigned track,const DelaySettings& candidate,const ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision) noexcept {
+ if(!canAcceptTrackRestore(view,track,candidate,receipt,epoch,revision))return false;
+ auto& record=records[track];const auto& audio=view.tracks[track];
+ if(audio.clearEpoch==epoch)record={candidate,audio.clearEpoch,audio.delaySettingsRevision,receipt.requestId,DelayEditStatus::ready,false};
+ else if(audio.delaySettingsRevision==0)record={DelaySettings{},audio.clearEpoch,0,receipt.requestId,DelayEditStatus::cancelled,false};
+ generation=receipt.generation;attached=true;suspendMidi(midiSuspended);return true;
+}
 void DelaySettingsOwner::serviceBank() noexcept {
  DelayBankResult result;if(!engine.popDelayBank(result))return;
  if(!bank.active||result.requestId!=bank.request||result.generation!=bank.generation||result.transaction!=bank.transaction){attached=false;return;}

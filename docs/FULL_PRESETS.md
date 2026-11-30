@@ -206,8 +206,59 @@ Verification:
 - Windows build/CTest: 2/2 pass; Linux build/CTest: 2/2 pass and the Linux
   Standalone links. Focused ASan/UBSan/leak native and JS-reference tests pass.
 
-Remaining D2b: resolve the three Machine-reverb decisions, connect catalog/compile results through
-the audited per-track transaction and native state/name owners, then GUI/CLI and
+
+## D2b1: single-track owner receipts
+
+Baseline `ea52a52`. This slice connects the audited D1 transaction to the
+original-precision owners and Processor caches without exposing an RPC, GUI, CLI
+or name mutation. Product FULL PRESET remains disabled.
+
+Owner contract:
+
+- `ArpSettingsOwner::restoreTrack(const EngineView&, track, ArpOwnedSettings,
+  LoopFxSettings, request)` calls `Engine::enqueueLoopFxTransaction` and stores a
+  `LoopTrackMask` pending membership for that member only. It requires the actual
+  published audio view and never reconstructs Arp doubles/voicing/seed from
+  render floats.
+- `serviceBank` validates request/generation/mask, member clear epochs and
+  revisions, required included-effect evidence and the D1 terminal scalar serial.
+  It commits only members, clears only member pending state on failure, and
+  preserves unrelated owner state. Unknown/mismatched receipts fail closed but
+  do not leave the accepted member permanently pending.
+- `intent(nonmember)` returns that member's committed/pending value, never the
+  bank-wide candidate.
+- `DelaySettingsOwner::can/acceptTrackRestore` and the equivalent Reverb methods
+  validate one member against the exact receipt, both Reverb banks/IDs and the
+  callback-serial fence. They are idempotent, never pop or enqueue DSP, preserve a
+  newer post-clear owner, and mutate nothing on failure.
+- `AionProcessor::applyFullPresetTrack(track, name)` is the one internal
+  production entry. It compiles with the published BPM/seed/voicing, rejects all
+  three `needsDecision` Machine presets before admission, and publishes a bounded
+  pending owner. `serviceFullPreset` preflights both D/B owners and the target
+  scalar boundary before adopting Q/C/chain/T-O-F/A/D/B-V/K/Z/G caches. A newer
+  target scalar edit at/after audio adoption wins and is never overwritten.
+  Names are intentionally not changed in D2b1.
+
+Verification:
+
+- `full_preset_owner_contract` uses real Engine callbacks/workers and production
+  owners: single-track Arp precision/seed/BPM, exact member FX adoption, member
+  intent while nonmember service proceeds, repeated idempotent service, D/B
+  receipt preflight/acceptance, nonmember isolation, invalid candidate rejection.
+- `aion_arp_owner_bank_tests` adds target 0/19 single-track coverage at 64/128
+  with the existing full-bank regressions retained.
+- `full_preset_processor_tests` drives the production Processor at 64/128:
+  ready admission, callback/owner service, cache/audio adoption and atomic
+  rejection of a needs-decision Machine preset.
+- Windows owner/Processor and existing A/D/B-V/joint/state/restore/MIDI focuses
+  pass; Linux and sanitizer results are recorded after sync.
+
+Remaining D2b2: pending state/name intent, shared Processor command/snapshot,
+original FULL PRESET selector, running-app CLI, real WebView2 acceptance. The
+three Machine presets remain explicitly unavailable; no DSP approximation was
+introduced.
+
+Remaining D2b2: connect the audited owner path to pending state/name intent, GUI/CLI and
 real WebView2 acceptance. Product FULL PRESET remains disabled.
 
 Only after D1 and that field-by-field fixture: one native catalog/command owner,

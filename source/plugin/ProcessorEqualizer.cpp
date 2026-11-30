@@ -68,6 +68,7 @@ void AionProcessor::serviceEqualizer(){
     serviceDrives();
     serviceChains();
     serviceArpTempo(true);
+    serviceFullPreset();
 }
 void AionProcessor::equalizerCleared(unsigned track,bool all,std::uint32_t requestId){
     std::lock_guard guard(midiSettingsMutex);

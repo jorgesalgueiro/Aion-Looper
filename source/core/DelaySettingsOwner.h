@@ -32,6 +32,8 @@ public:
  // rebinding D; never consume the Arp queue here or infer unknown originals.
  bool acceptEffectsRestore(const EngineView&,const Bank&,const ArpBankResult&,
                            const LoopBank::DelayEpochs&,const LoopBank::DelayEpochs&) noexcept;
+ bool canAcceptTrackRestore(const EngineView&,unsigned,const DelaySettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) const noexcept;
+ bool acceptTrackRestore(const EngineView&,unsigned,const DelaySettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) noexcept;
  void cancel(unsigned track=LoopBank::trackCount) noexcept;
  bool bound() const noexcept{return attached&&generation==engine.generation();}
  bool restoring() const noexcept{return bank.active;}

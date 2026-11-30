@@ -29,6 +29,8 @@ public:
  bool reset(unsigned track,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool restore(const Bank&,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool acceptEffectsRestore(const EngineView&,const Bank&,const ArpBankResult&,const LoopBank::ReverbEpochs& epochs,const LoopBank::ReverbEpochs& revisions) noexcept;
+ bool canAcceptTrackRestore(const EngineView&,unsigned,const ReverbSettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) const noexcept;
+ bool acceptTrackRestore(const EngineView&,unsigned,const ReverbSettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) noexcept;
  void cancel(unsigned track=LoopBank::trackCount) noexcept;
  bool bound() const noexcept{return attached&&generation==engine.generation();}
  bool restoring() const noexcept{return bank.active;}

@@ -73,6 +73,14 @@ public:
     bool requestQueuedMeterGraphDueMessageThread(const aion::QueuedMeterCallbackTime&) noexcept;
     bool readMeterCleanupCallbackTimeMessageThread(unsigned track,aion::MeterStopCallbackTime&) noexcept;
     juce::var request(const juce::Array<juce::var>&); // Message thread only.
+    // Internal D2b1 entry for tests/owner integration. No public RPC/UI/CLI.
+    bool applyFullPresetTrack(unsigned track,std::string_view name); // Message thread.
+    void serviceFullPreset();
+    bool fullPresetPending() const noexcept {return fullPreset.active;}
+    bool fullPresetAccepted() const noexcept {return fullPreset.accepted;}
+    aion::ArpPreparationStatus fullPresetOwnerStatus() const noexcept {return arpOwner.restoreStatus();}
+    bool fullPresetOwnerRestoring() const noexcept {return arpOwner.restoring();}
+    void serviceOwnersForTest() {serviceEqualizer();}
     juce::AudioProcessorValueTreeState parameters;
 private:
     friend struct AionDelayProcessorTestAccess; // Native test access only; no RPC or product control.
@@ -161,6 +169,11 @@ private:
         bool active=false,completed=false;
         bool retainDelayOnFailure=false,retainReverbOnFailure=false,includesReverbs=false;
     } effectsRestore{}; // Non-audio, under midiSettingsMutex; sole message result consumer.
+    struct FullPresetPending {
+        bool active=false,accepted=false;
+        unsigned track=0;std::uint32_t request=0,generation=0;
+        aion::LoopView admission{};aion::LoopFxSettings candidate{};aion::ArpOwnedSettings arp{};
+    } fullPreset{};
     std::uint64_t effectsIntent=0;
     std::uint32_t lastEffectsRequest=0;
     std::uint32_t lastOrdinaryRequest=0; // Arp preparation/bank IDs are not ordinary FIFO acknowledgements.

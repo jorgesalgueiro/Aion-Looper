@@ -67,6 +67,25 @@ bool ReverbSettingsOwner::acceptEffectsRestore(const EngineView& view,const Bank
  }
  generation=receipt.generation;attached=true;suspendMidi(midiSuspended);return true;
 }
+bool ReverbSettingsOwner::canAcceptTrackRestore(const EngineView& view,unsigned track,const ReverbSettings& candidate,const ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision) const noexcept {
+ if(bank.active||track>=records.size()||!receipt.requestId||!receipt.includesReverbs||receipt.status!=ArpPreparationStatus::ready
+  ||receipt.trackMask!=singleLoopTrack(track)||receipt.generation!=engine.generation()||view.generation!=receipt.generation
+  ||view.callbackClock.generation!=receipt.generation||!receipt.callbackSerial||view.callbackClock.serial<receipt.callbackSerial
+  ||!validReverbSettings(candidate)||epoch==UINT64_MAX||revision==UINT64_MAX||receipt.clearEpochs[track]!=epoch
+  ||receipt.reverbSettingsRevisions[track]!=revision+1||records[track].pending)return false;
+ const auto& audio=view.tracks[track];const auto& record=records[track];
+ if(audio.clearEpoch<epoch)return false;
+ if(audio.clearEpoch==epoch)return audio.reverbSettingsRevision==receipt.reverbSettingsRevisions[track]&&audio.reverb==candidate;
+ if(audio.reverbSettingsRevision==0)return audio.reverb==ReverbSettings{};
+ return record.clearEpoch==audio.clearEpoch&&record.revision==audio.reverbSettingsRevision&&record.committed==audio.reverb;
+}
+bool ReverbSettingsOwner::acceptTrackRestore(const EngineView& view,unsigned track,const ReverbSettings& candidate,const ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision) noexcept {
+ if(!canAcceptTrackRestore(view,track,candidate,receipt,epoch,revision))return false;
+ auto& record=records[track];const auto& audio=view.tracks[track];
+ if(audio.clearEpoch==epoch)record={candidate,audio.clearEpoch,audio.reverbSettingsRevision,receipt.requestId,ReverbEditStatus::ready,false};
+ else if(audio.reverbSettingsRevision==0)record={ReverbSettings{},audio.clearEpoch,0,receipt.requestId,ReverbEditStatus::cancelled,false};
+ generation=receipt.generation;attached=true;suspendMidi(midiSuspended);return true;
+}
 void ReverbSettingsOwner::cancel(unsigned id) noexcept {engine.cancelReverbEdit(id);}
 void ReverbSettingsOwner::serviceBank() noexcept {
  ReverbBankResult result;if(!engine.popReverbBank(result))return;

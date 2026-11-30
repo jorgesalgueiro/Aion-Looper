@@ -205,6 +205,33 @@ static void tempo(unsigned block){
  forged.settings[0].values[6]=120;forged.settings[19].values[2]=.123f;check(f.engine->enqueueArpBank(forged),"raw tempo descriptor validation deferred to audio ownership");f.pump();ArpBankResult result;check(f.engine->popArpBank(result)&&result.status==ArpPreparationStatus::stale,"whole forged tempo bank rejected before first mutation");
  check(f.engine->inspectAudioThread().track.arp.values[6]==30,"forged tail record cannot partially mutate first graph");
 }
+static void singleTrack(unsigned block){
+ Fixture f(block);
+ for(unsigned target:{0u,19u}){
+  const auto prior=f.originals();const auto other=target==0?19u:0u;
+  auto candidate=prior[target];check(applyArpPreset(candidate.controls,target==0?3:7),"single-track original preset");
+  candidate.controls.enabled=true;candidate.bpm=111.123456789;candidate.seed=7000+target;
+  ArpRenderSettings render;check(compileArpSettings(candidate.controls,candidate.bpm,candidate.seed,render),"single-track render compile");
+  LoopFxSettings fx;const auto& view=f.latest.tracks[target];
+  fx.arp=render;fx.eq=view.equalizer;fx.eq.enabled=true;fx.eq.values[4]=static_cast<float>(target?-6:6);
+  fx.compressor=view.compressor;fx.compressor.enabled=true;fx.compressor.values[0]=-22;
+  fx.chain=normalizedSignalChain(target?"ZGCQ":"QCAG");fx.drives=view.drives;
+  fx.delay=view.delay;fx.delay.enabled=false;fx.reverb=view.reverb;fx.reverb.enabled=false;
+  fx.dusk=view.dusk;fx.dusk.enabled=false;fx.zigZ=view.zigZ;fx.zigZ.enabled=false;fx.griz=view.griz;fx.griz.enabled=false;
+  const auto request=800u+target;check(f.owner.restoreTrack(f.latest,target,candidate,fx,request),"single-track transaction admission");
+  check(f.owner.restoring()&&f.owner.intent(target)->controls==candidate.controls,"single-track target intent visible");
+  check(f.owner.intent(other)->controls==prior[other].controls&&!f.owner.track(other)->pending,"nonmember intent remains committed");
+  f.done();
+  check(f.owner.restoreStatus()==ArpPreparationStatus::ready&&f.owner.bound(),"single-track exact receipt ready");
+  check(f.owner.track(target)->committed.controls==candidate.controls&&f.owner.track(target)->committed.bpm==candidate.bpm&&f.owner.track(target)->committed.seed==candidate.seed,"single-track original precision adopted");
+  check(f.originals()[other].controls==prior[other].controls&&f.originals()[other].seed==prior[other].seed,"nonmember precision untouched");
+  check(f.engine->inspectAudioThread(target).track.equalizer==fx.eq&&f.engine->inspectAudioThread(target).track.compressor==fx.compressor&&f.engine->inspectAudioThread(target).track.signalChain==fx.chain,"single-track FX adopted atomically");
+  check(f.engine->inspectAudioThread(target).track.arp==render,"single-track Arp render adopted");
+  f.service();f.service();check(f.owner.track(target)->committed.controls==candidate.controls,"repeated service idempotent");
+  auto bad=candidate;bad.bpm=std::numeric_limits<double>::quiet_NaN();check(!f.owner.restoreTrack(f.latest,target,bad,fx,request+1)&&!f.owner.restoring(),"invalid single-track candidate rejected atomically");
+ }
+ std::cout<<"PASS single-track owner receipt: exact precision/FX adoption, member-only intent, idempotent service, 64/128\n";
+}
 static void concurrent(){
  Fixture f(64);std::atomic<bool> run{true},inside{false};
  std::thread audio([&]{std::array<float,4096> l{},r{};float* channels[]{l.data(),r.data()};while(run.load(std::memory_order_acquire)){inside.store(true,std::memory_order_release);{Guard guard;f.engine->process(channels,2,4096);}inside.store(false,std::memory_order_release);}});
@@ -218,5 +245,5 @@ static void concurrent(){
  }
  run.store(false,std::memory_order_release);audio.join();check(during,"bank publication during actual callback");
 }
-int main(){for(unsigned block:{64u,128u}){ownership(block);cancellation(block);lifecycle(block);coordinated(block);pcm(block);callbackCost(block);tempo(block);}concurrent();
+int main(){for(unsigned block:{64u,128u}){ownership(block);cancellation(block);lifecycle(block);coordinated(block);pcm(block);callbackCost(block);tempo(block);singleTrack(block);}concurrent();
  std::cout<<"PASS original Arp bank owner: atomic precision/presets/seeds, exact terminal revisions, OOM/cancel/clear/prepare rollback, unread results, same-ID recovery, exact nonzero stereo PCM / 64/128 / zero callback new/delete\n";}
