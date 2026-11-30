@@ -15,7 +15,7 @@ bool LoopBank::setDusk(unsigned id, const DuskSettings &settings, std::uint32_t 
         return false;
     if (!owner.set(candidate))
         return false;
-    cancelEffectsRestore();
+    cancelEffectsRestore(id);
     auto &info = tracks[id].info;
     info.dusk = candidate;
     if (!midi)

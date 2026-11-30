@@ -1,26 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Engine.h"
 namespace aion {
+bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& settings,std::uint32_t request) noexcept {
+ if(track>=LoopBank::trackCount||!request||!generation())return false;
+ if(!validEqSettings(settings.eq)||!validCompressorSettings(settings.compressor)||!validSignalChain(settings.chain)||!validDriveBank(settings.drives)||
+    !validDelaySettings(settings.delay)||!validReverbSettings(settings.reverb)||!validDuskSettings(settings.dusk)||!validZigZSettings(settings.zigZ)||!validGrizSettings(settings.griz)||!validArpRenderSettings(settings.arp))return false;
+ const auto view=loops.trackView(track);if(request==UINT32_MAX)return false;
+ ArpBankRequest r;r.requestId=request;r.generation=generation();r.trackMask=singleLoopTrack(track);r.restoreEffects=true;
+ r.settings[track]=settings.arp;r.clearEpochs[track]=view.clearEpoch;r.settingsRevisions[track]=view.arpSettingsRevision;
+ auto& fx=r.effects;fx.equalizers[track]=settings.eq;fx.compressors[track]=settings.compressor;fx.chains[track]=settings.chain;fx.drives[track]=settings.drives;
+ fx.delays[track]=settings.delay;fx.delayRevisions[track]=view.delaySettingsRevision;fx.restoreDelays=true;
+ fx.reverbs[track]=settings.reverb;fx.reverbRevisions[track]=view.reverbSettingsRevision;fx.restoreReverbs=true;
+ fx.dusks[track]=settings.dusk;fx.duskRevisions[track]=view.duskSettingsRevision;fx.restoreDusks=true;
+ fx.zigZs[track]=settings.zigZ;fx.zigZRevisions[track]=view.zigZSettingsRevision;fx.restoreZigZs=true;
+ fx.grizs[track]=settings.griz;fx.grizRevisions[track]=view.grizSettingsRevision;fx.restoreGrizs=true;
+ fx.restoreMask=r.trackMask;fx.scalarFence=true;fx.scalarSerials[track]=loops.fxSerial(track);
+ return enqueueArpBank(r);
+}
 bool Engine::enqueueArpBank(ArpBankRequest request) noexcept {
- if(outstandingArpBank||!request.requestId||!request.generation||request.generation!=generation())return false;
- if((request.tempoOnly&&request.restoreEffects)||(request.restoreEffects&&!LoopBank::validEffectsBank(request.effects)))return false;
+ if(outstandingArpBank||!request.requestId||!request.generation||request.generation!=generation()||!validLoopTrackMask(request.trackMask))return false;
+ if((request.tempoOnly&&request.restoreEffects)||(request.restoreEffects&&!LoopBank::validEffectsBank(request.effects,request.trackMask)))return false;
  const bool delays=request.restoreEffects&&request.effects.restoreDelays;
- if(delays){if(outstandingDelayBank)return false;for(bool pending:outstandingDelay)if(pending)return false;}
+ if(delays){if(outstandingDelayBank)return false;for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(request.trackMask,id)&&outstandingDelay[id])return false;}
  const bool reverbs=request.restoreEffects&&request.effects.restoreReverbs;
- if(reverbs){if(outstandingReverbBank)return false;for(bool pending:outstandingReverb)if(pending)return false;}
- for(unsigned id=0;id<LoopBank::trackCount;++id)if(outstandingArp[id]||!validArpRenderSettings(request.settings[id]))return false;
+ if(reverbs){if(outstandingReverbBank)return false;for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(request.trackMask,id)&&outstandingReverb[id])return false;}
+ for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(request.trackMask,id)&&(outstandingArp[id]||!validArpRenderSettings(request.settings[id])))return false;
  request.cancellation=arpBankCancellation.load(std::memory_order_acquire);
+ coordinatedTransactionMask.store(request.trackMask,std::memory_order_release);
  coordinatedDelayBank.store(delays,std::memory_order_release);
  coordinatedReverbBank.store(reverbs,std::memory_order_release);
  coordinatedDuskBank.store(request.restoreEffects&&request.effects.restoreDusks,std::memory_order_release);
  coordinatedZigZBank.store(request.restoreEffects&&request.effects.restoreZigZs,std::memory_order_release);
  coordinatedGrizBank.store(request.restoreEffects&&request.effects.restoreGrizs,std::memory_order_release);
- if(!arpBankRequests->push(request)){coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return false;}
+ if(!arpBankRequests->push(request)){coordinatedTransactionMask.store(0,std::memory_order_release);coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return false;}
  outstandingArpBank=true;return true;
 }
 bool Engine::popArpBank(ArpBankResult& result) noexcept {
  if(!arpBankResults->pop(result))return false;
- outstandingArpBank=false;coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
+ outstandingArpBank=false;coordinatedTransactionMask.store(0,std::memory_order_release);coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
 }
 void Engine::cancelArpBank() noexcept {arpBankCancellation.fetch_add(1,std::memory_order_release);}
 void Engine::finishArpBank(ArpPreparationStatus status) noexcept {
@@ -36,6 +53,7 @@ void Engine::finishArpBank(ArpPreparationStatus status) noexcept {
   completion.includesDusks=r.restoreEffects&&r.effects.restoreDusks;
   completion.includesZigZs=r.restoreEffects&&r.effects.restoreZigZs;
   completion.includesGrizs=r.restoreEffects&&r.effects.restoreGrizs;
+  completion.trackMask=r.trackMask;for(unsigned id=0;id<LoopBank::trackCount;++id)completion.scalarSerials[id]=r.effects.scalarSerials[id];
   for(unsigned id=0;id<LoopBank::trackCount;++id)completion.duskSettingsRevisions[id]=loops.trackView(id).duskSettingsRevision;
   for(unsigned id=0;id<LoopBank::trackCount;++id)completion.zigZSettingsRevisions[id]=loops.trackView(id).zigZSettingsRevision;
   for(unsigned id=0;id<LoopBank::trackCount;++id)completion.grizSettingsRevisions[id]=loops.trackView(id).grizSettingsRevision;
@@ -49,12 +67,13 @@ void Engine::cancelStaleArpBank() noexcept {
  if(pendingArpBank.finished){finishArpBank(pendingArpBank.status);return;}
  const auto& r=pendingArpBank.request;
  bool stale=r.generation!=generation()||r.cancellation!=arpBankCancellation.load(std::memory_order_acquire);
- for(unsigned id=0;id<LoopBank::trackCount;++id){const auto info=loops.trackView(id);stale|=r.clearEpochs[id]!=info.clearEpoch||r.settingsRevisions[id]!=info.arpSettingsRevision;}
- if(r.restoreEffects&&r.effects.restoreDelays)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.delayRevisions[id]!=loops.trackView(id).delaySettingsRevision;
- if(r.restoreEffects&&r.effects.restoreReverbs)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.reverbRevisions[id]!=loops.trackView(id).reverbSettingsRevision;
- if(r.restoreEffects&&r.effects.restoreDusks)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.duskRevisions[id]!=loops.trackView(id).duskSettingsRevision;
- if(r.restoreEffects&&r.effects.restoreZigZs)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.zigZRevisions[id]!=loops.trackView(id).zigZSettingsRevision;
- if(r.restoreEffects&&r.effects.restoreGrizs)for(unsigned id=0;id<LoopBank::trackCount;++id)stale|=r.effects.grizRevisions[id]!=loops.trackView(id).grizSettingsRevision;
+ for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id)){const auto info=loops.trackView(id);stale|=r.clearEpochs[id]!=info.clearEpoch||r.settingsRevisions[id]!=info.arpSettingsRevision;}
+ if(r.restoreEffects&&r.effects.restoreDelays)for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id))stale|=r.effects.delayRevisions[id]!=loops.trackView(id).delaySettingsRevision;
+ if(r.restoreEffects&&r.effects.restoreReverbs)for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id))stale|=r.effects.reverbRevisions[id]!=loops.trackView(id).reverbSettingsRevision;
+ if(r.restoreEffects&&r.effects.restoreDusks)for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id))stale|=r.effects.duskRevisions[id]!=loops.trackView(id).duskSettingsRevision;
+ if(r.restoreEffects&&r.effects.restoreZigZs)for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id))stale|=r.effects.zigZRevisions[id]!=loops.trackView(id).zigZSettingsRevision;
+ if(r.restoreEffects&&r.effects.restoreGrizs)for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id))stale|=r.effects.grizRevisions[id]!=loops.trackView(id).grizSettingsRevision;
+ if(r.restoreEffects&&r.effects.scalarFence)for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id))stale|=r.effects.scalarSerials[id]!=loops.fxSerial(id);
  if(stale){loops.cancelArpBank();finishArpBank(ArpPreparationStatus::cancelled);}
 }
 void Engine::serviceArpBank() noexcept {
@@ -69,16 +88,17 @@ void Engine::serviceArpBank() noexcept {
  if(!arpBankRequests->pop(r))return;
  pendingArpBank={r,true,false};
  if(r.generation!=generation()||r.cancellation!=arpBankCancellation.load(std::memory_order_acquire)){finishArpBank(ArpPreparationStatus::cancelled);return;}
- for(unsigned id=0;id<LoopBank::trackCount;++id){const auto info=loops.trackView(id);
+ for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(r.trackMask,id)){const auto info=loops.trackView(id);
   if(r.clearEpochs[id]!=info.clearEpoch||r.settingsRevisions[id]!=info.arpSettingsRevision||r.settingsRevisions[id]==UINT64_MAX){finishArpBank(ArpPreparationStatus::stale);return;}
   if(r.restoreEffects&&r.effects.restoreDelays&&r.effects.delayRevisions[id]!=info.delaySettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
   if(r.restoreEffects&&r.effects.restoreReverbs&&r.effects.reverbRevisions[id]!=info.reverbSettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
   if(r.restoreEffects&&r.effects.restoreDusks&&r.effects.duskRevisions[id]!=info.duskSettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
   if(r.restoreEffects&&r.effects.restoreZigZs&&r.effects.zigZRevisions[id]!=info.zigZSettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
   if(r.restoreEffects&&r.effects.restoreGrizs&&r.effects.grizRevisions[id]!=info.grizSettingsRevision){finishArpBank(ArpPreparationStatus::stale);return;}
+  if(r.restoreEffects&&r.effects.scalarFence&&r.effects.scalarSerials[id]!=loops.fxSerial(id)){finishArpBank(ArpPreparationStatus::stale);return;}
  }
  if(r.tempoOnly){finishArpBank(loops.applyArpTempoBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId)?ArpPreparationStatus::ready:ArpPreparationStatus::stale);return;}
- if(!loops.requestArpBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId,r.restoreEffects?&r.effects:nullptr)){finishArpBank(ArpPreparationStatus::busy);return;}
+ if(!loops.requestArpBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId,r.restoreEffects?&r.effects:nullptr,r.trackMask)){finishArpBank(ArpPreparationStatus::busy);return;}
  pendingArpBank.started=true;
  // An all-off bank requires no worker allocation and may already have adopted
  // inside requestArpBank. Publish that exact result before this callback ends.

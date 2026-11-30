@@ -11,6 +11,25 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### FULL PRESET D1 single-track transaction — 30 November 2026
+
+Implemented the bounded core coordinator from D0 `8ff1e62`. `LoopFxSettings`
+plus `Engine::enqueueLoopFxTransaction(track, settings, request)` validates one
+target's Q/C/T-O-F/A/D/B-V/K/Z/G/chain, reserves only that target in the existing
+Arp/Delay/Reverb prepared storages, checks per-track scalar mutation serials, and
+commits all settings at one audio boundary through the existing Arp bank receipt.
+
+Masked admission/cancellation/stale/commit paths preserve all-track legacy
+callers. Nonmember edits, MIDI and prepared work are not cancelled or rebuilt.
+Target scalar edits (including ABA), DEL, panic, generation changes and conflicting
+restores supersede the transaction; failure preserves old state/PCM/history.
+
+Windows `loop_fx_transaction_contract_64/128` pass at 48/96 kHz; focused existing
+Delay/Reverb state, joint effects, effects restore, signal-chain and MIDI tests
+pass 12/12. Both Standalones link; Linux/ASan evidence is recorded after sync.
+Product FULL PRESET catalog/GUI/CLI remains D2 and is not claimed complete.
+
+
 ### FULL PRESET D0 started; DeepSeek D1 assigned — 30 November 2026
 
 `fd507e8` adds selected-track bank preparation/commit to Arp, Delay and Reverb

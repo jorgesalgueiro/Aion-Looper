@@ -150,6 +150,7 @@ struct ArpBankRequest {
     LoopBank::EffectsBank effects{};
     bool restoreEffects=false; // Internal coordinated Q/C/chain/A restore; default preserves Arp-only callers.
     bool tempoOnly=false; // Immediate existing-graph BPM gesture; no allocation or graph replacement.
+    LoopTrackMask trackMask=allLoopTracks; // D1 transaction target; legacy callers restore all twenty.
 };
 struct ArpBankResult {
     std::uint32_t requestId=0,generation=0;
@@ -165,6 +166,12 @@ struct ArpBankResult {
     bool includesZigZs=false;
     LoopBank::ArpEpochs grizSettingsRevisions{};
     bool includesGrizs=false;
+    LoopTrackMask trackMask=allLoopTracks;
+    LoopBank::ArpEpochs scalarSerials{};
+};
+struct LoopFxSettings {
+ EqSettings eq{};CompressorSettings compressor{};SignalChain chain{};DriveBank drives{};
+ DelaySettings delay{};ReverbSettings reverb{};DuskSettings dusk{};ZigZSettings zigZ{};GrizSettings griz{};ArpRenderSettings arp{};
 };
 struct PreparedArpInspection {bool active=false;ArpModValues targets{};ArpState state{};std::uint64_t frame=0;};
 struct AudioInspection {LoopView track{};std::uint64_t frame=0;float masterPeak=0;unsigned countInFlash=0;};
@@ -282,6 +289,7 @@ public:
     // receipt excludes either kind of preparation. Commit occurs at beginBlock,
     // before ordinary FIFO commands, not as an ordered product restore command.
     bool enqueueArpBank(ArpBankRequest) noexcept;
+    bool enqueueLoopFxTransaction(unsigned track,const LoopFxSettings&,std::uint32_t request) noexcept;
     bool popArpBank(ArpBankResult&) noexcept;
     void cancelArpBank() noexcept;
     PreparedArpInspection inspectPreparedArpAudioThread(unsigned track) noexcept;
@@ -365,10 +373,12 @@ private:
     bool applyZigZMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> zigZMidiGeneration{0};
     bool applyGrizMidi(unsigned,unsigned,unsigned) noexcept;
+    bool transactionOwnsTrack(unsigned track) const noexcept {const auto mask=coordinatedTransactionMask.load(std::memory_order_acquire);if(mask&&includesLoopTrack(mask,track))return true;return pendingArpBank.active&&includesLoopTrack(pendingArpBank.request.trackMask,track);}
     std::atomic<std::uint32_t> grizMidiGeneration{0};
     std::atomic<bool> coordinatedDuskBank{false};
     std::atomic<bool> coordinatedZigZBank{false};
     std::atomic<bool> coordinatedGrizBank{false};
+    std::atomic<LoopTrackMask> coordinatedTransactionMask{0};
     bool applyDelayMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> delayMidiGeneration{0};
     std::unique_ptr<SpscQueue<DelayMidiReceipt,512>> delayMidiResults=std::make_unique<SpscQueue<DelayMidiReceipt,512>>();

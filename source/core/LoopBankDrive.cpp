@@ -13,10 +13,10 @@ bool LoopBank::setDrives(std::uint32_t id,const DriveBank& settings,std::uint32_
   if(mask&(1u<<(k*6+5)))next[k].enabled=settings[k].enabled;
   if(mask&(31u<<(k*6)))next[k].preset=settings[k].preset;
  }if(!validDriveBank(next))return false;
- cancelEffectsRestore();auto& bank=(*drives)[id];
+ cancelEffectsRestore(id);auto& bank=(*drives)[id];
  if(!bank.prepared){t.info.drives=next;resetDrives(id);}
  else for(unsigned k=0;k<3;++k)if(next[k].values!=t.info.drives[k].values||next[k].enabled!=t.info.drives[k].enabled)(void)bank.filters[k].set(next[k]);
- t.info.drives=next;t.info.driveRequest=request;return true;
+ t.info.drives=next;t.info.driveRequest=request;++fxSerials[id];return true;
 }
 Stereo LoopBank::tickDrive(unsigned id,unsigned k,Stereo input,bool sourceActive)noexcept{
  auto& bank=(*drives)[id];if(!bank.prepared)resetDrives(id);

@@ -3,13 +3,14 @@
 #include "ArpSettings.h"
 #include <limits>
 namespace aion {
-bool LoopBank::validEffectsBank(const EffectsBank& bank) noexcept {
- for(unsigned id=0;id<trackCount;++id)if(!validEqSettings(bank.equalizers[id])||!validCompressorSettings(bank.compressors[id])||!validSignalChain(bank.chains[id])||!validDriveBank(bank.drives[id]))return false;
- if(bank.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(!validDelaySettings(bank.delays[id])||bank.delayRevisions[id]==UINT64_MAX)return false;
- if(bank.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(!validReverbSettings(bank.reverbs[id])||bank.reverbRevisions[id]==UINT64_MAX)return false;
- if(bank.restoreDusks)for(unsigned id=0;id<trackCount;++id)if(!validDuskSettings(bank.dusks[id])||bank.duskRevisions[id]==UINT64_MAX)return false;
- if(bank.restoreZigZs)for(unsigned id=0;id<trackCount;++id)if(!validZigZSettings(bank.zigZs[id])||bank.zigZRevisions[id]==UINT64_MAX)return false;
- if(bank.restoreGrizs)for(unsigned id=0;id<trackCount;++id)if(!validGrizSettings(bank.grizs[id])||bank.grizRevisions[id]==UINT64_MAX)return false;
+bool LoopBank::validEffectsBank(const EffectsBank& bank,LoopTrackMask mask) noexcept {
+ if(!validLoopTrackMask(mask))return false;
+ for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validEqSettings(bank.equalizers[id])||!validCompressorSettings(bank.compressors[id])||!validSignalChain(bank.chains[id])||!validDriveBank(bank.drives[id])))return false;
+ if(bank.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validDelaySettings(bank.delays[id])||bank.delayRevisions[id]==UINT64_MAX))return false;
+ if(bank.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validReverbSettings(bank.reverbs[id])||bank.reverbRevisions[id]==UINT64_MAX))return false;
+ if(bank.restoreDusks)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validDuskSettings(bank.dusks[id])||bank.duskRevisions[id]==UINT64_MAX))return false;
+ if(bank.restoreZigZs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validZigZSettings(bank.zigZs[id])||bank.zigZRevisions[id]==UINT64_MAX))return false;
+ if(bank.restoreGrizs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validGrizSettings(bank.grizs[id])||bank.grizRevisions[id]==UINT64_MAX))return false;
  return true;
 }
 bool LoopBank::applyArpTempoBank(const ArpBank& settings,const ArpEpochs& epochs,const ArpEpochs& revisions,std::uint32_t request) noexcept {
@@ -28,36 +29,37 @@ bool LoopBank::applyArpTempoBank(const ArpBank& settings,const ArpEpochs& epochs
  }
  return true;
 }
-bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects) noexcept {
- if(!request||pendingArpBank.active)return false;
- if(effects&&!validEffectsBank(*effects))return false;
- for(unsigned id=0;id<trackCount;++id)if(pendingArpSettings[id].active||epochs[id]!=tracks[id].clearEpoch||
-    revisions[id]!=tracks[id].info.arpSettingsRevision||revisions[id]==UINT64_MAX)return false;
+bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects,LoopTrackMask tracksMask) noexcept {
+ if(!request||pendingArpBank.active||!validLoopTrackMask(tracksMask))return false;
+ if(effects&&!validEffectsBank(*effects,tracksMask))return false;
+ for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id)&&(pendingArpSettings[id].active||epochs[id]!=tracks[id].clearEpoch||
+    revisions[id]!=tracks[id].info.arpSettingsRevision||revisions[id]==UINT64_MAX))return false;
  const bool delays=effects&&effects->restoreDelays;
  const bool reverbs=effects&&effects->restoreReverbs;
- if(effects&&effects->restoreDusks)for(unsigned id=0;id<trackCount;++id)
+ if(effects&&effects->restoreDusks)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id))
   if(effects->duskRevisions[id]!=tracks[id].info.duskSettingsRevision||(*dusks)[id].sampleRate()!=rate)return false;
- if(effects&&effects->restoreZigZs)for(unsigned id=0;id<trackCount;++id)
+ if(effects&&effects->restoreZigZs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id))
   if(effects->zigZRevisions[id]!=tracks[id].info.zigZSettingsRevision||(*zigzs)[id].sampleRate()!=rate)return false;
- if(effects&&effects->restoreGrizs)for(unsigned id=0;id<trackCount;++id)
+ if(effects&&effects->restoreGrizs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id))
   if(effects->grizRevisions[id]!=tracks[id].info.grizSettingsRevision||(*grizs)[id].sampleRate()!=rate)return false;
+ if(effects&&effects->scalarFence)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id)&&effects->scalarSerials[id]!=fxSerials[id])return false;
  if(delays){
   if(pendingDelayBank->active)return false;
-  for(unsigned id=0;id<trackCount;++id)if(pendingDelays[id].active||effects->delayRevisions[id]!=tracks[id].info.delaySettingsRevision)return false;
-  if(!delayStorage->canRequestBank(effects->delays,sync.settings.bpm))return false;
+  for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id)&&(pendingDelays[id].active||effects->delayRevisions[id]!=tracks[id].info.delaySettingsRevision))return false;
+  if(!delayStorage->canRequestBank(effects->delays,sync.settings.bpm,tracksMask))return false;
  }
  if(reverbs){
   if(pendingReverbBank->active)return false;
-  for(unsigned id=0;id<trackCount;++id)if(pendingReverbs[id].active||effects->reverbRevisions[id]!=tracks[id].info.reverbSettingsRevision)return false;
-  if(!reverbStorage->canRequestBank(effects->reverbs))return false;
+  for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id)&&(pendingReverbs[id].active||effects->reverbRevisions[id]!=tracks[id].info.reverbSettingsRevision))return false;
+  if(!reverbStorage->canRequestBank(effects->reverbs,tracksMask))return false;
  }
- if(!arpStorage->requestBank(settings))return false;
- if(delays&&!delayStorage->requestBank(effects->delays,sync.settings.bpm)){arpStorage->cancelBank();return false;}
- if(reverbs&&!reverbStorage->requestBank(effects->reverbs)){arpStorage->cancelBank();if(delays)delayStorage->cancelBank();return false;}
- pendingArpBank={settings,epochs,revisions,request,true};
+ if(!arpStorage->requestBank(settings,tracksMask))return false;
+ if(delays&&!delayStorage->requestBank(effects->delays,sync.settings.bpm,tracksMask)){arpStorage->cancelBank();return false;}
+ if(reverbs&&!reverbStorage->requestBank(effects->reverbs,tracksMask)){arpStorage->cancelBank();if(delays)delayStorage->cancelBank();return false;}
+ pendingArpBank={settings,epochs,revisions,request,true};pendingArpBank.trackMask=tracksMask;
  if(effects){pendingArpBank.effects=*effects;pendingArpBank.restoreEffects=true;}
  bankArpResult={request,ArpBankStatus::pending};
- bool allOff=true;for(const auto& setting:settings)allOff&=!setting.enabled;
+ bool allOff=true;for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id))allOff&=!settings[id].enabled;
  if(allOff)pollArps(); // No allocations/worker wait; preserve one-callback inactive state loads.
  return true;
 }
@@ -82,12 +84,13 @@ void LoopBank::pollArps() noexcept {
  // Invalidate before storage can retire the old graph. This also protects direct
  // LoopBank clients; Engine cancellation adds its independent message revision.
  for(unsigned id=0;id<trackCount;++id){
-  if(pendingArpBank.active&&(pendingArpBank.epochs[id]!=tracks[id].clearEpoch||pendingArpBank.revisions[id]!=tracks[id].info.arpSettingsRevision))cancelArpBank();
-  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays&&pendingArpBank.effects.delayRevisions[id]!=tracks[id].info.delaySettingsRevision)cancelArpBank();
-  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs&&pendingArpBank.effects.reverbRevisions[id]!=tracks[id].info.reverbSettingsRevision)cancelArpBank();
-  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDusks&&pendingArpBank.effects.duskRevisions[id]!=tracks[id].info.duskSettingsRevision)cancelArpBank();
-  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreZigZs&&pendingArpBank.effects.zigZRevisions[id]!=tracks[id].info.zigZSettingsRevision)cancelArpBank();
-  if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreGrizs&&pendingArpBank.effects.grizRevisions[id]!=tracks[id].info.grizSettingsRevision)cancelArpBank();
+  if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,id)&&(pendingArpBank.epochs[id]!=tracks[id].clearEpoch||pendingArpBank.revisions[id]!=tracks[id].info.arpSettingsRevision))cancelArpBank();
+  if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,id)&&pendingArpBank.restoreEffects&&pendingArpBank.effects.scalarFence&&pendingArpBank.effects.scalarSerials[id]!=fxSerials[id])cancelArpBank();
+  if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,id)&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays&&pendingArpBank.effects.delayRevisions[id]!=tracks[id].info.delaySettingsRevision)cancelArpBank();
+  if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,id)&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs&&pendingArpBank.effects.reverbRevisions[id]!=tracks[id].info.reverbSettingsRevision)cancelArpBank();
+  if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,id)&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDusks&&pendingArpBank.effects.duskRevisions[id]!=tracks[id].info.duskSettingsRevision)cancelArpBank();
+  if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,id)&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreZigZs&&pendingArpBank.effects.zigZRevisions[id]!=tracks[id].info.zigZSettingsRevision)cancelArpBank();
+  if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,id)&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreGrizs&&pendingArpBank.effects.grizRevisions[id]!=tracks[id].info.grizSettingsRevision)cancelArpBank();
   const auto& p=pendingArpSettings[id];
   if(p.active&&(p.clearEpoch!=tracks[id].clearEpoch||p.revision!=tracks[id].info.arpSettingsRevision))cancelArpStorage(id);
  }
@@ -109,21 +112,20 @@ void LoopBank::pollArps() noexcept {
   }else if(ready){arpStorage->commitBank();if(coordinatedDelay)delayStorage->commitBank();if(coordinatedReverb)reverbStorage->commitBank();completion.bankInstalled=true;}
  }
  if(pendingArpBank.active&&(completion.bankInstalled||completion.bankFailed)){
-  if(completion.bankInstalled)for(unsigned id=0;id<trackCount;++id){
+  if(completion.bankInstalled)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){
    auto& info=tracks[id].info;info.arp=pendingArpBank.settings[id];info.arpRequest=pendingArpBank.request;++info.arpSettingsRevision;
   }
   if(completion.bankInstalled&&pendingArpBank.restoreEffects){
-   // Every setting was validated before graph reservation. All masks are full,
-   // epochs are checked above, and these bounded setters allocate no storage.
-   // Disable only the external-edit cancellation guard during this own commit.
+   // Every setting was validated before graph reservation. Membership bounds
+   // every commit; these bounded setters allocate no storage.
    pendingArpBank.restoreEffects=false;
-   if(pendingArpBank.effects.restoreDelays)for(unsigned id=0;id<trackCount;++id){auto& info=tracks[id].info;
+   if(pendingArpBank.effects.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
     info.delay=pendingArpBank.effects.delays[id];info.delayRequest=pendingArpBank.request;++info.delaySettingsRevision;
    }
-   if(pendingArpBank.effects.restoreReverbs)for(unsigned id=0;id<trackCount;++id){auto& info=tracks[id].info;
+   if(pendingArpBank.effects.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
     info.reverb=pendingArpBank.effects.reverbs[id];info.reverbRequest=pendingArpBank.request;++info.reverbSettingsRevision;
    }
-   for(unsigned id=0;id<trackCount;++id){const auto& fx=pendingArpBank.effects;
+   for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){const auto& fx=pendingArpBank.effects;
     (void)setEqualizer(id,fx.equalizers[id],eqAllParameters,pendingArpBank.request,tracks[id].clearEpoch);
     (void)setCompressor(id,fx.compressors[id],compressorAllParameters,pendingArpBank.request,tracks[id].clearEpoch);
     (void)setSignalChain(id,fx.chains[id],pendingArpBank.request,tracks[id].clearEpoch);

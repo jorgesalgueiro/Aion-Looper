@@ -9,7 +9,7 @@ bool LoopBank::requestDelay(unsigned id,const DelaySettings& settings,std::uint6
 }
 void LoopBank::cancelDelay(unsigned id) noexcept {
  if(id>=trackCount)return;
- if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays)cancelArpBank();
+ if(pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays&&includesLoopTrack(pendingArpBank.trackMask,id))cancelArpBank();
  cancelDelayBank();
  delayStorage->cancel(id);pendingDelays[id]={};
 }

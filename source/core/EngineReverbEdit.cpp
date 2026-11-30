@@ -6,7 +6,7 @@ namespace aion {
 bool Engine::applyReverbMidi(unsigned track,unsigned slider,unsigned cc) noexcept {
  if(track>=LoopBank::trackCount||slider>=reverbMidiControls.size()||cc>127||!generation()
   ||reverbMidiGeneration.load(std::memory_order_acquire)!=generation()
-  ||coordinatedReverbBank.load(std::memory_order_acquire)||pendingArpBank.active||pendingReverbBank->active
+  ||transactionOwnsTrack(track)||pendingReverbBank->active
   ||(*pendingReverb)[track].active||!reverbMidiResults->canPush())return false;
  const auto old=loops.trackView(track);
  // Machine exposes all six plate controls live; targets 153..158 map by position.

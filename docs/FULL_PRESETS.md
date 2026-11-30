@@ -90,6 +90,57 @@ engine banks, K `DuskSettings`, Z `ZigZSettings`, G `GrizSettings`, order
 types and stored/effective ranges before mapping; do not guess coefficients,
 units, reverb aliases or unsupported browser fields.
 
+
+## D1: single-track native FX transaction
+
+Implemented from D0 checkpoint `8ff1e62`. Product FULL PRESET/catalog/GUI/CLI
+remain intentionally disabled; D1 exposes only the core transaction used by D2.
+
+API:
+
+- `aion::LoopFxSettings` carries one track's Q, C, T/O/F, A, D, B/V active
+  reverb settings, K, Z, G and SignalChain.
+- `Engine::enqueueLoopFxTransaction(track, settings, requestId)` validates the
+  complete candidate, then admits one `ArpBankRequest` with
+  `trackMask=singleLoopTrack(track)`, all prepared owners enabled and a scalar
+  mutation fence.
+- Existing `ArpBankResult` is the terminal receipt: request/generation, status,
+  callback serial, track mask, per-member clear/settings revisions and the exact
+  scalar serials captured at admission. Existing all-track restore callers keep
+  `trackMask=allLoopTracks` and unchanged behavior.
+
+Semantics:
+
+- Validation runs on the complete target candidate before admission. Every
+  selected prepared storage is reserved and polled with the same mask; nothing
+  commits until Arp, Delay and Reverb preflight/commit all succeed.
+- Scalar serials (`LoopBank::fxSerial`) advance on Q/C/chain/T/O/F edits and are
+  checked both before start and immediately before commit. Target edits, DEL,
+  panic, generation change or conflicting restore supersede the transaction.
+  ABA edits (change then restore) are still rejected.
+- Nonmember epoch/revision/MIDI/scalar changes do not stale the transaction;
+  nonmember prepared work, controls and transport continue. Only the selected
+  track is copied/committed. `transactionOwnsTrack` gates per-track MIDI/edits,
+  not global MIDI.
+- One transaction is in flight globally, with exact unread terminal result,
+  cancellation, queue/slot/prepare failure and busy recovery. Failure keeps old
+  settings/sound/PCM/history/transport. No callback allocation/locks/logging or
+  new DSP.
+
+Verification (Windows, 64/128, 48/96 kHz):
+
+- `loop_fx_transaction_contract_64/128` passes. Covers coherent adoption of all
+  scalar/prepared settings/order, pre-boundary old state, atomic invalid-chain/
+  EQ rejection, nonmember chain+G MIDI isolation during staging, target scalar
+  supersession, ABA supersession, target DEL and pre-boundary cancellation.
+- Existing `signal_chain_connected_contract` plus Delay/Reverb state, joint
+  effects, effects restore and MIDI production tests pass unchanged (12/12
+  focused Windows selection). Linux and focused ASan are recorded after sync.
+
+Remaining D2: 21-entry catalog extraction/mapping, factory name rule, Processor
+command/snapshot, native FULL PRESET GUI/CLI, pending saved intent, and actual
+WebView2/CLI acceptance. D1 is not end-to-end FULL PRESET delivery.
+
 Only after D1 and that field-by-field fixture: one native catalog/command owner,
 original FULL PRESET control in place, running-Standalone CLI, pending intent
 save/restore, coherent metadata and exact receipts. Retain existing IDs/state

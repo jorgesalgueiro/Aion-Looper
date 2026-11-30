@@ -997,7 +997,7 @@ void LoopBank::resetEqualizers() noexcept {
 }
 bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
     if(id>=trackCount||!validSignalChain(settings)||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;
-    cancelEffectsRestore();
+    cancelEffectsRestore(id);
     auto& t=tracks[id];const auto previous=t.info.signalChain;
     // Reorder retains included filters. Reinserting an omitted effect starts a
     // new instance with current controls, like the original rebuilt graph.
@@ -1010,19 +1010,19 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     for(unsigned k=0;k<3;++k)if(settings.contains(driveCodes[k])&&!previous.contains(driveCodes[k])){
         auto& bank=(*drives)[id];(void)bank.filters[k].prepare(rate,static_cast<DriveKind>(k),t.info.drives[k]);
     }
-    t.info.signalChain=settings;t.info.chainRequest=request;return true;
+    t.info.signalChain=settings;t.info.chainRequest=request;++fxSerials[id];return true;
 }
 bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings,std::uint32_t mask,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
     if(id>=trackCount||!validCompressorSettings(settings)||(mask&~compressorAllParameters)||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;
     auto& t=tracks[id];auto& comp=(*compressors)[id];
     for(unsigned p=0;p<7;++p)if(!(mask&(1u<<p))&&settings.values[p]!=t.info.compressor.values[p])return false;
-    cancelEffectsRestore();
+    cancelEffectsRestore(id);
     if(!comp.prepared||(!t.info.compressor.enabled&&settings.enabled)){
         (void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;
     }else if(settings.enabled){
         for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
     }
-    t.info.compressor=settings;t.info.compressorRequest=request;return true;
+    t.info.compressor=settings;t.info.compressorRequest=request;++fxSerials[id];return true;
 }
 Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noexcept {
     auto& comp=(*compressors)[id];const auto& settings=tracks[id].info.compressor;
@@ -1038,7 +1038,7 @@ bool LoopBank::setEqualizer(std::uint32_t id,const EqSettings& settings,std::uin
     auto& t=tracks[id];auto& eq=(*equalizers)[id];
     const bool toggle=t.info.equalizer.enabled!=settings.enabled;
     for(unsigned i=0;i<24;++i)if(!(mask&(1u<<i))&&settings.values[i]!=t.info.equalizer.values[i])return false;
-    cancelEffectsRestore();
+    cancelEffectsRestore(id);
     const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
     if(!eq.prepared){(void)eq.filter.prepare(rate,settings.values,frame);eq.prepared=true;}
     if(toggle){
@@ -1050,7 +1050,7 @@ bool LoopBank::setEqualizer(std::uint32_t id,const EqSettings& settings,std::uin
         if(!active)(void)eq.filter.prepare(rate,settings.values,frame);
         else for(unsigned i=0;i<24;++i)if(mask&(1u<<i))(void)eq.filter.setTarget(i,settings.values[i]);
     }
-    t.info.equalizer=settings;t.info.eqRequest=request;return true;
+    t.info.equalizer=settings;t.info.eqRequest=request;++fxSerials[id];return true;
 }
 Stereo LoopBank::tickEqualizer(unsigned id,Stereo input,bool sourceActive) noexcept {
     auto& eq=(*equalizers)[id];const auto& settings=tracks[id].info.equalizer;

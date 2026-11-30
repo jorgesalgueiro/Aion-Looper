@@ -16,6 +16,7 @@
 #include "core/MeterWindow.h"
 #include "core/MeterGraphEvents.h"
 #include "core/EqSettings.h"
+#include "core/LoopTrackMask.h"
 #include "core/SignalChain.h"
 #include "core/Drive.h"
 #include "core/ArpRenderSettings.h"
@@ -170,12 +171,16 @@ public:
         std::array<GrizSettings,trackCount> grizs{};
         ArpEpochs grizRevisions{};
         bool restoreGrizs=false;
+        LoopTrackMask restoreMask=allLoopTracks;
+        ArpEpochs scalarSerials{};
+        bool scalarFence=false;
         bool operator==(const EffectsBank&) const noexcept=default;
     };
-    static bool validEffectsBank(const EffectsBank&) noexcept;
+    static bool validEffectsBank(const EffectsBank&,LoopTrackMask mask=allLoopTracks) noexcept;
     enum class ArpBankStatus {none,pending,ready,failed,cancelled};
     struct ArpBankResult {std::uint32_t request=0;ArpBankStatus status=ArpBankStatus::none;};
-    bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr) noexcept;
+    bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr,LoopTrackMask tracks=allLoopTracks) noexcept;
+    std::uint64_t fxSerial(unsigned id) const noexcept {return id<trackCount?fxSerials[id]:UINT64_MAX;}
     bool applyArpTempoBank(const ArpBank&,const ArpEpochs&,const ArpEpochs&,std::uint32_t request) noexcept;
     void cancelArpBank() noexcept;
     ArpBankResult arpBankResult() const noexcept {return bankArpResult;}
@@ -476,13 +481,14 @@ private:
         bool active=false;
     };
     std::array<PendingArpSettings,trackCount> pendingArpSettings{}; // audio only
-    struct PendingArpBank {ArpBank settings{};ArpEpochs epochs{},revisions{};std::uint32_t request=0;bool active=false;EffectsBank effects{};bool restoreEffects=false;};
+    struct PendingArpBank {ArpBank settings{};ArpEpochs epochs{},revisions{};std::uint32_t request=0;bool active=false;EffectsBank effects{};bool restoreEffects=false;LoopTrackMask trackMask=allLoopTracks;};
     PendingArpBank pendingArpBank{}; // audio only; no graph ownership crosses queues
     ArpBankResult bankArpResult{};
+    std::array<std::uint64_t,trackCount> fxSerials{};
     Stereo tickArp(unsigned,Stereo,bool sourceActive) noexcept;
     void pollArps() noexcept;
     void resetArps(std::uint64_t firstFrame) noexcept;
-    void cancelEffectsRestore() noexcept {if(pendingArpBank.active&&pendingArpBank.restoreEffects)cancelArpBank();}
+    void cancelEffectsRestore(unsigned id) noexcept {if(pendingArpBank.active&&pendingArpBank.restoreEffects&&includesLoopTrack(pendingArpBank.trackMask,id))cancelArpBank();}
     Clip* result = nullptr;
     bool resultChanged = true; // Worker publishes with result through jobState.
     SpscQueue<Clip*,512> retired; // Current/held/history/job leases plus at most 128 overlap /127 scheduled reverse leases.

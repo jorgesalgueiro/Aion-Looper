@@ -3,7 +3,7 @@
 namespace aion {
 bool Engine::applyDuskMidi(unsigned track, unsigned p, unsigned cc) noexcept {
     if (track >= LoopBank::trackCount || p >= 8 || cc > 127 || !duskMidiEnabled() ||
-        coordinatedDuskBank.load(std::memory_order_acquire) || pendingArpBank.active)
+        transactionOwnsTrack(track))
         return false;
     const auto old = loops.trackView(track);
     auto candidate = old.dusk;
