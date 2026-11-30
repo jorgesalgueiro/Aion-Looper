@@ -160,7 +160,8 @@ modified.
 Native API:
 
 - `source/core/FullPresetCatalog.h/.cpp` exposes the immutable 21-entry catalog
-  and a deterministic, allocation-free `compileFullPreset(name, bpm, seed)`.
+  and a deterministic, allocation-free `compileFullPreset(name, bpm, seed,
+  voicing)`.
 - `source/core/FullPresetCatalogData.inc` is generated from the unchanged
   reference by `tests/FullPresetCatalogReference.cjs`; it stores each exact merged
   `active`/parameter object, compact raw JSON, canonical chain, active mask and
