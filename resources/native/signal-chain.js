@@ -37,7 +37,7 @@
      input.addEventListener('click',e=>{e.stopPropagation();select(track);});
      input.addEventListener('keydown',e=>e.stopPropagation());
      input.addEventListener('change',e=>{e.stopPropagation();intent.clear(track);enqueue(track,input.value);});
-     fields.push({input,track});toolbar=input.closest('.loop-track-fx-group')||input.parentElement;}
+     fields.push({input,track,rendered:input.value});toolbar=input.closest('.loop-track-fx-group')||input.parentElement;}
     if(!toolbar)toolbar=row.querySelector('.loop-track-fx-group')||row.querySelector('.loop-controls')||row;
     // Bind the preserved main-row selector in place. LIVE has no original
     // preset field, so add its counterpart inside the controls, below the header.
@@ -65,8 +65,10 @@
      group.order=order;
     }
     for(let i=fields.length-1;i>=0;--i){
-     const {input,track}=fields[i];if(!input.isConnected){fields.splice(i,1);continue;}
-     input.disabled=!snapshot.audioReady;if(document.activeElement!==input)input.value=snapshot.tracks[track].signalChain;
+     const field=fields[i],{input,track}=field;if(!input.isConnected){fields.splice(i,1);continue;}
+     // Tab focus alone is not an uncommitted draft. Keep a changed draft, but
+     // allow a just-focused untouched field to follow a completed preset/CLI edit.
+     input.disabled=!snapshot.audioReady;if(document.activeElement!==input||input.value===field.rendered){input.value=snapshot.tracks[track].signalChain;field.rendered=input.value;}
     }
     const catalog=snapshot.chainPresets||[];
     for(let i=presetFields.length-1;i>=0;--i){
