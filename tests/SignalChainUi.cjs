@@ -67,10 +67,16 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(presetSel)}).value`),'Master Glue','repeated old snapshots must preserve active preset navigation during a delayed send');
     await evaluate('window.chainRelease();delete window.chainRelease');await key('Tab','Tab',9);
     const mastered=await until(s=>s.tracks[0].signalChain==='QCG','Master Glue chain preset');assert.equal(mastered.tracks[0].state,'playing','preset selection cannot trigger transport');assert.equal(mastered.tracks[0].waveformId,before.tracks[0].waveformId);assert.equal(mastered.tracks[0].compressor.enabled,enabledBefore.tracks[0].compressor.enabled);assert.equal(mastered.tracks[0].equalizer.enabled,enabledBefore.tracks[0].equalizer.enabled);assert.equal(mastered.tracks[0].delay.enabled,enabledBefore.tracks[0].delay.enabled);await wait(120);
-    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'QCG','manual field follows preset');
+    // The direct test snapshot can acknowledge before the UI's independent
+    // 66ms poll has delivered that same reply. Await the observable DOM value,
+    // retaining its exact assertion (as with expanded-track and toggle checks).
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(field)}).value`)!=='QCG';++n)await wait(50);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(field)}).value`),'QCG','manual field follows preset '+JSON.stringify(await evaluate(`({active:document.activeElement?.outerHTML.slice(0,200),errors:document.querySelector('#native-status')?.textContent})`)));
     await untilChildren('#loop-fx-container-0',['reverse','eq','compressor','griz'],'toggle order follows QCG');
     await enter(field,'CQATFODBVKZG');await until(s=>s.tracks[0].signalChain==='CQATFODBVKZG','duplicate order manual');await wait(150);
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(presetSel)}).value`)!=='Vocal Air';++n)await wait(50);
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(presetSel)}).value`),'Vocal Air','duplicate order selects first catalog name');
+    console.log(`PASS chain preset UI ${process.argv[2]}: original selector/FX tab, delayed native choice and exact field/duplicate DOM synchronization`);
     await enter(field,'CQ');await until(s=>s.tracks[0].signalChain==='CQ','restore CQ before LIVE');await wait(120);
     await click('.main-tab-btn:nth-child(4)');await wait(150);
     await untilChildren('#live-loop-fx-container-0',['reverse','compressor','eq'],'LIVE card reflects persisted order');
@@ -90,6 +96,11 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
         await loopAction('finish');await until(s=>s.tracks[0].state==='playing','finish '+expected);
     }
     for(const [id,value]of [['syncBars',16],['syncBpm',120],['syncMode',1]])assert((await rpc({operation:'setParameter',id,value})).ok);
+    // Start the gesture with enough of the unchanged 32s grid remaining.
+    // Otherwise a healthy scheduled STOP can finish while CDP types the order.
+    let stopWindow;
+    for(let n=0;n<180;++n){stopWindow=await snapshot();if(stopWindow.syncMode===1&&(1-stopWindow.gridPosition)*stopWindow.gridLength>8)break;await wait(100);}
+    assert((1-stopWindow.gridPosition)*stopWindow.gridLength>8,'fixture has time for real pointer/key edits before the original STOP deadline');
     await loopAction('stop');const stopping=await until(s=>s.tracks[0].state==='stopping','scheduled STOP');
     await enter(field,'CQ');const reordered=await until(s=>s.tracks[0].signalChain==='CQ','chain edit during scheduled STOP');assert.equal(reordered.tracks[0].state,'stopping');assert.equal(reordered.tracks[0].scheduledFrame,stopping.tracks[0].scheduledFrame);
     await loopAction('stopImmediate');await until(s=>s.tracks[0].state==='stopped','cut scheduled STOP');assert((await rpc({operation:'setParameter',id:'syncMode',value:0})).ok);

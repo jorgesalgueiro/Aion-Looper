@@ -67,3 +67,59 @@ catalog name whose order matches the current chain, matching the reference
 
 Limits: no physical hardware, listening, Linux WebKit or release claim. The
 existing native B/V simultaneous-ownership limitation is unchanged.
+
+## Independent audit — 30 November 2026
+
+Incoming checkpoint: `ddc8526`. The catalog and command mapping are retained.
+The audit reproduced a real WebView2 defect: two CHAIN PRESET controls in each
+main row, with the original disabled. Bind the original in place under its
+`Apply FX Preset` accessible label. Clicking it now selects that loop's FX tab,
+as in the reference. The LIVE counterpart belongs inside `.loop-controls`,
+rather than preceding the entire card. Detached row bindings are retired.
+
+A second real WebView2 regression holds an actual preset bridge send while
+snapshots continue. Before repair, the selected Master Glue reverted to an
+empty selection. The repaired harness first closes the native popup and verifies
+actual request capture; its earlier capture failure did not establish a product
+bug. `AionChainPresetIntent` retains the latest choice until completion/rejection,
+with identity-safe retirement, unsent expiry and generation/clear-epoch fencing.
+Manual chain editing releases only that track's preset shadow; old completions
+cannot erase a newer choice. No native DSP or persisted preset identity is added.
+
+Untouched manual fields follow native changes while focused; edited drafts stay
+protected. The original uncommitted-typing regression remains. DOM convergence
+is awaited independently of native acknowledgement: the test's direct snapshot
+and the GUI's 66ms poll are separate consumers. The scheduled-STOP fixture now
+starts with verified time remaining in its unchanged 32-second grid, preventing
+a legitimate deadline from expiring during CDP typing. All exact value, state,
+deadline, duplicate-name and PCM assertions remain.
+
+Additional production cases cover missing/non-string/non-exact names, a full
+real FIFO, rejection rollback, immediately saved pending intent, and the last
+accepted audio order at both block sizes. Frontend ownership cases cover old
+completions, rejection, expiry, manual edits, track isolation and generation/
+clear invalidation. Code checkpoints: `bbea73c` and `8959323`.
+
+Verified results:
+
+- Windows chain/reference/frontend/processor selection: 6/6 (28.46 s).
+- Windows adjacent G/Z/coordinated restore: 6/6 (28.04 s).
+- Native Linux combined selection: 12/12 (28.45 s), source `8959323`.
+- Real WebView2 complete workflow: PASS at 64 and 128 samples, including the
+  new original-control/FX-tab/delayed-choice cases, exact DOM synchronization,
+  all 27 presets during playback, and retained LIVE/OD/SUB/MULT/STOP/DEL checks.
+- Windows and Linux Standalone targets link. Existing scoped DSP sanitizer
+  evidence is reused; this audit changes GUI ownership/tests, not DSP/routing.
+
+Windows logs: `build/chain-preset-audit-final-tests.log`,
+`chain-preset-audit-adjacent.log`, `chain-preset-audit-ui-final.log`.
+Failing-before evidence: `chain-preset-audit-before-ui.log` (duplicate control),
+`chain-preset-audit-pending-repaired.log` (captured delayed-send reset).
+Linux: `build/chain-preset-audit-build.log`, `chain-preset-audit-tests.log`.
+The deferred Harmony candidate's known pitch-test failure remains unchanged;
+its research/private recordings were not staged or included in the Linux sync.
+No physical/listening/Linux WebKit/wrapper/release claim or package/push.
+
+Next assignment: the 21 factory loop FULL PRESET entries, through native
+GUI/CLI and coherent effect-state adoption. See `DEEPSEEK_FULL_PRESETS_PROMPT.txt`.
+This is a prepared assignment, not implemented functionality.

@@ -11,6 +11,30 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Factory chain preset audit complete; next: factory FULL PRESET — 30 November 2026
+
+Audited DeepSeek's `ddc8526`; fixes in `bbea73c` and `8959323` bind the original
+CHAIN PRESET control instead of adding a duplicate, restore FX-tab selection,
+place LIVE selection inside its controls, preserve delayed/rapid choice intent
+and synchronize untouched focused chain fields while retaining edited drafts.
+Added real WebView2 failing-before regressions, frontend ownership checks and
+production invalid-name/full-FIFO/pending-save rollback coverage. No DSP,
+parameter/MIDI IDs or saved-state versions changed.
+
+Windows affected software passes 12/12 across two selections; native Linux
+passes the combined 12/12. Both Standalones link. Real WebView2 complete
+workflows pass at 64/128, retaining all 27 presets, LIVE, live capture/STOP,
+reload/DEL and nonzero PCM checks. Exact source/logs/scopes and fixture repairs
+are in `CHAIN_PRESETS.md`. DSP sanitizer evidence is reused, not newly claimed.
+Physical/listening/Linux WebKit/wrapper/release limits remain. Harmony stays
+owner-deferred/disabled, including its known research pitch-test failure;
+private audio and unrelated dirty research remain untouched.
+
+Next DeepSeek task: `DEEPSEEK_FULL_PRESETS_PROMPT.txt`, implementing the 21
+factory loop FULL PRESET entries through shared native GUI/CLI and coherent
+prepared effect-state adoption. This is an assignment, not implemented/passing
+full presets. No custom library/import/export, wet SAVE or Harmony work.
+
 ### Factory loop chain presets — 30 November 2026
 
 Connected the 27 unchanged `DEFAULT_FX_PRESETS` as order-only loop chain

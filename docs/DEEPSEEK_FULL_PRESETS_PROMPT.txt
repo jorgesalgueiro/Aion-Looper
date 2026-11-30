@@ -1,0 +1,151 @@
+Continue Aion-Looper: implement factory FULL PRESET application for loop tracks.
+Own coding and verification through the connected feature, then stop for Codex
+audit. Work in D:\Jorge\Documents\Codex\Aion-Looper; no concurrent editors.
+
+START / CURRENT STATUS
+Read AGENTS.md, docs/MIGRATION_CURRENT.md, docs/DEVELOPMENT_WORKFLOW.md,
+docs/CHAIN_PRESETS.md, docs/REVERB.md, docs/GRIZ.md and the owner's
+D:\Jorge\Documents\Codex\aion_prompt.txt. Record HEAD/status. Use the newest
+audited chain-preset checkpoint in MIGRATION_CURRENT, not older assignments.
+Factory CHAIN PRESET is order-only and already implemented; retain it and the
+audit regressions. Preserve the original dropdown/FX-tab behavior and GUI intent
+under delayed commands, plus all existing chain/effect ownership and IDs.
+
+Harmony is DEFERRED BY THE OWNER after rejected listening auditions. H must stay
+hidden/disabled. Do not resume H or repair its research DSP. Preserve the dirty
+Harmony research, dependency notices and unrelated user files. Its known
+vocal_pitch_candidate_contract low-octave failure is explicitly deferred, not
+passed; never remove/relax it to claim an all-green suite. NEVER stage, upload
+or package voice.wav or output/ private recordings. No reset/clean/blanket add.
+
+SCOPE
+Implement the original factory loop FULL PRESET dropdown using the unchanged
+21-entry DEFAULT_GLOBAL_PRESETS catalog, plus list/apply through the running Standalone
+CLI and shared native command layer. These presets apply chain order, effect
+enabled flags and complete effective effect parameters together. This is the
+next feature after order-only factory chain shortcuts.
+
+Do not implement user preset-library editing/import/export, input/drone/sampler
+full presets, browser project import, wet SAVE, custom effects, new DSP engines,
+Harmony, broad CPU tuning, wrappers or UI redesign. Windows/Linux Standalone
+only. No package, dependency upgrade, push or version bump.
+
+REFERENCE / CONTRACT BEFORE CODING
+Inspect unchanged .reference/Ascii-Looper/Modules/effects.js:
+DEFAULT_GLOBAL_PRESETS, effects defaults, applyGlobalPreset/applyPresetToLoop,
+safe-default merging, active flags, chain normalization, name replacement and
+UI synchronization. Also inspect main.js factory initialization and
+Modules/loopTracks.js FULL PRESET markup/updates. Keep reference and resources/ui
+byte-for-byte unchanged; integrate only resources/native.
+
+Write docs/FULL_PRESETS.md first with exact catalog count/order/names and a
+field-by-field mapping from reference stored/effective controls into existing
+native owners. Use an independent unchanged-JS fixture to resolve defaults,
+units, effective clamping and original naming behavior. Do not guess or silently
+drop fields because a different native name/unit/range is convenient.
+Initial source inspection found 21 entries, from Init / Clean to Voice (Radio),
+with no factory enabling Harmony or both reverbs simultaneously. Reverify these
+facts and full effective parameter data from the unchanged reference fixture.
+
+Retain exact names and musical settings wherever supported by current native
+effects. Distinguish browser-owned AudioBuffer/IR objects from serializable
+controls; build required native prepared data off audio. Use existing approved
+native quality semantics for Delay/Reverb and documented differences elsewhere.
+Never imply that matching parameter values proves full browser PCM parity.
+
+The reference defaults contain both B and V parameter sets; current native
+Reverb keeps independent convolution/Machine banks but uses one active engine.
+Map the enabled B/V choice explicitly, retain both banks/defaults, and preserve
+every chain position. Verify whether any factory requires both simultaneously;
+if so, document the actual unsupported case rather than silently approximating
+or broadening this assignment into a new dual-reverb DSP feature. H remains off;
+do not expose unported Harmony controls merely because defaults contain them.
+
+Reference applyGlobalPreset may rename an empty/default Loop name to the preset
+name, while preserving custom names. Verify exact conditions, implement the
+observable rule through native metadata ownership, and retain UTF-8 validation,
+DEL/STOP ALL ordering and existing session-name cancellation semantics.
+
+NATIVE TRANSACTION / REALTIME
+One native catalog, validation/mapping path and command owner for GUI and CLI.
+Reuse per-effect settings compilation and coordinated prepared-graph ownership;
+never send a sequence of independent GUI setter calls that can leave half a
+preset applied. Do not call whole-project state loading to apply one track.
+Validate every control before acceptance; prepare all replacement storage off
+audio; commit this track's settings/order/name at one coherent audio boundary.
+Retain old sound and settings on failed admission, OOM, preparation failure,
+queue-full or cancellation. Define exact pending/busy/ready/failed receipts.
+
+Retain generation/clear epochs, revision/identity fencing, request correlation,
+bounded FIFO and snapshot receipts. Exercise supersession by rapid presets,
+newer manual edits, panic, DEL/reset, reload/editor close and sample-rate prepare.
+Prevent stale prepared completions from reviving old FX or overwriting a newer
+track. Do not replace settings, graphs or modulation state on unrelated tracks
+when a single-track full preset prepares. Respect accepted MIDI edits and shared
+selected-track routing. Leave playback/capture/history/PCM and mixer controls
+unchanged except for the documented preset name rule and requested FX settings.
+
+No allocation/free, locks, file/network/UI work, logging, full-clip scans or
+unbounded work on audio. Prepare storage and cache coefficients. Preserve the
+approved persistent effect-memory/reset policy. Smooth audible adoption while
+keeping control/state receipts coherent; test musical transition behavior.
+
+State saving must retain accepted pending intent, exact active/inactive banks
+and backward compatibility. Do not persist an unverified factory identity
+after manual edits; derive/validate any displayed name against actual settings,
+or show Custom rather than a stale label. Add a state version only if the data
+model genuinely changes; never renumber IDs or rewrite historical migrations.
+No invented MIDI target is needed merely for the factory full-preset shortcut.
+
+GUI / CLI
+Bind the original FULL PRESET select in place, preserving original ASCII label,
+options and event isolation. Do not add a duplicate disabled control. Main rows
+are required; keep any native LIVE counterpart consistent inside its controls.
+Keep CHAIN PRESET visibly order-only. GUI consumes native catalog and receipts;
+CLI offers list/apply/get using existing running-Standalone conventions.
+Pending/rejected/cancelled operations must settle visible intent correctly;
+older replies must not erase a newer choice. Ensure selected FX tab, controls,
+enabled toggles, chain field, preset labels and metadata synchronize after
+GUI/CLI changes, state restore, reload and DEL. Protect held gestures and typing.
+
+VERIFICATION / FIX / RETEST
+Use independent original-JS catalog/default/effective-setting comparisons before
+inspecting output. Keep existing tests, tolerances and reference assets intact.
+Cover all factory entries, invalid names/types, default/custom loop names,
+both reverb banks/engines, disabled controls/defaults, empty/stopped/playing and
+approved live OD/SUB/MULT/scheduled STOP states, expanded tracks and isolation.
+
+Production processor plus real external CLI at 64/128 must exercise pending
+save/restore, malformed/legacy state, bounded queue/worker OOM/failure,
+cancellation/supersession, prepare retention, closed-editor operation and exact
+receipts. Retain meaningful nonzero stereo PCM against equivalently initialized
+native manual settings and independent kernels where applicable; test transitions,
+Z/G ordering, delay/reverb tails, stored PCM/history preservation and zero
+callback heap/locks. Use reproducible seeds where the existing model requires
+them; do not change production randomness just to match a test.
+
+Run actual WebView2 64/128 pointer/keyboard selection using the hardware-free
+production host: original control, no transport bubbling, correct FX tab, native
+control values/order, rapid/delayed/rejected choices, CLI replay, reload/DEL and
+no JS exceptions. Extend existing harnesses; mocks/metadata alone are not UI
+or sound acceptance. Keep hardware output/metronome quiet during UI tests.
+Wait for actual DOM convergence independently of direct native snapshots; they
+use different polling consumers. Start scheduled-STOP interaction fixtures with
+verified time remaining, retaining exact deadline/state assertions. Do not hide
+transport latency with changed DSP, relaxed timing/audio limits or removed cases.
+
+Run affected Windows/Linux core/reference/frontend/processor/CLI/restore and
+adjacent chain/K/Z/G/Delay/Reverb/MIDI cases, both Standalone builds, focused
+sanitizers and realtime ownership checks for changed paths. Use the committed
+snapshot/SetupWslWorkspace workflow and native WSL filesystem; never overwrite
+a dirty Linux checkout or copy Windows build caches. Reuse unchanged evidence.
+Report unavailable Linux WebKit, physical/listening or release checks precisely.
+
+HANDOFF
+Update FULL_PRESETS.md, CLI.md, PARITY.md and MIGRATION_CURRENT.md with exact
+delivered scope, baseline/final snapshot, reference hashes, changes, commands,
+pass/fail counts, 64/128 PCM and realtime evidence and remaining gaps. Keep
+credits/provenance/full notices correct for any reused data/code. Stage only
+your own reviewed feature changes; protect unrelated mixed-file hunks/private
+audio. Do not claim natural Harmony, complete preset libraries, physical sound
+acceptance or release readiness. Stop after this feature for independent audit.
