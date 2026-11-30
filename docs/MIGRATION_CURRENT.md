@@ -15,9 +15,10 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 Added the production Processor `fullPresets` snapshot (21/18), internal
 `fullPreset` list/apply operation, name-intent serial fence and running-app CLI
-`fullpreset` command. Tested snapshot catalog at 21/18 and first ready apply/name
-at 64/128. GUI selector and real WebView2/CLI acceptance remain; second-apply and
-full pending-state integration are not claimed. Three Machine presets stay
+`fullpreset` command. Tested snapshot catalog at 21/18, first ready apply/name, and second apply after
+the prepared-storage fade settles (500 blocks) at 64/128. Immediate second apply
+is admitted but terminates busy; exact terminal-busy/retry policy remains open.
+GUI selector and real WebView2/CLI acceptance remain. Three Machine presets stay
 unavailable.
 
 

@@ -15,5 +15,10 @@ int main(int argc,char** argv){
  check(!p.applyFullPresetTrack(1,"Ambient Wash"),"needs-decision preset rejected");
  check(!p.fullPresetPending(),"rejected preset leaves no pending owner");
  juce::Array<juce::var> req;auto* op=new juce::DynamicObject;op->setProperty("operation","snapshot");req.add(juce::var(op));auto reply=p.request(req);auto* snapshot=reply.getDynamicObject();check(snapshot!=nullptr,"snapshot reply");auto* presets=snapshot->getProperty("fullPresets").getArray();check(presets&&presets->size()==21,"snapshot catalog size");unsigned available=0;for(const auto& item:*presets)if(static_cast<bool>(item.getProperty("available",juce::var(false))))++available;check(available==18,"snapshot 18 available");auto* tracks=snapshot->getProperty("tracks").getArray();check(tracks&&tracks->getReference(0).getProperty("name",juce::var()).toString()=="Voice (Lead)","reference name applied after ready receipt");
+ for(unsigned t=0;t<500;++t){p.processBlock(audio,midi);p.serviceOwnersForTest();}
+ juce::Array<juce::var> req2;auto* op2=new juce::DynamicObject;op2->setProperty("operation","fullPreset");op2->setProperty("action","apply");op2->setProperty("track",0);op2->setProperty("name","Ambient Pad");op2->setProperty("generation",snapshot->getProperty("generation"));req2.add(juce::var(op2));auto reply2=p.request(req2);check(static_cast<bool>(reply2.getProperty("ok",juce::var(false))),"second admission after settle");
+ for(unsigned t=0;t<4000&&p.fullPresetPending();++t){p.processBlock(audio,midi);p.serviceOwnersForTest();}
+ check(p.fullPresetAccepted()&&!p.fullPresetPending(),"second accepted after settle");
+
  std::cout<<"PASS production Processor full-preset owner: ready admission, callback/service adoption, needs-decision rejection\n";
 }

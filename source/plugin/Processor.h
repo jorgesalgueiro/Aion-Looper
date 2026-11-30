@@ -80,6 +80,8 @@ public:
     bool fullPresetAccepted() const noexcept {return fullPreset.accepted;}
     aion::ArpPreparationStatus fullPresetOwnerStatus() const noexcept {return arpOwner.restoreStatus();}
     bool fullPresetOwnerRestoring() const noexcept {return arpOwner.restoring();}
+    std::uint32_t fullPresetRequestId() const noexcept {return fullPreset.active?fullPreset.request:0;}
+    std::uint32_t fullPresetReceiptRequest() const noexcept {return arpOwner.restoreReceipt().requestId;}
     void serviceOwnersForTest() {serviceEqualizer();}
     juce::AudioProcessorValueTreeState parameters;
 private:

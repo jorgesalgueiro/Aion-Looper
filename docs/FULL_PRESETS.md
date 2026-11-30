@@ -274,9 +274,11 @@ empty/`Loop ` rule, so a newer rename wins. The running-app CLI has a
 
 This is **not** end-to-end product delivery: the original HTML FULL PRESET
 selector is not wired, and no real WebView2/CLI running-app acceptance has been
-run in this slice. The second-apply/name path is not claimed as broadly covered;
-the tested path is snapshot catalog (21/18), ready apply, cache/audio adoption
-and first ready name application at 64/128.
+run in this slice. A second command after the previous prepared-storage fade
+settles (500 blocks in the test) succeeds; an immediate second command is admitted
+but terminates busy rather than applying. Exact terminal-busy surfacing/retry
+policy remains open. Tested: snapshot 21/18, first apply/cache/name, settled second
+apply at 64/128.
 
 Remaining: original GUI selector, complete command receipt/CLI integration,
 pending state/name persistence and real WebView2 acceptance. The three Machine
