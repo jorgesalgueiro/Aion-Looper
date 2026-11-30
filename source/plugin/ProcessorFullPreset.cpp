@@ -25,7 +25,7 @@ void AionProcessor::serviceFullPreset(){
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
  // A newer scalar edit after audio adoption wins. Do not overwrite caches or
  // owners with the older candidate; normal services reconcile the actual view.
- if(audio.fxScalarSerial!=receipt.scalarSerials[track]){fullPreset={};return;}
+ if(audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track]){fullPreset={};return;}
  const auto& fx=fullPreset.candidate;
  if(!delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
   ||!reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPreset={};return;}

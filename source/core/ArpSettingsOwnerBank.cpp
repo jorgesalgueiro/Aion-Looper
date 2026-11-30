@@ -41,7 +41,7 @@ void ArpSettingsOwner::serviceBank() noexcept {
  ArpBankResult result;if(!engine.popArpBank(result))return;
  bankReceipt=result;
  if(!bank.active){attached=false;return;}
- const auto fail=[&]{for(unsigned id=0;id<records.size();++id)if(includesLoopTrack(bank.mask,id)){records[id].pending=false;records[id].status=ArpPreparationStatus::failed;}bank={};attached=false;};
+ const auto fail=[&]{for(unsigned id=0;id<records.size();++id)if(includesLoopTrack(bank.mask,id)){records[id].pending=false;records[id].status=ArpPreparationStatus::failed;}bankStatus=ArpPreparationStatus::failed;bank={};attached=false;};
  if(result.requestId!=bank.request||result.generation!=bank.generation||result.trackMask!=bank.mask){fail();return;}
  bool committed=result.status==ArpPreparationStatus::ready;
  // Validate only the owned members before changing any original value.
