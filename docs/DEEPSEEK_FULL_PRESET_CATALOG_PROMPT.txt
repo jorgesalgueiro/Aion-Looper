@@ -25,6 +25,10 @@ block the target. Accepted target MIDI/prepared edits supersede older D1 work;
 failed queue admission does not cancel it. Keep the combined atomic membership/
 transaction-kind publication and all loop_fx_audit regressions, including
 real MIDI, exact nonmember stereo PCM, worker OOM, generation and concurrency.
+Queued Reverb-shape gestures also carry FX intent identity. Accepted presets
+retire only queued shapes at/before their observed fence; later MIDI remains
+valid. Keep the old/new shape-ordering tests and do not replace this with a
+blanket cancellation that can discard a newer gesture.
 Use the current audit checkpoint, not the earlier D1 success claims alone.
 
 PROTECT EXISTING WORK

@@ -77,7 +77,7 @@ struct LoopView {
     GrizSettings griz{};
     std::uint64_t grizSettingsRevision=0;
     std::uint32_t grizRequest=0;
-    std::uint64_t fxScalarSerial=0; // Published Q/C/chain/drive ABA fence.
+    std::uint64_t fxScalarSerial=0; // Published scalar/queued-shape intent fence.
 };
 // Audio owns capture blocks/state; the worker borrows pinned takes and owns immutable clips.
 // Capture storage is allocated in prepare; clip allocation/deletion stays off the callback.
@@ -182,6 +182,7 @@ public:
     struct ArpBankResult {std::uint32_t request=0;ArpBankStatus status=ArpBankStatus::none;};
     bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr,LoopTrackMask tracks=allLoopTracks) noexcept;
     std::uint64_t fxSerial(unsigned id) const noexcept {return id<trackCount?fxSerials[id]:UINT64_MAX;}
+    std::uint64_t noteFxIntent(unsigned id) noexcept {return id<trackCount?++fxSerials[id]:0;} // Audio-only accepted queued control.
     bool applyArpTempoBank(const ArpBank&,const ArpEpochs&,const ArpEpochs&,std::uint32_t request) noexcept;
     void cancelArpBank(unsigned track=trackCount) noexcept;
     ArpBankResult arpBankResult() const noexcept {return bankArpResult;}

@@ -21,8 +21,9 @@ bool Engine::applyReverbMidi(unsigned track,unsigned slider,unsigned cc) noexcep
  // the impulse transaction and its normal receipt owns adoption.
  if(parameter==2||parameter==3){
   if(!reverbMidiShapeRequests->canPush())return false;
+  const auto serial=loops.noteFxIntent(track);
   const bool accepted=reverbMidiShapeRequests->push({track,parameter,value,generation(),old.clearEpoch,old.reverbSettingsRevision,
-   reverbCancellations[track].load(std::memory_order_acquire),midiCancellation.load(std::memory_order_acquire),reverbShapeIntents[track].load(std::memory_order_acquire)});
+   reverbCancellations[track].load(std::memory_order_acquire),midiCancellation.load(std::memory_order_acquire),reverbShapeIntents[track].load(std::memory_order_acquire),serial});
   if(accepted)supersedeLoopFxEdit(track);
   return accepted;
  }

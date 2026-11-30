@@ -15,7 +15,12 @@ bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& setti
  fx.zigZs[track]=settings.zigZ;fx.zigZRevisions[track]=view.zigZSettingsRevision;fx.restoreZigZs=true;
  fx.grizs[track]=settings.griz;fx.grizRevisions[track]=view.grizSettingsRevision;fx.restoreGrizs=true;
  fx.restoreMask=r.trackMask;fx.scalarFence=true;fx.scalarSerials[track]=view.fxScalarSerial;
- return enqueueArpBank(r);
+ if(!enqueueArpBank(r))return false;
+ // Retire only shape gestures observed BEFORE this accepted preset, retaining
+ // newer queued MIDI even when it races with message-side publication.
+ const auto prior=reverbPresetFences[track].load(std::memory_order_relaxed);
+ reverbPresetFences[track].store(std::max(prior,view.fxScalarSerial),std::memory_order_release);
+ return true;
 }
 bool Engine::enqueueArpBank(ArpBankRequest request) noexcept {
  if(outstandingArpBank||!request.requestId||!request.generation||request.generation!=generation()||!validLoopTrackMask(request.trackMask))return false;

@@ -21,7 +21,7 @@ struct DelayMidiReceipt {unsigned track=0,parameter=0;double value=0;std::uint32
 struct ReverbMidiReceipt {unsigned track=0,parameter=0;double value=0;std::uint32_t generation=0;std::uint64_t epoch=0,before=0,revision=0;};
 // Shape controls (duration/decay) need off-audio IR preparation; the audio
 // callback only publishes the latest intent for the message owner.
-struct ReverbMidiShapeRequest {unsigned track=0,parameter=0;double value=0;std::uint32_t generation=0;std::uint64_t epoch=0,revision=0,cancellation=0,midiCancellation=0,intent=0;};
+struct ReverbMidiShapeRequest {unsigned track=0,parameter=0;double value=0;std::uint32_t generation=0;std::uint64_t epoch=0,revision=0,cancellation=0,midiCancellation=0,intent=0,fxSerial=0;};
 struct Meter { std::uint64_t frame; float peak; };
 struct LoopCommand {
     LoopAction action{};
@@ -330,7 +330,10 @@ public:
     bool popReverbMidi(ReverbMidiReceipt& result) noexcept {return reverbMidiResults->pop(result);}
     bool popReverbMidiShape(ReverbMidiShapeRequest& result) noexcept {return reverbMidiShapeRequests->pop(result);}
     bool reverbMidiShapeCurrent(const ReverbMidiShapeRequest& r) const noexcept {
+        if(r.track>=LoopBank::trackCount)return false;
+        const auto fence=reverbPresetFences[r.track].load(std::memory_order_acquire);
         return r.track<LoopBank::trackCount&&r.generation==generation()
+            &&(!fence||r.fxSerial>fence)
             &&r.cancellation==reverbCancellations[r.track].load(std::memory_order_acquire)
             &&r.midiCancellation==midiCancellation.load(std::memory_order_acquire)
             &&r.intent==reverbShapeIntents[r.track].load(std::memory_order_acquire);
@@ -433,6 +436,7 @@ private:
     std::array<bool,LoopBank::trackCount> outstandingReverb{}; // sole message owner
     std::array<std::atomic<std::uint64_t>,LoopBank::trackCount> reverbCancellations{};
     std::array<std::atomic<std::uint64_t>,LoopBank::trackCount> reverbShapeIntents{};
+    std::array<std::atomic<std::uint64_t>,LoopBank::trackCount> reverbPresetFences{}; // Message owner writes; never regress within a generation.
     std::uint64_t nextReverbTransaction=0,seenReverbTransaction=0; // message / audio owners, never reset
     std::unique_ptr<SpscQueue<ReverbEditRequest,32>> reverbRequests=std::make_unique<SpscQueue<ReverbEditRequest,32>>();
     std::unique_ptr<SpscQueue<ReverbEditResult,32>> reverbResults=std::make_unique<SpscQueue<ReverbEditResult,32>>();

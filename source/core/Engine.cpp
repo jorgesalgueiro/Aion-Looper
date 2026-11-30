@@ -11,6 +11,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     double rate = sampleRate;
     if (!std::isfinite(rate) || rate < 8000.0 || rate > 384000.0) rate = 48000.0;
     epoch.fetch_add(1, std::memory_order_acq_rel);
+    for(auto& fence:reverbPresetFences)fence.store(0,std::memory_order_release);
     audioReset = preparedRate != 0 && preparedRate != rate;
     if (preparedRate != rate || loops.capacity() != std::clamp(poolFrames / LoopBank::blockFrames, 1u, LoopBank::maxBlocks) * LoopBank::blockFrames)
         loops.prepare(poolFrames, static_cast<std::uint32_t>(rate * 0.005), rate);
