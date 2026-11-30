@@ -64,7 +64,7 @@ source `fd507e8`; uncommitted Harmony research/private audio was not copied.
 No DSP algorithms/reference assets were changed. No real UI, physical device,
 listening, wrapper or release acceptance is implied by this core prerequisite.
 
-## D1: Engine/LoopBank transaction (next DeepSeek task)
+## D1: original Engine/LoopBank assignment (historical)
 
 Use the D0 primitives to stage one target track's complete native settings,
 preflight Arp/Delay/Reverb and scalar-effect adoption, then commit once. Own exact
@@ -100,13 +100,14 @@ API:
 
 - `aion::LoopFxSettings` carries one track's Q, C, T/O/F, A, D, B/V active
   reverb settings, K, Z, G and SignalChain.
-- `Engine::enqueueLoopFxTransaction(track, settings, requestId)` validates the
+- `Engine::enqueueLoopFxTransaction(track, settings, requestId, observed)` takes
+  a published `EngineView` from the audio SPSC snapshot stream, validates the
   complete candidate, then admits one `ArpBankRequest` with
   `trackMask=singleLoopTrack(track)`, all prepared owners enabled and a scalar
   mutation fence.
 - Existing `ArpBankResult` is the terminal receipt: request/generation, status,
   callback serial, track mask, per-member clear/settings revisions and the exact
-  scalar serials captured at admission. Existing all-track restore callers keep
+  scalar serials of the actual terminal audio state. Existing all-track restore callers keep
   `trackMask=allLoopTracks` and unchanged behavior.
 
 Semantics:
@@ -114,20 +115,22 @@ Semantics:
 - Validation runs on the complete target candidate before admission. Every
   selected prepared storage is reserved and polled with the same mask; nothing
   commits until Arp, Delay and Reverb preflight/commit all succeed.
-- Scalar serials (`LoopBank::fxSerial`) advance on Q/C/chain/T/O/F edits and are
+- Scalar serials (`LoopView::fxScalarSerial`) publish Q/C/chain/T/O/F and queued
+  Reverb-shape intent identity without producer reads of audio-owned state. They are
   checked both before start and immediately before commit. Target edits, DEL,
   panic, generation change or conflicting restore supersede the transaction.
   ABA edits (change then restore) are still rejected.
 - Nonmember epoch/revision/MIDI/scalar changes do not stale the transaction;
   nonmember prepared work, controls and transport continue. Only the selected
-  track is copied/committed. `transactionOwnsTrack` gates per-track MIDI/edits,
-  not global MIDI.
+  track is copied/committed. Atomic membership and transaction kind scope edit
+  handling: accepted target MIDI/prepared edits supersede single-track presets;
+  failed admission preserves them. Legacy coordinated restore keeps its edit gate.
 - One transaction is in flight globally, with exact unread terminal result,
   cancellation, queue/slot/prepare failure and busy recovery. Failure keeps old
   settings/sound/PCM/history/transport. No callback allocation/locks/logging or
   new DSP.
 
-Verification (Windows, 64/128, 48/96 kHz):
+Incoming DeepSeek verification (before independent audit; historical):
 
 - `loop_fx_transaction_contract_64/128` passes. Covers coherent adoption of all
   scalar/prepared settings/order, pre-boundary old state, atomic invalid-chain/
@@ -151,3 +154,63 @@ original FULL PRESET control in place, running-Standalone CLI, pending intent
 save/restore, coherent metadata and exact receipts. Retain existing IDs/state
 compatibility, chain-only presets, GUI intent and all accepted native DSP. Full
 Windows/Linux affected and real WebView2 64/128 acceptance remains required.
+
+## Independent D1 audit — 30 November 2026
+
+Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and
+handoff checkpoints are `38878b9` and `ecc4412`. The incoming focused passes
+missed real cancellation/edit failures and unsafe producer reads.
+
+Reproduced six failures at 64/128: nonmember DEL cancelled the target, target G
+MIDI was discarded while staging, and nonmember prepared Reverb edits were
+rejected. Inspection also found message-thread reads of audio-owned track and
+pending-transaction state. Admission now uses a published immutable snapshot;
+membership/kind is one atomic publication. Cancellation is mask-scoped, accepted
+target edits supersede old work, invalid/default candidates and terminal receipt
+serials have explicit coverage. No DSP algorithm or original asset was changed.
+
+Two further failing cases exposed queued Reverb-shape intent predating admission
+but newer than its snapshot. Accepted queued shapes now advance a published FX
+serial. Preset admission retires only shape requests at/before its observed
+fence; later gestures remain valid. The fence resets on generation preparation.
+This preserves both stale-preset rejection and newer-shape ordering.
+
+The new `loop_fx_audit_*` selection has ten scenarios at 64/128: scoped clear,
+real target MIDI and old/new queued shapes, independent Reverb/Arp work, stale
+snapshots/ABA/defaults/terminal serials and same/changed-rate prepare recovery,
+scoped explicit cancellation, newer target preparation, deterministic worker OOM
+and recovery, concurrent producer/audio snapshots, and nonmember stereo PCM.
+The concurrent fixture also drains actual queued shape MIDI on the producer.
+Callback new/delete instrumentation remains enabled. The PCM fixture compares
+two independent Engines with nonzero, unclipped stereo and real MIDI edits:
+maximum sample error is zero at both block sizes (limit 1e-6).
+
+Final production-source checkpoint `59c5119`:
+
+- Windows affected core/storage/transaction tests: 43/43 (89.73 s).
+- Windows production processor/state/MIDI tests: 25/25 (116.19 s).
+- Native Linux combined affected selection: 68/68 (96.77 s).
+- Linux Debug ASan/UBSan/leak audit/transaction selection: 22/22 (37.64 s).
+- Linux ThreadSanitizer concurrent snapshot selection: 2/2 (2.63 s), using
+  process-only `setarch x86_64 -R` for this runtime's address-layout requirement.
+- Both Standalones link. After the stronger queued-shape concurrency fixture
+  at `ecc4412`, Windows concurrent tests pass 2/2; Linux normal, ASan/UBSan/leak
+  and ThreadSanitizer concurrent selections each pass 2/2 (0.08/1.65/2.48 s).
+
+Before-fix logs: `build/loop-fx-audit-before-test.log` and
+`build/loop-fx-shape-before-test.log`. Windows final logs:
+`build/loop-fx-shape-fix-test.log`, `build/loop-fx-final-production-{build,test}.log`.
+Linux: `build/loop-fx-final-{build,test}.log`,
+`build/loop-fx-final-{asan,tsan}-{build,test}.log`.
+Fixture follow-up Linux logs: `build/loop-fx-concurrent-shape-test.log` and
+`build/loop-fx-concurrent-shape-{asan,tsan}-{build,test}.log`.
+
+Next DeepSeek assignment is **D2a only**:
+`DEEPSEEK_FULL_PRESET_CATALOG_PROMPT.txt`. Deliver the 21-entry immutable catalog,
+independent unchanged-JS extraction, field-by-field mapping report, pure native
+compiler and name-policy tests. Unsupported/ambiguous fields require explicit
+decisions; legacy Machine warp must not silently alias native Unmask. Stop for
+audit before D2b Processor/state/name/GUI/CLI integration. Preserve the `.afx`
+effect identity/letter/descriptor extension seam. Product FULL PRESET and native
+`.afx` loading remain unimplemented; Harmony remains deferred. No new real UI,
+physical device, listening, wrapper, packaging or release claim is made.

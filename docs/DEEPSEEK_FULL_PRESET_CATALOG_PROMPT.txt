@@ -13,6 +13,13 @@ docs/MIGRATION_CURRENT.md. Record current HEAD/status; preserve newer repairs.
 The umbrella DEEPSEEK_FULL_PRESETS_PROMPT.txt describes eventual end-to-end
 acceptance; this assignment explicitly limits the current deliverable to D2a.
 Do not edit concurrently with Codex or another agent in the checkout.
+Audited production repair checkpoint: 59c5119; strengthened concurrent fixture:
+ecc4412. Start from current HEAD containing those repairs, not the incoming D1.
+Audit passes: Windows 43 core + 25 production; Linux 68 combined; Linux
+ASan/UBSan/leak 22 and ThreadSanitizer concurrency 2. The stronger queued-shape
+concurrent fixture additionally passes on Windows/Linux and both sanitizers.
+Exact evidence and limits are in FULL_PRESETS.md. These are core prerequisites,
+not proof that the factory FULL PRESET product or .afx importer exists yet.
 
 IMPORTANT D1 AUDIT FIXES TO RETAIN
 enqueueLoopFxTransaction now REQUIRES an EngineView published by the audio SPSC

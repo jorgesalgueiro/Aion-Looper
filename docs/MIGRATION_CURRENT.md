@@ -11,10 +11,38 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 
 ## Active work — core loop-track buttons, 9 November 2026
 
+### Independent FULL PRESET D1 audit; DeepSeek D2a assigned — 30 November 2026
+
+Audited incoming `2d6e575`; repairs `ffde9c5`/`59c5119`, coverage checkpoint
+`ecc4412`. Reproduced nonmember DEL cancelling the target, discarded target G
+MIDI, rejected nonmember Reverb preparation, and queued Reverb-shape ordering
+failures at 64/128. Fixed these and unsafe producer reads of audio-owned state.
+Admission now requires a published EngineView; mask-scoped cancellation,
+atomic membership/kind, accepted-edit supersession, terminal serials and queued
+shape intent fences preserve ownership and newer controls. No DSP algorithm,
+original asset, pool budget, parameter/MIDI ID or saved-state version changed.
+
+Windows affected core passes 43/43 and production processor/state/MIDI 25/25;
+native Linux combined selection passes 68/68. Linux ASan/UBSan/leak passes
+22/22; ThreadSanitizer concurrency passes 2/2. The strengthened queued-shape
+concurrency fixture at ecc4412 also passes 2/2 on Windows, Linux and each
+sanitizer. Both Standalones link. Exact nonmember unclipped stereo PCM error is
+zero at 64/128, with callback new/delete checks. Logs/scopes are in
+FULL_PRESETS.md; older incoming D1 evidence below predates this audit.
+
+DeepSeek's next bounded assignment is DEEPSEEK_FULL_PRESET_CATALOG_PROMPT.txt:
+D2a immutable 21-entry catalog, independent unchanged-JS extraction, complete
+field/unit mapping report, pure native compiler and name-policy tests. Report
+unsupported semantic decisions explicitly. Stop for audit before D2b product
+Processor/state/name/GUI/CLI integration. Preserve the .afx effect-letter and
+generated-control registry seam. Product FULL PRESET and native .afx import
+remain unimplemented; Harmony remains deferred. No new UI, listening, physical,
+wrapper, packaging or release acceptance is claimed.
+
 ### FULL PRESET D1 single-track transaction — 30 November 2026
 
 Implemented the bounded core coordinator from D0 `8ff1e62`. `LoopFxSettings`
-plus `Engine::enqueueLoopFxTransaction(track, settings, request)` validates one
+plus `Engine::enqueueLoopFxTransaction(track, settings, request, observed)` validates one
 target's Q/C/T-O-F/A/D/B-V/K/Z/G/chain, reserves only that target in the existing
 Arp/Delay/Reverb prepared storages, checks per-track scalar mutation serials, and
 commits all settings at one audio boundary through the existing Arp bank receipt.
