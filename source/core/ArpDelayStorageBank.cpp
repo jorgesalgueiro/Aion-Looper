@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "ArpDelayStorage.h"
 namespace aion {
+bool ArpDelayStorage::readyForTrack(unsigned track) const noexcept {return track<trackCount&&!bankActive&&!pending[track];}
 bool ArpDelayStorage::requestBank(const Bank& settings,LoopTrackMask tracks) noexcept {
  if(!rate||bankActive||!validLoopTrackMask(tracks))return false;
  unsigned needed=0,available=0;

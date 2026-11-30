@@ -32,6 +32,7 @@ public:
  // Admission reserves all selected slots before publishing any worker work;
  // omitted mask retains the legacy full-bank behavior.
  bool requestBank(const Bank&,LoopTrackMask tracks=allLoopTracks) noexcept;
+ bool readyForTrack(unsigned track) const noexcept;
  enum class BankStatus {none,pending,ready,failed};
  BankStatus bankStatus() const noexcept;
  bool prepareBankCommit(std::uint64_t firstFrame) noexcept;

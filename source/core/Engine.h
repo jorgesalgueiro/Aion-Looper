@@ -386,6 +386,7 @@ private:
     std::atomic<bool> coordinatedZigZBank{false};
     std::atomic<bool> coordinatedGrizBank{false};
     std::atomic<LoopTrackMask> coordinatedTransactionMask{0};
+    std::atomic<LoopTrackMask> loopFxReadyMask{allLoopTracks}; // Audio-published admission readiness.
     bool applyDelayMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> delayMidiGeneration{0};
     std::unique_ptr<SpscQueue<DelayMidiReceipt,512>> delayMidiResults=std::make_unique<SpscQueue<DelayMidiReceipt,512>>();

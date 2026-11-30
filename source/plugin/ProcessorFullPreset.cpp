@@ -5,7 +5,6 @@
 bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
  std::lock_guard guard(midiSettingsMutex);
  if(fullPreset.active||effectsRestore.active||track>=aion::LoopBank::trackCount||!arpOwner.bound()||latest.generation!=engine.generation())return false;
- fullPreset.accepted=false;
  const auto& observed=latest.tracks[track];
  const aion::FullPresetCompileInput in{latest.sync.settings.bpm,observed.arp.seed,observed.arp.voicing};
  const auto compiled=aion::compileFullPreset(name,in);
@@ -14,13 +13,14 @@ bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
  const auto request=nextRequest+1;
  if(!arpOwner.restoreTrack(latest,track,arp,compiled.settings,request))return false;
  fullPreset={true,false,track,request,latest.generation,observed,compiled.settings,arp,std::string(name),nameSerials[track]};
+ fullPresetStatus="queued";fullPresetLastRequest=request;fullPresetLastAccepted=false;
  nextRequest=request;return true;
 }
 void AionProcessor::serviceFullPreset(){
  if(!fullPreset.active||arpOwner.restoring())return;
  const auto receipt=arpOwner.restoreReceipt();
- if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation){fullPreset={};return;}
- if(receipt.status!=aion::ArpPreparationStatus::ready){fullPreset={};return;}
+ if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation){fullPresetStatus="stale";fullPresetLastRequest=fullPreset.request;fullPreset.active=false;return;}
+ if(receipt.status!=aion::ArpPreparationStatus::ready){fullPresetStatus=receipt.status==aion::ArpPreparationStatus::busy?"busy":receipt.status==aion::ArpPreparationStatus::stale?"stale":receipt.status==aion::ArpPreparationStatus::cancelled?"cancelled":"failed";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
  if(latest.generation!=fullPreset.generation||latest.callbackClock.generation!=fullPreset.generation||latest.callbackClock.serial<receipt.callbackSerial)return;
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
  // A newer scalar edit after audio adoption wins. Do not overwrite caches or
@@ -35,5 +35,5 @@ void AionProcessor::serviceFullPreset(){
  delaySettings[track]=delayOwner.track(track)->committed;reverbSettings[track]=reverbOwner.track(track)->committed;
  duskSettings[track]=fx.dusk;zigZSettings[track]=fx.zigZ;grizSettings[track]=fx.griz;arpSettings[track]=arpOwner.track(track)->committed;
  if(fullPreset.nameSerial==nameSerials[track]&&aion::shouldReplaceLoopName(trackNames[track].toStdString()))trackNames[track]=juce::String::fromUTF8(fullPreset.name.c_str(),static_cast<int>(fullPreset.name.size()));
- fullPreset.accepted=true;fullPreset.active=false;
+ fullPresetLastAccepted=true;fullPresetStatus="ready";fullPreset.active=false;
 }

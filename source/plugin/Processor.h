@@ -77,7 +77,9 @@ public:
     bool applyFullPresetTrack(unsigned track,std::string_view name); // Message thread.
     void serviceFullPreset();
     bool fullPresetPending() const noexcept {return fullPreset.active;}
-    bool fullPresetAccepted() const noexcept {return fullPreset.accepted;}
+    bool fullPresetAccepted() const noexcept {return fullPresetLastAccepted;}
+    std::string fullPresetStatusText() const {return fullPresetStatus;}
+    std::uint32_t fullPresetLastRequestId() const noexcept {return fullPresetLastRequest;}
     aion::ArpPreparationStatus fullPresetOwnerStatus() const noexcept {return arpOwner.restoreStatus();}
     bool fullPresetOwnerRestoring() const noexcept {return arpOwner.restoring();}
     std::uint32_t fullPresetRequestId() const noexcept {return fullPreset.active?fullPreset.request:0;}
@@ -176,6 +178,7 @@ private:
         unsigned track=0;std::uint32_t request=0,generation=0;
         aion::LoopView admission{};aion::LoopFxSettings candidate{};aion::ArpOwnedSettings arp{};std::string name{};std::uint64_t nameSerial=0;
     } fullPreset{};
+    std::string fullPresetStatus{"idle"};std::uint32_t fullPresetLastRequest=0;bool fullPresetLastAccepted=false;
     std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
     std::uint64_t effectsIntent=0;
     std::uint32_t lastEffectsRequest=0;

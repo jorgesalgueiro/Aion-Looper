@@ -2,7 +2,7 @@
 #include "Engine.h"
 namespace aion {
 bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& settings,std::uint32_t request,const EngineView& observed) noexcept {
- if(track>=LoopBank::trackCount||!request||!observed.generation||observed.generation!=generation())return false;
+ if(track>=LoopBank::trackCount||!request||!observed.generation||observed.generation!=generation()||!includesLoopTrack(loopFxReadyMask.load(std::memory_order_acquire),track))return false;
  if(!validEqSettings(settings.eq)||!validCompressorSettings(settings.compressor)||!validSignalChain(settings.chain)||!validDriveBank(settings.drives)||
     !validDelaySettings(settings.delay)||!validReverbSettings(settings.reverb)||!validDuskSettings(settings.dusk)||!validZigZSettings(settings.zigZ)||!validGrizSettings(settings.griz)||!validArpRenderSettings(settings.arp))return false;
  const auto& view=observed.tracks[track];if(request==UINT32_MAX)return false;

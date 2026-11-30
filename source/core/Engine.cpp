@@ -7,6 +7,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     cancelAllArpPreparations();
     cancelAllDelayEdits();
     cancelAllReverbEdits();
+    loopFxReadyMask.store(allLoopTracks,std::memory_order_release);
     auto midiContext=midiDispatch();midi->prepare(midiContext);
     double rate = sampleRate;
     if (!std::isfinite(rate) || rate < 8000.0 || rate > 384000.0) rate = 48000.0;
@@ -289,6 +290,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     }
     // Telemetry is lossy by design; never wait when the editor is closed/slow.
     renderedMasterPeak=masterPeak;
+    LoopTrackMask ready=0;for(unsigned id=0;id<LoopBank::trackCount;++id)if(loops.fullPresetReady(id))ready|=singleLoopTrack(id);loopFxReadyMask.store(ready,std::memory_order_release);
     callbackClock=thisCallback;callbackClock.endFrame=frame;
     (void) meters.push({frame, peak});
     const auto tracks=loops.view();

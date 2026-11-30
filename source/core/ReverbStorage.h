@@ -37,6 +37,7 @@ public:
     // publish no slot and fade old -> dry at commit. Nonmember ordinary work is
     // independent; cancellation of a member invalidates the whole selected set.
     bool requestBank(const Bank&,LoopTrackMask tracks=allLoopTracks) noexcept;
+ bool readyForTrack(unsigned track) const noexcept;
     bool canRequestBank(const Bank&,LoopTrackMask tracks=allLoopTracks) const noexcept;
     enum class BankStatus { none, pending, ready, failed };
     BankStatus bankStatus() const noexcept;

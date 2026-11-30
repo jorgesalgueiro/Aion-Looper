@@ -23,6 +23,7 @@ bool DelayStorage::collectBankSlots(const Bank& settings,double bpm,LoopTrackMas
 bool DelayStorage::canRequestBank(const Bank& settings,double bpm,LoopTrackMask tracks) const noexcept {
  std::array<Slot*,trackCount> slotsToUse{};return collectBankSlots(settings,bpm,tracks,slotsToUse);
 }
+bool DelayStorage::readyForTrack(unsigned track) const noexcept {return track<trackCount&&!bankActive&&!pending[track]&&!remaining[track];}
 bool DelayStorage::requestBank(const Bank& settings,double bpm,LoopTrackMask tracks) noexcept {
  std::array<Slot*,trackCount> slotsToUse{};if(!collectBankSlots(settings,bpm,tracks,slotsToUse))return false;
  // Preflight completed before publishing ANY work. Only this audio owner can

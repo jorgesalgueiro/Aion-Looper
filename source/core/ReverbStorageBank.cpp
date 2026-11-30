@@ -25,6 +25,7 @@ bool ReverbStorage::collectBankSlots(const Bank& settings,LoopTrackMask tracks,s
 bool ReverbStorage::canRequestBank(const Bank& settings,LoopTrackMask tracks) const noexcept {
     std::array<Slot*, trackCount> slotsToUse{}; return collectBankSlots(settings,tracks,slotsToUse);
 }
+bool ReverbStorage::readyForTrack(unsigned track) const noexcept {return track<trackCount&&!bankActive&&!pending[track]&&!remaining[track];}
 bool ReverbStorage::requestBank(const Bank& settings,LoopTrackMask tracks) noexcept {
     std::array<Slot*, trackCount> slotsToUse{}; if (!collectBankSlots(settings,tracks,slotsToUse)) return false;
     // Preflight completed before publishing ANY work. Only this audio owner can

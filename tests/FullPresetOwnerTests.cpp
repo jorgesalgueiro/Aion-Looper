@@ -36,6 +36,7 @@ int main(){
  check(!delay.acceptTrackRestore(view,19,fx.delay,receipt,observed.tracks[0].clearEpoch,observed.tracks[0].delaySettingsRevision),"wrong member rejected");
  check(!reverb.acceptTrackRestore(view,0,ReverbSettings{},receipt,receipt.clearEpochs[0],receipt.reverbSettingsRevisions[0]),"invalid candidate rejected");
 
+
  // Target 19 with the same production owner path.
  const auto base19=view.tracks[19];ArpOwnedSettings candidate19;candidate19.controls=ArpSettings{};candidate19.controls.enabled=true;candidate19.bpm=99.75;candidate19.seed=9919;
  ArpRenderSettings render19;check(compileArpSettings(candidate19.controls,candidate19.bpm,candidate19.seed,render19),"compile target19");

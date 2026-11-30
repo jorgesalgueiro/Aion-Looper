@@ -182,6 +182,7 @@ public:
     struct ArpBankResult {std::uint32_t request=0;ArpBankStatus status=ArpBankStatus::none;};
     bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr,LoopTrackMask tracks=allLoopTracks) noexcept;
     std::uint64_t fxSerial(unsigned id) const noexcept {return id<trackCount?fxSerials[id]:UINT64_MAX;}
+    bool fullPresetReady(unsigned id) const noexcept {return id<trackCount&&!pendingArpBank.active&&arpStorage->readyForTrack(id)&&delayStorage->readyForTrack(id)&&reverbStorage->readyForTrack(id);}
     std::uint64_t noteFxIntent(unsigned id) noexcept {return id<trackCount?++fxSerials[id]:0;} // Audio-only accepted queued control.
     bool applyArpTempoBank(const ArpBank&,const ArpEpochs&,const ArpEpochs&,std::uint32_t request) noexcept;
     void cancelArpBank(unsigned track=trackCount) noexcept;

@@ -28,6 +28,7 @@ public:
  // Selected set only; nonmembers retain owners/transitions and ordinary work.
  // Default mask preserves existing all-track restores. Empty/invalid reject.
  bool requestBank(const Bank&,double bpm,LoopTrackMask tracks=allLoopTracks) noexcept;
+ bool readyForTrack(unsigned track) const noexcept;
  bool canRequestBank(const Bank&,double bpm,LoopTrackMask tracks=allLoopTracks) const noexcept;
  enum class BankStatus {none,pending,ready,failed};
  BankStatus bankStatus() const noexcept;
