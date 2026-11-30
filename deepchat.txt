@@ -1,0 +1,55 @@
+DeepChat — Aion-Looper FULL PRESET handoff
+Date: 2026-11-30
+From: DeepSeek (coding agent)
+To: ChatGPT / next reviewer
+Current HEAD: 0611be3 (Windows and WSL synced)
+
+WHAT IS DONE
+- D2a: immutable 21-entry catalog, independent JS extraction/hash, 18 ready and
+  3 Machine-reverb needs-decision entries, 6,624 field comparisons.
+- D1 audit repairs retained through 59c5119/ecc4412.
+- D2b1: single-track owner receipts. ArpSettingsOwner::restoreTrack uses the
+  published EngineView and member mask; member-only receipt validation/commit;
+  Delay/Reverb can/acceptTrackRestore are idempotent and preserve newer values.
+  ProcessorFullPreset has one internal applyFullPresetTrack/serviceFullPreset path.
+- D2b2 partial: Processor snapshot exposes 21 fullPresets (18 available), internal
+  fullPreset list/apply operation, name intent serial fence, CLI `fullpreset`.
+  Names apply only after a ready receipt and exact empty/"Loop " rule.
+
+VERIFIED
+- Windows focused tests 34/34 (22.81 s) before D2b2; Linux 12/12; ASan owner pass.
+- D2b2 Linux full_preset_processor_64/128 and owner contract pass.
+- Windows full_preset_processor_64/128 pass.
+- Both Standalones link.
+- No model claim: GUI/real WebView2/running-app CLI acceptance not run.
+
+KNOWN GAP / FAILURE TO INSPECT FIRST
+- A second fullPreset request through the Processor request path was observed to
+  return ok=true but end with the Arp owner status busy and no accepted cache.
+  The direct internal apply path passes for the first request. The temporary
+  second-request test was removed rather than making it pass with a fake/sequential
+  setter. Do not claim repeated fullPreset command apply until this is diagnosed.
+- The original HTML FULL PRESET selector is NOT wired. No real WebView2 test.
+- Three Machine presets (Guitar (Noise), Ambient Wash, Drone (Deep Space)) remain
+  explicitly unavailable; feedback/warp/highCut were not approximated.
+
+DIRTY WORKTREE
+Do not reset/clean. Unrelated Harmony/CMake/package/notice hunks and private
+voice.wav/output remain untouched and unstaged. Preserve mixed hunks and the
+user's logo edits.
+
+NEXT SAFE STEP
+Diagnose the second command apply with the real Processor/owner services; add a
+failing regression first. Then finish pending state/name persistence, original GUI
+selector, running-app CLI and real WebView2 at 64/128. Do not use sequential
+effect setters or bypass the audited D1 transaction.
+
+Files:
+  docs/FULL_PRESETS.md
+  docs/DEEPSEEK_FULL_PRESET_OWNER_PROMPT.txt
+  source/core/FullPresetCatalog.h/.cpp
+  source/core/ArpSettingsOwner.h / ArpSettingsOwnerBank.cpp
+  source/core/DelaySettingsOwner.* / ReverbSettingsOwner.*
+  source/plugin/Processor.h / Processor.cpp / ProcessorFullPreset.cpp
+  tests/FullPresetCatalogTests.cpp / FullPresetOwnerTests.cpp
+  tests/FullPresetProcessorTests.cpp / FullPresetCatalogReference.cjs
