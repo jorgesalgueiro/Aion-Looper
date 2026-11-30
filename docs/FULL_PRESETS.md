@@ -290,7 +290,17 @@ second request while the first is pending rejected; settled second command
 accepted; tracks 0 and 19 at 64/128.
 
 Remaining: original GUI selector, complete command receipt/CLI integration,
-pending state/name persistence and real WebView2 acceptance. The three Machine
+pending state/name persistence and real WebView2 acceptance.
+Post-receipt terminal handling: a ready audio transaction that is superseded by a
+newer target scalar/Arp edit before message adoption reports exactly
+`fullPresetStatus=superseded`; it retains the admitted request, target and
+generation, does not adopt stale caches or rename, and leaves the newer edit/name
+intact. Delay/Reverb adoption rejection reports `adoptionRejected`. These outcomes
+no longer disappear by resetting the pending record. The retained 64/128 audit
+regression creates the audio commit, applies a newer production chain command, and
+asserts the exact ready owner receipt, retained identity, newer chain, empty name
+and explicit terminal status.
+ The three Machine
 presets remain unavailable.
 
 The three Machine presets remain explicitly unavailable; no DSP approximation was

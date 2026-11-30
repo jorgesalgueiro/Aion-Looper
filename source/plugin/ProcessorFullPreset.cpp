@@ -25,12 +25,12 @@ void AionProcessor::serviceFullPreset(){
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
  // A newer scalar edit after audio adoption wins. Do not overwrite caches or
  // owners with the older candidate; normal services reconcile the actual view.
- if(audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track]){fullPreset={};return;}
+ if(audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track]){fullPresetStatus="superseded";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
  const auto& fx=fullPreset.candidate;
  if(!delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
-  ||!reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPreset={};return;}
+  ||!reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPresetStatus="adoptionRejected";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
  if(!delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
-  ||!reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPreset={};return;}
+  ||!reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPresetStatus="adoptionRejected";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
  eqSettings[track]=fx.eq;compressorSettings[track]=fx.compressor;chainSettings[track]=fx.chain;driveSettings[track]=fx.drives;
  delaySettings[track]=delayOwner.track(track)->committed;reverbSettings[track]=reverbOwner.track(track)->committed;
  duskSettings[track]=fx.dusk;zigZSettings[track]=fx.zigZ;grizSettings[track]=fx.griz;arpSettings[track]=arpOwner.track(track)->committed;

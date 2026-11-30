@@ -22,6 +22,12 @@ Arp/Delay/Reverb `readyForTrack` fences admission; terminal status is retained i
 snapshot. GUI selector and real WebView2/CLI acceptance remain. Three Machine
 presets stay unavailable.
 
+Post-receipt terminal handling added: ready audio superseded before message
+adoption reports fullPresetStatus=superseded with retained request/target/
+generation and no stale cache/name adoption; D/B adoption rejection reports
+adoptionRejected. Retained 64/128 audit regression passes.
+
+
 
 ### FULL PRESET D2b1 single-track owner receipts — 30 November 2026
 

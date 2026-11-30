@@ -3,6 +3,50 @@
 #include <cstdlib>
 #include <iostream>
 static void check(bool ok,const char* why){if(!ok){std::cerr<<why<<'\n';std::exit(1);}}
+// Existing test friendship isolates the message handler from receipt servicing.
+// The edit still uses the production chain handler, FIFO and audio dispatch.
+struct AionJointEffectsProcessorTestAccess {
+ static void drainViews(AionProcessor& p){while(p.engine.popView(p.latest)){} }
+ static bool newerChain(AionProcessor& p,int generation){
+  auto edit=juce::JSON::parse(R"({"action":"set","track":0,"order":"Q"})");
+  edit.getDynamicObject()->setProperty("generation",generation);
+  edit.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+  juce::DynamicObject result;return p.chainRequest(edit,result);
+ }
+};
+static void auditUnreadReadySuperseded(int block){
+ auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
+ juce::AudioBuffer<float> audio(2,block);audio.clear();juce::MidiBuffer midi;
+ p->processBlock(audio,midi);p->serviceOwnersForTest();
+ auto snapshot=p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+ const int generation=static_cast<int>(snapshot["generation"]);
+ auto apply=juce::JSON::parse(R"json({"operation":"fullPreset","action":"apply","track":0,"name":"Voice (Lead)"})json");
+ apply.getDynamicObject()->setProperty("generation",generation);
+ const auto reply=p->request({apply});check(static_cast<bool>(reply["ok"]),"audit full preset admitted");
+ const auto request=static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));
+ bool adopted=false;
+ // Delay message receipt consumption until the real audio owner has committed.
+ for(unsigned n=0;n<40000&&!adopted;++n){audio.clear();p->processBlock(audio,midi);AionJointEffectsProcessorTestAccess::drainViews(*p);const auto t=p->inspectAudioThread().track;adopted=t.eqRequest==request&&t.arpRequest==request;}
+ check(adopted,"audit exact full preset identity adopted on audio");
+ check(p->fullPresetPending(),"audit receipt is still unread by message owner");
+ check(AionJointEffectsProcessorTestAccess::newerChain(*p,generation),"audit newer production chain handler admitted");
+ audio.clear();p->processBlock(audio,midi);
+ check(p->inspectAudioThread().track.signalChain.text()=="Q","audit newer chain reached audio");
+ snapshot=p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+ check(p->fullPresetReceiptRequest()==request&&p->fullPresetOwnerStatus()==aion::ArpPreparationStatus::ready,
+       "audit exact ready receipt retained by the sole owner");
+ check(static_cast<juce::int64>(snapshot["fullPresetRequest"])==request,"audit snapshot retains admitted request identity");
+ check(static_cast<int>(snapshot["fullPresetTarget"])==0&&static_cast<int>(snapshot["fullPresetGeneration"])==generation,"audit snapshot retains admitted target/generation");
+ std::cerr<<"AUDIT unread ready then newer chain: request="<<request
+          <<" retained="<<static_cast<juce::int64>(snapshot["fullPresetRequest"])
+          <<" pending="<<static_cast<bool>(snapshot["fullPresetPending"])
+          <<" status="<<snapshot["fullPresetStatus"].toString()
+          <<" accepted="<<static_cast<bool>(snapshot["fullPresetAccepted"])<<'\n';
+ check(p->inspectAudioThread().track.signalChain.text()=="Q","audit newer chain survives owner service");
+ auto* adoptedTracks=snapshot["tracks"].getArray();check(adoptedTracks&&adoptedTracks->getReference(0).getProperty("name",juce::var()).toString().isEmpty(),"superseded request must not partially rename");
+ check(!static_cast<bool>(snapshot["fullPresetPending"])&&snapshot["fullPresetStatus"].toString()=="superseded",
+       "completed/superseded request must have an explicit superseded terminal status");
+}
 int main(int argc,char** argv){
  const int block=argc>1?std::atoi(argv[1]):64;AionProcessor p;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
  p.processBlock(audio,midi);p.serviceOwnersForTest();
@@ -37,5 +81,6 @@ int main(int argc,char** argv){
  for(unsigned t=0;t<4000&&p.fullPresetPending();++t){p.processBlock(audio,midi);p.serviceOwnersForTest();}
  check(p.fullPresetAccepted()&&!p.fullPresetPending(),"target19 settled ready");
  check(!p.applyFullPresetTrack(1,"Ambient Wash"),"needs-decision preset rejected");check(!p.fullPresetPending(),"rejected preset leaves no pending owner");
+ auditUnreadReadySuperseded(block);
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot and needs-decision rejection\n";
 }
