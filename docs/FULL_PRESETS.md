@@ -166,9 +166,11 @@ Native API:
   `active`/parameter object, compact raw JSON, canonical chain, active mask and
   typed name/value fields. It is reference-derived AGPL data, not runtime JS.
 - `FullPresetCompileResult` returns `ready`, `needsDecision` or `invalid`, a
-  `LoopFxSettings` candidate, and a stable reason. A caller must never apply a
-  non-ready candidate. `shouldReplaceLoopName` encodes the exact reference rule
-  (empty or leading `Loop `).
+  `LoopFxSettings` candidate, stored `ArpSettings`, source record, blocking field,
+  and a stable reason. Failed compilation exposes only default settings/Arp, never
+  a partially modified candidate. A caller must never apply a non-ready candidate.
+  `shouldReplaceLoopName` encodes the exact reference rule (empty or leading
+  `Loop `). Inputs include BPM, seed and validated Arp voicing.
 
 Mapping/decision table:
 
@@ -176,31 +178,34 @@ Mapping/decision table:
 | --- | --- |
 | 21 names/order/chains/active flags | Exact; no Harmony; no factory entry selects both B and V |
 | Init / Clean | `ready`; all effects disabled |
-| EQ, compressor, T/O/F, A, D, K, Z, G | Mapped by control name, then native validation; 16 entries lossless |
+| EQ, compressor, T/O/F, A, D, K, Z, G | Mapped by control name, then native validation; 18 entries lossless |
 | Convolution B | `room` maps to the native room enum; volume/mix/duration/decay/damp/predelay map by name |
-| Machine V | Decay/mix/lowCut/predelay map to plate controls; `feedback`, `warp`, `highCut` are explicit `needsDecision` (Ambient Wash) |
-| Arp Delay | Source controls map to `ArpSettings`, then `compileArpSettings(bpm,seed)` |
-| Guitar (Noise), Lo-Fi Tape, Drone (Deep Space) | `needsDecision` because active Griz includes browser `grainSize`/`density`/`spread` with no native control |
+| Machine V | Decay/mix/lowCut map to plate controls; `feedback`, `warp`, `highCut` are explicit `needsDecision` for Guitar (Noise), Ambient Wash and Drone (Deep Space) |
+| Arp Delay | Source controls map to `ArpSettings`, then `compileArpSettings(bpm,seed,voicing)` |
+| Griz stray fields | `grainSize`/`density`/`spread` are marked unused-by-reference after executing the actual `_createGriz` graph; Lo-Fi Tape is ready |
 | Inactive effects | Exact source values retained in raw catalog; not applied |
 | Harmony | Absent from every factory entry; compiler rejects an unexpected active H |
 | Empty/custom names | Empty or `Loop ` prefix may be replaced; other names preserved |
 
-Counts: **21 catalog entries; 16 ready; 4 explicit decisions; 0 invalid.**
-The four decisions are not silently approximated or dropped fields. D2b must
-decide whether to implement the missing native controls or keep those entries
-unavailable.
+Counts: **21 catalog entries; 18 ready; 3 explicit Machine-reverb decisions;
+0 invalid.** The three decisions are not silently approximated or dropped
+fields. D2b must decide whether to translate/implement the missing Machine
+controls or keep those entries unavailable.
 
 Verification:
 
 - `full_preset_catalog_contract` checks count/order, canonical chains, raw data,
-  no H/no dual reverb, exact 16/4 classification, mapped Voice/Pulse/Pad values,
-  invalid names/BPM/seed and name boundaries.
-- `js_full_preset_catalog_reference` independently extracts the unchanged JS and
-  compares all 21 merged raw records, chains and active masks to the native dump.
-- Windows build/CTest: 2/2 pass; Linux build/CTest: 2/2 pass (0.20 s) and the Linux
+  no H/no dual reverb, exact 18/3 classification, mapped Voice/Pulse/Pad values,
+  atomic failure defaults, invalid names/BPM/seed/voicing, bounded access and name
+  boundaries.
+- `js_full_preset_catalog_reference` pins the unchanged reference SHA256, executes
+  its actual merge/name/Griz graph, compares all 21 raw/flattened records and runs
+  **6,624 compiled-field comparisons** across four BPM/seed/voicing combinations,
+  including 18 ready/3 Machine decisions and deterministic output.
+- Windows build/CTest: 2/2 pass; Linux build/CTest: 2/2 pass and the Linux
   Standalone links. Focused ASan/UBSan/leak native and JS-reference tests pass.
 
-Remaining D2b: resolve the four decisions, connect catalog/compile results through
+Remaining D2b: resolve the three Machine-reverb decisions, connect catalog/compile results through
 the audited per-track transaction and native state/name owners, then GUI/CLI and
 real WebView2 acceptance. Product FULL PRESET remains disabled.
 

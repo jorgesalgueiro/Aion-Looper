@@ -16,15 +16,16 @@ below is historical, not a requirement to rebuild wrappers on each engine fix.
 Added the immutable 21-entry native catalog at current HEAD `cd657a6`. The
 generated `FullPresetCatalogData.inc` is extracted from unchanged `effects.js`
 and retains exact names, chains, active masks, merged raw parameters and typed
-fields. `compileFullPreset(name,bpm,seed)` maps active controls by name into a
+fields. `compileFullPreset(name,bpm,seed,voicing)` maps controls by name into a
 validated `LoopFxSettings`, compiles Arp through `compileArpSettings`, and returns
-ready/needsDecision/invalid without touching the D1 transaction. 16 entries are
-lossless; Guitar (Noise), Lo-Fi Tape, Drone (Deep Space) and Ambient Wash are
-explicit decisions for active browser-only Griz or Machine-reverb fields. No
-product UI/CLI/name/state application is enabled.
+ready/needsDecision/invalid without touching the D1 transaction. 18 entries are
+lossless; Guitar (Noise), Ambient Wash and Drone (Deep Space) are explicit
+decisions for active Machine-reverb `feedback`/`warp`/`highCut`. Lo-Fi Tape is
+ready: the actual reference Griz graph ignores its stray `grainSize`/`density`/
+`spread` properties. Failed compilation exposes no partial candidate.
 
 Windows `full_preset_catalog_contract` and the independent JS reference fixture
-pass 2/2; Linux also passes 2/2 (0.20 s), the Standalone links, and focused
+pass 2/2; Linux also passes 2/2, the Standalone links, and focused
 ASan/UBSan/leak native/reference tests pass. D2b remains catalog integration
 and real product acceptance.
 
