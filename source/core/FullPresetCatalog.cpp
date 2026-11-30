@@ -7,7 +7,8 @@ namespace aion {
 std::size_t fullPresetCount() noexcept {return full_preset_data::recordCount;}
 const FullPresetRecord& fullPresetAt(std::size_t index) noexcept {static const FullPresetRecord empty{};return index<full_preset_data::recordCount?full_preset_data::records[index]:empty;}
 const FullPresetRecord* findFullPreset(std::string_view name) noexcept {
- for(const auto& r:full_preset_data::records)if(r.name==name)return &r;return nullptr;
+ for(const auto& r:full_preset_data::records)if(r.name==name)return &r;
+ return nullptr;
 }
 FullPresetCompileResult compileFullPreset(std::string_view name,const FullPresetCompileInput& input) noexcept {
  FullPresetCompileResult result{};
