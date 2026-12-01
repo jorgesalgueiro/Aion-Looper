@@ -30,6 +30,25 @@ struct AionJointEffectsProcessorTestAccess {
  static const aion::DelaySettings& delayCache(AionProcessor& p,unsigned track){return p.delaySettings[track];}
  static const aion::ReverbSettings& reverbCache(AionProcessor& p,unsigned track){return p.reverbSettings[track];}
  static const aion::DelayOwnedTrack& delayOwned(AionProcessor& p,unsigned track){return *p.delayOwner.track(track);}
+ static const aion::ReverbOwnedTrack& reverbOwned(AionProcessor& p,unsigned track){return *p.reverbOwner.track(track);}
+ static bool reverbOwnedPending(AionProcessor& p,unsigned track){return p.reverbOwner.track(track)->pending;}
+ static bool shapeIntentPending(AionProcessor& p,unsigned track,unsigned slot){return p.pendingReverbShapes[track][slot].active;}
+ static bool reverbOwnedBound(AionProcessor& p){return p.reverbOwner.bound();}
+ static const aion::ArpBankResult& presetReceipt(AionProcessor& p){return p.arpOwner.restoreReceipt();}
+ static const aion::LoopView& admissionView(AionProcessor& p){return p.fullPreset.admission;}
+ static const aion::EngineView& latestView(AionProcessor& p){return p.latest;}
+ static std::uint32_t nextRequestOf(AionProcessor& p){return p.nextRequest;}
+ static bool delayOwnerSet(AionProcessor& p,unsigned track,unsigned parameter,double value,std::uint32_t request){
+  return p.delayOwner.set(track,parameter,value,request);
+ }
+ static bool adoptPresetDelay(AionProcessor& p,const aion::EngineView& view,unsigned track,const aion::DelaySettings& original,
+                              const aion::ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision){
+  return p.delayOwner.adoptPresetTrack(view,track,original,receipt,epoch,revision);
+ }
+ static bool adoptPresetReverb(AionProcessor& p,const aion::EngineView& view,unsigned track,const aion::ReverbSettings& original,
+                               const aion::ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision){
+  return p.reverbOwner.adoptPresetTrack(view,track,original,receipt,epoch,revision);
+ }
  // Unrelated target controls must keep matching the audio the preset committed;
  // the newer member edit may not leave a stale scalar cache behind.
  static bool scalarCachesMatchAudio(AionProcessor& p,unsigned track){
@@ -413,6 +432,319 @@ static void auditUnreadMidiBurst(int block,unsigned target,bool reverbCase){
  expect(restoredMatch,"saved state restores the replayed member and the unchanged counterpart");
  expect(restored.inspectAudioThread(other).track.delay==otherBefore.delay,"saved state keeps the nonmember track");
 }
+// Production fixture for the worker-prepared Reverb SHAPE ordering. The whole
+// stimulus is real: persisted MIDI mapping, real MidiBuffer CCs, the production
+// shape-intent queue, the preparation worker and the normal owner result
+// consumer. Only message-side preset adoption is withheld where a case says so.
+struct PresetShapeFixture {
+ std::unique_ptr<AionProcessor> p=std::make_unique<AionProcessor>();
+ juce::AudioBuffer<float> audio;
+ juce::MidiBuffer midi;
+ juce::var snapshot;
+ unsigned target=0;
+ int generation=0;
+ std::uint32_t request=0;
+ PresetShapeFixture(int block,unsigned track,const char* binding):audio(2,block),target(track){
+  p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);midi.ensureSize(4096);
+  pump();(void)snap();
+  juce::MemoryBlock state;p->getStateInformation(state);
+  auto xml=p->getXmlFromBinary(state.getData(),static_cast<int>(state.getSize()));
+  auto* mapping=xml->getChildByName("MidiSettings");check(mapping!=nullptr,"shape fixture settings exist");
+  mapping->setAttribute("enabled",1);mapping->setAttribute("eqTrack",static_cast<int>(target));
+  mapping->setAttribute(binding,static_cast<int>(aion::midiBinding(2,20)));
+  p->copyXmlToBinary(*xml,state);p->setStateInformation(state.getData(),static_cast<int>(state.getSize()));
+  bool ready=false;
+  for(unsigned n=0;n<2000&&!ready;++n){pump();snapshot=snap();const auto row=snapshot["tracks"][static_cast<int>(target)];
+   ready=static_cast<bool>(row["delayReady"])&&static_cast<bool>(row["reverbReady"]);}
+  check(ready,"shape fixture owners ready");
+  generation=static_cast<int>(snapshot["generation"]);
+ }
+ void pump(){audio.clear();p->processBlock(audio,midi);midi.clear();}
+ juce::var snap(){return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
+ void cc(unsigned value,unsigned offset=17){midi.addEvent(juce::MidiMessage::controllerEvent(1,20,value),static_cast<int>(offset));}
+ bool applyPreset(const char* name="Voice (Lead)"){
+  auto apply=juce::JSON::parse(R"json({"operation":"fullPreset","action":"apply","name":"Voice (Lead)"})json");
+  apply.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  apply.getDynamicObject()->setProperty("generation",generation);
+  apply.getDynamicObject()->setProperty("name",juce::String(name));
+  const auto reply=p->request({apply});
+  request=static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));
+  return static_cast<bool>(reply["ok"]);
+ }
+ // Real callbacks only until the exact preset identity is on audio; the published
+ // views are drained so the sole owner never reads the preset receipt.
+ bool awaitPresetAdoption(){
+  for(unsigned n=0;n<40000;++n){pump();AionJointEffectsProcessorTestAccess::drainViews(*p);
+   const auto t=p->inspectAudioThread(target).track;
+   if(t.eqRequest==request&&t.arpRequest==request&&!t.delayTransitioning&&!t.reverbTransitioning)return p->fullPresetPending();}
+  return false;
+ }
+ bool clear(unsigned track){
+  auto command=juce::JSON::parse(R"({"operation":"loop","action":"clear","track":0})");
+  command.getDynamicObject()->setProperty("track",static_cast<int>(track));
+  command.getDynamicObject()->setProperty("generation",generation);
+  command.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+  return static_cast<bool>(p->request({command})["ok"]);
+ }
+};
+static aion::ReverbSettings shapeExpected(const aion::ReverbSettings& base,unsigned control,double value){
+ auto expected=base;check(aion::setReverbControl(expected,control,value),"shape expectation");return expected;
+}
+// Records the latest intent per member while preparation is pending, then the
+// exact worker-adopted value. Duration (control 2) and Decay (control 3) travel
+// the same prepared path, so both are covered from separate cases.
+static void auditPresetShapeEdit(int block,unsigned target,bool decayCase,bool customName){
+ const juce::String label=juce::String("AUDIT preset shape ")+(decayCase?"decay":"duration")+" target "+juce::String(static_cast<int>(target))+(customName?" custom-name":" auto-name");
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,decayCase?"binding158":"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ const juce::String customNameText=juce::JSON::parse(R"json("Sh\u00e1pe Lead")json").toString();
+ if(customName){auto rename=juce::JSON::parse(R"({"operation":"renameLoop"})");
+  rename.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  rename.getDynamicObject()->setProperty("name",customNameText);
+  expect(static_cast<bool>(f.p->request({rename})["ok"]),"custom UTF-8 loop name accepted");}
+ expect(f.applyPreset(),"full preset admitted");
+ expect(f.awaitPresetAdoption(),"exact preset identity reached audio with the receipt unread");
+ const auto base=f.p->inspectAudioThread(target).track;
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const unsigned control=decayCase?3u:2u;
+ const unsigned slider=decayCase?5u:4u;
+ const double value=aion::reverbMidiValue(slider,decayCase?64:48);
+ const auto expected=shapeExpected(candidate.reverb,control,value);
+ expect(expected.values[control]!=candidate.reverb.values[control],"stimulus changes the committed shape value");
+ // One real CC while message adoption is still withheld: audio only publishes the
+ // bounded intent, so the committed shape must not move yet.
+ f.cc(decayCase?64:48);f.pump();
+ const auto intentOnly=f.p->inspectAudioThread(target).track;
+ expect(intentOnly.reverb==base.reverb&&intentOnly.reverbSettingsRevision==base.reverbSettingsRevision,
+        "shape CC alone publishes only an intent");
+ // One message service: the preset base is established, the intent is accepted by
+ // the single owner and handed to the worker. Audio still holds the old shape.
+ f.snapshot=f.snap();
+ const auto accepted=f.p->inspectAudioThread(target).track;
+ expect(accepted.reverb==base.reverb&&accepted.reverbSettingsRevision==base.reverbSettingsRevision,
+        "old shape is retained until the worker adopts");
+ expect(AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target),"worker-prepared edit owns the member");
+ expect(f.snapshot["fullPresetStatus"].toString()=="superseded"&&!static_cast<bool>(f.snapshot["fullPresetAccepted"]),
+        "newer shape supersedes whole-preset presentation adoption");
+ expect(static_cast<juce::int64>(f.snapshot["fullPresetRequest"])==f.request,"terminal keeps the admitted request identity");
+ // Drive real callbacks/services until the worker installs the new impulse.
+ bool adopted=false;
+ for(unsigned n=0;n<40000&&!adopted;++n){f.pump();f.p->serviceOwnersForTest();
+  const auto t=f.p->inspectAudioThread(target).track;
+  adopted=t.reverb==expected&&t.reverbSettingsRevision==base.reverbSettingsRevision+1;}
+ expect(adopted,"worker-adopted shape commits the exact new value and one revision");
+ const auto settled=f.p->inspectAudioThread(target).track;
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"member owners and caches match the adopted shape");
+ expect(AionJointEffectsProcessorTestAccess::reverbCache(*f.p,target)==expected,"Processor Reverb cache matches the adopted shape");
+ expect(settled.delay==candidate.delay&&settled.delaySettingsRevision==base.delaySettingsRevision,
+        "Delay counterpart keeps its committed preset values");
+ expect(AionJointEffectsProcessorTestAccess::scalarCachesMatchAudio(*f.p,target),"unrelated target controls keep their committed values");
+ // The inactive Machine bank and its preset identity are not rewritten.
+ expect(settled.reverb.plate==candidate.reverb.plate&&settled.reverb.machinePreset==candidate.reverb.machinePreset
+        &&settled.reverb.engine==candidate.reverb.engine,"the other Reverb bank and engine metadata are preserved");
+ expect(settled.reverb.room==candidate.reverb.room&&settled.reverb.values[0]==candidate.reverb.values[0]
+        &&settled.reverb.values[1]==candidate.reverb.values[1]&&settled.reverb.values[4]==candidate.reverb.values[4]
+        &&settled.reverb.values[5]==candidate.reverb.values[5],"unrelated Reverb controls and room are preserved");
+ expect(f.snapshot["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()==(customName?customNameText:juce::String()),
+        "target name is kept and never renamed from the stale candidate");
+ expect(f.p->inspectAudioThread(other).track.delay==otherBefore.delay&&f.p->inspectAudioThread(other).track.reverb==otherBefore.reverb,
+        "independent nonmember track is untouched");
+ // Repeated service must not detach the owners or replay the shape.
+ for(unsigned n=0;n<6;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"repeated service keeps the adopted shape coherent");
+ expect(f.p->inspectAudioThread(target).track.reverb==expected&&f.p->inspectAudioThread(target).track.reverbSettingsRevision==settled.reverbSettingsRevision,
+        "repeated service does not replay or detach the adopted shape");
+ // Production saved state restores the exact adopted shape and its counterpart.
+ juce::MemoryBlock saved;f.p->getStateInformation(saved);
+ AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
+ for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+  const auto t=restored.inspectAudioThread(target).track;
+  restoredMatch=t.reverb==expected&&t.delay==settled.delay&&t.signalChain.text()==settled.signalChain.text();}
+ expect(restoredMatch,"saved state restores the adopted shape, Delay counterpart and chain");
+ expect(restored.inspectAudioThread(other).track.reverb==otherBefore.reverb,"saved state keeps the nonmember track");
+ std::cerr<<"AUDIT shape edit: "<<label<<" status=superseded revision="<<settled.reverbSettingsRevision<<'\n';
+}
+// A short burst of shape CCs while the first worker preparation is still owned:
+// the documented policy stores the latest accepted intent per member, so exactly
+// one further prepared edit commits with the newest value.
+static void auditPresetShapeBurst(int block,unsigned target,bool decayCase){
+ const juce::String label=juce::String("AUDIT preset shape burst ")+(decayCase?"decay":"duration")+" target "+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,decayCase?"binding158":"binding157");
+ expect(f.applyPreset(),"full preset admitted");
+ expect(f.awaitPresetAdoption(),"exact preset identity reached audio with the receipt unread");
+ const auto base=f.p->inspectAudioThread(target).track;
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const unsigned control=decayCase?3u:2u;const unsigned slider=decayCase?5u:4u;
+ const double first=aion::reverbMidiValue(slider,32);
+ const double second=aion::reverbMidiValue(slider,64);
+ const double third=aion::reverbMidiValue(slider,96);
+ // First CC + one service: the owner accepts and hands it to the worker.
+ f.cc(32);f.pump();f.snapshot=f.snap();
+ expect(AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target),"first shape edit owns the member");
+ expect(f.p->inspectAudioThread(target).track.reverb==base.reverb,"old shape retained while preparing");
+ // Burst while that preparation is pending; nothing is serviced between the CCs.
+ f.cc(64,33);f.cc(96,49);f.pump();
+ std::cerr<<"AUDIT burst after pump: audioRev="<<f.p->inspectAudioThread(target).track.reverbSettingsRevision
+          <<" ownerPending="<<AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target)
+          <<" intentSlot="<<AionJointEffectsProcessorTestAccess::shapeIntentPending(*f.p,target,0)<<'\n';
+ f.snapshot=f.snap();
+ std::cerr<<"AUDIT burst after service: audioRev="<<f.p->inspectAudioThread(target).track.reverbSettingsRevision
+          <<" ownerPending="<<AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target)
+          <<" ownerRev="<<AionJointEffectsProcessorTestAccess::reverbOwned(*f.p,target).revision
+          <<" intentSlot="<<AionJointEffectsProcessorTestAccess::shapeIntentPending(*f.p,target,0)<<'\n';
+ bool settled=false;
+ for(unsigned n=0;n<40000&&!settled;++n){f.pump();f.p->serviceOwnersForTest();
+  const auto t=f.p->inspectAudioThread(target).track;
+  settled=t.reverb==shapeExpected(candidate.reverb,control,third)&&t.reverbSettingsRevision==base.reverbSettingsRevision+2;}
+ std::cerr<<"AUDIT burst state: duration="<<f.p->inspectAudioThread(target).track.reverb.values[control]
+          <<" want="<<third<<" rev="<<f.p->inspectAudioThread(target).track.reverbSettingsRevision
+          <<" base="<<base.reverbSettingsRevision<<" ownerPending="<<AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target)
+          <<" ownerRev="<<AionJointEffectsProcessorTestAccess::reverbOwned(*f.p,target).revision<<'\n';
+ expect(settled,"burst coalesces to the latest accepted intent with exactly one extra revision");
+ const auto finalAudio=f.p->inspectAudioThread(target).track;
+ expect(finalAudio.reverb.values[control]==third,"latest burst value wins");
+ expect(finalAudio.reverb.values[control]!=second&&finalAudio.reverb.values[control]!=first,"superseded burst values are not replayed");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"burst owners and caches match audio");
+ expect(AionJointEffectsProcessorTestAccess::reverbCache(*f.p,target)==finalAudio.reverb,"burst Reverb cache matches audio");
+ expect(finalAudio.delay==candidate.delay,"burst keeps the Delay counterpart");
+ for(unsigned n=0;n<6;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"repeated service keeps the burst coherent");
+ expect(f.p->inspectAudioThread(target).track.reverbSettingsRevision==finalAudio.reverbSettingsRevision,"repeated service does not replay the burst");
+ std::cerr<<"AUDIT shape burst: "<<label<<" revisions="<<finalAudio.reverbSettingsRevision<<'\n';
+}
+// Target DEL barrier. Two real timings: an accepted-but-unsubmitted intent, and a
+// worker preparation already owned by the audio path. Obsolete worker work is
+// delivered after the clear and must never resurrect Reverb, Delay or the name.
+static void auditPresetShapeClear(int block,unsigned target,bool unreadIntent){
+ const juce::String label=juce::String("AUDIT preset shape clear ")+(unreadIntent?"unread-intent":"preparing")+" target "+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ expect(f.applyPreset(),"full preset admitted");
+ expect(f.awaitPresetAdoption(),"exact preset identity reached audio with the receipt unread");
+ const auto base=f.p->inspectAudioThread(target).track;
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const double value=aion::reverbMidiValue(4,48);
+ f.cc(48);f.pump();
+ if(!unreadIntent){
+  f.snapshot=f.snap();
+  expect(AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target),"worker preparation owned before the clear");
+  f.pump();
+ }else{
+  expect(f.p->inspectAudioThread(target).track.reverb==base.reverb,"unread intent has not changed audio");
+ }
+ expect(f.clear(target),"target DEL admitted");
+ // Drive the real worker completion and normal services past the clear.
+ bool cleared=false;
+ for(unsigned n=0;n<20000&&!cleared;++n){f.pump();f.p->serviceOwnersForTest();
+  const auto t=f.p->inspectAudioThread(target).track;
+  cleared=t.reverb==aion::ReverbSettings{}&&t.reverbSettingsRevision==0&&t.clearEpoch==base.clearEpoch+1;}
+ expect(cleared,"target DEL clears the member and retires the obsolete shape work");
+ expect(f.p->inspectAudioThread(target).track.delay==aion::DelaySettings{},"target DEL clears the Delay counterpart");
+ expect(AionJointEffectsProcessorTestAccess::reverbCache(*f.p,target)==aion::ReverbSettings{},"cleared Reverb cache");
+ expect(f.p->inspectAudioThread(target).track.reverb!=shapeExpected(candidate.reverb,2,value),"obsolete worker work cannot resurrect the shape");
+ expect(f.p->inspectAudioThread(target).track.reverb.values[2]==aion::ReverbSettings{}.values[2],"duration stays at the cleared default");
+ // Extra callbacks service any late worker completion without reviving the track.
+ for(unsigned n=0;n<400;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->inspectAudioThread(target).track.reverb==aion::ReverbSettings{}&&f.p->inspectAudioThread(target).track.reverbSettingsRevision==0,
+        "late obsolete completion cannot resurrect Reverb");
+ expect(f.p->inspectAudioThread(target).track.delay==aion::DelaySettings{},"late completion cannot resurrect Delay");
+ f.snapshot=f.snap();
+ expect(f.snapshot["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString().isEmpty(),
+        "late completion cannot resurrect the preset name");
+ expect(!static_cast<bool>(f.snapshot["fullPresetPending"]),"cleared request is not left pending");
+ // A fresh post-clear value must survive all older completions.
+ const bool fresh=AionJointEffectsProcessorTestAccess::newerReverb(*f.p,f.generation,target,"volume",0.73);
+ expect(fresh,"fresh post-clear member command admitted");
+ for(unsigned n=0;n<2000;++n){f.pump();f.p->serviceOwnersForTest();
+  if(f.p->inspectAudioThread(target).track.reverb.values[0]==0.73)break;}
+ const auto freshAudio=f.p->inspectAudioThread(target).track;
+ expect(freshAudio.reverb.values[0]==0.73&&freshAudio.reverbSettingsRevision==1,"fresh post-clear value commits on the cleared base");
+ for(unsigned n=0;n<400;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->inspectAudioThread(target).track.reverb.values[0]==0.73&&f.p->inspectAudioThread(target).track.reverbSettingsRevision==1,
+        "fresh post-clear value survives older completions");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"post-clear owners stay coherent");
+ expect(f.p->inspectAudioThread(target).track.clearEpoch==base.clearEpoch+1,"clear epoch is retained");
+ std::cerr<<"AUDIT shape clear: "<<label<<" cleared epoch="<<f.p->inspectAudioThread(target).track.clearEpoch<<'\n';
+}
+// A clear of another track must not cancel the target's owned preparation.
+static void auditNonmemberClearKeepsShape(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT nonmember clear target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ expect(f.applyPreset(),"full preset admitted");
+ expect(f.awaitPresetAdoption(),"exact preset identity reached audio with the receipt unread");
+ const auto base=f.p->inspectAudioThread(target).track;
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const double value=aion::reverbMidiValue(4,48);
+ f.cc(48);f.pump();f.snapshot=f.snap();
+ expect(AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target),"target preparation owned before the nonmember clear");
+ expect(f.clear(other),"nonmember DEL admitted");
+ bool adopted=false;
+ for(unsigned n=0;n<40000&&!adopted;++n){f.pump();f.p->serviceOwnersForTest();
+  const auto t=f.p->inspectAudioThread(target).track;
+  adopted=t.reverb==shapeExpected(candidate.reverb,2,value)&&t.reverbSettingsRevision==base.reverbSettingsRevision+1;}
+ expect(adopted,"nonmember clear does not cancel the target's valid shape work");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"target owners coherent after the nonmember clear");
+ expect(f.p->inspectAudioThread(other).track.reverb==aion::ReverbSettings{},"nonmember track is cleared");
+ expect(f.p->inspectAudioThread(target).track.clearEpoch==base.clearEpoch,"target clear epoch is untouched");
+ std::cerr<<"AUDIT nonmember clear: "<<label<<" target revision="<<f.p->inspectAudioThread(target).track.reverbSettingsRevision<<'\n';
+}
+// Negative coverage for the historical adoption entry itself. Real owner/view/
+// receipt objects; each call mutates one fact that the entry must reject, and the
+// owner record must be unchanged afterwards. Labels say which fact was supplied.
+static void auditPresetAdoptionRejections(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT adoption rejection target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ expect(f.applyPreset(),"full preset admitted");
+ expect(f.awaitPresetAdoption(),"exact preset identity reached audio with the receipt unread");
+ f.snapshot=f.snap(); // Establishes the exact base and the terminal record.
+ const auto& view=AionJointEffectsProcessorTestAccess::latestView(*f.p);
+ const auto& receipt=AionJointEffectsProcessorTestAccess::presetReceipt(*f.p);
+ const auto& admission=AionJointEffectsProcessorTestAccess::admissionView(*f.p);
+ const auto& candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const auto before=AionJointEffectsProcessorTestAccess::reverbOwned(*f.p,target);
+ const auto epoch=admission.clearEpoch,revision=admission.reverbSettingsRevision;
+ expect(receipt.requestId!=0&&receipt.status==aion::ArpPreparationStatus::ready,"matched ready receipt retained");
+ auto call=[&](const aion::ReverbSettings& original,const aion::ArpBankResult& r,std::uint64_t e,std::uint64_t v){
+  return AionJointEffectsProcessorTestAccess::adoptPresetReverb(*f.p,view,target,original,r,e,v);};
+ auto receiptWith=[&](auto mutate){auto r=receipt;mutate(r);return r;};
+ expect(!call(candidate.reverb,receiptWith([](auto& r){++r.requestId;}),epoch,revision),"mismatched receipt request is refused");
+ expect(!call(candidate.reverb,receiptWith([](auto& r){--r.generation;}),epoch,revision),"old receipt generation is refused");
+ expect(!call(candidate.reverb,receiptWith([&](auto& r){r.trackMask=aion::singleLoopTrack(static_cast<unsigned>(target==0?1:0));}),epoch,revision),"wrong receipt member mask is refused");
+ expect(!call(candidate.reverb,receiptWith([](auto& r){r.status=aion::ArpPreparationStatus::busy;}),epoch,revision),"non-ready receipt is refused");
+ expect(!call(candidate.reverb,receipt,epoch+1,revision),"stale clear epoch is refused");
+ expect(!call(candidate.reverb,receipt,epoch,revision+1),"mismatched receipt revision is refused");
+ {auto invalid=candidate.reverb;invalid.values[0]=99;expect(!call(invalid,receipt,epoch,revision),"invalid original candidate is refused");}
+ expect(!call(candidate.reverb,receipt,epoch,revision),"owner already holds a newer accepted value and is not overwritten");
+ const auto after=AionJointEffectsProcessorTestAccess::reverbOwned(*f.p,target);
+ expect(after.revision==before.revision&&after.committed==before.committed&&after.requestId==before.requestId,
+        "rejected adoption never mutates the owner record");
+ // A real owned pending member command also refuses the historical adoption.
+ PresetShapeFixture pending(block,target,"binding157");
+ expect(pending.applyPreset(),"pending-case preset admitted");
+ expect(pending.awaitPresetAdoption(),"pending-case audio adoption with the receipt unread");
+ {const unsigned id=target;
+  const bool ok=AionJointEffectsProcessorTestAccess::delayOwnerSet(*pending.p,id,3,0.5,
+                  AionJointEffectsProcessorTestAccess::nextRequestOf(*pending.p)+1);
+  expect(ok,"real pending Delay command submitted on the pre-preset base");
+  expect(AionJointEffectsProcessorTestAccess::delayOwned(*pending.p,id).pending,"pending command owns the Delay record");}
+ {const auto& pv=AionJointEffectsProcessorTestAccess::latestView(*pending.p);
+  const auto& pr=AionJointEffectsProcessorTestAccess::presetReceipt(*pending.p);
+  const auto& pa=AionJointEffectsProcessorTestAccess::admissionView(*pending.p);
+  const auto& pc=AionJointEffectsProcessorTestAccess::admittedCandidate(*pending.p);
+  const auto beforePending=AionJointEffectsProcessorTestAccess::delayOwned(*pending.p,target).committed;
+  const bool adopted=AionJointEffectsProcessorTestAccess::adoptPresetDelay(*pending.p,pv,target,pc.delay,pr,pa.clearEpoch,pa.delaySettingsRevision);
+  expect(!adopted,"owned pending member command refuses the historical adoption");
+  expect(AionJointEffectsProcessorTestAccess::delayOwned(*pending.p,target).committed==beforePending,"pending refusal leaves the record unchanged");}
+ std::cerr<<"AUDIT adoption rejections: "<<label<<" refused every mutated fact\n";
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -473,6 +805,18 @@ int main(int argc,char** argv){
  }
  if(all||only=="midi"||only=="burst"){
   auditUnreadMidiBurst(block,0,false);auditUnreadMidiBurst(block,19,true);
+ }
+ if(all||only=="shape"){
+  auditPresetShapeEdit(block,0,false,true);
+  auditPresetShapeEdit(block,0,true,false);
+  auditPresetShapeEdit(block,19,false,false);
+  auditPresetShapeEdit(block,19,true,true);
+  auditPresetShapeBurst(block,0,false);
+  auditPresetShapeBurst(block,19,true);
+  auditPresetShapeClear(block,0,true);
+  auditPresetShapeClear(block,19,false);
+  auditNonmemberClearKeepsShape(block,0);
+  auditPresetAdoptionRejections(block,19);
  }
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection and newer member edits after the audio-ready commit\n";
 }

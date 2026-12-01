@@ -31,6 +31,31 @@ plus saved-state round trip at 64/128. Retained audit regression passes.
 
 
 
+### FULL PRESET D2b2 Reverb shape ordering and clear barrier — 1 December 2026
+
+Reverb duration/decay travel the worker-prepared shape path. Two real ordering
+defects were reproduced and fixed with the whole stimulus from the production
+path (persisted mapping, real MidiBuffer CCs, shape-intent queue, preparation
+worker, normal owner consumer, preset audio committed with its receipt unread).
+A shape CC sent while this track's previous prepared edit was in flight was
+rejected in `Engine::applyReverbMidi` before the intent was published, so a burst
+lost every packet after the first; the intent is now published because it never
+touches DSP (machine/plate and live convolution controls still refuse while a
+prepared edit is pending). `AionProcessor::serviceReverb` then submitted the
+coalesced latest intent during the audio-owned installation fade, where it
+finished `busy` and was discarded; it now waits for
+`latest.tracks[track].reverbTransitioning` to clear. Coverage keeps the
+intent-only state, the old shape until worker adoption, the exact adopted
+value/revision, preserved bank/metadata/counterpart/name/nonmember, burst
+coalescing to the latest value, both DEL barrier timings with obsolete worker
+work that cannot resurrect Reverb/Delay/name, a surviving post-clear value, a
+nonmember clear that does not cancel the target, and historical-adoption
+rejection for each mutated real fact. Windows focused selection passes 63/63;
+before the fix the burst settled at `duration=1.33465 want=3.80394 rev=3 base=2`.
+Linux, sanitizers and Standalone links are recorded in the `deepchat.txt` handoff.
+Accepted-pending save, lifecycle cases and pending state/name persistence remain
+open.
+
 ### FULL PRESET D2b2 unread MIDI member receipts — 1 December 2026
 
 The native Delay/Reverb command-handler ordering above was accepted, but the

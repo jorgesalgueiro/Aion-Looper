@@ -484,12 +484,79 @@ assertion remains and is not a product or sanitizer finding.
 
 Limits: this is still a Processor/owner regression, not real GUI/CLI/WebView2,
 physical MIDI, DAW, device or listening evidence. Reverb shape edits that require
-worker preparation, accepted-pending serialization, target clear, broader
-STOP/panic/prepare/tempo lifecycle, durable audio-completion evidence beyond the
-sole receipt, readiness-driven retry, pending state/name persistence and
-PCM/sample-rate equality remain later work. Saved state while a preset receipt is
-still unread keeps its previous behaviour (the member MIDI drain in the state
-path is unchanged).
+worker preparation were subsequently covered by the next section (see its own
+limits); accepted-pending serialization, target clear beyond the shape barrier,
+broader STOP/panic/prepare/tempo lifecycle, durable audio-completion evidence
+beyond the sole receipt, readiness-driven retry, pending state/name persistence
+and PCM/sample-rate equality remain later work. Saved state while a preset
+receipt is still unread keeps its previous behaviour (the member MIDI drain in
+the state path is unchanged).
+
+## D2b2 Reverb shape worker ordering and clear barrier — 1 December 2026
+
+Baseline `30e5603`. Reverb duration/decay are not scalar receipts: a mapped shape
+CC only publishes an intent and the message owner prepares a new impulse on the
+worker. This slice proves original ownership, latest-intent ordering and
+cancellation across an unread full-preset completion, and repairs two defects it
+reproduced.
+
+Reproduced before the fix (retained `auditPresetShapeBurst`, default 64/128 path;
+real persisted mapping, real `juce::MidiBuffer` CCs, production shape-intent
+queue, preparation worker and result consumer; preset audio committed with the
+receipt unread):
+
+- A shape CC sent while this track's previous prepared edit was in flight was
+  rejected by `Engine::applyReverbMidi` before the intent was published
+  (`intentSlot=0`), so a burst lost every sample after the first:
+  `AUDIT burst state: duration=1.33465 want=3.80394 rev=3 base=2`.
+- With that accepted, the coalesced latest intent was submitted while the audio
+  installation fade still held the track, finished `busy` and was discarded:
+  `AUDIT burst state: duration=1.33465 want=3.80394 rev=3 base=2 ownerPending=0`.
+
+Repair:
+
+- `Engine::applyReverbMidi` publishes a convolution shape intent even while a
+  prepared edit owns that track: a shape intent never touches DSP. Machine/plate
+  and live convolution controls still refuse while a prepared edit is pending,
+  because applying them on top of the pending installation would be overwritten
+  when it commits. The published FX serial (`noteFxIntent`) and preset fence
+  ordering are unchanged.
+- `AionProcessor::serviceReverb` keeps the latest accepted intent per member while
+  `latest.tracks[track].reverbTransitioning` reports the audio-owned installation
+  fade, instead of submitting it too early and losing it as `busy`. The existing
+  epoch/revision/engine fences and the bounded one-edit-per-track owner path are
+  unchanged, and nothing is retried after the intent is submitted.
+
+Coverage (default 64/128 path, targets 0 and 19, custom UTF-8 and auto names):
+Duration and Decay separately across an unread full-preset completion, asserting
+the intent-only audio state, the old shape retained until the worker adopts, the
+exact adopted value and one revision, member/unrelated caches, the preserved
+Machine bank and engine/room/unrelated Reverb controls, the Delay counterpart, no
+stale rename, nonmember isolation, repeated service, and a production saved-state
+round trip. A short burst while the first preparation is pending coalesces to the
+latest accepted intent with exactly one extra revision and never replays a
+superseded value. The target DEL barrier runs in both timings (accepted-but-
+unsubmitted intent, and worker preparation already owned): obsolete worker work
+delivered after the clear cannot resurrect Reverb, Delay or the name, a fresh
+post-clear value survives older completions, and a nonmember clear does not cancel
+the target's valid work. Focused rejection coverage for the historical adoption
+entry (`adoptPresetTrack`) mutates one real fact per call (request, generation,
+member mask, status, clear epoch, receipt revision, invalid original, newer
+accepted owner, owned pending command) and asserts the owner record is unchanged.
+
+Verification (Windows Release): focused selection 63/63 in 125 s. Before-fix logs:
+`build/fp-shape-before-both-64.log` (both defects) and
+`build/fp-shape-before-transition-64.log` (transition guard only). After-fix:
+`build/fp-shape-fix2-{64,128}.log`, `build/fp-shape-full-after.log`.
+Native-Linux, sanitizer and Standalone results for this checkpoint are recorded
+in the `deepchat.txt` handoff.
+
+Limits: this is a Processor/owner/Engine regression, not real GUI/CLI/WebView2,
+physical MIDI, DAW, device or listening evidence. Saving accepted-pending shape
+work, wider STOP/panic/prepare/tempo lifecycle, durable audio completion beyond
+the sole receipt, readiness-driven retry and pending state/name persistence remain
+open. The shape-intent publication order is proven inside one callback and across
+a preparation; no PCM/sample-rate equality is claimed.
 
 ## Independent D1 audit — 30 November 2026
 

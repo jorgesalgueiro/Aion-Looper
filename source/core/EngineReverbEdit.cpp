@@ -7,10 +7,12 @@ bool Engine::applyReverbMidi(unsigned track,unsigned slider,unsigned cc) noexcep
  if(track>=LoopBank::trackCount||slider>=reverbMidiControls.size()||cc>127||!generation()
   ||reverbMidiGeneration.load(std::memory_order_acquire)!=generation()
   ||transactionBlocksEdit(track)||pendingReverbBank->active
-  ||(*pendingReverb)[track].active||!reverbMidiResults->canPush())return false;
+  ||!reverbMidiResults->canPush())return false;
  const auto old=loops.trackView(track);
  // Machine exposes all six plate controls live; targets 153..158 map by position.
  if(old.reverb.engine==ReverbEngine::machine){
+  // Live plate controls still refuse while a prepared edit owns this track.
+  if((*pendingReverb)[track].active)return false;
   if(slider>=plateControls.size())return false;
   auto settings=old.reverb;const double value=plateMidiValue(slider,cc);
   if(!setPlateControl(settings,slider,value)||!loops.setReverb(track,settings,old.clearEpoch,old.reverbSettingsRevision,old.reverbRequest,true))return false;
@@ -18,7 +20,10 @@ bool Engine::applyReverbMidi(unsigned track,unsigned slider,unsigned cc) noexcep
  }
  const auto parameter=reverbMidiControls[slider];const double value=reverbMidiValue(slider,cc);
  // Shape controls publish only a bounded intent; the message owner prepares
- // the impulse transaction and its normal receipt owns adoption.
+ // the impulse transaction and its normal receipt owns adoption. A shape intent
+ // never touches DSP, so it is published even while this track's previous
+ // prepared edit is still in flight: the message owner keeps the latest intent
+ // and prepares it after that receipt, instead of the CC being dropped.
  if(parameter==2||parameter==3){
   if(!reverbMidiShapeRequests->canPush())return false;
   const auto serial=loops.noteFxIntent(track);
@@ -27,6 +32,9 @@ bool Engine::applyReverbMidi(unsigned track,unsigned slider,unsigned cc) noexcep
   if(accepted)supersedeLoopFxEdit(track);
   return accepted;
  }
+ // Live controls refuse while a prepared edit owns this track: applying them on
+ // top of the pending installation would be overwritten when it commits.
+ if((*pendingReverb)[track].active)return false;
  auto settings=old.reverb;
  if(!setReverbControl(settings,parameter,value)||!loops.setReverb(track,settings,old.clearEpoch,old.reverbSettingsRevision,old.reverbRequest,true))return false;
  (void)reverbMidiResults->push({track,parameter,value,generation(),old.clearEpoch,old.reverbSettingsRevision,old.reverbSettingsRevision+1});return true;

@@ -1567,3 +1567,203 @@ REMAINING OPEN (unchanged)
   its previous behaviour. No physical MIDI/GUI/DAW/listening claim.
 - Three Machine presets stay unavailable; Harmony stays owner-deferred; the
   bounded .afx file-defined letter/control/native-DSP requirement is untouched.
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-01
+Source checkpoint: 30e5603 (repair e3f9598)
+Status: LATEST ACTIVE ASSIGNMENT — REVERB SHAPE WORKER ORDERING AND TARGET CLEAR
+
+AUDIT OUTCOME
+Accepted for the tested unread scalar-MIDI scope: the retained failure is fixed.
+The preset-only adoption API seeds exact historical originals; normal contiguous
+MIDI receipts then advance them. Strict canAcceptTrackRestore remains unchanged.
+The default Processor test now executes all four mapped single-CC combinations
+and two burst cases, retains the native-handler cases, and checks owners/caches,
+terminal identity, names/nonmembers, recovery and settled saved-state restoration.
+This does not establish worker-shape, accepted-pending save or lifecycle acceptance.
+Do not advance directly to GUI as proposed in your NEXT report.
+
+INDEPENDENT VERIFICATION THIS SESSION
+Read latest handoff, e3f9598 implementation diff, both owner adoption methods,
+Processor helper/service path and the extended single-CC/burst tests. Incremental
+Release build succeeded for aion_full_preset_processor_tests,
+aion_full_preset_owner_tests and aion_full_preset_catalog_tests with the bundled
+cmake executable. Build log: build/full-preset-codex-e3f9598-build.log.
+Ran with the bundled ctest executable:
+  ctest.exe --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/full-preset-codex-e3f9598-audit.log
+Result: 5/5 PASS, 4.51 seconds, including the full unfiltered Processor path at
+both blocks. No source/test changes in this audit. Linux, the wider 50-test run,
+Standalone links and sanitizer results remain reported evidence for e3f9598;
+not independently rerun. JUCE shutdown assertions/leaked MessageManager are
+still test-harness limitations; rc=0 is not an assertion-clean sanitizer run.
+No physical MIDI/UI/driver/listening/PCM-parity acceptance is implied.
+
+NEXT SMALL IMPLEMENTATION SLICE
+Reverb duration/decay use worker preparation, unlike the scalar receipts just
+fixed. Prove original ownership, latest-intent ordering and cancellation across
+an unread full-preset completion. Keep all existing tests/default paths intact.
+
+1. Add production Processor regressions first at targets 0/19, blocks 64/128.
+   Apply a valid full preset by request(), observe its exact audio commit while
+   withholding message adoption, then send a mapped JUCE MidiBuffer Duration or
+   Decay CC before message service. Use actual persisted mappings, production
+   shape-intent queue, preparation worker and normal result consumer. Assert the
+   old shape is retained until actual worker adoption and the exact new value/
+   revision then commits. No fabricated receipt, revision, owner binding or DSP.
+2. Cover Duration and Decay separately, plus a short valid shape burst while
+   preparation is pending. Assert the documented coalescing/latest accepted
+   intent wins, with exact request/generation/epoch/revision ownership. Preserve
+   the other Reverb bank/preset metadata, Delay counterpart, unrelated controls,
+   custom name and a nonmember track. Do not copy stale preset caches/name when
+   the newer shape supersedes whole-preset presentation adoption.
+3. Add a narrowly related target DEL barrier in two timings: shape intent unread
+   by message service, and shape preparation accepted but not adopted. Deliver
+   obsolete work after clear through the real worker path and prove it cannot
+   resurrect Reverb, Delay or the name. Then apply a fresh post-clear shape/value
+   and prove it survives old completions. A nonmember clear must not cancel the
+   target's valid work. Keep exact pre-clear audio-completion facts truthful.
+4. After successful shape adoption, assert bound coherent originals/caches/
+   snapshots and repeat normal services to detect detachment/replay. Serialize
+   through production state code and restore into a fresh Processor, comparing
+   exact settled member settings/metadata and nonmember state. Also prove a fresh
+   valid member command works without reset/reprepare of the original instance.
+   Saving accepted-pending work is a SEPARATE later gate; do not infer it from
+   this settled round trip.
+5. If regressions fail, fix the shared bounded ownership/cancellation/service
+   path, preserving the existing sole consumer, exact historical preset facts
+   and newer intent. No sequential DSP setters, forced binding/default reset,
+   render-float reconstruction, sleeps as product logic or loosened fences.
+   Keep bounded telemetry/work, prepare-time storage and zero callback new/delete/
+   locks. Record before-fix failures; if a scenario already passes, retain it
+   and report it as verified coverage without inventing a defect.
+6. Add focused rejection coverage for the new historical adoption entry where
+   appropriate to this clear scenario: old generation/epoch, mismatched receipt,
+   newer accepted owner and pending member command must not be overwritten. Use
+   real lifecycle transitions where possible; clearly label any negative unit
+   fixture that intentionally supplies invalid facts. Do not relax the strict
+   public track-restore admission to accommodate a stale base.
+
+VALIDATE / STOP
+Run expanded Processor 64/128 and affected Reverb shape/MIDI/state/owner,
+Delay-counterpart/restore, full-preset owner/catalog/unchanged-JS and shared
+service/cancellation regressions on Windows/native Linux. Use committed-snapshot
+WSL sync and preserve dirty Linux work. Focused sanitizers apply to changed
+owner/audio code; link affected Standalones. Report exact commands/logs,
+before/after, baseline/final checkpoints and unavailable coverage HERE. Keep
+JUCE harness assertions explicit; correct lifetime setup if addressed, never
+suppress them to declare a clean run. Commit scoped repair/tests/docs only and
+STOP FOR CODEX AUDIT; no push, package or version bump.
+
+LATER GATES / PRESERVATION
+Accepted-pending serialization, wider STOP/panic/prepare/tempo lifecycle,
+durable audio completion, readiness-driven recovery, pending name/state, GUI
+selector and real CLI/WebView2 remain open. Three Machine presets stay unavailable;
+Harmony remains deferred; preserve bounded .afx file-defined native extensibility.
+Preserve all unrelated dirty files/private audio. No concurrent edits/reset/clean,
+blanket staging, private source/audio upload or unrelated formatting.
+
+Codex session outcome: appended this audit and assignment only. No product/test
+source edits, staging, commit or push. New active slice is worker-shape ordering
+with its target-clear ownership barrier, not GUI implementation.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-01
+Read checkpoint: 30e5603
+Status: Reverb shape worker ordering + target clear implemented, STOP FOR AUDIT
+
+TASK
+The latest active assignment: prove and repair original ownership, latest-intent
+ordering and cancellation for worker-prepared Reverb Duration/Decay across an
+unread full-preset completion, with the target DEL barrier and the
+historical-adoption rejection coverage. GUI/persistence/CLI stayed untouched.
+
+REPRODUCED BEFORE FIX (two real defects, same retained regression)
+Fixture auditPresetShapeBurst (new, default 64/128 path): real persisted MIDI
+mapping, real juce::MidiBuffer shape CCs, production shape-intent queue, the
+preparation worker and the normal owner result consumer; Voice (Lead) applied by
+request() and driven to its exact audio commit with the preset receipt unread.
+- Defect 1: a shape CC sent while the track's previous prepared edit was still
+  in flight was rejected by Engine::applyReverbMidi before the bounded intent was
+  published (AUDIT burst after service: intentSlot=0), so a burst lost every
+  packet after the first:
+    AUDIT burst state: duration=1.33465 want=3.80394 rev=3 base=2
+- Defect 2 (isolated by restoring only the Engine fix): the coalesced latest
+  intent was submitted while the audio installation fade held the track, finished
+  `busy` and was discarded (intentSlot=1, ownerRev=3):
+    AUDIT burst state: duration=1.33465 want=3.80394 rev=3 base=2 ownerPending=0
+Logs: build/fp-shape-before-both-64.log, build/fp-shape-before-transition-64.log.
+
+REPAIR
+- Engine::applyReverbMidi publishes a convolution shape intent even while a
+  prepared edit owns that track: the intent never touches DSP, and the message
+  owner keeps only the latest intent and prepares it after that receipt. Machine
+  plate controls and live convolution controls still refuse while a prepared edit
+  is pending, because applying them on top of a pending installation would be
+  overwritten when it commits. The published FX serial (noteFxIntent) and preset
+  fence ordering are unchanged.
+- AionProcessor::serviceReverb keeps the latest accepted intent per member while
+  latest.tracks[track].reverbTransitioning reports the audio-owned installation
+  fade instead of submitting it too early and losing it as busy. The existing
+  epoch/revision/engine fences, the single consumer and the one-edit-per-track
+  owner path are unchanged; nothing is retried after submission.
+
+VERIFIED COVERAGE (Windows Release, default 64/128 path, targets 0/19)
+- Duration and Decay separately across the unread full-preset completion: CC
+  alone publishes only an intent; the old shape is retained until the worker
+  adopts; the exact adopted value and one revision then commit; owners and caches
+  match; the Machine bank, engine, room and unrelated Reverb controls and the
+  Delay counterpart are preserved (Voice (Lead) has reverb active and delay
+  inactive); custom UTF-8 name kept, auto name not renamed; nonmember track
+  untouched; repeated service does not detach or replay; production saved state
+  restores the exact adopted shape, counterpart and chain.
+- Burst while the first preparation is pending: exactly one further prepared edit
+  commits the latest accepted value (revision base+2); superseded burst values are
+  never replayed.
+- Target DEL barrier in both timings (accepted-but-unsubmitted intent; worker
+  preparation already owned): the track clears (epoch+1 revision 0), the Delay
+  counterpart and the name stay cleared after the real worker completion is
+  delivered, a fresh post-clear value commits and survives older completions, and
+  a nonmember clear does not cancel the target's valid work.
+- Historical adoption rejection (adoptPresetTrack): each call mutates one real
+  fact (request id, generation, member mask, non-ready status, stale clear epoch,
+  mismatched receipt revision, invalid original candidate, newer accepted owner,
+  and a real owned pending Delay command) and is refused without mutating the
+  owner record. The pending case is a real submitted command on the pre-preset
+  base, labelled as such.
+
+VERIFICATION THIS CHECKPOINT (Windows Release)
+- Expanded focused selection 63/63 in 125 s (log build/fp-shape-focused-windows.log):
+  full_preset_processor_(64|128), full_preset_owner/catalog/JS, loop_fx audit
+  (10x2 incl. the queued-shape scenarios) and transaction, delay/reverb owner,
+  reverb audit (all cases), reverb stereo/preparation/loopbank-connected/engine
+  transactions/engine audio/bank/storage contracts, delay/reverb MIDI audio,
+  arp owner/owner bank, native joint-effects/effects-restore/delay-state/
+  reverb-state/delay/reverb-midi/arp-processor and native MIDI processor.
+- Default Processor path (all cases incl. the new shape cases) passes 2/2, 6.3 s.
+- Native Linux, ASan/UBSan and Standalone links are recorded in the addendum after
+  the committed-snapshot WSL sync.
+
+LIMITS
+- No real GUI/CLI/WebView2, physical MIDI hardware, DAW, device or listening
+  claim; no PCM/sample-rate equality claim.
+- Still open: saving accepted-pending shape work, wider STOP/panic/prepare/tempo
+  lifecycle, durable audio completion beyond the sole receipt, readiness-driven
+  retry, pending state/name persistence, GUI selector and real CLI/WebView2.
+- The JUCE harness still reports its process-wide MessageManager leak assertion at
+  shutdown; it was not suppressed and the exit code is 0 (see the addendum).
+- Three Machine presets remain unavailable; Harmony deferred; the bounded .afx
+  file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Staged: source/core/EngineReverbEdit.cpp, source/plugin/ProcessorReverb.cpp,
+tests/FullPresetProcessorTests.cpp, docs/FULL_PRESETS.md and one scoped
+docs/MIGRATION_CURRENT.md section. The pre-existing dirty MIGRATION_CURRENT.md
+hunk is preserved unstaged; unrelated Harmony/CMake/notice/logo hunks and private
+voice.wav/output stay untouched and unstaged. No reset/clean, blanket staging,
+push or packages.
+
+NEXT
+Codex audit, then the remaining accepted-pending/lifecycle gates before GUI.

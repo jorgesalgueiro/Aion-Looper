@@ -70,7 +70,7 @@ void AionProcessor::serviceReverb(){
   const auto& request=pending.request;const auto* record=reverbOwner.track(id);
   if(!engine.reverbMidiShapeCurrent(request)||request.epoch!=record->clearEpoch
    ||request.revision>record->revision||record->committed.engine!=aion::ReverbEngine::convolution){pending={};continue;}
-  if(record->pending||pendingReverbClears[id].request||reverbRestoreFailed)continue;
+  if(record->pending||pendingReverbClears[id].request||reverbRestoreFailed||latest.tracks[id].reverbTransitioning)continue;
   if(nextReverbRequest==UINT32_MAX)return;
   if(reverbOwner.set(id,slot?3:2,request.value,nextReverbRequest+1)){
    ++nextReverbRequest;reverbSettings[id]=*reverbOwner.intent(id);pending.active=false;++submitted;
