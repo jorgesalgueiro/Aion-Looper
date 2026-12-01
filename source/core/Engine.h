@@ -358,6 +358,10 @@ public:
     bool copyLoopMeterWindow(std::uint32_t track,std::span<float,MeterWindow::size> output) const noexcept {return loops.copyMeterWindow(track,output);}
     Transport transport{}; // Audio-owned; never read directly from the editor.
     CallbackClockStamp inspectCallbackClockAudioThread() const noexcept {return callbackClock;}
+    // Read-only view of the audio-published per-track admission readiness. The
+    // audio owner refreshes the mask every callback; message-side callers must
+    // still admit through enqueueLoopFxTransaction, never inspect storage.
+    bool loopFxReady(unsigned track) const noexcept {return includesLoopTrack(loopFxReadyMask.load(std::memory_order_acquire),track);}
 private:
     CallbackClockStamp callbackClock{}; // Last completed callback; audio owner only.
     std::uint64_t activeCallbackSerial=0; // Current processing scope, zero outside process.

@@ -781,6 +781,90 @@ Limits: snapshot/record coherence only. No thread, physical device, GUI, DAW or
 audio-parity claim; STOP/panic lifecycle, readiness-driven recovery, pending
 automatic naming, GUI selector and real CLI/WebView2 remain later gates.
 
+## D2b2 STOP/panic lifecycle and observed-readiness recovery — 1 December 2026
+
+Cancellation/adoption ordering around an admitted full preset, with the retained
+default Processor regressions at targets 0/19 and 64/128.
+
+Contract (now covered, not changed by this slice):
+
+- An admitted preset that is invalidated **before** audio adoption reaches one
+  bounded terminal — `cancelled` for a STOP ALL / MIDI Stop cancellation — keeps
+  its admitted request/target/generation, reports `accepted=false`, publishes no
+  audio evidence (`fullPresetAudioReady=false`, callback serial zero), never
+  applies a cache and never renames the loop. The committed Delay/Reverb audio and
+  the independent nonmember track are untouched.
+- A preset whose exact audio commit is **already proven** keeps that fact: the
+  terminal is `ready` with its matched callback serial, `accepted=true`, and the
+  naming rule applies. A later transport/source-state change (for example a
+  target DEL after the completion) cannot retroactively falsify it — the retained
+  `fullPresetTerminal` keeps its original request/target/generation/evidence while
+  the DEL clears the track it was asked to clear.
+- A CC120/123 panic is a **musical** panic. It clears note ownership and transport
+  but must not cancel an unrelated effect transaction, so an admitted preset still
+  completes `ready`, keeps its committed member settings and follows the naming
+  rule.
+- Panic retires accepted worker/coalesced Reverb shape work without letting it
+  reach audio, so a superseded or cancelled pre-panic shape value never commits;
+  a newer post-panic member command then commits on the unchanged base and no late
+  pre-panic completion overwrites it. The inactive Machine bank, preset metadata
+  and the unrelated controls stay intact.
+- Admission readiness is the audio-published mask the production admission path
+  already consults (`LoopBank::fullPresetReady` per track, published every callback
+  as `Engine::loopFxReadyMask`). Recovery waits on that mask, not on a guessed
+  block count, and then issues exactly ONE new user request with a distinct
+  identity. The zero-delay busy rejection stays separately retained: an installed
+  prepared bank still retiring makes the mask falsely closed, so an immediate
+  repeat is refused before admission rather than queued.
+
+New read-only test seam: `Engine::loopFxReady(unsigned track)` exposes the same
+published mask as a `const` query. It is a diagnostic/read-only accessor; message
+code still admits only through `enqueueLoopFxTransaction`, which reads the mask
+itself, so no message-side code inspects storage internals.
+
+Coverage (default 64/128 path, real requests, real callbacks, the real preparation
+worker and the sole owner receipt consumer):
+
+- `STOP ALL` request (a public RPC, so it always observes an already-published
+  ready receipt): `admitted-uncommitted` target 0 with a custom UTF-8 name ->
+  bounded `cancelled`, no adoption, no rename, unchanged audio; and
+  `committed-with-shape` target 19 -> the preset stays `ready`/accepted, the panic
+  retires the accepted worker shape work without committing it, a fresh post-panic
+  value commits on the unchanged base and survives further services, and a
+  production saved-state round trip reproduces the accepted target row plus the
+  untouched nonmember row.
+- Actual `juce::MidiBuffer` MIDI Stop (the entry path that can cross a
+  published-but-unread receipt): `ready-unread` target 0 with a custom name ->
+  the delayed-consumption window keeps the receipt unread for 400 callbacks and
+  the first snapshot still adopts `ready`/accepted with its matched evidence, then
+  a later target DEL leaves that retained fact truthful; and
+  `admitted-uncommitted` target 19 -> bounded `cancelled` plus one-request recovery
+  after observed readiness.
+- A real MIDI Stop and a real MIDI Stop/cc path recovery both assert the exact
+  request identity and distinct recovery identity.
+- CC120 (target 0, custom name) and CC123 (target 19, auto name) panics: the
+  admitted preset still completes `ready`, keeps its committed member settings and
+  naming rule, and leaves the nonmember track untouched.
+- Observed-readiness recovery on 0->19 and 19->0: the test reads
+  `Engine::loopFxReady` with a finite deadline and then admits exactly one new
+  preset, asserting its distinct identity, exact audio completion and name.
+
+Verification (see the handoff entry for the exact commands and logs): Windows
+Release default Processor path 2/2 and the focused affected selection 63/63;
+native Linux on the committed snapshot, focused ASan/UBSan/leak Processor runs,
+and both Standalones link. No new product defect was reproduced in this slice, so
+the cases above are retained as verified coverage rather than repairs; the
+evidence logs record the observed terminal statuses
+(`cancelled`/`ready`, accepted, audio evidence and revisions) at both block sizes.
+
+Limits: Processor/owner/Engine fixtures only. No real GUI/CLI/WebView2, physical
+MIDI hardware, DAW, device or listening claim, and no PCM/sample-rate equality
+claim. Pending automatic naming, the GUI selector, running-app CLI acceptance,
+broader tempo/maintenance interleavings and the still-unavailable three Machine
+presets remain later gates. `docs/MIGRATION_CURRENT.md` still carries an unrelated
+owner working-tree hunk, so this slice documents here and leaves that file
+unstaged.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and

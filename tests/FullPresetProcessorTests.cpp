@@ -38,6 +38,9 @@ struct AionJointEffectsProcessorTestAccess {
  static const aion::LoopView& admissionView(AionProcessor& p){return p.fullPreset.admission;}
  static const aion::EngineView& latestView(AionProcessor& p){return p.latest;}
  static std::uint32_t nextRequestOf(AionProcessor& p){return p.nextRequest;}
+ // Read-only audio-published admission readiness: the same mask the production
+ // admission path consults, refreshed by the audio owner every callback.
+ static bool targetReady(AionProcessor& p,unsigned track){return p.engine.loopFxReady(track);}
  // Production readers used to decode saved bytes back into the complete bank.
  static bool readSavedReverbs(const void* data,int size,aion::ReverbSettingsOwner::Bank& bank){
   auto xml=AionProcessor::getXmlFromBinary(data,size);
@@ -1215,6 +1218,293 @@ static void auditSnapshotEvidenceCoherence(int block,unsigned firstTarget,unsign
  std::cerr<<"AUDIT snapshot evidence: "<<label<<" first="<<firstRequest<<" second="<<secondRequest
           <<" firstCallback="<<firstCallback<<" secondCallback="<<static_cast<juce::int64>(done["fullPresetCallbackSerial"])<<'\n';
 }
+// ---------------------------------------------------------------------------
+// STOP ALL / MIDI Stop / panic lifecycle around an admitted full preset.
+//
+// Entry paths and what each one can order:
+//  * A loop `stopAll` request is a public RPC, and `request()` runs the message
+//    service before dispatch, so it always observes an already-published ready
+//    receipt. It therefore covers "invalidated before audio adoption" and
+//    "committed preset plus accepted worker shape work", not the ready-unread
+//    window.
+//  * An actual `juce::MidiBuffer` MIDI Stop reaches the audio owner directly and
+//    is dispatched from the callback, so it is the entry path that can cross a
+//    published-but-unread ready receipt. Both are exercised below.
+//  * A CC120/123 panic is a musical panic: it must not cancel unrelated effect
+//    work, so an admitted preset still completes.
+// Everything else is production: real requests, real callbacks, the real
+// preparation worker and the sole owner receipt consumer.
+// ---------------------------------------------------------------------------
+enum class StopPresetCase {admittedUncommitted,readyUnread,committedWithShape};
+static const char* stopPresetCaseName(StopPresetCase which){
+ return which==StopPresetCase::admittedUncommitted?"admitted-uncommitted":
+        which==StopPresetCase::readyUnread?"ready-unread":"committed-with-shape";
+}
+static bool stopAllRequest(AionProcessor& p,int generation){
+ auto command=juce::JSON::parse(R"({"operation":"loop","action":"stopAll","track":0})");
+ command.getDynamicObject()->setProperty("track",0);
+ command.getDynamicObject()->setProperty("generation",generation);
+ command.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+ const auto reply=p.request({command});
+ std::cerr<<"AUDIT stop entry: ok="<<static_cast<bool>(reply["ok"])
+          <<" request="<<static_cast<juce::int64>(reply["requestId"])
+          <<" error="<<reply["error"].toString()<<'\n';
+ return static_cast<bool>(reply["ok"]);
+}
+// Test deadline only: the wait ends as soon as the audio-published admission
+// readiness reports this target, so no guessed settling block count is used.
+static bool awaitObservedReady(PresetShapeFixture& f,unsigned track,unsigned& blocks){
+ for(blocks=0;blocks<40000;++blocks){
+  if(AionJointEffectsProcessorTestAccess::targetReady(*f.p,track))return true;
+  f.pump();f.p->serviceOwnersForTest();
+ }
+ return false;
+}
+static void auditStopAllPreset(int block,unsigned target,StopPresetCase which,bool viaMidiStop,bool customName){
+ const juce::String label=juce::String("AUDIT ")+(viaMidiStop?"MIDI Stop ":"STOP ALL ")
+  +stopPresetCaseName(which)+" target "+juce::String(static_cast<int>(target))+(customName?" custom-name":" auto-name");
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const juce::String customText=juce::String::fromUTF8("Pr\xC3\xA9set Panic");
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ const auto prePreset=f.p->inspectAudioThread(target).track;
+ if(customName){
+  auto rename=juce::JSON::parse(R"({"operation":"renameLoop"})");
+  rename.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  rename.getDynamicObject()->setProperty("name",customText);
+  expect(static_cast<bool>(f.p->request({rename})["ok"]),"custom UTF-8 loop name accepted");
+ }
+ expect(f.applyPreset(),"full preset admitted");
+ const auto request=f.request;
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ if(which==StopPresetCase::committedWithShape){
+  // The preset is settled first: a shape CC always supersedes a whole-preset
+  // presentation adoption, so accepted worker shape work only exists after it.
+  expect(f.awaitPresetAdoption(),"exact preset identity reached audio");
+  f.snapshot=f.snap();
+  expect(f.p->fullPresetStatusText()=="ready"&&f.p->fullPresetAccepted(),"preset completed before the shape work");
+  f.cc(48);f.pump();
+  f.snapshot=f.snap();
+  expect(AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target),"accepted shape work is owned by the worker");
+  expect(!AionJointEffectsProcessorTestAccess::shapeIntentPending(*f.p,target,0),"the shape intent was handed to the worker");
+ }else if(which==StopPresetCase::readyUnread){
+  expect(f.awaitPresetAdoption(),"exact preset identity reached audio with the receipt unread");
+  expect(f.p->fullPresetPending(),"receipt is still unread by the message owner");
+ }
+ const auto shapeBase=f.p->inspectAudioThread(target).track;
+ if(viaMidiStop){
+  // Real MIDI Stop packet in the next callback; no message service precedes it.
+  f.midi.addEvent(juce::MidiMessage::midiStop(),17);
+  f.pump();
+  if(which==StopPresetCase::readyUnread){
+   // Delayed consumption: keep the audio owner running with the message receipt
+   // still unread, then let the first snapshot consume it.
+   for(unsigned n=0;n<400;++n){f.pump();AionJointEffectsProcessorTestAccess::drainViews(*f.p);}
+   expect(f.p->fullPresetPending(),"ready receipt stays unread through the delayed window");
+  }
+ }else expect(stopAllRequest(*f.p,f.generation),"production STOP ALL admitted");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(!f.p->fullPresetPending(),"the admitted preset reaches a bounded terminal instead of staying queued");
+ for(unsigned n=0;n<600;++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto snap=f.snap();
+ const auto terminal=snap["fullPresetTerminal"];
+ const auto audio=f.p->inspectAudioThread(target).track;
+ const auto status=snap["fullPresetStatus"].toString();
+ std::cerr<<"AUDIT stop terminal: "<<label<<" request="<<static_cast<juce::int64>(snap["fullPresetRequest"])
+          <<" want="<<request<<" status="<<status<<" accepted="<<static_cast<bool>(snap["fullPresetAccepted"])
+          <<" audioReady="<<static_cast<bool>(snap["fullPresetAudioReady"])
+          <<" callback="<<static_cast<juce::int64>(snap["fullPresetCallbackSerial"])
+          <<" delayRev="<<audio.delaySettingsRevision<<" reverbRev="<<audio.reverbSettingsRevision<<'\n';
+ expect(static_cast<juce::int64>(snap["fullPresetRequest"])==request,"terminal keeps the admitted request identity");
+ expect(static_cast<int>(snap["fullPresetTarget"])==static_cast<int>(target),"terminal keeps the admitted target");
+ expect(static_cast<juce::int64>(snap["fullPresetGeneration"])==f.generation,"terminal keeps the admitted generation");
+ expect(static_cast<bool>(terminal["present"])&&static_cast<juce::int64>(terminal["request"])==request
+        &&static_cast<int>(terminal["target"])==static_cast<int>(target)
+        &&static_cast<juce::int64>(terminal["generation"])==f.generation,
+        "the retained terminal record carries the same request/target/generation");
+ expect(terminal["status"].toString()==status,"current and retained terminal statuses agree");
+ if(which==StopPresetCase::admittedUncommitted){
+  expect(status=="cancelled","work invalidated before audio adoption terminates as cancelled");
+  expect(!static_cast<bool>(snap["fullPresetAccepted"]),"a cancelled preset is never reported as adopted");
+  expect(!static_cast<bool>(snap["fullPresetAudioReady"])&&static_cast<juce::int64>(snap["fullPresetCallbackSerial"])==0,
+         "a cancelled preset records no audio completion");
+  expect(!static_cast<bool>(terminal["audioReady"]),"the retained cancelled terminal keeps no audio evidence");
+  expect(audio.delay==prePreset.delay&&audio.reverb==prePreset.reverb
+         &&audio.delaySettingsRevision==prePreset.delaySettingsRevision
+         &&audio.reverbSettingsRevision==prePreset.reverbSettingsRevision,
+         "a cancelled preset never reached audio");
+ }else{
+  expect(status=="ready"&&static_cast<bool>(snap["fullPresetAccepted"]),"a proven pre-panic audio commit keeps its ready terminal");
+  expect(static_cast<bool>(snap["fullPresetAudioReady"])&&static_cast<juce::int64>(snap["fullPresetCallbackSerial"])!=0,
+         "the ready terminal keeps its matched audio evidence");
+  expect(static_cast<bool>(terminal["audioReady"])
+         &&static_cast<juce::int64>(terminal["callbackSerial"])==static_cast<juce::int64>(snap["fullPresetCallbackSerial"]),
+         "the retained terminal keeps the same matched callback evidence");
+  if(which==StopPresetCase::readyUnread){
+   expect(audio.delay==candidate.delay&&audio.reverb==candidate.reverb,"the committed preset audio survives the panic");
+  }
+ }
+ const auto nameAfter=snap["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString();
+ const juce::String expectedName=customName?customText:(status=="ready"?juce::String("Voice (Lead)"):juce::String());
+ expect(nameAfter==expectedName,"the name follows the exact terminal outcome with no stale rename");
+ if(which==StopPresetCase::readyUnread){
+  // A later transport/source-state change must not retroactively falsify the
+  // proven commit: the retained terminal keeps its own identity and audio fact.
+  const auto callbackBefore=static_cast<juce::int64>(terminal["callbackSerial"]);
+  expect(f.clear(target),"target DEL admitted after the completed request");
+  for(unsigned n=0;n<20000;++n){f.pump();f.p->serviceOwnersForTest();
+   const auto t=f.p->inspectAudioThread(target).track;
+   if(t.delay==aion::DelaySettings{}&&t.reverb==aion::ReverbSettings{})break;}
+  for(unsigned n=0;n<400;++n){f.pump();f.p->serviceOwnersForTest();}
+  const auto cleared=f.snap();
+  const auto keptTerminal=cleared["fullPresetTerminal"];
+  expect(static_cast<juce::int64>(keptTerminal["request"])==request&&keptTerminal["status"].toString()=="ready"
+         &&static_cast<bool>(keptTerminal["audioReady"])&&static_cast<juce::int64>(keptTerminal["callbackSerial"])==callbackBefore,
+         "a later target DEL does not retroactively falsify the proven audio commit");
+  expect(f.p->inspectAudioThread(target).track.delay==aion::DelaySettings{}
+         &&f.p->inspectAudioThread(target).track.reverb==aion::ReverbSettings{},
+         "the later DEL itself clears the target it was asked to clear");
+ }
+ if(which==StopPresetCase::committedWithShape){
+  expect(!AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target),"the panic retired the accepted worker shape work");
+  expect(audio.reverb==shapeBase.reverb&&audio.reverbSettingsRevision==shapeBase.reverbSettingsRevision,
+         "pre-panic shape work never reached audio");
+  expect(!AionJointEffectsProcessorTestAccess::shapeIntentPending(*f.p,target,0)
+         &&!AionJointEffectsProcessorTestAccess::shapeIntentPending(*f.p,target,1),
+         "the panic cleared the bounded shape intent record");
+  // A newer post-panic value must survive any late pre-panic completion.
+  expect(AionJointEffectsProcessorTestAccess::newerReverb(*f.p,f.generation,target,"volume",0.42),
+         "fresh post-panic member command admitted");
+  bool applied=false;
+  for(unsigned n=0;n<8000&&!applied;++n){f.pump();f.p->serviceOwnersForTest();
+   applied=f.p->inspectAudioThread(target).track.reverb.values[0]==0.42;}
+  expect(applied,"the fresh post-panic value reached audio");
+  for(unsigned n=0;n<600;++n){f.pump();f.p->serviceOwnersForTest();}
+  const auto settled=f.p->inspectAudioThread(target).track;
+  expect(settled.reverb.values[0]==0.42,"late pre-panic completions cannot overwrite the newer post-panic value");
+  expect(settled.reverbSettingsRevision==shapeBase.reverbSettingsRevision+1,
+         "the cancelled shape edit consumed no revision");
+  expect(settled.reverb.plate==shapeBase.reverb.plate&&settled.reverb.machinePreset==shapeBase.reverb.machinePreset
+         &&settled.reverb.engine==shapeBase.reverb.engine,"the inactive Reverb bank and metadata are preserved");
+  expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"owners stay coherent after the newer post-panic command");
+  juce::MemoryBlock state;f.p->getStateInformation(state);
+  aion::ReverbSettingsOwner::Bank savedReverbs;aion::DelaySettingsOwner::Bank savedDelays;
+  expect(AionJointEffectsProcessorTestAccess::readSavedReverbs(state.getData(),static_cast<int>(state.getSize()),savedReverbs),
+         "settled saved state decodes with the production Reverb reader");
+  expect(AionJointEffectsProcessorTestAccess::readSavedDelays(state.getData(),static_cast<int>(state.getSize()),savedDelays),
+         "settled saved state decodes with the production Delay reader");
+  expect(savedReverbs[target]==settled.reverb&&savedDelays[target]==settled.delay,
+         "the saved target row is the accepted post-panic state");
+  expect(savedReverbs[other]==otherBefore.reverb&&savedDelays[other]==otherBefore.delay,
+         "the saved nonmember row is untouched");
+  AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+  restored.setStateInformation(state.getData(),static_cast<int>(state.getSize()));
+  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
+  for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+   const auto t=restored.inspectAudioThread(target).track;
+   restoredMatch=t.reverb==settled.reverb&&t.delay==settled.delay;}
+  expect(restoredMatch,"the post-panic accepted state restores into a fresh Processor");
+  expect(restored.inspectAudioThread(other).track.reverb==otherBefore.reverb,"the restored nonmember track is untouched");
+ }
+ if(which==StopPresetCase::admittedUncommitted){
+  // Observed-readiness recovery: one new user request, no blind resubmission.
+  unsigned waited=0;
+  expect(awaitObservedReady(f,target,waited),"the audio owner published admission readiness after the cancellation");
+  std::cerr<<"AUDIT stop recovery: "<<label<<" waitedBlocks="<<waited<<'\n';
+  expect(f.applyPresetFor(target,f.generation,"Ambient Pad"),"ONE new user request admitted after observed readiness");
+  const auto recoveredRequest=f.request;
+  expect(recoveredRequest!=request,"the recovery request has a distinct identity");
+  for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+  expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the recovery preset reached exact completion");
+  const auto recoveredCandidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+  const auto recoveredAudio=f.p->inspectAudioThread(target).track;
+  expect(recoveredAudio.delay==recoveredCandidate.delay&&recoveredAudio.reverb==recoveredCandidate.reverb,
+         "the recovery preset audio holds its committed member settings");
+  const auto recoveredName=f.snap()["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString();
+  expect(recoveredName==(customName?customText:juce::String("Ambient Pad")),"the recovery name follows the naming rule");
+  expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"owners match the recovered preset");
+ }
+ expect(f.p->inspectAudioThread(other).track.delay==otherBefore.delay&&f.p->inspectAudioThread(other).track.reverb==otherBefore.reverb
+        &&f.p->inspectAudioThread(other).track.signalChain.text()==otherBefore.signalChain.text(),
+        "the independent nonmember track is untouched");
+}
+// A CC120/123 panic is a musical panic: it clears note ownership and transport,
+// never an admitted effect transaction, so the preset still completes and keeps
+// its exact identity, committed settings and name.
+static void auditPanicPreset(int block,unsigned target,unsigned controller,bool customName){
+ const juce::String label=juce::String("AUDIT panic CC")+juce::String(static_cast<int>(controller))
+  +" target "+juce::String(static_cast<int>(target))+(customName?" custom-name":" auto-name");
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const juce::String customText=juce::String::fromUTF8("P\xC3\xA1nic Lead");
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ if(customName){
+  auto rename=juce::JSON::parse(R"({"operation":"renameLoop"})");
+  rename.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  rename.getDynamicObject()->setProperty("name",customText);
+  expect(static_cast<bool>(f.p->request({rename})["ok"]),"custom UTF-8 loop name accepted");
+ }
+ expect(f.applyPreset(),"full preset admitted");
+ const auto request=f.request;
+ f.midi.addEvent(juce::MidiMessage::controllerEvent(1,static_cast<int>(controller),0),17);
+ f.pump();
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(!f.p->fullPresetPending(),"the admitted preset still reaches a terminal after the panic");
+ const auto snap=f.snap();
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const auto audio=f.p->inspectAudioThread(target).track;
+ std::cerr<<"AUDIT panic terminal: "<<label<<" request="<<static_cast<juce::int64>(snap["fullPresetRequest"])
+          <<" status="<<snap["fullPresetStatus"].toString()<<" accepted="<<static_cast<bool>(snap["fullPresetAccepted"])
+          <<" audioReady="<<static_cast<bool>(snap["fullPresetAudioReady"])<<'\n';
+ expect(snap["fullPresetStatus"].toString()=="ready"&&static_cast<bool>(snap["fullPresetAccepted"]),
+        "a musical panic must not cancel the admitted effect transaction");
+ expect(static_cast<juce::int64>(snap["fullPresetRequest"])==request,"the panicked request keeps its exact identity");
+ expect(static_cast<bool>(snap["fullPresetAudioReady"])&&static_cast<juce::int64>(snap["fullPresetCallbackSerial"])!=0,
+        "the completed request keeps its matched audio evidence");
+ expect(audio.delay==candidate.delay&&audio.reverb==candidate.reverb,"the panic did not erase the committed member settings");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"owners stay coherent across the panic");
+ expect(snap["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()
+        ==(customName?customText:juce::String("Voice (Lead)")),"the name follows the naming rule");
+ expect(f.p->inspectAudioThread(other).track.delay==otherBefore.delay&&f.p->inspectAudioThread(other).track.reverb==otherBefore.reverb,
+        "the independent nonmember track is untouched");
+}
+// Readiness-driven recovery: wait on the same audio-published admission readiness
+// the production fence consults, then issue exactly ONE new user request. This is
+// the documented replacement for a guessed settling block count.
+static void auditObservedReadinessRecovery(int block,unsigned firstTarget,unsigned secondTarget){
+ const juce::String label=juce::String("AUDIT observed readiness first ")+juce::String(static_cast<int>(firstTarget))
+  +" next "+juce::String(static_cast<int>(secondTarget));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,firstTarget,"binding157");
+ expect(f.applyPreset(),"first preset admitted");
+ expect(f.awaitPresetAdoption(),"first preset reached exact audio");
+ const auto firstRequest=f.request;
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","first preset completed");
+ const auto firstCandidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ expect(f.p->inspectAudioThread(firstTarget).track.reverb==firstCandidate.reverb,"first preset audio is committed");
+ // The installed prepared storage still retires, so the production admission
+ // fence can legitimately refuse a request here. The wait below is bound to the
+ // published mask, not to a magic number of blocks.
+ const bool readyAtCompletion=AionJointEffectsProcessorTestAccess::targetReady(*f.p,firstTarget);
+ unsigned waited=0;
+ expect(awaitObservedReady(f,firstTarget,waited),"the audio owner published admission readiness for the target");
+ std::cerr<<"AUDIT observed readiness: "<<label<<" readyAtCompletion="<<readyAtCompletion<<" waitedBlocks="<<waited<<'\n';
+ expect(f.applyPresetFor(secondTarget,f.generation,"Ambient Pad"),"ONE new user request admitted after observed readiness");
+ const auto secondRequest=f.request;
+ expect(secondRequest!=firstRequest,"the observed-readiness request has a distinct identity");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the observed-readiness request completed exactly");
+ const auto secondCandidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const auto secondAudio=f.p->inspectAudioThread(secondTarget).track;
+ expect(secondAudio.delay==secondCandidate.delay&&secondAudio.reverb==secondCandidate.reverb,
+        "the observed-readiness request audio holds its committed member settings");
+ expect(f.snap()["tracks"].getArray()->getReference(static_cast<int>(secondTarget)).getProperty("name",juce::var()).toString()
+        =="Ambient Pad","the observed-readiness request applied its name");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,secondTarget),"owners match the observed-readiness preset");
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -1321,5 +1611,17 @@ int main(int argc,char** argv){
   auditSnapshotEvidenceCoherence(block,0,0,FirstPresetTerminal::superseded,false);
  if(all||only=="evidence"||only=="ev-noaudio")
   auditSnapshotEvidenceCoherence(block,19,19,FirstPresetTerminal::noAudio,false);
- std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection and newer member edits after the audio-ready commit\n";
+ if(all||only=="stop"||only=="stop-a")
+  auditStopAllPreset(block,0,StopPresetCase::admittedUncommitted,false,true);
+ if(all||only=="stop"||only=="stop-c")
+  auditStopAllPreset(block,19,StopPresetCase::committedWithShape,false,false);
+ if(all||only=="stop"||only=="stop-b")
+  auditStopAllPreset(block,0,StopPresetCase::readyUnread,true,true);
+ if(all||only=="stop"||only=="stop-d")
+  auditStopAllPreset(block,19,StopPresetCase::admittedUncommitted,true,false);
+ if(all||only=="stop"||only=="stop-panic")auditPanicPreset(block,0,120,true);
+ if(all||only=="stop"||only=="stop-panic")auditPanicPreset(block,19,123,false);
+ if(all||only=="stop"||only=="stop-ready")auditObservedReadinessRecovery(block,0,19);
+ if(all||only=="stop"||only=="stop-ready")auditObservedReadinessRecovery(block,19,0);
+ std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection, newer member edits after the audio-ready commit and the STOP/MIDI-Stop/panic lifecycle\n";
 }
