@@ -199,7 +199,22 @@ void AionProcessor::prepareToPlay(double rate, int) {
      // to the message Timer, including a device-thread prepare with no editor.
      for(unsigned n=0;n<8&&engine.popView(latest);++n){}
      (void)serviceEffectsRestore(); // Retire unread joint facts before changing generation; preparedGeneration=0 prevents new submission.
+     // Latch an admitted full preset against the audio fact it actually reached
+     // before the generation is replaced: a ready completion is adopted here (so
+     // the new generation restores it from the confirmed caches) and an
+     // uncommitted admission is left to the generation guard's bounded terminal.
+     serviceFullPreset();
      if(arpOwner.bound()&&!arpRestorePending&&!effectsRestore.active)for(unsigned id=0;id<arpSettings.size();++id)if(!arpOwner.track(id)->pending)arpSettings[id]=arpOwner.track(id)->committed;
+     // A single-track Delay/Reverb edit candidate is accepted intent, not a
+     // confirmed audio fact. Never re-arm the new generation's retained restore
+     // from it: keep the owner's last confirmed values instead. A whole-bank
+     // restore (or a host load not yet submitted) keeps its retained intent.
+     if(!delayRestorePending&&!delayOwner.restoring())
+      for(unsigned id=0;id<aion::LoopBank::trackCount;++id)
+       if(delayOwner.track(id)->pending)delaySettings[id]=delayOwner.track(id)->committed;
+     if(!reverbRestorePending&&!reverbOwner.restoring())
+      for(unsigned id=0;id<aion::LoopBank::trackCount;++id)
+       if(reverbOwner.track(id)->pending)reverbSettings[id]=reverbOwner.track(id)->committed;
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
      engine.prepareDuskBank(duskSettings);duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(true);duskRestorePending=duskRestoreFailed=false;
      bool pendingZigZ=zigZRestorePending;for(const auto& edit:zigZPending)pendingZigZ|=edit.request!=0;
@@ -617,7 +632,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         }
         result->setProperty("tracks", juce::var(tracks));
         {juce::Array<juce::var> presets;for(const auto& p:aion::factoryChainPresets){auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));presets.add(juce::var(o));}result->setProperty("chainPresets",juce::var(presets));}
-        {juce::Array<juce::var> full;aion::FullPresetCompileInput in;in.bpm=latest.sync.settings.bpm;for(std::size_t i=0;i<aion::fullPresetCount();++i){const auto& record=aion::fullPresetAt(i);const auto compiled=aion::compileFullPreset(record.name,in);auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(record.name.data(),static_cast<int>(record.name.size())));o->setProperty("available",compiled.status==aion::FullPresetStatus::ready);o->setProperty("status",compiled.status==aion::FullPresetStatus::ready?"ready":compiled.status==aion::FullPresetStatus::needsDecision?"needsDecision":"invalid");o->setProperty("reason",juce::String::fromUTF8(compiled.reason.data(),static_cast<int>(compiled.reason.size())));full.add(juce::var(o));}result->setProperty("fullPresets",juce::var(full));result->setProperty("fullPresetStatus",juce::String::fromUTF8(fullPresetStatus.c_str(),static_cast<int>(fullPresetStatus.size())));result->setProperty("fullPresetRequest",static_cast<juce::int64>(fullPresetLastRequest));result->setProperty("fullPresetAccepted",fullPresetLastAccepted);result->setProperty("fullPresetPending",fullPreset.active);result->setProperty("fullPresetTarget",static_cast<int>(fullPreset.track));result->setProperty("fullPresetGeneration",static_cast<juce::int64>(fullPreset.generation));}
+        {juce::Array<juce::var> full;aion::FullPresetCompileInput in;in.bpm=latest.sync.settings.bpm;for(std::size_t i=0;i<aion::fullPresetCount();++i){const auto& record=aion::fullPresetAt(i);const auto compiled=aion::compileFullPreset(record.name,in);auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(record.name.data(),static_cast<int>(record.name.size())));o->setProperty("available",compiled.status==aion::FullPresetStatus::ready);o->setProperty("status",compiled.status==aion::FullPresetStatus::ready?"ready":compiled.status==aion::FullPresetStatus::needsDecision?"needsDecision":"invalid");o->setProperty("reason",juce::String::fromUTF8(compiled.reason.data(),static_cast<int>(compiled.reason.size())));full.add(juce::var(o));}result->setProperty("fullPresets",juce::var(full));result->setProperty("fullPresetStatus",juce::String::fromUTF8(fullPresetStatus.c_str(),static_cast<int>(fullPresetStatus.size())));result->setProperty("fullPresetRequest",static_cast<juce::int64>(fullPresetLastRequest));result->setProperty("fullPresetAccepted",fullPresetLastAccepted);result->setProperty("fullPresetPending",fullPreset.active);result->setProperty("fullPresetTarget",static_cast<int>(fullPreset.active?fullPreset.track:fullPresetCompletion.track));result->setProperty("fullPresetGeneration",static_cast<juce::int64>(fullPreset.active?fullPreset.generation:fullPresetCompletion.generation));result->setProperty("fullPresetAudioReady",fullPresetCompletion.audioReady);result->setProperty("fullPresetCallbackSerial",static_cast<juce::int64>(fullPresetCompletion.callbackSerial));}
     } else if(operation=="fullPreset") {
         const auto trackValue=request.getProperty("track",{});
         const auto name=request.getProperty("name",{});

@@ -643,6 +643,71 @@ timing remain later gates. Saving still runs the message service, so a host call
 `getStateInformation` from a realtime context was already unsupported and remains
 so.
 
+## D2b2 full-preset prepare/generation lifecycle — 1 December 2026
+
+Baseline `9be82c3`. `prepareToPlay` services effects before `engine.prepare`
+replaces the generation, while `serviceFullPreset` depends on the reusable Arp
+receipt and on a published view from the admitted generation. Two lifecycle cases
+failed; two already passed and are retained as verified coverage.
+
+Reproduced before the fix (retained `auditPresetPrepareLifecycle` and
+`auditHostStateLoadAroundPrepare`, default 64/128 path, targets 0/19, same-rate and
+changed-rate `prepareToPlay`, real requests/callbacks/workers):
+
+- `ready-unread`: the exact audio-ready completion was never adopted; after
+  reprepare the request was re-labelled `stale`, `accepted=false`, and the
+  committed preset was lost because the retained restore re-armed the pre-preset
+  caches (`AUDIT prepare state: status=stale accepted=0`).
+- `committed-with-shape`: an accepted, still-owned shape candidate had already
+  replaced the cached member, so the retained restore re-applied the uncommitted
+  candidate and the committed base did not survive the generation change.
+- `admitted-uncommitted` (bounded `cancelled` terminal, never applied) and the
+  newer explicit host-state load around reprepare already passed.
+
+Repair (bounded non-audio lifecycle only; no extra consumer, no waiting, no
+sequential setters, no fence loosening):
+
+- `prepareToPlay` resolves an admitted full preset against the audio fact it
+  actually reached before `engine.prepare`: a matched ready completion is adopted
+  (so the new generation restores it from the confirmed caches), and an
+  uncommitted admission reaches the generation guard's bounded terminal instead of
+  an eternally queued record.
+- Before re-arming the new generation's retained restore, a single-track Delay or
+  Reverb edit candidate is rolled back to that owner's last confirmed values, so
+  accepted-but-uncommitted work never becomes applied. A whole-bank restore and a
+  host load not yet submitted keep their retained intent (existing contract).
+- `serviceFullPreset` routes every terminal exit through one
+  `completeFullPreset` record: original request/target/generation, status,
+  presentation acceptance and the matched audio evidence (`audioReady`,
+  `callbackSerial`). A generation mismatch is a bounded `stale` terminal, never a
+  silent retention. The snapshot keeps the existing fields and adds
+  `fullPresetAudioReady`/`fullPresetCallbackSerial`, reporting the retained
+  completion identity while no request is pending. A later clear/reprepare cannot
+  erase a recorded commit or claim an uncommitted transaction succeeded.
+
+Coverage: admitted-uncommitted and ready-unread presets at same and changed rate,
+a committed preset with owned shape work plus a coalesced intent at reprepare, and
+a newer explicit host-state load around reprepare. Each case asserts exact request/
+target/generation identity, the truthful terminal and audio evidence, new-generation
+audio/owner/cache agreement (including both Reverb banks and Delay modes), that old
+worker completions cannot revive values or ownership, nonmember isolation, save at
+the boundary with production readers plus restore into a fresh Processor (a
+no-ready admission is not encoded as adopted; a committed base is), and recovery
+through a NEW valid preset command on the new generation without a new Processor.
+
+Verification (Windows Release): default Processor path 2/2 in 19.3 s, and the
+focused affected selection 63/63 in 138 s. Before-fix logs:
+`build/fp-prep-before-prep-b.log`, `-prep-c.log`; after-fix:
+`build/fp-prep-final-prep-*.log`, `build/fp-prep-full-after.log`.
+Native-Linux, sanitizer and Standalone results for this checkpoint are recorded in
+the `deepchat.txt` handoff.
+
+Limits: this is a Processor/owner lifecycle regression, not real GUI/CLI/WebView2,
+physical MIDI, DAW, device or listening evidence, and no host-prepare concurrency
+beyond the established stopped-lifecycle mutex model is claimed. STOP/panic-specific
+lifecycle, readiness-driven repeated-preset recovery, pending automatic naming,
+GUI selector and real CLI/WebView2 remain later gates.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and

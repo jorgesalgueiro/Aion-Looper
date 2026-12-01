@@ -479,6 +479,8 @@ struct PresetShapeFixture {
  juce::var snap(){return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
  void cc(unsigned value,unsigned offset=17,unsigned number=20){midi.addEvent(juce::MidiMessage::controllerEvent(1,number,value),static_cast<int>(offset));}
  juce::MemoryBlock save(){juce::MemoryBlock block;p->getStateInformation(block);return block;}
+ // Production stopped-lifecycle reprepare, serialized with the message owner.
+ void reprepare(double rate){p->prepareToPlay(rate,audio.getNumSamples());}
  // Bounded test wait: drive real callbacks/services until the documented
  // transition/edit acknowledgements allow a fresh member command, then admit it.
  bool admitFresh(const char* parameter,double value){
@@ -934,6 +936,182 @@ static void auditShapeSavedAfterClear(int block,unsigned target){
         "no obsolete preset name survives the clear and save");
  std::cerr<<"AUDIT shape save: "<<label<<" clearedVolume="<<bank[target].values[0]<<'\n';
 }
+// Full-preset prepare/generation lifecycle. Real admission, callbacks, workers and
+// the production stopped-lifecycle prepareToPlay; nothing is fabricated.
+enum class PresetPrepareCase {admittedUncommitted,readyUnread,committedWithShape};
+static const char* presetPrepareCaseName(PresetPrepareCase which){
+ return which==PresetPrepareCase::admittedUncommitted?"admitted-uncommitted"
+  :which==PresetPrepareCase::readyUnread?"ready-unread":"committed-with-shape";
+}
+static void auditPresetPrepareLifecycle(int block,unsigned target,bool changedRate,PresetPrepareCase which,bool saveAtBoundary){
+ const juce::String label=juce::String("AUDIT preset prepare ")+presetPrepareCaseName(which)
+  +(changedRate?" changed-rate":" same-rate")+" target "+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ expect(f.applyPreset(),"full preset admitted");
+ const auto admittedGeneration=f.generation;
+ const auto request=f.request;
+ aion::ReverbSettings committedBase{};
+ if(which==PresetPrepareCase::admittedUncommitted){
+  f.pump(); // The audio transaction is preparing; nothing is ready.
+  expect(f.p->fullPresetPending(),"admitted preset is pending");
+  expect(f.p->inspectAudioThread(target).track.arpRequest!=request,"no ready audio receipt yet");
+ }else{
+  expect(f.awaitPresetAdoption(),"exact preset identity reached audio with the receipt unread");
+  expect(f.p->fullPresetPending(),"message adoption is still unread");
+  committedBase=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p).reverb;
+ }
+ if(which==PresetPrepareCase::committedWithShape){
+  f.snapshot=f.snap();
+  committedBase=f.p->inspectAudioThread(target).track.reverb;
+  const double shape=aion::reverbMidiValue(4,48);
+  f.cc(48);f.pump();f.snapshot=f.snap();
+  expect(AionJointEffectsProcessorTestAccess::reverbOwnedPending(*f.p,target),"accepted shape worker work is owned before reprepare");
+  f.cc(96,33);f.pump(); // A newer coalesced intent waits behind it.
+  (void)shape;
+ }
+ // Production reprepare across the generation.
+ f.reprepare(changedRate?44100.0:8000.0);
+ for(unsigned n=0;n<4000&&(f.p->fullPresetPending()||!AionJointEffectsProcessorTestAccess::reverbOwnedBound(*f.p));++n){
+  f.pump();f.p->serviceOwnersForTest();}
+ for(unsigned n=0;n<600;++n){f.pump();f.p->serviceOwnersForTest();}
+ f.snapshot=f.snap();
+ const auto newGeneration=static_cast<int>(f.snapshot["generation"]);
+ expect(newGeneration!=admittedGeneration,"prepare crossed the audio generation");
+ expect(!static_cast<bool>(f.snapshot["fullPresetPending"]),"admitted preset reached an explicit terminal across prepare");
+ expect(static_cast<juce::int64>(f.snapshot["fullPresetRequest"])==request,"terminal keeps the admitted request identity");
+ expect(static_cast<int>(f.snapshot["fullPresetTarget"])==static_cast<int>(target),"terminal keeps the admitted target");
+ expect(static_cast<juce::int64>(f.snapshot["fullPresetGeneration"])==admittedGeneration,"terminal keeps the admitted generation");
+ const auto status=f.snapshot["fullPresetStatus"].toString();
+ const auto after=f.p->inspectAudioThread(target).track;
+ std::cerr<<"AUDIT prepare state: "<<label<<" status="<<status<<" accepted="<<static_cast<bool>(f.snapshot["fullPresetAccepted"])
+          <<" pending="<<static_cast<bool>(f.snapshot["fullPresetPending"])
+          <<" audioDur="<<after.reverb.values[2]<<" audioMix="<<after.reverb.values[1]
+          <<" wantDur="<<committedBase.values[2]<<" wantMix="<<committedBase.values[1]<<'\n';
+ if(which==PresetPrepareCase::admittedUncommitted){
+  expect(status=="cancelled"||status=="stale"||status=="failed","uncommitted admission gets a bounded non-applied terminal");
+  expect(!static_cast<bool>(f.snapshot["fullPresetAccepted"]),"uncommitted admission is not reported as adopted");
+  expect(!static_cast<bool>(f.snapshot["fullPresetAudioReady"])&&static_cast<juce::int64>(f.snapshot["fullPresetCallbackSerial"])==0,
+         "uncommitted admission records no audio-completion evidence");
+  expect(after.reverb==aion::ReverbSettings{}&&after.delay==aion::DelaySettings{},"uncommitted preset was never applied to audio");
+  expect(f.snapshot["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString().isEmpty(),
+         "uncommitted work never renames the target");
+ }else{
+  expect(status=="ready"||status=="superseded","committed audio fact keeps a ready/superseded terminal");
+  expect(static_cast<bool>(f.snapshot["fullPresetAudioReady"])&&static_cast<juce::int64>(f.snapshot["fullPresetCallbackSerial"])!=0,
+         "committed audio fact keeps its matched callback evidence");
+  expect(after.reverb==committedBase&&after.delay==AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p).delay,
+         "committed base survives the generation change");
+  if(which==PresetPrepareCase::readyUnread)expect(static_cast<bool>(f.snapshot["fullPresetAccepted"]),"committed ready completion stays adopted");
+ }
+ // New-generation coherence: audio, original-precision owners and caches agree.
+ for(unsigned n=0;n<200;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"new-generation Delay/Reverb owners match audio");
+ expect(AionJointEffectsProcessorTestAccess::scalarCachesMatchAudio(*f.p,target),"new-generation scalar caches match audio");
+ expect(AionJointEffectsProcessorTestAccess::reverbCache(*f.p,target)==f.p->inspectAudioThread(target).track.reverb,"new-generation Reverb cache matches audio");
+ expect(f.p->inspectAudioThread(other).track.reverb==otherBefore.reverb,"nonmember track is untouched by reprepare");
+ // Old worker completions must not revive old values or ownership.
+ const auto settled=f.p->inspectAudioThread(target).track;
+ for(unsigned n=0;n<300;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->inspectAudioThread(target).track.reverb==settled.reverb&&f.p->inspectAudioThread(target).track.reverbSettingsRevision==settled.reverbSettingsRevision,
+        "old completions cannot revive Reverb values");
+ expect(f.p->inspectAudioThread(target).track.delay==settled.delay,"old completions cannot revive Delay values");
+ // Saving at this boundary encodes the truthful adopted state only.
+ if(saveAtBoundary){
+  const auto saved=f.save();
+  aion::ReverbSettingsOwner::Bank bank{};
+  expect(AionJointEffectsProcessorTestAccess::readSavedReverbs(saved.getData(),static_cast<int>(saved.getSize()),bank),"boundary save decodes");
+  aion::DelaySettingsOwner::Bank delays{};
+  expect(AionJointEffectsProcessorTestAccess::readSavedDelays(saved.getData(),static_cast<int>(saved.getSize()),delays),"boundary Delay save decodes");
+  if(which==PresetPrepareCase::admittedUncommitted){
+   expect(bank[target]==aion::ReverbSettings{}&&delays[target]==aion::DelaySettings{},"uncommitted preset is not encoded as adopted");
+  }else{
+   expect(bank[target]==committedBase,"committed base is encoded across prepare");
+   // Restore the accepted boundary bytes into a fresh Processor and settle.
+   AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+   restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+   juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
+   for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+    const auto t=restored.inspectAudioThread(target).track;
+    restoredMatch=t.reverb==committedBase&&t.delay==delays[target]&&t.signalChain.text()==AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p).chain.text();}
+   expect(restoredMatch,"boundary save restores the committed base into a fresh Processor");
+   expect(restored.inspectAudioThread(other).track.reverb==otherBefore.reverb,"boundary restore keeps the nonmember track");
+  }
+  expect(bank[other]==otherBefore.reverb,"boundary save keeps the nonmember track");
+ }
+ // A new valid command with the NEW generation recovers without a new Processor.
+ auto apply=juce::JSON::parse(R"json({"operation":"fullPreset","action":"apply","name":"Voice (Lead)"})json");
+ apply.getDynamicObject()->setProperty("track",static_cast<int>(target));
+ apply.getDynamicObject()->setProperty("generation",newGeneration);
+ const auto reply=f.p->request({apply});
+ expect(static_cast<bool>(reply["ok"]),"new-generation preset command is admitted");
+ const auto second=static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));
+ bool ready=false;
+ for(unsigned n=0;n<40000&&!ready;++n){f.pump();f.p->serviceOwnersForTest();
+  ready=f.p->fullPresetAccepted()&&!f.p->fullPresetPending()&&f.p->fullPresetStatusText()=="ready";}
+ expect(ready,"new-generation preset completes after recovery");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"recovered owners match audio");
+ expect(f.p->inspectAudioThread(target).track.reverb==AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p).reverb,
+        "recovered audio holds the new preset");
+ std::cerr<<"AUDIT preset prepare: "<<label<<" status="<<status<<" newRequest="<<second<<'\n';
+}
+// A newer explicit host-state load around reprepare. The older pending preset work
+// must reach a bounded non-applied terminal and may not overwrite the loaded state.
+static void auditHostStateLoadAroundPrepare(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT host-state load around prepare target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ const unsigned other=target==0?1u:0u;
+ // Donor state through the production command handlers, saved with the real path.
+ AionProcessor donor;donor.setPlayConfigDetails(2,2,8000,block);donor.prepareToPlay(8000,block);
+ juce::AudioBuffer<float> donorAudio(2,block);juce::MidiBuffer donorMidi;
+ for(unsigned n=0;n<40;++n){donorAudio.clear();donor.processBlock(donorAudio,donorMidi);donor.serviceOwnersForTest();}
+ const int donorGeneration=static_cast<int>(donor.request({juce::JSON::parse(R"({"operation":"snapshot"})")})["generation"]);
+ expect(AionJointEffectsProcessorTestAccess::newerReverb(donor,donorGeneration,target,"volume",0.61),"donor Reverb command accepted");
+ expect(AionJointEffectsProcessorTestAccess::newerDelay(donor,donorGeneration,target,"mix",0.35),"donor Delay command accepted");
+ for(unsigned n=0;n<2000;++n){donorAudio.clear();donor.processBlock(donorAudio,donorMidi);donor.serviceOwnersForTest();
+  const auto t=donor.inspectAudioThread(target).track;if(t.reverb.values[0]==0.61&&t.delay.values[3]==0.35)break;}
+ const auto loaded=donor.inspectAudioThread(target).track;
+ expect(loaded.reverb.values[0]==0.61&&loaded.delay.values[3]==0.35,"donor state settled on audio");
+ juce::MemoryBlock newer;donor.getStateInformation(newer);
+ // The target instance admits a preset that has not committed, then a newer explicit
+ // host state is loaded and the processor reprepared.
+ PresetShapeFixture f(block,target,"binding157");
+ expect(f.applyPreset(),"full preset admitted");
+ f.pump();
+ expect(f.p->fullPresetPending(),"preset is pending when the newer state is loaded");
+ f.p->setStateInformation(newer.getData(),static_cast<int>(newer.getSize()));
+ f.reprepare(44100.0);
+ for(unsigned n=0;n<8000&&(f.p->fullPresetPending()||!AionJointEffectsProcessorTestAccess::reverbOwnedBound(*f.p));++n){f.pump();f.p->serviceOwnersForTest();}
+ for(unsigned n=0;n<600;++n){f.pump();f.p->serviceOwnersForTest();}
+ f.snapshot=f.snap();
+ expect(!static_cast<bool>(f.snapshot["fullPresetPending"]),"older preset reaches a bounded terminal after the newer load");
+ const auto status=f.snapshot["fullPresetStatus"].toString();
+ expect(status=="cancelled"||status=="stale"||status=="failed"||status=="superseded","older preset is not reported as applied");
+ expect(!static_cast<bool>(f.snapshot["fullPresetAudioReady"]),"older uncommitted preset records no audio-completion evidence");
+ const auto after=f.p->inspectAudioThread(target).track;
+ expect(after.reverb==loaded.reverb&&after.delay==loaded.delay,"newer host state survives the old pending preset work");
+ expect(f.p->inspectAudioThread(other).track.reverb==donor.inspectAudioThread(other).track.reverb&&
+        f.p->inspectAudioThread(other).track.delay==donor.inspectAudioThread(other).track.delay,"newer host state keeps the nonmember track");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"owners match the loaded state");
+ expect(AionJointEffectsProcessorTestAccess::scalarCachesMatchAudio(*f.p,target),"caches match the loaded state");
+ expect(f.snapshot["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString().isEmpty(),
+        "older preset name never overwrites the loaded state");
+ // Recovery on the new generation without a new Processor.
+ const int newGeneration=static_cast<int>(f.snapshot["generation"]);
+ auto apply=juce::JSON::parse(R"json({"operation":"fullPreset","action":"apply","name":"Voice (Lead)"})json");
+ apply.getDynamicObject()->setProperty("track",static_cast<int>(target));
+ apply.getDynamicObject()->setProperty("generation",newGeneration);
+ expect(static_cast<bool>(f.p->request({apply})["ok"]),"new-generation preset admitted after the newer load");
+ bool ready=false;
+ for(unsigned n=0;n<40000&&!ready;++n){f.pump();f.p->serviceOwnersForTest();
+  ready=f.p->fullPresetAccepted()&&!f.p->fullPresetPending()&&f.p->fullPresetStatusText()=="ready";}
+ expect(ready,"new-generation preset completes after the newer load");
+ expect(f.p->inspectAudioThread(target).track.reverb==AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p).reverb,
+        "recovered audio holds the new preset after the newer load");
+ std::cerr<<"AUDIT host-state load around prepare: "<<label<<" status="<<status<<'\n';
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -1014,5 +1192,12 @@ int main(int argc,char** argv){
  if(all||only=="save"||only=="save-c")auditShapeSavedIntent(block,19,true,ShapeSavePoint::coalescedWaiting);
  if(all||only=="save"||only=="save-both")auditShapeSavedBothMembers(block,0);
  if(all||only=="save"||only=="save-clear")auditShapeSavedAfterClear(block,19);
+ if(all||only=="prepare"||only=="prep-a")auditPresetPrepareLifecycle(block,0,false,PresetPrepareCase::admittedUncommitted,true);
+ if(all||only=="prepare"||only=="prep-a2")auditPresetPrepareLifecycle(block,19,true,PresetPrepareCase::admittedUncommitted,false);
+ if(all||only=="prepare"||only=="prep-b")auditPresetPrepareLifecycle(block,0,true,PresetPrepareCase::readyUnread,true);
+ if(all||only=="prepare"||only=="prep-b2")auditPresetPrepareLifecycle(block,19,false,PresetPrepareCase::readyUnread,false);
+ if(all||only=="prepare"||only=="prep-c")auditPresetPrepareLifecycle(block,0,false,PresetPrepareCase::committedWithShape,false);
+ if(all||only=="prepare"||only=="prep-c2")auditPresetPrepareLifecycle(block,19,true,PresetPrepareCase::committedWithShape,false);
+ if(all||only=="prepare"||only=="prep-load")auditHostStateLoadAroundPrepare(block,0);
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection and newer member edits after the audio-ready commit\n";
 }

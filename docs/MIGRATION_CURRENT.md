@@ -31,6 +31,32 @@ plus saved-state round trip at 64/128. Retained audit regression passes.
 
 
 
+### FULL PRESET D2b2 prepare/generation lifecycle — 1 December 2026
+
+`prepareToPlay` crossed the audio generation without resolving an admitted full
+preset, so an exact audio-ready completion was never adopted (after reprepare the
+request was re-labelled `stale`, accepted false, and the committed preset was lost
+because the retained restore re-armed pre-preset caches); a committed preset with
+still-owned shape work also lost its committed base because the restore re-armed
+the uncommitted shape candidate. `prepareToPlay` now resolves the pending preset
+against the audio fact it reached before `engine.prepare` (a matched ready
+completion is adopted), rolls a single-track Delay/Reverb edit candidate back to
+the owner's last confirmed values before re-arming the retained restore (a whole-
+bank restore or host load keeps its intent), and `serviceFullPreset` routes every
+terminal exit through one `completeFullPreset` record with original request/target/
+generation, status, acceptance plus `audioReady`/`callbackSerial` audio evidence; a
+generation mismatch is a bounded `stale` terminal. The snapshot adds
+`fullPresetAudioReady`/`fullPresetCallbackSerial` and reports the retained
+completion identity when idle. Coverage: admitted-uncommitted and ready-unread at
+same/changed rate, committed-with-shape, and a newer host-state load around
+reprepare, with exact identity/evidence, new-generation audio/owner/cache
+agreement, old-completion isolation, boundary saves with production readers plus
+fresh-Processor restore, and recovery through a new preset command. Windows default
+path 2/2 and the 63-test selection pass; before the fix the ready-unread and
+committed-with-shape cases failed. Linux, sanitizers and Standalone links are
+recorded in the `deepchat.txt` handoff. STOP/panic lifecycle, readiness-driven
+recovery, pending naming, GUI and real CLI/WebView2 remain open.
+
 ### FULL PRESET D2b2 coherent save of accepted pending shape work — 1 December 2026
 
 Saving while accepted Reverb shape work is still in flight produced a hybrid or

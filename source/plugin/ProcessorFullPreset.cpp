@@ -45,12 +45,24 @@ bool AionProcessor::syncFullPresetMemberBase(){
   (void)reverbOwner.adoptPresetTrack(latest,track,fx.reverb,receipt,epoch,fullPreset.admission.reverbSettingsRevision);
  return true;
 }
+void AionProcessor::completeFullPreset(std::string_view status,bool accepted,bool audioReady,std::uint64_t callbackSerial){
+ // One bounded terminal record for every admitted request: original identity,
+ // status, presentation acceptance and the exact audio evidence that produced it.
+ fullPresetStatus=std::string(status);fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=accepted;
+ fullPresetCompletion={fullPreset.request,fullPreset.generation,fullPreset.track,accepted,audioReady,callbackSerial};
+ fullPreset.active=false;
+}
 void AionProcessor::serviceFullPreset(){
- if(!fullPreset.active||arpOwner.restoring())return;
+ if(!fullPreset.active)return;
+ // The admitted generation is gone (prepare/restore crossed it). This can only be
+ // a bounded terminal: the audio fact, if any, was latched before the crossing.
+ if(engine.generation()!=fullPreset.generation){completeFullPreset("stale",false,false,0);return;}
+ if(latest.generation!=fullPreset.generation)return; // Published view not refreshed yet.
+ if(arpOwner.restoring())return;
  const auto receipt=arpOwner.restoreReceipt();
- if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation){fullPresetStatus="stale";fullPresetLastRequest=fullPreset.request;fullPreset.active=false;return;}
- if(receipt.status!=aion::ArpPreparationStatus::ready){fullPresetStatus=receipt.status==aion::ArpPreparationStatus::busy?"busy":receipt.status==aion::ArpPreparationStatus::stale?"stale":receipt.status==aion::ArpPreparationStatus::cancelled?"cancelled":"failed";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
- if(latest.generation!=fullPreset.generation||latest.callbackClock.generation!=fullPreset.generation||latest.callbackClock.serial<receipt.callbackSerial)return;
+ if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation){completeFullPreset("stale",false,false,0);return;}
+ if(receipt.status!=aion::ArpPreparationStatus::ready){completeFullPreset(receipt.status==aion::ArpPreparationStatus::busy?"busy":receipt.status==aion::ArpPreparationStatus::stale?"stale":receipt.status==aion::ArpPreparationStatus::cancelled?"cancelled":"failed",false,false,0);return;}
+ if(latest.callbackClock.generation!=fullPreset.generation||latest.callbackClock.serial<receipt.callbackSerial)return;
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
  // Newer target intent after the audio commit wins: an aggregate scalar/Arp
  // edit, or a Delay/Reverb member edit the audio owner accepted on top of the
@@ -69,16 +81,16 @@ void AionProcessor::serviceFullPreset(){
    &&reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision);
   if(dAccepted)delaySettings[track]=delayOwner.track(track)->committed;
   if(bAccepted)reverbSettings[track]=reverbOwner.track(track)->committed;
-  fullPresetStatus="superseded";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;
+  completeFullPreset("superseded",false,true,receipt.callbackSerial);return;
  }
  const auto& fx=fullPreset.candidate;
  if(!delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
-  ||!reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPresetStatus="adoptionRejected";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
+  ||!reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){completeFullPreset("adoptionRejected",false,true,receipt.callbackSerial);return;}
  if(!delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision)
-  ||!reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){fullPresetStatus="adoptionRejected";fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=false;fullPreset.active=false;return;}
+  ||!reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision)){completeFullPreset("adoptionRejected",false,true,receipt.callbackSerial);return;}
  eqSettings[track]=fx.eq;compressorSettings[track]=fx.compressor;chainSettings[track]=fx.chain;driveSettings[track]=fx.drives;
  delaySettings[track]=delayOwner.track(track)->committed;reverbSettings[track]=reverbOwner.track(track)->committed;
  duskSettings[track]=fx.dusk;zigZSettings[track]=fx.zigZ;grizSettings[track]=fx.griz;arpSettings[track]=arpOwner.track(track)->committed;
  if(fullPreset.nameSerial==nameSerials[track]&&aion::shouldReplaceLoopName(trackNames[track].toStdString()))trackNames[track]=juce::String::fromUTF8(fullPreset.name.c_str(),static_cast<int>(fullPreset.name.size()));
- fullPresetLastAccepted=true;fullPresetStatus="ready";fullPreset.active=false;
+ completeFullPreset("ready",true,true,receipt.callbackSerial);
 }
