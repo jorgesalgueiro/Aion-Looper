@@ -31,6 +31,30 @@ plus saved-state round trip at 64/128. Retained audit regression passes.
 
 
 
+### FULL PRESET D2b2 coherent save of accepted pending shape work — 1 December 2026
+
+Saving while accepted Reverb shape work is still in flight produced a hybrid or
+stale bank: `getStateInformation` called each per-effect save (which services only
+its own owner), so an unread ready full-preset receipt left scalar caches and
+D/B/Arp bases from different states, a coalesced intent waiting behind the owned
+prepared edit was replaced by that older candidate, and two independently pending
+Duration/Decay intents were not both saved. `getStateInformation` now runs the
+existing message service once before encoding, and `saveReverbs` serializes the
+cached row plus the latest still-valid accepted shape intent from the bounded
+pending record (current intent, owner clear epoch, not newer than the known
+record, convolution shape; rejected/cancelled/pre-clear/stale-generation intents
+excluded; cache never mutated). Contract: saved bytes are the latest still-valid
+ACCEPTED intent on the exact committed preset base, which may be ahead of DSP, so
+they are intended settings, not proof of adoption; an admitted-but-uncommitted
+preset is not saved as adopted and its pending name/status stay lifecycle state.
+Coverage decodes the whole bank with the production readers, restores into a fresh
+Processor, and proves the original instance still settles the same shape once with
+coherent owners and a working fresh command, including a clear-then-fresh-value
+save. Windows default path 2/2 and the 63-test selection pass; before the fix the
+coalesced, preset-unread and both-members save points failed. Linux, sanitizers and
+Standalone links are recorded in the `deepchat.txt` handoff. Uncommitted preset
+admission, deferred naming, wider lifecycle and real host save timing remain open.
+
 ### FULL PRESET D2b2 Reverb shape ordering and clear barrier — 1 December 2026
 
 Reverb duration/decay travel the worker-prepared shape path. Two real ordering

@@ -559,11 +559,84 @@ UBSan diagnostic. The process-wide JUCE `Leaked objects detected: 1 instance(s) 
 class MessageManager` shutdown assertion remains explicit and was not suppressed.
 
 Limits: this is a Processor/owner/Engine regression, not real GUI/CLI/WebView2,
-physical MIDI, DAW, device or listening evidence. Saving accepted-pending shape
-work, wider STOP/panic/prepare/tempo lifecycle, durable audio completion beyond
-the sole receipt, readiness-driven retry and pending state/name persistence remain
-open. The shape-intent publication order is proven inside one callback and across
-a preparation; no PCM/sample-rate equality is claimed.
+physical MIDI, DAW, device or listening evidence. Saving accepted shape work is
+covered by the next section; wider STOP/panic/prepare/tempo lifecycle, durable
+audio completion beyond the sole receipt, readiness-driven retry and pending
+full-preset state/name persistence remain open. The shape-intent publication order
+is proven inside one callback and across a preparation; no PCM/sample-rate
+equality is claimed.
+
+## D2b2 coherent save of accepted pending shape work — 1 December 2026
+
+Baseline `8d762da`. The earlier settled saved-state round trips did not establish
+what a save contains while accepted shape work is still in flight. Three of the
+four ordering points failed when the bytes were decoded with the production
+readers.
+
+Reproduced before the fix (retained `auditShapeSavedIntent` points and
+`auditShapeSavedBothMembers`, default 64/128 path; real mapped Duration/Decay CCs,
+real queues/worker, production `getStateInformation`, no settling loop or normal
+snapshot inserted before the save):
+
+- `coalesced-waiting`: a newer coalesced intent waiting behind the owned prepared
+  edit was replaced by that older in-flight candidate
+  (`saved Reverb row is the latest accepted intent on the committed preset base`).
+- `preset-unread`: an exact full-preset audio commit with its ready receipt still
+  unread produced a hybrid — the per-effect saves each serviced only their own
+  owner, so the scalar caches and the Delay/Reverb/Arp bases came from different
+  states (`saved Reverb row is the latest accepted intent...`).
+- `both-members`: independently pending Duration and Decay intents were not both
+  saved (`saved row carries both independently accepted shape values...`).
+- `audio-unread` and `worker-owned` already passed and are retained as verified
+  coverage.
+
+Repair (serialized non-audio save path only; no waiting, spinning, sequential
+setters, forced binding or second receipt consumer):
+
+- `AionProcessor::getStateInformation` runs the existing message service once
+  before encoding, so one coherent accepted-intent view (scalar caches and
+  D/B/Arp bases) is derived from the matched ready full-preset receipt. It
+  consumes only already-published receipts and never waits for audio or workers.
+- `saveReverbs` serializes the cached row plus the latest still-valid accepted
+  shape intent from the bounded per-member pending record: the intent must still
+  be current (`reverbMidiShapeCurrent`), on the owner's clear epoch, not newer
+  than the record the owner knows, and a convolution shape like the submit path.
+  Rejected, cancelled, pre-clear and stale-generation intents are excluded. The
+  cache itself is not mutated; only the serialized row is overlaid.
+
+Contract (stated explicitly): saved Reverb metadata is the latest still-valid
+ACCEPTED member intent on the exact committed preset base. It may be ahead of DSP
+when a prepared edit is still owned by the worker or a coalesced intent waits
+behind it, so it is an intended-settings claim, not proof that audio adopted it.
+A full preset that is admitted but not yet committed (no ready receipt) is not
+persisted as adopted; its pending name/status stay lifecycle state, not saved
+state.
+
+Coverage (default 64/128, targets 0/19, custom UTF-8 and auto names): all four
+save points (intent only on audio, worker-owned edit, coalesced intent behind it,
+unread preset receipt), both Duration and Decay independently pending, and a
+target clear followed by a fresh value before the save. Each decodes the complete
+bank with the production readers, restores the exact bytes into a fresh Processor
+and settles the real path (member, Delay counterpart, chain, nonmember), and then
+proves the original instance still settles the same latest shape exactly once,
+keeps coherent owners and accepts a fresh command. The restored state after a
+clear reflects only the cleared base and the fresh value.
+
+Verification (Windows Release): default Processor path 2/2 in 10.8 s, and the
+focused affected selection 63/63 in 129 s. Before-fix logs:
+`build/fp-save-before-save-c.log`, `-save-d.log`, `-save-both.log`. After-fix:
+`build/fp-save-after-{64,128}.log`, `build/fp-save-full-after.log`.
+Native-Linux, sanitizer and Standalone results for this checkpoint are recorded in
+the `deepchat.txt` handoff.
+
+Limits: this is a Processor/owner regression, not real GUI/CLI/WebView2, physical
+MIDI, DAW, device or listening evidence. Only accepted SHAPE intent on a proven
+committed preset is covered. Uncommitted full-preset admission, deferred automatic
+naming, admitted-but-failed work, wider STOP/panic/prepare/tempo lifecycle,
+durable audio-completion records, readiness-driven recovery and real host save
+timing remain later gates. Saving still runs the message service, so a host calling
+`getStateInformation` from a realtime context was already unsupported and remains
+so.
 
 ## Independent D1 audit — 30 November 2026
 

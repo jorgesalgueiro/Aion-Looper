@@ -19,7 +19,24 @@ void AionProcessor::saveReverbs(juce::ValueTree& state){
  std::lock_guard guard(midiSettingsMutex);
  serviceReverb(); // Drain exact edit/bank receipts; protect accepted loads/clear intent.
  juce::ValueTree bank("LoopReverbs");bank.setProperty("version",3,nullptr);
- for(unsigned id=0;id<reverbSettings.size();++id){const auto& settings=reverbSettings[id];juce::ValueTree row("Reverb");
+ for(unsigned id=0;id<reverbSettings.size();++id){
+  // Serialize the latest still-valid ACCEPTED member intent. A coalesced shape
+  // waiting behind the owned prepared edit (or its installation fade) is newer
+  // than the cached candidate, so the cached candidate alone would lose it. The
+  // intent must still be current, on this owner's clear epoch, not newer than the
+  // record the owner already knows, and a convolution shape like the submit path;
+  // rejected, cancelled, pre-clear or stale-generation intents are skipped.
+  auto settings=reverbSettings[id];
+  const auto* record=reverbOwner.track(id);
+  if(record!=nullptr)for(unsigned slot=0;slot<2;++slot){
+   const auto& pending=pendingReverbShapes[id][slot];
+   if(!pending.active)continue;
+   const auto& request=pending.request;
+   if(!engine.reverbMidiShapeCurrent(request)||request.epoch!=record->clearEpoch
+    ||request.revision>record->revision||record->committed.engine!=aion::ReverbEngine::convolution)continue;
+   (void)aion::setReverbControl(settings,slot?3:2,request.value);
+  }
+  juce::ValueTree row("Reverb");
   row.setProperty("track",static_cast<int>(id),nullptr);row.setProperty("enabled",settings.enabled,nullptr);
   row.setProperty("room",key(aion::reverbRooms[static_cast<unsigned>(settings.room)].name),nullptr);
   row.setProperty("engine",settings.engine==aion::ReverbEngine::machine?"machine":"convolution",nullptr);

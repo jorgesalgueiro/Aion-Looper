@@ -407,6 +407,11 @@ void AionProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuff
 juce::AudioProcessorEditor* AionProcessor::createEditor() { return new AionWebEditor(*this); }
 void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     std::lock_guard stateGuard(midiSettingsMutex);
+    // One coherent accepted-intent view before encoding. Each per-effect save only
+    // services its own owner, so an unread ready full-preset receipt would leave the
+    // scalar caches and the D/B/Arp bases from different states (a hybrid save).
+    // This consumes only already-published receipts and never waits for audio.
+    serviceEqualizer();
     auto state=parameters.copyState();juce::ValueTree stored("MidiSettings");
     {std::lock_guard guard(midiSettingsMutex);stored.setProperty("enabled",midiSettings.enabled,nullptr);
      stored.setProperty("version",13,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
