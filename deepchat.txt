@@ -2259,3 +2259,49 @@ push or packages.
 
 NEXT
 Codex audit, then the remaining lifecycle gates before GUI.
+FINAL VERIFICATION ADDENDUM — DeepSeek, 2026-12-01
+Repair checkpoint: dc7bb1d (baseline 9be82c3). Post-commit platform evidence for the
+full-preset prepare/generation lifecycle repair:
+
+NATIVE LINUX (committed snapshot dc7bb1d via tools/SetupWslWorkspace.sh,
+/home/jorge/projects/Aion-Looper, Release/Ninja)
+- Rebuilt the affected targets (full-preset processor/owner/catalog, loop_fx audit
+  + transaction, delay/reverb owner, reverb audit/stereo/preparation/loopbank/
+  engine-transactions/engine-audio/bank/storage, delay+reverb MIDI audio, arp owner
+  + owner bank, native joint-effects/effects-restore/delay-state/reverb-state/
+  delay/reverb-midi/arp-processor/midi-processor): 43/43 ninja edges, exit 0.
+- Focused affected selection, same 63-test regex as Windows: 100% passed, 63/63,
+  86.57 s (log /tmp/fp-shape-focused-linux.log).
+- Linux Standalone target AionLooper_Standalone links; Windows Standalone
+  AionLooper_Standalone links.
+
+FOCUSED SANITIZERS (Linux Debug, ASan+UBSan+leak, build/zigz-asan, committed
+source dc7bb1d)
+- aion_full_preset_owner_tests: rc=0, 2 PASS lines, 0 sanitizer diagnostics,
+  0 JUCE assertions.
+- aion_full_preset_processor_tests 64 and 128: rc=0, full default path; each block
+  executed all six prepare lifecycle cases (12 "AUDIT preset prepare" lines) and the
+  host-state load case, 0 AddressSanitizer/LeakSanitizer/UBSan diagnostics. The
+  process-wide JUCE MessageManager leak assertion at shutdown remains explicit and
+  not suppressed; exit code is 0.
+
+WINDOWS RELEASE (this checkpoint)
+- Default Processor path (all cases incl. the prepare lifecycle) 2/2 in 19.3 s.
+- Focused affected selection 63/63 in 138 s (build/fp-prep-focused-windows.log).
+- Before fix: build/fp-prep-before-prep-b.log (committed ready-unread preset became
+  `stale`, accepted=false) and -prep-c.log (committed base did not survive the
+  generation change). admitted-uncommitted and the host-state load already passed and
+  are retained as verified coverage.
+- After fix: build/fp-prep-final-prep-*.log (a/a2 `stale` with no audio evidence and
+  recovery; b/b2 `ready` accepted with matched callback evidence and surviving base;
+  c/c2 `ready` with the committed base restored and the pending shape not re-applied;
+  load case keeps the loaded state) and build/fp-prep-full-after.log.
+
+REMAINING OPEN (unchanged)
+- STOP/panic-specific lifecycle, readiness-driven repeated-preset recovery, pending
+  automatic naming, durable audio-completion records beyond the matched callback
+  serial, pending full-preset name/state persistence, GUI selector, running-app CLI
+  and real WebView2 at 64/128. No physical MIDI/GUI/DAW/listening/PCM-parity claim and
+  no host-prepare concurrency beyond the stopped-lifecycle mutex model.
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the bounded
+  .afx file-defined letter/control/native-DSP requirement is untouched.

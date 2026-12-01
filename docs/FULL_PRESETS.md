@@ -698,9 +698,14 @@ through a NEW valid preset command on the new generation without a new Processor
 Verification (Windows Release): default Processor path 2/2 in 19.3 s, and the
 focused affected selection 63/63 in 138 s. Before-fix logs:
 `build/fp-prep-before-prep-b.log`, `-prep-c.log`; after-fix:
-`build/fp-prep-final-prep-*.log`, `build/fp-prep-full-after.log`.
-Native-Linux, sanitizer and Standalone results for this checkpoint are recorded in
-the `deepchat.txt` handoff.
+`build/fp-prep-final-prep-*.log`, `build/fp-prep-full-after.log`. Native Linux on
+committed snapshot `dc7bb1d` passes the same 63-test selection 63/63 in 87 s and
+links the Linux Standalone; the Windows Standalone links. A Linux Debug
+ASan/UBSan/leak build runs `aion_full_preset_owner_tests` (rc=0, no diagnostics)
+and `aion_full_preset_processor_tests` at 64 and 128 (rc=0; each block executes all
+six prepare lifecycle cases and the host-state load case) with no AddressSanitizer/
+LeakSanitizer/UBSan diagnostic. The process-wide JUCE `Leaked objects detected: 1
+instance(s) of class MessageManager` shutdown assertion remains explicit.
 
 Limits: this is a Processor/owner lifecycle regression, not real GUI/CLI/WebView2,
 physical MIDI, DAW, device or listening evidence, and no host-prepare concurrency
