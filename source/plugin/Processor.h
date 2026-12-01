@@ -181,10 +181,13 @@ private:
     // One fixed non-audio completion record. It keeps the last terminal fact
     // (original request/target/generation, status, acceptance) and the exact
     // audio evidence that produced it, so a later prepare/restore/maintenance can
-    // never erase a real commit or re-label uncommitted work as adopted.
+    // never erase a real commit or re-label uncommitted work as adopted. It is
+    // only ever read as a whole: a request's identity, status and audio evidence
+    // always travel together.
     struct FullPresetCompletion {
         std::uint32_t request=0,generation=0;unsigned track=0;
         bool accepted=false,audioReady=false;std::uint64_t callbackSerial=0;
+        bool present=false;std::string status{"idle"};
     } fullPresetCompletion{};
     std::string fullPresetStatus{"idle"};std::uint32_t fullPresetLastRequest=0;bool fullPresetLastAccepted=false;
     // Single bounded terminal path for every admitted full-preset outcome.

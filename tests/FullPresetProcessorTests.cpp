@@ -490,10 +490,11 @@ struct PresetShapeFixture {
   }
   return false;
  }
- bool applyPreset(const char* name="Voice (Lead)"){
+ bool applyPreset(const char* name="Voice (Lead)"){return applyPresetFor(target,generation,name);}
+ bool applyPresetFor(unsigned track,int generationValue,const char* name="Voice (Lead)"){
   auto apply=juce::JSON::parse(R"json({"operation":"fullPreset","action":"apply","name":"Voice (Lead)"})json");
-  apply.getDynamicObject()->setProperty("track",static_cast<int>(target));
-  apply.getDynamicObject()->setProperty("generation",generation);
+  apply.getDynamicObject()->setProperty("track",static_cast<int>(track));
+  apply.getDynamicObject()->setProperty("generation",generationValue);
   apply.getDynamicObject()->setProperty("name",juce::String(name));
   const auto reply=p->request({apply});
   request=static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));
@@ -1112,6 +1113,108 @@ static void auditHostStateLoadAroundPrepare(int block,unsigned target){
         "recovered audio holds the new preset after the newer load");
  std::cerr<<"AUDIT host-state load around prepare: "<<label<<" status="<<status<<'\n';
 }
+// Snapshot identity/evidence coherence. Every published identity, pending/status,
+// acceptance and audio-evidence field must describe the SAME request, while the
+// retained terminal record keeps its own complete identity/status/evidence.
+enum class FirstPresetTerminal {ready,superseded,noAudio};
+static const char* firstTerminalName(FirstPresetTerminal t){
+ return t==FirstPresetTerminal::ready?"ready":t==FirstPresetTerminal::superseded?"superseded":"no-audio";
+}
+static void auditSnapshotEvidenceCoherence(int block,unsigned firstTarget,unsigned secondTarget,FirstPresetTerminal first,bool generationChange){
+ const juce::String label=juce::String("AUDIT snapshot evidence ")+firstTerminalName(first)
+  +" first "+juce::String(static_cast<int>(firstTarget))+" next "+juce::String(static_cast<int>(secondTarget))
+  +(generationChange?" generation-change":" same-generation");
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,firstTarget,"binding157");
+ expect(f.applyPreset(),"first preset admitted");
+ const auto firstRequest=f.request;
+ if(first==FirstPresetTerminal::noAudio){
+  f.pump(); // Never committed; the prepare generation guard produces the terminal.
+  expect(f.p->fullPresetPending(),"first preset is uncommitted before reprepare");
+  f.reprepare(44100.0);
+  for(unsigned n=0;n<4000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+  expect(!f.p->fullPresetPending(),"uncommitted first preset reached a bounded terminal");
+ }else{
+  expect(f.awaitPresetAdoption(),"first preset reached exact audio");
+  if(first==FirstPresetTerminal::superseded){
+   // Audio committed, but a newer shape edit supersedes presentation adoption.
+   f.cc(48);f.pump();f.snapshot=f.snap();
+   expect(f.p->fullPresetStatusText()=="superseded","first preset ends superseded by the shape edit");
+  }else{
+   f.snapshot=f.snap();
+   expect(f.p->fullPresetStatusText()=="ready","first preset ends ready");
+  }
+ }
+ if(generationChange){
+  f.reprepare(44100.0);
+  for(unsigned n=0;n<4000&&(f.p->fullPresetPending()||!AionJointEffectsProcessorTestAccess::reverbOwnedBound(*f.p));++n){f.pump();f.p->serviceOwnersForTest();}
+  for(unsigned n=0;n<400;++n){f.pump();f.p->serviceOwnersForTest();}
+ }
+ const auto terminalBefore=f.snap();
+ const auto terminal=terminalBefore["fullPresetTerminal"];
+ expect(static_cast<bool>(terminal["present"]),"retained terminal record is present");
+ expect(static_cast<juce::int64>(terminal["request"])==firstRequest,"retained terminal keeps the first request identity");
+ expect(static_cast<int>(terminal["target"])==static_cast<int>(firstTarget),"retained terminal keeps the first target");
+ const auto firstStatus=terminal["status"].toString();
+ const bool firstReady=first==FirstPresetTerminal::ready||first==FirstPresetTerminal::superseded;
+ expect(first==FirstPresetTerminal::noAudio?(firstStatus=="stale"||firstStatus=="cancelled"||firstStatus=="failed"):firstStatus==firstTerminalName(first),
+        "retained terminal keeps its own status");
+ expect(static_cast<bool>(terminal["audioReady"])==firstReady,"retained terminal keeps its own audio evidence");
+ expect((static_cast<juce::int64>(terminal["callbackSerial"])!=0)==firstReady,"retained terminal keeps its own matched callback evidence");
+ const auto firstCallback=static_cast<juce::int64>(terminal["callbackSerial"]);
+ const auto currentGeneration=static_cast<int>(terminalBefore["generation"]);
+ if(generationChange)expect(currentGeneration!=static_cast<int>(terminal["generation"]),"terminal generation is the old generation");
+ // A new admission must publish only its own identity and no audio evidence.
+ // The audio-owned readiness fence may still refuse the target while the first
+ // request's installed work retires; wait for real readiness, never a guessed delay.
+ bool admittedSecond=false;
+ for(unsigned attempt=0;attempt<200&&!admittedSecond;++attempt){
+  admittedSecond=f.applyPresetFor(secondTarget,currentGeneration);
+  if(!admittedSecond)for(unsigned n=0;n<8;++n){f.pump();f.p->serviceOwnersForTest();}
+ }
+ expect(admittedSecond,"second preset admitted");
+ const auto secondRequest=f.request;
+ const auto pending=f.snap();
+ expect(secondRequest!=firstRequest,"second request has a distinct identity");
+ expect(static_cast<juce::int64>(pending["fullPresetRequest"])==secondRequest,"pending snapshot publishes the second request identity");
+ expect(static_cast<bool>(pending["fullPresetPending"]),"pending snapshot reports pending");
+ expect(pending["fullPresetStatus"].toString()=="queued","pending snapshot reports queued admission");
+ expect(static_cast<int>(pending["fullPresetTarget"])==static_cast<int>(secondTarget),"pending snapshot publishes the second target");
+ expect(static_cast<juce::int64>(pending["fullPresetGeneration"])==currentGeneration,"pending snapshot publishes the second generation");
+ expect(!static_cast<bool>(pending["fullPresetAccepted"]),"pending snapshot is not accepted");
+ expect(!static_cast<bool>(pending["fullPresetAudioReady"])&&static_cast<juce::int64>(pending["fullPresetCallbackSerial"])==0,
+        "pending request publishes no confirmed audio evidence");
+ const auto retained=pending["fullPresetTerminal"];
+ expect(static_cast<bool>(retained["present"])&&static_cast<juce::int64>(retained["request"])==firstRequest
+        &&static_cast<int>(retained["target"])==static_cast<int>(firstTarget)&&retained["status"].toString()==firstStatus
+        &&static_cast<juce::int64>(retained["callbackSerial"])==firstCallback&&static_cast<bool>(retained["audioReady"])==firstReady,
+        "retained terminal record is unchanged by the new admission");
+ // An immediate rejection must leave the whole record untouched.
+ expect(!f.p->applyFullPresetTrack(1,"Ambient Wash"),"needs-decision preset rejected during the pending admission");
+ const auto rejected=f.snap();
+ expect(static_cast<juce::int64>(rejected["fullPresetRequest"])==secondRequest&&static_cast<bool>(rejected["fullPresetPending"])
+        &&!static_cast<bool>(rejected["fullPresetAudioReady"]),"rejection leaves the pending record unchanged");
+ const auto retainedAfterReject=rejected["fullPresetTerminal"];
+ expect(static_cast<juce::int64>(retainedAfterReject["request"])==firstRequest&&retainedAfterReject["status"].toString()==firstStatus
+        &&static_cast<juce::int64>(retainedAfterReject["callbackSerial"])==firstCallback,"rejection leaves the retained terminal unchanged");
+ // The second request's own terminal publishes only its matched evidence.
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto done=f.snap();
+ expect(static_cast<juce::int64>(done["fullPresetRequest"])==secondRequest,"completed snapshot keeps the second identity");
+ expect(static_cast<int>(done["fullPresetTarget"])==static_cast<int>(secondTarget),"completed snapshot keeps the second target");
+ expect(static_cast<juce::int64>(done["fullPresetGeneration"])==currentGeneration,"completed snapshot keeps the second generation");
+ expect(done["fullPresetStatus"].toString()=="ready"&&static_cast<bool>(done["fullPresetAccepted"]),"completed second preset reports accepted ready");
+ expect(static_cast<bool>(done["fullPresetAudioReady"])&&static_cast<juce::int64>(done["fullPresetCallbackSerial"])!=0,
+        "completed second preset publishes its own audio evidence");
+ expect(static_cast<juce::int64>(done["fullPresetCallbackSerial"])!=firstCallback,"second evidence is not the first completion's evidence");
+ const auto doneTerminal=done["fullPresetTerminal"];
+ expect(static_cast<juce::int64>(doneTerminal["request"])==secondRequest&&doneTerminal["status"].toString()=="ready"
+        &&static_cast<juce::int64>(doneTerminal["callbackSerial"])==static_cast<juce::int64>(done["fullPresetCallbackSerial"]),
+        "retained terminal now describes the second request coherently");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,secondTarget),"second target owners match audio");
+ std::cerr<<"AUDIT snapshot evidence: "<<label<<" first="<<firstRequest<<" second="<<secondRequest
+          <<" firstCallback="<<firstCallback<<" secondCallback="<<static_cast<juce::int64>(done["fullPresetCallbackSerial"])<<'\n';
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -1137,6 +1240,17 @@ int main(int argc,char** argv){
  // Bounded recovery: a new user request after actual readiness succeeds.
  for(unsigned t=0;t<500;++t){p.processBlock(audio,midi);p.serviceOwnersForTest();}
  auto settled=call("Ambient Pad");check(static_cast<bool>(settled.getProperty("ok",juce::var(false))),"settled second admission");
+ // No audio callback for this new request yet. Its public evidence must not
+ // borrow the previous Voice (Lead) completion's ready bit/callback identity.
+ const auto pendingSecond=p.request(snapReq);
+ check(static_cast<juce::int64>(pendingSecond["fullPresetRequest"])==static_cast<juce::int64>(settled["requestId"])
+       &&static_cast<bool>(pendingSecond["fullPresetPending"]),"new pending snapshot has the admitted second identity");
+ std::cerr<<"AUDIT pending evidence: request="<<static_cast<juce::int64>(pendingSecond["fullPresetRequest"])
+          <<" status="<<pendingSecond["fullPresetStatus"].toString()
+          <<" audioReady="<<static_cast<bool>(pendingSecond["fullPresetAudioReady"])
+          <<" callback="<<static_cast<juce::int64>(pendingSecond["fullPresetCallbackSerial"])<<'\n';
+ check(!static_cast<bool>(pendingSecond["fullPresetAudioReady"])&&static_cast<juce::int64>(pendingSecond["fullPresetCallbackSerial"])==0,
+       "AUDIT FAILURE: pending request must not publish the prior completion's audio evidence");
  for(unsigned t=0;t<4000&&p.fullPresetPending();++t){p.processBlock(audio,midi);p.serviceOwnersForTest();}
  check(p.fullPresetAccepted()&&!p.fullPresetPending()&&p.fullPresetStatusText()=="ready","settled second accepted");
  auto* presets=snapshot->getProperty("fullPresets").getArray();check(presets&&presets->size()==21,"snapshot catalog size");unsigned available=0;for(const auto& item:*presets)if(static_cast<bool>(item.getProperty("available",juce::var(false))))++available;check(available==18,"snapshot 18 available");
@@ -1199,5 +1313,13 @@ int main(int argc,char** argv){
  if(all||only=="prepare"||only=="prep-c")auditPresetPrepareLifecycle(block,0,false,PresetPrepareCase::committedWithShape,false);
  if(all||only=="prepare"||only=="prep-c2")auditPresetPrepareLifecycle(block,19,true,PresetPrepareCase::committedWithShape,false);
  if(all||only=="prepare"||only=="prep-load")auditHostStateLoadAroundPrepare(block,0);
+ if(all||only=="evidence"||only=="ev-ready")
+  auditSnapshotEvidenceCoherence(block,0,19,FirstPresetTerminal::ready,false);
+ if(all||only=="evidence"||only=="ev-generation")
+  auditSnapshotEvidenceCoherence(block,19,0,FirstPresetTerminal::ready,true);
+ if(all||only=="evidence"||only=="ev-superseded")
+  auditSnapshotEvidenceCoherence(block,0,0,FirstPresetTerminal::superseded,false);
+ if(all||only=="evidence"||only=="ev-noaudio")
+  auditSnapshotEvidenceCoherence(block,19,19,FirstPresetTerminal::noAudio,false);
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection and newer member edits after the audio-ready commit\n";
 }

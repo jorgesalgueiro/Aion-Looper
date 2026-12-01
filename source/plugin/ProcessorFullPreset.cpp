@@ -49,7 +49,7 @@ void AionProcessor::completeFullPreset(std::string_view status,bool accepted,boo
  // One bounded terminal record for every admitted request: original identity,
  // status, presentation acceptance and the exact audio evidence that produced it.
  fullPresetStatus=std::string(status);fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=accepted;
- fullPresetCompletion={fullPreset.request,fullPreset.generation,fullPreset.track,accepted,audioReady,callbackSerial};
+ fullPresetCompletion={fullPreset.request,fullPreset.generation,fullPreset.track,accepted,audioReady,callbackSerial,true,std::string(status)};
  fullPreset.active=false;
 }
 void AionProcessor::serviceFullPreset(){

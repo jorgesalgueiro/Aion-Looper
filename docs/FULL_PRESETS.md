@@ -713,6 +713,67 @@ beyond the established stopped-lifecycle mutex model is claimed. STOP/panic-spec
 lifecycle, readiness-driven repeated-preset recovery, pending automatic naming,
 GUI selector and real CLI/WebView2 remain later gates.
 
+## D2b2 snapshot identity/evidence coherence — 1 December 2026
+
+Baseline `9ae2973` plus the retained audit regression. The completion record added
+in the previous slice was published without its own identity: `Processor.cpp`
+selected target/generation from the active pending record but always selected
+`fullPresetAudioReady`/`fullPresetCallbackSerial` from the last completion. A newly
+queued request therefore advertised the previous request's audio evidence.
+
+Reproduced (retained regression, default 64/128 path; a production snapshot right
+after the second admission, before any callback for it):
+`AUDIT pending evidence: request=2 status=queued audioReady=1 callback=8` followed
+by `AUDIT FAILURE: pending request must not publish the prior completion's audio
+evidence`.
+
+Repair (snapshot/record handling only; no second consumer, no DSP or lifecycle
+change):
+
+- One coherent current-request view: every published identity, pending/status,
+  acceptance and audio-evidence field describes the same request. While a request
+  is pending it publishes its own request/target/generation with `status=queued`,
+  `accepted=false`, and **no** audio evidence (`audioReady=false`,
+  `callbackSerial=0`) because no matched completion exists for it yet. With no
+  active request the fields describe the retained terminal exactly as before.
+- A separate `fullPresetTerminal` object always publishes the retained completion
+  as a whole: `present`, `request`, `target`, `generation`, `status`, `accepted`,
+  `audioReady`, `callbackSerial`. It survives a new admission and an immediate
+  rejection unchanged, and is replaced only by the new request's own exact
+  terminal (which then carries that request's matched evidence).
+
+Field semantics (also what the `fullpreset` CLI reads):
+
+- `fullPresetAudioReady`/`fullPresetCallbackSerial` are audio-completion evidence
+  for the *same* request that the other fields describe. The callback serial is
+  the matched audio producer identity, not a request identifier; request identity
+  is `fullPresetRequest`/`fullPresetTerminal.request`.
+- `fullPresetAccepted` is presentation adoption, distinct from the audio commit:
+  a `superseded` or `adoptionRejected` terminal can have `audioReady=true` with
+  `accepted=false`, and a `stale`/`cancelled`/`failed` terminal has no audio
+  evidence at all.
+- `fullPresetPending` distinguishes the active admission from the retained
+  terminal; `fullPresetGeneration`/`fullPresetTerminal.generation` scope the
+  evidence to the generation that produced it, so a retained terminal keeps the
+  old generation across a prepare.
+
+Coverage (default 64/128): ready -> new pending, superseded -> new pending and a
+no-audio terminal -> new pending, on targets 0/19 and across a generation change,
+asserting complete identity/status/evidence while queued, under an immediate
+needs-decision rejection, and at the second request's exact terminal, plus the
+unchanged retained terminal record in each state.
+
+Verification (Windows Release): default Processor path 2/2 in 20.7 s, and the
+focused affected selection 63/63. Before-fix log:
+`build/fp-evidence-before.log` (audioReady=1/callback=8 for a queued request);
+after-fix: `build/fp-evidence-{ev-ready,ev-generation,ev-superseded,ev-noaudio}.log`,
+`build/fp-evidence-full-after.log`. Native-Linux, sanitizer and Standalone results
+for this checkpoint are recorded in the `deepchat.txt` handoff.
+
+Limits: snapshot/record coherence only. No thread, physical device, GUI, DAW or
+audio-parity claim; STOP/panic lifecycle, readiness-driven recovery, pending
+automatic naming, GUI selector and real CLI/WebView2 remain later gates.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and

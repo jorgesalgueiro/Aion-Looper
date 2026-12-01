@@ -31,6 +31,29 @@ plus saved-state round trip at 64/128. Retained audit regression passes.
 
 
 
+### FULL PRESET D2b2 snapshot identity/evidence coherence — 1 December 2026
+
+The retained completion record was published without its matching identity: the
+snapshot took target/generation from the active pending record but always took
+`fullPresetAudioReady`/`fullPresetCallbackSerial` from the last completion, so a
+newly queued request advertised the previous request's audio evidence
+(`AUDIT pending evidence: request=2 status=queued audioReady=1 callback=8`). The
+snapshot now publishes one coherent current-request view (a pending request keeps
+its own identity/target/generation with status queued, accepted false and no audio
+evidence; with no active request the fields describe the retained terminal as
+before) and a separate `fullPresetTerminal` object carrying the retained
+completion's complete identity/status/evidence, unchanged across a new admission
+and an immediate rejection and replaced only by the new request's own terminal.
+`fullPresetAudioReady`/`fullPresetCallbackSerial` are audio-completion evidence for
+the same request, the callback serial is not a request identifier, `accepted` is
+presentation adoption distinct from the audio commit, and both generation fields
+scope the evidence to their generation. Coverage: ready/superseded/no-audio
+terminal -> new pending on targets 0/19 and across a generation change, asserting
+queued, rejected and completed states plus the unchanged retained record. Windows
+default path 2/2 and the 63-test selection pass; before the fix the retained audit
+assertion failed at 64/128. Linux, sanitizers and Standalone links are recorded in
+the `deepchat.txt` handoff. Remaining lifecycle gates are unchanged.
+
 ### FULL PRESET D2b2 prepare/generation lifecycle — 1 December 2026
 
 `prepareToPlay` crossed the audio generation without resolving an admitted full
