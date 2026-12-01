@@ -625,9 +625,14 @@ clear reflects only the cleared base and the fresh value.
 Verification (Windows Release): default Processor path 2/2 in 10.8 s, and the
 focused affected selection 63/63 in 129 s. Before-fix logs:
 `build/fp-save-before-save-c.log`, `-save-d.log`, `-save-both.log`. After-fix:
-`build/fp-save-after-{64,128}.log`, `build/fp-save-full-after.log`.
-Native-Linux, sanitizer and Standalone results for this checkpoint are recorded in
-the `deepchat.txt` handoff.
+`build/fp-save-after-{64,128}.log`, `build/fp-save-full-after.log`. Native Linux on
+committed snapshot `f50144f` passes the same 63-test selection 63/63 in 81 s and
+links the Linux Standalone; the Windows Standalone links. A Linux Debug
+ASan/UBSan/leak build runs `aion_full_preset_owner_tests` (rc=0, no diagnostics)
+and `aion_full_preset_processor_tests` at 64 and 128 (rc=0; each block executes the
+four shape edits and all six shape-save cases) with no AddressSanitizer/
+LeakSanitizer/UBSan diagnostic. The process-wide JUCE `Leaked objects detected: 1
+instance(s) of class MessageManager` shutdown assertion remains explicit.
 
 Limits: this is a Processor/owner regression, not real GUI/CLI/WebView2, physical
 MIDI, DAW, device or listening evidence. Only accepted SHAPE intent on a proven

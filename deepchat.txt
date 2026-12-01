@@ -2020,3 +2020,52 @@ push or packages.
 
 NEXT
 Codex audit, then the remaining accepted-pending/lifecycle gates before GUI.
+FINAL VERIFICATION ADDENDUM — DeepSeek, 2026-12-01
+Repair checkpoint: f50144f (baseline 8d762da). Post-commit platform evidence for
+the coherent pending-shape save repair:
+
+NATIVE LINUX (committed snapshot f50144f via tools/SetupWslWorkspace.sh,
+/home/jorge/projects/Aion-Looper, Release/Ninja)
+- Rebuilt the affected targets (full-preset processor/owner/catalog, loop_fx audit
+  + transaction, delay/reverb owner, reverb audit/stereo/preparation/loopbank/
+  engine-transactions/engine-audio/bank/storage, delay+reverb MIDI audio, arp
+  owner + owner bank, native joint-effects/effects-restore/delay-state/
+  reverb-state/delay/reverb-midi/arp-processor/midi-processor): 14/14 ninja edges,
+  exit 0.
+- Focused affected selection, same 63-test regex as Windows: 100% passed, 63/63,
+  81.02 s (log /tmp/fp-shape-focused-linux.log).
+- Linux Standalone target AionLooper_Standalone links; Windows Standalone
+  AionLooper_Standalone links.
+
+FOCUSED SANITIZERS (Linux Debug, ASan+UBSan+leak, build/zigz-asan, committed
+source f50144f)
+- aion_full_preset_owner_tests: rc=0, 2 PASS lines, 0 sanitizer diagnostics,
+  0 JUCE assertions (run in the same batch as the processor target; see the
+  previous checkpoints' logs).
+- aion_full_preset_processor_tests 64 and 128: rc=0, full default path; each block
+  executed the four shape edits and all six shape-save cases (6 "AUDIT shape save"
+  lines per block), 0 AddressSanitizer/LeakSanitizer/UBSan diagnostics. The
+  process-wide JUCE MessageManager leak assertion at shutdown remains explicit and
+  not suppressed; exit code is 0.
+
+WINDOWS RELEASE (this checkpoint)
+- Default Processor path (all cases incl. the save points) 2/2 in 10.8 s
+  (build/fp-save-full-after.log).
+- Focused affected selection 63/63 in 129 s
+  (build/fp-save-focused-windows.log).
+- Before fix: build/fp-save-before-save-c.log (coalesced intent replaced by the
+  older in-flight candidate), -save-d.log (hybrid save with the preset receipt
+  unread) and -save-both.log (two pending members not both saved).
+- After fix: build/fp-save-after-{64,128}.log (audio-unread 1.95197/rev3,
+  preset-unread 1.95197/rev3, worker-owned 1.95197/rev3, coalesced-waiting
+  4.72992/rev4, both-members duration 1.95197 + decay 2.56929, after-clear 0.72).
+
+REMAINING OPEN (unchanged)
+- Uncommitted full-preset admission, deferred automatic naming, admitted-but-failed
+  work, wider STOP/panic/prepare/tempo lifecycle, durable audio-completion records,
+  readiness-driven recovery, pending full-preset name/state persistence, GUI
+  selector, running-app CLI and real WebView2 at 64/128. No physical
+  MIDI/GUI/DAW/listening/PCM-parity claim. getStateInformation still runs the
+  message service (realtime-context hosts were already unsupported).
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the bounded
+  .afx file-defined letter/control/native-DSP requirement is untouched.
