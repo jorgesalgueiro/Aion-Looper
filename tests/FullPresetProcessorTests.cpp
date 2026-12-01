@@ -29,6 +29,31 @@ struct AionJointEffectsProcessorTestAccess {
  static const aion::LoopFxSettings& admittedCandidate(AionProcessor& p){return p.fullPreset.candidate;}
  static const aion::ArpOwnedSettings& admittedArp(AionProcessor& p){return p.fullPreset.arp;}
  static const aion::ArpOwnedSettings& arpCache(AionProcessor& p,unsigned track){return p.arpSettings[track];}
+ // Deferred host-state intent plumbing, read-only.
+ static juce::ValueTree savedTree(const void* data,int size){
+  auto xml=AionProcessor::getXmlFromBinary(data,size);
+  return xml!=nullptr?juce::ValueTree::fromXml(*xml):juce::ValueTree{};
+ }
+ static bool parseIntentNode(AionProcessor& p,const juce::ValueTree& tree,AionProcessor::RestoredFullPreset& out){
+  return p.parseFullPresetIntent(tree,out);
+ }
+ static const AionProcessor::RestoredFullPreset& restoredIntent(AionProcessor& p){return p.restoredFullPreset;}
+ static bool hasRestoredIntent(AionProcessor& p){return p.restoredFullPreset.present;}
+ // Bounded projection of the private intent record for free test functions.
+ struct SavedIntent {bool present=false;unsigned track=0;std::string name;double bpm=0;std::uint32_t seed=0;int voicing=0;};
+ static SavedIntent savedIntent(AionProcessor& p,const void* data,int size){
+  AionProcessor::RestoredFullPreset intent;SavedIntent out;
+  if(!p.parseFullPresetIntent(savedTree(data,size),intent))return out;
+  out.present=intent.present;out.track=intent.track;out.name=intent.name;out.bpm=intent.bpm;out.seed=intent.seed;
+  out.voicing=intent.voicing==aion::ArpVoicing::loose?1:0;
+  return out;
+ }
+ // Complete per-track settings comparison (all banks, original precision).
+ static bool tracksEqual(const aion::LoopView& a,const aion::LoopView& b){
+  return a.equalizer==b.equalizer&&a.compressor==b.compressor&&a.signalChain.text()==b.signalChain.text()
+   &&a.drives==b.drives&&a.delay==b.delay&&a.reverb==b.reverb&&a.dusk==b.dusk&&a.zigZ==b.zigZ
+   &&a.griz==b.griz&&a.arp==b.arp;
+ }
  static const aion::DelaySettings& delayCache(AionProcessor& p,unsigned track){return p.delaySettings[track];}
  static const aion::ReverbSettings& reverbCache(AionProcessor& p,unsigned track){return p.reverbSettings[track];}
  static const aion::DelayOwnedTrack& delayOwned(AionProcessor& p,unsigned track){return *p.delayOwner.track(track);}
@@ -1676,6 +1701,292 @@ static void auditCancelledPresetTempoIntent(int block,unsigned target){
           <<" status="<<after["fullPresetStatus"].toString()
           <<" audioReady="<<static_cast<bool>(after["fullPresetAudioReady"])<<'\n';
 }
+// ---------------------------------------------------------------------------
+// Pending full-preset state and deferred name intent.
+//
+// A save taken while an accepted preset is still pending must retain that
+// intent as a coherent intended-settings record: the confirmed bank rows stay
+// authoritative and the intent is admitted by the RESTORED instance as its own
+// new request. Saving intent is never a claim that audio adopted it.
+// ---------------------------------------------------------------------------
+enum class PresetSavePoint {admitted,preparing,readyUnread,adopted};
+static const char* presetSavePointName(PresetSavePoint point){
+ return point==PresetSavePoint::admitted?"admitted":point==PresetSavePoint::preparing?"preparing":
+        point==PresetSavePoint::readyUnread?"ready-unread":"adopted";
+}
+static void auditPendingPresetSave(int block,unsigned target,PresetSavePoint point){
+ const juce::String label=juce::String("AUDIT pending preset save ")+presetSavePointName(point)
+  +" target "+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ const auto prePreset=f.p->inspectAudioThread(target).track;
+ expect(f.applyPreset("Voice (Lead)"),"full preset admitted");
+ const auto request=f.request;
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ const bool expectIntent=point==PresetSavePoint::admitted||point==PresetSavePoint::preparing;
+ if(point==PresetSavePoint::preparing){
+  f.pump(); // The prepared transaction owns the target; nothing is committed yet.
+  expect(f.p->fullPresetPending(),"preparation still owns the request");
+ }
+ if(point==PresetSavePoint::readyUnread){
+  bool onAudio=false;
+  for(unsigned n=0;n<40000&&!onAudio;++n){f.pump();AionJointEffectsProcessorTestAccess::drainViews(*f.p);
+   const auto t=f.p->inspectAudioThread(target).track;onAudio=t.eqRequest==request&&t.arpRequest==request;}
+  expect(onAudio,"exact preset identity reached audio");
+  expect(f.p->fullPresetPending(),"the audio receipt is still unread before the save");
+ }
+ if(point==PresetSavePoint::adopted){
+  for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+  expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","preset adopted before the save");
+ }
+ // The save is the first message-side service after the ordering under test.
+ juce::MemoryBlock saved;f.p->getStateInformation(saved);
+ const auto tree=AionJointEffectsProcessorTestAccess::savedTree(saved.getData(),static_cast<int>(saved.getSize()));
+ expect(tree.isValid(),"the saved state decodes as XML");
+ const bool hasIntent=tree.getChildWithName("FullPresetIntent").isValid();
+ expect(hasIntent==expectIntent,"the saved intent records exactly the still-pending request state");
+ aion::ReverbSettingsOwner::Bank savedReverbs;aion::DelaySettingsOwner::Bank savedDelays;
+ expect(AionJointEffectsProcessorTestAccess::readSavedReverbs(saved.getData(),static_cast<int>(saved.getSize()),savedReverbs)
+        &&AionJointEffectsProcessorTestAccess::readSavedDelays(saved.getData(),static_cast<int>(saved.getSize()),savedDelays),
+        "the saved banks decode with the production readers");
+ const auto afterSave=f.p->inspectAudioThread(target).track;
+ if(expectIntent){
+  const auto intent=AionJointEffectsProcessorTestAccess::savedIntent(*f.p,saved.getData(),static_cast<int>(saved.getSize()));
+  expect(intent.present,"the intent node parses with the production reader");
+  expect(intent.track==target&&intent.name=="Voice (Lead)","the intent keeps the exact target and factory name");
+  expect(intent.bpm==AionJointEffectsProcessorTestAccess::admittedArp(*f.p).bpm
+         &&intent.seed==AionJointEffectsProcessorTestAccess::admittedArp(*f.p).seed
+         &&intent.voicing==(AionJointEffectsProcessorTestAccess::admittedArp(*f.p).controls.voicing==aion::ArpVoicing::loose?1:0),
+         "the intent keeps the exact compile input");
+  expect(savedReverbs[target]==prePreset.reverb&&savedDelays[target]==prePreset.delay,
+         "a pre-adoption save keeps the confirmed prior bank instead of a hybrid");
+ }else{
+  expect(savedReverbs[target]==afterSave.reverb&&savedDelays[target]==afterSave.delay,
+         "an adopted save encodes the accepted bank");
+  expect(!f.p->fullPresetPending(),"the save's service resolved the ready receipt exactly once");
+ }
+ expect(savedReverbs[other]==otherBefore.reverb&&savedDelays[other]==otherBefore.delay,
+        "the saved nonmember row is untouched");
+ // Restore the exact bytes into a fresh Processor. Loading must not claim adoption.
+ AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ auto restoredSnapshot=restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+ expect(!static_cast<bool>(restoredSnapshot["fullPresetAccepted"])&&restoredSnapshot["fullPresetStatus"].toString()!="ready",
+        "loading the state never reports the preset as adopted");
+ expect(AionJointEffectsProcessorTestAccess::hasRestoredIntent(restored)==expectIntent,
+        "only a still-pending intent is carried into the restored instance");
+ // The original instance keeps running and settles exactly once.
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ for(unsigned n=0;n<8;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(!f.p->fullPresetPending()&&f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready",
+        "the original request still settles exactly once after the save");
+ const auto originalSettled=f.p->inspectAudioThread(target).track;
+ expect(originalSettled.delay==candidate.delay&&originalSettled.reverb==candidate.reverb,
+        "the original instance keeps its committed preset audio");
+ expect(f.snap()["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()
+        =="Voice (Lead)","the original instance follows the naming rule exactly once");
+ // The restored instance reaches the same accepted state through its own request.
+ juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
+ for(unsigned n=0;n<40000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+  restoredMatch=AionJointEffectsProcessorTestAccess::tracksEqual(restored.inspectAudioThread(target).track,originalSettled);}
+ expect(restoredMatch,"the restored instance reaches the exact accepted settings");
+ const auto settledSnapshot=restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+ if(expectIntent){
+  // The saved record is intent only: it never serializes request/callback identity
+  // or an adoption claim, and the restored terminal reports its own request.
+  const auto intentNode=tree.getChildWithName("FullPresetIntent");
+  expect(!intentNode.hasProperty("request")&&!intentNode.hasProperty("callbackSerial")
+         &&!intentNode.hasProperty("accepted")&&!intentNode.hasProperty("audioReady"),
+         "the saved intent never carries audio identity or adoption evidence");
+  expect(static_cast<juce::int64>(settledSnapshot["fullPresetRequest"])==static_cast<juce::int64>(restored.fullPresetLastRequestId()),
+         "the restored terminal reports its own request, never the serialized one");
+  expect(static_cast<juce::int64>(settledSnapshot["fullPresetGeneration"])==static_cast<juce::int64>(settledSnapshot["generation"]),
+         "the restored completion is scoped to the restored generation");
+  expect(settledSnapshot["fullPresetStatus"].toString()=="ready"&&static_cast<bool>(settledSnapshot["fullPresetAccepted"]),
+         "the restored request completes ready through its own audio adoption");
+  expect(static_cast<juce::int64>(settledSnapshot["fullPresetCallbackSerial"])!=0,
+         "the restored completion carries its own matched audio evidence");
+ }
+ expect(restored.inspectAudioThread(other).track.reverb==otherBefore.reverb
+        &&restored.inspectAudioThread(other).track.delay==otherBefore.delay,"the restored nonmember track is untouched");
+ // Both instances still accept a fresh member command on the settled base.
+ expect(AionJointEffectsProcessorTestAccess::newerDelay(*f.p,f.generation,target,"mix",0.55),"the original accepts a fresh member command");
+ const int restoredGeneration=static_cast<int>(settledSnapshot["generation"]);
+ // The restored instance's own admission fence is the audio-published one; wait
+ // for it rather than assuming a settling block count.
+ unsigned restoredWait=0;
+ for(;restoredWait<40000&&!AionJointEffectsProcessorTestAccess::targetReady(restored,target);++restoredWait){
+  restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();}
+ expect(AionJointEffectsProcessorTestAccess::targetReady(restored,target),"the restored target publishes admission readiness");
+ expect(AionJointEffectsProcessorTestAccess::newerDelay(restored,restoredGeneration,target,"mix",0.55),
+        "the restored instance accepts a fresh member command");
+ std::cerr<<"AUDIT pending preset save: "<<label<<" intent="<<(expectIntent?1:0)
+          <<" originalRequest="<<request<<" restoredRequest="<<restored.fullPresetLastRequestId()<<'\n';
+}
+// Deferred automatic-name intent: the rule applies only at the restored work's own
+// exact ready completion, newer name intent wins, and a cancelled restore renames
+// nothing.
+enum class RestoredNameCase {autoName,customNameNewerEdit,cancelled};
+static const char* restoredNameCaseName(RestoredNameCase which){
+ return which==RestoredNameCase::autoName?"auto-name":which==RestoredNameCase::customNameNewerEdit?"newer-edit":"cancelled";
+}
+static void auditRestoredPresetNameIntent(int block,unsigned target,RestoredNameCase which){
+ const juce::String label=juce::String("AUDIT restored preset name ")+restoredNameCaseName(which)
+  +" target "+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const juce::String customText=juce::String::fromUTF8("Caf\xC3\xA9 Restored");
+ if(which==RestoredNameCase::customNameNewerEdit){
+  auto rename=juce::JSON::parse(R"({"operation":"renameLoop"})");
+  rename.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  rename.getDynamicObject()->setProperty("name",customText);
+  expect(static_cast<bool>(f.p->request({rename})["ok"]),"custom UTF-8 loop name accepted");
+ }
+ expect(f.applyPreset("Voice (Lead)"),"full preset admitted");
+ juce::MemoryBlock saved;f.p->getStateInformation(saved);
+ expect(AionJointEffectsProcessorTestAccess::savedTree(saved.getData(),static_cast<int>(saved.getSize()))
+         .getChildWithName("FullPresetIntent").isValid(),"the pending intent is saved");
+ expect(f.snap()["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()
+        ==(which==RestoredNameCase::customNameNewerEdit?customText:juce::String()),
+        "saving never renames the original instance");
+ AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;
+ const auto restoredName=[&]{
+  return restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")})["tracks"].getArray()
+   ->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString();
+ };
+ if(which==RestoredNameCase::customNameNewerEdit){
+  // A rename admitted before the restored completion retires the deferred name.
+  auto rename=juce::JSON::parse(R"({"operation":"renameLoop"})");
+  rename.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  rename.getDynamicObject()->setProperty("name",juce::String("Mine"));
+  expect(static_cast<bool>(restored.request({rename})["ok"]),"a newer restored rename is accepted");
+ }
+ if(which==RestoredNameCase::cancelled){
+  // The restored intent must first become a real admitted request, then STOP ALL
+  // cancels it through the production transport command.
+  bool admitted=false;
+  for(unsigned n=0;n<40000&&!admitted;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+   admitted=restored.fullPresetPending();}
+  expect(admitted,"the restored intent was admitted as its own request");
+  const auto generationBeforeStop=static_cast<int>(restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")})["generation"]);
+  expect(stopAllRequest(restored,generationBeforeStop),"STOP ALL admitted before the restored completion");
+ }
+ bool completed=false;
+ for(unsigned n=0;n<40000&&!completed;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+  completed=!restored.fullPresetPending()&&restored.fullPresetStatusText()!="idle"
+   &&(restored.fullPresetStatusText()!="queued");}
+ expect(completed,"the restored request reached a terminal");
+ const auto status=restored.fullPresetStatusText();
+ const auto nameNow=restoredName();
+ std::cerr<<"AUDIT restored preset name: "<<label<<" status="<<status<<" name='"<<nameNow<<"'\n";
+ if(which==RestoredNameCase::autoName){
+  expect(status=="ready"&&restored.fullPresetAccepted(),"the restored request completes ready");
+  expect(nameNow=="Voice (Lead)","the deferred name applies only at the restored ready completion");
+ }else if(which==RestoredNameCase::customNameNewerEdit){
+  expect(status=="ready","the restored request still completes");
+  expect(nameNow=="Mine","a newer restored rename wins over the deferred factory name");
+ }else{
+  expect(status=="cancelled","the cancelled restored request has a bounded terminal");
+  expect(!restored.fullPresetAccepted()&&nameNow.isEmpty(),"a cancelled restored request never renames the loop");
+ }
+}
+// Malformed new nodes must leave the whole previous state untouched; legacy states
+// without the node still load.
+static void auditRestoredPresetIntentValidation(int block){
+ const juce::String label=juce::String("AUDIT restored preset intent validation block ")+juce::String(block);
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,0,"binding157");
+ f.applyPreset("Electronic Pulse");
+ juce::MemoryBlock saved;f.p->getStateInformation(saved);
+ const auto original=AionJointEffectsProcessorTestAccess::savedTree(saved.getData(),static_cast<int>(saved.getSize()));
+ expect(original.getChildWithName("FullPresetIntent").isValid(),"the donor state carries an intent");
+ const auto corrupted=[&](const char* property,const juce::var& value,juce::MemoryBlock& out){
+  auto tree=original.createCopy();
+  auto child=tree.getChildWithName("FullPresetIntent");
+  if(property==nullptr)tree.removeChild(child,nullptr);else child.setProperty(property,value,nullptr);
+  juce::MemoryBlock block;
+  if(auto xml=tree.createXml())AionProcessor::copyXmlToBinary(*xml,block);
+  out=std::move(block);
+ };
+ // A donor with a distinctive committed state must survive every rejected load.
+ auto targetProcessorOwner=std::make_unique<AionProcessor>();auto& targetProcessor=*targetProcessorOwner;targetProcessor.setPlayConfigDetails(2,2,8000,block);targetProcessor.prepareToPlay(8000,block);
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+ audio.clear();targetProcessor.processBlock(audio,midi);targetProcessor.serviceOwnersForTest();
+ const int donorGeneration=static_cast<int>(
+  targetProcessor.request({juce::JSON::parse(R"({"operation":"snapshot"})")})["generation"]);
+ expect(AionJointEffectsProcessorTestAccess::newerDelay(targetProcessor,donorGeneration,0,"mix",0.35),
+        "the rejected-load donor accepts a committed Delay value");
+ for(unsigned n=0;n<4000;++n){audio.clear();targetProcessor.processBlock(audio,midi);targetProcessor.serviceOwnersForTest();
+  if(targetProcessor.inspectAudioThread(0).track.delay.values[3]==0.35)break;}
+ const auto donorBefore=targetProcessor.inspectAudioThread(0).track;
+ expect(donorBefore.delay.values[3]==0.35,"the donor committed its distinctive value");
+ const auto rejected=[&](const char* property,const juce::var& value,const char* why){
+  juce::MemoryBlock bad;corrupted(property,value,bad);
+  targetProcessor.setStateInformation(bad.getData(),static_cast<int>(bad.getSize()));
+  const auto now=targetProcessor.inspectAudioThread(0).track;
+  expect(now.delay==donorBefore.delay&&now.reverb==donorBefore.reverb
+         &&now.equalizer==donorBefore.equalizer&&now.signalChain.text()==donorBefore.signalChain.text(),why);
+  // The donor must also keep no deferred intent from the rejected load.
+  expect(!AionJointEffectsProcessorTestAccess::hasRestoredIntent(targetProcessor),
+         "a rejected load leaves no deferred intent behind");
+ };
+ rejected("format",2,"an unknown intent format rejects the whole load");
+ rejected("track",static_cast<int>(aion::LoopBank::trackCount),"an out-of-range target rejects the whole load");
+ rejected("name",juce::String(),"an empty name rejects the whole load");
+ rejected("name",juce::String("Not A Factory Preset"),"an unknown factory name rejects the whole load");
+ rejected("bpm",5.0,"an out-of-range BPM rejects the whole load");
+ rejected("seed",static_cast<juce::int64>(0),"a zero seed rejects the whole load");
+ rejected("voicing",juce::String("shout"),"an unknown voicing rejects the whole load");
+ // A legacy state without the node still loads its complete confirmed banks.
+ juce::MemoryBlock legacy;corrupted(nullptr,juce::var(),legacy);
+ auto legacyProcessorOwner=std::make_unique<AionProcessor>();auto& legacyProcessor=*legacyProcessorOwner;legacyProcessor.setPlayConfigDetails(2,2,8000,block);legacyProcessor.prepareToPlay(8000,block);
+ legacyProcessor.setStateInformation(legacy.getData(),static_cast<int>(legacy.getSize()));
+ expect(!AionJointEffectsProcessorTestAccess::hasRestoredIntent(legacyProcessor),"a legacy state carries no deferred intent");
+ juce::AudioBuffer<float> legacyAudio(2,block);juce::MidiBuffer legacyMidi;bool legacyMatch=false;
+ for(unsigned n=0;n<20000&&!legacyMatch;++n){legacyAudio.clear();legacyProcessor.processBlock(legacyAudio,legacyMidi);legacyProcessor.serviceOwnersForTest();
+  legacyMatch=AionJointEffectsProcessorTestAccess::tracksEqual(legacyProcessor.inspectAudioThread(0).track,f.p->inspectAudioThread(0).track);}
+ expect(legacyMatch,"a legacy state without the intent node still restores its confirmed banks");
+ std::cerr<<"AUDIT restored preset intent validation: "<<label<<" rejectedCases=7 legacyLoaded=1\n";
+}
+// Same-target readiness: the fence really closes after the exact ready receipt and
+// reopens later for that SAME target.
+static void auditSameTargetReadinessFence(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT same-target readiness target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ expect(f.applyPreset(),"preset admitted");
+ const auto request=f.request;
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(!f.p->fullPresetPending()&&f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the first preset completed ready");
+ const bool closed=!AionJointEffectsProcessorTestAccess::targetReady(*f.p,target);
+ const auto terminalBefore=f.snap();
+ expect(closed,"the same target's admission fence is still closed right after its ready receipt");
+ // One immediate request must be refused without changing any retained evidence.
+ const auto refused=f.p->applyFullPresetTrack(target,"Ambient Pad");
+ expect(!refused,"one immediate same-target request is refused before admission");
+ expect(!f.p->fullPresetPending(),"the refused request leaves no pending owner");
+ const auto afterRefusal=f.snap();
+ expect(static_cast<juce::int64>(afterRefusal["fullPresetRequest"])==request
+        &&afterRefusal["fullPresetStatus"].toString()=="ready"
+        &&static_cast<juce::int64>(afterRefusal["fullPresetCallbackSerial"])==static_cast<juce::int64>(terminalBefore["fullPresetCallbackSerial"]),
+        "the refusal leaves the proven terminal evidence unchanged");
+ // Observe the SAME target's fence opening, then submit exactly ONE new command.
+ unsigned waited=0;
+ expect(awaitObservedReady(f,target,waited),"the same target's fence opens after its installed work retires");
+ expect(f.applyPresetFor(target,f.generation,"Ambient Pad"),"one new same-target request is admitted after the fence opens");
+ const auto secondRequest=f.request;
+ expect(secondRequest!=request,"the reopened request has a distinct identity");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the reopened same-target request completes ready");
+ expect(f.p->inspectAudioThread(target).track.reverb==AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p).reverb,
+        "the reopened request audio holds its committed member settings");
+ std::cerr<<"AUDIT same-target readiness: "<<label<<" closed="<<(closed?1:0)<<" waitedBlocks="<<waited
+          <<" first="<<request<<" second="<<secondRequest<<'\n';
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -1797,5 +2108,21 @@ int main(int argc,char** argv){
  if(all||only=="tempo"){auditUnreadPresetTempoMaintenance(block,0);auditUnreadPresetTempoMaintenance(block,19);}
  if(all||only=="tempo"||only=="tempo-name")auditUnreadPresetTempoMaintenance(block,19,true);
  if(all||only=="tempo"||only=="tempo-cancel"){auditCancelledPresetTempoIntent(block,0);auditCancelledPresetTempoIntent(block,19);}
+ // Pending full-preset state and deferred name intent.
+ if(all||only=="savepoint"||only=="save-a")auditPendingPresetSave(block,0,PresetSavePoint::admitted);
+ if(all||only=="savepoint"||only=="save-a")auditPendingPresetSave(block,19,PresetSavePoint::admitted);
+ if(all||only=="savepoint"||only=="save-b")auditPendingPresetSave(block,0,PresetSavePoint::preparing);
+ if(all||only=="savepoint"||only=="save-b")auditPendingPresetSave(block,19,PresetSavePoint::preparing);
+ if(all||only=="savepoint"||only=="save-c")auditPendingPresetSave(block,0,PresetSavePoint::readyUnread);
+ if(all||only=="savepoint"||only=="save-c")auditPendingPresetSave(block,19,PresetSavePoint::readyUnread);
+ if(all||only=="savepoint"||only=="save-d")auditPendingPresetSave(block,0,PresetSavePoint::adopted);
+ if(all||only=="savepoint"||only=="save-d")auditPendingPresetSave(block,19,PresetSavePoint::adopted);
+ if(all||only=="name"||only=="name-auto")auditRestoredPresetNameIntent(block,0,RestoredNameCase::autoName);
+ if(all||only=="name"||only=="name-auto")auditRestoredPresetNameIntent(block,19,RestoredNameCase::autoName);
+ if(all||only=="name"||only=="name-newer")auditRestoredPresetNameIntent(block,19,RestoredNameCase::customNameNewerEdit);
+ if(all||only=="name"||only=="name-cancel")auditRestoredPresetNameIntent(block,0,RestoredNameCase::cancelled);
+ if(all||only=="intent-validation")auditRestoredPresetIntentValidation(block);
+ if(all||only=="fence"||only=="fence-0")auditSameTargetReadinessFence(block,0);
+ if(all||only=="fence"||only=="fence-19")auditSameTargetReadinessFence(block,19);
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection, newer member edits after the audio-ready commit and the STOP/MIDI-Stop/panic lifecycle\n";
 }

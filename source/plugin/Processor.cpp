@@ -442,6 +442,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveDusks(state);
     saveZigZs(state);
     saveGriz(state);
+    saveFullPresetIntent(state); // Still-valid accepted intent only; never adoption.
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
@@ -449,6 +450,10 @@ void AionProcessor::setStateInformation(const void* data, int size) {
     if (auto xml = getXmlFromBinary(data, size); xml && xml->hasTagName("AionState")) {
         auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;DuskBank restoredDusks;ZigZBank restoredZigZs;GrizBank restoredGriz;
         if(!readEqualizers(state,restoredEq)||!readCompressors(state,restoredCompressor)||!readChains(state,restoredChains)||!readArps(state,restoredArps)||!readDrives(state,restoredDrives)||!readDelays(state,restoredDelays)||!readReverbs(state,restoredReverbs)||!readDusks(state,restoredDusks)||!readZigZs(state,restoredZigZs)||!readGriz(state,restoredGriz))return;
+        // Versioned deferred intent is validated with everything else before any
+        // APVTS/mapping/effect/metadata state is mutated.
+        RestoredFullPreset restoredIntent;
+        if(!parseFullPresetIntent(state,restoredIntent))return;
         aion::MidiSettings next;const auto stored=state.getChildWithName("MidiSettings");
         if(stored.isValid()){
             const auto enabled=stored.getProperty("enabled").toString();if(enabled!="0"&&enabled!="1")return;next.enabled=enabled=="1";
@@ -477,6 +482,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             driveSettings=restoredDrives;driveRestorePending=true;drivePending.fill(0);driveClearing.fill(false);
             delaySettings=restoredDelays;delayRestorePending=delayRestoreFailed=false;pendingDelayClears.fill({});
             reverbSettings=restoredReverbs;reverbRestorePending=true;reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);
+            restoredFullPreset=restoredIntent; // Admitted later by the ordinary service as a NEW request.
             ++effectsIntent;engine.cancelArpPreparation(); // Host thread publishes cancellation only, never consumes or enqueues.
             engine.cancelDelayEdit(); // Cancel obsolete D work; the sole joint owner submits the validated bank.
             engine.cancelReverbEdit(); // Retire older B work before the sole owner submits the new load.
@@ -758,6 +764,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             if(!effectsRestore.active)engine.cancelReverbEdit();
             clearPendingReverbShapes(0,true);
         }
+        // A DEL supersedes a still-undelivered restored intent for that target; a
+        // later admission would revive obsolete pre-clear factory settings.
+        if(actionName=="clearAll")restoredFullPreset={};
+        else if(actionName=="clear"&&static_cast<unsigned>(static_cast<int>(id))==restoredFullPreset.track)restoredFullPreset={};
         if(actionName=="clearAll"||actionName=="clear")reverbCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clearAll"||actionName=="clear")duskCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         if(actionName=="clearAll"||actionName=="clear")zigZCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);

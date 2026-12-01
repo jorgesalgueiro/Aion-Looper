@@ -2,11 +2,13 @@
 #include "plugin/Processor.h"
 #include "core/FullPresetCatalog.h"
 #include <cmath>
-bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
+bool AionProcessor::admitFullPreset(unsigned track,std::string_view name,double bpm,std::uint32_t seed,aion::ArpVoicing voicing){
+ // Shared admission for a user command and for a validated host-state intent: same
+ // owner receipt, same single-track D1 transaction, same terminal/naming path.
  std::lock_guard guard(midiSettingsMutex);
  if(fullPreset.active||effectsRestore.active||track>=aion::LoopBank::trackCount||!arpOwner.bound()||latest.generation!=engine.generation())return false;
  const auto& observed=latest.tracks[track];
- const aion::FullPresetCompileInput in{latest.sync.settings.bpm,observed.arp.seed,observed.arp.voicing};
+ const aion::FullPresetCompileInput in{bpm,seed,voicing};
  const auto compiled=aion::compileFullPreset(name,in);
  if(compiled.status!=aion::FullPresetStatus::ready||nextRequest==UINT32_MAX)return false;
  aion::ArpOwnedSettings arp;arp.controls=compiled.arp;arp.bpm=in.bpm;arp.seed=in.seed;arp.fresh=false;
@@ -15,6 +17,73 @@ bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
  fullPreset={true,false,track,request,latest.generation,observed,compiled.settings,arp,std::string(name),nameSerials[track]};
  fullPresetStatus="queued";fullPresetLastRequest=request;fullPresetLastAccepted=false;
  nextRequest=request;return true;
+}
+bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
+ std::lock_guard guard(midiSettingsMutex);
+ if(fullPreset.active||track>=aion::LoopBank::trackCount||!arpOwner.bound()||latest.generation!=engine.generation())return false;
+ const auto& observed=latest.tracks[track];
+ if(!admitFullPreset(track,name,latest.sync.settings.bpm,observed.arp.seed,observed.arp.voicing))return false;
+ // A newer user command owns the target: an obsolete restored intent is dropped.
+ restoredFullPreset={};
+ return true;
+}
+void AionProcessor::serviceRestoredFullPreset(){
+ // Deferred admission of a host-state intent. Waits for the restored banks and
+ // their owners to settle, then enters the ordinary admission path so the
+ // restored instance produces its OWN request identity, generation and terminal.
+ if(!restoredFullPreset.present)return;
+ if(fullPreset.active||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending||zigZRestorePending||grizRestorePending)return;
+ if(!meterPrepared()||latest.generation!=engine.generation()||!arpOwner.bound()||arpOwner.restoring())return;
+ const auto intent=restoredFullPreset;
+ if(!admitFullPreset(intent.track,intent.name,intent.bpm,intent.seed,intent.voicing))return;
+ restoredFullPreset={}; // Consumed: the admitted request now owns the intent.
+}
+void AionProcessor::saveFullPresetIntent(juce::ValueTree& state) const {
+ // Only a still-valid ACCEPTED pending intent is persisted. A terminal,
+ // superseded, cancelled, pre-clear or rejected request never becomes an adopted
+ // factory state in the saved bytes, and the confirmed banks stay authoritative.
+ if(!fullPreset.active)return;
+ const auto track=fullPreset.track;
+ if(track>=aion::LoopBank::trackCount||fullPreset.name.empty()||fullPreset.name.size()>128)return;
+ if(latest.tracks[track].clearEpoch!=fullPreset.admission.clearEpoch)return;
+ juce::ValueTree intent("FullPresetIntent");
+ intent.setProperty("format",1,nullptr);
+ intent.setProperty("track",static_cast<int>(track),nullptr);
+ intent.setProperty("name",juce::String::fromUTF8(fullPreset.name.c_str(),static_cast<int>(fullPreset.name.size())),nullptr);
+ intent.setProperty("bpm",fullPreset.arp.bpm,nullptr);
+ intent.setProperty("seed",static_cast<juce::int64>(fullPreset.arp.seed),nullptr);
+ intent.setProperty("voicing",juce::String(fullPreset.arp.controls.voicing==aion::ArpVoicing::loose?"loose":"original"),nullptr);
+ state.appendChild(intent,nullptr);
+}
+bool AionProcessor::parseFullPresetIntent(const juce::ValueTree& state,RestoredFullPreset& output) const {
+ // Bounded versioned node, fully validated before any other state is mutated.
+ // A legacy state without the node simply has no deferred intent.
+ const auto child=state.getChildWithName("FullPresetIntent");
+ if(!child.isValid()){output={};return true;}
+ if(child.getProperty("format").toString()!="1")return false;
+ const auto trackText=child.getProperty("track").toString();
+ if(trackText.isEmpty()||trackText.length()>2||!trackText.containsOnly("0123456789"))return false;
+ const auto trackIndex=trackText.getIntValue();
+ if(trackIndex<0||trackIndex>=static_cast<int>(aion::LoopBank::trackCount))return false;
+ const auto name=child.getProperty("name").toString();
+ if(name.isEmpty()||name.length()>128)return false;
+ const auto bpmText=child.getProperty("bpm").toString();
+ if(bpmText.isEmpty()||bpmText.length()>32)return false;
+ const auto bpm=bpmText.getDoubleValue();
+ if(!std::isfinite(bpm)||bpm<30.0||bpm>300.0)return false;
+ const auto seedText=child.getProperty("seed").toString();
+ if(seedText.isEmpty()||seedText.length()>10||!seedText.containsOnly("0123456789"))return false;
+ const auto seed=static_cast<std::uint32_t>(seedText.getLargeIntValue());
+ if(seed==0)return false;
+ const auto voicingText=child.getProperty("voicing").toString();
+ if(voicingText!="original"&&voicingText!="loose")return false;
+ const auto voicing=voicingText=="loose"?aion::ArpVoicing::loose:aion::ArpVoicing::original;
+ // The record must still compile to a ready factory candidate with these exact
+ // inputs; an unknown name or unsupported entry rejects the whole load.
+ const aion::FullPresetCompileInput input{bpm,seed,voicing};
+ if(aion::compileFullPreset(name.toRawUTF8(),input).status!=aion::FullPresetStatus::ready)return false;
+ output={true,static_cast<unsigned>(trackIndex),name.toStdString(),bpm,seed,voicing};
+ return true;
 }
 bool AionProcessor::syncFullPresetMemberBase(){
  // The admitted single-track preset owns one exact audio receipt. Adopt the

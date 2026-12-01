@@ -196,6 +196,22 @@ private:
     std::string fullPresetStatus{"idle"};std::uint32_t fullPresetLastRequest=0;bool fullPresetLastAccepted=false;
     // Single bounded terminal path for every admitted full-preset outcome.
     void completeFullPreset(std::string_view status,bool accepted,bool audioReady,std::uint64_t callbackSerial);
+    // Deferred full-preset intent carried by host state. It is admitted later as a
+    // NEW request in the restored instance's current generation, so serialized
+    // request IDs, callback serials or audio evidence never become fresh proof.
+    // One fixed bounded record; it holds the exact compile input, never settings
+    // reconstructed from render floats.
+    struct RestoredFullPreset {
+        bool present=false;unsigned track=0;std::string name{};
+        double bpm=120;std::uint32_t seed=1;aion::ArpVoicing voicing=aion::ArpVoicing::original;
+    } restoredFullPreset{};
+    // Shared admission entry for a user command and a restored intent.
+    bool admitFullPreset(unsigned track,std::string_view name,double bpm,std::uint32_t seed,aion::ArpVoicing voicing);
+    // Message service: admit a restored intent once the restored banks settle.
+    void serviceRestoredFullPreset();
+    // Versioned, fully validated before any state is mutated.
+    void saveFullPresetIntent(juce::ValueTree&) const;
+    bool parseFullPresetIntent(const juce::ValueTree&,RestoredFullPreset&) const;
     // Captures the admitted preset's exact matched bank receipt while the sole Arp
     // consumer's current result still describes it. Message thread only, with
     // midiSettingsMutex held. It adds no consumer, queue or allocation.

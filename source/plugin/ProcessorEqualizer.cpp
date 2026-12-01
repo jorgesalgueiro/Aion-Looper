@@ -69,6 +69,9 @@ void AionProcessor::serviceEqualizer(){
     serviceChains();
     serviceArpTempo(true);
     serviceFullPreset();
+    // A validated host-state intent is admitted only after the restored banks and
+    // owners settle; it then produces its own request identity and terminal.
+    serviceRestoredFullPreset();
 }
 void AionProcessor::equalizerCleared(unsigned track,bool all,std::uint32_t requestId){
     std::lock_guard guard(midiSettingsMutex);

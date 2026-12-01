@@ -936,6 +936,88 @@ WebView2 and a same-target closed-readiness fence recovery remain later gates;
 `docs/MIGRATION_CURRENT.md` still carries an unrelated owner working-tree hunk and
 is left unstaged.
 
+## D2b2 pending full-preset state and deferred name intent — 1 December 2026
+
+Closes the umbrella persistence requirement ("state saving must retain accepted
+pending intent"): an accepted preset that had not been adopted yet used to be lost
+across save/reload, because only the confirmed bank rows were encoded.
+
+Saved record (versioned, bounded, fully validated before any state is mutated):
+
+- New `FullPresetIntent` ValueTree node beside the confirmed bank nodes, written
+  only while `fullPreset.active` and only when the target's clear epoch still
+  matches the admission epoch. It carries `format=1`, `track`, factory `name`,
+  and the exact compile input `bpm`/`seed`/`voicing`. It never carries a request
+  id, callback serial, accepted flag or audio evidence, so the restored work
+  cannot borrow proof of adoption.
+- `AionProcessor::parseFullPresetIntent` validates format, numeric ranges
+  (track 0..19, bpm 30..300, non-zero seed), voicing, name length, and finally
+  requires `compileFullPreset(name, input)` to still be a ready factory candidate.
+  Any failure rejects the WHOLE load before APVTS/mapping/effect/metadata state is
+  touched. A legacy state without the node loads normally and simply carries no
+  deferred intent.
+
+Restore path:
+
+- `setStateInformation` stores the validated intent in one fixed record
+  (`restoredFullPreset`) instead of admitting anything during loading.
+- `serviceRestoredFullPreset` (called at the end of the ordinary message service)
+  waits for the restored banks and owners to settle and then enters the same
+  shared admission used by a user command. The restored instance therefore gets
+  its OWN request id, current generation, owner receipt and terminal; serialized
+  identity is never reused. Loading a state never reports the preset as adopted.
+- Automatic naming stays deferred to that restored completion: the original
+  empty/"Loop "-prefix rule, custom UTF-8 preservation, newer name-serial fences
+  and the no-rename rule for failed/cancelled/stale requests are unchanged.
+  Saving never renames the original or the restored instance.
+- A DEL for the pending target (or DEL ALL) supersedes a still-undelivered
+  restored intent, so an obsolete pre-clear factory state cannot be revived. A
+  new user preset command also drops a pending restored intent, and a rejected
+  admission still leaves the previous complete state untouched.
+
+Coverage added (default 64/128 path, targets 0/19):
+
+- `auditPendingPresetSave` at four ordering points — immediately after admission,
+  while preparation owns it, after exact audio commit with the receipt unread, and
+  after adoption. Before adoption the saved confirmed rows stay the prior bank and
+  the intent is present; the two later points encode the adopted bank and no
+  intent (the save's own documented service step resolves the ready receipt, which
+  is why only a still-pending request needs the node). Each case decodes the banks
+  with the production readers, restores the exact bytes into a fresh Processor,
+  compares every bank of the target for exact equality with the original, checks
+  the restored nonmember track, proves the original instance still settles
+  exactly once (name, audio, fresh member command), and proves the restored
+  instance accepts a fresh command after ITS published readiness.
+- `auditRestoredPresetNameIntent` — auto name applied only at the restored ready
+  completion; a newer restored rename wins; a STOP ALL cancelled restored request
+  renames nothing.
+- `auditRestoredPresetIntentValidation` — seven malformed-node cases (format,
+  track, empty name, unknown name, bpm, seed, voicing) each leave a donor
+  instance's committed state entirely intact and leave no deferred intent, and a
+  legacy state without the node still restores its confirmed banks.
+- `auditSameTargetReadinessFence` — the SAME target's audio-published fence is
+  observed closed right after its own ready receipt, one immediate request is
+  refused with the retained terminal evidence unchanged, the fence is then
+  observed opening (no sleeps or fixed settling blocks), and exactly one new
+  command is admitted and completes. This closes the previously documented
+  cross-track-only readiness gap.
+
+Before-fix evidence: `build/fp-intent-before-save-{64,128}.log` and
+`build/fp-intent-before-name-64.log` (`the saved intent records exactly the
+still-pending request state`, `the pending intent is saved`) with the new write
+disabled; after-fix `build/fp-intent-after2-64-128.log` and
+`build/fp-intent-full-64.log` show every case green.
+
+Limits: Processor/owner/Engine fixtures only. No real GUI/CLI/WebView2, physical
+MIDI, DAW, device or listening evidence and no PCM/sample-rate equality claim.
+Loop names remain session metadata outside this host state blob, so the restored
+instance re-applies the naming rule to its own (empty) names rather than carrying
+the original session label; a factory-settings label is never treated as
+authority over the persisted settings. Pending automatic naming for a
+CONFIRMED preset, the GUI selector, running-app CLI and real WebView2 remain later
+gates. `docs/MIGRATION_CURRENT.md` still carries an unrelated owner working-tree
+hunk and is left unstaged.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and
