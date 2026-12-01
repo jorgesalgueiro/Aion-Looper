@@ -473,9 +473,14 @@ processor/owner/catalog/JS, `loop_fx` audit and transaction, Delay/Reverb owner,
 Arp owner/owner-bank, Delay/Reverb MIDI audio, joint effects, effects restore,
 Delay/Reverb state, Delay/Reverb MIDI processors, Arp processor, MIDI processor).
 Before the fix both 64/128 failed with `D bound=0 revision=1 audio=3` for the
-single CC and `D bound=0 revision=1 audio=5` for the burst of three.
-Native-Linux, sanitizer and Standalone results for this checkpoint are recorded
-in the `deepchat.txt` handoff.
+single CC and `D bound=0 revision=1 audio=5` for the burst of three. Native Linux
+on committed snapshot `e3f9598` runs the same 50-test selection 50/50 in 67 s and
+links the Linux Standalone; the Windows Standalone links. A Linux Debug
+ASan/UBSan/leak build runs `aion_full_preset_owner_tests` (rc=0, no diagnostics)
+and `aion_full_preset_processor_tests` at 64 and 128 (rc=0, all single-CC and
+burst cases, no AddressSanitizer/LeakSanitizer/UBSan diagnostic); the process-wide
+JUCE `Leaked objects detected: 1 instance(s) of class MessageManager` shutdown
+assertion remains and is not a product or sanitizer finding.
 
 Limits: this is still a Processor/owner regression, not real GUI/CLI/WebView2,
 physical MIDI, DAW, device or listening evidence. Reverb shape edits that require

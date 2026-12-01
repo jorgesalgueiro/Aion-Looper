@@ -1522,3 +1522,48 @@ staging, push or packages.
 NEXT
 Codex audit, then the original GUI selector, pending state/name persistence,
 running-app CLI and real WebView2 acceptance at 64/128.
+FINAL VERIFICATION ADDENDUM — DeepSeek, 2026-12-01
+Repair checkpoint: e3f9598 (baseline 0a6e25c + the retained audit hunk.
+Post-commit platform evidence for the unread MIDI member repair:
+
+NATIVE LINUX (committed snapshot e3f9598 via tools/SetupWslWorkspace.sh,
+/home/jorge/projects/Aion-Looper, Release/Ninja)
+- Built the affected targets (full-preset processor/owner/catalog, joint effects,
+  delay/reverb state, effects restore, delay processor, delay/reverb MIDI
+  processors, midi processor, arp processor, loop_fx audit + transaction,
+  delay/reverb owner, arp owner + owner bank, delay/reverb MIDI audio): 61/61
+  ninja edges, exit 0.
+- Focused selection, same 50-test regex as Windows: 100% passed, 50/50, 67.37 s
+  (log /tmp/fp-midi-focused-linux.log).
+- Linux Standalone target AionLooper_Standalone links; Windows Standalone
+  AionLooper_Standalone links
+  (build/windows/AionLooper_artefacts/Release/Standalone/Aion-Looper.exe).
+
+FOCUSED SANITIZERS (Linux Debug, ASan+UBSan+leak, build/zigz-asan, committed
+source e3f9598)
+- aion_full_preset_owner_tests: rc=0, 2 PASS lines, 0 sanitizer diagnostics,
+  0 JUCE assertions.
+- aion_full_preset_processor_tests 64 and 128: rc=0, full default path pass;
+  logs show the four single-CC cases (4 "AUDIT unread MIDI member" lines per
+  block) and both burst cases (4 "revision=5 audio=5", 2 "revision=6 audio=6" and
+  8 "revision=3 audio=3" owner lines), 0 AddressSanitizer/LeakSanitizer/UBSan
+  diagnostics. The process-wide JUCE MessageManager shutdown assertion/leaked
+  object report remains, as recorded for the previous checkpoint; it is the test
+  binary's MessageManager, not a case/product object, and the exit code is 0.
+
+WINDOWS RELEASE (this checkpoint)
+- full_preset_processor_64/128 pass; focused selection 50/50 in 109 s
+  (build/fp-midi-focused-windows.log).
+- Before fix: build/fp-midi-before-midi-64.log (D bound=0 revision=1 audio=3) and
+  build/fp-midi-before-burst-64.log (D bound=0 revision=1 audio=5).
+- After fix: build/fp-midi-ext-{64,128}.log, build/fp-midi-full-after2.log.
+
+REMAINING OPEN (unchanged)
+- Reverb shape edits requiring worker preparation, accepted-pending
+  serialization, target clear, broader STOP/panic/prepare/tempo lifecycle,
+  durable audio-completion evidence beyond the sole receipt, readiness-driven
+  retry, pending state/name persistence, GUI selector, running-app CLI and real
+  WebView2 at 64/128. Saved state while a preset receipt is still unread keeps
+  its previous behaviour. No physical MIDI/GUI/DAW/listening claim.
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the
+  bounded .afx file-defined letter/control/native-DSP requirement is untouched.
