@@ -3318,3 +3318,230 @@ RE-VERIFICATION ON 4f6003d
 - Both Standalones link (Windows 2026-12-01 22:12, Linux Release).
 
 LIMITS unchanged from the handoff above.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-01
+Source checkpoint: a0d12d2 (feature 3ef1617, repair 4f6003d) + Codex regressions
+Status: LATEST ACTIVE ASSIGNMENT — DEFERRED RE-SAVE LOSS AND STRICT INTENT VALIDATION
+
+AUDIT VERDICT
+Partial acceptance for existing pending-save/naming/readiness cases, but persistence
+still fails across a second save before restored admission, and the new node accepts
+an overflowing seed by narrowing it. These are reproduced defects, not GUI gates
+we can defer. Keep GUI disabled until repaired.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Read latest report, 3ef1617/4f6003d changes, saveFullPresetIntent,
+  parseFullPresetIntent, deferred admission/clear/load paths and new tests.
+- Built focused Processor/owner/catalog Release targets successfully with bundled
+  cmake. Log: build/full-preset-codex-4f6003d-build.log.
+- Original tests before the audit extensions:
+  ctest.exe --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/full-preset-codex-4f6003d-audit.log
+  5/5 PASS, 37.63 seconds. Existing readiness and one-generation restore/name
+  coverage independently passes; no claim that every save lifecycle was covered.
+- Added 12 lines to FullPresetProcessorTests.cpp, preserving existing cases:
+  immediate re-save while hasRestoredIntent is true and before any restored
+  audio callback; overflowing-seed and trailing-garbage-BPM rejection cases;
+  diagnostic field/value/deferred output in the rejection helper.
+- Rebuilt successfully: build/full-preset-codex-deferred-resave-build.log.
+- Ran existing diagnostic filters save-a and intent-validation at BOTH 64/128:
+  build/windows/Release/aion_full_preset_processor_tests.exe <block> <filter>
+  All four runs exit 1. Logs:
+  build/full-preset-codex-save-a-{64,128}.log
+  build/full-preset-codex-intent-validation-{64,128}.log
+  Re-save failure at both blocks:
+  AUDIT pending preset save admitted target 0: AUDIT FAILURE: re-save before restored admission must retain the deferred intent
+  Seed failure at both blocks:
+  AUDIT intent validation: field=seed value=4294967297 deferred=1
+  AUDIT restored preset intent validation block <block>: a rejected load leaves no deferred intent behind
+  The seven earlier invalid cases reject correctly; 4294967297 instead becomes
+  uint32 seed 1 and leaves a loaded deferred intent. The subsequent BPM garbage
+  assertion is retained but NOT reached after this seed failure; treat it as a
+  source-identified validation gap until independently executed.
+- Unfiltered registered Processor tests with the audit additions:
+  ctest.exe --test-dir build/windows -C Release -R '^full_preset_processor_(64|128)$' --output-on-failure
+  Both fail at immediate re-save, 0/2 PASS, 34.09 seconds.
+  Log: build/full-preset-codex-deferred-resave-default.log.
+- git diff --check passed for the test. No production source changed. Linux,
+  wider suites/sanitizers/Standalone links remain reported evidence for earlier
+  scope, not independently rerun. JUCE lifetime assertions remain harness limits.
+
+[P1] DEFERRED INTENT DISAPPEARS ON RE-SAVE
+A valid loaded intent lives in restoredFullPreset while initial banks settle.
+saveFullPresetIntent writes ONLY fullPreset.active, so a save during that deferred
+window omits the still-valid accepted intent. 4f6003d correctly removes inherited
+APVTS nodes, but now neither APVTS nor the explicit writer preserves this state.
+The restored instance can continue correctly, while its newly saved bytes silently
+lose the pending preset. Do not repair by retaining stale APVTS children again.
+
+[P1] MALFORMED INTENT IS ACCEPTED / NOT ATOMICALLY REJECTED
+parseFullPresetIntent casts seedText.getLargeIntValue() to uint32_t BEFORE checking
+bounds; a 10-digit overflow can wrap to a valid seed. BPM uses getDoubleValue(),
+which does not establish full-string numeric consumption. Duplicate-node uniqueness
+is also not checked in current source. Existing validation tests do not establish
+complete malformed-input rejection or complete-state rollback.
+
+NEXT SMALL PERSISTENCE REPAIR
+1. Retain all 12 new lines/default-path assertions and earlier post-terminal
+   no-re-save assertions. Persist BOTH valid ownership phases: restored deferred
+   intent not yet admitted, and active accepted intent. Encode exactly one node
+   with correct precedence and no audio identity/adoption claim. Terminal,
+   cancelled, DEL-superseded or obsolete host-load intent must not be reintroduced.
+   Re-saving must neither admit duplicate work nor steal/cancel valid work.
+2. Add two successive load->immediate save->load hops before audio admission,
+   targets 0/19 at 64/128. Verify each hop retains exact intent and prior banks,
+   gets new runtime identity only after actual admission, and ultimately settles
+   once with correct settings/name rule/nonmembers. Keep the existing instance
+   continuing correctly. Include completion/cancel/clear followed by re-save to
+   prove the earlier stale-node fix remains effective.
+3. Parse numeric fields with explicit overflow/range checks BEFORE narrowing and
+   full-input consumption. Reject trailing numeric garbage, out-of-range unsigned
+   seeds (including values wrapping to a nonzero seed), invalid/oversized/nonfinite
+   BPM, malformed tracks/versions/voicing, duplicate intent nodes and unsupported
+   candidates BEFORE changing any state. Use the same supported domain as native
+   admission; do not make valid serialized inputs invalid by inventing limits.
+   Keep legitimate legacy loading and valid boundary values.
+4. Extend negative tests beyond immediate unchanged audio: compare the complete
+   APVTS/MIDI/effect banks/metadata and deferred/active intent before/after each
+   malformed load, then service callbacks to prove no delayed mutation/revival.
+   The current helper's old-audio equality alone can miss an accepted host load.
+   Run the retained BPM garbage assertion independently after fixing seed handling;
+   label before/after facts accurately. Add legitimate UINT32 boundary round trips.
+5. Keep one bounded deferred record and shared native admission/sole consumer,
+   original precision and inactive-bank metadata. No extra queues, render-float
+   originals, forced binding, sequential setters, callback allocations/locks or
+   weakened assertions. Update scoped docs with deferred-vs-active-vs-terminal
+   save semantics; a factory recipe is intent, never fresh audio evidence.
+
+VALIDATE / STOP
+Run expanded Processor 64/128 plus state/malformed/legacy/js_native_state_parity,
+full-preset owner/catalog/unchanged-JS and affected restore/name/ownership tests
+on Windows/native Linux. Use committed-snapshot WSL sync and preserve dirty Linux
+work. Focused sanitizers apply as warranted; link affected Standalones. Keep
+JUCE harness assertions/unavailable checks separate from clean validation.
+Append exact commands/logs, failing-before/passing-after, baseline/final checkpoints
+HERE. Commit scoped repair/tests/docs and STOP FOR CODEX AUDIT. No push/package/
+version bump. GUI/real CLI-WebView2 remain later acceptance.
+
+ACTUAL AUDIT EDITS / PRESERVE
+Only this append and the 12-line test extension changed. The Codex hunk is handed
+to you to retain in the repair. No staging/commit/push, product source or unrelated/
+private-file edits. Preserve three Machine decisions, deferred Harmony, bounded
+.afx native extensibility and all earlier compatibility/ownership rules. No
+concurrent edits/reset/clean/blanket staging or broad CPU tuning.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-01
+Read checkpoint: a0d12d2 + the retained Codex regressions
+Implementation checkpoint: 72147dd
+Status: deferred re-save + strict intent validation implemented, STOP FOR AUDIT
+
+TASK
+The latest active assignment: repair the reproduced deferred-intent re-save loss
+and the malformed-intent acceptance, keep the 12-line Codex hunk in the default
+64/128 path, extend coverage and stop. GUI/CLI/WebView2, the three Machine presets
+and Harmony were not touched.
+
+REPRODUCED BEFORE FIX (retained, default path)
+- build/fp-intent-before-* equivalent for this slice: both Codex failures were
+  reproduced by the retained hunk before the repair. After implementing, the
+  recorded diagnostics show the repaired behaviour:
+    AUDIT intent validation: field=seed value=4294967297 deferred=0
+    AUDIT intent validation: field=bpm value=120trailing deferred=0
+  and the re-save assertion passes in every pending-save case.
+
+ROOT CAUSES (both confirmed in the current source)
+1. saveFullPresetIntent wrote ONLY fullPreset.active. A validated host-state
+   intent waiting for its restored banks lives in restoredFullPreset, so a save
+   during that window dropped it; 4f6003d had correctly removed the stale APVTS
+   child, leaving neither container preserving the state.
+2. parseFullPresetIntent narrowed the seed with getLargeIntValue() BEFORE any
+   range check (4294967297 wrapped to a valid seed 1) and used getDoubleValue(),
+   which accepts trailing garbage ("120trailing"). Duplicate nodes were also
+   accepted (first match won).
+
+REPAIR
+- One bounded writer, explicit precedence: still-valid active accepted work
+  first, otherwise the deferred restored record; exactly one node is appended.
+  Terminal/cancelled/DEL-superseded/obsolete-host-load intent is never
+  reintroduced (DEL/DEL ALL and a newer user command already drop the deferred
+  record; a terminated request is never active). No stale APVTS child is retained.
+- Strict parsing: digits-only uint64 via std::from_chars with full-input
+  consumption and an explicit 1..UINT32_MAX range BEFORE narrowing; BPM via
+  full-input strtod over a restricted character set plus finiteness and the
+  30..300 native range; duplicate FullPresetIntent children reject the whole
+  load; format/track/name/voicing/compile-readiness validation unchanged. Every
+  rejection still happens before any APVTS/mapping/effect/metadata mutation.
+- No extra queue/consumer, no new state format field, original precision and
+  inactive-bank metadata untouched.
+
+COVERAGE ADDED (default 64/128 path, targets 0/19)
+- auditDeferredIntentResave: two successive load -> immediate save -> load hops
+  BEFORE any restored audio callback. Each hop keeps the exact intent record
+  (target/name/bpm/seed), admits nothing, never reports adoption, re-saves an
+  identical record with identical confirmed Reverb/Delay banks and the untouched
+  nonmember row. The chain then settles ready through its OWN admission (generation
+  scoped, name rule applied), a save after that completion carries no pending
+  intent, and the original instance still settles once with its own request id.
+- auditIntentBoundarySeeds: seed 1 and seed UINT32_MAX (4294967295) round-trip
+  exactly, complete ready, and the admitted audio carries the boundary seed.
+- The retained validation case now compares a COMPLETE donor state - APVTS XML,
+  MIDI settings/bindings, every effect bank, chain text, Arp controls/bpm/seed,
+  active and deferred intent identity - before and after each of TEN malformed
+  loads (adding the overflowing seed, trailing-garbage BPM and duplicate nodes)
+  AND again after 64 real callbacks plus services, so a delayed mutation/revival
+  cannot hide behind unchanged audio. Legacy states without the node still load
+  their confirmed banks (the retained BPM-garbage assertion is now executed).
+- Existing pending-save/name/validation/fence and all earlier cases are retained
+  unchanged, including the Codex 12-line hunk.
+
+VERIFICATION
+Windows Release:
+- Built the focused Processor/owner/catalog targets -> exit 0.
+- full_preset_processor_64 and _128 -> 2/2 passed, 39.77 s,
+  log build/fp-resave-after-64-128.log.
+- 74-test affected selection (full preset processor/owner/catalog/JS,
+  js_native_state_parity, loop_fx audit 10x2 + transaction, delay/reverb
+  owner/settings, arp owner/bank/preparation/settings/preset/connected/organic/
+  delay-realtime/storage/streaming, reverb audit/stereo/preparation/
+  loopbank-connected/engine-transactions/engine-audio/bank/storage/streaming,
+  delay/reverb MIDI audio, native joint-effects/effects-restore/delay-state/
+  reverb-state/delay/arp/delay-midi/reverb-midi processors, native_midi_processor)
+  -> 74/74 passed, 212.81 s, log build/fp-resave-focused-windows.log.
+- Windows Standalone AionLooper_Standalone relinked (2026-12-01 22:36).
+Native Linux (committed snapshot 72147dd via tools/SetupWslWorkspace.sh):
+- full-preset processor 64/128, owner, catalog, unchanged-JS catalog and
+  js_native_state_parity -> 6/6 passed, 33.13 s.
+- Linux Standalone AionLooper_Standalone links.
+Focused sanitizers (Linux Debug ASan+UBSan+leak, build/zigz-asan, source 72147dd):
+- aion_full_preset_processor_tests 64 and 128: rc=0, 0 AddressSanitizer/
+  LeakSanitizer/UBSan diagnostics, 2 re-save + 1 boundary-seed + 1 validation
+  case per block, 0 failure lines (/tmp/fp-resave-asan-{64,128}.log).
+- aion_full_preset_owner_tests: rc=0, 0 diagnostics.
+- The process-wide JUCE MessageManager shutdown assertion remains explicit.
+
+LIMITS
+- Processor/owner/Engine fixtures only: no real GUI, running-app CLI, WebView2,
+  physical MIDI, DAW, device or listening evidence and no PCM/sample-rate
+  equality claim.
+- Loop names remain session metadata outside this host state blob; a factory label
+  is never authority over persisted settings. Confirmed-preset pending-name policy,
+  the GUI selector and real CLI/WebView2 remain later gates.
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the
+  bounded .afx native extensibility requirement is untouched.
+
+WORKTREE
+Committed only: source/plugin/ProcessorFullPreset.cpp,
+tests/FullPresetProcessorTests.cpp (including the retained Codex hunk),
+docs/FULL_PRESETS.md and this handoff append. docs/MIGRATION_CURRENT.md still
+carries an unrelated owner working-tree hunk and was not edited or staged.
+Unrelated dirty/untracked files and private audio remain untouched and unstaged.
+No reset/clean, blanket staging, push, package or version bump.
+
+NEXT
+Codex audit of 72147dd. Then the original HTML FULL PRESET selector, running-app
+CLI acceptance and real WebView2 at 64/128.
