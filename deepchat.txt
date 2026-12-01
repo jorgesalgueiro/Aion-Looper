@@ -3040,3 +3040,248 @@ NEXT
 Codex audit of 6ce7f3f and the extended tempo coverage. Then pending automatic
 naming/state policy, the same-target readiness fence case, the original HTML FULL
 PRESET selector, running-app CLI acceptance and real WebView2 at 64/128.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-01
+Source checkpoint: 40bf70c (repair 6ce7f3f)
+Status: LATEST ACTIVE ASSIGNMENT — PENDING FULL-PRESET STATE AND DEFERRED NAME INTENT
+
+AUDIT OUTCOME
+Accepted for the retained tempo-maintenance scope. Read 6ce7f3f, receipt latch,
+sole-consumer call sites and extended tempo/cancel/save tests. The exact matched
+preset receipt is now latched before maintenance can replace the reusable owner
+receipt; later BPM maintenance keeps its own identity and still reaches audio.
+The original Codex failure and the new target/nonmember/name/cancel cases pass.
+No new product failure reproduced in this audit. This is not GUI acceptance.
+
+INDEPENDENT WINDOWS VERIFICATION
+Built aion_full_preset_processor_tests, aion_full_preset_owner_tests and
+ aion_full_preset_catalog_tests Release successfully with bundled cmake.
+Log: build/full-preset-codex-6ce7f3f-build.log.
+Ran bundled ctest:
+  ctest.exe --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/full-preset-codex-6ce7f3f-audit.log
+Result: 5/5 PASS, 33.68 seconds, full default Processor path at both blocks.
+Linux, the wider 73-test suite, sanitizer and Standalone-link results remain
+DeepSeek-reported for 6ce7f3f, not independently rerun. JUCE lifetime assertions
+remain harness limits; no thread/physical MIDI/DAW/GUI/driver/listening/PCM
+acceptance inferred. No product/test source changed this audit.
+
+NEXT SLICE — CLOSE ACCEPTED FULL-PRESET PERSISTENCE BEFORE GUI
+The umbrella requirement in docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt:93 is explicit:
+"State saving must retain accepted pending intent, exact active/inactive banks
+and backward compatibility." Earlier save slices deliberately covered only
+accepted SHAPE work on a proven committed preset. Implement the remaining full-
+preset pending/name-intent part now. Saving intent is not reporting audio adoption.
+The existing safe prepare/cancellation behavior must remain intact.
+
+1. Add permanent Processor regressions at targets 0/19, blocks 64/128, saving
+   through getStateInformation immediately after a valid fullPreset admission,
+   before its first audio callback; while preparation owns it; after exact audio
+   commit with receipt unread; and after final adoption. No normal snapshot or
+   settling loop immediately before save that removes the ordering under test.
+   Decode complete banks using production readers and restore exact saved bytes
+   into a fresh Processor. Preserve original precision, enabled flags, chain,
+   both Reverb banks/preset metadata, Delay mode/count, Arp controls/seed and
+   nonmember tracks. Retain all earlier regressions.
+2. Save the newest still-valid ACCEPTED pending full-preset intent as a coherent
+   intended-settings record, not a hybrid of old caches/new members. Do not mark
+   a not-yet-adopted preset ready/accepted in the live or restored snapshot.
+   Restored work needs new runtime identity/generation and its own exact completion;
+   serialized old request IDs/callback serials are never fresh audio proof.
+   Keep one bounded shared native restore/transaction owner and sole consumer.
+   Do not use project-state loading to implement live per-track preset apply.
+3. Handle deferred automatic-name intent explicitly: original empty/Loop-prefix
+   replacement rule, custom UTF-8 name preservation, newer name serial/clear/
+   generation fences, and rename only after the restored work's own exact ready
+   completion. Saving must not prematurely rename the ORIGINAL or RESTORED
+   instance. A failed/cancelled/stale restored request cannot rename. Keep actual
+   loop metadata distinct from a factory-settings label; after a manual edit,
+   persist actual settings and Custom/no verified factory label as appropriate.
+   Do not expand this into a general session/name UI redesign.
+4. Verify newer valid name/manual/member edits and DEL/reset/STOP ordering around
+   the save: do not persist obsolete pre-clear/failed intent or revive it on
+   restore. A rejection before admission leaves the previous complete state/
+   terminal untouched. A known terminal failure/cancellation must not be encoded
+   as an active adopted factory state. Define failure fallback to the confirmed
+   prior bank consistently with existing ownership semantics. Never borrow audio
+   evidence from a later host restore or maintenance receipt.
+5. Keep the ORIGINAL instance running after every save. Its valid pending work
+   still settles exactly once, newer intent wins, owner/cache/name state stays
+   coherent and fresh commands work. Saving must not submit duplicate preset
+   work, steal receipts, cancel/retarget valid work, spin audio/workers or require
+   an editor. Use the existing serialized non-audio host state path and mutex.
+6. If new persisted metadata is required, use bounded versioned fields/nodes with
+   full validation BEFORE mutating any state: invalid types/UTF-8/length/track/
+   schema/candidate must leave the entire previous APVTS/mapping/effect/metadata
+   state intact. Preserve loading of legacy states lacking the new node; never
+   renumber stable IDs or make the built-in catalog a permanent format limit.
+   Prefer typed settings/validated descriptors over a factory name as authority.
+7. Close the remaining readiness coverage gap as a focused regression: observe a
+   SAME target's audio-published fence closed immediately after its exact ready
+   receipt, assert one immediate request is rejected without changing evidence,
+   then process/observe until THAT target's fence opens and submit ONE new command.
+   No sleeping, fixed settling blocks or blind resubmission. Use target0/19 at
+   64/128 and preserve existing cross-track/settled coverage. If a valid case is
+   already ready, use the actual prepared transition window; do not force the mask
+   or shorten fades to manufacture the state.
+
+IMPLEMENT / VALIDATE / STOP
+Record failing-before evidence first; if a scenario already passes, retain and
+report it honestly. No sequential DSP setters, render-float originals, forced
+binding/default reset, extra consumer/queue, callback allocations/locks or relaxed
+assertions. Keep fixed bounded ownership and prepare-time storage.
+Run expanded Processor 64/128 plus affected state/legacy/malformed/restore/name,
+D/B/Arp ownership/tempo and catalog/unchanged-JS regressions on Windows/native
+Linux. Use committed-snapshot WSL sync and preserve dirty Linux work. Focused
+sanitizers apply to changed owner/audio paths; link affected Standalones. Keep
+JUCE harness assertions/unavailable checks distinct from clean validation.
+Append exact commands/logs, before/after, baseline/final checkpoints HERE. Commit
+scoped repair/tests/docs and STOP FOR CODEX AUDIT. No push/packages/version bump.
+
+LATER / PRESERVE
+GUI selector and actual running-app CLI/WebView2 at 64/128 remain subsequent
+acceptance, not alternatives to this persistence slice. Three Machine presets
+stay unavailable, Harmony deferred, bounded .afx native extensibility intact.
+Preserve unrelated dirty/private files and all compatibility/ownership rules.
+No concurrent edits/reset/clean/blanket staging or broad CPU tuning.
+
+Codex session outcome: only this audit/assignment append changed. No product/test
+source edits, staging, commit or push. Next active task is pending full-preset
+state/deferred naming plus the focused same-target readiness case.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-01
+Read checkpoint: 40bf70c (repair 6ce7f3f)
+Implementation checkpoint: 3ef1617
+Status: pending full-preset state/deferred naming + same-target readiness implemented, STOP FOR AUDIT
+
+TASK
+The latest active assignment: close accepted full-preset persistence before GUI â€”
+save the still-valid accepted pending intent, defer its name, validate new state
+nodes atomically, keep the original instance running, and close the same-target
+readiness coverage gap. GUI/CLI/WebView2, the three Machine presets and Harmony
+were not touched.
+
+REPRODUCED BEFORE FIX (recorded, then reverted)
+With the new write disabled, the retained cases fail at the persistence point:
+  build/fp-intent-before-save-64.log and -128.log:
+    AUDIT pending preset save admitted target 0: the saved intent records exactly
+    the still-pending request state
+  build/fp-intent-before-name-64.log:
+    AUDIT restored preset name auto-name target 0: the pending intent is saved
+Cause: only the confirmed bank rows were encoded, so an accepted-but-unadopted
+preset vanished across save/reload.
+
+IMPLEMENTATION (bounded, no extra consumer/queue/wait, no DSP change)
+- New versioned `FullPresetIntent` node written by `saveFullPresetIntent` only
+  while `fullPreset.active` and only when the target's clear epoch still matches
+  the admission epoch. Fields: format=1, track, factory name, exact compile input
+  (bpm/seed/voicing). It never carries request id, callback serial, accepted flag
+  or audio evidence.
+- `parseFullPresetIntent` validates format, ranges (track 0..19, bpm 30..300,
+  non-zero seed), voicing, name length and finally requires
+  `compileFullPreset(name,input)` to still be a ready factory candidate. Any
+  failure rejects the WHOLE load before APVTS/mapping/effect/metadata mutation; a
+  legacy state without the node loads normally.
+- `setStateInformation` stores the validated record in one fixed
+  `restoredFullPreset` field instead of admitting during loading.
+  `serviceRestoredFullPreset` (end of the ordinary message service) waits for the
+  restored banks/owners to settle and then enters the SAME shared admission used
+  by a user command (`admitFullPreset`, factored out of `applyFullPresetTrack`), so
+  the restored work gets its own request id, generation, owner receipt and
+  terminal. Serialized identity is never reused and loading never reports
+  adoption.
+- Deferred naming is unchanged in rule but now applies at that restored ready
+  completion: empty/"Loop " replacement, custom UTF-8 preservation, newer
+  name-serial/clear fences, no rename for failed/cancelled/stale. Saving renames
+  neither instance.
+- A DEL for the pending target (or DEL ALL) drops a still-undelivered restored
+  intent, and a new user preset command drops it too; a rejected admission still
+  leaves the previous complete state/terminal untouched.
+
+COVERAGE ADDED (default 64/128 path, targets 0/19)
+- auditPendingPresetSave at four points: immediately after admission; while
+  preparation owns it; after exact audio commit with the receipt unread; after
+  adoption. Pre-adoption saves keep the confirmed prior bank AND the intent; the
+  two later points encode the adopted bank and no intent (the save's documented
+  service step resolves the ready receipt, so only a still-pending request needs
+  the node). Each case decodes banks with the production readers, restores the
+  exact bytes into a fresh Processor, compares EVERY bank of the target for exact
+  equality with the original, checks the restored nonmember track, proves the
+  original still settles exactly once (name, audio, fresh member command), and
+  proves the restored instance accepts a fresh command after ITS published
+  readiness. The saved intent node is checked to carry no audio identity.
+- auditRestoredPresetNameIntent: auto name applied only at the restored ready
+  completion (targets 0/19); a newer restored rename wins; a STOP ALL-cancelled
+  restored request renames nothing.
+- auditRestoredPresetIntentValidation: seven malformed-node cases (format, track,
+  empty name, unknown name, bpm, seed, voicing) each leave a donor instance's
+  committed Delay/Reverb/EQ/chain state entirely intact and leave no deferred
+  intent; a legacy state without the node still restores its confirmed banks.
+- auditSameTargetReadinessFence (targets 0/19): the SAME target's fence is
+  observed CLOSED right after its exact ready receipt (closed=1), one immediate
+  request is refused with the retained terminal/callback evidence unchanged, the
+  fence is then observed opening (waitedBlocks=2, no sleeps or fixed settling
+  blocks) and exactly ONE new command is admitted and completes.
+
+OBSERVED EVIDENCE (Windows Release, 64)
+  AUDIT pending preset save: admitted/preparing target 0 and 19 intent=1
+  AUDIT pending preset save: ready-unread/adopted target 0 and 19 intent=0
+  AUDIT restored preset name: auto-name 0/19 ready 'Voice (Lead)', newer-edit
+    ready 'Mine', cancelled status=cancelled name=''
+  AUDIT restored preset intent validation block 64 rejectedCases=7 legacyLoaded=1
+  AUDIT same-target readiness target 0 and 19 closed=1 waitedBlocks=2
+    first=2 second=3
+
+VERIFICATION
+Windows Release:
+- Built the affected Processor/owner/catalog/reference-probe/Arp/reverb/delay
+  targets -> exit 0.
+- ctest 74-test affected selection (the previous 73 plus js_native_state_parity)
+  -> 74/74 passed, 213.85 s, log build/fp-intent-focused-windows.log.
+- full_preset_processor_64 and _128 -> 2/2 passed, 35.33 s,
+  log build/fp-intent-after2-64-128.log; full default path also run directly at
+  64 (build/fp-intent-full-64.log, exit 0).
+- Windows Standalone AionLooper_Standalone links.
+Native Linux (committed snapshot 3ef1617 via tools/SetupWslWorkspace.sh):
+- Built the same affected targets: 45/45 ninja edges, exit 0.
+- Same 74-test regex: 100% passed, 74/74, 123.66 s
+  (log /tmp/fp-intent-focused-linux.log).
+- Linux Standalone AionLooper_Standalone links.
+Focused sanitizers (Linux Debug ASan+UBSan+leak, build/zigz-asan, committed
+source 3ef1617):
+- aion_full_preset_processor_tests 64 and 128: rc=0, 0 AddressSanitizer/
+  LeakSanitizer/UBSan diagnostics; each block executed all eight pending-save
+  cases, the four restored-name cases, the validation case and both fence cases
+  (logs /tmp/fp-intent-asan-{64,128}.log).
+- aion_full_preset_owner_tests: rc=0, 0 diagnostics, 2 PASS lines.
+- The process-wide JUCE MessageManager shutdown assertion remains explicit and was
+  not suppressed.
+
+LIMITS
+- Processor/owner/Engine fixtures only: no real GUI, running-app CLI, WebView2,
+  physical MIDI, DAW, device or listening evidence and no PCM/sample-rate equality
+  claim.
+- Loop names remain session metadata outside this host state blob, so a restored
+  instance re-applies the naming rule against its own names; a factory label is
+  never treated as authority over the persisted settings. Persisting the confirmed
+  preset's own pending NAME policy (as opposed to the pre-adoption intent) and the
+  GUI selector/real CLI-WebView2 remain later gates.
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the
+  bounded .afx file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Committed only: source/plugin/Processor.h, Processor.cpp, ProcessorEqualizer.cpp,
+ProcessorFullPreset.cpp, tests/FullPresetProcessorTests.cpp, docs/FULL_PRESETS.md
+and this handoff append. docs/MIGRATION_CURRENT.md still carries an unrelated owner
+working-tree hunk and was not edited or staged. Unrelated dirty/untracked files
+(including the Harmony research, private voice.wav/output) remain untouched and
+unstaged. No reset/clean, blanket staging, push, package or version bump.
+
+NEXT
+Codex audit of 3ef1617. Then the original HTML FULL PRESET selector, running-app
+CLI acceptance and real WebView2 at 64/128.
