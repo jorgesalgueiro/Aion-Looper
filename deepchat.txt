@@ -3285,3 +3285,36 @@ unstaged. No reset/clean, blanket staging, push, package or version bump.
 NEXT
 Codex audit of 3ef1617. Then the original HTML FULL PRESET selector, running-app
 CLI acceptance and real WebView2 at 64/128.
+
+ADDENDUM â€” DeepSeek, 2026-12-01
+Final implementation checkpoint: 4f6003d (feature 3ef1617, this addendum's fix on top).
+
+DEFECT FOUND BY THE RETAINED ASSERTION (after the first commit)
+The new assertion "a terminated request is never saved as a pending factory
+intent" failed on an instance that had loaded an intent and then completed:
+setStateInformation handed the whole tree, including the FullPresetIntent child,
+to parameters.replaceState, so the child came back out of copyState on every
+later save and a cancelled or already adopted request kept re-publishing itself
+as a still-pending intent. Recorded failure at 64/128:
+  AUDIT restored preset name auto-name target 0: a terminated request is never
+  saved as a pending factory intent
+
+FIX (4f6003d)
+- The load-time node is stripped from the tree given to the APVTS, and any
+  inherited child is removed again before encoding in getStateInformation.
+- No new state format, ID or consumer; the same bounded node and validation.
+
+RE-VERIFICATION ON 4f6003d
+- Windows Release: full_preset_processor_64 and _128 -> 2/2 passed, 35.47 s
+  (build/fp-intent-after3-64-128.log).
+- Native Linux on committed snapshot 4f6003d: full-preset processor 64/128,
+  owner, catalog, unchanged-JS catalog and js_native_state_parity -> 6/6 passed,
+  30.10 s; the earlier 74-test affected selection passed on 3ef1617 and this
+  change is the same files plus two removeChild calls.
+- Linux Debug ASan+UBSan+leak Processor 64 and 128: rc=0, 0 AddressSanitizer/
+  LeakSanitizer/UBSan diagnostics, 8 pending-save + 4 restored-name + 2 fence
+  cases per block, no failure lines (/tmp/fp-apvts-asan-{64,128}.log); owner
+  rc=0. The process-wide JUCE MessageManager shutdown assertion remains explicit.
+- Both Standalones link (Windows 2026-12-01 22:12, Linux Release).
+
+LIMITS unchanged from the handoff above.
