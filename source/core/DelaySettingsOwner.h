@@ -34,6 +34,14 @@ public:
                            const LoopBank::DelayEpochs&,const LoopBank::DelayEpochs&) noexcept;
  bool canAcceptTrackRestore(const EngineView&,unsigned,const DelaySettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) const noexcept;
  bool acceptTrackRestore(const EngineView&,unsigned,const DelaySettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) noexcept;
+ // Preset reconciliation only, never an ordinary edit path. Adopt the matched
+ // receipt's exact original values as this member's base when the published view
+ // is already ahead because queued member MIDI reached audio first. Refuses a
+ // clear, a stale/uncommitted member, an owned pending command and any record
+ // that is not still older than the preset commit; the bounded member MIDI
+ // replay then has to prove every remaining revision. canAcceptTrackRestore
+ // itself stays strict.
+ bool adoptPresetTrack(const EngineView&,unsigned,const DelaySettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) noexcept;
  void cancel(unsigned track=LoopBank::trackCount) noexcept;
  bool bound() const noexcept{return attached&&generation==engine.generation();}
  bool restoring() const noexcept{return bank.active;}

@@ -255,6 +255,164 @@ static void auditMemberEditWhilePending(int block,unsigned target){
         "fresh member edit applied on the committed preset base");
  expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p,target),"member owners stay coherent after recovery");
 }
+// Unlike the handler seam, a real CC reaches audio before any message-side
+// syncFullPresetMemberBase call. Keep its receipt unread until snapshot service.
+static void auditUnreadMidiMember(int block,unsigned target,bool reverbCase){
+ auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(4096);
+ const auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+ const auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+ pump();(void)snap();
+ // Configure a real persisted mapping using the same schema as native MIDI tests.
+ juce::MemoryBlock state;p->getStateInformation(state);
+ auto xml=p->getXmlFromBinary(state.getData(),static_cast<int>(state.getSize()));
+ auto* mapping=xml->getChildByName("MidiSettings");check(mapping!=nullptr,"MIDI audit settings exist");
+ mapping->setAttribute("enabled",1);mapping->setAttribute("eqTrack",static_cast<int>(target));
+ mapping->setAttribute(reverbCase?"binding153":"binding150",static_cast<int>(aion::midiBinding(2,20)));
+ p->copyXmlToBinary(*xml,state);p->setStateInformation(state.getData(),static_cast<int>(state.getSize()));
+ bool ready=false;juce::var snapshot;
+ for(unsigned n=0;n<2000&&!ready;++n){pump();snapshot=snap();const auto row=snapshot["tracks"][static_cast<int>(target)];
+  ready=static_cast<bool>(row["delayReady"])&&static_cast<bool>(row["reverbReady"]);}
+ check(ready,"MIDI audit configured owners ready");
+ // Independent nonmember track and a custom UTF-8 target name, both set through
+ // production commands before the preset is admitted (never around the CC).
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=p->inspectAudioThread(other).track;
+ const juce::String customName=juce::JSON::parse(R"json("Mid\u00e9 UDI")json").toString();
+ {auto rename=juce::JSON::parse(R"({"operation":"renameLoop"})");
+  rename.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  rename.getDynamicObject()->setProperty("name",customName);
+  check(static_cast<bool>(p->request({rename})["ok"]),"MIDI audit custom name accepted");}
+ const int generation=static_cast<int>(snapshot["generation"]);
+ auto apply=juce::JSON::parse(R"json({"operation":"fullPreset","action":"apply","name":"Voice (Lead)"})json");
+ apply.getDynamicObject()->setProperty("track",static_cast<int>(target));apply.getDynamicObject()->setProperty("generation",generation);
+ const auto reply=p->request({apply});check(static_cast<bool>(reply["ok"]),"MIDI audit preset admitted");
+ const auto request=static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));
+ bool adopted=false;
+ for(unsigned n=0;n<40000&&!adopted;++n){pump();AionJointEffectsProcessorTestAccess::drainViews(*p);const auto t=p->inspectAudioThread(target).track;
+  adopted=t.eqRequest==request&&t.arpRequest==request&&!t.delayTransitioning&&!t.reverbTransitioning;}
+ check(adopted&&p->fullPresetPending(),"MIDI audit audio ready with preset receipt unread");
+ const auto before=p->inspectAudioThread(target).track;
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,127),17);pump();
+ const auto after=p->inspectAudioThread(target).track;
+ check(reverbCase?(after.reverb.values[0]==aion::reverbMidiValue(0,127)&&after.reverbSettingsRevision==before.reverbSettingsRevision+1)
+                 :(after.delay.values[3]==aion::delayMidiValue(3,127)&&after.delaySettingsRevision==before.delaySettingsRevision+1),
+       "MIDI audit real CC changed audio before message adoption");
+ snapshot=snap();
+ std::cerr<<"AUDIT unread MIDI member: target="<<target<<" member="<<(reverbCase?"B":"D")
+          <<" status="<<snapshot["fullPresetStatus"].toString()<<'\n';
+ check(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p,target),
+       "AUDIT FAILURE: unread MIDI member receipt must reconcile from the committed preset base");
+ // Truthful terminal identity plus exact changed/counterpart/cache/name state.
+ const juce::String label=juce::String("AUDIT unread MIDI member target ")+juce::String(static_cast<int>(target))+(reverbCase?" reverb":" delay");
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ expect(!static_cast<bool>(snapshot["fullPresetPending"]),"terminal record is not pending");
+ expect(!static_cast<bool>(snapshot["fullPresetAccepted"]),"superseded preset is not reported as adopted");
+ expect(static_cast<juce::int64>(snapshot["fullPresetRequest"])==request,"terminal keeps the admitted request identity");
+ expect(static_cast<int>(snapshot["fullPresetTarget"])==static_cast<int>(target),"terminal keeps the admitted target");
+ expect(static_cast<juce::int64>(snapshot["fullPresetGeneration"])==generation,"terminal keeps the admitted generation");
+ expect(snapshot["fullPresetStatus"].toString()=="superseded","newer member MIDI terminates the older preset as superseded");
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*p);
+ auto expectedDelay=candidate.delay;auto expectedReverb=candidate.reverb;
+ if(reverbCase)expect(aion::setReverbControl(expectedReverb,0,aion::reverbMidiValue(0,127)),"reverb expectation");
+ else expect(aion::setDelayControl(expectedDelay,3,aion::delayMidiValue(3,127)),"delay expectation");
+ const auto finalAudio=p->inspectAudioThread(target).track;
+ expect(finalAudio.delay==expectedDelay&&finalAudio.reverb==expectedReverb,"changed member sits on the committed preset base");
+ expect(reverbCase?finalAudio.reverbSettingsRevision==before.reverbSettingsRevision+1:finalAudio.delaySettingsRevision==before.delaySettingsRevision+1,
+        "changed member advanced exactly one revision");
+ expect(reverbCase?finalAudio.delaySettingsRevision==before.delaySettingsRevision:finalAudio.reverbSettingsRevision==before.reverbSettingsRevision,
+        "untouched counterpart revision is retained");
+ expect(AionJointEffectsProcessorTestAccess::delayCache(*p,target)==finalAudio.delay&&AionJointEffectsProcessorTestAccess::reverbCache(*p,target)==finalAudio.reverb,
+        "Processor member caches match audio");
+ expect(AionJointEffectsProcessorTestAccess::scalarCachesMatchAudio(*p,target),"unrelated target controls keep their committed preset values");
+ expect(snapshot["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()==customName,
+        "custom name survives and is never replaced by the stale candidate");
+ expect(p->inspectAudioThread(other).track.delay==otherBefore.delay&&p->inspectAudioThread(other).track.reverb==otherBefore.reverb
+        &&p->inspectAudioThread(other).track.signalChain.text()==otherBefore.signalChain.text(),"independent nonmember track is untouched");
+}
+// A short burst of mapped CCs with distinct sample offsets, all applied by audio
+// before any message-side service: one seeded preset base plus a contiguous
+// member receipt replay, then repeated service, a fresh command and saved state.
+static void auditUnreadMidiBurst(int block,unsigned target,bool reverbCase){
+ auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(4096);
+ const auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+ const auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+ pump();(void)snap();
+ juce::MemoryBlock state;p->getStateInformation(state);
+ auto xml=p->getXmlFromBinary(state.getData(),static_cast<int>(state.getSize()));
+ auto* mapping=xml->getChildByName("MidiSettings");check(mapping!=nullptr,"MIDI burst settings exist");
+ mapping->setAttribute("enabled",1);mapping->setAttribute("eqTrack",static_cast<int>(target));
+ mapping->setAttribute(reverbCase?"binding153":"binding150",static_cast<int>(aion::midiBinding(2,20)));
+ p->copyXmlToBinary(*xml,state);p->setStateInformation(state.getData(),static_cast<int>(state.getSize()));
+ bool ready=false;juce::var snapshot;
+ for(unsigned n=0;n<2000&&!ready;++n){pump();snapshot=snap();const auto row=snapshot["tracks"][static_cast<int>(target)];
+  ready=static_cast<bool>(row["delayReady"])&&static_cast<bool>(row["reverbReady"]);}
+ check(ready,"MIDI burst configured owners ready");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=p->inspectAudioThread(other).track;
+ const int generation=static_cast<int>(snapshot["generation"]);
+ auto apply=juce::JSON::parse(R"json({"operation":"fullPreset","action":"apply","name":"Voice (Lead)"})json");
+ apply.getDynamicObject()->setProperty("track",static_cast<int>(target));apply.getDynamicObject()->setProperty("generation",generation);
+ const auto reply=p->request({apply});check(static_cast<bool>(reply["ok"]),"MIDI burst preset admitted");
+ const auto request=static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));
+ bool adopted=false;
+ for(unsigned n=0;n<40000&&!adopted;++n){pump();AionJointEffectsProcessorTestAccess::drainViews(*p);const auto t=p->inspectAudioThread(target).track;
+  adopted=t.eqRequest==request&&t.arpRequest==request&&!t.delayTransitioning&&!t.reverbTransitioning;}
+ check(adopted&&p->fullPresetPending(),"MIDI burst audio ready with preset receipt unread");
+ const auto before=p->inspectAudioThread(target).track;
+ // Distinct offsets inside one callback; nothing is serviced between them.
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,64),17);
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,96),33);
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,127),49);
+ pump();
+ const auto after=p->inspectAudioThread(target).track;
+ check(reverbCase?(after.reverb.values[0]==aion::reverbMidiValue(0,127)&&after.reverbSettingsRevision==before.reverbSettingsRevision+3)
+                 :(after.delay.values[3]==aion::delayMidiValue(3,127)&&after.delaySettingsRevision==before.delaySettingsRevision+3),
+       "MIDI burst advanced audio once per CC before message adoption");
+ snapshot=snap();
+ const juce::String label=juce::String("AUDIT MIDI burst target ")+juce::String(static_cast<int>(target))+(reverbCase?" reverb":" delay");
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p,target),"owners replay every contiguous member receipt");
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*p);
+ auto expectedDelay=candidate.delay;auto expectedReverb=candidate.reverb;
+ if(reverbCase)expect(aion::setReverbControl(expectedReverb,0,aion::reverbMidiValue(0,127)),"reverb expectation");
+ else expect(aion::setDelayControl(expectedDelay,3,aion::delayMidiValue(3,127)),"delay expectation");
+ const auto finalAudio=p->inspectAudioThread(target).track;
+ expect(finalAudio.delay==expectedDelay&&finalAudio.reverb==expectedReverb,"burst result sits on the committed preset base");
+ expect(reverbCase?finalAudio.reverbSettingsRevision==before.reverbSettingsRevision+3:finalAudio.delaySettingsRevision==before.delaySettingsRevision+3,
+        "every burst revision is replayed exactly once");
+ expect(!static_cast<bool>(snapshot["fullPresetAccepted"])&&snapshot["fullPresetStatus"].toString()=="superseded",
+        "burst keeps the older preset's truthful superseded terminal");
+ expect(static_cast<juce::int64>(snapshot["fullPresetRequest"])==request,"burst terminal keeps the admitted request identity");
+ expect(p->inspectAudioThread(other).track.delay==otherBefore.delay&&p->inspectAudioThread(other).track.reverb==otherBefore.reverb,
+        "burst leaves the independent nonmember track untouched");
+ // Repeated service must not detach the owners or replay anything again.
+ for(unsigned n=0;n<6;++n){pump();p->serviceOwnersForTest();}
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p,target),"repeated service keeps the replayed owners coherent");
+ expect(p->inspectAudioThread(target).track.delay==expectedDelay&&p->inspectAudioThread(target).track.reverb==expectedReverb,
+        "repeated service does not replay the burst into the audio state");
+ // A fresh user command after the burst still applies on the adopted base.
+ const double fresh=reverbCase?aion::reverbMidiValue(0,90):aion::delayMidiValue(3,90);
+ const bool accepted=reverbCase?AionJointEffectsProcessorTestAccess::newerReverb(*p,generation,target,"volume",fresh)
+                              :AionJointEffectsProcessorTestAccess::newerDelay(*p,generation,target,"mix",fresh);
+ expect(accepted,"fresh member command admitted after the burst");
+ for(unsigned n=0;n<2000;++n){pump();p->serviceOwnersForTest();
+  const auto t=p->inspectAudioThread(target).track;if((reverbCase?t.reverb.values[0]:t.delay.values[3])==fresh)break;}
+ const auto freshAudio=p->inspectAudioThread(target).track;
+ expect((reverbCase?freshAudio.reverb.values[0]:freshAudio.delay.values[3])==fresh,"fresh member command reached audio");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p,target),"owners stay coherent after the fresh command");
+ // Production saved state keeps the exact replayed member and the counterpart.
+ juce::MemoryBlock saved;p->getStateInformation(saved);
+ AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
+ for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+  const auto t=restored.inspectAudioThread(target).track;
+  restoredMatch=t.delay==freshAudio.delay&&t.reverb==freshAudio.reverb&&t.signalChain.text()==freshAudio.signalChain.text();}
+ expect(restoredMatch,"saved state restores the replayed member and the unchanged counterpart");
+ expect(restored.inspectAudioThread(other).track.delay==otherBefore.delay,"saved state keeps the nonmember track");
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -308,6 +466,13 @@ int main(int argc,char** argv){
  if(all||only=="pending"){
   auditMemberEditWhilePending(block,0);
   auditMemberEditWhilePending(block,19);
+ }
+ if(all||only=="midi"){
+  auditUnreadMidiMember(block,0,false);auditUnreadMidiMember(block,0,true);
+  auditUnreadMidiMember(block,19,false);auditUnreadMidiMember(block,19,true);
+ }
+ if(all||only=="midi"||only=="burst"){
+  auditUnreadMidiBurst(block,0,false);auditUnreadMidiBurst(block,19,true);
  }
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection and newer member edits after the audio-ready commit\n";
 }

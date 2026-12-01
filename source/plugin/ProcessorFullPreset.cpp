@@ -33,10 +33,16 @@ bool AionProcessor::syncFullPresetMemberBase(){
  const auto track=fullPreset.track;
  if(track>=aion::LoopBank::trackCount)return false;
  const auto& fx=fullPreset.candidate;
- if(delayOwner.canAcceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision))
-  (void)delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.delaySettingsRevision);
- if(reverbOwner.canAcceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision))
-  (void)reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,fullPreset.admission.clearEpoch,fullPreset.admission.reverbSettingsRevision);
+ const auto epoch=fullPreset.admission.clearEpoch;
+ // A mapped member MIDI edit can reach audio before this base is established, so
+ // the published member revision may already be ahead of the receipt. The strict
+ // member acceptance is tried first; the preset-only adoption then seeds the same
+ // exact originals for that ordering, and the owner's bounded member MIDI replay
+ // must bridge every remaining revision.
+ if(!delayOwner.acceptTrackRestore(latest,track,fx.delay,receipt,epoch,fullPreset.admission.delaySettingsRevision))
+  (void)delayOwner.adoptPresetTrack(latest,track,fx.delay,receipt,epoch,fullPreset.admission.delaySettingsRevision);
+ if(!reverbOwner.acceptTrackRestore(latest,track,fx.reverb,receipt,epoch,fullPreset.admission.reverbSettingsRevision))
+  (void)reverbOwner.adoptPresetTrack(latest,track,fx.reverb,receipt,epoch,fullPreset.admission.reverbSettingsRevision);
  return true;
 }
 void AionProcessor::serviceFullPreset(){

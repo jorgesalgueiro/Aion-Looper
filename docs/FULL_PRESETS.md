@@ -360,8 +360,10 @@ Repair (one bounded receipt path, no second consumer, no sequential setters):
   as a new user command once readiness is observed.
 - `serviceEffectsRestore` now runs the sole Arp receipt consumer and the member
   base reconciliation before `serviceDelay`/`serviceReverb` consume member
-  receipts, so a newer member receipt (including an audio-applied MIDI receipt)
-  is applied to the committed preset base instead of a stale one.
+  receipts, so a newer *command-handler* member receipt is applied to the
+  committed preset base instead of a stale one. The audio-applied mapped-MIDI
+  entry path was not covered by this ordering and still failed; see the unread
+  MIDI member receipt repair below.
 - `serviceFullPreset` treats a newer member revision as newer target intent:
   members the exact receipt still proves unchanged are adopted, the newer member
   keeps its authoritative value, no stale cache/name is adopted, and the older
@@ -407,6 +409,82 @@ preparation, accepted-pending serialization, target clear, broader
 STOP/panic/prepare/tempo lifecycle, durable audio-completion evidence,
 readiness-driven retry, pending state/name persistence and PCM/sample-rate
 equality remain later work.
+
+## D2b2 unread MIDI member receipt repair — 1 December 2026
+
+Baseline `0a6e25c` (implementation `1053cfa`). The independent audit accepted the
+native-handler ordering above but showed that the claimed audio-applied MIDI
+receipt ordering did not work: a real mapped CC delivered after the exact FULL
+PRESET audio commit and before message-side adoption left Delay unbound/stale at
+both 64 and 128. The two entry paths are different and both regressions are now
+retained.
+
+Reproduced with the retained `auditUnreadMidiMember` case in the unfiltered
+default 64/128 path (mapping installed through production persisted state, real
+`juce::MidiBuffer` CC at sample offset 17, no member handler or base sync before
+the CC):
+`AUDIT unread MIDI member: target=0 member=D status=superseded`, then
+`AUDIT superseded storage owners: D bound=0 revision=1 audio=3 B bound=1
+revision=2 audio=2` and the owner-coherence failure.
+
+Mechanism: a mapped member CC is applied by the audio owner directly, so it
+advances the published member revision before any message-side service runs. When
+service finally ran, `canAcceptTrackRestore` correctly refused the preset base
+because the published same-epoch revision/value no longer equalled the receipt
+(the preset base was revision 2, the CC made it 3). The owner then replayed the
+member MIDI receipt from its older pre-preset original, failed the contiguous
+before/revision fence and detached. Reordering the services cannot repair this:
+the historical committed base has to be adopted from the receipt plus its
+retained original candidate while the published view is already ahead.
+
+Repair (one owner/result-consumer path; `canAcceptTrackRestore` stays strict):
+
+- `DelaySettingsOwner::adoptPresetTrack` / `ReverbSettingsOwner::adoptPresetTrack`
+  are preset-reconciliation-only entries. They validate the same matched-receipt
+  facts as `canAcceptTrackRestore` (request, generation, single-track mask, ready
+  status, callback serial, clear epoch, receipt member revision) and additionally
+  require: no owned pending member command, unchanged published clear epoch, the
+  member already committed at or after the receipt revision, the declared value
+  equal to the retained original when the revision still equals the receipt, and
+  an owner record still *older* than the preset commit. They seed the record with
+  the receipt's exact original values at the receipt revision. They never accept
+  a clear, a stale/uncommitted member or a record that already owns a newer
+  value, and they enqueue no DSP work.
+- `AionProcessor::syncFullPresetMemberBase` keeps the strict
+  `acceptTrackRestore` first and uses the preset-only adoption only when it is
+  refused, so the normal ordering is unchanged.
+- The existing bounded member MIDI replay loop
+  (`DelaySettingsOwner::service`/`ReverbSettingsOwner::service`, at most 511
+  receipts per service) must then bridge every remaining revision through its
+  contiguous before/revision fence. A missing or non-contiguous receipt detaches
+  the owner instead of guessing, and no terminal fact is fabricated.
+
+Coverage: the retained audit case for all four D/B x target 0/19 combinations at
+64/128, extended with exact terminal identity/status, changed-member value and
+single revision step, untouched counterpart, member caches, unrelated control
+caches, custom UTF-8 name with no rename, and nonmember isolation. A retained
+burst case sends three CCs at distinct sample offsets (17/33/49) before any
+service, proves audio advanced three revisions and the owner replayed every one
+in order, then repeated service, a fresh member command and a production
+saved-state round trip into a fresh Processor.
+
+Verification (Windows Release): focused selection 50/50 (full-preset
+processor/owner/catalog/JS, `loop_fx` audit and transaction, Delay/Reverb owner,
+Arp owner/owner-bank, Delay/Reverb MIDI audio, joint effects, effects restore,
+Delay/Reverb state, Delay/Reverb MIDI processors, Arp processor, MIDI processor).
+Before the fix both 64/128 failed with `D bound=0 revision=1 audio=3` for the
+single CC and `D bound=0 revision=1 audio=5` for the burst of three.
+Native-Linux, sanitizer and Standalone results for this checkpoint are recorded
+in the `deepchat.txt` handoff.
+
+Limits: this is still a Processor/owner regression, not real GUI/CLI/WebView2,
+physical MIDI, DAW, device or listening evidence. Reverb shape edits that require
+worker preparation, accepted-pending serialization, target clear, broader
+STOP/panic/prepare/tempo lifecycle, durable audio-completion evidence beyond the
+sole receipt, readiness-driven retry, pending state/name persistence and
+PCM/sample-rate equality remain later work. Saved state while a preset receipt is
+still unread keeps its previous behaviour (the member MIDI drain in the state
+path is unchanged).
 
 ## Independent D1 audit — 30 November 2026
 

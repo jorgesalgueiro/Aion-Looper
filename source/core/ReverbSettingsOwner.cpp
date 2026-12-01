@@ -86,6 +86,23 @@ bool ReverbSettingsOwner::acceptTrackRestore(const EngineView& view,unsigned tra
  else if(audio.reverbSettingsRevision==0)record={ReverbSettings{},audio.clearEpoch,0,receipt.requestId,ReverbEditStatus::cancelled,false};
  generation=receipt.generation;attached=true;suspendMidi(midiSuspended);return true;
 }
+bool ReverbSettingsOwner::adoptPresetTrack(const EngineView& view,unsigned track,const ReverbSettings& original,const ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision) noexcept {
+ // See DelaySettingsOwner::adoptPresetTrack: identical matched-receipt facts and
+ // the same refusal of a clear, an uncommitted member, an owned pending command
+ // and any record that already holds a newer accepted value.
+ if(bank.active||track>=records.size()||!receipt.requestId||!receipt.includesReverbs||receipt.status!=ArpPreparationStatus::ready
+  ||receipt.trackMask!=singleLoopTrack(track)||receipt.generation!=engine.generation()||view.generation!=receipt.generation
+  ||view.callbackClock.generation!=receipt.generation||!receipt.callbackSerial||view.callbackClock.serial<receipt.callbackSerial
+  ||!validReverbSettings(original)||epoch==UINT64_MAX||revision==UINT64_MAX||receipt.clearEpochs[track]!=epoch
+  ||receipt.reverbSettingsRevisions[track]!=revision+1||records[track].pending)return false;
+ const auto& audio=view.tracks[track];
+ if(audio.clearEpoch!=epoch)return false; // A clear supersedes the preset base.
+ if(records[track].revision>revision)return false; // Already owns a newer accepted value.
+ if(audio.reverbSettingsRevision<receipt.reverbSettingsRevisions[track])return false; // Not committed yet.
+ if(audio.reverbSettingsRevision==receipt.reverbSettingsRevisions[track]&&audio.reverb!=original)return false;
+ records[track]={original,epoch,receipt.reverbSettingsRevisions[track],receipt.requestId,ReverbEditStatus::ready,false};
+ generation=receipt.generation;attached=true;suspendMidi(midiSuspended);return true;
+}
 void ReverbSettingsOwner::cancel(unsigned id) noexcept {engine.cancelReverbEdit(id);}
 void ReverbSettingsOwner::serviceBank() noexcept {
  ReverbBankResult result;if(!engine.popReverbBank(result))return;

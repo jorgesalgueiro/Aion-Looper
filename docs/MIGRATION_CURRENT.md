@@ -31,6 +31,30 @@ plus saved-state round trip at 64/128. Retained audit regression passes.
 
 
 
+### FULL PRESET D2b2 unread MIDI member receipts — 1 December 2026
+
+The native Delay/Reverb command-handler ordering above was accepted, but the
+audio-applied mapped-MIDI path failed: a real CC arriving after the exact FULL
+PRESET audio commit and before message-side adoption advanced the published
+member revision, so the strict member acceptance refused the preset base, the
+member MIDI replay then started from the older pre-preset original and Delay
+detached (`D bound=0 revision=1 audio=3` at both 64/128). Added
+`DelaySettingsOwner::adoptPresetTrack` / `ReverbSettingsOwner::adoptPresetTrack`
+as preset-reconciliation-only entries: they validate the same matched-receipt
+facts plus an unchanged clear epoch, a member committed at or after the receipt
+revision, no owned pending command and an owner record still older than the
+preset commit, then seed the receipt's exact original values; the existing
+bounded contiguous MIDI replay must bridge every remaining revision or the owner
+detaches. `canAcceptTrackRestore` and the normal handler ordering are unchanged.
+Retained coverage: four D/B x target 0/19 MIDI cases with exact terminal
+identity, changed/counterpart values, caches, custom name and nonmember
+isolation, plus a three-CC burst at distinct offsets proving revision replay,
+repeated service, fresh-command recovery and a saved-state round trip. Windows
+focused selection passes 50/50; before the fix the single CC and the burst both
+failed with the owner unbound at audio revision 3 and 5. Linux, sanitizers and
+Standalone links are recorded in the `deepchat.txt` handoff. Shape-worker
+ordering, lifecycle cases and pending state/name persistence remain open.
+
 ### FULL PRESET D2b2 newer Delay/Reverb member edits — 30 November 2026
 
 Repaired a silent lost-command path: a genuine newer D or B edit for the admitted

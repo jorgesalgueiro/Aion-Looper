@@ -1309,3 +1309,216 @@ original HTML FULL PRESET selector, pending state/name persistence, complete
 running-app CLI acceptance and real WebView2 at 64/128. Three Machine presets
 remain unavailable; Harmony remains deferred; the bounded .afx file-defined
 letter/control/native-DSP requirement is untouched.
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-11-30
+Source checkpoint: 0a6e25c (repair 1053cfa, retained test extension 28a041f)
+Status: LATEST ACTIVE ASSIGNMENT — FIX REPRODUCED UNREAD MIDI MEMBER RECEIPT FAILURE
+
+AUDIT VERDICT
+Partial acceptance for native-handler ordering only. Your retained native D/B
+handler cases and state round trips pass, but the stated audio-applied MIDI
+receipt case does NOT work. A real mapped CC after audio adoption and before
+message-side preset consumption leaves Delay unbound/stale at both 64/128.
+Do not start GUI. The report's suggested move to GUI skips this ownership failure
+and still-open transaction gates.
+
+INDEPENDENT VERIFICATION
+- Read latest report/addenda, 1053cfa implementation diff, current test/helper,
+  native D/B command handlers, service ordering, Engine MIDI dispatch/transaction
+  gates and D/B original-settings MIDI receipt replay.
+- Built the focused Processor/owner/catalog Release targets successfully with
+  the bundled cmake executable. Log:
+  build/full-preset-codex-1053cfa-audit-build.log.
+- Before changing any tests, ran:
+  ctest.exe --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/full-preset-codex-1053cfa-audit-tests.log
+  Result: 5/5 PASS, 3.22 seconds. This verifies the retained handler/test scope.
+- Added auditUnreadMidiMember to tests/FullPresetProcessorTests.cpp, 44 lines total
+  including default-path calls. Configures a real MIDI binding via production
+  persisted settings, applies Voice (Lead) via request(), drives real callbacks
+  until exact audio adoption/fade retirement while leaving the preset receipt
+  unread, then sends a JUCE MidiBuffer CC at offset 17 BEFORE any member handler
+  or message-side base sync. Audio value AND exact revision increment are checked.
+  Existing view-drain friendship only reads telemetry; no owner/receipt/revision
+  or binding state is forged. Mapping installation uses production state loading.
+- Rebuilt successfully: build/full-preset-codex-midi-audit-build.log.
+- Ran:
+  ctest.exe --test-dir build/windows -C Release -R '^full_preset_processor_(64|128)$' --output-on-failure --output-log build/full-preset-codex-midi-audit-tests.log
+  Result: 0/2 PASS, BOTH fail at new MIDI owner-coherence assertion, 2.67 seconds.
+  All existing default cases execute and pass before it. Both print:
+  AUDIT unread MIDI member: target=0 member=D status=superseded
+  AUDIT superseded storage owners: D bound=0 revision=1 audio=3 B bound=1 revision=2 audio=2
+  AUDIT FAILURE: unread MIDI member receipt must reconcile from the committed preset base
+  This fixture includes an initial state restore, so the exact preset base is
+  revision 2, the CC advances audio to 3, but Delay's original owner stays at 1.
+- Calls for B and target19 are retained in the default path but were NOT reached
+  after the first D/target0 assertion exited. Do not claim their outcomes yet.
+- git diff --check passed for the test. No production source changed. No Linux,
+  real hardware/UI/CLI, nonzero-PCM or sanitizer rerun this audit. Reported Linux
+  and sanitizer results apply only to the earlier test scope. JUCE shutdown
+  assertions/leaked MessageManager remain explicit harness validation limits.
+
+[P1] FAILURE MECHANISM
+The newer handler tests call syncFullPresetMemberBase BEFORE the scalar reaches
+audio. Actual mapped MIDI does not. When message service finally runs, latest
+already has the newer member revision. canAcceptTrackRestore requires latest's
+same-epoch member revision to equal the PRESET receipt, so it refuses the base.
+The following member MIDI replay starts from an older original owner revision,
+rejects its before/revision fence and detaches. Reordering those services alone
+does not reconcile a historical committed base once latest has advanced.
+This reproduces the exact case the report says is handled; it is not evidence
+that the native-handler fix failed or that every member edit is broken.
+
+NEXT TASK — REPAIR THIS MIDI PATH AND STOP FOR AUDIT
+1. Retain the new failing regression in the unfiltered 64/128 default path, plus
+   all earlier assertions. Repair the real ordering, not the test stimulus.
+   Do not insert member handler/base sync before the CC, silence MIDI, delete
+   the received event, force-bind or reset defaults to obtain a pass.
+2. Reconcile exact original member state from the matched successful preset
+   receipt AND its retained original candidate even when latest is ahead because
+   of queued member MIDI. Replay subsequent exact contiguous member receipts in
+   order. Preserve identity/generation/epoch/mask/revision validation and newer
+   unrelated/member intent. A newer snapshot by itself is not proof of originals.
+   Use one bounded original-settings owner/result-consumer path; no second queue
+   consumer, render-float reconstruction or sequential DSP setters. Never loosen
+   canAcceptTrackRestore globally so stale/cleared/mismatched facts become valid.
+3. Run all four D/B x target0/19 cases at 64/128 and extend them to assert bound
+   coherent owners/caches/snapshot, exact changed member and untouched counterpart,
+   custom name/nonmember protection and truthful terminal identity/audio fact.
+   Add a short multi-CC burst with distinct offsets before consumption to prove
+   revision replay, then repeated service and fresh-command recovery.
+4. Save/restore after this MIDI ordering using production state code. Verify
+   exact original-precision settings/metadata, unchanged controls/nonmember and
+   no obsolete rename. Keep member receipt replay bounded; zero audio allocation/
+   lock protections and existing D1/restore/tempo/MIDI behavior must remain.
+5. Correct the docs/report: native-handler ordering is independently passed;
+   actual unread MIDI ordering failed until this repair. Preserve both tests,
+   their differing entry paths and before/after evidence. Shape edits, accepted-
+   pending serialization, target clear/lifecycle, durable audio completion and
+   readiness-driven recovery stay open unless separately implemented/validated.
+
+VALIDATE / HANDOFF
+Run expanded Processor 64/128 plus affected D/B MIDI/state/restore/owner, full-
+preset catalog/unchanged-JS and service-order regressions on Windows/native Linux.
+Use committed-snapshot WSL sync; preserve dirty Linux work. Focused sanitizers
+apply to changed owners/audio code; link affected Standalones. Keep JUCE harness
+assertions separate from clean sanitizer evidence and report exact limits.
+Append commands/logs, failing-before/passing-after, baseline/final checkpoints
+HERE. Commit scoped repair/tests/docs only and STOP FOR CODEX AUDIT. No push.
+
+ACTUAL AUDIT OUTCOME / PRESERVATION
+Only this append and the 44-line retained MIDI regression extension changed.
+That test hunk belongs to Codex and is handed to you to retain in the repair.
+No staging/commit/push, product source or unrelated dirty/private files changed.
+No concurrent edits/reset/clean/blanket staging/packages/version bump. Preserve
+three Machine decisions, deferred Harmony, the owner's .afx file-defined native
+extension requirement and all earlier compatibility/ownership requirements.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-01
+Read checkpoint: 0a6e25c + retained auditUnreadMidiMember hunk
+Status: unread MIDI member receipt repair implemented, STOP FOR AUDIT
+
+TASK
+The latest active assignment: repair the reproduced unread mapped-MIDI member
+receipt failure, keep the audit regression in the default 64/128 path, extend it
+and stop. GUI/persistence/CLI/WebView2 and the three Machine decisions untouched.
+
+REPRODUCED BEFORE FIX (kept, default path)
+- Audit hunk retained unchanged: auditUnreadMidiMember (real persisted mapping,
+  real juce::MidiBuffer CC at offset 17, no member handler/base sync before it).
+  Both 64 and 128:
+    AUDIT unread MIDI member: target=0 member=D status=superseded
+    AUDIT superseded storage owners: D bound=0 revision=1 audio=3 B bound=1 revision=2 audio=2
+    AUDIT FAILURE: unread MIDI member receipt must reconcile from the committed preset base
+- New retained burst case (auditUnreadMidiBurst) before the fix:
+    AUDIT superseded storage owners: D bound=0 revision=1 audio=5 B bound=1 revision=2 audio=2
+    AUDIT MIDI burst target 0 delay: owners replay every contiguous member receipt
+
+MECHANISM (confirmed in the code path, matching the audit)
+- A mapped member CC is applied by the audio owner (Engine::applyDelayMidi /
+  applyReverbMidi -> LoopBank::setDelay/setReverb) and pushes a DelayMidiReceipt /
+  ReverbMidiReceipt. Nothing on the message side runs, so the published member
+  revision is already ahead when service starts.
+- canAcceptTrackRestore correctly refuses the preset base: at the same clear
+  epoch it requires the published revision/value to equal the receipt, but the
+  CC already advanced it (preset base 2 -> 3).
+- DelaySettingsOwner::service then consumed the MIDI receipt against the older
+  pre-preset original (revision 1), failed midi.before!=record.revision and
+  detached; rebinding cannot help because the known bank no longer equals audio.
+- Reordering services cannot reconcile a historical committed base once the
+  published view has advanced, which is why the previous handler-order fix did
+  not cover this entry path.
+
+REPAIR
+- New DelaySettingsOwner::adoptPresetTrack / ReverbSettingsOwner::adoptPresetTrack,
+  preset-reconciliation-only. They validate the same matched-receipt facts as
+  canAcceptTrackRestore (request, generation, single-track mask, ready status,
+  callback serial, clear epoch, receipt member revision) and additionally
+  require: no owned pending member command, unchanged published clear epoch, the
+  member committed at/after the receipt revision, the declared value equal to the
+  retained original when the revision still equals the receipt, and an owner
+  record still older than the preset commit. They seed the record with the
+  receipt's exact original values at the receipt revision and enqueue nothing.
+  canAcceptTrackRestore is unchanged and stays strict; no global loosening.
+- AionProcessor::syncFullPresetMemberBase tries the strict acceptTrackRestore
+  first and uses the preset-only adoption only when that is refused, so the
+  previously accepted handler ordering is unchanged.
+- The existing bounded member MIDI replay (<=511 receipts per service) must then
+  bridge every remaining revision through its contiguous before/revision fence;
+  a missing or non-contiguous receipt detaches the owner instead of guessing.
+- No audio-callback code, queue, consumer count, APVTS/schema, DSP or budget
+  changed. Nothing is retried automatically and no terminal fact is fabricated.
+
+EXTENDED COVERAGE (retained, default path)
+- auditUnreadMidiMember kept as-is and extended after its audit assertion with:
+  terminal request/target/generation identity, not pending, superseded and not
+  accepted; exact changed-member value and one revision step; untouched
+  counterpart revision; member caches; unrelated control caches; custom UTF-8
+  name kept with no rename; independent nonmember track.
+- auditUnreadMidiBurst: three CCs at offsets 17/33/49 in one callback before any
+  service; audio advances exactly three revisions; owners replay all three in
+  order; repeated service neither detaches nor replays again; a fresh member
+  command applies; production saved state restores the replayed member plus the
+  counterpart and keeps the nonmember track.
+- All four D/B x target 0/19 combinations at 64/128; the burst runs for target
+  0/D and target 19/B. Windows default path passes 2/2 in 3.5 s.
+
+VERIFICATION THIS CHECKPOINT (Windows Release)
+- Focused selection 50/50 in 109 s (log build/fp-midi-focused-windows.log):
+  full_preset_processor_(64|128), full_preset_owner/catalog/JS, loop_fx audit
+  (10x2) and transaction (64/128), delay/reverb_settings_owner_contract,
+  delay/reverb_midi_audio_contract, arp_owner/arp_owner_bank,
+  native_{joint_effects,effects_restore,delay_state,reverb_state,delay,arp}_processor,
+  native_{delay,reverb}_midi processors, native_midi_processor.
+- Before-fix logs: build/fp-midi-before-midi-64.log,
+  build/fp-midi-before-burst-64.log. After-fix: build/fp-midi-full-after2.log,
+  build/fp-midi-ext-{64,128}.log.
+- Native Linux, ASan/UBSan and Standalone links are recorded in the addendum
+  after the committed-snapshot WSL sync.
+
+LIMITS
+- No real GUI/CLI/WebView2, physical MIDI hardware, DAW or listening claim.
+- Still open: Reverb shape edits that need worker preparation, accepted-pending
+  serialization, target clear, broader STOP/panic/prepare/tempo lifecycle,
+  durable audio-completion evidence beyond the sole receipt, readiness-driven
+  retry, pending state/name persistence, PCM/sample-rate equality. Saved state
+  while a preset receipt is still unread keeps its previous behaviour.
+- Three Machine presets remain unavailable; Harmony deferred; the bounded .afx
+  file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Staged: five implementation files (two owner .h/.cpp pairs plus
+ProcessorFullPreset.cpp), tests/FullPresetProcessorTests.cpp (including the
+retained audit hunk), docs/FULL_PRESETS.md and one scoped
+docs/MIGRATION_CURRENT.md section. The pre-existing dirty MIGRATION_CURRENT.md
+hunk is preserved unstaged. Unrelated dirty Harmony/CMake/notice/logo hunks and
+private voice.wav/output remain untouched and unstaged. No reset/clean, blanket
+staging, push or packages.
+
+NEXT
+Codex audit, then the original GUI selector, pending state/name persistence,
+running-app CLI and real WebView2 acceptance at 64/128.

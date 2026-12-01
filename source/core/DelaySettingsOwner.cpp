@@ -49,6 +49,25 @@ bool DelaySettingsOwner::restore(const Bank& candidate,std::uint32_t request,std
  for(auto& record:records){record.pending=true;record.requestId=request;}
  return true;
 }
+bool DelaySettingsOwner::adoptPresetTrack(const EngineView& view,unsigned track,const DelaySettings& original,const ArpBankResult& receipt,std::uint64_t epoch,std::uint64_t revision) noexcept {
+ // Same matched-receipt facts as canAcceptTrackRestore, except that the member's
+ // published revision may already be ahead because a mapped MIDI edit reached
+ // audio first. Only an owner record still older than the preset commit can be
+ // seeded, and the caller's later member MIDI replay must bridge every remaining
+ // revision through the existing contiguous before/revision fence.
+ if(bank.active||track>=records.size()||!receipt.requestId||!receipt.includesDelays||receipt.status!=ArpPreparationStatus::ready
+  ||receipt.trackMask!=singleLoopTrack(track)||receipt.generation!=engine.generation()||view.generation!=receipt.generation
+  ||view.callbackClock.generation!=receipt.generation||!receipt.callbackSerial||view.callbackClock.serial<receipt.callbackSerial
+  ||!validDelaySettings(original)||epoch==UINT64_MAX||revision==UINT64_MAX||receipt.clearEpochs[track]!=epoch
+  ||receipt.delaySettingsRevisions[track]!=revision+1||records[track].pending)return false;
+ const auto& audio=view.tracks[track];
+ if(audio.clearEpoch!=epoch)return false; // A clear supersedes the preset base.
+ if(records[track].revision>revision)return false; // Already owns a newer accepted value.
+ if(audio.delaySettingsRevision<receipt.delaySettingsRevisions[track])return false; // Not committed yet.
+ if(audio.delaySettingsRevision==receipt.delaySettingsRevisions[track]&&audio.delay!=original)return false;
+ records[track]={original,epoch,receipt.delaySettingsRevisions[track],receipt.requestId,DelayEditStatus::ready,false};
+ generation=receipt.generation;attached=true;suspendMidi(midiSuspended);return true;
+}
 void DelaySettingsOwner::cancel(unsigned id) noexcept {engine.cancelDelayEdit(id);}
 bool DelaySettingsOwner::acceptEffectsRestore(const EngineView& view,const Bank& candidate,const ArpBankResult& receipt,
  const LoopBank::DelayEpochs& epochs,const LoopBank::DelayEpochs& revisions) noexcept {
