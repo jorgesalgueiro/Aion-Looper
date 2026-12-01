@@ -17,7 +17,7 @@ bool AionProcessor::admitFullPreset(unsigned track,std::string_view name,double 
  aion::ArpOwnedSettings arp;arp.controls=compiled.arp;arp.bpm=in.bpm;arp.seed=in.seed;arp.fresh=false;
  const auto request=nextRequest+1;
  if(!arpOwner.restoreTrack(latest,track,arp,compiled.settings,request))return false;
- fullPreset={true,false,track,request,latest.generation,observed,compiled.settings,arp,std::string(name),nameSerials[track]};
+ fullPreset={true,false,track,request,latest.generation,observed,compiled.settings,arp,std::string(name),nameSerials[track],targetIntentSerials[track]};
  fullPresetStatus="queued";fullPresetLastRequest=request;fullPresetLastAccepted=false;
  nextRequest=request;return true;
 }
@@ -35,6 +35,12 @@ void AionProcessor::serviceRestoredFullPreset(){
  // their owners to settle, then enters the ordinary admission path so the
  // restored instance produces its OWN request identity, generation and terminal.
  if(!restoredFullPreset.present)return;
+ if(targetIntentSerials[restoredFullPreset.track]!=restoredFullPreset.intentSerial){
+  // A newer accepted same-target edit/command owns the target now. Drop the
+  // validated record instead of replaying a recipe it already superseded; the
+  // confirmed bank rows (which carry that edit) stay authoritative.
+  restoredFullPreset={};return;
+ }
  if(fullPreset.active||effectsRestore.active||eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||delayRestorePending||reverbRestorePending||duskRestorePending||zigZRestorePending||grizRestorePending)return;
  if(!meterPrepared()||latest.generation!=engine.generation()||!arpOwner.bound()||arpOwner.restoring())return;
  const auto intent=restoredFullPreset;
@@ -57,16 +63,23 @@ void AionProcessor::saveFullPresetIntent(juce::ValueTree& state) const {
  // restored bank settle still carries the pending preset. A terminal, cancelled,
  // DEL-superseded or obsolete host-load intent is never reintroduced, and the
  // confirmed bank rows stay authoritative.
+ // Accepted command order decides eligibility: once a newer same-target FX command
+ // is accepted, this recipe is no longer what the target will sound like (the
+ // command derives from / supersedes it), so saving it would replay a stale recipe
+ // over that newer edit after restore. The target's confirmed banks already carry
+ // the newer accepted intent, so nothing is lost by omitting the node.
  const auto validName=[](const std::string& value){return !value.empty()&&value.size()<=128;};
  if(fullPreset.active){
   const auto track=fullPreset.track;
   if(track>=aion::LoopBank::trackCount||!validName(fullPreset.name))return;
+  if(targetIntentSerials[track]!=fullPreset.intentSerial)return;
   if(latest.tracks[track].clearEpoch!=fullPreset.admission.clearEpoch)return;
   writeFullPresetIntent(state,track,fullPreset.name,fullPreset.arp.bpm,fullPreset.arp.seed,fullPreset.arp.controls.voicing);
   return;
  }
  if(!restoredFullPreset.present)return;
  if(restoredFullPreset.track>=aion::LoopBank::trackCount||!validName(restoredFullPreset.name))return;
+ if(targetIntentSerials[restoredFullPreset.track]!=restoredFullPreset.intentSerial)return;
  writeFullPresetIntent(state,restoredFullPreset.track,restoredFullPreset.name,restoredFullPreset.bpm,restoredFullPreset.seed,restoredFullPreset.voicing);
 }
 // Strict, full-input numeric parsing: no narrowing before the range check and no
@@ -182,14 +195,16 @@ void AionProcessor::serviceFullPreset(){
  if(receipt.status!=aion::ArpPreparationStatus::ready){completeFullPreset(receipt.status==aion::ArpPreparationStatus::busy?"busy":receipt.status==aion::ArpPreparationStatus::stale?"stale":receipt.status==aion::ArpPreparationStatus::cancelled?"cancelled":"failed",false,false,0);return;}
  if(latest.callbackClock.generation!=fullPreset.generation||latest.callbackClock.serial<receipt.callbackSerial)return;
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
- // Newer target intent after the audio commit wins: an aggregate scalar/Arp
- // edit, or a Delay/Reverb member edit the audio owner accepted on top of the
- // committed preset. Reconcile only the members the exact receipt still proves
- // unchanged; never copy the stale candidate over newer intent, and never rename.
+ // Newer target intent after the audio commit wins: an accepted-order edit whose
+ // audio serial/revision has not caught up yet, an aggregate scalar/Arp edit, or a
+ // Delay/Reverb member edit the audio owner accepted on top of the committed
+ // preset. Reconcile only the members the exact receipt still proves unchanged;
+ // never copy the stale candidate over newer intent, and never rename.
+ const bool acceptedNewer=targetIntentSerials[track]!=fullPreset.intentSerial;
  const bool scalarNewer=audio.fxScalarSerial!=receipt.scalarSerials[track]||audio.arpSettingsRevision!=receipt.settingsRevisions[track];
  const bool delayNewer=audio.delaySettingsRevision!=receipt.delaySettingsRevisions[track];
  const bool reverbNewer=audio.reverbSettingsRevision!=receipt.reverbSettingsRevisions[track];
- if(scalarNewer||delayNewer||reverbNewer){
+ if(acceptedNewer||scalarNewer||delayNewer||reverbNewer){
   // Audio already committed the exact full preset, but newer intent superseded
   // whole-preset presentation adoption; the audio-ready fact is retained.
   const auto& fx=fullPreset.candidate;

@@ -1061,6 +1061,89 @@ settings, every effect bank, metadata, active/deferred intent) before and after
 each of ten malformed loads AND after 64 real callbacks + services, so a delayed
 mutation/revival cannot hide behind unchanged audio.
 
+### D2b2 accepted command order across saving — 1 December 2026
+
+Repaired after the Codex audit reproduced a stale-recipe replay across save/restore
+(`auditPendingPresetNewerChainSave`, retained verbatim, default 64/128 path): a
+preset was admitted, a newer public chain command was accepted, and the state was
+saved before any audio callback processed either command. The original instance
+correctly ended cancelled with chain `Q`, but the restored instance reported
+`ready` and replayed the preset's own chain (`CQBATFODVKZG`) over `Q`.
+
+Root cause: `saveFullPresetIntent` judged eligibility only by `fullPreset.active`
+and the target clear epoch. A newer accepted native FX command updates its
+message-side bank and pending fence immediately, while the audio-side effect wall
+(`fxScalarSerial`, per-owner revisions) only advances in a later callback. Saving
+inside that window therefore still persisted the older factory recipe, and the
+deferred restored admission applied it after the saved banks.
+
+Repair (non-audio message ownership; no new queue, consumer, snapshot, render-float
+copy or callback allocation):
+
+- One fixed per-target accepted-intent serial (`targetIntentSerials`) advances on
+  the message thread whenever a native FX command is accepted for that track —
+  chain, EQ, compressor, drive, Delay/Reverb (including an accepted MIDI shape),
+  Arp, Dusk, ZigZ and Griz edits, plus the per-track/all clear helpers. It is
+  deliberately independent of audio acknowledgement, so accepted order is known
+  before any effect serial catches up.
+- `admitFullPreset` records the target's serial in the pending request, and
+  `setStateInformation` records it in the deferred host-state record.
+- `saveFullPresetIntent` writes no node when a newer accepted command owns the
+  target: the confirmed bank rows (which already carry that newer edit) are the
+  authority. Rejected gestures, expired commands and accepted NONMEMBER edits
+  change no eligibility, and terminal/cancelled/superseded requests still never
+  write a node.
+- `serviceRestoredFullPreset` drops (never admits) a deferred record superseded by
+  a newer accepted own-target command; `serviceFullPreset` treats that ordering as
+  supersession once the preset's exact audio commit is proven, so member adoption
+  cannot overwrite the newer accepted value or rename the target.
+- `getStateInformation` refreshes the cached published view before its documented
+  service step, so a host save that arrives between the audio commit and the next
+  Timer service still encodes the committed base under the newer accepted field.
+
+Contract: a `FullPresetIntent` node is factory INTENT, persisted only while the
+preset is still authoritative in ACCEPTED COMMAND ORDER for its target. Audio-owned
+progress (`receipt`, callback serial, revisions) decides the terminal and member
+adoption, never save eligibility by itself. Once a newer same-target command is
+accepted, the recipe is obsolete for persistence even though the live instance keeps
+its own request identity and terminal.
+
+Coverage added (default 64/128 path, targets 0/19, all using public RPCs or the
+retained production service path):
+
+- `auditPendingPresetNewerEqSave` — the same reproduced ordering with the EQ scalar
+  family (`lsGain`), plus two load/save hops: the node is absent, the restored
+  instance reproduces every accepted setting of the original continuation, never
+  admits a preset, re-saves no node, and the second hop keeps the accepted settings
+  and the independent nonmember track.
+- `auditPendingSavePreservedControls` — positive controls: an expired (rejected)
+  target command and an accepted nonmember chain edit both keep the pending recipe,
+  which then restores to the exact accepted target settings and completes ready.
+- `auditCommittedPresetThenNewerChainSave` — ready-unread counterpart: once the
+  preset's audio commit is proven with its receipt unread, a later manual chain
+  edit saves the full committed base plus `Q` (never the pre-preset base or a
+  replayed recipe), the original keeps its own `superseded` terminal, and the
+  restored instance reproduces the complete settings.
+- `auditDeferredIntentSuperseded` — a validated deferred host-state record is
+  dropped by a newer accepted own-target edit (and never re-saved), while an
+  accepted nonmember edit leaves the same record admissible and it then completes
+  ready through its own request.
+- The retained `auditPendingPresetNewerChainSave` stays in the unfiltered path and
+  now reports `originalStatus=cancelled originalChain=Q restoredChain=Q` for both
+  targets at 64/128.
+
+Evidence: before-fix `build/fp-order-before-{64,128}.log` (`restoredChain=CQBATFODVKZG`,
+`AUDIT FAILURE: pending-preset save must preserve newer accepted chain intent across
+restore`); after-fix `build/fp-order-fix1-{64,128}.log`,
+`build/fp-order-new4-{64,128}.log` and the full `build/fp-order-full-{64,128}.log`.
+
+Limits: Processor/owner/Engine fixtures only; no real GUI, running-app CLI, WebView2,
+physical MIDI, DAW, device or listening evidence and no PCM/sample-rate equality
+claim. The serial tracks message-thread native FX commands; audio-owned MIDI member
+revisions keep their existing receipt/terminal path. Loop names remain session
+metadata outside this host state blob, and the factory recipe is never authority over
+persisted settings.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and

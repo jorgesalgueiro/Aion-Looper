@@ -41,7 +41,7 @@ void AionProcessor::serviceChains(){
 }
 void AionProcessor::chainCleared(unsigned track,bool all,std::uint32_t request){
     std::lock_guard guard(midiSettingsMutex);
-    for(unsigned i=0;i<chainSettings.size();++i)if(all||i==track){chainSettings[i]={};chainPending[i]=request;chainClearing[i]=true;}
+    for(unsigned i=0;i<chainSettings.size();++i)if(all||i==track){chainSettings[i]={};chainPending[i]=request;chainClearing[i]=true;noteAcceptedTargetIntent(i);}
 }
 void AionProcessor::chainSnapshot(juce::DynamicObject& object,unsigned track){
     std::lock_guard guard(midiSettingsMutex);object.setProperty("signalChain",chainText(chainSettings[track]));
@@ -73,6 +73,6 @@ bool AionProcessor::chainRequest(const juce::var& request,juce::DynamicObject& r
     aion::LoopCommand command{aion::LoopAction::signalChain,track,nextRequest+1,engine.generation()};
     command.signalChain=next;command.chainClearEpoch=latest.tracks[track].clearEpoch;
     if(!engine.enqueueLoop(command))return fail("Chain command queue is full");
-    chainSettings[track]=next;chainPending[track]=lastOrdinaryRequest=++nextRequest;
+    chainSettings[track]=next;chainPending[track]=lastOrdinaryRequest=++nextRequest;noteAcceptedTargetIntent(track);
     result.setProperty("queued",true);result.setProperty("requestId",static_cast<juce::int64>(nextRequest));result.setProperty("signalChain",chainText(next));return true;
 }

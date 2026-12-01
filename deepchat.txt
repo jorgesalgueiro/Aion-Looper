@@ -3545,3 +3545,110 @@ No reset/clean, blanket staging, push, package or version bump.
 NEXT
 Codex audit of 72147dd. Then the original HTML FULL PRESET selector, running-app
 CLI acceptance and real WebView2 at 64/128.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-01
+Source checkpoint: 7771137 (repair 72147dd) + retained Codex manual-save regression
+Status: LATEST ACTIVE ASSIGNMENT — DO NOT REPLAY A SUPERSEDED PRESET OVER NEWER SAVED EDITS
+
+AUDIT OUTCOME
+Accepted for the retained deferred re-save/strict-numeric scope, but a new public-
+RPC ordering reproduces stale preset replay across save/restore. A newer accepted
+chain edit cancels the preset in the original instance, yet saving before audio
+processes that ordering leaves a FullPresetIntent that restores over the newer
+chain. GUI must wait for this persistence correctness repair.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Read latest report, 72147dd writer/strict parser, deferred admission/clear logic,
+  native chain command handling and extended validation/re-save tests.
+- Built focused Processor/owner/catalog Release targets successfully with bundled
+  cmake. Log: build/full-preset-codex-72147dd-build.log.
+- Original tests before the new regression:
+  ctest.exe --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/full-preset-codex-72147dd-audit.log
+  5/5 PASS, 40.36 seconds, full original default path.
+- Added auditPendingPresetNewerChainSave plus target0/19 default calls, 27 lines.
+  BOTH commands use public production request(): admit Voice (Lead), accept
+  signalChain/set/Q on its target, save immediately BEFORE ANY audio callback
+  for either command, then compare original continuation with a fresh Processor
+  restored from those exact bytes. No fake state/receipts or private handler seam.
+- Rebuilt successfully: build/full-preset-codex-manual-save-build.log.
+- Diagnostic manual-save filter at BOTH 64/128 exits 1:
+  build/windows/Release/aion_full_preset_processor_tests.exe <block> manual-save
+  Logs: build/full-preset-codex-manual-save-{64,128}.log.
+- Registered unfiltered Processor tests also BOTH fail, 0/2 PASS, 40.09 seconds:
+  ctest.exe --test-dir build/windows -C Release -R '^full_preset_processor_(64|128)$' --output-on-failure
+  Log: build/full-preset-codex-manual-save-default.log.
+  Both outputs:
+  AUDIT pending newer-chain save: target=0 originalStatus=cancelled originalChain=Q restoredChain=CQBATFODVKZG restoredStatus=ready
+  AUDIT FAILURE: pending-preset save must preserve newer accepted chain intent across restore
+  All earlier cases pass before this new late assertion. The target19 registration
+  is retained but not reached after target0 exits; its outcome is not claimed.
+- git diff --check passed for the test. No production source changed. Linux,
+  wider suites/sanitizers/Standalone links remain reported evidence for earlier
+  scope, not independently rerun. JUCE lifetime assertions remain harness limits.
+  No physical MIDI/UI/driver/listening/PCM acceptance inferred.
+
+[P1] MECHANISM
+A newer accepted chain command updates chainSettings/chainPending immediately,
+but its audio FX serial/cancellation has not executed yet. saveFullPresetIntent
+checks active + clear epoch only, so it still persists the older preset recipe.
+Confirmed bank rows include the newer chain intent. On original continuation,
+the queued chain command invalidates the still-preparing preset, leaving Q and
+status=cancelled. On restore, that older recipe is admitted AFTER the saved banks
+settle, so it overwrites Q and reports ready. Saving therefore changes the final
+accepted command order. This violates newer-edit supersession and the requirement
+not to persist stale factory authority after manual edits.
+
+NEXT SMALL REPAIR — ACCEPTED EDIT ORDER MUST SURVIVE SAVING
+1. Retain the 27-line regression in the unfiltered 64/128 path and fix production
+   intent eligibility/ownership. Do not insert audio callbacks or a snapshot
+   before save, reject a previously accepted ordinary chain gesture, weaken the
+   equality check or delete the stored newer edit to make it pass.
+2. Track/derive target-scoped accepted supersession BEFORE audio serials catch up.
+   Persist only intent still authoritative in accepted command order. Keep the
+   live preset's pending ownership/terminal correlation until its exact result;
+   do not merely clear fullPreset.active and discard the receipt. An accepted
+   same-target edit that invalidates the preparing preset cannot leave a recipe
+   that replays later. Rejected gestures and accepted NONMEMBER edits must not
+   invalidate a valid target intent. No extra DSP queue/consumer or sequential
+   setters, forced binding, render-float originals or callback allocations/locks.
+3. Test targets0/19 at64/128 with chain and EQ (or another genuinely accepted
+   native scalar family), admitted and worker-preparing save points. Add a
+   ready-unread/adopted counterpart: once the preset actually committed, a later
+   manual edit must save the full committed base PLUS the newer field, never an
+   obsolete recipe. Compare complete restored settings against original
+   continuation, not just chain text; verify names/nonmembers and exact terminals.
+4. Cover the deferred-restored phase as well: a newer valid edit/user command,
+   clear or host load must not be overwritten when an older restored record
+   eventually becomes admissible. Preserve the existing bounded busy-rejection
+   policy for D/B member commands; a rejected member edit changes no persistence
+   priority. Include rejected edits and nonmember edits as positive preservation
+   controls. Do not alter acceptance rules simply to avoid the ordering case.
+5. Re-save through two load/save hops and show no stale revival, while valid
+   untouched deferred intent is still retained (the previous repair). A terminal/
+   cancelled/superseded request must not be resurrected through APVTS children.
+   Keep strict numeric/duplicate-node/legacy rollback coverage and seed boundaries.
+   Saving must not cancel/retarget valid original-instance work or invent adoption.
+6. Update scoped docs/report to state accepted command order versus audio-owned
+   progress, and the factory intent's eligibility after manual changes. Preserve
+   the future bounded .afx descriptor/registry seam; no permanent factory-catalog
+   format limit or unrelated session-name redesign in this repair.
+
+VALIDATE / STOP
+Run expanded Processor64/128 plus affected scalar-command/state/restore/name,
+D/B/Arp owner/tempo and catalog/unchanged-JS/js_native_state_parity regressions on
+Windows/native Linux. Use committed-snapshot WSL sync and preserve dirty Linux
+work. Focused sanitizers apply as warranted; link affected Standalones. Keep
+JUCE harness assertions/unavailable checks distinct from clean validation.
+Append exact commands/logs, failing-before/passing-after, baseline/final checkpoints
+HERE. Commit scoped repair/tests/docs and STOP FOR CODEX AUDIT. No push/packages/
+version bump. GUI/real CLI-WebView2 remain later acceptance.
+
+ACTUAL AUDIT EDITS / PRESERVE
+Only this append and the 27-line retained test changed. The Codex hunk is handed
+to you to preserve in the repair. No staging/commit/push, product source or
+unrelated/private-file edits. Three Machine presets remain unavailable; Harmony
+deferred; all compatibility/ownership rules remain. No concurrent edits/reset/
+clean/blanket staging or broad CPU tuning.

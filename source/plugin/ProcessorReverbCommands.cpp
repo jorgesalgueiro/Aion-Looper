@@ -80,6 +80,6 @@ bool AionProcessor::reverbRequest(const juce::var& request,juce::DynamicObject& 
  }else return fail("Unknown Reverb action");
  if(!accepted)return fail("Invalid Reverb settings or command queue unavailable");
  engine.cancelReverbMidiShapes(track);pendingReverbShapes[track]={};
- reverbSettings[track]=*reverbOwner.intent(track);nextRequest=requestId;
+ reverbSettings[track]=*reverbOwner.intent(track);nextRequest=requestId;noteAcceptedTargetIntent(track);
  result.setProperty("queued",true);result.setProperty("requestId",static_cast<juce::int64>(requestId));reverbSnapshot(result,track);return true;
 }

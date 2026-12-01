@@ -21,7 +21,7 @@ void AionProcessor::serviceGriz(){
  }
 }
 void AionProcessor::grizCleared(unsigned track,bool all,std::uint32_t request){
- for(unsigned id=0;id<grizSettings.size();++id)if(all||id==track){grizSettings[id]={};grizLastRequest[id]=request;grizAccepted[id]=false;grizPending[id]={request,engine.generation(),latest.tracks[id].clearEpoch,latest.tracks[id].grizSettingsRevision,0,true};}
+ for(unsigned id=0;id<grizSettings.size();++id)if(all||id==track){grizSettings[id]={};grizLastRequest[id]=request;grizAccepted[id]=false;grizPending[id]={request,engine.generation(),latest.tracks[id].clearEpoch,latest.tracks[id].grizSettingsRevision,0,true};noteAcceptedTargetIntent(id);}
  grizRestoreFailed=false;
 }
 void AionProcessor::grizSnapshot(juce::DynamicObject& out,unsigned id){
@@ -45,7 +45,7 @@ bool AionProcessor::grizRequest(const juce::var& request,juce::DynamicObject& ou
  else return fail("Unknown Griz action");
  if(nextRequest==UINT32_MAX)return fail("Griz request IDs exhausted");aion::LoopCommand command{aion::LoopAction::griz,id,nextRequest+1,engine.generation()};
  command.griz=next;command.grizClearEpoch=latest.tracks[id].clearEpoch;command.grizMask=mask;if(!engine.enqueueLoop(command))return fail("Griz command queue is full");
- grizSettings[id]=next;grizRestoreFailed=false;grizLastRequest[id]=lastOrdinaryRequest=++nextRequest;grizAccepted[id]=false;
+ grizSettings[id]=next;grizRestoreFailed=false;grizLastRequest[id]=lastOrdinaryRequest=++nextRequest;grizAccepted[id]=false;noteAcceptedTargetIntent(id);
  grizPending[id]={nextRequest,engine.generation(),command.grizClearEpoch,latest.tracks[id].grizSettingsRevision,mask,false};out.setProperty("queued",true);out.setProperty("requestId",static_cast<juce::int64>(nextRequest));grizSnapshot(out,id);return true;
 }
 void AionProcessor::saveGriz(juce::ValueTree& state){

@@ -422,6 +422,11 @@ void AionProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuff
 juce::AudioProcessorEditor* AionProcessor::createEditor() { return new AionWebEditor(*this); }
 void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     std::lock_guard stateGuard(midiSettingsMutex);
+    // Refresh the cached audio snapshot first. A host save can arrive after audio
+    // committed accepted work but before any Timer service consumed its published
+    // view; without this the confirmed banks (and therefore the saved base under a
+    // newer accepted edit) could lag the audio fact. Bounded fixed storage only.
+    for(unsigned n=0;n<8&&engine.popView(latest);++n){}
     // One coherent accepted-intent view before encoding. Each per-effect save only
     // services its own owner, so an unread ready full-preset receipt would leave the
     // scalar caches and the D/B/Arp bases from different states (a hybrid save).
@@ -486,6 +491,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             delaySettings=restoredDelays;delayRestorePending=delayRestoreFailed=false;pendingDelayClears.fill({});
             reverbSettings=restoredReverbs;reverbRestorePending=true;reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);
             restoredFullPreset=restoredIntent; // Admitted later by the ordinary service as a NEW request.
+            // Accepted command order at load time: a later accepted same-target edit
+            // or clear supersedes this record instead of letting it replay over it.
+            restoredFullPreset.intentSerial=targetIntentSerials[restoredFullPreset.track];
             // The deferred intent is a load-time record only; it must not become
             // part of the APVTS tree that would be re-saved as an adoption claim.
             state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);

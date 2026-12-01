@@ -39,7 +39,15 @@ struct AionJointEffectsProcessorTestAccess {
  }
  static const AionProcessor::RestoredFullPreset& restoredIntent(AionProcessor& p){return p.restoredFullPreset;}
  static bool hasRestoredIntent(AionProcessor& p){return p.restoredFullPreset.present;}
- // Complete non-audio state capture, used to prove a rejected load mutates nothing.
+ // Mirrors setStateInformation's deferred-record assignment so a fixture can hold a
+// host-state record while a newer accepted edit is exercised through the production
+// service/save gates.
+using RestoredIntent=AionProcessor::RestoredFullPreset;
+static void installDeferredIntent(AionProcessor& p,const RestoredIntent& intent){
+ p.restoredFullPreset=intent;p.restoredFullPreset.intentSerial=p.targetIntentSerials[intent.track];
+}
+static void serviceRestoredIntent(AionProcessor& p){p.serviceRestoredFullPreset();}
+// Complete non-audio state capture, used to prove a rejected load mutates nothing.
  using EqBankCapture=std::remove_reference_t<decltype(std::declval<AionProcessor&>().eqSettings)>;
  using CompBankCapture=std::remove_reference_t<decltype(std::declval<AionProcessor&>().compressorSettings)>;
  using ChainBankCapture=std::remove_reference_t<decltype(std::declval<AionProcessor&>().chainSettings)>;
@@ -2187,6 +2195,190 @@ static void auditSameTargetReadinessFence(int block,unsigned target){
  std::cerr<<"AUDIT same-target readiness: "<<label<<" closed="<<(closed?1:0)<<" waitedBlocks="<<waited
           <<" first="<<request<<" second="<<secondRequest<<'\n';
 }
+// Both commands use public RPCs; save before any audio callback can process
+// their cancellation/order. Restoring must agree with the original continuation.
+static void auditPendingPresetNewerChainSave(int block,unsigned target){
+ PresetShapeFixture f(block,target,"binding157");
+ check(f.applyPreset("Voice (Lead)"),"manual-save audit preset admitted");
+ auto edit=juce::JSON::parse(R"({"operation":"signalChain","action":"set","order":"Q"})");
+ edit.getDynamicObject()->setProperty("track",static_cast<int>(target));edit.getDynamicObject()->setProperty("generation",f.generation);
+ edit.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+ check(static_cast<bool>(f.p->request({edit})["ok"]),"manual-save audit newer public chain command accepted");
+ const auto saved=f.save(); // No audio callback since either admission.
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto original=f.p->inspectAudioThread(target).track;
+ check(original.signalChain.text()=="Q","manual-save audit original honors newer chain");
+ AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+ bool matched=false;
+ for(unsigned n=0;n<40000;++n){audio.clear();restored.processBlock(audio,midi);restored.serviceOwnersForTest();
+  matched=AionJointEffectsProcessorTestAccess::tracksEqual(restored.inspectAudioThread(target).track,original)
+       &&!restored.fullPresetPending()&&!AionJointEffectsProcessorTestAccess::hasRestoredIntent(restored);
+  if(matched||restored.fullPresetAccepted())break;}
+ std::cerr<<"AUDIT pending newer-chain save: target="<<target<<" originalStatus="<<f.p->fullPresetStatusText()
+          <<" originalChain="<<original.signalChain.text()<<" restoredChain="<<restored.inspectAudioThread(target).track.signalChain.text()
+          <<" restoredStatus="<<restored.fullPresetStatusText()<<'\n';
+ check(matched,"AUDIT FAILURE: pending-preset save must preserve newer accepted chain intent across restore");
+}
+// A newer accepted scalar (EQ) edit on the still-preparing preset's target must be
+// what a save carries. Two load/save hops must not revive the superseded recipe,
+// and the complete restored settings must equal the original continuation.
+static void auditPendingPresetNewerEqSave(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT pending newer-EQ save target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ expect(f.applyPreset("Voice (Lead)"),"preset admitted");
+ auto edit=juce::JSON::parse(R"({"operation":"equalizer","action":"set","values":{"lsGain":6}})");
+ edit.getDynamicObject()->setProperty("track",static_cast<int>(target));
+ edit.getDynamicObject()->setProperty("generation",f.generation);
+ edit.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+ expect(static_cast<bool>(f.p->request({edit})["ok"]),"newer public EQ command accepted before any audio callback");
+ const auto saved=f.save(); // No audio callback since either admission.
+ const auto savedTree=AionJointEffectsProcessorTestAccess::savedTree(saved.getData(),static_cast<int>(saved.getSize()));
+ expect(!savedTree.getChildWithName("FullPresetIntent").isValid(),
+        "the recipe superseded by the newer accepted edit is not persisted");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto original=f.p->inspectAudioThread(target).track;
+ expect(original.equalizer.values[2]==6.0f,"the original continuation applies the newer EQ gain");
+ expect(f.p->fullPresetStatusText()!="ready","the superseded preset never reports presentation adoption");
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;
+ restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;bool matched=false;
+ for(unsigned n=0;n<40000;++n){audio.clear();restored.processBlock(audio,midi);restored.serviceOwnersForTest();
+  matched=AionJointEffectsProcessorTestAccess::tracksEqual(restored.inspectAudioThread(target).track,original)
+       &&!restored.fullPresetPending()&&!AionJointEffectsProcessorTestAccess::hasRestoredIntent(restored);
+  if(matched||restored.fullPresetAccepted())break;}
+ expect(matched,"the restored instance reproduces every accepted setting of the original continuation");
+ expect(restored.fullPresetStatusText()=="idle","the restored instance never admits the dropped recipe");
+ juce::MemoryBlock resaved;restored.getStateInformation(resaved);
+ expect(!AionJointEffectsProcessorTestAccess::savedTree(resaved.getData(),static_cast<int>(resaved.getSize()))
+         .getChildWithName("FullPresetIntent").isValid(),"a second save revives no recipe");
+ auto reloadedOwner=std::make_unique<AionProcessor>();auto& reloaded=*reloadedOwner;
+ reloaded.setPlayConfigDetails(2,2,8000,block);reloaded.prepareToPlay(8000,block);
+ reloaded.setStateInformation(resaved.getData(),static_cast<int>(resaved.getSize()));
+ bool stable=false;
+ for(unsigned n=0;n<40000&&!stable;++n){audio.clear();reloaded.processBlock(audio,midi);reloaded.serviceOwnersForTest();
+  stable=AionJointEffectsProcessorTestAccess::tracksEqual(reloaded.inspectAudioThread(target).track,original)
+       &&reloaded.inspectAudioThread(other).track.signalChain.text()==otherBefore.signalChain.text();}
+ expect(stable,"the second hop keeps the accepted settings and the independent nonmember track");
+ std::cerr<<"AUDIT pending newer-EQ save: target="<<target<<" originalStatus="<<f.p->fullPresetStatusText()
+          <<" gain="<<original.equalizer.values[2]<<" hops=2\n";
+}
+// Rejected gestures and accepted NONMEMBER edits keep the pending recipe authoritative
+// for its own target; only a same-target accepted edit supersedes it.
+static void auditPendingSavePreservedControls(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT pending-save preserved controls target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ expect(f.applyPreset("Voice (Lead)"),"preset admitted");
+ // An expired (rejected) target gesture changes no persistence priority.
+ auto expired=juce::JSON::parse(R"({"operation":"signalChain","action":"set","order":"Q"})");
+ expired.getDynamicObject()->setProperty("track",static_cast<int>(target));
+ expired.getDynamicObject()->setProperty("generation",f.generation);
+ expired.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()-1000));
+ expect(!static_cast<bool>(f.p->request({expired})["ok"]),"an expired target command is rejected");
+ // An accepted NONMEMBER edit on an independent track is not this target's intent.
+ expect(AionJointEffectsProcessorTestAccess::newerChain(*f.p,f.generation,other),"nonmember chain accepted");
+ expect(f.p->inspectAudioThread(other).track.signalChain.text()==otherBefore.signalChain.text(),
+        "the nonmember edit is still preparing on audio at save time");
+ const auto saved=f.save();
+ const auto savedTree=AionJointEffectsProcessorTestAccess::savedTree(saved.getData(),static_cast<int>(saved.getSize()));
+ expect(savedTree.getChildWithName("FullPresetIntent").isValid(),
+        "rejected and nonmember edits retain the pending target recipe");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto original=f.p->inspectAudioThread(target).track;
+ expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the untouched target recipe still completes ready");
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;
+ restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;bool matched=false;
+ for(unsigned n=0;n<40000&&!matched;++n){audio.clear();restored.processBlock(audio,midi);restored.serviceOwnersForTest();
+  matched=AionJointEffectsProcessorTestAccess::tracksEqual(restored.inspectAudioThread(target).track,original)
+       &&restored.fullPresetAccepted()&&restored.fullPresetStatusText()=="ready";}
+ expect(matched,"the retained recipe restores the exact accepted target settings");
+ std::cerr<<"AUDIT pending-save preserved controls: target="<<target<<" status="<<restored.fullPresetStatusText()<<'\n';
+}
+// Ready-unread counterpart: once the preset audio commit is proven but message-side
+// adoption is still unread, a later manual edit must save the full committed base
+// plus that edit, never the pre-preset base or the obsolete recipe.
+static void auditCommittedPresetThenNewerChainSave(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT committed newer-chain save target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ expect(f.applyPreset("Voice (Lead)"),"preset admitted");
+ expect(f.awaitPresetAdoption(),"the preset audio commit is proven with its receipt unread");
+ const auto candidate=AionJointEffectsProcessorTestAccess::admittedCandidate(*f.p);
+ expect(AionJointEffectsProcessorTestAccess::newerChain(*f.p,f.generation,target),
+        "a later manual chain edit is accepted on the committed preset");
+ const auto saved=f.save();
+ const auto savedTree=AionJointEffectsProcessorTestAccess::savedTree(saved.getData(),static_cast<int>(saved.getSize()));
+ expect(!savedTree.getChildWithName("FullPresetIntent").isValid(),
+        "the committed preset is saved as confirmed settings, not as a replayed recipe");
+ for(unsigned n=0;n<40000&&f.p->inspectAudioThread(target).track.signalChain.text()!="Q";++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto original=f.p->inspectAudioThread(target).track;
+ expect(original.signalChain.text()=="Q","the original continuation applies the newer chain on the committed base");
+ expect(original.equalizer==candidate.eq&&original.delay==candidate.delay&&original.reverb==candidate.reverb,
+        "the committed preset base is retained beside the newer chain");
+ expect(f.p->fullPresetStatusText()=="superseded"&&!f.p->fullPresetAccepted(),
+        "the committed request keeps its own superseded terminal");
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;
+ restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;bool matched=false;
+ for(unsigned n=0;n<40000&&!matched;++n){audio.clear();restored.processBlock(audio,midi);restored.serviceOwnersForTest();
+  matched=AionJointEffectsProcessorTestAccess::tracksEqual(restored.inspectAudioThread(target).track,original)
+       &&!restored.fullPresetPending()&&!AionJointEffectsProcessorTestAccess::hasRestoredIntent(restored);}
+ expect(matched,"the restored instance reproduces the committed base plus the newer field");
+ expect(restored.fullPresetStatusText()=="idle","the committed preset is not re-admitted on restore");
+ expect(restored.inspectAudioThread(other).track.signalChain.text()==otherBefore.signalChain.text(),
+        "the independent nonmember track is untouched");
+ std::cerr<<"AUDIT committed newer-chain save: target="<<target<<" chain="<<original.signalChain.text()
+          <<" terminal="<<f.p->fullPresetStatusText()<<'\n';
+}
+// A deferred host-state record must not replay over a newer accepted edit of its own
+// target, while an accepted NONMEMBER edit leaves it admissible.
+static void auditDeferredIntentSuperseded(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT deferred-intent supersession target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ expect(f.applyPreset("Voice (Lead)"),"deferred-record donor admitted");
+ const auto donorBytes=f.save();
+ AionJointEffectsProcessorTestAccess::RestoredIntent intent;
+ expect(AionJointEffectsProcessorTestAccess::parseIntentNode(*f.p,
+         AionJointEffectsProcessorTestAccess::savedTree(donorBytes.getData(),static_cast<int>(donorBytes.getSize())),intent)
+        &&intent.present&&intent.track==target,"the donor state carries a valid deferred record");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ // A newer accepted same-target edit while the record is still deferred.
+ AionJointEffectsProcessorTestAccess::installDeferredIntent(*f.p,intent);
+ expect(AionJointEffectsProcessorTestAccess::newerChain(*f.p,f.generation,target),"newer target chain accepted while the record is deferred");
+ AionJointEffectsProcessorTestAccess::serviceRestoredIntent(*f.p);
+ expect(!AionJointEffectsProcessorTestAccess::hasRestoredIntent(*f.p),"a newer accepted target edit drops the deferred record");
+ expect(!f.p->fullPresetPending(),"the dropped record is never admitted");
+ const auto saved=f.save();
+ expect(!AionJointEffectsProcessorTestAccess::savedTree(saved.getData(),static_cast<int>(saved.getSize()))
+         .getChildWithName("FullPresetIntent").isValid(),"the dropped record is not re-saved");
+ // Positive control: a NONMEMBER edit keeps the same record admissible.
+ AionJointEffectsProcessorTestAccess::installDeferredIntent(*f.p,intent);
+ expect(AionJointEffectsProcessorTestAccess::newerChain(*f.p,f.generation,other),"nonmember chain accepted");
+ expect(AionJointEffectsProcessorTestAccess::hasRestoredIntent(*f.p),"a nonmember edit keeps the deferred record");
+ // The retained record is admitted by the ordinary service as soon as the shared
+ // owners allow it; drive real callbacks/services until that admission happens.
+ bool admitted=f.p->fullPresetPending();
+ for(unsigned n=0;n<40000&&!admitted;++n){f.pump();f.p->serviceOwnersForTest();admitted=f.p->fullPresetPending();}
+ expect(admitted,"the retained record is still admitted through its own request");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the retained record completes ready");
+ std::cerr<<"AUDIT deferred-intent supersession: target="<<target<<" droppedByTarget=1 keptByNonmember=1\n";
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -2327,5 +2519,14 @@ int main(int argc,char** argv){
  if(all||only=="resave"||only=="seeds")auditIntentBoundarySeeds(block);
  if(all||only=="fence"||only=="fence-0")auditSameTargetReadinessFence(block,0);
  if(all||only=="fence"||only=="fence-19")auditSameTargetReadinessFence(block,19);
+ if(all||only=="manual-save"){auditPendingPresetNewerChainSave(block,0);auditPendingPresetNewerChainSave(block,19);}
+ // Accepted command order across saving: a newer same-target edit (chain and EQ)
+ // outranks a still-preparing recipe; the ready-unread commit saves the committed
+ // base plus the newer field; rejected/nonmember edits preserve a valid recipe and
+ // a deferred host-state record is dropped only by a newer own-target edit.
+ if(all||only=="order"){auditPendingPresetNewerEqSave(block,0);auditPendingPresetNewerEqSave(block,19);}
+ if(all||only=="order"){auditPendingSavePreservedControls(block,0);auditPendingSavePreservedControls(block,19);}
+ if(all||only=="order"){auditCommittedPresetThenNewerChainSave(block,0);auditCommittedPresetThenNewerChainSave(block,19);}
+ if(all||only=="order"){auditDeferredIntentSuperseded(block,0);auditDeferredIntentSuperseded(block,19);}
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection, newer member edits after the audio-ready commit and the STOP/MIDI-Stop/panic lifecycle\n";
 }

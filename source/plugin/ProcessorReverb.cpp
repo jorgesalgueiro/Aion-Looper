@@ -10,7 +10,7 @@ void AionProcessor::reverbCleared(unsigned track,bool all,std::uint32_t request)
  // cancels a still-preparing bank there. Do not cancel it ahead of the clear.
  if(!effectsRestore.active)reverbOwner.cancel(all?aion::LoopBank::trackCount:track);
  for(unsigned id=0;id<reverbSettings.size();++id)if(all||id==track){
-  reverbSettings[id]={};pendingReverbClears[id]={request,engine.generation(),reverbOwner.track(id)->clearEpoch};
+  reverbSettings[id]={};pendingReverbClears[id]={request,engine.generation(),reverbOwner.track(id)->clearEpoch};noteAcceptedTargetIntent(id);
  }
  lastReverbRequest=0;reverbRestoreFailed=false;
 }
@@ -73,7 +73,7 @@ void AionProcessor::serviceReverb(){
   if(record->pending||pendingReverbClears[id].request||reverbRestoreFailed||latest.tracks[id].reverbTransitioning)continue;
   if(nextReverbRequest==UINT32_MAX)return;
   if(reverbOwner.set(id,slot?3:2,request.value,nextReverbRequest+1)){
-   ++nextReverbRequest;reverbSettings[id]=*reverbOwner.intent(id);pending.active=false;++submitted;
+   ++nextReverbRequest;reverbSettings[id]=*reverbOwner.intent(id);pending.active=false;++submitted;noteAcceptedTargetIntent(id);
   }
  }
 }

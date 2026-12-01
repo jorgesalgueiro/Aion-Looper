@@ -75,7 +75,7 @@ void AionProcessor::serviceEqualizer(){
 }
 void AionProcessor::equalizerCleared(unsigned track,bool all,std::uint32_t requestId){
     std::lock_guard guard(midiSettingsMutex);
-    for(unsigned i=0;i<eqSettings.size();++i)if(all||i==track){eqSettings[i]={};eqPending[i]=requestId;eqClearing[i]=true;}
+    for(unsigned i=0;i<eqSettings.size();++i)if(all||i==track){eqSettings[i]={};eqPending[i]=requestId;eqClearing[i]=true;noteAcceptedTargetIntent(i);}
 }
 void AionProcessor::equalizerSnapshot(juce::DynamicObject& object,unsigned track){
     std::lock_guard guard(midiSettingsMutex);object.setProperty("equalizer",settingsValue(eqSettings[track]));
@@ -135,6 +135,6 @@ bool AionProcessor::equalizerRequest(const juce::var& request,juce::DynamicObjec
     aion::LoopCommand command{aion::LoopAction::equalizer,track,nextRequest+1,engine.generation()};
     command.equalizer=next;command.eqMask=mask;command.eqClearEpoch=latest.tracks[track].clearEpoch;
     if(!engine.enqueueLoop(command))return fail("EQ command queue is full");
-    eqSettings[track]=next;eqPending[track]=lastOrdinaryRequest=++nextRequest;
+    eqSettings[track]=next;eqPending[track]=lastOrdinaryRequest=++nextRequest;noteAcceptedTargetIntent(track);
     result.setProperty("queued",true);result.setProperty("requestId",static_cast<juce::int64>(nextRequest));result.setProperty("equalizer",settingsValue(next));return true;
 }

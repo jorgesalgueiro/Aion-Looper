@@ -66,7 +66,7 @@ void AionProcessor::serviceCompressor(){
 }
 void AionProcessor::compressorCleared(unsigned track,bool all,std::uint32_t requestId){
     std::lock_guard guard(midiSettingsMutex);
-    for(unsigned i=0;i<compressorSettings.size();++i)if(all||i==track){compressorSettings[i]={};compressorPending[i]=requestId;compressorClearing[i]=true;}
+    for(unsigned i=0;i<compressorSettings.size();++i)if(all||i==track){compressorSettings[i]={};compressorPending[i]=requestId;compressorClearing[i]=true;noteAcceptedTargetIntent(i);}
 }
 void AionProcessor::compressorSnapshot(juce::DynamicObject& object,unsigned track){
     std::lock_guard guard(midiSettingsMutex);object.setProperty("compressor",settingsValue(compressorSettings[track]));
@@ -114,6 +114,6 @@ bool AionProcessor::compressorRequest(const juce::var& request,juce::DynamicObje
     aion::LoopCommand command{aion::LoopAction::compressor,track,nextRequest+1,engine.generation()};
     command.compressor=next;command.compressorMask=mask;command.compressorClearEpoch=latest.tracks[track].clearEpoch;
     if(!engine.enqueueLoop(command))return fail("Compressor command queue is full");
-    compressorSettings[track]=next;compressorPending[track]=lastOrdinaryRequest=++nextRequest;
+    compressorSettings[track]=next;compressorPending[track]=lastOrdinaryRequest=++nextRequest;noteAcceptedTargetIntent(track);
     result.setProperty("queued",true);result.setProperty("requestId",static_cast<juce::int64>(nextRequest));result.setProperty("compressor",settingsValue(next));return true;
 }

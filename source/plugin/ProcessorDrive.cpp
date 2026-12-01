@@ -46,7 +46,7 @@ void AionProcessor::serviceDrives(){
   else driveSettings[i]=latest.tracks[i].drives;
  }
 }
-void AionProcessor::driveCleared(unsigned id,bool all,std::uint32_t request){std::lock_guard guard(midiSettingsMutex);for(unsigned i=0;i<driveSettings.size();++i)if(all||id==i){driveSettings[i]=aion::defaultDriveBank();drivePending[i]=request;driveClearing[i]=true;}}
+void AionProcessor::driveCleared(unsigned id,bool all,std::uint32_t request){std::lock_guard guard(midiSettingsMutex);for(unsigned i=0;i<driveSettings.size();++i)if(all||id==i){driveSettings[i]=aion::defaultDriveBank();drivePending[i]=request;driveClearing[i]=true;noteAcceptedTargetIntent(i);}}
 void AionProcessor::driveSnapshot(juce::DynamicObject& object,unsigned id){
  std::lock_guard guard(midiSettingsMutex);
  if(driveSnapshotCache[id].isVoid()||driveSnapshotSettings[id]!=driveSettings[id]){
@@ -83,5 +83,5 @@ bool AionProcessor::driveRequest(const juce::var& request,juce::DynamicObject& r
  if(!aion::validDriveBank(next)||nextRequest==UINT32_MAX)return fail("Invalid drive settings/request exhausted");
  aion::LoopCommand command{aion::LoopAction::drive,track,nextRequest+1,engine.generation()};command.drives=next;command.driveMask=mask;command.driveClearEpoch=latest.tracks[track].clearEpoch;
  if(!engine.enqueueLoop(command))return fail("Drive command queue is full");
- driveSettings[track]=next;drivePending[track]=lastOrdinaryRequest=++nextRequest;result.setProperty("queued",true);result.setProperty("requestId",static_cast<juce::int64>(nextRequest));result.setProperty("drive",value(kind,s));return true;
+ driveSettings[track]=next;drivePending[track]=lastOrdinaryRequest=++nextRequest;noteAcceptedTargetIntent(track);result.setProperty("queued",true);result.setProperty("requestId",static_cast<juce::int64>(nextRequest));result.setProperty("drive",value(kind,s));return true;
 }

@@ -7,7 +7,7 @@ void AionProcessor::delayCleared(unsigned track,bool all,std::uint32_t request){
  // is cancelled by DEL on audio. There cannot be a competing owned D edit.
  if(!effectsRestore.active)delayOwner.cancel(all?aion::LoopBank::trackCount:track);
  for(unsigned id=0;id<delaySettings.size();++id)if(all||id==track){
-  delaySettings[id]={};pendingDelayClears[id]={request,engine.generation(),delayOwner.track(id)->clearEpoch};
+  delaySettings[id]={};pendingDelayClears[id]={request,engine.generation(),delayOwner.track(id)->clearEpoch};noteAcceptedTargetIntent(id);
  }
 }
 void AionProcessor::serviceDelay(){

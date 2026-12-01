@@ -56,6 +56,6 @@ bool AionProcessor::arpRequest(const juce::var& request,juce::DynamicObject& res
   candidate.bpm=bpm;accepted=arpOwner.set(track,p,number,bpm,requestId);
  }else return fail("Unknown Arp action");
  if(!accepted)return fail("Arp command queue is full or unavailable");
- arpSettings[track]=*arpOwner.intent(track);nextRequest=requestId;
+ arpSettings[track]=*arpOwner.intent(track);nextRequest=requestId;noteAcceptedTargetIntent(track);
  result.setProperty("queued",true);result.setProperty("requestId",static_cast<juce::int64>(requestId));arpSnapshot(result,track);return true;
 }

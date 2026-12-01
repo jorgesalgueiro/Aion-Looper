@@ -173,10 +173,23 @@ private:
         bool active=false,completed=false;
         bool retainDelayOnFailure=false,retainReverbOnFailure=false,includesReverbs=false;
     } effectsRestore{}; // Non-audio, under midiSettingsMutex; sole message result consumer.
+    // Accepted target-scoped FX intent order. Every accepted native FX command
+    // (chain/EQ/compressor/drive/D/B/Arp/Dusk/ZigZ/Griz edit or clear) increments
+    // its own track's serial on the message thread, before the audio-side effect
+    // serial or revision can catch up. A full-preset recipe is only authoritative
+    // while its target's serial is unchanged; otherwise a newer accepted edit owns
+    // that target and the recipe must never be re-saved or replayed over it.
+    std::array<std::uint64_t,aion::LoopBank::trackCount> targetIntentSerials{};
+    // Message thread, with midiSettingsMutex held. Never called from processBlock.
+    void noteAcceptedTargetIntent(unsigned track) noexcept {
+        if(track<aion::LoopBank::trackCount)++targetIntentSerials[track];
+    }
     struct FullPresetPending {
         bool active=false,accepted=false;
         unsigned track=0;std::uint32_t request=0,generation=0;
         aion::LoopView admission{};aion::LoopFxSettings candidate{};aion::ArpOwnedSettings arp{};std::string name{};std::uint64_t nameSerial=0;
+        // Accepted-order serial of the target when this request was admitted.
+        std::uint64_t intentSerial=0;
         // Exact matched bank receipt, latched where the sole Arp consumer publishes
         // it. A later tempo/maintenance or newer shared-bank request can replace the
         // owner's reusable receipt, but never this admitted request's audio fact.
@@ -204,6 +217,9 @@ private:
     struct RestoredFullPreset {
         bool present=false;unsigned track=0;std::string name{};
         double bpm=120;std::uint32_t seed=1;aion::ArpVoicing voicing=aion::ArpVoicing::original;
+        // Accepted-order serial of the target at host-load time. A newer accepted
+        // edit/command drops this record rather than letting it replay later.
+        std::uint64_t intentSerial=0;
     } restoredFullPreset{};
     // Shared admission entry for a user command and a restored intent.
     bool admitFullPreset(unsigned track,std::string_view name,double bpm,std::uint32_t seed,aion::ArpVoicing voicing);

@@ -24,7 +24,7 @@ void AionProcessor::serviceZigZ(){
  }
 }
 void AionProcessor::zigZCleared(unsigned track,bool all,std::uint32_t request){
- for(unsigned id=0;id<zigZSettings.size();++id)if(all||id==track){zigZSettings[id]={};zigZLastRequest[id]=request;zigZAccepted[id]=false;zigZPending[id]={request,engine.generation(),latest.tracks[id].clearEpoch,latest.tracks[id].zigZSettingsRevision,0,true};}
+ for(unsigned id=0;id<zigZSettings.size();++id)if(all||id==track){zigZSettings[id]={};zigZLastRequest[id]=request;zigZAccepted[id]=false;zigZPending[id]={request,engine.generation(),latest.tracks[id].clearEpoch,latest.tracks[id].zigZSettingsRevision,0,true};noteAcceptedTargetIntent(id);}
  zigZRestoreFailed=false;
 }
 void AionProcessor::zigZSnapshot(juce::DynamicObject& out,unsigned id){
@@ -53,7 +53,7 @@ bool AionProcessor::zigZRequest(const juce::var& request,juce::DynamicObject& ou
  if(nextRequest==UINT32_MAX)return fail("ZigZ request IDs exhausted");
  aion::LoopCommand command{aion::LoopAction::zigZ,id,nextRequest+1,engine.generation()};command.zigZ=next;command.zigZClearEpoch=latest.tracks[id].clearEpoch;command.zigZMask=mask;
  if(!engine.enqueueLoop(command))return fail("ZigZ command queue is full");
- zigZSettings[id]=next;zigZRestoreFailed=false;zigZLastRequest[id]=lastOrdinaryRequest=++nextRequest;zigZAccepted[id]=false;
+ zigZSettings[id]=next;zigZRestoreFailed=false;zigZLastRequest[id]=lastOrdinaryRequest=++nextRequest;zigZAccepted[id]=false;noteAcceptedTargetIntent(id);
  zigZPending[id]={nextRequest,engine.generation(),command.zigZClearEpoch,latest.tracks[id].zigZSettingsRevision,mask,false};
  out.setProperty("queued",true);out.setProperty("requestId",static_cast<juce::int64>(nextRequest));zigZSnapshot(out,id);return true;
 }

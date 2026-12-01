@@ -75,6 +75,7 @@ void AionProcessor::duskCleared(unsigned track, bool all, std::uint32_t request)
             duskSettings[id] = {};
             duskLastRequest[id] = request;
             duskAccepted[id] = false;
+            noteAcceptedTargetIntent(id);
             duskPending[id] = {request,
                                engine.generation(),
                                latest.tracks[id].clearEpoch,
@@ -174,6 +175,7 @@ bool AionProcessor::duskRequest(const juce::var &request, juce::DynamicObject &o
     duskRestoreFailed = false;
     duskLastRequest[id] = lastOrdinaryRequest = ++nextRequest;
     duskAccepted[id] = false;
+    noteAcceptedTargetIntent(id);
     duskPending[id] = {nextRequest,
                        engine.generation(),
                        command.duskClearEpoch,
