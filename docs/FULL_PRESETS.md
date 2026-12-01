@@ -544,12 +544,19 @@ entry (`adoptPresetTrack`) mutates one real fact per call (request, generation,
 member mask, status, clear epoch, receipt revision, invalid original, newer
 accepted owner, owned pending command) and asserts the owner record is unchanged.
 
-Verification (Windows Release): focused selection 63/63 in 125 s. Before-fix logs:
-`build/fp-shape-before-both-64.log` (both defects) and
-`build/fp-shape-before-transition-64.log` (transition guard only). After-fix:
-`build/fp-shape-fix2-{64,128}.log`, `build/fp-shape-full-after.log`.
-Native-Linux, sanitizer and Standalone results for this checkpoint are recorded
-in the `deepchat.txt` handoff.
+Verification (Windows Release): focused selection 63/63 in 125 s, and the default
+Processor path 2/2 in 6.3 s. Before-fix logs: `build/fp-shape-before-both-64.log`
+(both defects) and `build/fp-shape-before-transition-64.log` (transition guard
+only). After-fix: `build/fp-shape-fix2-{64,128}.log`,
+`build/fp-shape-full-after.log`. Native Linux on committed snapshot `38fa281`
+passes the same 63-test selection 63/63 in 81 s and links the Linux Standalone;
+the Windows Standalone links. A Linux Debug ASan/UBSan/leak build runs
+`aion_full_preset_owner_tests` (rc=0, no diagnostics) and
+`aion_full_preset_processor_tests` at 64 and 128 (rc=0, full path including all
+shape cases; logs show 4 shape edits, 2 bursts, 2 clears, the nonmember clear and
+the adoption rejections at each block) with no AddressSanitizer/LeakSanitizer/
+UBSan diagnostic. The process-wide JUCE `Leaked objects detected: 1 instance(s) of
+class MessageManager` shutdown assertion remains explicit and was not suppressed.
 
 Limits: this is a Processor/owner/Engine regression, not real GUI/CLI/WebView2,
 physical MIDI, DAW, device or listening evidence. Saving accepted-pending shape

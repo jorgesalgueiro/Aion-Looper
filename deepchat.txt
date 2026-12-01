@@ -1767,3 +1767,50 @@ push or packages.
 
 NEXT
 Codex audit, then the remaining accepted-pending/lifecycle gates before GUI.
+FINAL VERIFICATION ADDENDUM — DeepSeek, 2026-12-01
+Repair checkpoint: 38fa281 (baseline 30e5603). Post-commit platform evidence for
+the Reverb shape worker-ordering repair:
+
+NATIVE LINUX (committed snapshot 38fa281 via tools/SetupWslWorkspace.sh,
+/home/jorge/projects/Aion-Looper, Release/Ninja)
+- Built the affected targets (full-preset processor/owner/catalog, loop_fx audit +
+  transaction, delay/reverb owner, reverb audit/stereo/preparation/loopbank/
+  engine-transactions/engine-audio/bank/storage, delay+reverb MIDI audio, arp
+  owner + owner bank, native joint-effects/effects-restore/delay-state/
+  reverb-state/delay/reverb-midi/arp-processor/midi-processor): 40/40 ninja edges,
+  exit 0.
+- Expanded focused selection, same 63-test regex as Windows: 100% passed, 63/63,
+  80.61 s (log /tmp/fp-shape-focused-linux.log).
+- Linux Standalone target AionLooper_Standalone links; Windows Standalone
+  AionLooper_Standalone links
+  (build/windows/AionLooper_artefacts/Release/Standalone/Aion-Looper.exe).
+
+FOCUSED SANITIZERS (Linux Debug, ASan+UBSan+leak, build/zigz-asan, committed
+source 38fa281)
+- aion_full_preset_owner_tests: rc=0, 2 PASS lines, 0 sanitizer diagnostics,
+  0 JUCE assertions.
+- aion_full_preset_processor_tests 64 and 128: rc=0, full default path;
+  per block the logs show 4 shape edits, 2 shape bursts, 2 shape clears, the
+  nonmember clear and the adoption-rejection case, 0 AddressSanitizer/
+  LeakSanitizer/UBSan diagnostics. The process-wide JUCE MessageManager leak
+  assertion at shutdown remains explicit (not suppressed); exit code is 0.
+- aion_reverb_owner_tests is not produced by that sanitizer configuration
+  (target absent), so owner-level sanitizer coverage for this slice is the
+  full-preset owner test plus the Processor runs; that gap is explicit.
+
+WINDOWS RELEASE (this checkpoint)
+- Expanded focused selection 63/63 in 125 s
+  (build/fp-shape-focused-windows.log); default Processor path 2/2 in 6.3 s.
+- Before fix: build/fp-shape-before-both-64.log (shape intents dropped,
+  `duration=1.33465 want=3.80394 rev=3 base=2`) and
+  build/fp-shape-before-transition-64.log (coalesced intent submitted during the
+  installation fade, finished busy, `ownerPending=0`).
+- After fix: build/fp-shape-fix2-{64,128}.log, build/fp-shape-full-after.log.
+
+REMAINING OPEN (unchanged)
+- Saving accepted-pending shape work, wider STOP/panic/prepare/tempo lifecycle,
+  durable audio completion beyond the sole receipt, readiness-driven retry, pending
+  state/name persistence, GUI selector, running-app CLI and real WebView2 at
+  64/128. No physical MIDI/GUI/DAW/listening/PCM-parity claim.
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the
+  bounded .afx file-defined letter/control/native-DSP requirement is untouched.
