@@ -2,6 +2,9 @@
 #include "plugin/Processor.h"
 #include "core/FullPresetCatalog.h"
 #include <cmath>
+#include <charconv>
+#include <cstdlib>
+#include <cstring>
 bool AionProcessor::admitFullPreset(unsigned track,std::string_view name,double bpm,std::uint32_t seed,aion::ArpVoicing voicing){
  // Shared admission for a user command and for a validated host-state intent: same
  // owner receipt, same single-track D1 transaction, same terminal/naming path.
@@ -38,43 +41,71 @@ void AionProcessor::serviceRestoredFullPreset(){
  if(!admitFullPreset(intent.track,intent.name,intent.bpm,intent.seed,intent.voicing))return;
  restoredFullPreset={}; // Consumed: the admitted request now owns the intent.
 }
-void AionProcessor::saveFullPresetIntent(juce::ValueTree& state) const {
- // Only a still-valid ACCEPTED pending intent is persisted. A terminal,
- // superseded, cancelled, pre-clear or rejected request never becomes an adopted
- // factory state in the saved bytes, and the confirmed banks stay authoritative.
- if(!fullPreset.active)return;
- const auto track=fullPreset.track;
- if(track>=aion::LoopBank::trackCount||fullPreset.name.empty()||fullPreset.name.size()>128)return;
- if(latest.tracks[track].clearEpoch!=fullPreset.admission.clearEpoch)return;
+static void writeFullPresetIntent(juce::ValueTree& state,unsigned track,const std::string& name,double bpm,std::uint32_t seed,aion::ArpVoicing voicing){
  juce::ValueTree intent("FullPresetIntent");
  intent.setProperty("format",1,nullptr);
  intent.setProperty("track",static_cast<int>(track),nullptr);
- intent.setProperty("name",juce::String::fromUTF8(fullPreset.name.c_str(),static_cast<int>(fullPreset.name.size())),nullptr);
- intent.setProperty("bpm",fullPreset.arp.bpm,nullptr);
- intent.setProperty("seed",static_cast<juce::int64>(fullPreset.arp.seed),nullptr);
- intent.setProperty("voicing",juce::String(fullPreset.arp.controls.voicing==aion::ArpVoicing::loose?"loose":"original"),nullptr);
+ intent.setProperty("name",juce::String::fromUTF8(name.c_str(),static_cast<int>(name.size())),nullptr);
+ intent.setProperty("bpm",bpm,nullptr);
+ intent.setProperty("seed",static_cast<juce::int64>(seed),nullptr);
+ intent.setProperty("voicing",juce::String(voicing==aion::ArpVoicing::loose?"loose":"original"),nullptr);
  state.appendChild(intent,nullptr);
+}
+void AionProcessor::saveFullPresetIntent(juce::ValueTree& state) const {
+ // Exactly ONE intent node. Active accepted work takes precedence over a deferred
+ // (validated but not yet admitted) restored record, so a save taken during the
+ // restored bank settle still carries the pending preset. A terminal, cancelled,
+ // DEL-superseded or obsolete host-load intent is never reintroduced, and the
+ // confirmed bank rows stay authoritative.
+ const auto validName=[](const std::string& value){return !value.empty()&&value.size()<=128;};
+ if(fullPreset.active){
+  const auto track=fullPreset.track;
+  if(track>=aion::LoopBank::trackCount||!validName(fullPreset.name))return;
+  if(latest.tracks[track].clearEpoch!=fullPreset.admission.clearEpoch)return;
+  writeFullPresetIntent(state,track,fullPreset.name,fullPreset.arp.bpm,fullPreset.arp.seed,fullPreset.arp.controls.voicing);
+  return;
+ }
+ if(!restoredFullPreset.present)return;
+ if(restoredFullPreset.track>=aion::LoopBank::trackCount||!validName(restoredFullPreset.name))return;
+ writeFullPresetIntent(state,restoredFullPreset.track,restoredFullPreset.name,restoredFullPreset.bpm,restoredFullPreset.seed,restoredFullPreset.voicing);
+}
+// Strict, full-input numeric parsing: no narrowing before the range check and no
+// trailing garbage accepted, so a malformed node can never wrap into a valid one.
+static bool parseIntentUnsigned(const juce::String& text,std::uint64_t minimum,std::uint64_t maximum,std::uint64_t& output){
+ if(text.isEmpty()||text.length()>20||!text.containsOnly("0123456789"))return false;
+ std::uint64_t value=0;
+ const auto* begin=text.toRawUTF8();const auto* end=begin+std::strlen(begin);
+ const auto parsed=std::from_chars(begin,end,value);
+ if(parsed.ec!=std::errc{}||parsed.ptr!=end||value<minimum||value>maximum)return false;
+ output=value;return true;
+}
+static bool parseIntentDouble(const juce::String& text,double& output){
+ if(text.isEmpty()||text.length()>32||!text.containsOnly("0123456789.-+eE"))return false;
+ const auto* begin=text.toRawUTF8();char* end=nullptr;
+ const auto value=std::strtod(begin,&end);
+ if(end!=begin+std::strlen(begin)||!std::isfinite(value))return false;
+ output=value;return true;
 }
 bool AionProcessor::parseFullPresetIntent(const juce::ValueTree& state,RestoredFullPreset& output) const {
  // Bounded versioned node, fully validated before any other state is mutated.
- // A legacy state without the node simply has no deferred intent.
+ // A legacy state without the node simply has no deferred intent; more than one
+ // node is malformed and rejects the whole load.
+ unsigned nodes=0;
+ for(int child=0;child<state.getNumChildren();++child)if(state.getChild(child).hasType("FullPresetIntent"))++nodes;
+ if(nodes==0){output={};return true;}
+ if(nodes>1)return false;
  const auto child=state.getChildWithName("FullPresetIntent");
- if(!child.isValid()){output={};return true;}
  if(child.getProperty("format").toString()!="1")return false;
- const auto trackText=child.getProperty("track").toString();
- if(trackText.isEmpty()||trackText.length()>2||!trackText.containsOnly("0123456789"))return false;
- const auto trackIndex=trackText.getIntValue();
- if(trackIndex<0||trackIndex>=static_cast<int>(aion::LoopBank::trackCount))return false;
+ std::uint64_t trackValue=0;
+ if(!parseIntentUnsigned(child.getProperty("track").toString(),0,aion::LoopBank::trackCount-1,trackValue))return false;
  const auto name=child.getProperty("name").toString();
  if(name.isEmpty()||name.length()>128)return false;
- const auto bpmText=child.getProperty("bpm").toString();
- if(bpmText.isEmpty()||bpmText.length()>32)return false;
- const auto bpm=bpmText.getDoubleValue();
- if(!std::isfinite(bpm)||bpm<30.0||bpm>300.0)return false;
- const auto seedText=child.getProperty("seed").toString();
- if(seedText.isEmpty()||seedText.length()>10||!seedText.containsOnly("0123456789"))return false;
- const auto seed=static_cast<std::uint32_t>(seedText.getLargeIntValue());
- if(seed==0)return false;
+ double bpm=0;
+ if(!parseIntentDouble(child.getProperty("bpm").toString(),bpm))return false;
+ if(bpm<30.0||bpm>300.0)return false;
+ std::uint64_t seedValue=0;
+ if(!parseIntentUnsigned(child.getProperty("seed").toString(),1,UINT32_MAX,seedValue))return false;
+ const auto seed=static_cast<std::uint32_t>(seedValue);
  const auto voicingText=child.getProperty("voicing").toString();
  if(voicingText!="original"&&voicingText!="loose")return false;
  const auto voicing=voicingText=="loose"?aion::ArpVoicing::loose:aion::ArpVoicing::original;
@@ -82,7 +113,7 @@ bool AionProcessor::parseFullPresetIntent(const juce::ValueTree& state,RestoredF
  // inputs; an unknown name or unsupported entry rejects the whole load.
  const aion::FullPresetCompileInput input{bpm,seed,voicing};
  if(aion::compileFullPreset(name.toRawUTF8(),input).status!=aion::FullPresetStatus::ready)return false;
- output={true,static_cast<unsigned>(trackIndex),name.toStdString(),bpm,seed,voicing};
+ output={true,static_cast<unsigned>(trackValue),name.toStdString(),bpm,seed,voicing};
  return true;
 }
 bool AionProcessor::syncFullPresetMemberBase(){

@@ -1023,6 +1023,44 @@ CONFIRMED preset, the GUI selector, running-app CLI and real WebView2 remain lat
 gates. `docs/MIGRATION_CURRENT.md` still carries an unrelated owner working-tree
 hunk and is left unstaged.
 
+### D2b2 deferred re-save and strict intent validation — 1 December 2026
+
+Two reproduced defects repaired after the first pending-state slice.
+
+1. **Deferred intent disappeared on re-save.** `saveFullPresetIntent` wrote only
+   `fullPreset.active`, so saving during the window where a validated host-state
+   intent waits for its restored banks (before its own admission) silently dropped
+   it. The writer now publishes exactly ONE node with explicit precedence:
+   still-valid active accepted work first, otherwise the deferred restored record.
+   Terminal, cancelled, DEL-superseded or obsolete host-load intent is never
+   reintroduced (DEL/DEL ALL and a newer user command already drop the deferred
+   record; a terminated request is never active).
+2. **Malformed numerics were accepted.** The seed was narrowed with
+   `getLargeIntValue()` before any range check, so `4294967297` wrapped to seed 1,
+   and BPM used `getDoubleValue()`, which accepts trailing garbage. Both fields now
+   parse strictly: digits-only with `std::from_chars` and an explicit
+   `1..UINT32_MAX` seed range before narrowing, and full-input `strtod` for BPM
+   with a restricted character set and a finiteness check. Duplicate
+   `FullPresetIntent` nodes now reject the whole load, and every rejection still
+   happens before any APVTS/mapping/effect/metadata mutation.
+
+Contract (documented save phases): a factory recipe stored in this node is
+intent, never audio evidence. The three save phases are — deferred restored
+intent (validated, not yet admitted), active accepted intent (admitted, no
+terminal yet) and terminal (never encoded; the confirmed banks are authoritative).
+
+Coverage added: `auditDeferredIntentResave` performs two successive
+load -> immediate save -> load hops before any restored audio callback (targets
+0/19), asserting the exact intent record, identical re-saved banks, preserved
+nonmember row and no adoption during loading, then settles the hop chain once with
+the settings/name rule, proves a completed chain is not re-saved as pending, and
+proves the original instance still settles once with its own request identity;
+`auditIntentBoundarySeeds` proves seed 1 and `UINT32_MAX` round-trip and complete;
+the retained validation case now compares a complete donor state (APVTS XML, MIDI
+settings, every effect bank, metadata, active/deferred intent) before and after
+each of ten malformed loads AND after 64 real callbacks + services, so a delayed
+mutation/revival cannot hide behind unchanged audio.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and
