@@ -27,6 +27,8 @@ struct AionJointEffectsProcessorTestAccess {
   juce::DynamicObject result;return p.chainRequest(edit,result);
  }
  static const aion::LoopFxSettings& admittedCandidate(AionProcessor& p){return p.fullPreset.candidate;}
+ static const aion::ArpOwnedSettings& admittedArp(AionProcessor& p){return p.fullPreset.arp;}
+ static const aion::ArpOwnedSettings& arpCache(AionProcessor& p,unsigned track){return p.arpSettings[track];}
  static const aion::DelaySettings& delayCache(AionProcessor& p,unsigned track){return p.delaySettings[track];}
  static const aion::ReverbSettings& reverbCache(AionProcessor& p,unsigned track){return p.reverbSettings[track];}
  static const aion::DelayOwnedTrack& delayOwned(AionProcessor& p,unsigned track){return *p.delayOwner.track(track);}
@@ -1505,6 +1507,175 @@ static void auditObservedReadinessRecovery(int block,unsigned firstTarget,unsign
         =="Ambient Pad","the observed-readiness request applied its name");
  expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,secondTarget),"owners match the observed-readiness preset");
 }
+// Host parameter automation can arrive without request() first servicing the
+// unread preset receipt. Maintenance must not erase that preset's audio fact.
+static bool enableArpTrack(PresetShapeFixture& f,unsigned track){
+ auto command=juce::JSON::parse(R"({"operation":"arp","action":"enable"})");
+ command.getDynamicObject()->setProperty("track",static_cast<int>(track));
+ command.getDynamicObject()->setProperty("enabled",true);
+ command.getDynamicObject()->setProperty("generation",f.generation);
+ command.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+ const auto reply=f.p->request({command});
+ std::cerr<<"AUDIT tempo Arp enable: track="<<track<<" ok="<<static_cast<bool>(reply["ok"])
+          <<" error="<<reply["error"].toString()<<'\n';
+ return static_cast<bool>(reply["ok"]);
+}
+static void setHostBpm(AionProcessor& p,double value){
+ auto* bpm=p.parameters.getParameter("syncBpm");check(bpm!=nullptr,"host BPM parameter exists");
+ bpm->setValueNotifyingHost(bpm->convertTo0to1(static_cast<float>(value)));
+}
+static void auditUnreadPresetTempoMaintenance(int block,unsigned target,bool customName=false){
+ const juce::String label=juce::String("AUDIT unread preset tempo target ")+juce::String(static_cast<int>(target))
+  +(customName?" custom-name":" auto-name");
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const juce::String customText=juce::String::fromUTF8("Tempo Panic");
+ if(customName){
+  auto rename=juce::JSON::parse(R"({"operation":"renameLoop"})");
+  rename.getDynamicObject()->setProperty("track",static_cast<int>(target));
+  rename.getDynamicObject()->setProperty("name",customText);
+  check(static_cast<bool>(f.p->request({rename})["ok"]),"tempo audit custom UTF-8 loop name accepted");
+ }
+ // Tempo maintenance is global but preset ownership is member-scoped, so give the
+ // nonmember track its own enabled Arp through the production command.
+ check(enableArpTrack(f,other),"tempo audit nonmember Arp enabled");
+ for(unsigned n=0;n<4000;++n){f.pump();f.p->serviceOwnersForTest();
+  if(f.p->inspectAudioThread(other).track.arp.enabled)break;}
+ check(f.p->inspectAudioThread(other).track.arp.enabled,"tempo audit nonmember Arp reached audio");
+ const auto otherControls=AionJointEffectsProcessorTestAccess::arpCache(*f.p,other).controls;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ check(f.applyPresetFor(target,f.generation,"Electronic Pulse"),"tempo audit Arp-enabled preset admitted");
+ check(f.awaitPresetAdoption(),"tempo audit exact audio commit remains unread");
+ const auto request=f.request;
+ check(f.p->inspectAudioThread(target).track.arp.enabled,"tempo audit committed Arp is enabled");
+ // Short rapid host BPM gesture sequence before the receipt is consumed: only the
+ // latest accepted intent may apply.
+ setHostBpm(*f.p,120.0);setHostBpm(*f.p,141.0);setHostBpm(*f.p,137.0);
+ // This is the real serialized owner service, including automatic maintenance.
+ f.p->serviceOwnersForTest();
+ // Immediate production save at this ordering: maintenance owns its own bank, and
+ // the encoded target row must still be the accepted preset, not a hybrid.
+ juce::MemoryBlock inFlight;f.p->getStateInformation(inFlight);
+ aion::ReverbSettingsOwner::Bank inFlightReverbs;aion::DelaySettingsOwner::Bank inFlightDelays;
+ check(AionJointEffectsProcessorTestAccess::readSavedReverbs(inFlight.getData(),static_cast<int>(inFlight.getSize()),inFlightReverbs)
+       &&AionJointEffectsProcessorTestAccess::readSavedDelays(inFlight.getData(),static_cast<int>(inFlight.getSize()),inFlightDelays),
+       "tempo audit immediate saved state decodes with the production readers");
+ const auto inFlightAudio=f.p->inspectAudioThread(target).track;
+ check(inFlightReverbs[target]==inFlightAudio.reverb&&inFlightDelays[target]==inFlightAudio.delay,
+       "AUDIT FAILURE: the immediate save must encode the accepted preset row, not a hybrid bank");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto snapshot=f.snap();
+ std::cerr<<"AUDIT unread preset tempo: target="<<target<<" request="<<request
+          <<" status="<<snapshot["fullPresetStatus"].toString()
+          <<" audioReady="<<static_cast<bool>(snapshot["fullPresetAudioReady"])
+          <<" callback="<<static_cast<juce::int64>(snapshot["fullPresetCallbackSerial"])<<'\n';
+ check(static_cast<juce::int64>(snapshot["fullPresetRequest"])==request&&!static_cast<bool>(snapshot["fullPresetPending"]),
+       "tempo audit exact preset reaches terminal");
+ check(static_cast<bool>(snapshot["fullPresetAudioReady"])&&static_cast<juce::int64>(snapshot["fullPresetCallbackSerial"])!=0,
+       "AUDIT FAILURE: tempo maintenance must preserve the unread preset's proven audio completion");
+ // Both facts must survive: the preset really committed and the newer BPM really
+ // applies through native maintenance.
+ expect(snapshot["fullPresetStatus"].toString()=="ready"&&static_cast<bool>(snapshot["fullPresetAccepted"]),
+        "the proven commit keeps a ready presentation terminal");
+ const auto terminal=snapshot["fullPresetTerminal"];
+ expect(static_cast<bool>(terminal["present"])&&static_cast<juce::int64>(terminal["request"])==request
+        &&static_cast<int>(terminal["target"])==static_cast<int>(target)
+        &&static_cast<juce::int64>(terminal["generation"])==f.generation,
+        "the retained terminal keeps the original request/target/generation");
+ expect(static_cast<juce::int64>(terminal["callbackSerial"])==static_cast<juce::int64>(snapshot["fullPresetCallbackSerial"]),
+        "the retained terminal keeps the preset's own matched callback, never the maintenance one");
+ // Both facts must survive together: the preset commit and the newer BPM. Wait
+ // for the observed maintenance completion (bounded deadline), never a guess.
+ bool bpmApplied=false;
+ for(unsigned n=0;n<40000&&!bpmApplied;++n){f.pump();f.p->serviceOwnersForTest();
+  bpmApplied=f.p->inspectAudioThread(target).track.arp.values[6]==137.0f;}
+ expect(bpmApplied,"the newer host BPM reached the enabled Arp render state");
+ const auto audio=f.p->inspectAudioThread(target).track;
+ expect(audio.arp.enabled,"the committed Arp stays enabled through maintenance");
+ expect(AionJointEffectsProcessorTestAccess::arpCache(*f.p,target).bpm==137.0,"the whole-preset Arp original carries the newer BPM");
+ expect(AionJointEffectsProcessorTestAccess::arpCache(*f.p,target).controls==AionJointEffectsProcessorTestAccess::admittedArp(*f.p).controls,
+        "the whole-preset Arp controls are preserved");
+ expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"preset member owners and caches match audio after maintenance");
+ expect(AionJointEffectsProcessorTestAccess::scalarCachesMatchAudio(*f.p,target),"whole-preset scalar caches remain coherent");
+ expect(AionJointEffectsProcessorTestAccess::delayCache(*f.p,target)==audio.delay
+        &&AionJointEffectsProcessorTestAccess::reverbCache(*f.p,target)==audio.reverb,"Delay/Reverb caches remain coherent");
+ const auto otherAudio=f.p->inspectAudioThread(other).track;
+ expect(otherAudio.arp.enabled&&otherAudio.arp.values[6]==137.0f,"the global BPM reached the nonmember enabled Arp");
+ expect(AionJointEffectsProcessorTestAccess::arpCache(*f.p,other).bpm==137.0&&AionJointEffectsProcessorTestAccess::arpCache(*f.p,other).controls==otherControls,
+        "the nonmember keeps its own Arp controls and gains only the newer BPM");
+ expect(otherAudio.reverb==otherBefore.reverb&&otherAudio.delay==otherBefore.delay
+        &&otherAudio.signalChain.text()==otherBefore.signalChain.text(),"the nonmember preset state is untouched");
+ expect(snapshot["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()
+        ==(customName?customText:juce::String("Electronic Pulse")),"the name follows the documented naming rule");
+ // Repeated service must neither detach owners nor replay the maintenance bank.
+ for(unsigned n=0;n<8;++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->inspectAudioThread(target).track.arp.values[6]==137.0f
+        &&AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*f.p,target),"repeated service keeps the accepted state");
+ // Production saved state restores the accepted preset plus the newer BPM.
+ juce::MemoryBlock state;f.p->getStateInformation(state);
+ aion::ReverbSettingsOwner::Bank savedReverbs;aion::DelaySettingsOwner::Bank savedDelays;
+ check(AionJointEffectsProcessorTestAccess::readSavedReverbs(state.getData(),static_cast<int>(state.getSize()),savedReverbs)
+       &&AionJointEffectsProcessorTestAccess::readSavedDelays(state.getData(),static_cast<int>(state.getSize()),savedDelays),
+       "tempo audit settled saved state decodes with the production readers");
+ expect(savedReverbs[target]==audio.reverb&&savedDelays[target]==audio.delay,
+       "the settled saved target row is the accepted preset state");
+ expect(savedReverbs[other]==otherBefore.reverb&&savedDelays[other]==otherBefore.delay,
+       "the settled saved nonmember row is untouched");
+ AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ restored.setStateInformation(state.getData(),static_cast<int>(state.getSize()));
+ juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
+ for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
+  const auto t=restored.inspectAudioThread(target).track;
+  restoredMatch=t.delay==audio.delay&&t.reverb==audio.reverb&&t.equalizer==audio.equalizer&&t.arp.values[6]==137.0f;}
+ expect(restoredMatch,"a fresh Processor restores the accepted preset plus the newer BPM");
+ expect(restored.inspectAudioThread(other).track.arp.values[6]==137.0f,"the restored nonmember keeps the accepted BPM");
+ // A fresh user command still succeeds without re-preparing the original.
+ unsigned waited=0;
+ expect(awaitObservedReady(f,target,waited),"the audio owner published admission readiness after maintenance");
+ expect(f.applyPresetFor(target,f.generation,"Ambient Pad"),"a fresh preset request is admitted after maintenance");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the fresh preset request completes after maintenance");
+ std::cerr<<"AUDIT unread preset tempo settled: "<<label<<" bpm="<<restored.inspectAudioThread(target).track.arp.values[6]<<'\n';
+}
+// A genuinely cancelled preset must never gain audio evidence from a later ready
+// maintenance receipt.
+static void auditCancelledPresetTempoIntent(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT cancelled preset tempo target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ expect(enableArpTrack(f,other),"nonmember Arp enabled for global tempo maintenance");
+ for(unsigned n=0;n<4000;++n){f.pump();f.p->serviceOwnersForTest();
+  if(f.p->inspectAudioThread(other).track.arp.enabled)break;}
+ expect(f.p->inspectAudioThread(other).track.arp.enabled,"nonmember Arp reached audio");
+ expect(f.applyPreset(),"preset admitted");
+ const auto request=f.request;
+ expect(f.p->fullPresetPending(),"admitted preset is pending");
+ expect(stopAllRequest(*f.p,f.generation),"STOP ALL admitted before any audio commit");
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(!f.p->fullPresetPending(),"the cancelled preset reached a bounded terminal");
+ const auto cancelled=f.snap();
+ expect(cancelled["fullPresetStatus"].toString()=="cancelled","the invalidated preset terminates as cancelled");
+ expect(!static_cast<bool>(cancelled["fullPresetAudioReady"])&&static_cast<juce::int64>(cancelled["fullPresetCallbackSerial"])==0,
+        "the cancelled preset carries no audio evidence");
+ // A newer BPM intent now produces a genuinely ready maintenance receipt.
+ setHostBpm(*f.p,152.0);
+ for(unsigned n=0;n<4000;++n){f.pump();f.p->serviceOwnersForTest();}
+ const auto after=f.snap();
+ const auto terminal=after["fullPresetTerminal"];
+ expect(f.p->inspectAudioThread(other).track.arp.values[6]==152.0f,"the newer BPM still applied through maintenance");
+ expect(after["fullPresetStatus"].toString()=="cancelled"&&terminal["status"].toString()=="cancelled",
+        "a later ready maintenance receipt cannot re-label the cancelled preset");
+ expect(static_cast<juce::int64>(after["fullPresetRequest"])==request
+        &&static_cast<juce::int64>(terminal["request"])==request,"the cancelled terminal keeps its exact identity");
+ expect(!static_cast<bool>(after["fullPresetAudioReady"])&&static_cast<juce::int64>(after["fullPresetCallbackSerial"])==0
+        &&!static_cast<bool>(terminal["audioReady"]),
+        "the cancelled preset never borrows the maintenance receipt's audio evidence");
+ std::cerr<<"AUDIT cancelled preset tempo: target="<<target<<" request="<<request
+          <<" status="<<after["fullPresetStatus"].toString()
+          <<" audioReady="<<static_cast<bool>(after["fullPresetAudioReady"])<<'\n';
+}
 int main(int argc,char** argv){
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
@@ -1623,5 +1794,8 @@ int main(int argc,char** argv){
  if(all||only=="stop"||only=="stop-panic")auditPanicPreset(block,19,123,false);
  if(all||only=="stop"||only=="stop-ready")auditObservedReadinessRecovery(block,0,19);
  if(all||only=="stop"||only=="stop-ready")auditObservedReadinessRecovery(block,19,0);
+ if(all||only=="tempo"){auditUnreadPresetTempoMaintenance(block,0);auditUnreadPresetTempoMaintenance(block,19);}
+ if(all||only=="tempo"||only=="tempo-name")auditUnreadPresetTempoMaintenance(block,19,true);
+ if(all||only=="tempo"||only=="tempo-cancel"){auditCancelledPresetTempoIntent(block,0);auditCancelledPresetTempoIntent(block,19);}
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection, newer member edits after the audio-ready commit and the STOP/MIDI-Stop/panic lifecycle\n";
 }

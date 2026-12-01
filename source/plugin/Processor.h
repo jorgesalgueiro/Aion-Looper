@@ -177,6 +177,10 @@ private:
         bool active=false,accepted=false;
         unsigned track=0;std::uint32_t request=0,generation=0;
         aion::LoopView admission{};aion::LoopFxSettings candidate{};aion::ArpOwnedSettings arp{};std::string name{};std::uint64_t nameSerial=0;
+        // Exact matched bank receipt, latched where the sole Arp consumer publishes
+        // it. A later tempo/maintenance or newer shared-bank request can replace the
+        // owner's reusable receipt, but never this admitted request's audio fact.
+        aion::ArpBankResult receipt{};bool receiptLatched=false;
     } fullPreset{};
     // One fixed non-audio completion record. It keeps the last terminal fact
     // (original request/target/generation, status, acceptance) and the exact
@@ -192,6 +196,10 @@ private:
     std::string fullPresetStatus{"idle"};std::uint32_t fullPresetLastRequest=0;bool fullPresetLastAccepted=false;
     // Single bounded terminal path for every admitted full-preset outcome.
     void completeFullPreset(std::string_view status,bool accepted,bool audioReady,std::uint64_t callbackSerial);
+    // Captures the admitted preset's exact matched bank receipt while the sole Arp
+    // consumer's current result still describes it. Message thread only, with
+    // midiSettingsMutex held. It adds no consumer, queue or allocation.
+    bool latchFullPresetReceipt();
     std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
     std::uint64_t effectsIntent=0;
     std::uint32_t lastEffectsRequest=0;

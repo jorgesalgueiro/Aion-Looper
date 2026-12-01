@@ -865,6 +865,77 @@ presets remain later gates. `docs/MIGRATION_CURRENT.md` still carries an unrelat
 owner working-tree hunk, so this slice documents here and leaves that file
 unstaged.
 
+## D2b2 unread preset completion across tempo maintenance — 1 December 2026
+
+Repaired a reproduced lost-completion defect. An Arp-enabled preset really
+commits, then host BPM automation before message adoption turned its completion
+into `stale` with no audio evidence.
+
+Root cause (traced through the real request IDs): `serviceEffectsRestore` consumes
+the preset through the sole Arp owner, then `serviceEqualizer` calls
+`serviceArpTempo(true)` **before** `serviceFullPreset()`. A newer host BPM plus an
+enabled Arp made maintenance take ownership of the same reusable single-track bank
+receipt. `serviceFullPreset` defers while `arpOwner.restoring()`, the maintenance
+completion then replaces `restoreReceipt`, and the preset request saw a different
+request ID and terminated `stale`/`audioReady=false`. Its real commit fact had
+never been latched for the presentation/terminal path.
+
+Repair (one receipt consumer, fixed bounded storage, no extra queue):
+
+- `FullPresetPending` gained one `aion::ArpBankResult` plus a latched flag.
+  `AionProcessor::latchFullPresetReceipt()` copies the receipt only when its
+  request ID and generation exactly match the admitted preset, and only once.
+- The latch is taken in `serviceEffectsRestore()` immediately after
+  `arpOwner.service(latest)` — the same point where the sole consumer publishes
+  the result — so neither the later `serviceArpTempo(true)` in that same service
+  nor any newer shared-bank request can replace the fact first.
+  `syncFullPresetMemberBase()` takes the same latch after its own owner service.
+- `serviceFullPreset()` uses the latched receipt when present (identity was
+  verified at latch time) and otherwise keeps the existing live-receipt path,
+  including its `stale` terminal for a mismatched live receipt. No later
+  maintenance callback/request is ever copied into the preset's terminal record.
+- Nothing waits for audio or workers, and no DSP/queue/consumer/allocation rule
+  changed. Presentation adoption, member reconciliation, naming and the
+  `fullPresetTerminal` evidence are unchanged; they now simply describe the
+  preset's own block instead of the maintenance block.
+
+Contract (covered at targets 0/19, 64/128, custom and automatic names):
+
+- Both facts survive: the preset terminates `ready`/accepted with its own matched
+  callback evidence, **and** the newer host BPM really applies through native
+  maintenance. The enabled-Arp render state carries the new BPM, the whole-preset
+  Arp original carries it, the whole-preset scalar caches, Delay and Reverb caches
+  and bound member owners all match audio, and repeated service neither detaches
+  nor replays.
+- Tempo maintenance is global, preset ownership is member-scoped: a nonmember
+  track with its own enabled Arp gains the new BPM while keeping its own Arp
+  controls, Delay/Reverb and chain state.
+- A short rapid BPM gesture sequence before consumption collapses to the latest
+  accepted intent only.
+- An immediate production save at this ordering encodes the accepted preset row,
+  not a hybrid bank; the settled saved state decodes with the production readers
+  and a fresh Processor restores the accepted preset plus the newer BPM.
+- A genuinely cancelled preset stays `cancelled` with no audio evidence when a
+  later maintenance receipt is ready: it never borrows that receipt's identity or
+  completion, while the newer BPM still applies to the nonmember enabled Arp.
+
+Coverage added (default 64/128 path): `auditUnreadPresetTempoMaintenance` on
+targets 0/19 plus a custom-name target-19 registration, and
+`auditCancelledPresetTempoIntent` on targets 0/19. Before-fix logs
+`build/fp-tempo-before-{64,128}.log` show
+`AUDIT unread preset tempo: target=0 request=2 status=stale audioReady=0
+callback=0` and the retained failure line; after-fix logs
+`build/fp-tempo-after-64-128.log` show `status=ready audioReady=1` with the
+preset's own callback at both blocks.
+
+Limits: Processor/owner/Engine fixtures only. No real GUI/CLI/WebView2, physical
+MIDI, DAW, device or listening evidence and no PCM/sample-rate equality claim.
+Host BPM automation is exercised through the real APVTS parameter entry, not a
+DAW clock. Pending automatic naming, the GUI selector, running-app CLI, real
+WebView2 and a same-target closed-readiness fence recovery remain later gates;
+`docs/MIGRATION_CURRENT.md` still carries an unrelated owner working-tree hunk and
+is left unstaged.
+
 ## Independent D1 audit — 30 November 2026
 
 Audited incoming `2d6e575`. Repairs are `ffde9c5` and `59c5119`; coverage and

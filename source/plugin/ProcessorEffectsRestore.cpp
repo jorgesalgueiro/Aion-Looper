@@ -35,6 +35,10 @@ bool AionProcessor::serviceEffectsRestore(){
     // member receipt. Maintenance is still retired before a new FX restore can
     // own the bank receipt.
     arpOwner.service(latest);
+    // Capture this admission's exact matched completion before tempo maintenance
+    // (serviceArpTempo(true) later in this same service) or any newer shared-bank
+    // request can take ownership of the single-track bank receipt.
+    latchFullPresetReceipt();
     serviceArpTempo(false);
     (void)syncFullPresetMemberBase();
     serviceDelay();

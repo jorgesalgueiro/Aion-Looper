@@ -27,9 +27,10 @@ bool AionProcessor::syncFullPresetMemberBase(){
  // Fresh published view: a delayed consumer may still hold an older callback.
  {aion::EngineView view{};while(engine.popView(view))latest=view;}
  arpOwner.service(latest); // Sole receipt consumer, message thread.
- if(arpOwner.restoring())return false;
- const auto& receipt=arpOwner.restoreReceipt();
- if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation||receipt.status!=aion::ArpPreparationStatus::ready)return false;
+ latchFullPresetReceipt();
+ if(!fullPreset.receiptLatched)return false;
+ const auto& receipt=fullPreset.receipt;
+ if(receipt.status!=aion::ArpPreparationStatus::ready)return false;
  const auto track=fullPreset.track;
  if(track>=aion::LoopBank::trackCount)return false;
  const auto& fx=fullPreset.candidate;
@@ -52,15 +53,32 @@ void AionProcessor::completeFullPreset(std::string_view status,bool accepted,boo
  fullPresetCompletion={fullPreset.request,fullPreset.generation,fullPreset.track,accepted,audioReady,callbackSerial,true,std::string(status)};
  fullPreset.active=false;
 }
+bool AionProcessor::latchFullPresetReceipt(){
+ // Host BPM automation reaches serviceArpTempo(true) before serviceFullPreset and
+ // can take ownership of the same single-track bank receipt. Capture the exact
+ // matched completion here (right after the sole Arp consumer published it) so the
+ // preset's audio fact survives that maintenance or any newer shared-bank request.
+ if(!fullPreset.active||fullPreset.receiptLatched)return fullPreset.receiptLatched;
+ const auto& receipt=arpOwner.restoreReceipt();
+ if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation)return false;
+ fullPreset.receipt=receipt;fullPreset.receiptLatched=true;return true;
+}
 void AionProcessor::serviceFullPreset(){
  if(!fullPreset.active)return;
  // The admitted generation is gone (prepare/restore crossed it). This can only be
  // a bounded terminal: the audio fact, if any, was latched before the crossing.
  if(engine.generation()!=fullPreset.generation){completeFullPreset("stale",false,false,0);return;}
  if(latest.generation!=fullPreset.generation)return; // Published view not refreshed yet.
- if(arpOwner.restoring())return;
- const auto receipt=arpOwner.restoreReceipt();
- if(receipt.requestId!=fullPreset.request||receipt.generation!=fullPreset.generation){completeFullPreset("stale",false,false,0);return;}
+ // Prefer the latched exact receipt: a later tempo/maintenance or newer shared-bank
+ // request may have replaced the owner's reusable receipt, which can never describe
+ // this admitted request.
+ if(!fullPreset.receiptLatched){
+  if(arpOwner.restoring())return;
+  const auto& live=arpOwner.restoreReceipt();
+  if(live.requestId!=fullPreset.request||live.generation!=fullPreset.generation){completeFullPreset("stale",false,false,0);return;}
+  fullPreset.receipt=live;fullPreset.receiptLatched=true;
+ }
+ const auto& receipt=fullPreset.receipt;
  if(receipt.status!=aion::ArpPreparationStatus::ready){completeFullPreset(receipt.status==aion::ArpPreparationStatus::busy?"busy":receipt.status==aion::ArpPreparationStatus::stale?"stale":receipt.status==aion::ArpPreparationStatus::cancelled?"cancelled":"failed",false,false,0);return;}
  if(latest.callbackClock.generation!=fullPreset.generation||latest.callbackClock.serial<receipt.callbackSerial)return;
  const auto track=fullPreset.track;const auto& audio=latest.tracks[track];
