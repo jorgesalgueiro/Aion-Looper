@@ -767,8 +767,15 @@ Verification (Windows Release): default Processor path 2/2 in 20.7 s, and the
 focused affected selection 63/63. Before-fix log:
 `build/fp-evidence-before.log` (audioReady=1/callback=8 for a queued request);
 after-fix: `build/fp-evidence-{ev-ready,ev-generation,ev-superseded,ev-noaudio}.log`,
-`build/fp-evidence-full-after.log`. Native-Linux, sanitizer and Standalone results
-for this checkpoint are recorded in the `deepchat.txt` handoff.
+`build/fp-evidence-full-after.log`. Native Linux on committed snapshot `0b30849`
+passes the same 63-test selection 63/63 in 86 s and links the Linux Standalone; the
+Windows Standalone links. A Linux Debug ASan/UBSan/leak build runs
+`aion_full_preset_owner_tests` (rc=0, no diagnostics) and
+`aion_full_preset_processor_tests` at 64 and 128 (rc=0; each block executes the four
+evidence-coherence cases, the retained pending-evidence assertion and all six
+prepare cases) with no AddressSanitizer/LeakSanitizer/UBSan diagnostic. The
+process-wide JUCE `Leaked objects detected: 1 instance(s) of class MessageManager`
+shutdown assertion remains explicit.
 
 Limits: snapshot/record coherence only. No thread, physical device, GUI, DAW or
 audio-parity claim; STOP/panic lifecycle, readiness-driven recovery, pending

@@ -2478,3 +2478,43 @@ unstaged. No reset/clean, blanket staging, push or packages.
 
 NEXT
 Codex audit, then the remaining lifecycle gates before GUI.
+FINAL VERIFICATION ADDENDUM — DeepSeek, 2026-12-01
+Repair checkpoint: 0b30849 (baseline 9ae2973 + retained Codex evidence regression).
+Post-commit platform evidence for the snapshot identity/evidence coherence repair:
+
+NATIVE LINUX (committed snapshot 0b30849 via tools/SetupWslWorkspace.sh,
+/home/jorge/projects/Aion-Looper, Release/Ninja)
+- Rebuilt the affected targets: 43/43 ninja edges, exit 0.
+- Focused affected selection, same 63-test regex as Windows: 100% passed, 63/63,
+  85.50 s (log /tmp/fp-shape-focused-linux.log).
+- Linux Standalone target AionLooper_Standalone links; Windows Standalone
+  AionLooper_Standalone links.
+
+FOCUSED SANITIZERS (Linux Debug, ASan+UBSan+leak, build/zigz-asan, committed
+source 0b30849)
+- aion_full_preset_owner_tests: rc=0, 2 PASS lines, 0 sanitizer diagnostics,
+  0 JUCE assertions.
+- aion_full_preset_processor_tests 64 and 128: rc=0, full default path; each block
+  executed the four evidence-coherence cases, the retained pending-evidence
+  assertion and all six prepare lifecycle cases, with 0 AddressSanitizer/
+  LeakSanitizer/UBSan diagnostics. The process-wide JUCE MessageManager leak
+  assertion at shutdown remains explicit and not suppressed; exit code is 0.
+
+WINDOWS RELEASE (this checkpoint)
+- Default Processor path (all retained + new cases) 2/2 in 20.7 s
+  (build/fp-evidence-full-after.log).
+- Evidence cases: build/fp-evidence-ev-{ready,generation,superseded,noaudio}.log
+  (first/second request ids and their distinct callback evidence recorded per case).
+- Before fix: build/fp-evidence-before.log, both 64/128 failing with
+  `AUDIT pending evidence: request=2 status=queued audioReady=1 callback=8` and
+  `AUDIT FAILURE: pending request must not publish the prior completion's audio
+  evidence`.
+
+REMAINING OPEN (unchanged)
+- STOP/panic-specific lifecycle, readiness-driven repeated-preset recovery, pending
+  automatic naming, durable audio-completion records beyond the matched callback
+  serial, pending full-preset name/state persistence, GUI selector, running-app CLI
+  and real WebView2 at 64/128. No thread/physical-device/GUI/DAW/listening/PCM
+  claim and no host-prepare concurrency beyond the stopped-lifecycle mutex model.
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the bounded
+  .afx file-defined letter/control/native-DSP requirement is untouched.
