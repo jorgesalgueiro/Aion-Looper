@@ -974,6 +974,11 @@ Restore path:
   restored intent, so an obsolete pre-clear factory state cannot be revived. A
   new user preset command also drops a pending restored intent, and a rejected
   admission still leaves the previous complete state untouched.
+- The load-time node is stripped from the state that is handed to the APVTS, and
+  any inherited child is removed again before encoding, so a terminated request
+  can never be re-saved as a still-pending intent just because the instance once
+  loaded one. (The retained assertion that found this is the "terminated request
+  is never saved as a pending factory intent" check in the deferred-name case.)
 
 Coverage added (default 64/128 path, targets 0/19):
 

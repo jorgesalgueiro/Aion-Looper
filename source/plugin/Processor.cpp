@@ -442,6 +442,9 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveDusks(state);
     saveZigZs(state);
     saveGriz(state);
+    // Never inherit a previously loaded intent through the APVTS tree: only the
+    // currently active, still-valid request may publish one.
+    state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);
     saveFullPresetIntent(state); // Still-valid accepted intent only; never adoption.
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
@@ -483,6 +486,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             delaySettings=restoredDelays;delayRestorePending=delayRestoreFailed=false;pendingDelayClears.fill({});
             reverbSettings=restoredReverbs;reverbRestorePending=true;reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);
             restoredFullPreset=restoredIntent; // Admitted later by the ordinary service as a NEW request.
+            // The deferred intent is a load-time record only; it must not become
+            // part of the APVTS tree that would be re-saved as an adoption claim.
+            state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);
             ++effectsIntent;engine.cancelArpPreparation(); // Host thread publishes cancellation only, never consumes or enqueues.
             engine.cancelDelayEdit(); // Cancel obsolete D work; the sole joint owner submits the validated bank.
             engine.cancelReverbEdit(); // Retire older B work before the sole owner submits the new load.

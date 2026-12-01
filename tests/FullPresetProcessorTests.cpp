@@ -1893,6 +1893,13 @@ static void auditRestoredPresetNameIntent(int block,unsigned target,RestoredName
   expect(status=="cancelled","the cancelled restored request has a bounded terminal");
   expect(!restored.fullPresetAccepted()&&nameNow.isEmpty(),"a cancelled restored request never renames the loop");
  }
+ // A known terminal failure/cancellation is never encoded as an active adopted
+ // factory state: a save taken now carries no deferred intent at all.
+ juce::MemoryBlock afterTerminal;restored.getStateInformation(afterTerminal);
+
+ expect(!AionJointEffectsProcessorTestAccess::savedTree(afterTerminal.getData(),static_cast<int>(afterTerminal.getSize()))
+         .getChildWithName("FullPresetIntent").isValid(),
+        "a terminated request is never saved as a pending factory intent");
 }
 // Malformed new nodes must leave the whole previous state untouched; legacy states
 // without the node still load.
