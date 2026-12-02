@@ -244,7 +244,12 @@
                 const reply=await rpc({operation:'fullPreset',action:'apply',track:command.track,name:command.name,generation:command.generation});
                 if(!reply.ok){fullPreset.model.fail(command.intent,reply.error||'Full preset command was rejected');notify(reply.error||'Full preset command was rejected');return;}
                 fullPreset.model.setRequest(command.intent,reply.requestId);
-            } catch(e) {fullPreset.model.fail(command.intent,e.message);notify(e.message);}
+            } catch(e) {
+                // The bridge distinguishes a local never-dispatched failure from a
+                // dispatched request whose reply was lost. The latter is unknown,
+                // not a native refusal, and must stay unconfirmed.
+                if(fullPreset.model.current(command.track)===command.intent)fullPreset.handleTransportError(command.intent,e);
+            }
         }
         async function sendDelay(track,settings){
             delay.commandStarted(settings);

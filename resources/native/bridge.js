@@ -8,6 +8,16 @@
         ? Array.from(window.crypto.getRandomValues(new Uint32Array(4)),value=>value.toString(16).padStart(8,'0')).join('')
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`);
     let sequence = 0;
+    // Explicit delivery contract for callers that must distinguish a refusal from
+    // an unknown outcome. dispatched=true means the invoke reached the native
+    // transport, so a missing reply is NOT proof that native did not admit the
+    // request. dispatched=false is a local send/serialization failure.
+    const failure = (message,code,dispatched,requestId,cause) => {
+        const error = new Error(message);
+        if (cause !== undefined) error.cause = cause;
+        error.aionTransport = Object.freeze({code,dispatched,requestId});
+        return error;
+    };
     const pending = new Map();
     backend.addEventListener('__juce__complete', message => {
         const entry = pending.get(message.promiseId);
@@ -17,7 +27,11 @@
             const decode=object=>{for(const effect of ['arp','delay','reverb','dusk','zigZ','griz'])if(typeof object?.[effect]==='string')object[effect]=JSON.parse(object[effect]);};
             decode(result);if(Array.isArray(result.tracks))for(const track of result.tracks)decode(track);
         } catch {
-            pending.delete(message.promiseId); clearTimeout(entry.timer); entry.reject(new Error('Invalid native Arp payload'));return;
+            // The completion arrived, but its payload could not be trusted. Native
+            // may still have admitted the request, so this is an unknown outcome,
+            // not a native refusal.
+            pending.delete(message.promiseId); clearTimeout(entry.timer);
+            entry.reject(failure('Invalid native Arp payload','reply',true,message.promiseId));return;
         }
         pending.delete(message.promiseId); clearTimeout(entry.timer); entry.resolve(result);
     });
@@ -28,19 +42,23 @@
             if (pending.size >= 128) return Promise.reject(new Error('Native request queue is full'));
             const id = ++sequence;
             return new Promise((resolve, reject) => {
-                const timer = setTimeout(() => { pending.delete(id); reject(new Error('Native request timed out')); }, 5000);
-                pending.set(id, {resolve, reject, timer});
+                const timer = setTimeout(() => {
+                    pending.delete(id);
+                    reject(failure('Native request timed out','timeout',true,id));
+                }, 5000);
+                pending.set(id, {resolve, reject, timer, id});
                 try {
                     backend.emitEvent('__juce__invoke', {name: 'aionRequest', params: [{...payload, _aionSession: session}], resultId: id});
                 } catch (error) {
                     // Failed serialization/transport never owns an in-flight slot.
-                    pending.delete(id); clearTimeout(timer); reject(error);
+                    pending.delete(id); clearTimeout(timer);
+                    reject(failure(error?.message ?? 'Native request could not be sent','send',false,id,error));
                 }
             });
         }
     });
     window.addEventListener('pagehide', () => {
-        for (const entry of pending.values()) {clearTimeout(entry.timer); entry.reject(new Error('Editor closed'));}
+        for (const entry of pending.values()) {clearTimeout(entry.timer); entry.reject(failure('Editor closed','closed',true,entry.id));}
         pending.clear();
     });
     document.addEventListener('DOMContentLoaded', () => {

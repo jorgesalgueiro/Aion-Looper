@@ -392,4 +392,69 @@ if(process.argv[2]!=='audit-history'){
  assert.equal(labels.selectValue(0,clearedSnap),'','the older label validates its own clear epoch');
  assert.equal(labels.selectValue(0,readySnap),'','a cleared label does not reappear when the old snapshot returns');
 }
-console.log('PASS full preset controller: 21/18 catalog, exact request/target/generation evidence, no borrowed terminal, pending/ready/superseded/cancelled/stale/busy, stale-label invalidation and reload unselected');
+{
+ // 8) A dispatched request whose bridge completion was lost is UNKNOWN delivery,
+ // not a native refusal. The bridge id is transport correlation, not the native
+ // admission id, so no snapshot terminal may be borrowed to confirm it. A clear
+ // or reprepare cannot fabricate a no-audio cancellation, and a newer explicit
+ // gesture replaces the unconfirmed intent without resubmitting it.
+ const lost=new Model({now:()=>14000});
+ const intent=lost.begin(0,'Voice (Lead)',snapshot());
+ assert.equal(lost.classify(0,snapshot()).phase,'submitting');
+ assert.equal(lost.lostDelivery(intent,211),true);
+ assert.equal(intent.transportId,211);
+ assert.equal(intent.requestId,0,'the bridge correlation id is never installed as the native admission id');
+ const unknown=lost.classify(0,snapshot());
+ assert.equal(unknown.phase,'unconfirmed');
+ assert.equal(unknown.status,'unconfirmed');
+ assert.equal(unknown.requestId,0);
+ assert.equal(unknown.accepted,undefined,'unknown delivery cannot claim admission was rejected');
+ assert.equal(unknown.audioReady,undefined,'unknown delivery cannot claim audio never happened');
+ assert.equal(scope.window.AionFullPresetStatusText(unknown),'unconfirmed — check state');
+ const clearedSnap=snapshot({tracks:[{...snapshot().tracks[0],clearEpoch:5},snapshot().tracks[1]]});
+ assert.equal(lost.classify(0,clearedSnap).phase,'unconfirmed','a clear after dispatched delivery stays unknown');
+ assert.equal(lost.classify(0,{...snapshot(),generation:4}).phase,'unconfirmed','a reprepare after dispatched delivery stays unknown');
+ // A terminal or pending snapshot whose native request happens to equal the
+ // bridge's transport id is still not this request's identity.
+ const borrowed=snapshot({fullPresetTerminal:{present:true,request:211,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:91,settingsMatch:true,settings:presetSettings}});
+ assert.equal(lost.classify(0,borrowed).phase,'unconfirmed','a bridge id never confirms a native terminal');
+ assert.equal(lost.selectValue(0,borrowed),'','unknown delivery borrows no factory label');
+ const pending=snapshot({fullPresetPending:true,fullPresetRequest:211,fullPresetTarget:0,fullPresetGeneration:3});
+ assert.equal(lost.classify(0,pending).phase,'unconfirmed','a bridge id never matches a native pending identity');
+ const newer=new Model({now:()=>15500});
+ const stale=newer.begin(0,'Voice (Lead)',snapshot());newer.lostDelivery(stale,213);
+ const next=newer.begin(0,'Ambient Pad',snapshot());
+ assert.equal(newer.current(0),next);
+ assert.equal(newer.lostDelivery(stale,214),false,'a superseded intent cannot take a newer identity');
+ assert.equal(newer.classify(0,snapshot()).phase,'submitting','the new explicit gesture starts from its own admission');
+ assert.equal(newer.selectValue(0,snapshot()),'Ambient Pad');
+}
+{
+ // 9) The bridge contract maps onto presentation without English-message
+ // matching: a never-dispatched local failure keeps the exact error text, while
+ // a dispatched/no-reply timeout is unconfirmed even though both reject the
+ // promise. Definitive native refusals keep their exact reason.
+ const notices=[];
+ const ui=scope.window.AionFullPresetUI({rpc:async()=>({ok:true}),current:()=>snapshot(),select:()=>{},notify:message=>notices.push(message)});
+ const local=ui.model.begin(0,'Voice (Lead)',snapshot());
+ assert.equal(ui.handleTransportError(local,Object.assign(new Error('transport unavailable'),{aionTransport:{code:'send',dispatched:false,requestId:1}})),'rejected');
+ const localState=ui.model.classify(0,snapshot());
+ assert.equal(localState.phase,'rejected');
+ assert.equal(localState.reason,'transport unavailable');
+ assert.equal(scope.window.AionFullPresetStatusText(localState),'not applied — transport unavailable');
+ const lost=ui.model.begin(0,'Voice (Lead)',snapshot());
+ assert.equal(ui.handleTransportError(lost,Object.assign(new Error('Native request timed out'),{aionTransport:{code:'timeout',dispatched:true,requestId:221}})),'unconfirmed');
+ const lostState=ui.model.classify(0,snapshot());
+ assert.equal(lostState.phase,'unconfirmed','a bridge timeout after dispatch is not a refusal');
+ assert.equal(lostState.requestId,0);
+ assert.equal(ui.model.current(0).transportId,221);
+ assert.equal(scope.window.AionFullPresetStatusText(lostState),'unconfirmed — check state');
+ assert(!scope.window.AionFullPresetStatusText(lostState).includes('not submitted'));
+ const refused=ui.model.begin(0,'Voice (Lead)',snapshot());
+ ui.model.fail(refused,'Audio generation changed');
+ const refusedText=scope.window.AionFullPresetStatusText(ui.model.classify(0,snapshot()));
+ assert(refusedText.includes('Audio generation changed'),'the exact native rejection reason is preserved');
+ assert(!refusedText.includes('busy — not submitted'),'a refusal is not reported as generic busy');
+ assert(notices.length>=2);
+}
+console.log('PASS full preset controller: 21/18 catalog, exact request/target/generation evidence, no borrowed terminal, pending/ready/superseded/cancelled/stale/busy, stale-label invalidation, unknown delivery without a borrowed identity and reload unselected');

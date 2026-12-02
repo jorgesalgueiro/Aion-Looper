@@ -72,7 +72,7 @@ const repo=path.resolve(__dirname,'..');
             return old.call(b,name,message);};})()`);
     // Hold the bridge completion of the next fullPreset apply. The native request
     // is processed normally; only the page promise is delayed.
-    const holdReply=()=>evaluate(`(()=>{const b=window.__JUCE__.backend;
+    const holdReply=(autoReleaseMs=4000)=>evaluate(`(()=>{const b=window.__JUCE__.backend;
         if(!window.__originalEmitByBackend)window.__originalEmitByBackend=b.emitByBackend;
         const oldEmit=b.emitEvent;window.__heldPresetId=null;window.__heldPresetRelease=null;
         b.emitEvent=function(name,message){const r=message?.params?.[0];
@@ -85,10 +85,66 @@ const repo=path.resolve(__dirname,'..');
                     let parsed=null;try{parsed=JSON.parse(object);}catch{}
                     if(parsed&&parsed.promiseId===window.__heldPresetId){
                         let delivered=false;const deliver=()=>{if(delivered)return;delivered=true;window.__heldPresetRelease=null;window.__heldPresetId=null;window.__originalEmitByBackend.call(b,eventId,object);};
-                        window.__heldPresetRelease=deliver;setTimeout(deliver,4000);return;}
+                        window.__heldPresetRelease=deliver;setTimeout(deliver,${autoReleaseMs});return;}
                 }
                 return window.__originalEmitByBackend.call(b,eventId,object);};}
     })()`);
+
+    // Audit the REAL five-second bridge deadline, beyond the existing four-second
+    // delivery seam. Audio/native requests and timers are unchanged. The optional
+    // selector runs these cases alone; the default run includes them at the end.
+    // The bridge can prove only that its own invoke was dispatched; its request id
+    // is not the native admission id, so a lost reply stays honestly unconfirmed.
+    // The page's ordered queue keeps the in-flight preset ahead of a later clear,
+    // so the browser can cover the timeout-then-clear ordering; clear/reprepare
+    // before an unknown admission is covered by the controller contract.
+    const auditReplyTimeout=async(track,{clearAfterTimeout=false}={})=>{
+        const callsBefore=await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===${track}).length`);
+        await holdReply(20000);
+        try{
+            await choosePreset(select(track),'Voice (Lead)');
+            const admission=await observeTransaction(track);
+            const committed=await until(s=>s.fullPresetTerminal?.request===admission.request&&!s.fullPresetPending,
+                'timeout audit exact native completion');
+            assert.equal(committed.fullPresetTerminal.status,'ready');
+            assert.equal(committed.fullPresetTerminal.audioReady,true);
+            await untilDom(async()=>await evaluate('typeof window.__heldPresetRelease==="function"'),
+                'timeout audit holds the real admission reply');
+            const epoch=committed.tracks[track].clearEpoch;
+            await wait(5500);
+            const shown=await statusFor(track);
+            console.log('AUDIT admission reply past bridge timeout:',JSON.stringify({block,track,clearAfterTimeout,
+                request:admission.request,nativeStatus:committed.fullPresetTerminal.status,
+                audioReady:committed.fullPresetTerminal.audioReady,shown}));
+            assert(!shown.includes('not submitted'),
+                'AUDIT FAILURE: a lost admission reply cannot certify that a proven audio commit was not submitted');
+            assert(shown.includes('unconfirmed'),
+                'the bridge transport id must not confirm or reject the lost native admission');
+            assert.equal(await labelFor(track),'','an unknown outcome cannot borrow a factory label');
+            assert.equal(await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===${track}).length`),callsBefore+1,
+                'a transport timeout must not retry the preset');
+            // The native commit is real and auto-named, but the selector has no exact
+            // admission identity and must not relabel it.
+            assert.equal((await snapshot()).tracks[track].name,'Voice (Lead)','the native auto-name is separate from the unconfirmed selector');
+            assert.equal((await snapshot()).fullPresetTerminal.status,'ready','the native terminal exists but is not borrowed');
+            if(clearAfterTimeout){
+                // A real clear AFTER the timeout: the unconfirmed outcome must not
+                // turn into a borrowed ready/cancelled label, and nothing is replayed.
+                await click(`#loop-${track} .loop-track-delete`);
+                await until(s=>s.tracks[track].clearEpoch!==epoch,'timeout audit clear after deadline');
+                assert((await statusFor(track)).includes('unconfirmed'),'unknown delivery stays unconfirmed across a later clear');
+                assert.equal(await labelFor(track),'','the later clear never creates a factory label');
+                assert.equal((await snapshot()).tracks[track].name,'','the later clear clears the native name');
+                assert.equal(await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===${track}).length`),callsBefore+1,
+                    'the later clear never replays the request');
+                await wait(300);
+                assert((await statusFor(track)).includes('unconfirmed'),'no stale label/status mutates after the clear');
+            }
+        }finally{
+            await evaluate('if(window.__heldPresetRelease)window.__heldPresetRelease()');
+            await evaluate('window.__replyEmitRestore()');
+        }
+    };
 
     // The first CDP evaluate can be dropped while WebView2 finishes its initial
     // navigation (the execution context is replaced and the reply is lost). Retry
@@ -99,6 +155,13 @@ const repo=path.resolve(__dirname,'..');
     await until(s=>s.audioReady&&s.inputAvailable,'native ready');
     await evaluate(`document.documentElement.style.scrollBehavior='auto'`);
     for(const [id,value]of [['masterGain',0],['inputMonitor',0],['syncMode',0],['autoPlayAfterRecord',0],['metronomeVolume',0]])assert((await rpc({operation:'setParameter',id,value})).ok);
+
+    if(process.env.AION_FULL_PRESET_TIMEOUT_AUDIT==='1'){
+        await instrument();
+        await auditReplyTimeout(0);
+        await auditReplyTimeout(19,{clearAfterTimeout:true});
+        assert.equal(errors.length,0,JSON.stringify(errors));socket.close();return;
+    }
 
     // ORIGINAL control + native 21-entry catalog, three Machine decisions disabled.
     for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
@@ -285,7 +348,17 @@ const repo=path.resolve(__dirname,'..');
     assert.equal((await snapshot()).tracks[6].name,'Mine Stop','STOP preserves the custom UTF-8 name');
     assert.equal(await labelFor(6),'');
 
+    // Isolate the deadline audit from earlier per-track presentation state with a
+    // real editor reload. This also proves the required status on a fresh model;
+    // it is navigation, not a fake snapshot or a product timer change.
+    await evaluate('window.presetOld=true');await call('Page.reload');
+    for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
+    await until(s=>s.audioReady,'ready before the timeout audit');
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
+    await instrument();
+    await auditReplyTimeout(0);
+    await auditReplyTimeout(19,{clearAfterTimeout:true});
     assert.equal(errors.length,0,JSON.stringify(errors));
-    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, proven historical commit kept truthful across a real DEL (targets 0/19), custom names and zero exceptions`);
+    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, proven historical commit kept truthful across a real DEL (targets 0/19), lost-reply timeout stays unconfirmed without borrowing an identity at the actual 5000ms deadline including a real clear after it (targets 0/19), custom names and zero exceptions`);
     socket.close();
 })().catch(error=>{console.error(error);socket?.close();process.exitCode=1;});

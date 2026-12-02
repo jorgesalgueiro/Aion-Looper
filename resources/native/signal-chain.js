@@ -119,8 +119,22 @@
   // window instead of reviving a stored unconfirmed outcome.
   setRequest(intent,requestId){
    if(this.intents.get(intent.track)!==intent||intent.done||intent.failed)return false;
-   intent.requestId=Number(requestId);intent.timedOut=false;
+   intent.requestId=Number(requestId);intent.timedOut=false;intent.unknownDelivery=false;
    if(this.now()>=intent.deadline)intent.deadline=this.now()+2000;
+   return true;
+  }
+  // The bridge dispatched the request but its completion never arrived (its own
+  // five-second deadline or a transport exception after dispatch). This is NOT a
+  // refusal: native may already have admitted and audibly applied the preset.
+  // The bridge's request id only correlates its invoke with its own reply; it is
+  // NOT the native admission id, so it must never be matched against
+  // fullPresetTerminal. The exact admission identity is irretrievably lost here;
+  // the honest result stays unconfirmed while a faster explicit gesture is allowed.
+  lostDelivery(intent,transportId){
+   if(this.intents.get(intent.track)!==intent||intent.done||intent.failed)return false;
+   if(Number.isInteger(transportId)&&transportId>0)intent.transportId=transportId;
+   intent.unknownDelivery=true;intent.timedOut=true;
+   intent.deadline=Math.max(intent.deadline,this.now()+3000);
    return true;
   }
   fail(intent,reason){
@@ -193,6 +207,17 @@
      return {phase:'unconfirmed',status:'unconfirmed',reason:'the terminal identity does not match this request',requestId:intent.requestId};
     return this.observed(intent,{phase:'terminal',status:String(terminal.status),
      accepted:!!terminal.accepted,audioReady:!!terminal.audioReady,requestId:intent.requestId},snapshot);
+   }
+   if(intent.unknownDelivery){
+    // The bridge dispatched this request but its reply never arrived. Without a
+    // matching terminal there is no proof of admission OR refusal, so the current
+    // lifecycle cannot turn it into a fabricated no-audio cancellation. The
+    // transport id is not a native identity and is never matched here.
+    if(intent.requestId&&snapshot?.fullPresetPending&&snapshot.fullPresetRequest===intent.requestId
+       &&snapshot.fullPresetTarget===track&&snapshot.fullPresetGeneration===intent.generation)
+     return {phase:'pending',status:'preparing',requestId:intent.requestId};
+    return {phase:'unconfirmed',status:'unconfirmed',
+     reason:'the native reply was lost; the outcome is unconfirmed',requestId:intent.requestId};
    }
    const current=this.ownership(intent,snapshot);
    if(!intent.requestId){
@@ -269,22 +294,39 @@
   }
   clear(track){this.intents.delete(track);this.labels.delete(track);}
  };
+ // Exact outcome wording is part of the UI contract: a definitive native refusal
+ // keeps the native reason, while a dispatched request whose reply was lost must
+ // never claim it was "not submitted" (native may already have applied it).
+ window.AionFullPresetStatusText=state=>{
+  if(!state)return '';
+  if(state.phase==='submitting'||state.phase==='waiting')return 'queued';
+  if(state.phase==='pending')return 'preparing';
+  if(state.phase==='rejected')return 'not applied — '+(state.reason||'rejected by native');
+  if(state.phase==='unconfirmed')return 'unconfirmed — check state';
+  if(state.status==='ready')return 'ready';
+  if(state.status==='superseded')return 'superseded — audio applied, newer edit kept';
+  if(state.status==='adoptionRejected')return 'audio applied, adoption rejected';
+  if(state.status==='busy')return 'busy';
+  if(state.status==='cancelled')return 'cancelled';
+  if(state.status==='stale')return 'stale';
+  return state.status||'failed';
+ };
  window.AionFullPresetUI=({rpc,current,select,notify,enqueue})=>{
   const model=new window.AionFullPresetModel();
   const rows=[];
-  const statusText=state=>{
-   if(!state)return '';
-   if(state.phase==='submitting'||state.phase==='waiting')return 'queued';
-   if(state.phase==='pending')return 'preparing';
-   if(state.phase==='rejected')return 'busy — not submitted';
-   if(state.phase==='unconfirmed')return 'unconfirmed — check state';
-   if(state.status==='ready')return 'ready';
-   if(state.status==='superseded')return 'superseded — audio applied, newer edit kept';
-   if(state.status==='adoptionRejected')return 'audio applied, adoption rejected';
-   if(state.status==='busy')return 'busy';
-   if(state.status==='cancelled')return 'cancelled';
-   if(state.status==='stale')return 'stale';
-   return state.status||'failed';
+  const statusText=window.AionFullPresetStatusText;
+  // Map the bridge's explicit delivery contract onto presentation state. Only a
+  // real correlated ok:false reply or a local never-dispatched failure becomes a
+  // definitive refusal; a dispatched request without its reply stays unknown.
+  const handleTransportError=(intent,error)=>{
+   const transport=error&&typeof error==='object'?error.aionTransport:null;
+   if(transport&&transport.dispatched===true){
+    model.lostDelivery(intent,transport.requestId);
+    notify('The native reply was lost; the full preset outcome is unconfirmed. Check the loop state before retrying.');
+    return 'unconfirmed';
+   }
+   const reason=error&&error.message?error.message:'Full preset command failed';
+   model.fail(intent,reason);notify(reason);return 'rejected';
   };
   const statusColor=wanted=>wanted==='ready'?'#0f0':(wanted.startsWith('ready')||wanted==='preparing'||wanted.startsWith('superseded')||wanted.startsWith('busy')||wanted.startsWith('audio applied')?'#ff0':'#f66');
   const render=(row,snapshot)=>{
@@ -342,8 +384,8 @@
      if(model.current(track)!==intent)return;
      if(!reply?.ok){model.fail(intent,reply?.error||'Full preset command was rejected');notify(reply?.error||'Full preset command was rejected');return;}
      model.setRequest(intent,reply.requestId);
-    }).catch(error=>{if(model.current(track)===intent){model.fail(intent,error.message);notify(error.message);}});
-   }catch(error){model.fail(intent,error.message);notify(error.message);}
+    }).catch(error=>{if(model.current(track)===intent)handleTransportError(intent,error);});
+   }catch(error){handleTransportError(intent,error);}
   };
   return {
    bindRow(row,track){
@@ -365,6 +407,7 @@
     const snapshot=current();if(!snapshot)return;
     for(let i=rows.length-1;i>=0;--i){const row=rows[i];if(!row.control.isConnected){rows.splice(i,1);continue;}render(row,snapshot);}
    },
+   handleTransportError,
    model
   };
  };

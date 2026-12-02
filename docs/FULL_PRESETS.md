@@ -1244,12 +1244,12 @@ sends nothing. It records one target/generation/clear-epoch intent per gesture.
 `AionNative.request` and never retries. A rejected admission returns before
 `begin` or is marked `rejected`, so the previous admitted request, its display and
 the retained native terminal are untouched. `queued`/`preparing` are distinct from
-`ready`; the selector reports `preparing`/`queued`, `ready`, `busy — not submitted`,
-`superseded — audio applied, newer edit kept`, `audio applied, adoption rejected`,
-`cancelled`, `stale`, `failed` and `unconfirmed — check state` as the exact outcome
-of its own request id/target/generation. It never compares request numbers, never
-borrows `fullPresetTerminal` from another request and never treats admission as
-adoption.
+`ready`; the selector reports `preparing`/`queued`, `ready`,
+`not applied — <exact native reason>`, `superseded — audio applied, newer edit kept`,
+`audio applied, adoption rejected`, `cancelled`, `stale`, `failed` and
+`unconfirmed — check state` as the exact outcome of its own
+request id/target/generation. It never compares request numbers, never borrows
+`fullPresetTerminal` from another request and never treats admission as adoption.
 
 After an exact `ready`/accepted terminal the original effect controls, chain field,
 effect toggles and native dialogs refresh from the ordinary snapshot poll. The
@@ -1456,3 +1456,71 @@ LeakSanitizer/UBSan diagnostics and 0 JUCE assertions. Windows Standalone links.
 Limits: synthetic-audio WebView2, not physical hardware; Linux has no GUI/WebView2
 run; three Machine presets remain unavailable; Harmony deferred; no PCM-parity
 claim.
+
+## D2b2 unknown bridge delivery vs native refusal — 2 December 2026
+
+The retained WebView2 timeout regression showed a real defect at the bridge's
+actual 5000 ms deadline: the bridge rejected its pending promise and deleted the
+correlation, `sendFullPreset`/the module fallback caught every exception and
+called `model.fail()`, and the selector therefore printed `busy — not submitted`.
+Native had already committed the preset, auto-named the loop and retained exact
+`ready`/`audioReady` evidence. A missing reply is not a refusal, and the old text
+could encourage a user to retry work that had already been applied.
+
+Repair:
+
+- Explicit delivery contract in `resources/native/bridge.js`. The five-second
+  deadline is unchanged and still releases the pending slot; the rejected error
+  now carries `aionTransport = {code, dispatched, requestId}`:
+  `timeout` (`dispatched:true`, exact dispatched id), `send` (`dispatched:false`,
+  local serialization/transport failure), `reply` (`dispatched:true`, a completion
+  whose payload could not be decoded) and `closed` (`dispatched:true`, editor
+  navigation). It never retries the invoke.
+- `AionFullPresetModel.lostDelivery(intent, requestId)` records unknown delivery
+  with `timedOut` and the bridge's transport id (diagnostic only), and opens one
+  bounded recovery window (`now + 3000`, never shorter than the existing
+  admission deadline). It does not create a terminal, a failure or a no-audio
+  fact. The bridge request id is transport correlation for its own invoke/reply;
+  it is NOT the native admission id and is never installed as `intent.requestId`
+  or matched against `fullPresetTerminal`.
+- `classify()` handles that state explicitly. Because the exact native admission
+  identity is irretrievably lost with the bridge reply, no snapshot terminal or
+  pending identity is borrowed (not by target/name, request number or "latest
+  transaction"). The honest result is `unconfirmed — check state`; a clear or
+  reprepare during unknown delivery can never fabricate a no-audio cancellation.
+  A real correlated reply still clears the unknown flag through `setRequest()`.
+- `AionFullPresetStatusText` is now an exported pure contract. A definitive
+  native refusal (a correlated `ok:false` reply) or a known never-dispatched
+  local failure is `not applied — <exact native/error reason>`; unknown delivery
+  is `unconfirmed — check state`. It is still not claimed that every refusal is
+  "busy".
+- `AionFullPresetUI.handleTransportError` is shared by the ordered looper
+  dispatch and the standalone module fallback. Only `aionTransport.dispatched
+  === false` (or a non-transport local error) becomes a definitive failure; a
+  dispatched request without its reply stays unconfirmed.
+
+Late delivery and retry policy: the bridge discards a completion that arrives
+after its deadline, so the page never re-resolves the rejected promise. Without
+the lost reply the page also cannot know the native admission id, and it must not
+guess one; the result remains `unconfirmed`. The selector stops displaying the
+pending name once delivery is unknown, but the last proven factory label is
+retained only under its own lifecycle/settings proof. A new explicit selection is
+a new gesture with a new native request; there is no automatic retry and no
+replay of the timed-out request. A user checks the loop's FX chain/name/status
+and chooses the preset again if they intend to retry. The label remains
+conservative: it cannot reappear from historical settings after a
+clear/reprepare without a new selection.
+
+Verification: `js_full_preset_controller` covers unknown delivery before/after
+clear/reprepare, no borrowed bridge/native identity, newer-intent replacement,
+exact refusal text and the never-dispatched/unknown bridge mapping.
+`native_bridge_lifecycle` fires the real 5000 ms timer and feeds its error
+contract into the actual model, then checks the late completion cannot resolve
+the rejected promise, its transport id cannot confirm a coincident terminal, and
+a fresh explicit gesture can still complete. `TestFullPresetUi.ps1` at 64/128
+covers targets 0/19: a lost reply after a proven commit, `unconfirmed` status
+with no borrowed label/name, one invoke only, and a real DEL after the timeout
+(the historical native terminal is not fabricated into a current label). The
+page's ordered queue keeps the in-flight preset ahead of a later clear, so a
+browser clear before the unknown timeout is not reachable; clear/reprepare before
+an unknown admission is covered by the controller contract instead.

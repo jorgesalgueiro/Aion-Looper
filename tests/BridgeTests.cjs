@@ -1,6 +1,7 @@
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const source=fs.readFileSync(path.join(__dirname,'../resources/native/bridge.js'),'utf8');
-const watchdog=setTimeout(()=>{console.error('Bridge lifecycle test did not finish');process.exitCode=1;},5000);
+const signalSource=fs.readFileSync(path.join(__dirname,'../resources/native/signal-chain.js'),'utf8');
+const watchdog=setTimeout(()=>{console.error('Bridge lifecycle test did not finish');process.exitCode=1;},10000);
 const document=(session,crypto={randomUUID:()=>session})=>{
  const outgoing=[],events=new Map(),timers=new Map(),page=new Map();let serial=0;
  const backend={addEventListener:(type,fn)=>events.set(type,fn),emitEvent:(type,value)=>outgoing.push(value)};
@@ -11,7 +12,11 @@ const document=(session,crypto={randomUUID:()=>session})=>{
 (async()=>{
  const failed=document('transport-failure'),send=failed.backend.emitEvent;
  failed.backend.emitEvent=()=>{throw Error('transport unavailable');};
- await assert.rejects(failed.api.request({operation:'snapshot'}),/transport unavailable/);
+ const noDispatch=await failed.api.request({operation:'snapshot'}).catch(error=>error);
+ assert.equal(noDispatch.message,'transport unavailable');
+ assert.equal(noDispatch.aionTransport.code,'send','a synchronous send failure is explicitly never dispatched');
+ assert.equal(noDispatch.aionTransport.dispatched,false);
+ assert.equal(noDispatch.aionTransport.requestId,1);
  assert.equal(failed.timers.size,0,'Failed native send must immediately release its timeout and pending slot');
  // More failures than the entire queue must not block a later valid request.
  for(let n=0;n<256;++n)await assert.rejects(failed.api.request({operation:'snapshot'}),/transport unavailable/);
@@ -42,6 +47,48 @@ const document=(session,crypto={randomUUID:()=>session})=>{
  const freed=bounded.api.request({operation:'hello'}),freedPacket=bounded.outgoing.at(-1);bounded.complete({promiseId:freedPacket.resultId,result:{ok:true,_aionSession:'bounded-document'}});assert.equal((await freed).ok,true,'Timeout restores one queue slot');
  bounded.close();assert.equal(bounded.timers.size,0);assert((await Promise.all(waiting)).slice(1).every(message=>message==='Editor closed'));
  const retry=current.api.request({operation:'snapshot'}),last=current.outgoing.at(-1);current.complete({promiseId:last.resultId,result:{ok:true,_aionSession:'current-document'}});assert.equal((await retry).ok,true);
+ // The real 5000ms bridge deadline and the presentation model share one explicit
+ // delivery contract: no reply after dispatch is UNKNOWN delivery, not a native
+ // refusal. Firing the captured deadline exercises the actual product timer.
+ const contract=document('transport-contract');
+ const timedRequest=contract.api.request({operation:'fullPreset',action:'apply',track:0,name:'Voice (Lead)',generation:3});
+ assert.equal(contract.outgoing.length,1,'exactly one invoke was dispatched');
+ assert.equal(contract.timers.size,1,'exactly one five-second deadline is armed');
+ const modelScope={window:{}};vm.runInNewContext(signalSource,modelScope);
+ const Model=modelScope.window.AionFullPresetModel,settings=tag=>({signalChain:'CQBATFODVKZG',equalizer:{enabled:tag==='preset',values:[tag]},compressor:{enabled:false,values:[0]},drives:{},delay:{enabled:false,values:[0]},reverb:{enabled:false,values:[0]},dusk:{enabled:false,values:[0]},zigZ:{enabled:false,values:[0]},griz:{enabled:false,values:[0]},arp:{enabled:false,values:[0]}});
+ const snapshot=patch=>({generation:3,audioReady:true,tracks:[{clearEpoch:4,...settings('preset')},{clearEpoch:9,...settings('other')}],fullPresets:[{name:'Voice (Lead)',available:true}],fullPresetPending:false,fullPresetRequest:0,fullPresetTarget:0,fullPresetGeneration:0,fullPresetTerminal:{present:false,request:0,target:0,generation:0,status:'idle',accepted:false,audioReady:false,callbackSerial:0},...patch});
+ let modelNow=4999;const model=new Model({now:()=>modelNow});
+ const intent=model.begin(0,'Voice (Lead)',snapshot());
+ assert.equal(model.classify(0,snapshot()).phase,'submitting','before the 5000ms deadline the gesture is still submitting');
+ contract.timers.values().next().value();
+ const timeoutError=await timedRequest.catch(error=>error);
+ assert.equal(timeoutError.message,'Native request timed out');
+ assert.equal(timeoutError.aionTransport.code,'timeout');
+ assert.equal(timeoutError.aionTransport.dispatched,true);
+ assert.equal(timeoutError.aionTransport.requestId,contract.outgoing[0].resultId,'a dispatched timeout exposes the exact request identity');
+ assert.equal(contract.outgoing.length,1,'a timeout never retries the invoke');
+ let lateResolved=false;timedRequest.then(()=>lateResolved=true,()=>{});
+ modelNow=5001;
+ assert.equal(model.lostDelivery(intent,timeoutError.aionTransport.requestId),true);
+ const unknown=model.classify(0,snapshot());
+ assert.equal(unknown.phase,'unconfirmed','the real timeout is unknown delivery, not a refusal');
+ assert.equal(unknown.requestId,0,'the bridge correlation id is not the native admission id');
+ assert.equal(intent.transportId,contract.outgoing[0].resultId);
+ assert.equal(modelScope.window.AionFullPresetStatusText(unknown),'unconfirmed — check state');
+ contract.complete({promiseId:contract.outgoing[0].resultId,result:{ok:true,_aionSession:'transport-contract'}});await Promise.resolve();
+ assert.equal(lateResolved,false,'a completion after the deadline cannot resolve the rejected promise');
+ assert.equal(contract.timers.size,0);
+ // A native terminal whose request number happens to equal the bridge transport id
+ // is still not this request's identity and must never relabel current settings.
+ const borrowed=snapshot({fullPresetTerminal:{present:true,request:contract.outgoing[0].resultId,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:7,settingsMatch:true,settings:settings('preset')}});
+ assert.equal(model.classify(0,borrowed).phase,'unconfirmed');
+ assert.equal(model.selectValue(0,borrowed),'');
+ // A fresh explicit gesture gets its own admission identity and can complete.
+ const nextIntent=model.begin(0,'Voice (Lead)',snapshot());
+ assert.equal(model.setRequest(nextIntent,900),true);
+ const nextReady=snapshot({fullPresetTerminal:{present:true,request:900,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:8,settingsMatch:true,settings:settings('preset')}});
+ assert.equal(model.classify(0,nextReady).status,'ready','a fresh explicit gesture can still complete');
+ assert.equal(model.classify(0,nextReady).requestId,900);
  const exactValue=(64/127)*1.5,encoded=JSON.stringify({values:{amplitude:exactValue}});
  const precise=current.api.request({operation:'snapshot'}),precisePacket=current.outgoing.at(-1);
  current.complete({promiseId:precisePacket.resultId,result:{ok:true,_aionSession:'old-document',arp:'not JSON'}});assert.equal(current.timers.size,1,'Stale precision payload cannot affect current request');
@@ -59,7 +106,7 @@ const document=(session,crypto={randomUUID:()=>session})=>{
  current.complete({promiseId:duskPacket.resultId,result:{ok:true,_aionSession:'current-document',dusk:duskEncoded,tracks:[{dusk:duskEncoded}]}});
  const duskReply=await duskRequest;assert.equal(duskReply.dusk.values.grainMix,.12345678901234566);assert.equal(duskReply.tracks[0].dusk.values.grainMix,.12345678901234566);
  const badDusk=current.api.request({operation:'dusk'}),badDuskPacket=current.outgoing.at(-1);current.complete({promiseId:badDuskPacket.resultId,result:{_aionSession:'current-document',dusk:'invalid'}});await assert.rejects(badDusk,/Invalid native Arp payload/);assert.equal(current.timers.size,0);
- const malformed=current.api.request({operation:'snapshot'}),bad=current.outgoing.at(-1);current.complete({promiseId:bad.resultId,result:{_aionSession:'current-document',arp:'not JSON'}});await assert.rejects(malformed,/Invalid native Arp payload/);assert.equal(current.timers.size,0,'Malformed exact payload releases its slot immediately');
+ const malformed=current.api.request({operation:'snapshot'}),bad=current.outgoing.at(-1);current.complete({promiseId:bad.resultId,result:{_aionSession:'current-document',arp:'not JSON'}});await assert.rejects(malformed,error=>{assert.equal(error.aionTransport.code,'reply');assert.equal(error.aionTransport.dispatched,true);return /Invalid native Arp payload/.test(error.message);});assert.equal(current.timers.size,0,'Malformed exact payload releases its slot immediately');
  const malformedDelay=current.api.request({operation:'delay'}),badDelay=current.outgoing.at(-1);current.complete({promiseId:badDelay.resultId,result:{_aionSession:'current-document',delay:'not JSON'}});await assert.rejects(malformedDelay,/Invalid native Arp payload/);assert.equal(current.timers.size,0,'Malformed Delay exact payload releases its slot immediately');
  const malformedReverb=current.api.request({operation:'reverb'}),badReverb=current.outgoing.at(-1);current.complete({promiseId:badReverb.resultId,result:{_aionSession:'current-document',reverb:'not JSON'}});await assert.rejects(malformedReverb,/Invalid native Arp payload/);assert.equal(current.timers.size,0,'Malformed Reverb exact payload releases its slot immediately');
  // Older WebKit paths keep correlation when randomUUID is unavailable.
