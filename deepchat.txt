@@ -4062,3 +4062,275 @@ Windows-only CDP fixture gained coverage. Commit contains only this test file an
 this append.
 
 
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-02
+Source checkpoint: 448da18 (feature faad666, UI assertions daf795f)
+Status: LATEST ACTIVE ASSIGNMENT — FIX DELAYED FULL PRESET OBSERVATION AND ACKNOWLEDGEMENT
+
+AUDIT OUTCOME
+Partial acceptance for existing UI/CLI happy paths: the original selector and real
+external CLI work in the retained fixtures. Two new controller interleavings fail:
+(1) historical ready evidence falsely labels newer manual settings as the factory
+preset; (2) a pending poll before the admission reply permanently locks the intent
+as unconfirmed, ignoring its later exact completion. Do not advance to another
+feature while this GUI slice is under repair.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Read faad666/model/UI/looper integration, aion.py acknowledgement, controller,
+  external CLI and WebView2 fixtures, and current frontend queue routing.
+- Initial build failed only on permission-denied mouse-host lastbuildstate.
+  Retried focused Processor/CLI/owner/catalog/mouse-host build with elevated
+  filesystem access; succeeded. Logs:
+  build/codex-full-preset-ui-audit-build.log (access failure),
+  build/codex-full-preset-ui-audit-rebuild.log (success).
+- BEFORE adding audit assertions, ran bundled ctest:
+  ctest.exe --test-dir build/windows -C Release -R '^(full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference|js_full_preset_controller|full_preset_cli_(64|128)|native_frontend_commands)$' --output-on-failure --output-log build/codex-full-preset-ui-baseline-tests.log
+  9/9 PASS, 84.25s. Includes real external CLI at both block sizes.
+- Ran tools/TestFullPresetUi.ps1 -Blocks 64,128 against the freshly built owned
+  mouse host: both PASS, zero collected exceptions. Includes daf795f auto-name/
+  track19 FX-target assertions. Log: build/codex-full-preset-webview-audit.log.
+  This is actual CDP/WebView2 with synthetic audio, not physical hardware.
+- Added 28 lines to FullPresetControllerTests.cjs, preserving every old test.
+  Two diagnostic selectors run each counterexample independently; default CTest
+  executes both (currently exits at the first failure).
+  node tests/FullPresetControllerTests.cjs label -> exit1
+  node tests/FullPresetControllerTests.cjs ack   -> exit1
+  Logs: build/codex-full-preset-controller-label.log and -ack.log.
+  Label: actual Voice (Lead), expected empty/unverified.
+  Ack: actual {phase:unconfirmed,status:unconfirmed,reason:another request owns the preset transaction,requestId:0}, expected its later exact ready result.
+- Registered js_full_preset_controller now FAILS at the retained delayed-label
+  assertion (0/1, 0.16s), log:
+  build/codex-full-preset-controller-audit-failure.log.
+  git diff --check passed for the test. No product source changed this audit.
+- These NEW failures are controlled JS/model orderings, not newly reproduced
+  browser transport traces. Existing WebView2 tests do not hold these timings;
+  do not call their pass proof that the counterexamples are unreachable.
+  Native Linux/wider/sanitizer/Standalone evidence remains reported for the
+  preceding source scope; not independently rerun. No physical/MIDI/driver/
+  DAW/listening/PCM acceptance inferred.
+
+[P1] FALSE FACTORY CERTIFICATION ON FIRST OBSERVATION
+finish() captures signature(current snapshot) when an exact historical ready
+terminal is first observed, then associates that signature with the requested
+factory name. A manual edit can already have changed the snapshot before that
+FIRST render: native correctly retains the original ready terminal, but chain Q
+is now audio/settings truth. The model captures Q as Voice (Lead)'s baseline and
+keeps the wrong factory label indefinitely. Only edits AFTER that baseline are
+currently detected. A matched completion proves past adoption, not that today's
+settings still match the requested factory preset.
+
+[P2] ACKNOWLEDGEMENT RACE BECOMES PERMANENT UNCONFIRMED
+begin() has requestId=0 until the promise reply arrives. classify() sees a native
+pending transaction and returns unconfirmed; render() immediately finish()es it.
+setRequest() later installs the ID but does not reopen the stored done/outcome,
+and classify() returns that old unconfirmed result forever. The new test follows
+render's exact branch and then delivers the matching reply/terminal. No request
+ID is guessed from the early snapshot. The existing late-terminal unit test did
+not run render's finish() step, so it missed this lifetime behavior.
+
+NEXT SMALL REPAIR — TRUST PROVEN SETTINGS AND KEEP ADMISSION LIFETIME CORRECT
+1. Retain all 28 audit lines and old/default tests. Make both isolated cases and
+   default CTest pass through production model/controller behavior, not by
+   changing the snapshot stimulus, dropping the label test or guessing an ID.
+2. A factory label needs independent proof that the CURRENT complete settings
+   still match that request's adopted candidate. Do not certify arbitrary current
+   settings by recording them as the first baseline. Use a bounded native
+   completion/settings-identity or authoritative match signal if needed; avoid a
+   duplicate hardcoded frontend compiler/catalog. Preserve exact request/target/
+   generation/clear and accepted-order/member-revision fencing. If current
+   matching cannot be established, show unselected/Custom. Historical audio-ready
+   evidence can remain truthful while the current label is invalidated.
+3. Distinguish submitting/awaiting admission ID from an acknowledged pending
+   request. An early snapshot cannot finalize a live admission promise as some
+   other request. After its exact reply arrives, observe ONLY its matching
+   terminal. Keep bounded timeout/unconfirmed behavior, no automatic retry and
+   no duplicate command. Guard stale late replies after newer intent/reload/
+   clear/generation change. Do not let an unconfirmed cached outcome hide later
+   exact evidence contrary to the documented model contract.
+4. Extend tests through first-ready-observed-after-manual/MIDI edit, a newer
+   same/different-target preset, delayed admission success/rejection, and timeout
+   followed by exact late completion. Also separate historical terminal facts
+   from current clear/generation state: never invent no-audio cancellation of a
+   proven commit merely to clear the label. Document any deliberately terminal
+   unconfirmed policy consistently with later observation and native ownership.
+5. Add deterministic actual WebView2 coverage for the delayed label and reply
+   timings using test-only delivery/poll seams if needed; keep real native
+   requests/settings and actual pointer/key events. Do not delay product audio,
+   shorten fades or replace production state with fake DOM/native values.
+   Verify label/status/settings/target0+19 at64/128 and preserve existing UI/CLI
+   acceptance. Clearly distinguish controlled seam evidence from normal transport.
+6. Audit gesture ordering as part of this controller repair: fullPreset currently
+   uses rpc directly while chain/EQ/etc use AionCommandQueue. The requested
+   existing ordered command path was not integrated. Add a held/deferred older
+   command + newer preset case, and DEL/STOP queue-priority case. Prove older
+   unsent edits cannot overtake the preset or a queued barrier; integrate through
+   the existing scoped scheduler where required, with one request per selection
+   and existing bounded cancellation rules. This is a source-identified coverage
+   gap, NOT an additional dynamically reproduced failure in this audit.
+
+VALIDATE / STOP
+Run expanded controller/frontend tests, full unfiltered Processor64/128 and real
+external CLI64/128, owner/catalog/unchanged-JS plus affected state/ownership tests.
+Build Windows/Linux Standalones. Run actual FullPresetUi64/128 and affected
+SignalChainUi/NativeUiSmoke pointer/key checks when the shared path changes.
+Use committed-snapshot WSL workflow; report Linux GUI unavailability accurately.
+If native owner/audio code changes, run focused sanitizer/ownership checks and
+keep harness diagnostics explicit. Append commands/logs, before/after,
+baseline/final checkpoints HERE. Commit scoped repair/tests/docs and STOP FOR
+CODEX AUDIT. No push/packages/version bump.
+
+ACTUAL AUDIT EDITS / PRESERVE
+Only this append and the 28-line controller regression extension changed. The
+Codex hunk is handed to you to retain in the repair. No product source edits,
+staging, commit or push this session. Preserve the user's logo and unrelated
+dirty/private files, three unavailable Machine presets, deferred Harmony and
+bounded .afx native extensibility. No concurrent edits/reset/clean/blanket staging.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-02
+Read checkpoint: 448da18 (feature faad666, UI assertions daf795f)
+Implementation checkpoint: 9b2444b
+Status: delayed-label and admission-lifetime repair implemented, STOP FOR AUDIT
+
+TASK
+The latest active assignment: fix the two reproduced controller interleavings,
+retain the 28-line Codex hunk and old tests, independently prove current factory
+settings, keep admission lifetime correct, extend the controller/queue tests and
+add deterministic WebView2 coverage. GUI features, CLI semantics, the three
+Machine presets, Harmony and .afx were not otherwise touched.
+
+REPRODUCED BEFORE FIX (retained Codex hunk, default and selectors)
+- node tests/FullPresetControllerTests.cjs label -> exit 1
+  AUDIT delayed factory label: Voice (Lead)
+  AUDIT FAILURE: first-observed ready terminal must not certify newer manual
+  settings as the factory preset
+- node tests/FullPresetControllerTests.cjs ack -> exit 1
+  AUDIT delayed admission reply: {"phase":"unconfirmed","status":"unconfirmed",
+  "reason":"another request owns the preset transaction","requestId":0}
+  AUDIT FAILURE: an admission reply arriving after a pending poll must still
+  observe its own exact completion
+Both were reproduced by the retained hunk unchanged; the default CTest failed at
+the label assertion first.
+
+ROOT CAUSES (confirmed in the current source)
+1. finish() captured signature(current snapshot) as the factory baseline. A ready
+   completion proves past adoption, not that today's settings are still the
+   preset, so a manual/MIDI edit already present at the first render was
+   memorized as the factory settings and the label stayed wrong.
+2. classify() treated any native pending transaction as "another request" while
+   requestId was still 0 (the admission promise in flight); render() finished
+   that unconfirmed outcome, and setRequest() could only write the id, never
+   reopen the stored done/outcome. The exact later terminal was permanently
+   hidden.
+
+REPAIR
+- Native authoritative settings identity (Processor.h, Processor.cpp,
+  ProcessorFullPreset.cpp): FullPresetCompletion retains the exact
+  LoopFxSettings/ArpOwnedSettings candidate only for an accepted ready completion.
+  The snapshot publishes fullPresetTerminal.settingsMatch from a comparison of the
+  current confirmed caches against that candidate, and fullPresetTerminal.settings
+  (the adopted settings object, same shape as a track snapshot) only while the
+  match holds. A historical terminal keeps ready/audioReady/callbackSerial facts;
+  a changed manual/MIDI setting makes the current label unverifiable. No
+  frontend compiler/catalog and no render-float reconstruction.
+- Controller lifetime (resources/native/signal-chain.js): requestId==0 is
+  submitting/queued, never another request's outcome. setRequest() guards
+  done/failed intents, clears a submitting timeout and extends one bounded
+  confirmation window. render() no longer finishes unconfirmed outcomes, so a
+  later exact terminal still confirms. abandon() records a local cancellation
+  when the ordered queue retires an unsent gesture. The label stores only the
+  request/target/generation identity and is shown only while the terminal
+  identity matches and the native settingsMatch/adopted baseline agree with the
+  current snapshot; a missing baseline never matches.
+- Ordered command path (controls.js, looper.js): fullPreset now enqueues exactly
+  one {action:'fullPreset'} item through the existing AionCommandQueue instead of
+  calling rpc directly. Older scoped edits run first; the preset admits before
+  later work. A bounded `abandon` hook retires an unsent selection on DEL
+  (clearTrack), STOP ALL, queue-limit, expiry and generation/reset. No retry, no
+  second request and no audio/DSP change.
+
+COVERAGE ADDED/RETAINED
+- The 28-line Codex hunk is retained unchanged in the default test.
+- Extended js_full_preset_controller: first observation after chain/EQ/MIDI edit,
+  newer same/different target, delayed admission rejection, timeout followed by
+  exact late completion, historical ready fact vs current clear, local abandon,
+  and production AionCommandQueue FIFO/held/DEL/STOP/queue-full/expiry behavior
+  (main-realm copies for deepEqual; the VM arrays were the only test fix).
+- Processor identity case at targets 0/19: ready match, manual chain edit fails
+  the match while the historical fact survives, and a new preset becomes the next
+  baseline.
+- FullPresetUi at 64/128 now covers: ordered admission/ready; native settings
+  label proof; a held UI snapshot whose first terminal observation is after a
+  real manual chain edit (no false label); a held fullPreset bridge completion
+  (UI stays submitting/queued, refuses a second gesture, then confirms its own
+  terminal); a held older chain edit ahead of the newer preset (invoke order
+  signalChain then fullPreset, final chain from the preset); DEL and STOP ALL
+  retiring a queued preset with no native request; custom UTF-8 names; zero
+  exceptions. The held snapshot/completion/chain invokes are controlled test
+  seams over real native requests; no audio is delayed, no fade shortened and no
+  DOM/native value is faked.
+
+VERIFICATION (Windows Release, 9b2444b)
+- Build: Processor/CLI/owner/catalog, aion_mouse_host and AionLooper_Standalone
+  link.
+- Focused selection 9/9 passed, 73.98 s (build/fp-repair-focused-windows.log):
+  full_preset_processor_(64|128), owner/catalog, JS catalog reference,
+  js_full_preset_controller, full_preset_cli_(64|128), native_frontend_commands.
+- Full Preset Processor 64/128 pass, including the new identity case at 0/19
+  (build/fp-repair-proc-{64,128}.log).
+- Controller default, label and ack selectors pass; before-fix failures above.
+- tools/TestFullPresetUi.ps1: PASS at 64 and 128.
+- Existing tools/TestSignalChainUi.ps1 64: PASS. NativeUiSmoke.cjs against the
+  real Standalone: PASS (20 cards, IPC/parameter/expiry/ack controls, no legacy
+  AudioContext). Windows Standalone links.
+
+VERIFICATION (native Linux, committed snapshot 9b2444b via
+tools/SetupWslWorkspace.sh, /home/jorge/projects/Aion-Looper, Release/Ninja)
+- Build of processor/CLI/owner/catalog and AionLooper_Standalone: 32/32 edges,
+  exit 0. The mirror's own .deps/JUCE source was reused.
+- Same 9-test regex: 9/9 passed, 61.48 s. Includes both CLI block sizes and the
+  unchanged-JS controller/frontend gates. Linux Standalone links.
+
+FOCUSED SANITIZERS (Linux Debug ASan+UBSan+leak, build/zigz-asan, committed
+source 9b2444b)
+- aion_full_preset_processor_tests 64 and 128: rc=0 both, 0 AddressSanitizer,
+  0 LeakSanitizer, 0 UBSan diagnostics, 0 "Leaked objects detected", 0 JUCE
+  Assertion lines; each block ran both AUDIT preset settings identity cases and
+  printed PASS. Logs /tmp/fp-repair-asan-{64,128}.log.
+- Product change is the message-thread completion/snapshot record only; no audio
+  callback, DSP, queue or APVTS schema change.
+
+LIMITS / NOT RUN
+- WebView2 is the hardware-free production mouse host with synthetic audio; no
+  physical MIDI/device, DAW, listening or PCM-parity acceptance.
+- Linux has no GUI/WebView2 run; Linux covers the native Processor/CLI/controller/
+  frontend gates, sanitizer and the Standalone link.
+- The delayed-label WebView2 case uses a held UI snapshot invoke and a direct
+  native manual chain request; the delayed-reply case holds the bridge completion
+  after a real native commit. These are controlled delivery seams, explicitly
+  distinguished from normal transport; the controller regression reproduces the
+  same model lifetime without a seam.
+- Three Machine presets remain unavailable; Harmony stays owner-deferred; the
+  bounded .afx file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Committed in 9b2444b: resources/native/{controls,looper,signal-chain}.js,
+source/plugin/{Processor.h,Processor.cpp,ProcessorFullPreset.cpp},
+tests/FullPresetControllerTests.cjs (including the retained Codex 28-line hunk),
+tests/FullPresetProcessorTests.cpp, tests/FullPresetUi.cjs and
+docs/FULL_PRESETS.md. This handoff append is a separate record commit. The
+unrelated dirty .gitattributes/AGENTS.md/CMakeLists.txt/CREDITS.md/
+docs/LICENSING.md/docs/MIGRATION_CURRENT.md/tools/PackageStandalone.ps1 hunks,
+the untracked Harmony research and private voice.wav/output remain untouched and
+unstaged. No reset/clean, blanket staging, push, package or version bump.
+
+NEXT
+Codex audit of 9b2444b and this record. Then the remaining D2b2 gates
+(pending naming/state policy, Machine decisions if the owner authorizes them)
+and any broader platform/hardware acceptance. Do not start another feature while
+this repair is under audit.
