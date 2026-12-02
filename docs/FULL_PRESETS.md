@@ -1136,6 +1136,16 @@ Evidence: before-fix `build/fp-order-before-{64,128}.log` (`restoredChain=CQBATF
 `AUDIT FAILURE: pending-preset save must preserve newer accepted chain intent across
 restore`); after-fix `build/fp-order-fix1-{64,128}.log`,
 `build/fp-order-new4-{64,128}.log` and the full `build/fp-order-full-{64,128}.log`.
+Affected selection (`build/fp-order-focused-windows2.log`,
+`build/fp-order-focused-linux.log`): full-preset Processor/owner/catalog and
+unchanged-JS, state parity, loop FX audit/transaction, D/B/Arp owners, connected
+scalar banks and the native joint-effects/state/command/MIDI processors — 72/74 on
+both platforms. The two failures are `native_drive_processor_{64,128}`, which are
+PRE-EXISTING and unrelated: at the parent `7771137` the processor already writes
+MIDI schema `13` while `tests/DriveProcessorTests.cpp` still asserts
+`getIntAttribute("version")==8`; the earlier Windows "pass" for that target came
+from a stale `EXCLUDE_FROM_ALL` binary (built 23 November), not from current source.
+That stale assertion is left untouched here for a separate scoped repair.
 
 Limits: Processor/owner/Engine fixtures only; no real GUI, running-app CLI, WebView2,
 physical MIDI, DAW, device or listening evidence and no PCM/sample-rate equality

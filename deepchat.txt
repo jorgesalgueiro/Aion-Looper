@@ -3652,3 +3652,131 @@ to you to preserve in the repair. No staging/commit/push, product source or
 unrelated/private-file edits. Three Machine presets remain unavailable; Harmony
 deferred; all compatibility/ownership rules remain. No concurrent edits/reset/
 clean/blanket staging or broad CPU tuning.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-02
+Read checkpoint: 7771137 + the retained 27-line manual-save regression
+Implementation checkpoints: a6cb107 (repair), 30f20a9 (label/terminal assertions)
+Status: accepted-command-order save repair implemented, STOP FOR AUDIT
+
+TASK
+The latest active assignment: saving must not persist a full-preset recipe that a
+newer accepted same-target edit already superseded, while a still-authoritative
+recipe, a rejected gesture and an accepted nonmember edit keep their behaviour.
+GUI/CLI/WebView2, the three Machine presets and Harmony were not touched.
+
+REPRODUCED BEFORE FIX (retained default path)
+- build\windows\Release\aion_full_preset_processor_tests.exe 64 manual-save and
+  ... 128 manual-save both exited 1:
+    AUDIT pending newer-chain save: target=0 originalStatus=cancelled
+      originalChain=Q restoredChain=CQBATFODVKZG restoredStatus=ready
+    AUDIT FAILURE: pending-preset save must preserve newer accepted chain intent
+      across restore
+  (target 19 is reached and reported the same failure once target 0 passed)
+  Logs: build/fp-order-before-{64,128}.log.
+
+ROOT CAUSE (confirmed in the current source)
+saveFullPresetIntent judged eligibility only by fullPreset.active and the target
+clear epoch. A newer accepted native FX command updates its message-side bank and
+pending fence at acceptance, while the audio-side effect wall (fxScalarSerial,
+per-owner revisions) only advances in a later callback. A save inside that window
+persisted the older factory recipe, and serviceRestoredFullPreset replayed it after
+the restored bank rows settled.
+
+REPAIR (a6cb107; message-thread state only, no new queue/consumer/wait)
+- Processor.h: one fixed per-target accepted-intent serial
+  (targetIntentSerials) plus noteAcceptedTargetIntent(); FullPresetPending and
+  RestoredFullPreset each carry the serial recorded for them.
+- Every accepted native FX command increments its track's serial on the message
+  thread: chain, EQ, compressor, drive, Delay (command and accepted MIDI shape),
+  Reverb (command and accepted MIDI shape), Arp settings, Dusk, ZigZ, Griz, and
+  each per-track/all clear helper.
+- admitFullPreset records the serial; setStateInformation records it in the
+  validated deferred record (the only place restoredFullPreset is installed).
+- saveFullPresetIntent writes no node when the target's serial moved: the
+  confirmed bank rows, which already carry the newer edit, stay authoritative.
+- serviceRestoredFullPreset drops (never admits) a deferred record superseded by
+  a newer accepted own-target command.
+- serviceFullPreset treats that ordering as supersession once the preset's exact
+  audio commit is proven, so member adoption cannot overwrite the newer accepted
+  value or rename the target. The save never clears fullPreset.active and the
+  live request keeps its own receipt/terminal.
+- getStateInformation drains the published view into `latest` before its existing
+  service step, so a save between the audio commit and the next Timer service
+  encodes the committed base under the newer accepted field. Bounded fixed
+  storage; nothing added to the audio callback.
+
+COVERAGE ADDED (default 64/128 path, targets 0/19)
+- auditPendingPresetNewerChainSave: retained verbatim in the unfiltered path.
+- auditPendingPresetNewerEqSave: EQ scalar family, two load/save hops, complete
+  tracksEqual comparison, factory name never applied, same restored session
+  label, exact non-ready terminal identity, independent nonmember track, no
+  revival on the second save.
+- auditPendingSavePreservedControls: an expired (rejected) target command and an
+  accepted NONMEMBER chain edit both keep the pending recipe; it restores to the
+  exact accepted settings and completes ready.
+- auditCommittedPresetThenNewerChainSave: ready-unread counterpart; the committed
+  base plus the newer chain is saved, the request keeps its own audio-ready
+  superseded terminal, and the restored instance reproduces the complete settings
+  and label.
+- auditDeferredIntentSuperseded: a validated deferred record is dropped by a newer
+  accepted own-target edit (and not re-saved) yet kept by an accepted nonmember
+  edit, which then completes ready through its own request.
+Kept unchanged: the 27-line hunk, pending-save/name/validation/fence cases.
+
+VERIFICATION
+Windows Release (final tree 30f20a9):
+- Built the focused Processor target and every affected EXCLUDE_FROM_ALL test
+  target. The first selection pass used stale binaries for those; they were
+  rebuilt explicitly before the final run.
+- build\windows\Release\aion_full_preset_processor_tests.exe 64 and 128: PASS
+  both, logs build/fp-order-final-full2-{64,128}.log.
+- Affected 74-test selection: 72/74 in 361 s, log
+  build/fp-order-focused-windows-final.log. The two failures are the pre-existing
+  drive processor tests described below.
+Native Linux (committed snapshot 30f20a9 via tools/SetupWslWorkspace.sh):
+- cmake --build build/linux --parallel 8 (affected targets) -> exit 0.
+- Same 74-test selection: 72/74 in 116 s, log build/fp-order-focused-linux2.log,
+  same two pre-existing drive failures.
+Focused sanitizers (Linux Debug ASan+UBSan+leak, build/zigz-asan; product source
+identical to 30f20a9, test file one commit earlier and only lacking the final
+label/terminal assertions):
+- aion_full_preset_processor_tests 64 and 128: rc=0, 0 AddressSanitizer/
+  LeakSanitizer/UBSan diagnostics, 0 failure lines.
+  Logs: build/fp-order-asan-{64,128}.log, build/fp-order-asan-build.log.
+
+PRE-EXISTING UNRELATED FAILURE (not introduced by this repair)
+native_drive_processor_{64,128} fail on both platforms because
+tests/DriveProcessorTests.cpp still asserts
+mappings->getIntAttribute("version")==8 ("MIDI schema v8 retains v6/7
+compatibility") while source/plugin/Processor.cpp writes MIDI schema 13. Both
+sides are identical at the parent commit 7771137 (git show), so the failure
+predates this repair; the earlier Windows "pass" for that target came from a
+stale EXCLUDE_FROM_ALL binary built on 23 November. Left untouched for a separate
+scoped repair; no assertion was relaxed and no product code was changed here.
+
+LIMITS
+- Processor/owner/Engine fixtures only: no real GUI, running-app CLI, WebView2,
+  physical MIDI, DAW, device or listening evidence and no PCM/sample-rate
+  equality claim.
+- The serial tracks message-thread native FX commands; audio-owned MIDI member
+  revisions keep their existing receipt/terminal path.
+- Loop names remain session metadata outside the host state blob; a factory label
+  is never authority over persisted settings.
+- Three Machine presets stay unavailable; Harmony stays owner-deferred; the
+  bounded .afx native extensibility requirement is untouched.
+
+WORKTREE
+Committed only: the Processor production files, tests/FullPresetProcessorTests.cpp
+(including the retained Codex hunk), docs/FULL_PRESETS.md and this handoff append.
+docs/MIGRATION_CURRENT.md, docs/LICENSING.md, AGENTS.md, CMakeLists.txt,
+CREDITS.md, .gitattributes and tools/PackageStandalone.ps1 still carry unrelated
+owner hunks and were not edited or staged. Unrelated dirty/untracked files and
+private audio remain untouched and unstaged. No reset/clean, blanket staging,
+push, package or version bump.
+
+NEXT
+Codex audit of a6cb107 + 30f20a9. Then the original HTML FULL PRESET selector,
+running-app CLI acceptance and real WebView2 at 64/128.
