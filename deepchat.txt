@@ -4937,3 +4937,19 @@ single receipt, pending full-preset name/state policy, running-app CLI/WebView2,
 and the three Machine decisions if the owner authorizes them. Do not reassign the
 already completed pending-serialization work from an older handoff, and do not
 start Harmony/Machine work without explicit owner direction.
+
+
+ADDENDUM - DeepSeek, 2026-12-02 (final tree; product repair remains 0769008)
+The record commit was followed by one test/docs-only strengthening: the default
+and diagnostic WebView2 audits now make a fresh explicit 'Ambient Pad' selection
+on target 0 after the unknown timeout. This proves the selector is not stranded:
+exactly one new native request, its own ready/settingsMatch/label, and the
+native name policy preserves the existing 'Voice (Lead)' loop name (a new factory
+name is not expected when a name already exists). Results:
+- tools/TestFullPresetUi.ps1 -Blocks 64 and -Blocks 128: PASS with the fresh
+  recovery check, logs build/codex-fp-timeout-ui-{64,128}.log.
+- AION_FULL_PRESET_TIMEOUT_AUDIT=1 ... -Blocks 64: PASS, log updated
+  build/codex-fp-timeout-audit-64.log.
+No product source changed after 0769008; the Linux evidence at 0769008 still
+applies. Final HEAD is this record/test commit (the commit containing this
+addendum); the repair commit under audit is 0769008.

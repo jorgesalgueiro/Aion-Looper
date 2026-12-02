@@ -159,6 +159,14 @@ const repo=path.resolve(__dirname,'..');
     if(process.env.AION_FULL_PRESET_TIMEOUT_AUDIT==='1'){
         await instrument();
         await auditReplyTimeout(0);
+        const recoveryBefore=(await snapshot()).fullPresetTerminal.request;
+        const recoveryCalls=await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===0).length`);
+        await choosePreset(select(0),'Ambient Pad');
+        const recovered=await until(s=>s.fullPresetTerminal?.request>recoveryBefore&&!s.fullPresetPending&&s.fullPresetTerminal.status==='ready'&&s.tracks[0].signalChain==='KQBVDG','fresh explicit gesture after unknown timeout');
+        assert.equal(recovered.fullPresetTerminal.settingsMatch,true);
+        await untilDom(async()=>(await statusFor(0)).includes('ready')&&(await labelFor(0))==='Ambient Pad','fresh explicit gesture adopts its own label');
+        assert.equal((await snapshot()).tracks[0].name,'Voice (Lead)','the native name policy preserves the existing loop name');
+        assert.equal(await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===0).length`),recoveryCalls+1,'the fresh gesture sends exactly one new request');
         await auditReplyTimeout(19,{clearAfterTimeout:true});
         assert.equal(errors.length,0,JSON.stringify(errors));socket.close();return;
     }
@@ -357,8 +365,17 @@ const repo=path.resolve(__dirname,'..');
     for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
     await instrument();
     await auditReplyTimeout(0);
+    // A fresh explicit selection after unknown delivery must not be stranded.
+    const recoveryBefore=(await snapshot()).fullPresetTerminal.request;
+    const recoveryCalls=await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===0).length`);
+    await choosePreset(select(0),'Ambient Pad');
+    const recovered=await until(s=>s.fullPresetTerminal?.request>recoveryBefore&&!s.fullPresetPending&&s.fullPresetTerminal.status==='ready'&&s.tracks[0].signalChain==='KQBVDG','fresh explicit gesture after unknown timeout');
+    assert.equal(recovered.fullPresetTerminal.settingsMatch,true);
+    await untilDom(async()=>(await statusFor(0)).includes('ready')&&(await labelFor(0))==='Ambient Pad','fresh explicit gesture adopts its own label');
+    assert.equal((await snapshot()).tracks[0].name,'Voice (Lead)','the native name policy preserves the existing loop name');
+    assert.equal(await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===0).length`),recoveryCalls+1,'the fresh gesture sends exactly one new request');
     await auditReplyTimeout(19,{clearAfterTimeout:true});
     assert.equal(errors.length,0,JSON.stringify(errors));
-    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, proven historical commit kept truthful across a real DEL (targets 0/19), lost-reply timeout stays unconfirmed without borrowing an identity at the actual 5000ms deadline including a real clear after it (targets 0/19), custom names and zero exceptions`);
+    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, proven historical commit kept truthful across a real DEL (targets 0/19), lost-reply timeout stays unconfirmed without borrowing an identity at the actual 5000ms deadline including a real clear after it (targets 0/19), a fresh explicit selection still recovers and labels its own request, custom names and zero exceptions`);
     socket.close();
 })().catch(error=>{console.error(error);socket?.close();process.exitCode=1;});

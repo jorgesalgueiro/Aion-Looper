@@ -1519,8 +1519,10 @@ contract into the actual model, then checks the late completion cannot resolve
 the rejected promise, its transport id cannot confirm a coincident terminal, and
 a fresh explicit gesture can still complete. `TestFullPresetUi.ps1` at 64/128
 covers targets 0/19: a lost reply after a proven commit, `unconfirmed` status
-with no borrowed label/name, one invoke only, and a real DEL after the timeout
-(the historical native terminal is not fabricated into a current label). The
-page's ordered queue keeps the in-flight preset ahead of a later clear, so a
-browser clear before the unknown timeout is not reachable; clear/reprepare before
-an unknown admission is covered by the controller contract instead.
+with no borrowed label/name, one invoke only, a fresh explicit selection that
+recovers its own ready/label while the native name rule preserves the existing
+loop name, and a real DEL after the timeout (the historical native terminal is
+not fabricated into a current label). The page's ordered queue keeps the
+in-flight preset ahead of a later clear, so a browser clear before the unknown
+timeout is not reachable; clear/reprepare before an unknown admission is covered
+by the controller contract instead.
