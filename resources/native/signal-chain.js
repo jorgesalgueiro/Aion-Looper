@@ -82,3 +82,188 @@
   };
  };
 })();
+
+// Original loop FULL PRESET selector. It sends ONE target/generation-scoped
+// native fullPreset request and reports the exact admitted request's own
+// pending/terminal evidence. A factory name is only displayed while the current
+// settings still match the settings audio adopted for that request; any manual,
+// MIDI or preset-ordered change invalidates the label instead of leaving a stale
+// factory name behind. Window.AionFullPresetModel is presentation-only state so
+// the unchanged-JS/controller regression can exercise it without a DOM.
+(()=>{
+ window.AionFullPresetModel=class {
+  constructor({now=()=>Date.now()}={}){this.now=now;this.intents=new Map();this.labels=new Map();}
+  // Native catalog order/names and availability come from the snapshot only.
+  catalog(snapshot){
+   const entries=Array.isArray(snapshot?.fullPresets)?snapshot.fullPresets:[];
+   return entries.map(entry=>{const name=String(entry?.name??'');const available=!!entry?.available;
+    return {value:name,label:available?'[FULL] '+name:'[FULL] '+name+' — unavailable',disabled:!available,
+     title:available?'Load Complete Loop FX Preset':String(entry?.reason||'Unavailable in this native build'),
+     reason:String(entry?.reason||'')};}).filter(entry=>entry.value);
+  }
+  option(snapshot,name){return this.catalog(snapshot).find(entry=>entry.value===name)||null;}
+  // One bounded local intent per track. Admission is never assumed here: begin
+  // only records what the user selected and on which audio generation/clear epoch.
+  begin(track,name,snapshot){
+   const entry=this.option(snapshot,name);
+   if(!entry||entry.disabled)return {rejected:true,error:entry?entry.reason||'Unavailable in this native build':'Unknown factory full preset'};
+   if(!Array.isArray(snapshot?.tracks)||!snapshot.tracks[track])return {rejected:true,error:'Unknown loop'};
+   const intent={track,name,generation:snapshot.generation,epoch:snapshot.tracks[track].clearEpoch,
+    requestId:0,deadline:this.now()+8000,failed:'',timedOut:false,done:false,outcome:null};
+   this.intents.set(track,intent);return intent;
+  }
+  current(track){return this.intents.get(track)||null;}
+  // The command reply's request id is the only identity that can confirm later
+  // evidence; a rejected command leaves requestId 0 and never borrows a terminal.
+  setRequest(intent,requestId){
+   if(this.intents.get(intent.track)!==intent)return false;
+   intent.requestId=Number(requestId);return true;
+  }
+  fail(intent,reason){
+   if(this.intents.get(intent.track)!==intent)return;
+   intent.failed=String(reason||'rejected');intent.done=true;
+  }
+  finish(intent,outcome,snapshot){
+   if(this.intents.get(intent.track)!==intent)return;
+   if(intent.done&&intent.outcome)return;
+   intent.done=true;intent.outcome=outcome;
+   if(outcome?.phase==='terminal'&&outcome.status==='ready'&&outcome.accepted)
+    this.labels.set(intent.track,{name:intent.name,signature:this.signature(intent.track,snapshot)});
+   else if(['superseded','adoptionRejected','cancelled','stale'].includes(outcome?.status)||(outcome?.audioReady&&!outcome?.accepted))
+    // Audio committed this request but newer intent owns presentation, or the
+    // track/generation moved: the old factory label no longer describes audio.
+    this.labels.delete(intent.track);
+   // A busy/rejected/unconfirmed request changed no settings; the previous
+   // coherent label (and its exact completion fact) stays valid.
+  }
+  // Exact request/target/generation identity only. A later request or a retained
+  // terminal of a different request is never accepted as this request's outcome.
+  classify(track,snapshot){
+   const intent=this.intents.get(track);
+   if(!intent)return null;
+   if(intent.done&&intent.outcome)return intent.outcome;
+   if(intent.failed)return {phase:'rejected',status:'rejected',reason:intent.failed,requestId:intent.requestId};
+   if(!snapshot||snapshot.generation!==intent.generation)
+    return {phase:'terminal',status:'stale',reason:'audio configuration changed',accepted:false,audioReady:false,requestId:intent.requestId};
+   const loop=snapshot.tracks?.[track];
+   if(!loop||loop.clearEpoch!==intent.epoch)
+    return {phase:'terminal',status:'cancelled',reason:'the loop was cleared',accepted:false,audioReady:false,requestId:intent.requestId};
+   const terminal=snapshot.fullPresetTerminal;
+   if(terminal?.present&&intent.requestId&&terminal.request===intent.requestId){
+    if(terminal.target!==track||terminal.generation!==intent.generation)
+     return {phase:'unconfirmed',status:'unconfirmed',reason:'the terminal identity does not match this request',requestId:intent.requestId};
+    return {phase:'terminal',status:String(terminal.status),accepted:!!terminal.accepted,audioReady:!!terminal.audioReady,requestId:intent.requestId};
+   }
+   if(snapshot.fullPresetPending){
+    if(intent.requestId&&snapshot.fullPresetRequest===intent.requestId&&snapshot.fullPresetTarget===track&&snapshot.fullPresetGeneration===intent.generation)
+     return {phase:'pending',status:'preparing',requestId:intent.requestId};
+    return {phase:'unconfirmed',status:'unconfirmed',reason:'another request owns the preset transaction',requestId:intent.requestId};
+   }
+   if(this.now()>=intent.deadline){intent.timedOut=true;
+    return {phase:'unconfirmed',status:'unconfirmed',reason:'no terminal result was observed',requestId:intent.requestId};}
+   return {phase:'waiting',status:'preparing',requestId:intent.requestId};
+  }
+  // Settings identity for one target. Only the effect settings audio committed,
+  // never the independent busy/pending transport fields.
+  signature(track,snapshot){
+   const t=snapshot?.tracks?.[track];if(!t)return '';
+   return JSON.stringify([t.signalChain,t.equalizer,t.compressor,t.drives,t.delay,t.reverb,t.dusk,t.zigZ,t.griz,t.arp]);
+  }
+  label(track,snapshot){
+   const label=this.labels.get(track);if(!label)return '';
+   if(label.signature!==this.signature(track,snapshot)){this.labels.delete(track);return '';}
+   return label.name;
+  }
+  selectValue(track,snapshot){
+   const intent=this.intents.get(track);
+   if(intent&&!intent.done&&!intent.failed&&!intent.timedOut)return intent.name;
+   return this.label(track,snapshot);
+  }
+  clear(track){this.intents.delete(track);this.labels.delete(track);}
+ };
+ window.AionFullPresetUI=({rpc,current,select,notify})=>{
+  const model=new window.AionFullPresetModel();
+  const rows=[];
+  const statusText=state=>{
+   if(!state)return '';
+   if(state.phase==='pending')return 'preparing';
+   if(state.phase==='waiting')return 'queued';
+   if(state.phase==='rejected')return 'busy — not submitted';
+   if(state.phase==='unconfirmed')return 'unconfirmed — check state';
+   if(state.status==='ready')return 'ready';
+   if(state.status==='superseded')return 'superseded — audio applied, newer edit kept';
+   if(state.status==='adoptionRejected')return 'audio applied, adoption rejected';
+   if(state.status==='busy')return 'busy';
+   if(state.status==='cancelled')return 'cancelled';
+   if(state.status==='stale')return 'stale';
+   return state.status||'failed';
+  };
+  const statusColor=wanted=>wanted==='ready'?'#0f0':(wanted==='preparing'?'#ff0':(wanted.startsWith('superseded')||wanted.startsWith('busy')||wanted.startsWith('audio applied')?'#ff0':'#f66'));
+  const render=(row,snapshot)=>{
+   const catalog=model.catalog(snapshot),key=JSON.stringify(catalog.map(entry=>[entry.value,entry.disabled,entry.reason]));
+   if(row.catalogKey!==key){
+    const previous=row.control.value;while(row.control.options.length>1)row.control.remove(1);
+    for(const entry of catalog){const option=document.createElement('option');option.value=entry.value;option.textContent=entry.label;
+     option.disabled=entry.disabled;option.title=entry.title;row.control.append(option);}
+    row.catalogKey=key;row.control.value=previous;
+   }
+   const state=model.classify(row.track,snapshot);
+   if(state&&!model.current(row.track)?.done&&['terminal','unconfirmed','rejected'].includes(state.phase))
+    model.finish(model.current(row.track),state,snapshot);
+   // The select is a committed-choice control, not a free-text draft: a refused
+   // or superseded gesture must not leave its name displayed while the admitted
+   // request owns the target. Navigation inside the native popup is independent.
+   row.control.value=model.selectValue(row.track,snapshot);
+   const text=statusText(state);const currentLabel=model.label(row.track,snapshot);
+   // A proven ready request stops describing the target once the settings it
+   // adopted have been changed by a newer edit; do not leave "ready" beside them.
+   const shown=state?.phase==='terminal'&&state?.status==='ready'&&!currentLabel?'':text;
+   row.status.textContent=shown;row.status.style.color=statusColor(shown);
+   row.status.title=state?.reason?String(state.reason):shown;
+  };
+  const apply=(track,name)=>{
+   const snapshot=current();if(!snapshot)return;
+   // Audio-generation readiness only. A paused/stopped engine still admits the
+   // native request; its exact terminal is then reported honestly instead of
+   // being refused by a frame-age heuristic.
+   if(!snapshot.audioReady){notify('Audio is not running; the full preset was not submitted');return;}
+   // A snapshot can lag the admission reply by one poll; the local active intent
+   // is the earlier admission's ownership and must not be replaced by a gesture
+   // the native side is going to refuse as busy.
+   const prior=model.current(track);
+   if(snapshot.fullPresetPending||(prior&&!prior.done&&!prior.failed&&!prior.timedOut)){notify('A full preset is already being applied; wait for its outcome');return;}
+   const intent=model.begin(track,name,snapshot);
+   if(intent.rejected){notify(intent.error);return;}
+   const generation=snapshot.generation;
+   try{
+    rpc({operation:'fullPreset',action:'apply',track,name,generation}).then(reply=>{
+     if(model.current(track)!==intent)return;
+     if(!reply?.ok){model.fail(intent,reply?.error||'Full preset command was rejected');notify(reply?.error||'Full preset command was rejected');return;}
+     model.setRequest(intent,reply.requestId);
+    }).catch(error=>{if(model.current(track)===intent){model.fail(intent,error.message);notify(error.message);}});
+   }catch(error){model.fail(intent,error.message);notify(error.message);}
+  };
+  return {
+   bindRow(row,track){
+    const control=row.querySelector('select[aria-label="Load Complete Loop FX Preset"]');
+    if(!control)return;
+    control.dataset.nativeControl='true';control.disabled=false;
+    control.title='Load Complete Loop FX Preset from the native factory catalog';
+    const status=document.createElement('span');status.className='native-full-preset-status';
+    status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+    status.style.cssText='font-size:10px;margin-left:4px;white-space:nowrap';
+    control.insertAdjacentElement('afterend',status);
+    control.addEventListener('click',event=>{event.stopPropagation();select(track);});
+    control.addEventListener('keydown',event=>event.stopPropagation());
+    control.addEventListener('change',event=>{event.stopPropagation();if(control.value)apply(track,control.value);else model.clear(track);});
+    rows.push({row,control,status,track,catalogKey:''});
+    if(current())render(rows.at(-1),current());
+   },
+   update(){
+    const snapshot=current();if(!snapshot)return;
+    for(let i=rows.length-1;i>=0;--i){const row=rows[i];if(!row.control.isConnected){rows.splice(i,1);continue;}render(row,snapshot);}
+   },
+   model
+  };
+ };
+})();

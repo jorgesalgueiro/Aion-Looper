@@ -143,6 +143,11 @@ private:
         }
         // Owned integration-test pause between callbacks, after an actual job
         // enters finalizing. The real UI/bridge remain live; no forged snapshots.
+        const auto pauseSong=pcmDirectory.getChildFile("pause-audio"),pausedAck=pcmDirectory.getChildFile("audio-paused");
+        const bool wantPause=pauseSong.existsAsFile();
+        if(wantPause&&!hostPauseHeld){hostPauseHeld=true;audioPauseRequested.store(true,std::memory_order_release);}
+        else if(!wantPause&&hostPauseHeld){hostPauseHeld=false;audioPauseRequested.store(false,std::memory_order_release);}
+        if(audioPaused.load(std::memory_order_acquire))(void)pausedAck.replaceWithText("1");else (void)pausedAck.deleteFile();
         const auto armPause=pcmDirectory.getChildFile("pause-after-finalizing");
         if(armPause.existsAsFile()){(void)armPause.deleteFile();(void)pcmDirectory.getChildFile("audio-paused").deleteFile();pauseAfterFinalizing.store(true,std::memory_order_release);}
         const auto resume=pcmDirectory.getChildFile("resume-audio");
@@ -232,6 +237,7 @@ private:
     };
     int blockSize = 64;
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
+    bool hostPauseHeld=false;
     int pendingInputChannels=-1;
     std::thread audio;
     std::unique_ptr<AionProcessor> processor;

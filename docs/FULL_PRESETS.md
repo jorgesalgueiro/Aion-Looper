@@ -1228,3 +1228,71 @@ entire lifetime, so its MessageManager is destroyed after the Processor fixtures
 This repairs test lifetime setup; assertions and sanitizer diagnostics remain
 unsuppressed. Validation and the next GUI/CLI assignment are recorded in
 `deepchat.txt`; unit/fixture passes do not establish device or listening acceptance.
+
+## D2b2 original FULL PRESET selector and exact CLI acknowledgement — 2 December 2026
+
+The original loop `FULL PRESET` `<select>` in `resources/native/loop-view.js` is
+now populated from the native `fullPresets` snapshot (21 entries in catalog order,
+18 available). Each disabled entry is the exact `needsDecision` Machine preset with
+its native reason in the option title; the separate `CHAIN PRESET` control and the
+manual chain field keep their existing ownership.
+
+`window.AionFullPresetModel` (presentation-only, in `resources/native/signal-chain.js`)
+sends nothing. It records one target/generation/clear-epoch intent per gesture.
+`window.AionFullPresetUI` sends exactly one
+`{operation:'fullPreset', action:'apply', track, name, generation}` request through
+`AionNative.request` and never retries. A rejected admission returns before
+`begin` or is marked `rejected`, so the previous admitted request, its display and
+the retained native terminal are untouched. `queued`/`preparing` are distinct from
+`ready`; the selector reports `preparing`/`queued`, `ready`, `busy — not submitted`,
+`superseded — audio applied, newer edit kept`, `audio applied, adoption rejected`,
+`cancelled`, `stale`, `failed` and `unconfirmed — check state` as the exact outcome
+of its own request id/target/generation. It never compares request numbers, never
+borrows `fullPresetTerminal` from another request and never treats admission as
+adoption.
+
+After an exact `ready`/accepted terminal the original effect controls, chain field,
+effect toggles and native dialogs refresh from the ordinary snapshot poll. The
+factory name is displayed only while the target's effect settings still match the
+settings audio adopted for that request (`signalChain`, EQ, compressor, drives,
+Delay, Reverb, Dusk, zigZ, Griz, Arp). Any manual or MIDI settings change clears the
+label and its `ready` status; a cleared/superseded request never adopts a name. A
+reopened editor shows the unselected `FULL PRESET` entry, not a presumed factory
+name. Custom UTF-8 session names are preserved by the native naming rule.
+
+`tools/aion.py fullpreset apply` now waits boundedly on the exact request id and
+target/generation. `applied:true` is reported only for the request's own
+`ready`+accepted terminal. `superseded` with `audioReady:true` is returned as a
+distinct `ok:false, applied:false, audioReady:true, status:'superseded'` result;
+`busy`/`cancelled`/`stale`/`failed`/`adoptionRejected` are separate failures, a
+generation change or an unmatched later request is `unconfirmed`, and a timeout is
+`unconfirmed` — never implicit success. The `list` reply is unchanged.
+
+Verification at this checkpoint (Windows Release):
+
+- `full_preset_processor_(64|128)`, owner/catalog contracts and the unchanged-JS
+  catalog reference pass; the new `js_full_preset_controller` contract and
+  `native_frontend_commands` pass; focused selection 9/9, 75.92 s
+  (`build/fp-ui-focused-windows.log`).
+- New `full_preset_cli_(64|128)`: a real external `tools/aion.py` subprocess against
+  the production Processor's `LocalCommandServer` covers list 21/18,
+  exact completion identity, deterministic busy rejection while one request stays
+  admitted, unavailable/invalid names, custom UTF-8 name preservation, a newer
+  manual chain edit, and an `unconfirmed` timeout that later commits.
+- New `tools/TestFullPresetUi.ps1` drives actual WebView2 pointer/key events at
+  64 and 128 against the production mouse host: original selector/catalog,
+  deterministic paused busy refusal with exactly one native request, ready
+  label/settings/toggle refresh, manual-edit label invalidation, reload
+  unselected, custom UTF-8 name, and DEL/STOP ALL cases whose exact terminal is
+  either the documented non-adopted result or a proven pre-clear/pre-stop commit.
+  Zero runtime exceptions. The DEL/STOP WebView2 assertions verify UI ownership
+  and truthfulness; exact cancellation ordering remains covered by the Processor
+  lifecycle tests.
+
+Limits: the native terminal record exposes request/target/generation/status/
+accepted/audioReady/callbackSerial but not the requested factory name; the UI
+tracks that name for its own intent. No physical MIDI/device, DAW, listening or
+PCM-parity acceptance follows. `docs/MIGRATION_CURRENT.md` still carries an
+unrelated owner working-tree hunk and was not edited. Three Machine presets remain
+unavailable; Harmony stays deferred; the bounded `.afx` file-defined
+letter/control/native-DSP requirement is untouched.

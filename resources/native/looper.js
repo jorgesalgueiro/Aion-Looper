@@ -212,6 +212,9 @@
         const signalChain=window.AionSignalChainUI({current:()=>snapshot,select:id=>equalizer.select(id),
             enqueue:(track,order)=>scheduler.enqueue(()=>({action:'signalChain',track,order}),{track}),
             enqueuePreset:(track,preset,intent)=>scheduler.enqueue(()=>({action:'signalChainPreset',track,preset,intent}),{track})});
+        // Original loop FULL PRESET selector: one native request per selection and
+        // exact per-request pending/terminal reporting. No WebAudio/DSP here.
+        const fullPreset=window.AionFullPresetUI({rpc,current:()=>snapshot,select:id=>equalizer.select(id),notify:message=>notify(message)});
         async function sendChain(track,order){
             if(!enabled())return;
             error='';const generation=snapshot.generation;
@@ -394,6 +397,7 @@
                 stripHandlers(row);
                 row.querySelectorAll('button,input,select,textarea').forEach(e => {e.disabled=true;e.title='Unavailable in this preview';});
                 signalChain.bindRow(row,i);
+                fullPreset.bindRow(row,i);
                 equalizer.bindRow(row,i);
                 compressor.bindRow(row,i);
                 drive.bindRow(row,i);
@@ -523,6 +527,7 @@
             delay.update();
             reverb.update();dusk.update();zigz.update();griz.update();
             signalChain.update();
+            fullPreset.update();
             const active=enabled();
             if(document.activeElement!==master)master.value=snapshot.masterGain;
             if(document.activeElement!==monitor)monitor.checked=snapshot.inputMonitor;

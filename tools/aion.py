@@ -334,6 +334,46 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
+    if args.command == 'fullpreset' and args.action == 'apply' and reply.get('ok') and reply.get('queued'):
+        # Admission is not adoption. Confirm only this request's own retained
+        # terminal evidence; never borrow an older ready record or a later
+        # request, and never report queued as applied.
+        wanted = reply.get('requestId')
+        generation = request['generation']
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            if observed.get('generation') != generation:
+                return dict(reply, ok=False, queued=False, applied=False, requestId=wanted, target=args.track,
+                            name=args.name, error='Audio configuration changed before the full preset completed')
+            terminal = observed.get('fullPresetTerminal') or {}
+            if terminal.get('present') and terminal.get('request') == wanted:
+                if terminal.get('target') != args.track or terminal.get('generation') != generation:
+                    return dict(reply, ok=False, queued=False, applied=False, requestId=wanted, target=args.track,
+                                name=args.name, status=str(terminal.get('status', '')), audioReady=bool(terminal.get('audioReady')),
+                                error='Full preset terminal identity does not match this request')
+                status = str(terminal.get('status', ''))
+                audio_ready = bool(terminal.get('audioReady'))
+                accepted = bool(terminal.get('accepted'))
+                if status == 'ready' and accepted:
+                    return dict(reply, queued=False, applied=True, status='ready', requestId=wanted, target=args.track,
+                                name=args.name, audioReady=True, accepted=True)
+                if status == 'superseded' and audio_ready:
+                    return dict(reply, ok=False, queued=False, applied=False, status='superseded', requestId=wanted,
+                                target=args.track, name=args.name, audioReady=True, accepted=False,
+                                error='Full preset audio committed but a newer edit superseded presentation adoption')
+                return dict(reply, ok=False, queued=False, applied=False, status=status, requestId=wanted,
+                            target=args.track, name=args.name, audioReady=audio_ready, accepted=accepted,
+                            error='Full preset ended as ' + (status or 'unknown') + '; no adoption was reported')
+            if observed.get('fullPresetPending'):
+                if observed.get('fullPresetRequest') != wanted or observed.get('fullPresetTarget') != args.track:
+                    return dict(reply, ok=False, queued=False, applied=False, requestId=wanted, target=args.track,
+                                name=args.name, error='Full preset outcome was superseded by another request')
+            time.sleep(.01)
+        return dict(reply, ok=False, queued=False, applied=False, requestId=wanted, target=args.track, name=args.name,
+                    error='Full preset outcome is unconfirmed; inspect status before retrying')
     if args.command in ('arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz') and reply.get('ok') and reply.get('queued'):
         effect_key = {'zigz': 'zigZ', 'griz': 'griz'}.get(args.command, args.command)
         deadline = time.monotonic() + 4
