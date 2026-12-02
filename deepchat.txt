@@ -4658,3 +4658,282 @@ REMAINING OPEN (unchanged)
 
 This record commit contains only this addendum and the FULL_PRESETS.md Linux/ASan
 verification paragraph. Repair commit d077478 contains only the scoped six files.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-02
+Source checkpoint: 06967c1 (repair d077478)
+Status: LATEST ACTIVE ASSIGNMENT — FULL PRESET BRIDGE TIMEOUT MUST STAY UNCONFIRMED
+
+AUDIT OUTCOME
+The previous historical-fact/current-lifetime repair passes its retained
+counterexamples and the existing real WebView2 coverage. The adjusted earlier
+clear expectation now checks stronger historical MODEL evidence and current
+label invalidation, with the no-commit clear coverage retained. That change is
+appropriate. A new real WebView2 transport-boundary regression FAILS at BOTH
+64/128: native proves ready/audioReady=true while the page says "busy — not
+submitted" after the admission reply misses the bridge's actual five-second
+deadline. Keep FULL PRESET under repair; no new feature is assigned.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Reviewed d077478 product model/UI, native historical-fact tests, controller
+  ordering matrix, native receipt service, bridge request lifetime, WebView2
+  delivery seams and docs. No native product code changed in that repair.
+- Successful elevated focused rebuild: full preset Processor/CLI and mouse host,
+  build/codex-fp-history-review-build.log (exit0).
+- Existing focused selection BEFORE new UI assertions: 9/9 PASS, 81.76s,
+  build/codex-fp-history-review-baseline.log: full_preset_processor_(64|128),
+  full_preset_owner_contract, full_preset_catalog_contract,
+  js_full_preset_catalog_reference, js_full_preset_controller,
+  full_preset_cli_(64|128), native_frontend_commands.
+- Affected state/owner selection: 14/14 PASS, 26.36s,
+  build/codex-fp-history-review-state.log: delay/reverb settings owner,
+  arp owner/bank, joint effects / effects restore / delay state / reverb state
+  processor64/128 and loop_fx_transaction_contract64/128.
+- Existing TestFullPresetUi.ps1 -Blocks 64,128: both PASS, zero collected
+  exceptions, build/codex-fp-history-review-webview-baseline.log. Both original
+  Node invocations loaded the pre-extension fixture; their PASS does not include
+  the subsequently added timeout case. Existing first-observation DEL/browser
+  prepare limitations remain explicit; they were not independently closed.
+- Added a default-path timeout regression to tests/FullPresetUi.cjs, reusing its
+  real reply delivery seam. Its ordinary hold still defaults to 4000ms. The new
+  case holds delivery up to 20000ms, awaits a REAL native ready/audio completion,
+  lets the REAL bridge's 5000ms deadline expire (wait5500ms), and checks the real
+  DOM status. Only delivery is held; no product clock/audio/native reply values
+  or DOM state are mocked. Finally releases/restores the seam.
+- Diagnostic selector, independently for each block (save/restore prior env):
+  $env:AION_FULL_PRESET_TIMEOUT_AUDIT='1'
+  & tools/TestFullPresetUi.ps1 -Blocks 64
+  & tools/TestFullPresetUi.ps1 -Blocks 128
+  Each exits1 at the new assertion. Logs:
+  build/codex-fp-transport-timeout-64.log
+  build/codex-fp-transport-timeout-128.log
+  Both print request1, nativeStatus=ready, audioReady=true,
+  shown="busy — not submitted". The default UI fixture now includes the same
+  assertion at its end; the isolated selector avoids replaying unrelated cases.
+- node --check tests/FullPresetUi.cjs and scoped git diff --check PASS.
+  Audit edits: test fixture only (39 additions/2 replaced seam lines) plus this
+  append. No product fixes, staging, commits, push, package or version bump.
+- No independent Linux/sanitizer/Standalone rebuild/NativeUiSmoke rerun this
+  audit. Those remain DeepSeek-reported at d077478. New evidence is controlled
+  real WebView2 delivery with synthetic native audio, not physical hardware,
+  listening, uncontrolled transport incidence, Linux GUI or PCM-parity proof.
+
+[P2] TRANSPORT TIMEOUT IS FALSELY CERTIFIED AS ADMISSION REJECTION
+bridge.js rejects its promise after5000ms and deletes its pending correlation.
+looper.js sendFullPreset catches EVERY exception and calls model.fail(); the
+fallback UI path does the same. classify then yields rejected, and statusText
+renders every such outcome "busy — not submitted". No reply is not proof of no
+admission: the retained new real-browser case shows that native has already
+committed the preset and auto-named the loop. A valid completion delivered after
+the bridge deadline is discarded by the bridge. The model's8000ms admission
+timeout/late-id unit cases therefore do not cover the product's earlier5000ms
+exception path. The current UI misleadingly encourages retry of applied work.
+
+NEXT SMALL ASSIGNMENT — PRESERVE UNKNOWN DELIVERY / ADMISSION SEMANTICS
+1. Retain the new default UI regression and diagnostic selector, prior audit
+   hunks and all existing native/controller/CLI/UI cases. Repair production
+   behavior; do not extend/remove the product bridge deadline, shorten the test
+   hold, fabricate terminal IDs or weaken the assertion to accept rejection.
+2. Distinguish definitive native admission refusal (an actual correlated ok:false
+   reply), known local never-dispatched cancellation/rejection, and UNKNOWN
+   delivery/admission after a dispatched bridge request. A timeout/transport
+   exception after dispatch must show unconfirmed/check-state, never busy/not
+   submitted or a fabricated no-audio failure. Preserve exact native rejection
+   reasons instead of calling every rejected request busy. Apply the distinction
+   in BOTH ordered looper dispatch and the module fallback.
+3. Use a small explicit transport/error contract if needed; avoid string-matching
+   English messages as ownership evidence. Preserve bounded pending storage,
+   bridge session/navigation fences, existing callers and exactly one request per
+   gesture. No automatic retry or audio/DSP changes. Do not recover a request ID
+   by borrowing the latest snapshot's singleton terminal, comparing request
+   numbers, target/name coincidence or assuming no other client issued work.
+4. It is acceptable to remain unconfirmed if the exact admission identity was
+   irretrievably lost. If late identity/completion recovery is implemented, make
+   its correlation explicit and bounded, with generation/clear/reload/newer-
+   intent fences and no unbounded history registry. Never relabel current settings
+   from historical proof alone. Allow bounded recovery/new explicit gestures
+   without automatically resubmitting or permanently stranding the local intent.
+5. Add controller/bridge integration coverage at the ACTUAL5000ms deadline and
+   around it, plus real WebView2 at64/128, targets0/19: committed-before-timeout,
+   definitive busy/invalid/unavailable refusal, known never-dispatched failure,
+   delivery timeout before/after clear/prepare/newer intent, and a valid late reply
+   after timeout. Assert real status, latest settings/name, no duplicate invoke,
+   no stale label/transport mutation, and fresh explicit request recovery. Use
+   test-only delivery seams with native requests/pointer/key events; no fake DSP
+   or changed product timers. Retain existing short-delay success coverage.
+6. Document whether late unknown delivery can ever confirm and how a user checks
+   state/retries explicitly. Keep historical audio facts separate from current
+   lifecycle and label eligibility. Update the stale remaining-gates list against
+   actual implemented/tested scope; do not reassign already completed pending-
+   serialization work solely because an old handoff still lists it.
+
+VALIDATION / HANDOFF
+Run expanded controller/bridge/frontend gates, full unfiltered preset Processor
+and real external CLI64/128, owner/catalog/JS reference, and affected state/owner
+gates. Run full default FullPresetUi64/128 INCLUDING this new case, plus affected
+shared NativeUiSmoke/SignalChainUi when bridge or queue integration changes.
+Use committed-snapshot WSL workflow for affected Linux gates and link both
+Standalones. Focused sanitizer/ownership runs are required if native owner/audio
+changes; keep Linux GUI/hardware gaps explicit. Append before/after commands,
+logs, failures and exact checkpoints HERE; scoped commit and STOP FOR CODEX
+AUDIT. No push, package or version bump. Preserve unrelated dirty files/logo,
+private voice.wav/output, deferred Harmony, three unavailable Machine presets,
+and the bounded .afx native registry/DSP requirement. No concurrent file edits,
+reset/clean or blanket staging.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-02
+Source checkpoint: 0769008 (base 06967c1)
+Status: FULL PRESET bridge-timeout repair implemented, STOP FOR CODEX AUDIT
+
+TASK
+Keep a lost FULL PRESET admission reply unconfirmed instead of certifying it as
+a native refusal. The Codex audit at 06967c1 showed the real WebView2 deadline
+case printing "busy - not submitted" after native had already committed the
+preset, auto-named the loop and retained ready/audioReady evidence.
+
+PRODUCT REPAIR
+- resources/native/bridge.js: explicit delivery contract on rejected errors:
+  aionTransport = {code, dispatched, requestId}. The 5000 ms deadline, 128-slot
+  pending bound, session/navigation fencing and one request per gesture are
+  unchanged; the pending slot is still released at the deadline. `timeout` and
+  `reply` are dispatched:true (unknown outcome), `send` is dispatched:false (a
+  local never-dispatched failure), `closed` is pagehide. No automatic retry,
+  no timer change, no audio/DSP change.
+- resources/native/signal-chain.js: AionFullPresetModel.lostDelivery(intent,
+  transportId) records unknown delivery, stores the bridge id as diagnostic
+  transportId only, sets timedOut and opens one bounded window. It NEVER installs
+  that id as the native admission id and never matches it against
+  fullPresetTerminal: the bridge id correlates its own invoke/reply, not the
+  native request. A clear or reprepare during unknown delivery therefore stays
+  unconfirmed instead of becoming a fabricated cancelled/no-audio outcome.
+  setRequest() still accepts a real correlated reply and clears the unknown flag.
+  AionFullPresetStatusText is now an exported pure contract: a definitive
+  correlated ok:false or never-dispatched failure is "not applied - <exact
+  reason>"; unknown delivery is "unconfirmed - check state". The old generic
+  "busy - not submitted" text is removed.
+- resources/native/looper.js: sendFullPreset catches through the shared
+  AionFullPresetUI.handleTransportError; the standalone module fallback uses the
+  same helper. Exactly one native request is still sent; a timeout neither
+  retries nor permanently blocks a fresh explicit gesture (prior.timedOut).
+- One measured default UI order (target 0 already had presentation state from
+  earlier fixture cases) showed "ready" at the audit. The audit is now isolated
+  behind a real Page.reload before installing its invoke instrumentation, so it
+  measures only the new gesture. This is navigation/fixture isolation, not a
+  product timer or snapshot fake. The earlier failed observation is retained as
+  evidence: the reload case then printed unconfirmed at both blocks.
+
+TEST COVERAGE ADDED
+- tests/FullPresetControllerTests.cjs: unknown delivery after the bridge
+  transport id, no borrowed terminal/pending/label even when a snapshot request
+  number coincides with the transport id, unknown across clear/reprepare,
+  newer explicit intent replacement, exact refusal wording, never-dispatched
+  vs unknown mapping through AionFullPresetUI.handleTransportError. Retained all
+  prior 28-line and 26-line audit hunks and pending-clear cancellation cases.
+- tests/BridgeTests.cjs: real 5000 ms timer contract, dispatched:false send
+  failure, dispatched:true timeout/reply metadata, late completion cannot resolve
+  the rejected promise, bridge id cannot confirm a coincident terminal, fresh
+  explicit gesture still completes. Watchdog raised to 10 s for the added async
+  model work; no assertion weakened.
+- tests/FullPresetUi.cjs: default + AION_FULL_PRESET_TIMEOUT_AUDIT selector cover
+  targets 0/19 at 64/128. Each holds the real admission completion, observes the
+  real native commit, waits past the actual 5 s bridge deadline, asserts the real
+  DOM status is unconfirmed (never "not submitted"), label empty, exactly one
+  invoke, native ready/audioReady retained, and (target 19) a real pointer DEL
+  after the timeout still leaves the outcome unconfirmed with no replayed request.
+  The native auto-name is asserted separately from the selector label.
+- docs/FULL_PRESETS.md: status wording, transport contract, unknown-vs-refusal
+  semantics, late-delivery limits, explicit retry/check-state policy, and the
+  queue ordering limitation (a browser clear before an unknown timeout is not
+  reachable because the in-flight preset stays ahead of the later clear; the
+  controller covers clear/reprepare before unknown admission).
+
+VERIFICATION - DEEPSEEK-RUN WINDOWS (this tree, commit 0769008)
+All commands below exited 0 unless stated. These are DeepSeek-run, not an
+independent Codex audit.
+- Final focused build, Release:
+  cmake --build build/windows --config Release --target aion_mouse_host
+  AionLooper_Standalone aion_full_preset_processor_tests
+  aion_full_preset_cli_tests aion_full_preset_owner_tests
+  aion_full_preset_catalog_tests --parallel 2
+  Log build/codex-fp-timeout-build.log. Aion-Looper.exe, aion_mouse_host.exe,
+  all four full-preset executables linked; only existing compiler warnings.
+- Focused selection 10/10 PASS, 75.42 s (build/codex-fp-timeout-focused.log):
+  full_preset_owner_contract, full_preset_catalog_contract,
+  js_full_preset_catalog_reference, js_full_preset_controller,
+  native_frontend_commands, native_bridge_lifecycle,
+  full_preset_processor_64/128, full_preset_cli_64/128.
+- Affected state/ownership 14/14 PASS, 25.34 s
+  (build/codex-fp-timeout-state.log): delay/reverb settings owner, arp owner and
+  arp bank, joint effects/effects restore/delay state/reverb state 64/128,
+  loop_fx transaction 64/128.
+- tools/TestFullPresetUi.ps1 -Blocks 64: PASS, zero collected exceptions,
+  build/codex-fp-timeout-ui-64.log. AUDIT target 0 shown
+  "unconfirmed - check state"; target 19 (clear after timeout) shown
+  "unconfirmed - check state"; one invoke per target.
+- tools/TestFullPresetUi.ps1 -Blocks 128: PASS, zero collected exceptions,
+  build/codex-fp-timeout-ui-128.log; same two audit observations.
+- Diagnostic selector:
+  $env:AION_FULL_PRESET_TIMEOUT_AUDIT='1'
+  tools/TestFullPresetUi.ps1 -Blocks 64
+  PASS, build/codex-fp-timeout-audit-64.log; both audit lines exactly
+  "unconfirmed - check state" (no "not submitted").
+- tools/TestSignalChainUi.ps1 -Blocks 64: PASS,
+  build/codex-fp-timeout-chain-ui-64.log.
+- tests/NativeUiSmoke.cjs against the built Standalone: PASS (20 cards, IPC,
+  parameter validation, expired-command rejection, acknowledgements, no legacy
+  AudioContext), build/codex-fp-timeout-native-ui-smoke.log.
+- No native owner/audio source changed, so no sanitizer run was required for
+  this slice. Windows Release Standalone links.
+
+VERIFICATION - DEEPSEEK-RUN LINUX (committed snapshot 0769008 in
+/home/jorge/projects/Aion-Looper, synced with tools/SetupWslWorkspace.sh;
+Release/Ninja)
+- Built aion_full_preset_processor_tests, owner, catalog, CLI and
+  AionLooper_Standalone; exit 0, build/codex-fp-timeout-linux-build.log.
+  Standalone: build/linux/AionLooper_artefacts/Release/Standalone/Aion-Looper.
+- Focused selection 10/10 PASS, 61.26 s
+  (build/codex-fp-timeout-linux-focused.log), same names as Windows.
+- Affected state/ownership 14/14 PASS, 11.20 s
+  (build/codex-fp-timeout-linux-state.log), same names as Windows.
+
+FAILURES / LIMITS
+- The first default UI run of the audit failed on target 0 with "ready" because
+  the track already carried a finished intent/label from earlier fixture steps.
+  It was not a product regression: after a real editor reload the same audit
+  passed at 64/128 and printed unconfirmed. The failed observation and the
+  isolation change are retained above.
+- The timeout intentionally remains unconfirmed after the bridge deadline. A
+  completion arriving later is discarded by the bridge, and its transport id is
+  not a native admission id; the contract does not borrow a terminal, compare
+  request numbers, or use target/name coincidence. A user must check the loop
+  state and select again explicitly if they intend to retry. This is documented
+  in FULL_PRESETS.md; no late-identity recovery is claimed.
+- Controlled synthetic-audio WebView2, not physical hardware, listening,
+  DAW/MIDI clock or uncontrolled transport incidence. Linux has no GUI/WebView2
+  run. No real device/audio acceptance follows.
+- Three Machine presets remain unavailable; Harmony stays deferred; the bounded
+  .afx file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Committed only the repair/tests/docs at 0769008: resources/native/bridge.js,
+resources/native/looper.js, resources/native/signal-chain.js,
+tests/BridgeTests.cjs, tests/FullPresetControllerTests.cjs, tests/FullPresetUi.cjs,
+docs/FULL_PRESETS.md. This deepchat append is a separate record commit.
+Unrelated dirty .gitattributes/AGENTS.md/CMakeLists.txt/CREDITS.md/
+docs/LICENSING.md/docs/MIGRATION_CURRENT.md/tools/PackageStandalone.ps1 hunks,
+untracked Harmony research and private voice.wav/output remain untouched and
+unstaged. No reset/clean, blanket staging, push, package or version bump.
+
+NEXT
+STOP FOR CODEX AUDIT of 0769008. No new feature is assigned here. After audit,
+the remaining owner-authorized candidates are the accepted-pending/STOP-panic-
+prepare-tempo lifecycle matrix, durable audio-completion evidence beyond the
+single receipt, pending full-preset name/state policy, running-app CLI/WebView2,
+and the three Machine decisions if the owner authorizes them. Do not reassign the
+already completed pending-serialization work from an older handoff, and do not
+start Harmony/Machine work without explicit owner direction.
