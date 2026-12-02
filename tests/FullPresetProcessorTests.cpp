@@ -2514,6 +2514,135 @@ static void auditPresetSettingsIdentity(int block,unsigned target){
  check(terminal["settings"]["signalChain"].toString()==state["tracks"][static_cast<int>(target)]["signalChain"].toString(),"the new adopted chain is the baseline");
  std::cerr<<"AUDIT preset settings identity: target="<<target<<" matched="<<static_cast<bool>(terminal["settingsMatch"])<<'\n';
 }
+// Read-only fullPreset get: current target FX via the same serializers snapshot()
+// uses, scoped pending/terminal evidence, and a foreign target's terminal never
+// presented as this track's outcome. No request is admitted and no identity moves.
+static void auditFullPresetGet(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT full preset get target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto getRequest=[&](unsigned track){
+  auto request=juce::JSON::parse(R"json({"operation":"fullPreset","action":"get","track":0})json");
+  request.getDynamicObject()->setProperty("track",static_cast<int>(track));
+  return f.p->request({request});
+ };
+ const auto sameJson=[](const juce::var& a,const juce::var& b){
+  return juce::JSON::toString(a,false,17)==juce::JSON::toString(b,false,17);
+ };
+ const auto before=f.snap();
+ const auto row=before["tracks"][static_cast<int>(target)];
+ const auto fresh=getRequest(target);
+ expect(static_cast<bool>(fresh["ok"]),"get succeeds on a fresh target");
+ expect(static_cast<int>(fresh["track"])==static_cast<int>(target),"get reports the requested track");
+ for(const char* key:{"signalChain","equalizer","compressor","drives","delay","reverb","dusk","zigZ","griz","arp"})
+  expect(sameJson(fresh["settings"][key],row[key]),(juce::String("get settings must reuse the snapshot serializer: ")+key).toRawUTF8());
+ expect(fresh["settings"]["name"].toString()==row["name"].toString()
+        &&static_cast<juce::int64>(fresh["settings"]["clearEpoch"])==static_cast<juce::int64>(row["clearEpoch"]),
+        "get settings carry the current name/clear identity");
+ expect(!static_cast<bool>(fresh["fullPreset"]["pending"])
+        &&!static_cast<bool>(fresh["fullPreset"]["outcome"]["present"])
+        &&fresh["fullPreset"]["outcome"]["phase"].toString()=="none",
+        "fresh get invents no pending or terminal evidence");
+ expect(!static_cast<bool>(fresh["fullPreset"]["latestTerminal"]["present"]),"fresh processor retains no terminal");
+ // Read-only proof: a get must not advance the request id or any stored identity.
+ const auto afterGet=f.snap();
+ expect(static_cast<juce::int64>(afterGet["lastRequestId"])==static_cast<juce::int64>(before["lastRequestId"])
+        &&static_cast<int>(afterGet["generation"])==static_cast<int>(before["generation"]),
+        "get advances no request id and no audio generation");
+ expect(afterGet["fullPresetStatus"].toString()==before["fullPresetStatus"].toString()
+        &&static_cast<juce::int64>(afterGet["fullPresetRequest"])==static_cast<juce::int64>(before["fullPresetRequest"]),
+        "get does not mutate the retained terminal/status");
+ expect(sameJson(afterGet["tracks"][static_cast<int>(target)],row),"get leaves the target's confirmed settings untouched");
+ // Exact owned ready completion.
+ expect(f.applyPreset(),"full preset admitted");
+ const auto request=f.request;const int admittedGeneration=f.generation;
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(!f.p->fullPresetPending()&&f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready",
+        "the preset reached its exact ready completion");
+ f.snapshot=f.snap();
+ const auto owned=getRequest(target);
+ const auto outcome=owned["fullPreset"]["outcome"];
+ expect(static_cast<bool>(owned["fullPreset"]["owned"])&&outcome["phase"].toString()=="terminal",
+        "the owned target reports a terminal outcome");
+ expect(static_cast<juce::int64>(outcome["request"])==static_cast<juce::int64>(request)
+        &&static_cast<int>(outcome["target"])==static_cast<int>(target)
+        &&static_cast<juce::int64>(outcome["generation"])==static_cast<juce::int64>(admittedGeneration),
+        "get retains the admitted request/target/generation");
+ expect(outcome["status"].toString()=="ready"&&static_cast<bool>(outcome["accepted"])
+        &&static_cast<bool>(outcome["audioReady"])&&static_cast<bool>(outcome["settingsMatch"])
+        &&outcome["lifecycle"].toString()=="current",
+        "an adopted ready commit is reported current and matches the stored settings");
+ expect(sameJson(owned["settings"]["equalizer"],f.snapshot["tracks"][static_cast<int>(target)]["equalizer"])
+        &&sameJson(owned["settings"]["reverb"],f.snapshot["tracks"][static_cast<int>(target)]["reverb"])
+        &&owned["settings"]["signalChain"].toString()==f.snapshot["tracks"][static_cast<int>(target)]["signalChain"].toString(),
+        "the adopted settings are identical to the shared snapshot serializer output");
+ std::cerr<<"AUDIT full preset get ready: "<<label<<" request="<<request
+          <<" generation="<<admittedGeneration<<" status="<<outcome["status"].toString()
+          <<" settingsMatch="<<static_cast<bool>(outcome["settingsMatch"])<<'\n';
+ // A terminal owned by another target is not this track's outcome.
+ const auto foreign=getRequest(other);
+ expect(!static_cast<bool>(foreign["fullPreset"]["owned"])
+        &&!static_cast<bool>(foreign["fullPreset"]["outcome"]["present"])
+        &&foreign["fullPreset"]["outcome"]["phase"].toString()=="none",
+        "a foreign target has no outcome of its own");
+ expect(!static_cast<bool>(foreign["fullPreset"]["latestTerminal"]["owned"])
+        &&static_cast<int>(foreign["fullPreset"]["latestTerminal"]["target"])==static_cast<int>(target)
+        &&static_cast<juce::int64>(foreign["fullPreset"]["latestTerminal"]["request"])==static_cast<juce::int64>(request),
+        "the retained terminal is reported separately with its own target identity");
+ expect(foreign["settings"]["signalChain"].toString()==before["tracks"][static_cast<int>(other)]["signalChain"].toString(),
+        "the foreign target still returns its own current settings");
+ // A newer accepted manual edit keeps the historical ready/audio fact but the
+ // current-settings match and label eligibility go away.
+ f.generation=static_cast<int>(f.snapshot["generation"]);
+ expect(AionJointEffectsProcessorTestAccess::newerChain(*f.p,f.generation,target),"newer chain edit accepted");
+ for(unsigned n=0;n<600;++n){f.pump();f.p->serviceOwnersForTest();}
+ f.snapshot=f.snap();
+ const auto edited=getRequest(target);
+ expect(edited["fullPreset"]["outcome"]["status"].toString()=="ready"
+        &&static_cast<bool>(edited["fullPreset"]["outcome"]["audioReady"])
+        &&!static_cast<bool>(edited["fullPreset"]["outcome"]["settingsMatch"])
+        &&edited["fullPreset"]["outcome"]["lifecycle"].toString()=="modified",
+        "a newer edit keeps the audio fact but reports a modified current state");
+ expect(edited["settings"]["signalChain"].toString()=="Q","get returns the newer accepted chain");
+ const auto idBeforeEdit=f.snap()["lastRequestId"];
+ (void)getRequest(target);
+ expect(static_cast<juce::int64>(f.snap()["lastRequestId"])==static_cast<juce::int64>(idBeforeEdit),
+        "repeated get never advances the request id");
+ // Reprepare: the terminal keeps its admitted generation; current lifecycle moves.
+ f.reprepare(16000.0);
+ for(unsigned n=0;n<600;++n){f.pump();f.p->serviceOwnersForTest();}
+ f.snapshot=f.snap();
+ f.generation=static_cast<int>(f.snapshot["generation"]);
+ const auto prepared=getRequest(target);
+ expect(f.generation!=admittedGeneration,"reprepare crossed the audio generation");
+ expect(static_cast<juce::int64>(prepared["fullPreset"]["outcome"]["generation"])==static_cast<juce::int64>(admittedGeneration)
+        &&prepared["fullPreset"]["outcome"]["status"].toString()=="ready"
+        &&static_cast<bool>(prepared["fullPreset"]["outcome"]["audioReady"])
+        &&prepared["fullPreset"]["outcome"]["lifecycle"].toString()=="reconfigured",
+        "get keeps the historical generation and marks the current lifecycle reconfigured");
+ std::cerr<<"AUDIT full preset get reconfigured: "<<label<<" current="<<f.generation
+          <<" terminal="<<static_cast<juce::int64>(prepared["fullPreset"]["outcome"]["generation"])
+          <<" lifecycle="<<prepared["fullPreset"]["outcome"]["lifecycle"].toString()<<'\n';
+ // Clear: current settings reset, the historical commit stays provable.
+ const auto epochBefore=static_cast<juce::int64>(f.snapshot["tracks"][static_cast<int>(target)]["clearEpoch"]);
+ expect(f.clear(target),"target DEL admitted");
+ for(unsigned n=0;n<20000;++n){f.pump();f.p->serviceOwnersForTest();
+  const auto t=f.p->inspectAudioThread(target).track;
+  if(t.delay==aion::DelaySettings{}&&t.reverb==aion::ReverbSettings{})break;}
+ for(unsigned n=0;n<400;++n){f.pump();f.p->serviceOwnersForTest();}
+ f.snapshot=f.snap();
+ const auto cleared=getRequest(target);
+ expect(static_cast<juce::int64>(f.snapshot["tracks"][static_cast<int>(target)]["clearEpoch"])==epochBefore+1,
+        "the later DEL moved the target clear epoch");
+ expect(cleared["fullPreset"]["outcome"]["status"].toString()=="ready"
+        &&static_cast<bool>(cleared["fullPreset"]["outcome"]["audioReady"])
+        &&!static_cast<bool>(cleared["fullPreset"]["outcome"]["settingsMatch"]),
+        "a clear does not falsify the proven historical commit");
+ expect(cleared["settings"]["signalChain"].toString()==before["tracks"][static_cast<int>(target)]["signalChain"].toString(),
+        "get returns the post-clear default chain");
+ expect(cleared["settings"]["name"].toString().isEmpty(),"get returns the cleared name");
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  // argv[2] is an optional diagnostic case filter. CTest registers only the
@@ -2668,5 +2797,7 @@ int main(int argc,char** argv){
  if(all||only=="order"){auditCommittedPresetThenNewerChainSave(block,0);auditCommittedPresetThenNewerChainSave(block,19);}
  if(all||only=="order"){auditDeferredIntentSuperseded(block,0);auditDeferredIntentSuperseded(block,19);}
  if(all||only=="identity"){auditPresetSettingsIdentity(block,0);auditPresetSettingsIdentity(block,19);}
+ // Read-only CLI/GUI get contract: current settings plus scoped history.
+ if(all||only=="get"){auditFullPresetGet(block,0);auditFullPresetGet(block,19);}
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection, newer member edits after the audio-ready commit and the STOP/MIDI-Stop/panic lifecycle\n";
 }

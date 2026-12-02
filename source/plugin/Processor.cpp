@@ -659,6 +659,86 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         const auto action=request.getProperty("action","apply").toString();
         if(action=="list"){juce::Array<juce::var> full;aion::FullPresetCompileInput in;in.bpm=latest.sync.settings.bpm;for(std::size_t i=0;i<aion::fullPresetCount();++i){const auto& record=aion::fullPresetAt(i);const auto compiled=aion::compileFullPreset(record.name,in);auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(record.name.data(),static_cast<int>(record.name.size())));o->setProperty("available",compiled.status==aion::FullPresetStatus::ready);o->setProperty("status",compiled.status==aion::FullPresetStatus::ready?"ready":compiled.status==aion::FullPresetStatus::needsDecision?"needsDecision":"invalid");o->setProperty("reason",juce::String::fromUTF8(compiled.reason.data(),static_cast<int>(compiled.reason.size())));full.add(juce::var(o));}result->setProperty("presets",juce::var(full));result->setProperty("ok",true);return reply;
         }
+        if(action=="get"){
+            // Read-only projection of the target's CURRENT FX state plus the exact
+            // retained full-preset evidence. It reuses the same per-track serializers
+            // as snapshot(), so GUI/CLI truth for the controls cannot drift. No
+            // request is admitted, no serial/request id advances, no bank is prepared
+            // and no name/PCM/history/transport is mutated.
+            if(!trackValue.isInt()||static_cast<int>(trackValue)<0||static_cast<int>(trackValue)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid full preset track");
+            const auto track=static_cast<unsigned>(static_cast<int>(trackValue));
+            const auto& target=latest.tracks[track];
+            const char* stateNames[]={"empty","recording","playing","stopped","overdubbing","substituting","finalizing","multiplying","armed","queued","stopping"};
+            auto* settings=new juce::DynamicObject();juce::var settingsReply(settings);
+            settings->setProperty("state",stateNames[static_cast<unsigned>(target.state)]);
+            settings->setProperty("name",trackNames[track]);
+            settings->setProperty("clearEpoch",static_cast<juce::int64>(target.clearEpoch));
+            settings->setProperty("waveformId",static_cast<juce::int64>(target.waveformId));
+            equalizerSnapshot(*settings,track);compressorSnapshot(*settings,track);chainSnapshot(*settings,track);
+            driveSnapshot(*settings,track);delaySnapshot(*settings,track);reverbSnapshot(*settings,track);
+            duskSnapshot(*settings,track);zigZSnapshot(*settings,track);grizSnapshot(*settings,track);arpSnapshot(*settings,track);
+            result->setProperty("ok",true);
+            result->setProperty("track",static_cast<int>(track));
+            result->setProperty("generation",static_cast<int>(latest.generation));
+            result->setProperty("clearEpoch",static_cast<juce::int64>(target.clearEpoch));
+            result->setProperty("name",trackNames[track]);
+            result->setProperty("settings",settingsReply);
+            auto* scope=new juce::DynamicObject();juce::var scopeReply(scope);
+            scope->setProperty("pending",fullPreset.active);
+            scope->setProperty("pendingRequest",static_cast<juce::int64>(fullPreset.active?fullPreset.request:0));
+            scope->setProperty("pendingTarget",fullPreset.active?static_cast<int>(fullPreset.track):-1);
+            const auto statusText=[](const std::string& value){return juce::String::fromUTF8(value.c_str(),static_cast<int>(value.size()));};
+            // "outcome" is scoped to THIS track only. A terminal owned by another
+            // target is never presented as this track's result; it is reported
+            // separately in latestTerminal with its own explicit target.
+            auto* outcome=new juce::DynamicObject();juce::var outcomeReply(outcome);
+            bool owned=false;
+            if(fullPreset.active&&fullPreset.track==track){
+                owned=true;
+                outcome->setProperty("present",true);outcome->setProperty("phase","pending");
+                outcome->setProperty("request",static_cast<juce::int64>(fullPreset.request));
+                outcome->setProperty("target",static_cast<int>(fullPreset.track));
+                outcome->setProperty("generation",static_cast<juce::int64>(fullPreset.generation));
+                outcome->setProperty("status","queued");outcome->setProperty("accepted",false);
+                outcome->setProperty("audioReady",false);outcome->setProperty("callbackSerial",static_cast<juce::int64>(0));
+                outcome->setProperty("settingsMatch",false);
+                outcome->setProperty("lifecycle",fullPreset.generation==latest.generation?"pending":"reconfigured");
+            }else if(fullPresetCompletion.present&&fullPresetCompletion.track==track){
+                owned=true;
+                const bool settingsMatch=fullPresetCompletion.settingsRemembered&&fullPresetSettingsMatchCurrent();
+                const bool currentGeneration=fullPresetCompletion.generation==latest.generation;
+                outcome->setProperty("present",true);outcome->setProperty("phase","terminal");
+                outcome->setProperty("request",static_cast<juce::int64>(fullPresetCompletion.request));
+                outcome->setProperty("target",static_cast<int>(fullPresetCompletion.track));
+                outcome->setProperty("generation",static_cast<juce::int64>(fullPresetCompletion.generation));
+                outcome->setProperty("status",statusText(fullPresetCompletion.status));
+                outcome->setProperty("accepted",fullPresetCompletion.accepted);
+                outcome->setProperty("audioReady",fullPresetCompletion.audioReady);
+                outcome->setProperty("callbackSerial",static_cast<juce::int64>(fullPresetCompletion.callbackSerial));
+                outcome->setProperty("settingsMatch",settingsMatch);
+                outcome->setProperty("lifecycle",currentGeneration?(fullPresetCompletion.accepted?(settingsMatch?"current":"modified"):"notAdopted"):"reconfigured");
+            }else{
+                outcome->setProperty("present",false);outcome->setProperty("phase","none");
+                outcome->setProperty("request",static_cast<juce::int64>(0));outcome->setProperty("target",static_cast<int>(track));
+                outcome->setProperty("generation",static_cast<juce::int64>(0));outcome->setProperty("status","idle");
+                outcome->setProperty("accepted",false);outcome->setProperty("audioReady",false);
+                outcome->setProperty("callbackSerial",static_cast<juce::int64>(0));outcome->setProperty("settingsMatch",false);
+                outcome->setProperty("lifecycle","none");
+            }
+            scope->setProperty("owned",owned);scope->setProperty("outcome",outcomeReply);
+            auto* latestTerminal=new juce::DynamicObject();juce::var latestReply(latestTerminal);
+            latestTerminal->setProperty("present",fullPresetCompletion.present);
+            latestTerminal->setProperty("request",static_cast<juce::int64>(fullPresetCompletion.request));
+            latestTerminal->setProperty("target",static_cast<int>(fullPresetCompletion.track));
+            latestTerminal->setProperty("generation",static_cast<juce::int64>(fullPresetCompletion.generation));
+            latestTerminal->setProperty("status",statusText(fullPresetCompletion.status));
+            latestTerminal->setProperty("accepted",fullPresetCompletion.accepted);
+            latestTerminal->setProperty("audioReady",fullPresetCompletion.audioReady);
+            latestTerminal->setProperty("owned",fullPresetCompletion.present&&fullPresetCompletion.track==track);
+            scope->setProperty("latestTerminal",latestReply);
+            result->setProperty("fullPreset",scopeReply);
+            return reply;
+        }
         if(action!="apply")return fail("Unknown full preset action");
         if(!trackValue.isInt()||static_cast<int>(trackValue)<0||static_cast<int>(trackValue)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid full preset track");
         if(!name.isString()||name.toString().isEmpty()||name.toString().getNumBytesAsUTF8()>128)return fail("Expected factory full preset name");

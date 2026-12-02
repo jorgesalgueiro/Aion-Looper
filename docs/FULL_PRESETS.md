@@ -1526,3 +1526,106 @@ not fabricated into a current label). The page's ordered queue keeps the
 in-flight preset ahead of a later clear, so a browser clear before the unknown
 timeout is not reachable; clear/reprepare before an unknown admission is covered
 by the controller contract instead.
+
+## D2b2 read-only FULL PRESET get and shared CLI/editor truth — 2 December 2026
+
+Contract:
+
+- Native `fullPreset` action `get` (message thread) returns the requested track's
+  CURRENT stored FX/chain, using the same per-track serializers `snapshot` uses,
+  plus the retained full-preset evidence. The external `fullpreset TRACK get`
+  command forwards that operation unchanged; there is no second compiler,
+  preset-name inference or persistent identity.
+- Evidence is explicitly split. `fullPreset.outcome` is scoped to the requested
+  track only: it reports the pending request when that track owns it, otherwise
+  the single retained terminal when its `target` matches, otherwise
+  `phase:"none"`. `fullPreset.latestTerminal` reports the one global terminal
+  with its own `target`/`owned` flag, so another track's completion can never be
+  presented as this track's result.
+- `lifecycle` describes the CURRENT ownership, not a rewrite of history:
+  `pending` (request in flight), `reconfigured` (terminal generation differs from
+  current audio), `current` (accepted ready and `settingsMatch`), `modified`
+  (accepted ready but stored settings changed), `notAdopted` (terminal with
+  `accepted:false`, e.g. `cancelled`/`busy`/`stale`/`failure`) and `none`.
+  `audioReady` remains the exact historical fact even when `accepted` is false
+  (a `superseded` completion).
+- Read-only means no apply/retry/rename, no bank preparation, no request-ID or
+  accepted-intent serial advancement and no PCM/history/transport mutation.
+  Ordinary message-side owner reconciliation still occurs, exactly as for
+  `snapshot`.
+- The original selector never labels a command it did not issue. A CLI-driven
+  apply updates the native name, FX controls and toggles in the rendered editor,
+  but `get` and the selector remain honest: `settingsMatch` can be true while the
+  selector stays unselected, because label eligibility additionally requires the
+  editor's own admitted intent.
+
+Verification added in this slice:
+
+- `full_preset_cli_64/128` (real external `tools/aion.py` against the production
+  Processor + LocalCommandServer): list/apply semantics unchanged; `get` on
+  targets 1/20; empty/current/manual-edited settings; pending admission; owned
+  ready completion with exact request/target/generation; a foreign target's
+  terminal is not borrowed; frozen-audio repeated `get` changes no request ID,
+  terminal or stored settings; a real DEL keeps the historical `ready`/
+  `audioReady` fact while settings/name clear; a real `prepareToPlay` moves the
+  generation and reports `reconfigured` with the terminal keeping its admitted
+  generation; a newer same-target chain edit while pending terminates the
+  uncommitted request as `cancelled`/`notAdopted` with no rename and a later
+  supported request recovers; invalid tracks 0/21 are rejected by the 1..20
+  convention.
+- `full_preset_processor_64/128` now also runs `auditFullPresetGet` for targets
+  0/19: settings equality against the snapshot serializer, read-only request-ID
+  equality, exact owned terminal identity, foreign-target scoping, manual-edit
+  `modified`, reprepare `reconfigured`, and clear-retained history.
+- `TestFullPresetUi.ps1` 64/128 now adds an owned `LocalCommandServer` to the
+  hardware-free editor host and spawns the real CLI: external apply, `get`
+  (generation/request/target/settings), real DOM chain/name/toggles, a selected
+  native EQ panel (`eqP1Freq=1200`), a real pointer/key manual chain edit, a GUI
+  selection followed by CLI `get` and CLI chain edit, reload, and a real pointer
+  DEL reflected by `get`. The selector correctly stays unselected for the
+  CLI-issued command.
+- `tools/TestFullPresetStandalone.ps1` runs one narrow real-Standalone smoke with
+  an isolated CLI root/profile: one owned endpoint, shared processor generation,
+  exact `ready` request/target, the CLI-applied chain rendered by the actual
+  editor and `get` equal to the WebView snapshot. It runs at the device's actual
+  sample rate (44100 Hz here), not at a synthetic 64/128 block.
+
+Limits:
+
+- There is exactly ONE retained terminal record (bounded, not a history). `get`
+  can report the latest global terminal only; an older request's outcome is not
+  recoverable and is never invented.
+- The audio-committed-then-`superseded` ordering requires holding message-side
+  adoption and is covered by the retained native controlled-interleaving test;
+  the external CLI reproduces the deterministic pre-commit `cancelled` outcome
+  for a newer same-target edit, which `get` reports honestly.
+- Browser/CDP evidence is controlled synthetic-audio WebView2, not physical
+  devices, listening, DAW/MIDI-clock or uncontrolled transport incidence. Linux
+  GUI/WebView2 and physical hardware remain separate work.
+
+## CURRENT FULL PRESET status — 2 December 2026
+
+Implemented and exercised in this repository:
+
+- Original 21-entry catalog: 18 ready, three Machine entries explicitly
+  `needsDecision` and unavailable (no feedback/warp/highCut approximation).
+- Single-track D1 transaction with owner receipts, readiness fence, exact
+  terminal record (request/target/generation/status/audioReady/callback),
+  historical-versus-current lifecycle separation, conservative label policy and
+  unknown-delivery/check-state transport semantics.
+- Original HTML FULL PRESET selector, native command/snapshot/name, `fullpreset
+  list|apply` and the new read-only `fullpreset get`; pending state/name
+  persistence and the deferred host-state intent path are already covered by
+  their own retained cases (not reassigned here).
+- Windows 64/128: full-preset Processor/CLI/owner/catalog/JS-reference/service
+  gates, real WebView2 selector and CLI-convergence cases, and a narrow
+  real-Standalone apply/get smoke. AionLooper_Standalone links.
+
+Remaining specific work (not claimed complete):
+
+- Three Machine presets need an owner decision; no legacy DSP translation.
+- Linux native build/tests for this slice and Linux GUI/WebView2.
+- Running-app CLI `get` against a long-lived user session, physical MIDI/GUI
+  hardware, DAW hosts, listening and release packaging.
+- The bounded `.afx` file-defined effect registry/runtime (separate owner
+  requirement) and the deferred Harmony research.

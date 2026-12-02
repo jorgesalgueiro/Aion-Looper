@@ -1,6 +1,7 @@
 // Hardware-free host for real WebView mouse integration tests. Production
 // processor, APVTS, IPC, editor and DSP are linked without modification.
 #include "plugin/Processor.h"
+#include "plugin/LocalCommandServer.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <cmath>
 #include <thread>
@@ -36,6 +37,21 @@ public:
         processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker));
         processor->setPlayConfigDetails(2, 2, 48000, blockSize);
         processor->prepareToPlay(48000, blockSize);
+        // Owned external-CLI mailbox for the real editor tests. It is the SAME
+        // LocalCommandServer -> AionProcessor::request route the product uses, on
+        // this isolated root, so tools/aion.py can drive and read the exact
+        // processor that renders the WebView. The endpoint file carries only the
+        // root path and instance id; the token stays in the mailbox directory.
+        const auto cliRoot=pcmDirectory.getChildFile("cli");
+        (void)cliRoot.deleteRecursively();
+        (void)pcmDirectory.getChildFile("cli-endpoint.json").deleteFile();
+        cliServer=std::make_unique<aion::LocalCommandServer>([this](const juce::var& command){return processor->request({command});},cliRoot);
+        if(cliServer->ready()){
+            auto* endpoint=new juce::DynamicObject();juce::var endpointReply(endpoint);
+            endpoint->setProperty("root",cliRoot.getFullPathName());
+            endpoint->setProperty("instance",cliServer->id());
+            (void)pcmDirectory.getChildFile("cli-endpoint.json").replaceWithText(juce::JSON::toString(endpointReply,true));
+        }
         window = std::make_unique<Window>();
         if(args.contains("--steady-start")){window->setVisible(true);window->setVisible(false);} // Consume SW_HIDE before constructing a browser.
         window->setContentOwned(processor->createEditor(), true);
@@ -95,6 +111,7 @@ public:
     }
     void shutdown() override {
         stopTimer();choices.clear();
+        cliServer.reset(); // Message-thread mailbox destroyed before its processor.
         running.store(false);
         if (audio.joinable()) audio.join();
         window.reset();
@@ -241,6 +258,7 @@ private:
     int pendingInputChannels=-1;
     std::thread audio;
     std::unique_ptr<AionProcessor> processor;
+    std::unique_ptr<aion::LocalCommandServer> cliServer;
     std::unique_ptr<Window> window;
 };
 START_JUCE_APPLICATION(MouseWorkflowHost)

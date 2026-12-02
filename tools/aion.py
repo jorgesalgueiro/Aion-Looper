@@ -200,9 +200,9 @@ def main(argv=None):
     chain.add_argument('action', choices=('get', 'set', 'reset', 'presets', 'preset'))
     chain.add_argument('order', nargs='?', help='Original effect codes, e.g. CQ or QCATFODBVKZG')
     chain.add_argument('--name', help='Factory chain preset name, e.g. "Master Glue"')
-    full_preset = commands.add_parser('fullpreset', help='Factory loop FULL PRESET: list or apply an available entry')
+    full_preset = commands.add_parser('fullpreset', help='Factory loop FULL PRESET: list, get the current target state, or apply an available entry')
     full_preset.add_argument('track', type=track)
-    full_preset.add_argument('action', choices=('list', 'apply'))
+    full_preset.add_argument('action', choices=('list', 'apply', 'get'))
     full_preset.add_argument('--name', help='Factory full preset name, e.g. "Voice (Lead)"')
     midi = commands.add_parser('midi')
     midi.add_argument('action'); midi.add_argument('--data', type=strict_json, default={})
@@ -262,6 +262,11 @@ def main(argv=None):
     elif args.command == 'fullpreset':
         if args.action == 'list':
             request = {'operation': 'fullPreset', 'action': 'list'}
+        elif args.action == 'get':
+            # Read-only: the native handler returns this target's CURRENT stored
+            # FX/chain plus the exact retained pending/terminal evidence. It never
+            # admits, renames or advances a request.
+            request = {'operation': 'fullPreset', 'action': 'get', 'track': args.track}
         else:
             if args.name is None:
                 raise ValueError('fullpreset apply requires --name')

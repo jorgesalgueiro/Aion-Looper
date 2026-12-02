@@ -36,6 +36,14 @@ int main(int argc,char** argv){
    if(paused)(void)pausedAck.replaceWithText("1");else (void)pausedAck.deleteFile();
    if(!paused){audio.clear();processor->processBlock(audio,midi);midi.clear();}
    processor->serviceOwnersForTest();
+   // Test-host-only stopped-lifecycle reprepare: the script pauses audio and asks
+   // for a real prepareToPlay, so the get contract can be checked across a real
+   // generation change. No product RPC/state is added.
+   if(paused){
+    const auto reprepare=root.getChildFile("reprepare-audio");
+    if(reprepare.existsAsFile()){(void)reprepare.deleteFile();processor->prepareToPlay(48000,block);
+     (void)root.getChildFile("reprepare-ack").replaceWithText("1");}
+   }
    if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>=deadline)juce::MessageManager::getInstance()->stopDispatchLoop();
   };
   pump.startTimer(2);
@@ -49,12 +57,14 @@ int main(int argc,char** argv){
   check(!processor->fullPresetPending(),"The paused admitted request is not stranded after resume");
   auto state=processor->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
   auto* tracks=state.getProperty("tracks",{}).getArray();check(tracks!=nullptr&&tracks->size()==20,"Snapshot tracks");
-  check((*tracks)[19].getProperty("signalChain",{}).toString()=="Q","A newer manual chain edit survives later factory CLI work");
-  check((*tracks)[19].getProperty("name",{}).toString()=="Voice (Lead)","The empty track received the factory name");
-  check((*tracks)[1].getProperty("name",{}).toString()==juce::String::fromUTF8("Mine Ñandú"),"Custom UTF-8 name preserved");
-  check((*tracks)[6].getProperty("signalChain",{}).toString()=="KQBVDG","A later track committed its own factory chain");
-  check((*tracks)[4].getProperty("signalChain",{}).toString()=="DQCATFOBVKZG","The CLI-unconfirmed admitted transaction still committed later");
-  check((*tracks)[0].getProperty("signalChain",{}).toString()=="QCATFODBVKZG","Nonmember track untouched");
+  check((*tracks)[0].getProperty("signalChain","")=="CQBATFODVKZG","The get pending case committed Voice (Lead) on its own target");
+  check((*tracks)[1].getProperty("signalChain","")=="CQBATFODVKZG","An owned get target kept its committed chain through reprepare");
+  check((*tracks)[2].getProperty("signalChain","")=="KQBVDG","The superseded-then-recovered target committed its new request");
+  check((*tracks)[2].getProperty("name","")=="Ambient Pad","The recovery request auto-named the empty target");
+  check((*tracks)[4].getProperty("signalChain","")=="DQCATFOBVKZG","The CLI-unconfirmed admitted transaction still committed later");
+  check((*tracks)[6].getProperty("signalChain","")=="KQBVDG","A later track committed its own factory chain");
+  check((*tracks)[19].getProperty("signalChain","")=="QCATFODBVKZG","The cleared get target keeps the default chain");
+  check((*tracks)[19].getProperty("name","").toString().isEmpty(),"The cleared get target keeps no stale name");
  }
  check(root.deleteRecursively(),"Test mailbox removed");
  std::cout<<"PASS external FULL PRESET CLI at block "<<block<<": list 21/18, busy rejection, exact identity, unavailable/invalid, custom name, newer edit and unconfirmed output\n";

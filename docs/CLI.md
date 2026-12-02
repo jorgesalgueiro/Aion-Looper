@@ -93,6 +93,56 @@ Factory chain presets change routing order only. They do not enable effects or
 load effect parameters. `presets` returns the 27 validated names/canonical
 orders; unknown names are rejected without changing the chain.
 
+### Factory loop FULL PRESET
+
+```sh
+python tools/aion.py fullpreset 1 list
+python tools/aion.py fullpreset 1 apply --name "Voice (Lead)"
+python tools/aion.py fullpreset 1 get
+```
+
+Track arguments are **1..20**; native indices are **0..19**. `list` returns the
+original 21-entry catalog in order with `available`, `status` and `reason`. The
+three Machine entries (`Guitar (Noise)`, `Ambient Wash`, `Drone (Deep Space)`)
+remain `needsDecision` and are rejected before admission; they are not
+approximated.
+
+`apply` sends exactly one native `fullPreset/apply` request carrying the current
+`generation` and `--name`, then waits only for that request's own retained
+terminal evidence. Admission (`queued`) is not adoption: the command prints
+`applied:true` and exits 0 only for its own `status:"ready"`/`accepted` terminal.
+A `superseded` terminal keeps `audioReady:true` (the audio commit happened) but
+reports `applied:false`; `cancelled`, `busy`, `stale`, `adoptionRejected` and
+failure are also `applied:false` with the exact status and no partial rename. An
+outcome that never becomes observable before the deadline prints `unconfirmed`
+and exits 1. Check the loop state and choose again explicitly if you intend to
+retry; the CLI never resubmits a dispatched request.
+
+`get` is read-only. It never admits, renames, prepares a bank or advances a
+request ID/serial. It returns:
+
+- `track`, `generation`, `clearEpoch`, `name` and `settings`: the target's current
+  stored FX controls/chain, serialized by the same per-track functions
+  `snapshot` uses (`signalChain`, `equalizer`, `compressor`, `drives`, `delay`,
+  `reverb`, `dusk`, `zigZ`, `griz`, `arp`).
+- `fullPreset.pending`, `pendingRequest`, `pendingTarget`: the one in-flight
+  request, if any.
+- `fullPreset.outcome`: evidence scoped to THIS track -- `phase`
+  (`pending`/`terminal`/`none`), `request`, `target`, `generation`, `status`,
+  `accepted`, `audioReady`, `callbackSerial`, `settingsMatch` and `lifecycle`
+  (`pending`, `current`, `modified`, `reconfigured`, `notAdopted`, `none`).
+- `fullPreset.latestTerminal`: the single retained global terminal, always
+  labelled with its own `target` and `owned` flag. A terminal owned by another
+  track is never presented as this track's outcome.
+
+A historical `status:"ready"`/`audioReady:true` proves that exact request reached
+audio; it does not prove the current controls still match it. After a manual or
+MIDI edit, a clear, or a reprepare, `settingsMatch` is false and `lifecycle` moves
+to `modified`/`reconfigured`; no factory label is implied. A factory label also
+requires the editor to have issued that request, so a CLI-driven apply correctly
+leaves the original selector unselected (`get` still reports the native name and
+settings). Numbers preserve the native 17-digit formatting.
+
 ### Gristleizer (G)
 
 ```sh

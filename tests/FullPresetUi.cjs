@@ -375,7 +375,133 @@ const repo=path.resolve(__dirname,'..');
     assert.equal((await snapshot()).tracks[0].name,'Voice (Lead)','the native name policy preserves the existing loop name');
     assert.equal(await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===0).length`),recoveryCalls+1,'the fresh gesture sends exactly one new request');
     await auditReplyTimeout(19,{clearAfterTimeout:true});
+    // ---------------------------------------------------------------
+    // External Python CLI and the SAME rendered editor: the test host owns a
+    // LocalCommandServer on an isolated root, so tools/aion.py drives this exact
+    // processor. CLI apply/get and the DOM must converge; a command the editor
+    // did not issue must not borrow a factory label.
+    const cliFile=path.join(repo,'build/windows/Release',`wav-export-${block}`,'cli-endpoint.json');
+    let cliEndpoint;
+    for(let n=0;n<100&&!cliEndpoint;++n){try{cliEndpoint=JSON.parse(fs.readFileSync(cliFile,'utf8'));}catch{}if(!cliEndpoint)await wait(100);}
+    assert(cliEndpoint&&cliEndpoint.root&&cliEndpoint.instance,'the test host published its owned CLI endpoint');
+    const {execFileSync}=require('node:child_process');
+    const python=process.env.AION_CLI_PYTHON||process.env.PYTHON;
+    assert(python,'AION_CLI_PYTHON is required for the external CLI convergence case');
+    const cli=(...args)=>JSON.parse(execFileSync(python,[path.join(repo,'tools/aion.py'),'--root',cliEndpoint.root,'--instance',cliEndpoint.instance,...args],{encoding:'utf8',timeout:30000}));
+    const cliKeys=['signalChain','equalizer','compressor','drives','delay','reverb','dusk','zigZ','griz','arp'];
+    // The CLI mailbox serializes with 17 significant digits while the WebView
+    // bridge uses its shorter form, so the same stored float can parse one ULP
+    // apart. Compare the exact structure with a float-precision tolerance.
+    const closeEnough=(a,b)=>{
+        if(typeof a==='number'&&typeof b==='number')return Math.abs(a-b)<=1e-9*Math.max(1,Math.abs(a),Math.abs(b));
+        if(Array.isArray(a)&&Array.isArray(b))return a.length===b.length&&a.every((v,i)=>closeEnough(v,b[i]));
+        if(a&&b&&typeof a==='object'&&typeof b==='object'){
+            const ka=Object.keys(a),kb=Object.keys(b);
+            return ka.length===kb.length&&ka.every(k=>closeEnough(a[k],b[k]));}
+        return a===b;};
+    const sameCli=(getReply,snap,index)=>{for(const key of cliKeys)assert(closeEnough(getReply.settings[key],snap.tracks[index][key]),'CLI get '+key+' matches the rendered snapshot');};
+    await evaluate('window.presetOld=true');await call('Page.reload');
+    for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
+    await until(s=>s.audioReady,'ready before external CLI convergence');
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
+    // CLI apply target 0: exact native identity, shared settings, DOM refresh.
+    const applied0=cli('fullpreset','1','apply','--name','Voice (Lead)');
+    assert.equal(applied0.applied,true,JSON.stringify(applied0));
+    assert.equal(applied0.status,'ready');
+    const cliNative0=await until(s=>s.fullPresetTerminal?.request===applied0.requestId&&!s.fullPresetPending&&s.tracks[0].signalChain==='CQBATFODVKZG',
+        'the external CLI apply reached this processor');
+    assert.equal(cliNative0.fullPresetTerminal.target,0);
+    assert.equal(cliNative0.fullPresetTerminal.status,'ready');
+    assert.equal(cliNative0.fullPresetTerminal.audioReady,true);
+    const got0=cli('fullpreset','1','get');
+    assert.equal(got0.track,0);
+    assert.equal(got0.generation,cliNative0.generation,'CLI get and the rendered snapshot share the audio generation');
+    assert.equal(got0.fullPreset.outcome.request,applied0.requestId,'CLI get retains this exact request');
+    assert.equal(got0.fullPreset.outcome.target,0);
+    assert.equal(got0.fullPreset.outcome.status,'ready');
+    assert.equal(got0.fullPreset.outcome.accepted,true);
+    assert.equal(got0.fullPreset.outcome.audioReady,true);
+    assert.equal(got0.fullPreset.outcome.settingsMatch,true);
+    assert.equal(got0.fullPreset.outcome.lifecycle,'current');
+    assert.equal(got0.settings.signalChain,'CQBATFODVKZG');
+    sameCli(got0,cliNative0,0);
+    await untilDom(async()=>await evaluate(`document.querySelector('#loop-0 [aria-label="Loop FX Chain"]').value`)==='CQBATFODVKZG',
+        'the external CLI apply refreshed the real loop chain control');
+    await untilDom(async()=>await evaluate(`document.querySelector('#loop-0 .track-name').value`)===cliNative0.tracks[0].name,
+        'the external CLI apply refreshed the real loop name');
+    for(const id of ['#loop-0-eq','#loop-0-compressor','#loop-0-reverb'])assert(await evaluate(`document.querySelector(${JSON.stringify(id)}).checked`),'CLI apply refreshed the real effect toggle '+id);
+    assert.equal(await labelFor(0),'','the editor cannot prove a factory label for a command it did not issue');
+    // Selected native FX panel shows the same stored values through a real click.
+    await click('#fx-tabs-container .tab-btn');
+    await untilDom(async()=>((await evaluate(`document.getElementById('native-eq-title')?.textContent||''`)).includes('Loop 1')),
+        'the native FX panel selected Loop 1');
+    const fxDom=await evaluate(`(()=>{const title=document.getElementById('native-eq-title'),slider=document.getElementById('eqP1Freq'),enabled=document.getElementById('native-eq-enabled');return {title:title?title.textContent:'',slider:slider?Number(slider.value):null,enabled:enabled?!!enabled.checked:null};})()`);
+    assert(fxDom.title.includes('Loop 1'),JSON.stringify(fxDom));
+    assert(Math.abs(fxDom.slider-1200)<1e-9,'the selected EQ panel shows the stored p1Freq: '+JSON.stringify(fxDom));
+    assert.equal(fxDom.enabled,true);
+    console.log('AUDIT CLI apply/get and real DOM convergence:',JSON.stringify({block,track:0,request:applied0.requestId,
+        title:fxDom.title,eqP1Freq:fxDom.slider}));
+    // Real pointer/key manual edit, then CLI get must report it truthfully.
+    await enter('#loop-0 [aria-label="Loop FX Chain"]','Q');
+    await until(s=>s.tracks[0].signalChain==='Q'&&s.fullPresetTerminal?.settingsMatch===false,'manual edit after the CLI apply');
+    const gotEdited=cli('fullpreset','1','get');
+    assert.equal(gotEdited.settings.signalChain,'Q');
+    assert.equal(gotEdited.fullPreset.outcome.request,applied0.requestId);
+    assert.equal(gotEdited.fullPreset.outcome.status,'ready');
+    assert.equal(gotEdited.fullPreset.outcome.audioReady,true);
+    assert.equal(gotEdited.fullPreset.outcome.settingsMatch,false);
+    assert.equal(gotEdited.fullPreset.outcome.lifecycle,'modified');
+    // GUI selection on target 19, then external CLI get and a CLI chain edit.
+    await choosePreset(select(19),'Ambient Pad');
+    const admitted19=await observeTransaction(19);
+    const ready19=await until(s=>s.fullPresetTerminal?.request===admitted19.request&&!s.fullPresetPending&&s.tracks[19].signalChain==='KQBVDG',
+        'the GUI selection committed on this processor');
+    assert.equal(ready19.fullPresetTerminal.status,'ready');
+    await untilDom(async()=>(await labelFor(19))==='Ambient Pad','the GUI selection adopts its own factory label');
+    const guiGet=cli('fullpreset','20','get');
+    assert.equal(guiGet.fullPreset.outcome.request,admitted19.request,'CLI get sees the GUI-issued request');
+    assert.equal(guiGet.fullPreset.outcome.target,19);
+    assert.equal(guiGet.fullPreset.outcome.status,'ready');
+    assert.equal(guiGet.fullPreset.outcome.settingsMatch,true);
+    assert.equal(guiGet.fullPreset.outcome.lifecycle,'current');
+    assert.equal(guiGet.settings.signalChain,'KQBVDG');
+    assert.equal(guiGet.name,ready19.tracks[19].name);
+    sameCli(guiGet,ready19,19);
+    const chain19=cli('chain','20','set','Q');
+    assert.equal(chain19.applied,true,JSON.stringify(chain19));
+    await until(s=>s.tracks[19].signalChain==='Q'&&s.fullPresetTerminal?.settingsMatch===false,'external CLI manual edit after the GUI commit');
+    await untilDom(async()=>await evaluate(`document.querySelector('#loop-19 [aria-label="Loop FX Chain"]').value`)==='Q',
+        'the external CLI edit refreshed the real DOM chain');
+    const afterManual=cli('fullpreset','20','get');
+    assert.equal(afterManual.settings.signalChain,'Q');
+    assert.equal(afterManual.fullPreset.outcome.request,admitted19.request);
+    assert.equal(afterManual.fullPreset.outcome.audioReady,true);
+    assert.equal(afterManual.fullPreset.outcome.settingsMatch,false);
+    assert.equal(afterManual.fullPreset.outcome.lifecycle,'modified');
+    await untilDom(async()=>(await labelFor(19))==='','the external CLI edit invalidates the earlier GUI label');
+    // Reload keeps the CLI-owned settings, and a real pointer DEL is reflected by get.
+    await evaluate('window.presetOld=true');await call('Page.reload');
+    for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(19))})`))break;await wait(100);}
+    await until(s=>s.audioReady,'ready before the CLI reload/DEL case');
+    await untilDom(async()=>await evaluate(`document.querySelector('#loop-19 [aria-label="Loop FX Chain"]').value`)==='Q',
+        'the reloaded editor keeps the CLI-owned manual chain');
+    const beforeDel=cli('fullpreset','20','get');
+    assert.equal(beforeDel.settings.signalChain,'Q');
+    assert.equal(beforeDel.fullPreset.outcome.request,admitted19.request);
+    const epoch19=(await snapshot()).tracks[19].clearEpoch;
+    await click('#loop-19 .loop-track-delete');
+    await until(s=>s.tracks[19].clearEpoch!==epoch19,'the real pointer DEL reached audio');
+    const afterDel=cli('fullpreset','20','get');
+    assert.equal(afterDel.settings.signalChain,'QCATFODBVKZG');
+    assert.equal(afterDel.name,'');
+    assert.equal(afterDel.fullPreset.outcome.request,admitted19.request);
+    assert.equal(afterDel.fullPreset.outcome.status,'ready');
+    assert.equal(afterDel.fullPreset.outcome.audioReady,true);
+    assert.equal(afterDel.fullPreset.outcome.settingsMatch,false);
+    assert.equal(afterDel.fullPreset.outcome.lifecycle,'modified');
+    console.log('AUDIT external CLI get after reload/DEL:',JSON.stringify({block,track:19,request:admitted19.request,
+        chain:afterDel.settings.signalChain,status:afterDel.fullPreset.outcome.status,lifecycle:afterDel.fullPreset.outcome.lifecycle}));
     assert.equal(errors.length,0,JSON.stringify(errors));
-    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, proven historical commit kept truthful across a real DEL (targets 0/19), lost-reply timeout stays unconfirmed without borrowing an identity at the actual 5000ms deadline including a real clear after it (targets 0/19), a fresh explicit selection still recovers and labels its own request, custom names and zero exceptions`);
+    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, proven historical commit kept truthful across a real DEL (targets 0/19), lost-reply timeout stays unconfirmed without borrowing an identity at the actual 5000ms deadline including a real clear after it (targets 0/19), a fresh explicit selection still recovers and labels its own request, external Python CLI apply/get convergence with this same editor through an owned LocalCommandServer (targets 0/19 including a selected FX panel, real manual edit, reload and pointer DEL), custom names and zero exceptions`);
     socket.close();
 })().catch(error=>{console.error(error);socket?.close();process.exitCode=1;});
