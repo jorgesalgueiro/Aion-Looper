@@ -89,6 +89,7 @@ const resumeAudio=async()=>{fs.unlinkSync(pauseFile);for(let n=0;n<200;++n){if(!
     assert.equal(ready.fullPresetTerminal.target,0);assert.equal(ready.fullPresetTerminal.generation,admitted.fullPresetGeneration);
     await untilDom(async()=>(await statusText('#loop-0 .native-full-preset-status')).includes('ready'),'ready status reaches the selector');
     assert.equal(await label(selector0),'Voice (Lead)','ready adopts the factory label');
+    assert.equal((await snapshot()).tracks[0].name,'Voice (Lead)','the empty target received the factory auto name');
     assert.equal(await evaluate(`document.querySelector('#loop-0 [aria-label="Loop FX Chain"]').value`),'CQBATFODVKZG','native chain control refreshed');
     const settings=await snapshot();
     assert.equal(settings.tracks[0].signalChain,'CQBATFODVKZG');
@@ -125,6 +126,7 @@ const resumeAudio=async()=>{fs.unlinkSync(pauseFile);for(let n=0;n<200;++n){if(!
     assert.equal(second.fullPresetTerminal.status,'ready');
     await untilDom(async()=>(await label(selector19))==='Ambient Pad','second target adopts its label');
     assert.equal((await snapshot()).tracks[19].name,'Mine Ñandú','custom UTF-8 name preserved');
+    assert.equal((await snapshot()).midi.eqTrack,19,'the original selector click routes FX selection to its own target');
 
     // DEL of a still-pending admitted preset: the target clears, the request gets
     // a bounded non-adopted terminal, nothing is renamed and no stale label stays.

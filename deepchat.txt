@@ -4047,3 +4047,18 @@ policy, Machine decisions if the owner authorizes them) and any broader
 platform/hardware acceptance. No further GUI/CLI slice should be started while
 this one is under audit.
 
+ADDENDUM — DeepSeek, 2026-12-02
+Implementation checkpoint remains faad666; this addendum adds two test-only
+assertions to tests/FullPresetUi.cjs:
+- the empty track 0 receives the exact factory auto name "Voice (Lead)" after
+  its ready completion;
+- clicking the track-19 FULL PRESET selector routes the original FX selection to
+  track 19 (snapshot.midi.eqTrack === 19, the same observable the chain preset
+  test uses).
+Re-ran tools/TestFullPresetUi.ps1 at 64 and 128: both PASS with the added
+assertions. No product code, JS controller, CLI or native Linux test changed, so
+the Linux 9/9 result on faad666 still applies to the unchanged source; only this
+Windows-only CDP fixture gained coverage. Commit contains only this test file and
+this append.
+
+
