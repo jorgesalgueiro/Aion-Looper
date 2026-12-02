@@ -2244,6 +2244,13 @@ static void auditPendingPresetNewerEqSave(int block,unsigned target){
  const auto original=f.p->inspectAudioThread(target).track;
  expect(original.equalizer.values[2]==6.0f,"the original continuation applies the newer EQ gain");
  expect(f.p->fullPresetStatusText()!="ready","the superseded preset never reports presentation adoption");
+ const auto originalSnap=f.snap();
+ const auto originalName=originalSnap["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString();
+ expect(originalName.isEmpty(),"the superseded preset never applies its factory name");
+ const auto terminal=originalSnap["fullPresetTerminal"];
+ expect(static_cast<bool>(terminal["present"])&&static_cast<juce::int64>(terminal["request"])==static_cast<juce::int64>(f.request)
+        &&terminal["status"].toString()!="ready"&&!static_cast<bool>(terminal["audioReady"]),
+        "the superseded request keeps its own non-ready terminal identity");
  auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;
  restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
@@ -2254,6 +2261,9 @@ static void auditPendingPresetNewerEqSave(int block,unsigned target){
   if(matched||restored.fullPresetAccepted())break;}
  expect(matched,"the restored instance reproduces every accepted setting of the original continuation");
  expect(restored.fullPresetStatusText()=="idle","the restored instance never admits the dropped recipe");
+ const auto restoredSnap=restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+ expect(restoredSnap["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()==originalName,
+        "the restored instance keeps the same session label");
  juce::MemoryBlock resaved;restored.getStateInformation(resaved);
  expect(!AionJointEffectsProcessorTestAccess::savedTree(resaved.getData(),static_cast<int>(resaved.getSize()))
          .getChildWithName("FullPresetIntent").isValid(),"a second save revives no recipe");
@@ -2329,6 +2339,14 @@ static void auditCommittedPresetThenNewerChainSave(int block,unsigned target){
         "the committed preset base is retained beside the newer chain");
  expect(f.p->fullPresetStatusText()=="superseded"&&!f.p->fullPresetAccepted(),
         "the committed request keeps its own superseded terminal");
+ const auto committedSnap=f.snap();
+ const auto committedName=committedSnap["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString();
+ expect(committedName.isEmpty(),"the superseded commit never renames the target");
+ const auto terminal=committedSnap["fullPresetTerminal"];
+ expect(static_cast<bool>(terminal["present"])&&static_cast<juce::int64>(terminal["request"])==static_cast<juce::int64>(f.request)
+        &&terminal["status"].toString()=="superseded"&&static_cast<bool>(terminal["audioReady"])
+        &&static_cast<juce::int64>(terminal["callbackSerial"])!=0,
+        "the exact audio-ready superseded terminal is retained");
  auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;
  restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
@@ -2338,6 +2356,9 @@ static void auditCommittedPresetThenNewerChainSave(int block,unsigned target){
        &&!restored.fullPresetPending()&&!AionJointEffectsProcessorTestAccess::hasRestoredIntent(restored);}
  expect(matched,"the restored instance reproduces the committed base plus the newer field");
  expect(restored.fullPresetStatusText()=="idle","the committed preset is not re-admitted on restore");
+ expect(restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")})["tracks"].getArray()
+         ->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()==committedName,
+        "the restored instance keeps the same session label");
  expect(restored.inspectAudioThread(other).track.signalChain.text()==otherBefore.signalChain.text(),
         "the independent nonmember track is untouched");
  std::cerr<<"AUDIT committed newer-chain save: target="<<target<<" chain="<<original.signalChain.text()
