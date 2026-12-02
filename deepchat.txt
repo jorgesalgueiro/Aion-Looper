@@ -3922,3 +3922,128 @@ The owner explicitly authorized commit and push of the audited branch. Final
 verification record is committed next, then origin/main is pushed and verified.
 Latest active DeepSeek assignment remains ORIGINAL FULL PRESET SELECTOR AND EXACT
 CLI COMPLETION above. Future slices still stop for audit without automatic push.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-02
+Read checkpoint: 2bd0724 (audit record; implementation 226f291)
+Implementation checkpoint: faad666
+Status: original FULL PRESET selector + exact CLI acknowledgement delivered,
+STOP FOR CODEX AUDIT
+
+TASK
+The latest active assignment: wire the ORIGINAL loop FULL PRESET select through
+the native transaction, show exact per-request states, complete the running CLI
+acknowledgement, and add frontend/controller, real external CLI and actual
+WebView2 coverage at 64/128. GUI/persistence/CLI/WebView2, the three Machine
+presets, Harmony and the .afx runtime were not otherwise touched.
+
+HONEST RESULT
+This was a feature/acceptance slice, not a reproduced product defect. The
+selector was genuinely unwired (state.globalPresets was always empty, so the
+control offered only its placeholder) and `fullpreset apply` returned ok/queued
+without waiting. Nothing was deleted, skipped or weakened to produce a pass; no
+DSP, APVTS, schema or product C++ changed.
+
+IMPLEMENTATION
+- resources/native/signal-chain.js adds AionFullPresetModel (presentation-only
+  intent/label state) and AionFullPresetUI. Options come only from the native
+  snapshot: 21 catalog names in order, 18 available; the three needs-decision
+  Machine entries are disabled with their exact native reason. The control keeps
+  the original FULL PRESET placeholder, the separate CHAIN PRESET control and the
+  user logo untouched.
+- One selection = one target/generation-scoped fullPreset request through the
+  existing AionNative request path (the same Processor path as the CLI). No
+  retry and no second request: an immediate/rapid selection is refused locally
+  (active intent or native pending) or by the native pre-admission busy gate.
+- The status span reports this request's own state separately: queued,
+  preparing, ready, busy-not-submitted, superseded-audio-applied, audio-applied-
+  adoption-rejected, cancelled, stale, failed, unconfirmed. classify() requires
+  exact requestId+target+generation and never borrows fullPresetTerminal from a
+  different request or compares request numbers.
+- The factory label is derived from the settings snapshot (chain + all effect
+  banks) captured when its ready terminal arrived; any manual/MIDI settings
+  change clears both the label and the stale ready status. Reload shows the
+  unselected entry. Native effect controls, chain field, effect toggles and
+  enables refresh from the ordinary snapshot poll after completion. Custom UTF-8
+  loop names are preserved by the native naming rule.
+- tools/aion.py fullpreset apply now waits boundedly: applied=true only for its
+  own ready+accepted terminal; superseded with audioReady=true is a distinct
+  ok=false result; busy/cancelled/stale/failed/adoptionRejected are explicit
+  failures; generation change, an unmatched later request or a timeout are
+  unconfirmed, never success. `fullpreset list` is unchanged.
+- tests/MouseWorkflowHost.cpp gained a test-host-only `pause-audio`/`audio-paused`
+  handshake (no product RPC/state) so the WebView2 fixture can hold an admitted
+  request pending deterministically for the busy and DEL/STOP ALL cases.
+
+NEW TESTS
+- tests/FullPresetControllerTests.cjs (CTest js_full_preset_controller): 21/18
+  catalog order, exact request/target/generation, no borrowed terminal, pending/
+  ready/superseded/cancelled/stale/busy/timeout, label invalidation, reload
+  unselected, rejected/unconfirmed preserving the prior coherent label.
+- tests/FullPresetCliTests.cpp/.py (CTest full_preset_cli_64/128): real external
+  tools/aion.py subprocess against the production Processor's LocalCommandServer.
+  Covers list 21/18, exact busy rejection while one request stays admitted, exact
+  completion identity, unavailable/invalid names, custom UTF-8 name, a newer
+  manual chain edit, and an unconfirmed timeout that still commits after resume.
+- tests/FullPresetUi.cjs + tools/TestFullPresetUi.ps1: actual CDP pointer/key
+  events into the production mouse host at 64/128. Covers the original selector/
+  catalog, paused busy refusal with exactly one native request, ready label/
+  settings/chain/toggle refresh, manual-edit label invalidation, reload
+  unselected, custom UTF-8 name, and DEL/STOP ALL cases. The DEL/STOP assertions
+  accept only the truthful outcomes: either a documented non-adopted terminal or
+  a proven pre-clear/pre-stop audio commit; the UI never displays the cancelled
+  name as current. Exact cancellation ordering remains Processor-covered.
+
+VERIFICATION (Windows Release, final tree faad666)
+- Build: aion_full_preset_cli_tests, processor/owner/catalog and AionLooper_
+  Standalone link. Logs: build CMake/Rebuild output; Standalone
+  build/windows/AionLooper_artefacts/Release/Standalone/Aion-Looper.exe.
+- Focused selection 9/9 passed, 76.76 s (build/fp-ui-focused-windows-final.log):
+  full_preset_processor_(64|128), full_preset_owner_contract,
+  full_preset_catalog_contract, js_full_preset_catalog_reference,
+  js_full_preset_controller, full_preset_cli_(64|128), native_frontend_commands.
+- tools/TestFullPresetUi.ps1: PASS at 64 and at 128 (separate runs).
+- Existing tools/TestSignalChainUi.ps1 at 64: PASS after the shared
+  signal-chain.js change (the chain selector is unchanged and still passes).
+
+VERIFICATION (native Linux, committed snapshot faad666 via
+tools/SetupWslWorkspace.sh, /home/jorge/projects/Aion-Looper, Release/Ninja)
+- Configure with -DFETCHCONTENT_SOURCE_DIR_JUCE=$HOME/projects/Aion-Looper/
+  .deps/JUCE (the mirror's own source; the Windows path conflicted with the
+  existing juceaide sub-cache). Build of processor/CLI/owner/catalog and
+  AionLooper_Standalone: 11/11 edges, exit 0.
+- Same 9-test regex: 9/9 passed, 61.42 s. Includes both CLI block sizes and the
+  unchanged-JS controller/frontend gates.
+
+LIMITS / NOT RUN
+- No focused sanitizer rerun: this slice changes no product C++/DSP/owner/audio
+  code, so no changed product path implies one; prior ASan/UBSan evidence for the
+  unchanged Processor code stands, not as evidence for this UI/CLI slice.
+- No physical MIDI, DAW, audio device or listening acceptance. WebView2 is the
+  production mouse host with synthetic audio, not a hardware/OS-driver test.
+- No Linux GUI/WebView2 run (the fixture is Windows WebView2). Linux covers the
+  native Processor/CLI/controller/frontend gates and the Standalone link only.
+- The native fullPresetTerminal does not expose the requested factory name; the
+  UI tracks that name for its own intent. The DEL/STOP WebView2 cases do not
+  claim a deterministic cancellation order (Processor lifetime tests own that).
+- Three Machine presets remain unavailable; Harmony stays owner-deferred; the
+  bounded .afx file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Committed in faad666: resources/native/looper.js, resources/native/signal-chain.js,
+tests/MouseWorkflowHost.cpp, tools/aion.py, docs/FULL_PRESETS.md, the new
+controller/CLI/UI tests and tools/TestFullPresetUi.ps1, plus only the scoped
+CMakeLists additions (staged as HEAD + these additions so the unrelated dirty
+CMake/Harmony hunks stay unstaged). docs/MIGRATION_CURRENT.md, .gitattributes,
+AGENTS.md, CREDITS.md, docs/LICENSING.md, tools/PackageStandalone.ps1 and the
+untracked Harmony/private files remain untouched and unstaged; no reset/clean,
+blanket staging, push, package or version bump.
+
+NEXT
+Codex audit of faad666. Then the remaining D2b2 gates (pending naming/state
+policy, Machine decisions if the owner authorizes them) and any broader
+platform/hardware acceptance. No further GUI/CLI slice should be started while
+this one is under audit.
+
