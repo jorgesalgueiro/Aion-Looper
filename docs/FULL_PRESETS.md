@@ -1446,6 +1446,13 @@ The fixture also retries its first readiness probe over WebView2's initial
 navigation (a dropped CDP reply, not a product assertion) and reports CDP timeouts
 with the failing expression.
 
+Native Linux on the committed snapshot (`d077478`, WSL Release/Ninja): the same
+9-test focused selection passed 9/9 (64.99 s) and the affected ownership/state
+selection passed 14/14 (11.58 s); `AionLooper_Standalone` links. Linux Debug
+ASan+UBSan+leak `aion_full_preset_processor_tests` at 64 and 128: rc=0, both blocks
+executed `AUDIT preset historical fact` for targets 0/19, 0 AddressSanitizer/
+LeakSanitizer/UBSan diagnostics and 0 JUCE assertions. Windows Standalone links.
+
 Limits: synthetic-audio WebView2, not physical hardware; Linux has no GUI/WebView2
 run; three Machine presets remain unavailable; Harmony deferred; no PCM-parity
 claim.

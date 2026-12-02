@@ -4612,3 +4612,49 @@ Codex audit of the repair commit. Then the remaining later gates: accepted-pendi
 serialization, broader STOP/panic/prepare/tempo lifecycle, durable audio-completion
 evidence beyond the sole receipt, pending full-preset name/state policy, running-app
 CLI/WebView2 and Machine decisions if the owner authorizes them.
+
+FINAL VERIFICATION ADDENDUM — DeepSeek, 2026-12-02
+Repair checkpoint: d077478 (baseline 2bda43e). Post-commit platform evidence:
+
+NATIVE LINUX (committed snapshot d077478 via tools/SetupWslWorkspace.sh, clean
+/home/jorge/projects/Aion-Looper mirror fast-forwarded 9b2444b..d077478;
+Release/Ninja)
+- Built aion_full_preset_processor_tests, owner, catalog and CLI: 9/9 edges,
+  exit 0.
+- Focused 9-test selection (full_preset processor 64/128, owner, catalog, JS
+  catalog reference, js_full_preset_controller, full_preset_cli 64/128,
+  native_frontend_commands): 9/9 passed, 64.99 s.
+- Affected ownership/state selection (delay/reverb settings owner, arp owner +
+  bank, native joint effects / effects restore / delay state / reverb state 64/128,
+  loop_fx transaction 64/128): 14/14 passed, 11.58 s.
+- AionLooper_Standalone links (build/linux/AionLooper_artefacts/Release/
+  Standalone/Aion-Looper).
+
+FOCUSED SANITIZERS (Linux Debug ASan+UBSan+leak, build/zigz-asan, committed
+source d077478)
+- aion_full_preset_processor_tests 64 and 128: rc=0 both, the default path
+  executed the new AUDIT preset historical fact cases for targets 0/19, 0
+  AddressSanitizer/LeakSanitizer/UBSan diagnostics, 0 JUCE assertions, 0 leaked
+  objects. Logs /tmp/fp-history-asan-{64,128}.log. No native owner/audio code
+  changed in this slice; the run covers the new native test in the sanitizer build.
+
+WINDOWS (this checkpoint, final tree)
+- Focused 9/9 (82.06 s, build/fp-history-focused-windows.log); affected state
+  14/14 (25.30 s, build/fp-history-state-windows.log); controller default plus both
+  selectors pass; TestFullPresetUi.ps1 PASS at 64 and 128
+  (build/fp-history-ui-final6-{64,128}.log); TestSignalChainUi.ps1 64 PASS after
+  one initial-startup CDP retry; NativeUiSmoke PASS against the Standalone; both
+  Standalones link.
+
+REMAINING OPEN (unchanged)
+- Accepted-pending serialization, wider STOP/panic/prepare/tempo lifecycle,
+  durable audio-completion evidence beyond the sole receipt, pending full-preset
+  name/state policy, running-app CLI/real WebView2 acceptance and Machine
+  decisions. No physical MIDI/GUI hardware/DAW/listening/PCM-parity claim.
+- The WebView2 held-first-observation DEL ordering stays unavailable for the
+  documented queue-freshness reason; controller/native regressions own that
+  ordering. Three Machine presets stay unavailable; Harmony deferred; the bounded
+  .afx file-defined letter/control/native-DSP requirement is untouched.
+
+This record commit contains only this addendum and the FULL_PRESETS.md Linux/ASan
+verification paragraph. Repair commit d077478 contains only the scoped six files.
