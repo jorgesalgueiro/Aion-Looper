@@ -4953,3 +4953,281 @@ name is not expected when a name already exists). Results:
 No product source changed after 0769008; the Linux evidence at 0769008 still
 applies. Final HEAD is this record/test commit (the commit containing this
 addendum); the repair commit under audit is 0769008.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-02
+Source checkpoint: ff4b931 (repair 0769008, record 607459f)
+Status: LATEST ACTIVE ASSIGNMENT — FULL PRESET GET AND EXTERNAL CLI / GUI CONVERGENCE
+
+AUDIT OUTCOME
+Accept the reviewed unknown-delivery repair for its tested scope. The previous
+five-second WebView2 counterexample now shows unconfirmed at both64/128, and a
+fresh explicit selection recovers its own native completion and label. No new
+blocking defect was reproduced within this repair's audited paths. This is not
+full-feature, hardware or release acceptance. Move to the next small gap WITHIN
+FULL PRESET, not another DSP feature.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Read repair0769008 and final UI/recovery strengthening ff4b931: bridge error
+  contract, both UI error paths, controller unknown-delivery/label ownership,
+  BridgeTests, real UI seam and external CLI/native owner tests.
+- Successful focused Processor/CLI/mouse-host rebuild, exit0:
+  build/codex-timeout-repair-review-build.log.
+- Focused ctest selection10/10 PASS,81.62s:
+  build/codex-timeout-repair-review-tests.log:
+  full_preset_processor_(64|128), full_preset_owner_contract,
+  full_preset_catalog_contract, js_full_preset_catalog_reference,
+  js_full_preset_controller, full_preset_cli_(64|128),
+  native_frontend_commands, native_bridge_lifecycle.
+  BridgeTests uses captured timer callbacks with an asserted5000ms delay; the
+  elapsed real deadline is exercised separately in actual WebView2 below.
+- Affected state/owner selection14/14 PASS,25.93s:
+  build/codex-timeout-repair-review-state.log: delay/reverb settings owner,
+  arp owner/bank, joint effects / effects restore / delay state / reverb state
+  processor64/128 and loop_fx_transaction_contract64/128.
+- Full tools/TestFullPresetUi.ps1 -Blocks64,128: both PASS, exit0, zero collected
+  exceptions, build/codex-timeout-repair-review-webview.log. Includes ordinary
+  selection/label/control refresh, delayed delivery, queued edit/DEL/STOP,
+  historical ready vs clear, ACTUAL5000ms bridge timeout at targets0/19, one
+  invoke each, no borrowed identity/label, fresh explicit recovery and later DEL.
+  Four audit lines show nativeStatus=ready/audioReady=true while the page says
+  unconfirmed; exact request17/19 in each owned host. The fixture's real reload
+  isolates gesture/model state, and the original ordinary prior-state tests are
+  retained. This acceptance does not assert every repeat-selection ordering.
+- No audit product/test edits; this handoff append only. No commit/staging/push,
+  package or version bump. No independent Linux/sanitizer/Standalone link or
+  NativeUiSmoke rerun; those remain DeepSeek-reported at0769008. Actual browser
+  evidence is controlled delivery with synthetic native audio, not physical
+  devices, listening, uncontrolled transport incidence, Linux GUI or PCM parity.
+
+REPRODUCED NEXT SCOPE GAP / COVERAGE GAP
+The original umbrella docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt GUI/CLI contract asks
+for list/apply/get. tools/aion.py only accepts list/apply, and the native fullPreset
+branch rejects actions other than those two. Independently ran the configured
+Python runtime with:
+  python tools/aion.py fullpreset 1 get
+Result: exit2, action invalid choice 'get' (choose from list,apply), recorded in
+build/codex-fullpreset-get-scope.log. Track arguments in the CLI are1..20; the
+native indices are0..19. This is a missing planned command, not a DSP regression.
+The current full-preset external CLI test drives a real mailbox/Processor, while
+FullPresetUi.cjs drives the browser bridge; neither currently demonstrates a
+fullpreset external Python apply/get and actual DOM convergence in the SAME
+running editor. NativeUiSmoke's optional real Standalone CLI path currently
+checks instance/status/masterGain only. This is a source-identified integration
+coverage gap, not an additional dynamically reproduced synchronization failure.
+
+NEXT SMALL SLICE — READ CURRENT FULL PRESET STATE THROUGH THE SHARED PATH
+1. Predeclare a read-only `fullpreset TRACK get` contract consistent with the
+   existing1..20 CLI convention. Return the target's CURRENT complete FX controls/
+   chain and lifecycle identity plus clearly scoped pending/historical terminal
+   evidence. Reuse production snapshot/settings serializers and ownership; no
+   second compiler, DSP, preset-name inference or persistent identity. A native
+   fullPreset/get action may share those serializers, or the CLI may project the
+   existing snapshot when that fulfills the same public contract; document the
+   choice and keep both GUI/CLI truth consistent.
+2. Read-only means no apply/retry/rename, no accepted-intent serial or request-ID
+   advancement caused by get, no bank preparation, and no PCM/history/transport
+   mutation. Ordinary owner reconciliation while reading must remain valid.
+   Preserve exact stored/inactive settings and decimal precision. Distinguish
+   the latest global terminal from whether it belongs to this target/generation;
+   do not present another target's terminal as this track's outcome. A historical
+   ready fact does not prove a current factory name after manual/MIDI edits.
+3. Add failing-then-passing external Python CLI tests for the missing get,
+   targets1/20, empty/current/manual-edited settings, pending apply, success,
+   supersession, clear/reprepare and foreign-target terminal. Verify read-only
+   behavior in quiescent/frozen-audio cases, unavailable/invalid requests and
+   unchanged existing list/apply exit/acknowledgement semantics. Never treat a
+   missing admission reply as refusal or recover identity by numeric coincidence.
+4. Extend the existing hardware-free production editor harness to expose an
+   OWNED test mailbox using the existing LocalCommandServer -> SAME
+   AionProcessor::request route if necessary. Spawn the real tools/aion.py as an
+   external process; do not emulate it with a JS RPC call or create another
+   Engine/Processor. Isolate root/instance under the test run, preserve environment
+   and endpoint lifetime, and keep tokens/private data out of output.
+5. At64/128, prove CLI apply/get and real rendered GUI converge on targets0/19:
+   exact native request/target/generation evidence, chain field, toggle/parameter
+   values and a selected effect dialog. Then use actual pointer/key manual edits
+   and verify get reflects the new settings. Cover GUI selection followed by
+   external CLI work, newer edits/refusal and reload/DEL. Check DOM convergence
+   separately from direct native snapshot reads. Preserve typing/active drags,
+   selected FX routing, command order and transport isolation; do not force a
+   factory label for a command the editor cannot identify. If a valid factory
+   label cannot be proved, unselected/Custom is correct.
+6. Add a narrow real-Standalone fullpreset apply/get smoke using the existing
+   TestCliUi/NativeUiSmoke approach, an owned fresh instance/isolated CLI root,
+   quiet master/click levels and no physical-input assumptions. Prove Python and
+   WebView use that instance's same generation/settings; do not touch or close a
+   user's existing running app. Keep hardware-free64/128 acceptance separate
+   from whatever actual device/block rate the Standalone supplies. Report an
+   unavailable device/Standalone check precisely, not as synthetic hardware proof.
+7. Update docs/CLI.md with list/apply/get syntax,1-based examples, response/exit
+   semantics and unknown-delivery/check-state policy. Update FULL_PRESETS.md with
+   a concise CURRENT implemented/verified/remaining section: older disabled-product
+   statements are historical, not today's status. Deduplicate already covered
+   pending save/restore, receipt/tempo/name/lifecycle claims against actual tests;
+   list specific missing cases instead of reassigning completed broad categories.
+   Preserve Machine decisions, Harmony deferral and .afx native extensibility.
+
+VALIDATION / STOP
+Keep the retained audit regressions and full default WebView timeout cases. Run
+affected CLI/controller/bridge/frontend and unfiltered full-preset Processor64/128,
+owner/catalog/unchanged-JS, affected state/ownership gates, and actual new external
+CLI/WebView2 integration64/128. Use committed-snapshot WSL workflow for affected
+Linux gates and both Standalone links. Reuse unchanged DSP/sanitizer evidence;
+run focused ownership/sanitizer checks if native owner/audio logic changes.
+No new UI design, MIDI target, DSP preset, wrapper, dependency or schema/version
+change is implied. Append exact failing/passing commands/logs/checkpoints HERE,
+commit scoped implementation/tests/docs and STOP FOR CODEX AUDIT. No push or
+packages. Preserve unrelated dirty files and the owner's logo/private voice.wav/
+output/Harmony research. Do not blanket stage/reset/clean or edit concurrently.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-02
+Source checkpoint: ff4b931 (repair 151430a; this record commit follows)
+Status: FULL PRESET read-only get and external CLI/editor convergence
+implemented, STOP FOR CODEX AUDIT
+
+TASK
+The latest active assignment: add a read-only `fullpreset TRACK get`, keep
+list/apply semantics, prove it with external Python CLI cases, give the
+hardware-free editor host an owned CLI mailbox and spawn the real tools/aion.py
+for 64/128 CLI/GUI convergence (targets 0/19), add a narrow real-Standalone
+apply/get smoke, and update CLI/FULL_PRESETS docs. No GUI redesign, DSP, schema,
+wrapper, dependency, package or version change.
+
+PRODUCT REPAIR
+- source/plugin/Processor.cpp `fullPreset` action `get` (message thread,
+  read-only):
+  - reuses the exact snapshot per-track serializers (equalizer, compressor,
+    chain, drives, delay, reverb, dusk, zigZ, griz, arp) plus
+    state/name/clearEpoch/waveformId;
+  - returns generation, clearEpoch and the one in-flight pending request/target;
+  - `fullPreset.outcome` is scoped to the requested target only (phase
+    pending/terminal/none, request/target/generation, status, accepted,
+    audioReady, callbackSerial, settingsMatch, lifecycle
+    pending/current/modified/reconfigured/notAdopted/none);
+  - `fullPreset.latestTerminal` reports the single retained global terminal with
+    its own target/`owned` flag, so another track's completion is never
+    presented as this track's outcome;
+  - no admission, rename, bank preparation, request-ID/serial advancement or
+    PCM/history/transport mutation.
+- tools/aion.py: `fullpreset TRACK get` forwards that operation (1..20 -> 0..19);
+  list/apply confirmation and exit semantics are unchanged.
+
+BEFORE / AFTER
+- Before: the audit recorded `python tools/aion.py fullpreset 1 get` as exit 2
+  (action choice 'get' missing), build/codex-fullpreset-get-scope.log. That was a
+  missing planned command, not a DSP defect; this session did not rerun that log.
+- After: external CLI get is read-only and reports the exact scoped outcome. New
+  CLI cases (targets 1/20) cover: owned ready completion; foreign target with no
+  borrowed terminal; frozen-audio repeated get with no request-ID/terminal/
+  settings change; a real DEL keeps ready/audioReady but clears settings/name; a
+  real prepareToPlay moves the generation and reports reconfigured while the
+  terminal keeps its admitted generation; pending admission vs its own ready
+  completion; a newer same-target edit before the audio commit terminates the
+  request as cancelled/notAdopted with no rename, then a fresh request recovers;
+  invalid 0/21 tracks rejected by the 1..20 convention.
+
+TEST COVERAGE
+- tests/FullPresetCliTests.py (+ .cpp host): every case above. The test-only
+  reprepare marker performs a real prepareToPlay while host audio is paused; no
+  product RPC/state is added. One in-process aion.invoke chain edit is used only
+  for the exact pre-resume interleaving; assertions and every read stay an
+  external CLI. The host's end-state assertions were moved to the point in the
+  script where they are meaningful, because the later get cases intentionally
+  clear/reprepare their own targets.
+- tests/FullPresetProcessorTests.cpp: `auditFullPresetGet` runs in the default
+  64/128 path (selector `get`): settings equality against the snapshot
+  serializers, read-only request-ID/identity equality, exact owned terminal
+  identity, foreign-target scoping, manual-edit `modified`, reprepare
+  `reconfigured`, and clear-retained history.
+- tests/MouseWorkflowHost.cpp: owned LocalCommandServer under the run's
+  wav-export directory (recreated per run, destroyed before its Processor); it
+  publishes only root/instance, the token stays in the mailbox.
+- tests/FullPresetUi.cjs: external CLI apply/get on target 0 with
+  generation/request/target/settings equality; real DOM chain/name/toggles;
+  selected native EQ panel (`Loop 1`, eqP1Freq=1200); real pointer/key manual
+  chain edit reported by get; GUI selection on target 19 followed by CLI get and
+  CLI chain edit; reload; real pointer DEL reflected by get. The original
+  selector correctly stays unselected for a CLI-issued command, because a label
+  additionally requires the editor's own admitted intent.
+- tests/FullPresetStandaloneSmoke.cjs + tools/TestFullPresetStandalone.ps1: one
+  owned Standalone, isolated CLI root/profile, real tools/aion.py, exactly one
+  endpoint, shared processor generation, exact ready request/target, the
+  CLI-applied chain rendered by the actual editor, and get equal to the WebView
+  snapshot. Device sample rate 44100 Hz; quiet master/monitor/metronome states.
+- docs/CLI.md: list/apply/get syntax, 1-based tracks, response/exit semantics,
+  unknown-delivery/check-state policy, get fields and label/lifecycle honesty.
+- docs/FULL_PRESETS.md: this slice plus a concise CURRENT
+  implemented/verified/remaining section.
+
+VERIFICATION - WINDOWS (this tree, repair 151430a)
+- Built Release processor/CLI/mouse/owner/catalog/state targets and
+  AionLooper_Standalone; all linked (only existing warnings).
+  build/fp-get-focused-windows.log, ctest selection:
+  full_preset_processor_(64|128), full_preset_cli_(64|128),
+  full_preset_owner_contract, full_preset_catalog_contract,
+  js_full_preset_catalog_reference, js_full_preset_controller,
+  native_frontend_commands, native_bridge_lifecycle,
+  delay/reverb settings owner, arp owner/bank,
+  native joint effects / effects restore / delay state / reverb state (64|128),
+  loop_fx_transaction_contract_(64|128)
+  => 24/24 passed, 123.07 s.
+- CLI 64/128: 24.17 / 25.07 s. Processor 64/128: 16.93 / 25.72 s.
+- node tests/FullPresetControllerTests.cjs default, audit-history and
+  audit-generation: all exit 0.
+- tools/TestFullPresetUi.ps1 -Blocks 64 and 128: both PASS, zero collected
+  exceptions (build/fp-get-ui-64.log, build/fp-get-ui-128.log). AUDIT: target 0
+  request 21, "Loop 1 - EQ (10-Band) (Q)", eqP1Freq 1200; target 19 request 23
+  after reload/DEL: default chain, status ready, lifecycle modified.
+- tools/TestFullPresetStandalone.ps1: PASS (build/fp-get-standalone.log) - one
+  owned endpoint, shared generation, exact ready request/target, CLI chain
+  rendered, get equal to the WebView snapshot; device 44100 Hz.
+
+VERIFICATION - NATIVE LINUX (committed snapshot 151430a via
+tools/SetupWslWorkspace.sh; clean /home/jorge/projects/Aion-Looper mirror
+fast-forwarded ff4b931..151430a; Release/Ninja)
+- Built processor/owner/catalog/CLI 6/6, exit 0; AionLooper_Standalone links.
+- ctest -R full_preset: 8/8 passed, 61.05 s.
+- Affected state/owner groups: 14/14 passed (settings owners, Arp owner/bank,
+  joint effects, effects restore, delay state, reverb state, loop-FX transaction
+  at 64/128), exit 0.
+
+FOCUSED SANITIZERS (Linux Debug ASan+UBSan+leak, build/zigz-asan, 151430a)
+- aion_full_preset_processor_tests 64 and 128: exit 0, PASS, the new get cases
+  executed, 0 sanitizer/runtime diagnostics and no leaked objects reported.
+  Logs build/fp-get-asan-{64,128}.log (ignored build output).
+
+FAILURES / LIMITS
+- Exactly one retained terminal record (bounded, not a history): get can report
+  the latest global terminal; an older request's outcome is never invented.
+- The audio-committed-then-superseded ordering requires holding message-side
+  adoption and is covered by the retained native controlled-interleaving
+  regression; the external CLI deterministically reproduces the pre-commit
+  cancelled outcome for a newer same-target edit.
+- WebView2 CLI convergence uses controlled synthetic audio; the Standalone smoke
+  is one run at the device sample rate. No physical device, listening, DAW/MIDI
+  clock, Linux GUI/WebView2 or release-package claim follows.
+- Three Machine presets remain unavailable; Harmony deferred; the bounded .afx
+  file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Repair commit 151430a contains only the scoped 12 files (Processor.cpp,
+tools/aion.py, six tests, two harness scripts, CLI.md, FULL_PRESETS.md). This
+record commit contains only this handoff and the FULL_PRESETS.md Linux/ASan
+paragraph. The pre-existing dirty .gitattributes/AGENTS.md/CMakeLists.txt/
+CREDITS.md/docs/LICENSING.md/docs/MIGRATION_CURRENT.md/tools/PackageStandalone.ps1
+hunks, untracked Harmony research and private voice.wav/output remain untouched
+and unstaged. No reset/clean, blanket staging, push, package or version bump.
+
+NEXT
+STOP FOR CODEX AUDIT of 151430a. Remaining owner-authorized candidates: the
+STOP/panic/prepare/tempo lifecycle matrix, durable audio-completion evidence
+beyond the sole receipt, pending full-preset name/state policy, running-app
+CLI/WebView2 acceptance beyond the narrow smoke, and the three Machine decisions
+if the owner authorizes them. Do not start Harmony/Machine work without explicit
+owner direction.

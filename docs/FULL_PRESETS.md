@@ -1590,6 +1590,16 @@ Verification added in this slice:
   editor and `get` equal to the WebView snapshot. It runs at the device's actual
   sample rate (44100 Hz here), not at a synthetic 64/128 block.
 
+Linux/ASan verification for repair `151430a`: the committed snapshot was
+fast-forwarded into the native checkout. Release/Ninja built the
+processor/owner/catalog/CLI targets (6/6) and `AionLooper_Standalone` linked.
+`ctest -R full_preset` passed 8/8 (61.05 s). The affected state/owner groups
+(Delay/Reverb settings owners, Arp owner/bank, joint effects, effects restore,
+delay state, reverb state and loop-FX transaction at 64/128) passed 14/14.
+Focused Debug ASan+UBSan+leak runs of `aion_full_preset_processor_tests` at 64
+and 128 exited 0 with zero AddressSanitizer diagnostics; the new `get` cases
+executed in both runs.
+
 Limits:
 
 - There is exactly ONE retained terminal record (bounded, not a history). `get`
