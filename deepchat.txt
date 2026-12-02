@@ -4351,3 +4351,264 @@ These strengthen the ownership/state side of the report; the full/CLI/controller
 frontend/full-preset and sanitizer evidence above is unchanged. This addendum
 contains no product/test change, only this record.
 
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-02
+Source checkpoint: 2bda43e (implementation 9b2444b, record 2cb8820)
+Status: LATEST ACTIVE ASSIGNMENT — FULL PRESET HISTORICAL FACT / CURRENT LIFETIME REPAIR
+
+AUDIT OUTCOME
+The previous delayed-label and early-admission-poll regressions now pass. Native
+candidate comparison and shared scoped queue integration address those reviewed
+paths. Two remaining controller lifecycle cases fail: a clear before the first
+terminal observation fabricates a no-audio cancellation despite exact ready/audio
+evidence; a completed label survives a new audio generation. Keep this slice under
+repair. No next feature, Machine translation or Harmony research is authorized.
+
+INDEPENDENT WINDOWS CHECKS
+- Read implementation 9b2444b, controller/UI/queue wiring, native completion and
+  snapshot comparison, Processor identity cases, WebView2 seams and documentation.
+- Focused Processor/CLI/mouse-host rebuild: initial mouse-host lastbuildstate
+  access failure, then successful elevated rebuild (exit0). Logs:
+  build/codex-fp-repair-audit-build.log and -rebuild.log.
+- BEFORE adding the new audit tests, bundled ctest focused selection 9/9 PASS,
+  78.53s, build/codex-fp-repair-audit-baseline.log:
+  full_preset_processor_(64|128), full_preset_owner_contract,
+  full_preset_catalog_contract, js_full_preset_catalog_reference,
+  js_full_preset_controller, full_preset_cli_(64|128), native_frontend_commands.
+  The two previous audit assertions printed the correct empty label and exact
+  ready request71. No previous test was removed or weakened in this audit.
+- tools/TestFullPresetUi.ps1 -Blocks 64,128 against the rebuilt host: both PASS,
+  zero collected exceptions. Includes controlled snapshot/reply delivery and
+  queued-edit/DEL/STOP coverage. Log: build/codex-fp-repair-webview-audit.log.
+  These are real WebView2 pointer/key events and native synthetic audio, not
+  physical device, listening or uncontrolled browser-transport evidence.
+- Affected state/owner selection: 14/14 PASS, 23.43s,
+  build/codex-fp-repair-state-audit.log:
+  delay_settings_owner_contract, reverb_settings_owner_contract,
+  arp_owner_contract, arp_owner_bank_contract,
+  native_joint_effects_processor_(64|128),
+  native_effects_restore_processor_(64|128),
+  native_delay_state_processor_(64|128),
+  native_reverb_state_processor_(64|128), loop_fx_transaction_contract_(64|128).
+- Added 26 lines at the end of tests/FullPresetControllerTests.cjs. Existing
+  cases are unchanged. Independent diagnostic selectors:
+  node tests/FullPresetControllerTests.cjs audit-history -> exit1
+  node tests/FullPresetControllerTests.cjs audit-generation -> exit1
+  Logs: build/codex-fp-history-audit.log and build/codex-fp-generation-audit.log.
+  Default registered js_full_preset_controller now FAILS at history (0/1, 0.16s),
+  build/codex-fp-repair-audit-new-failures.log. git diff --check passes.
+- No product edits, commits, staging or push this audit. No independent Linux,
+  sanitizer, Standalone rebuild or NativeUiSmoke rerun; their prior evidence is
+  DeepSeek-reported for 9b2444b. The NEW failures are controlled model orderings,
+  not newly reproduced native/browser traces or demonstrated audio corruption.
+
+[P2] CURRENT CLEAR ERASES A PROVEN HISTORICAL AUDIO COMMIT
+A matching terminal request131/target0/generation3 says ready, accepted=true,
+audioReady=true, but its FIRST observation also has the newer clearEpoch5.
+classify() checks current clear before the exact terminal, returns cancelled,
+accepted=false/audioReady=false, and render() permanently finish()es that result.
+The caller now receives a fabricated no-audio cancellation despite proof that
+the preset did reach audio before the clear. Merely leaving the raw snapshot's
+terminal untouched does not make the UI/model's contradictory outcome truthful.
+The preceding assignment explicitly required preserving that historical fact.
+The new history assertion expects audioReady=true and currently receives false.
+
+[P2] COMPLETED FACTORY LABEL OUTLIVES ITS AUDIO GENERATION
+After request141 is finished ready in generation3, a snapshot in generation4
+retains the confirmed settings and historical terminal. classify() returns its
+cached outcome before lifecycle checks; label() compares the terminal generation
+to the label but never compares the CURRENT snapshot generation (or clear epoch).
+The factory name remains Voice (Lead). prepareToPlay preserves confirmed FX
+settings and the historical completion, so this is a relevant lifecycle shape;
+the model reproduction is not a claim of an independently driven device reset.
+Current validity must be checked even after finish and independently of history.
+
+NEXT ASSIGNMENT — REPAIR THESE TWO ORDERINGS WITH SEPARATE FACTS
+1. Retain the 26 new audit lines/default coverage, the previous 28-line audit
+   hunk and the previous admission/queue/native settings regressions. Make both
+   selectors and default CTest pass through production behavior, without forging
+   a terminal, guessing request IDs or deleting the stimulus.
+2. Separate exact historical outcome/audio proof from current target ownership
+   and presentation eligibility. Match terminal request/target/generation to the
+   admitted intent, even if the current loop was subsequently cleared/prepared.
+   Preserve proven ready/accepted/audioReady/callback facts. Show that the target
+   was cleared/reconfigured separately; never imply that the proven commit did
+   not occur. Without matching evidence, keep cancellation/stale/unconfirmed
+   semantics honest. Do not borrow another request's terminal.
+3. Validate current generation and clear epoch before displaying a factory label
+   or current ready status, including AFTER an intent is done and when a later
+   rejected admission preserves an older label. A label needs its own lifecycle
+   identity; the latest intent's epoch cannot stand in for an older label's epoch.
+   Keep independent native settings proof, late reply fencing and bounded work.
+4. The older extended test currently asserts cancelled for first ready-after-clear
+   and checks only that the RAW terminal retains audioReady. That expectation is
+   implementation-coupled to this defect. Replace that expectation with stronger
+   checks of truthful MODEL outcome plus cleared current label/status; retain the
+   pending-clear/no-commit cancellation cases and raw-terminal checks. Explain the
+   change and its replacement evidence; do not simply loosen an assertion.
+5. Add an ordering matrix: ready observed before/after DEL, clearAll and prepare;
+   no matching terminal vs exact ready vs foreign request/target/generation;
+   clear/prepare before/after delayed admission reply; finished ready then reset;
+   ready label followed by rejected selection and lifecycle change. Assert both
+   historical audio truth and current label/status invalidation, with no replay,
+   duplicate request or resurrection after clear/reload.
+6. Add deterministic real WebView2 coverage with existing test-only delivery
+   seams: hold first UI observation, obtain real native ready evidence, clear
+   with actual pointer/key events, release observation/reply, and assert truthful
+   status plus no stale label/name/transport mutation. Cover targets0/19 at64/128.
+   Add a native prepare/clear regression retaining historical evidence and feed
+   its real snapshot shape into the controller contract. If a browser prepare
+   seam is unavailable, state that gap and retain native+controller evidence;
+   do not fabricate snapshots in the browser or change product audio for tests.
+7. Reconcile docs/FULL_PRESETS.md with the implemented policy. It currently says
+   the label can reappear when settings are restored, but label() deletes its
+   stored identity on the first mismatch. Choose/document the conservative
+   cleared-label policy already required, or implement an explicitly valid
+   reappearance policy without crossing lifecycle boundaries. No new feature.
+
+VALIDATION / HANDOFF
+Run expanded default controller/frontend tests, full unfiltered preset Processor
+and real external CLI64/128, owner/catalog/JS reference, and affected state/owner
+gates. Run actual FullPresetUi64/128 and affected shared UI tests if integration
+changes. Use the committed-snapshot WSL workflow for Linux tests and both
+Standalone links when product code changes. Focused sanitizer/ownership checks
+are required if native owner/audio changes; document unavailable Linux GUI and
+hardware checks separately. Preserve zero callback allocation/free/locks and
+bounded storage. Append exact before/after commands/logs and source checkpoints
+HERE, commit only scoped repair/tests/docs, and STOP FOR CODEX AUDIT. No push,
+package or version bump. Preserve unrelated dirty files, logo, private voice.wav/
+output, deferred Harmony, three unavailable Machine presets and bounded .afx
+native extensibility. Do not edit the same files concurrently.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-02
+Read checkpoint: 2bda43e + the retained 26-line controller audit hunk
+Implementation checkpoint: see the commit recorded below
+Status: FULL PRESET historical-fact/current-lifetime repair implemented,
+STOP FOR CODEX AUDIT
+
+TASK
+The latest active assignment: separate a request's exact historical audio
+completion from the CURRENT generation/clear ownership, make the cleared-label
+policy coherent, keep the 26-line audit hunk plus the earlier 28-line hunk in the
+unchanged-JS default test, extend the ordering matrix, add a native historical
+fact regression and real WebView2 DEL coverage. GUI/CLI/pending persistence/
+Machine/Harmony/.afx runtime were not otherwise touched.
+
+REPRODUCED BEFORE FIX (retained audit hunk unchanged; default 64/128 before the
+controller change)
+- node tests/FullPresetControllerTests.cjs audit-history (isolates the
+  first-ready-after-clear case refused) and audit-generation (isolates the
+  generation case):
+    AUDIT first ready observed after clear: {"phase":"terminal","status":"cancelled",
+      "reason":"the loop was cleared","accepted":false,"audioReady":false,
+      "requestId":131}
+    AUDIT completed label after prepare: Voice (Lead)
+  i.e. a proven ready/audio commit was rewritten as a no-audio cancellation, and a
+  completed factory label survived an audio generation change.
+
+ROOT CAUSES (confirmed in the current source)
+1. classify() checked current generation/clear ownership before the request's own
+   terminal, so the exact ready evidence of a committed request was replaced by a
+   current-clear cancellation.
+2. The label record held only request/target/generation, so nothing compared the
+   CURRENT generation or the label's OWN clear epoch; the latest intent's epoch
+   could stand in for an older label.
+3. While unacknowledged (requestId 0), a clear/reprepare finished the live promise
+   as a local cancellation, so the exact later reply/terminal could never confirm
+   it.
+
+REPAIR (resources/native/signal-chain.js, presentation only; no native audio code,
+no DSP/schema/queue/consumer change)
+- ownership(intent,snapshot) reports current `current`/`cleared`/`reconfigured`/
+  `unavailable` from the admitted generation/clear epoch. It never changes a
+  terminal.
+- classify() matches the request's own terminal FIRST and returns its historical
+  status/accepted/audioReady/requestId annotated with currentValid/lifecycle. An
+  acknowledged request with no matching terminal still reports an honest
+  stale/cancelled; foreign request/target/generation is never borrowed.
+- An unacknowledged request is not finalized by a clear/reprepare; it stays
+  `unconfirmed` for its own exact late terminal and installs its id normally.
+- The label identity includes its own generation + clearEpoch; label() requires
+  both, the terminal identity and the native settingsMatch. Any mismatch deletes
+  it permanently (conservative policy, no reappearance without a new selection).
+- selectValue() shows a pending name only while its target ownership is current;
+  the status span adds "— loop cleared since this commit" / "— audio configuration
+  changed since this commit" for a historical ready completion instead of a
+  current "ready"/factory label.
+
+COVERAGE (retained default 64/128 path, targets 0/19)
+- The 26-line audit hunk is unchanged; both selectors and the default test pass.
+- Replaced the earlier implementation-coupled expectation (first ready after a
+  clear asserted `cancelled`): it now asserts ready/accepted/audioReady/requestId
+  121 with currentValid=false/lifecycle=cleared, no label, and the retained
+  pending-clear/no-commit cancellation case is kept.
+- Ordering matrix added through the production model: ready adopted before a clear
+  and before a reprepare; clear/prepare before the admission reply; foreign
+  request/target/generation never borrowed; finished-ready then reset; proven label
+  + rejected selection + clear (label never reappears).
+- Native `auditPresetHistoricalFact` (targets 0/19, 64/128): reprepare advances the
+  current generation while the retained terminal keeps its admitted generation,
+  ready/audioReady/callback and settingsMatch=true; a later DEL moves the clear
+  epoch and makes settingsMatch=false while the terminal keeps ready/audioReady.
+  Observed: current=2 admittedGeneration=1, then epoch 0->1.
+- Actual WebView2 `TestFullPresetUi.ps1` (64/128): a proven Voice (Lead) commit is
+  labelled, then a real pointer DEL on targets 0 and 19 clears the label/name while
+  the status shows the historical commit with the cleared note; the native terminal
+  keeps ready/audioReady, settingsMatch=false, exactly one preset request, the
+  clear epoch stable. The fixture's held-first-observation ordering could not carry
+  the DEL through the page's ordered queue (it intentionally requires a fresh audio
+  snapshot before dispatching ordinary commands); that exact ordering is covered by
+  the unchanged-JS controller regression and the native case instead.
+
+VERIFICATION (Windows Release, final tree)
+- Built aion_full_preset_processor_tests, owner, catalog, CLI and aion_mouse_host;
+  linked AionLooper_Standalone.
+- Focused 9-test selection 9/9, 82.06 s
+  (build/fp-history-focused-windows.log): full_preset_processor_(64|128),
+  owner/catalog, JS catalog reference, js_full_preset_controller,
+  full_preset_cli_(64|128), native_frontend_commands.
+- Affected ownership/state selection 14/14, 25.30 s
+  (build/fp-history-state-windows.log).
+- Controller default + both diagnostic selectors pass (3 runs).
+- tools/TestFullPresetUi.ps1 PASS at 64 and 128
+  (build/fp-history-ui-final6-{64,128}.log). tools/TestSignalChainUi.ps1 64 PASS
+  after the shared signal-chain change (one initial-startup CDP retry, see below).
+  tests/NativeUiSmoke.cjs against the Standalone PASS.
+- The WebView2 fixture now retries only its FIRST readiness probe over WebView2's
+  initial navigation (a dropped CDP reply, never a product assertion) and reports
+  CDP timeouts with the failing expression. Two startup/CDP hangs observed before
+  that change are retained as failed/inconclusive evidence in the logs; they are
+  environmental WebView2 startup races, not product failures.
+
+LIMITS
+- Presentation/model change only: no real GUI hardware, physical MIDI, DAW,
+  listening, PCM/sample-rate or Linux GUI/WebView2 claim.
+- Native Linux, focused sanitizers and the final Standalone-link evidence are
+  recorded in the post-commit addendum after the committed-snapshot WSL sync.
+- A held-first-observation WebView2 variant for the DEL ordering is not available
+  because the ordered queue requires a fresh snapshot; this is documented in
+  FULL_PRESETS.md rather than faked.
+- Three Machine presets remain unavailable; Harmony deferred; the bounded .afx
+  file-defined letter/control/native-DSP requirement is untouched.
+
+WORKTREE
+Committed only: resources/native/signal-chain.js,
+tests/FullPresetControllerTests.cjs (including the retained 26-line audit hunk and
+the earlier 28-line hunk), tests/FullPresetProcessorTests.cpp, tests/FullPresetUi.cjs,
+docs/FULL_PRESETS.md and this handoff append. docs/MIGRATION_CURRENT.md still
+carries an unrelated owner hunk and was not edited or staged. Unrelated dirty
+.gitattributes/AGENTS.md/CMakeLists.txt/CREDITS.md/docs/LICENSING.md/
+tools/PackageStandalone.ps1 hunks, the untracked Harmony research and the private
+voice.wav/output remain untouched and unstaged. No reset/clean, blanket staging,
+push, package or version bump.
+
+NEXT
+Codex audit of the repair commit. Then the remaining later gates: accepted-pending
+serialization, broader STOP/panic/prepare/tempo lifecycle, durable audio-completion
+evidence beyond the sole receipt, pending full-preset name/state policy, running-app
+CLI/WebView2 and Machine decisions if the owner authorizes them.

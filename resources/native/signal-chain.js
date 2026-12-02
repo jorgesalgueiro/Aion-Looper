@@ -136,48 +136,87 @@
     reason:String(reason||'cancelled before dispatch'),accepted:false,audioReady:false,requestId:intent.requestId};
    this.labels.delete(intent.track);
   }
+  // Current ownership of the audio state this intent was admitted against. This
+  // is independent of any historical completion: a later clear or reprepare does
+  // not rewrite what already happened, it only stops the intent from describing
+  // the CURRENT target (label/status/selection).
+  ownership(intent,snapshot){
+   if(!snapshot||!Array.isArray(snapshot.tracks))return {valid:false,lifecycle:'unavailable'};
+   if(snapshot.generation!==intent.generation)return {valid:false,lifecycle:'reconfigured'};
+   const loop=snapshot.tracks[intent.track];
+   if(!loop)return {valid:false,lifecycle:'unavailable'};
+   if(loop.clearEpoch!==intent.epoch)return {valid:false,lifecycle:'cleared'};
+   return {valid:true,lifecycle:'current'};
+  }
+  // Attach the CURRENT ownership to a retained/observed terminal outcome without
+  // rewriting its historical status/audio facts. A 131-style ready completion is
+  // still ready+audioReady after the loop is cleared; currentValid/lifecycle say
+  // that the cleared target no longer owns it.
+  observed(intent,outcome,snapshot){
+   if(!outcome||outcome.phase!=='terminal')return outcome;
+   const current=this.ownership(intent,snapshot);
+   return {...outcome,currentValid:current.valid,lifecycle:current.lifecycle};
+  }
   finish(intent,outcome,snapshot){
    if(this.intents.get(intent.track)!==intent)return;
    if(intent.done&&intent.outcome)return;
    intent.done=true;intent.outcome=outcome;
-   if(outcome?.phase==='terminal'&&outcome.status==='ready'&&outcome.accepted)
+   const current=this.ownership(intent,snapshot);
+   if(outcome?.phase==='terminal'&&outcome.status==='ready'&&outcome.accepted&&current.valid)
     // Identity only. The current factory label is derived later from the native
     // terminal's adopted settings identity; the settings present at this first
-    // observation are never memorized as the preset's baseline.
-    this.labels.set(intent.track,{name:intent.name,request:intent.requestId,target:intent.track,generation:intent.generation});
-   else if(['superseded','adoptionRejected','cancelled','stale'].includes(outcome?.status)||(outcome?.audioReady&&!outcome?.accepted))
-    // Audio committed this request but newer intent owns presentation, or the
-    // track/generation moved: the old factory label no longer describes audio.
+    // observation are never memorized as the preset's baseline. The label also
+    // keeps its own generation/clear-epoch ownership so the latest intent's
+    // epoch can never stand in for an older label.
+    this.labels.set(intent.track,{name:intent.name,request:intent.requestId,target:intent.track,
+     generation:intent.generation,epoch:intent.epoch});
+   else if(['ready','superseded','adoptionRejected','cancelled','stale'].includes(outcome?.status)||(outcome?.audioReady&&!outcome?.accepted))
+    // Audio committed this request but newer intent owns presentation, the target
+    // moved, or the current lifecycle no longer owns it: no current factory label.
     this.labels.delete(intent.track);
    // A busy/rejected/unconfirmed request changed no settings; the previous
    // coherent label (and its exact completion fact) stays valid.
   }
   // Exact request/target/generation identity only. A later request or a retained
   // terminal of a different request is never accepted as this request's outcome.
+  // A request's OWN completion is a historical fact and outranks current
+  // generation/clear ownership; later lifecycle events only invalidate the
+  // current label/status, never the proven audio result.
   classify(track,snapshot){
    const intent=this.intents.get(track);
    if(!intent)return null;
-   if(intent.done&&intent.outcome)return intent.outcome;
+   if(intent.done&&intent.outcome)return this.observed(intent,intent.outcome,snapshot);
    if(intent.failed)return {phase:'rejected',status:'rejected',reason:intent.failed,requestId:intent.requestId};
-   if(!snapshot||snapshot.generation!==intent.generation)
-    return {phase:'terminal',status:'stale',reason:'audio configuration changed',accepted:false,audioReady:false,requestId:intent.requestId};
-   const loop=snapshot.tracks?.[track];
-   if(!loop||loop.clearEpoch!==intent.epoch)
-    return {phase:'terminal',status:'cancelled',reason:'the loop was cleared',accepted:false,audioReady:false,requestId:intent.requestId};
+   const terminal=snapshot?.fullPresetTerminal;
+   if(intent.requestId&&terminal?.present&&terminal.request===intent.requestId){
+    if(terminal.target!==track||terminal.generation!==intent.generation)
+     return {phase:'unconfirmed',status:'unconfirmed',reason:'the terminal identity does not match this request',requestId:intent.requestId};
+    return this.observed(intent,{phase:'terminal',status:String(terminal.status),
+     accepted:!!terminal.accepted,audioReady:!!terminal.audioReady,requestId:intent.requestId},snapshot);
+   }
+   const current=this.ownership(intent,snapshot);
    if(!intent.requestId){
     // Submitting/awaiting its admission identity. An early snapshot — including
     // another request's pending transaction or a retained old terminal — can
-    // never finalize this live promise as a different request.
+    // never finalize this live promise as a different request. A lifecycle change
+    // before the reply is not proof the request was never admitted, so it stays
+    // open for its own exact terminal instead of becoming a local cancellation.
+    if(!current.valid)
+     return {phase:'unconfirmed',status:'unconfirmed',
+      reason:current.lifecycle==='cleared'?'the loop was cleared before admission was acknowledged'
+       :current.lifecycle==='reconfigured'?'the audio configuration changed before admission was acknowledged'
+       :'the target is unavailable before admission was acknowledged',requestId:0};
     if(this.now()>=intent.deadline){intent.timedOut=true;
      return {phase:'unconfirmed',status:'unconfirmed',reason:'the admission reply was not observed',requestId:0};}
     return {phase:'submitting',status:'queued',requestId:0};
    }
-   const terminal=snapshot.fullPresetTerminal;
-   if(terminal?.present&&terminal.request===intent.requestId){
-    if(terminal.target!==track||terminal.generation!==intent.generation)
-     return {phase:'unconfirmed',status:'unconfirmed',reason:'the terminal identity does not match this request',requestId:intent.requestId};
-    return {phase:'terminal',status:String(terminal.status),accepted:!!terminal.accepted,audioReady:!!terminal.audioReady,requestId:intent.requestId};
-   }
+   // An acknowledged request with no retained completion of its own: the current
+   // lifecycle decides, and no other request's terminal is borrowed.
+   if(!current.valid)
+    return {phase:'terminal',status:current.lifecycle==='reconfigured'?'stale':'cancelled',
+     reason:current.lifecycle==='reconfigured'?'audio configuration changed'
+      :current.lifecycle==='cleared'?'the loop was cleared':'the target is unavailable',
+     accepted:false,audioReady:false,requestId:intent.requestId};
    if(snapshot.fullPresetPending){
     if(snapshot.fullPresetRequest===intent.requestId&&snapshot.fullPresetTarget===track&&snapshot.fullPresetGeneration===intent.generation)
      return {phase:'pending',status:'preparing',requestId:intent.requestId};
@@ -196,10 +235,18 @@
     settings.delay,settings.reverb,settings.dusk,settings.zigZ,settings.griz,settings.arp]);
   }
   signature(track,snapshot){return this.settingsSignature(snapshot?.tracks?.[track]);}
+  // The label needs BOTH the terminal identity it was adopted from and its OWN
+  // current lifecycle identity (generation + clear epoch). A newer intent's epoch
+  // never stands in for an older label. Invalidation is conservative: once any
+  // fact stops matching the label is deleted and cannot reappear without a new
+  // selection, even if identical settings are restored later.
   label(track,snapshot){
    const label=this.labels.get(track);if(!label)return '';
    const terminal=snapshot?.fullPresetTerminal;
-   if(!terminal?.present||terminal.request!==label.request||terminal.target!==track||terminal.generation!==label.generation){
+   if(!terminal?.present||terminal.request!==label.request||terminal.target!==track
+      ||terminal.generation!==label.generation
+      ||!snapshot||snapshot.generation!==label.generation
+      ||snapshot.tracks?.[track]?.clearEpoch!==label.epoch){
     this.labels.delete(track);return '';
    }
    // Independent proof that the CURRENT confirmed settings equal the candidate the
@@ -214,7 +261,10 @@
   }
   selectValue(track,snapshot){
    const intent=this.intents.get(track);
-   if(intent&&!intent.done&&!intent.failed&&!intent.timedOut)return intent.name;
+   // A pending selection shows its requested name only while the target it was
+   // admitted against is still the CURRENT one; a clear/generation change stops
+   // the name from describing the target without inventing its terminal.
+   if(intent&&!intent.done&&!intent.failed&&!intent.timedOut&&this.ownership(intent,snapshot).valid)return intent.name;
    return this.label(track,snapshot);
   }
   clear(track){this.intents.delete(track);this.labels.delete(track);}
@@ -236,7 +286,7 @@
    if(state.status==='stale')return 'stale';
    return state.status||'failed';
   };
-  const statusColor=wanted=>wanted==='ready'?'#0f0':(wanted==='preparing'?'#ff0':(wanted.startsWith('superseded')||wanted.startsWith('busy')||wanted.startsWith('audio applied')?'#ff0':'#f66'));
+  const statusColor=wanted=>wanted==='ready'?'#0f0':(wanted.startsWith('ready')||wanted==='preparing'||wanted.startsWith('superseded')||wanted.startsWith('busy')||wanted.startsWith('audio applied')?'#ff0':'#f66');
   const render=(row,snapshot)=>{
    const catalog=model.catalog(snapshot),key=JSON.stringify(catalog.map(entry=>[entry.value,entry.disabled,entry.reason]));
    if(row.catalogKey!==key){
@@ -252,10 +302,18 @@
    // or superseded gesture must not leave its name displayed while the admitted
    // request owns the target. Navigation inside the native popup is independent.
    row.control.value=model.selectValue(row.track,snapshot);
-   const text=statusText(state);const currentLabel=model.label(row.track,snapshot);
-   // A proven ready request stops describing the target once the settings it
-   // adopted have been changed by a newer edit; do not leave "ready" beside them.
-   const shown=state?.phase==='terminal'&&state?.status==='ready'&&!currentLabel?'':text;
+   const currentLabel=model.label(row.track,snapshot);
+   // Historical vs current: a proven ready completion stays truthful even when
+   // the target was cleared/reconfigured afterwards, but it must say so instead of
+   // presenting a current "ready"/factory label that no longer describes the
+   // target. A settings edit with intact ownership shows nothing.
+   const lifecycleNote=state?.phase==='terminal'&&state?.currentValid===false
+    ?(state.lifecycle==='cleared'?' — loop cleared since this commit'
+      :state.lifecycle==='reconfigured'?' — audio configuration changed since this commit'
+      :state.lifecycle==='unavailable'?' — target unavailable since this commit':'')
+    :'';
+   const text=statusText(state)+lifecycleNote;
+   const shown=state?.phase==='terminal'&&state?.status==='ready'&&!currentLabel&&!lifecycleNote?'':text;
    row.status.textContent=shown;row.status.style.color=statusColor(shown);
    row.status.title=state?.reason?String(state.reason):shown;
   };

@@ -185,13 +185,27 @@ if(process.argv[2]!=='label'){
  assert.equal(rejected.classify(0,snapshot()).phase,'rejected');
 }
 {
+ // Replaced expectation (the previous version asserted `cancelled` for a request
+ // whose exact ready terminal was first observed AFTER a clear, which is
+ // implementation-coupled to the repaired defect: the model fabricated a
+ // no-audio cancellation although native proof says the preset reached audio).
+ // Truthful model outcome: the historical ready/audio commit is preserved while
+ // the cleared target no longer owns a current label/status. The separate
+ // pending-clear/no-commit cancellation case at line 114 above is retained.
  const cleared=new Model({now:()=>6000});
  const intent=cleared.begin(0,'Voice (Lead)',snapshot());cleared.setRequest(intent,121);
  const clearedSnap=snapshot({tracks:[{...ready.tracks[0],clearEpoch:5},ready.tracks[1]],
   fullPresetTerminal:{present:true,request:121,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:51,settingsMatch:false}});
- assert.equal(cleared.classify(0,clearedSnap).status,'cancelled','current clear invalidates the intent');
- cleared.finish(intent,cleared.classify(0,clearedSnap),clearedSnap);
+ const outcome=cleared.classify(0,clearedSnap);
+ assert.equal(outcome.status,'ready','a clear after the proven commit cannot become a no-audio cancellation');
+ assert.equal(outcome.accepted,true,'the historical presentation acceptance is retained');
+ assert.equal(outcome.audioReady,true,'the historical audio completion is retained');
+ assert.equal(outcome.requestId,121,'the historical request identity is retained');
+ assert.equal(outcome.currentValid,false,'the cleared target no longer owns the completion');
+ assert.equal(outcome.lifecycle,'cleared','the current lifecycle is reported separately');
+ cleared.finish(intent,outcome,clearedSnap);
  assert.equal(cleared.selectValue(0,clearedSnap),'','no factory label after a clear');
+ assert.equal(cleared.classify(0,clearedSnap).status,'ready','the retained outcome keeps the exact commit');
  assert.equal(clearedSnap.fullPresetTerminal.status,'ready','the historical terminal keeps its ready status');
  assert.equal(clearedSnap.fullPresetTerminal.audioReady,true,'the historical terminal keeps its audio fact');
 }
@@ -238,5 +252,144 @@ if(process.argv[2]!=='label'){
  const expired=[];expiry.enqueue(()=>null,{key:'preset',abandon:r=>expired.push(r)});
  queueReady=true;queueTime=5000;expiry.pump();
  assert.deepEqual(expired,['expired'],'a queued preset expires boundedly and is abandoned');
+}
+// Owner audit: historical audio evidence and current presentation lifetime are
+// independent, including when a lifecycle change precedes the first render.
+if(process.argv[2]!=='audit-generation'){
+ const history=new Model({now:()=>8000});
+ const intent=history.begin(0,'Voice (Lead)',snapshot());history.setRequest(intent,131);
+ const afterClear=snapshot({tracks:[{...ready.tracks[0],clearEpoch:5},ready.tracks[1]],
+  fullPresetTerminal:{...ready.fullPresetTerminal,request:131,settingsMatch:false}});
+ const outcome=history.classify(0,afterClear);
+ console.log('AUDIT first ready observed after clear:',JSON.stringify(outcome));
+ assert.equal(outcome.audioReady,true,
+  'AUDIT FAILURE: a current clear must not erase the exact historical audio commit');
+ assert.equal(outcome.requestId,131);
+}
+if(process.argv[2]!=='audit-history'){
+ const lifecycle=new Model({now:()=>9000});
+ const intent=lifecycle.begin(0,'Voice (Lead)',snapshot());lifecycle.setRequest(intent,141);
+ const completed=snapshot({fullPresetTerminal:{...ready.fullPresetTerminal,request:141}});
+ lifecycle.finish(intent,lifecycle.classify(0,completed),completed);
+ assert.equal(lifecycle.selectValue(0,completed),'Voice (Lead)');
+ // Prepare retains confirmed FX settings and the historical terminal, but the
+ // current generation no longer owns that label. No new preset is applied.
+ const prepared={...completed,generation:4};
+ console.log('AUDIT completed label after prepare:',lifecycle.selectValue(0,prepared));
+ assert.equal(lifecycle.selectValue(0,prepared),'',
+  'AUDIT FAILURE: a completed intent must not retain its factory label across generation change');
+}
+// Ordering matrix: the exact historical audio completion and the CURRENT
+// generation/clear ownership are separate facts. The native Processor regression
+// (AUDIT preset historical fact, tests/FullPresetProcessorTests.cpp) publishes
+// exactly these snapshot shapes: after a reprepare the current generation moved
+// while the retained terminal keeps its admitted generation and a valid settings
+// match; after a target DEL and after a clear-all the clear epoch moved and
+// settingsMatch is false while the terminal keeps its ready/audio evidence.
+{
+ // 1) Ready adopted BEFORE the lifecycle change: a finished intent keeps its
+ // historical ready/audio fact and loses only the current label/status.
+ const before=new Model({now:()=>10000});
+ const intent=before.begin(0,'Voice (Lead)',snapshot());before.setRequest(intent,151);
+ const readySnap=snapshot({fullPresetTerminal:{present:true,request:151,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:61,settingsMatch:true,settings:presetSettings}});
+ const adopted=before.classify(0,readySnap);
+ assert.equal(adopted.status,'ready');
+ before.finish(intent,adopted,readySnap);
+ assert.equal(before.selectValue(0,readySnap),'Voice (Lead)');
+ const clearAfter=snapshot({tracks:[{...readySnap.tracks[0],clearEpoch:5},readySnap.tracks[1]],
+  fullPresetTerminal:{...readySnap.fullPresetTerminal,settingsMatch:false}});
+ const kept=before.classify(0,clearAfter);
+ assert.equal(kept.status,'ready','a later clear never rewrites the finished request');
+ assert.equal(kept.audioReady,true);assert.equal(kept.accepted,true);assert.equal(kept.requestId,151);
+ assert.equal(kept.currentValid,false);assert.equal(kept.lifecycle,'cleared');
+ assert.equal(before.selectValue(0,clearAfter),'','a later clear drops the current label');
+ assert.equal(clearAfter.fullPresetTerminal.audioReady,true,'the raw terminal keeps the audio fact');
+}
+{
+ // 2) Ready adopted BEFORE a reprepare: the retained terminal/settings still
+ // match, but the label's own generation identity no longer owns the target.
+ const prepared=new Model({now:()=>10500});
+ const intent=prepared.begin(0,'Voice (Lead)',snapshot());prepared.setRequest(intent,152);
+ const readySnap=snapshot({fullPresetTerminal:{present:true,request:152,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:62,settingsMatch:true,settings:presetSettings}});
+ prepared.finish(intent,prepared.classify(0,readySnap),readySnap);
+ assert.equal(prepared.selectValue(0,readySnap),'Voice (Lead)');
+ const reconfigured={...readySnap,generation:4};
+ const after=prepared.classify(0,reconfigured);
+ assert.equal(after.status,'ready');assert.equal(after.audioReady,true);
+ assert.equal(after.currentValid,false);assert.equal(after.lifecycle,'reconfigured');
+ assert.equal(prepared.selectValue(0,reconfigured),'','a completed label does not cross an audio generation');
+}
+{
+ // 3) Clear BEFORE the admission reply: the live promise is not finalized as a
+ // local cancellation, and the acknowledged request with no completion of its
+ // own still reports an honest no-audio terminal.
+ const pendingClear=new Model({now:()=>11000});
+ const intent=pendingClear.begin(0,'Voice (Lead)',snapshot());
+ const clearedBeforeAck=snapshot({tracks:[{...snapshot().tracks[0],clearEpoch:5},snapshot().tracks[1]]});
+ const unconfirmed=pendingClear.classify(0,clearedBeforeAck);
+ assert.equal(unconfirmed.phase,'unconfirmed','an unacknowledged request is not finalized by a clear');
+ assert.equal(unconfirmed.requestId,0);
+ assert.equal(pendingClear.setRequest(intent,161),true,'the late admission reply still installs its own identity');
+ const noEvidence=pendingClear.classify(0,clearedBeforeAck);
+ assert.equal(noEvidence.status,'cancelled','no matching completion: cancellation stays honest');
+ assert.equal(noEvidence.audioReady,false);
+}
+{
+ // 4) Prepare BEFORE the admission reply: same lifetime rule, then the
+ // acknowledged request gets its own honest stale terminal.
+ const pendingPrepare=new Model({now:()=>11500});
+ const intent=pendingPrepare.begin(0,'Voice (Lead)',snapshot());
+ const movedGeneration=snapshot({generation:4});
+ assert.equal(pendingPrepare.classify(0,movedGeneration).phase,'unconfirmed');
+ assert.equal(pendingPrepare.setRequest(intent,171),true);
+ const after=pendingPrepare.classify(0,movedGeneration);
+ assert.equal(after.status,'stale');assert.equal(after.audioReady,false);
+ pendingPrepare.finish(intent,after,movedGeneration);
+ assert.equal(pendingPrepare.selectValue(0,movedGeneration),'');
+}
+{
+ // 5) A foreign request/target/generation is never borrowed, and an acknowledged
+ // request with no completion of its own follows the current lifecycle.
+ const foreign=new Model({now:()=>12000});
+ const intent=foreign.begin(0,'Voice (Lead)',snapshot());foreign.setRequest(intent,181);
+ const otherTerminal=snapshot({fullPresetTerminal:{present:true,request:999,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:70,settingsMatch:true,settings:presetSettings}});
+ assert.equal(foreign.classify(0,otherTerminal).phase,'waiting','an unrelated terminal is not this request\'s evidence');
+ const wrongGeneration=snapshot({fullPresetTerminal:{present:true,request:181,target:0,generation:4,status:'ready',accepted:true,audioReady:true,callbackSerial:70,settingsMatch:true,settings:presetSettings}});
+ assert.equal(foreign.classify(0,wrongGeneration).phase,'unconfirmed','a terminal generation must match the admitted generation');
+ assert.equal(foreign.classify(0,snapshot({generation:4,fullPresetTerminal:{present:false}})).status,'stale');
+ assert.equal(foreign.classify(0,snapshot({tracks:[{...snapshot().tracks[0],clearEpoch:5},snapshot().tracks[1]],fullPresetTerminal:{present:false}})).status,'cancelled');
+}
+{
+ // 6) Finished ready, then a local reset: the historical outcome is not replayed
+ // and a later selection starts from its own identity.
+ const reset=new Model({now:()=>12500});
+ const intent=reset.begin(0,'Voice (Lead)',snapshot());reset.setRequest(intent,191);
+ const readySnap=snapshot({fullPresetTerminal:{present:true,request:191,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:80,settingsMatch:true,settings:presetSettings}});
+ reset.finish(intent,reset.classify(0,readySnap),readySnap);
+ assert.equal(reset.selectValue(0,readySnap),'Voice (Lead)');
+ reset.clear(0);
+ assert.equal(reset.current(0),null);
+ assert.equal(reset.selectValue(0,readySnap),'','a reset does not resurrect the previous label');
+ const next=reset.begin(0,'Ambient Pad',snapshot());
+ assert.equal(next.requestId,0);
+ assert.equal(reset.selectValue(0,readySnap),'Ambient Pad','a new selection owns the selector again');
+ assert.equal(reset.classify(0,readySnap).phase,'submitting','the old ready terminal does not confirm the new gesture');
+}
+{
+ // 7) A proven label survives only while its own lifecycle identity is current: a
+ // rejected later selection changes nothing, but a clear invalidates the older
+ // label and it never reappears even when the old snapshot returns.
+ const labels=new Model({now:()=>13000});
+ const intent=labels.begin(0,'Voice (Lead)',snapshot());labels.setRequest(intent,201);
+ const readySnap=snapshot({fullPresetTerminal:{present:true,request:201,target:0,generation:3,status:'ready',accepted:true,audioReady:true,callbackSerial:81,settingsMatch:true,settings:presetSettings}});
+ labels.finish(intent,labels.classify(0,readySnap),readySnap);
+ assert.equal(labels.selectValue(0,readySnap),'Voice (Lead)');
+ const rejected=labels.begin(0,'Ambient Pad',snapshot());
+ labels.fail(rejected,'Full preset unavailable or busy');
+ assert.equal(labels.selectValue(0,readySnap),'Voice (Lead)','a rejected selection preserves the older label');
+ const clearedSnap=snapshot({tracks:[{...readySnap.tracks[0],clearEpoch:5},readySnap.tracks[1]],
+  fullPresetTerminal:{...readySnap.fullPresetTerminal,settingsMatch:false}});
+ assert.equal(labels.selectValue(0,clearedSnap),'','the older label validates its own clear epoch');
+ assert.equal(labels.selectValue(0,readySnap),'','a cleared label does not reappear when the old snapshot returns');
 }
 console.log('PASS full preset controller: 21/18 catalog, exact request/target/generation evidence, no borrowed terminal, pending/ready/superseded/cancelled/stale/busy, stale-label invalidation and reload unselected');

@@ -14,7 +14,7 @@ const repo=path.resolve(__dirname,'..');
     assert(target);socket=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{socket.addEventListener('open',r,{once:true});socket.addEventListener('error',j,{once:true});});
     let serial=0;const replies=new Map(),errors=[];
     socket.addEventListener('message',e=>{const r=JSON.parse(e.data);if(r.method==='Runtime.exceptionThrown')errors.push(r.params.exceptionDetails);replies.get(r.id)?.(r);});
-    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{replies.delete(id);reject(Error(method+' timeout'));},15000);replies.set(id,r=>{clearTimeout(timer);replies.delete(id);r.error?reject(Error(JSON.stringify(r.error))):resolve(r.result);});socket.send(JSON.stringify({id,method,params}));});
+    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{replies.delete(id);console.log('CDP TIMEOUT',method,(params.expression||'').slice(0,160));reject(Error(method+' timeout'));},15000);replies.set(id,r=>{clearTimeout(timer);replies.delete(id);r.error?reject(Error(JSON.stringify(r.error))):resolve(r.result);});socket.send(JSON.stringify({id,method,params}));});
     const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;};
     const rpc=request=>evaluate(`AionNative.request(${JSON.stringify(request)})`),snapshot=()=>rpc({operation:'snapshot'});
     const until=async(predicate,label)=>{let s;for(let n=0;n<200;++n){s=await snapshot();if(predicate(s))return s;await wait(50);}assert.fail(label+': '+JSON.stringify({pending:s?.fullPresetPending,request:s?.fullPresetRequest,terminal:s?.fullPresetTerminal,errors}));};
@@ -90,7 +90,12 @@ const repo=path.resolve(__dirname,'..');
                 return window.__originalEmitByBackend.call(b,eventId,object);};}
     })()`);
 
-    for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
+    // The first CDP evaluate can be dropped while WebView2 finishes its initial
+    // navigation (the execution context is replaced and the reply is lost). Retry
+    // the readiness probe within a wall-clock bound instead of failing the whole
+    // run; no product/native state is involved.
+    const probeStart=Date.now();
+    for(let n=0;n<100&&Date.now()-probeStart<20000;++n){let ready=false;try{ready=await evaluate(`typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`);}catch{}if(ready)break;await wait(100);}
     await until(s=>s.audioReady&&s.inputAvailable,'native ready');
     await evaluate(`document.documentElement.style.scrollBehavior='auto'`);
     for(const [id,value]of [['masterGain',0],['inputMonitor',0],['syncMode',0],['autoPlayAfterRecord',0],['metronomeVolume',0]])assert((await rpc({operation:'setParameter',id,value})).ok);
@@ -210,6 +215,42 @@ const repo=path.resolve(__dirname,'..');
     assert.equal((await snapshot()).tracks[4].signalChain,'CQBATFODVKZG','the newer preset is final, not the older chain edit');
     await untilDom(async()=>(await labelFor(4))==='Voice (Lead)','ordered preset label');
 
+    // A proven commit followed by a real target DEL (targets 0 and 19): the
+    // historical ready/audio fact must survive while the current factory label and
+    // current ready status are cleared by the lifecycle change, and no stale name
+    // or preset replay is produced. A held-first-observation variant cannot carry
+    // the DEL through the page's ordered queue, because that queue intentionally
+    // requires a fresh audio snapshot before it dispatches ordinary commands; the
+    // delayed-first-observation ordering itself is covered deterministically by the
+    // unchanged-JS controller regression and the native historical-fact case.
+    for(const target of [0,19]){
+        // The invoke instrument above is single-install (its guard protects the
+        // captured original); reuse its log and compare per-target deltas.
+        const presetCalls=()=>evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===${target}).length`);
+        const callsBefore=await presetCalls();
+        await choosePreset(select(target),'Voice (Lead)');
+        const admission=await observeTransaction(target);
+        const request=admission.request;
+        const committed=await until(s=>s.fullPresetTerminal?.request===request&&!s.fullPresetPending,'proven preset commit');
+        assert.equal(committed.fullPresetTerminal.status,'ready');
+        assert.equal(committed.fullPresetTerminal.audioReady,true);
+        const epochBefore=committed.tracks[target].clearEpoch;
+        await untilDom(async()=>(await labelFor(target))==='Voice (Lead)','the committed preset is labelled first');
+        await click(`#loop-${target} .loop-track-delete`);
+        await until(s=>s.tracks[target].clearEpoch!==epochBefore,'DEL reached audio after the proven commit');
+        await untilDom(async()=>(await labelFor(target))==='','the real DEL invalidates the factory label');
+        await untilDom(async()=>(await statusFor(target)).includes('ready')&&(await statusFor(target)).includes('cleared'),
+            'the historical commit is shown separately from the cleared target');
+        assert.equal((await snapshot()).tracks[target].name,'','the cleared target keeps no stale factory name');
+        const after=await snapshot();
+        assert.equal(after.fullPresetTerminal.status,'ready','the native historical terminal keeps ready');
+        assert.equal(after.fullPresetTerminal.audioReady,true,'the native historical terminal keeps audioReady');
+        assert.equal(after.fullPresetTerminal.settingsMatch,false,'the cleared settings no longer match the candidate');
+        assert.equal(await presetCalls(),callsBefore+1,'no preset replay after the clear');
+        await wait(300);
+        assert.equal((await snapshot()).tracks[target].clearEpoch,epochBefore+1,'the DEL was not replayed or mutated later');
+    }
+
     // DEL queue priority: a queued (never sent) preset is retired by DEL while the
     // older chain edit is still held; the clear then runs and no preset request
     // appears.
@@ -245,6 +286,6 @@ const repo=path.resolve(__dirname,'..');
     assert.equal(await labelFor(6),'');
 
     assert.equal(errors.length,0,JSON.stringify(errors));
-    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, custom names and zero exceptions`);
+    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, proven historical commit kept truthful across a real DEL (targets 0/19), custom names and zero exceptions`);
     socket.close();
 })().catch(error=>{console.error(error);socket?.close();process.exitCode=1;});

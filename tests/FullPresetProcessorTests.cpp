@@ -1152,6 +1152,86 @@ static void auditPresetPrepareLifecycle(int block,unsigned target,bool changedRa
         "recovered audio holds the new preset");
  std::cerr<<"AUDIT preset prepare: "<<label<<" status="<<status<<" newRequest="<<second<<'\n';
 }
+// A proven preset commit is a historical fact. A later reprepare (generation
+// change) and a target DEL change only the CURRENT ownership: the retained
+// terminal keeps its own admitted request/target/generation, ready status and
+// matched audio evidence, while fullPresetTerminal.settingsMatch follows the
+// current confirmed caches. The unchanged-JS controller contract consumes exactly
+// this shape (tests/FullPresetControllerTests.cjs, "native history shape" block).
+static void auditPresetHistoricalFact(int block,unsigned target){
+ const juce::String label=juce::String("AUDIT preset historical fact target ")+juce::String(static_cast<int>(target));
+ const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
+ PresetShapeFixture f(block,target,"binding157");
+ const unsigned other=target==0?1u:0u;
+ const auto otherBefore=f.p->inspectAudioThread(other).track;
+ expect(f.applyPreset(),"full preset admitted");
+ const auto request=f.request;
+ const auto admittedGeneration=f.generation;
+ for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ expect(!f.p->fullPresetPending()&&f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready",
+        "the preset reached its exact ready completion");
+ f.snapshot=f.snap();
+ const auto committed=f.snapshot["fullPresetTerminal"];
+ const auto committedCallback=static_cast<juce::int64>(committed["callbackSerial"]);
+ expect(static_cast<bool>(committed["present"])&&committed["status"].toString()=="ready"
+        &&static_cast<bool>(committed["audioReady"])&&committedCallback!=0,
+        "the ready completion carries its matched audio evidence");
+ // Production stopped-lifecycle reprepare: the audio generation moves, the
+ // confirmed caches and the historical completion stay.
+ f.reprepare(8000.0);
+ for(unsigned n=0;n<4000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
+ for(unsigned n=0;n<600;++n){f.pump();f.p->serviceOwnersForTest();}
+ f.snapshot=f.snap();
+ const auto preparedGeneration=static_cast<int>(f.snapshot["generation"]);
+ const auto prepared=f.snapshot["fullPresetTerminal"];
+ std::cerr<<"AUDIT preset history prepare: "<<label<<" request="<<request
+          <<" admittedGeneration="<<admittedGeneration<<" current="<<preparedGeneration
+          <<" terminalGeneration="<<static_cast<juce::int64>(prepared["generation"])
+          <<" status="<<prepared["status"].toString()
+          <<" audioReady="<<static_cast<bool>(prepared["audioReady"])
+          <<" settingsMatch="<<static_cast<bool>(prepared["settingsMatch"])<<'\n';
+ expect(preparedGeneration!=admittedGeneration,"reprepare crossed the audio generation");
+ expect(static_cast<juce::int64>(prepared["request"])==request
+        &&static_cast<int>(prepared["target"])==static_cast<int>(target)
+        &&static_cast<juce::int64>(prepared["generation"])==admittedGeneration,
+        "the retained terminal keeps its own admitted request/target/generation");
+ expect(prepared["status"].toString()=="ready"&&static_cast<bool>(prepared["audioReady"])
+        &&static_cast<juce::int64>(prepared["callbackSerial"])==committedCallback,
+        "the proven audio completion survives the generation change unchanged");
+ expect(static_cast<bool>(prepared["settingsMatch"])&&prepared["settings"].isObject(),
+        "the confirmed caches still match the adopted candidate after reprepare");
+ expect(!static_cast<bool>(f.snapshot["fullPresetPending"]),"no new preset work was submitted by prepare");
+ // A later DEL of the target moves the clear epoch and clears the current caches;
+ // the historical completion keeps its ready/audio facts and loses only the match.
+ f.generation=preparedGeneration;
+ const auto epochBefore=static_cast<juce::int64>(f.snapshot["tracks"].getArray()
+  ->getReference(static_cast<int>(target)).getProperty("clearEpoch",juce::var()));
+ expect(f.clear(target),"target DEL admitted after the proven commit");
+ for(unsigned n=0;n<20000;++n){f.pump();f.p->serviceOwnersForTest();
+  const auto t=f.p->inspectAudioThread(target).track;
+  if(t.delay==aion::DelaySettings{}&&t.reverb==aion::ReverbSettings{})break;}
+ for(unsigned n=0;n<400;++n){f.pump();f.p->serviceOwnersForTest();}
+ f.snapshot=f.snap();
+ const auto cleared=f.snapshot["fullPresetTerminal"];
+ const auto epochAfter=static_cast<juce::int64>(f.snapshot["tracks"].getArray()
+  ->getReference(static_cast<int>(target)).getProperty("clearEpoch",juce::var()));
+ std::cerr<<"AUDIT preset history clear: "<<label<<" request="<<request
+          <<" epoch="<<epochBefore<<"->"<<epochAfter
+          <<" terminalStatus="<<cleared["status"].toString()
+          <<" terminalAudioReady="<<static_cast<bool>(cleared["audioReady"])
+          <<" settingsMatch="<<static_cast<bool>(cleared["settingsMatch"])<<'\n';
+ expect(epochAfter==epochBefore+1,"the later DEL moved the target clear epoch");
+ expect(static_cast<juce::int64>(cleared["request"])==request
+        &&static_cast<juce::int64>(cleared["generation"])==admittedGeneration
+        &&cleared["status"].toString()=="ready"&&static_cast<bool>(cleared["audioReady"])
+        &&static_cast<juce::int64>(cleared["callbackSerial"])==committedCallback,
+        "a later clear does not falsify the proven historical completion");
+ expect(!static_cast<bool>(cleared["settingsMatch"]),
+        "the cleared caches no longer match the adopted candidate");
+ expect(f.p->inspectAudioThread(other).track.delay==otherBefore.delay
+        &&f.p->inspectAudioThread(other).track.reverb==otherBefore.reverb,
+        "the independent nonmember track is untouched by the history");
+}
 // A newer explicit host-state load around reprepare. The older pending preset work
 // must reach a bounded non-applied terminal and may not overwrite the loaded state.
 static void auditHostStateLoadAroundPrepare(int block,unsigned target){
@@ -2533,6 +2613,9 @@ int main(int argc,char** argv){
  if(all||only=="prepare"||only=="prep-c")auditPresetPrepareLifecycle(block,0,false,PresetPrepareCase::committedWithShape,false);
  if(all||only=="prepare"||only=="prep-c2")auditPresetPrepareLifecycle(block,19,true,PresetPrepareCase::committedWithShape,false);
  if(all||only=="prepare"||only=="prep-load")auditHostStateLoadAroundPrepare(block,0);
+ // Historical completion vs current generation/clear ownership: the shape the
+ // FULL PRESET controller consumes for its label/status lifetime.
+ if(all||only=="history"){auditPresetHistoricalFact(block,0);auditPresetHistoricalFact(block,19);}
  if(all||only=="evidence"||only=="ev-ready")
   auditSnapshotEvidenceCoherence(block,0,19,FirstPresetTerminal::ready,false);
  if(all||only=="evidence"||only=="ev-generation")

@@ -1334,8 +1334,12 @@ Repair:
 - Factory label. The label stores only the request/target/generation identity. It
   is displayed only while the terminal identity matches and the native
   `settingsMatch`/adopted baseline agree with the current snapshot; a manual/MIDI
-  edit, clear, newer request or missing baseline clears it. The label can reappear
-  if the current settings are restored to the adopted candidate.
+  edit, clear, newer request or missing baseline clears it. Invalidation is
+  conservative: once any fact stops matching the stored label is deleted and it
+  does not reappear when identical settings are restored; the user must select the
+  preset again. (The original delivery note that a label could reappear was wrong
+  for the implemented policy; the corrected policy and its own generation/clear
+  ownership are described in the next section.)
 - Ordered command path. The selector now enqueues exactly one
   `{action:'fullPreset'}` item through the existing `AionCommandQueue` instead of
   calling `rpc` directly. Older scoped edits run first, the preset admits before
@@ -1376,3 +1380,72 @@ is synthetic-audio WebView2, not physical hardware; Linux has no GUI/WebView2 ru
 the label baseline is a native snapshot value, not a second frontend compiler;
 three Machine presets remain unavailable, Harmony deferred and unrelated dirty
 files untouched.
+
+## D2b2 historical completion vs current full-preset lifetime — 2 December 2026
+
+The retained controller regression reproduced two lifecycle defects:
+
+- A clear observed before the model's FIRST render of an exact ready terminal
+  fabricated a no-audio `cancelled` outcome. `classify()` checked the current clear
+  epoch before the request's own terminal, so a request that provably reached
+  audio was reported as if it never did.
+- A completed factory label outlived its audio generation. `label()` compared the
+  terminal generation to the label but never the CURRENT snapshot generation or
+  the label's own clear epoch, so a reprepare left `Voice (Lead)` selected.
+
+Root causes:
+
+- `classify()` treated current generation/clear ownership as if it decided a
+  request's historical outcome. The exact terminal of an admitted request
+  (`request` + `target` + admitted `generation`) is evidence of what happened; a
+  later clear/reprepare only decides whether the intent still describes the
+  current target.
+- The label record carried `request/target/generation` only, so it had no clear
+  epoch of its own. The latest intent's epoch could stand in for an older label.
+
+Repair (`resources/native/signal-chain.js`, presentation only):
+
+- `ownership(intent, snapshot)` reports the current `generation`/`clearEpoch`
+  state of the admitted target (`current`, `cleared`, `reconfigured`,
+  `unavailable`). It never changes a terminal.
+- `classify()` matches the request's own terminal FIRST and returns its historical
+  `status/accepted/audioReady/requestId`, annotated with `currentValid` and
+  `lifecycle` so the UI can say "ready — loop cleared since this commit" without
+  implying the commit did not happen. An acknowledged request with no matching
+  terminal still reports an honest `stale`/`cancelled`; a foreign
+  request/target/generation is never borrowed.
+- An unacknowledged request (`requestId 0`) is not finalized by a clear or
+  reprepare: it stays open (`unconfirmed`) for its own exact late terminal, then
+  installs its id normally. Previously the early clear permanently finished it as
+  a local cancellation.
+- Label identity now includes its own `generation` and `clearEpoch`; `label()`
+  requires both plus the terminal identity and the native `settingsMatch`. Any
+  mismatch deletes the label permanently (conservative policy).
+- `selectValue()` shows a pending request's name only while its target ownership
+  is still current. The status span adds the lifecycle note for a historical ready
+  completion; a settings edit with intact ownership still shows nothing.
+
+Native evidence: `auditPresetHistoricalFact` (targets 0/19, 64/128) applies a
+preset, reprepares the same graph (current generation advances, the retained
+terminal keeps its admitted generation, `settingsMatch` stays true), then DELs the
+target (clear epoch +1, `settingsMatch=false`) and asserts the terminal keeps
+`ready`/`audioReady`/callback. The controller contract consumes exactly that
+snapshot shape.
+
+Verification at this checkpoint (Windows Release): retained `js_full_preset_controller`
+(default plus the `audit-history`/`audit-generation` selectors) passes; the
+replaced older expectation now asserts the truthful ready/audio outcome with a
+cleared current label plus the retained pending-clear cancellation coverage;
+`full_preset_processor_64/128` pass with the new native case; actual
+`TestFullPresetUi.ps1` passes at 64 and 128 with a proven commit followed by a real
+pointer DEL on targets 0/19 (historical status kept, label/name cleared, no
+replay). The WebView2 fixture's held-first-observation ordering is covered by the
+controller/native regressions instead: the page's ordered queue requires a fresh
+audio snapshot before it dispatches a clear, so a held poll cannot carry the DEL.
+The fixture also retries its first readiness probe over WebView2's initial
+navigation (a dropped CDP reply, not a product assertion) and reports CDP timeouts
+with the failing expression.
+
+Limits: synthetic-audio WebView2, not physical hardware; Linux has no GUI/WebView2
+run; three Machine presets remain unavailable; Harmony deferred; no PCM-parity
+claim.
