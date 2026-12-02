@@ -1639,3 +1639,98 @@ Remaining specific work (not claimed complete):
   hardware, DAW hosts, listening and release packaging.
 - The bounded `.afx` file-defined effect registry/runtime (separate owner
   requirement) and the deferred Harmony research.
+
+## D2b3 connected factory target-audio acceptance — 2 December 2026
+
+Inventory of the evidence that already existed before this slice, and why it did
+not close this gap:
+
+- `loop_fx_transaction_contract_64/128` and the D1 owner/Processor suites prove
+  generic transaction receipts, exact settings, nonmember isolation and some
+  nonzero stereo PCM, but not every factory recipe through its target.
+- The individual effect suites (EQ, compressor, drives, Delay, Reverb, Dusk,
+  ZigZ, Griz, Arp) prove their own kernels and command paths with their own
+  fixtures, not the complete public FULL PRESET -> target rendering.
+- `FullPresetProcessorTests` proves catalog compilation, receipts, state,
+  lifecycle, naming and settings identity; its audio buffers are effectively
+  cleared input, so settings equality is the primary evidence there.
+- The FULL PRESET UI/CLI suite proves metadata, interaction and adoption, not
+  rendered target sound.
+
+Predeclared acceptance matrix for `tests/FullPresetAudioTests.cpp` (registered as
+`full_preset_audio_64` and `full_preset_audio_128`):
+
+- 18 available factory recipes x targets 0 and 19 x blocks 64/128, fixture sample
+  rate 8000 Hz. The three Machine entries and Harmony are excluded/unavailable.
+- Fixture: one nonzero, distinct stereo clip per side, captured and finalized
+  through the public production loop path (`loop record`/`finish`), plus
+  `Init / Clean` as the dry sanity case.
+- Side A: public `fullPreset/apply` on the target. Side B: the equivalent native
+  manual controls via the public per-effect commands (chain/EQ/compressor/drives/
+  Delay/Reverb/Dusk/ZigZ/Griz/Arp). Both sides start from identical construction,
+  BPM, seed and voicing; the BPM is set explicitly through the public parameter.
+- Expected settings oracle: a test-local mapper parses the unchanged original
+  `rawJson` embedded in `FullPresetCatalogData.inc` (the same data the unchanged-JS
+  reference verifies) and maps its active flags/effective fields to native units
+  using the public control descriptors. It does NOT call `compileFullPreset` and
+  does NOT copy the candidate/get snapshot. This proves native manual equivalence,
+  not original-browser PCM parity.
+- Alignment: both processors are driven in lockstep for every callback from
+  construction through playback, so their sample clocks and DSP histories have
+  equal length; settings are settled by actual snapshot/owner readiness flags,
+  not wall-clock sleeps or post-hoc shifts. Playback starts on the same callback
+  for both. Production randomness (Arp seed) is preserved rather than replaced.
+- Audio acceptance: master nonzero (1.0), input monitoring and metronome/click
+  excluded. Render a fixed 8192-sample window; require nonzero peak/RMS for every
+  recipe and compare stereo PCM between A and B at the deterministic paired limit
+  `abs(a-b) <= 1e-6 * max(1, abs(a), abs(b))`. Any genuinely nondeterministic
+  effect must be predeclared here before measuring; none is assumed.
+- Settings/state acceptance: both sides' actual audio `LoopView` must equal the
+  oracle exactly (all FX banks plus compiled Arp render settings); stored PCM
+  length/waveform identity, undo/redo counts and transport position must match
+  between A and B and be nonzero.
+- Small connected transition selection (representative prepared/tail effects):
+  preset applied to an already playing target, a newer manual target edit after
+  adoption, cancellation/failure before commit, and an independent playing
+  nonmember kept unchanged. Reuse the existing OOM/STOP/prepare/tempo suites for
+  the broader ownership matrix.
+- Limits: connected native audio only; no browser sound identity, physical
+  listening, all-21 availability, hardware, DAW or Linux GUI claim.
+
+Implementation notes for the fixture:
+
+- The oracle starts from the target's pre-apply audio `LoopView` and overlays only
+  the recipe's active effects, so values of disabled effects keep the real native
+  initial state instead of an unrelated constructed default. Comparison is
+  effective-state: chain, every enabled flag, and the values/engine/room of
+  enabled effects (disabled-effect implementation values are bypassed and are not
+  defined by a recipe).
+- Both processors are driven in lockstep for every callback, so clocks and DSP
+  history length are equal. After both settings settle, a production same-rate
+  `prepareToPlay` (which keeps the captured clips because capacity is unchanged)
+  re-adopts each side's confirmed settings from a reset timeline. Per-instance
+  effect histories (delay ring/pan LFO, reverb convolution tail, granular
+  positions, Arp timeline) are then restarted with the SAME production
+  disable/enable pair on both sides, and ZigZ's live Phase restart is applied
+  identically, giving both engines the same zero-input state at the same frame.
+  Settings are re-asserted after alignment. No product DSP, fade, pool or stack
+  limit was changed for the test.
+- The callback watchdog wraps both `processBlock` calls; fixture vectors/files are
+  preallocated/reserved off the callback.
+
+Measured results for this checkpoint (Windows, 8 kHz fixture, targets 0/19):
+
+- 36/36 recipe-target cases at 64 and 36/36 at 128 passed; every pair was
+  bit-identical (`maxError = 0`, not merely within 1e-6).
+- Peak range 0.1131..1.0 (64) and 0.1249..1.0 (128); RMS range
+  0.0418..0.6909 (64) and 0.0416..0.6702 (128), so no silent/disconnected oracle
+  passed. `Init / Clean` is the dry sanity case.
+- Runtime 56.8 s (64) and 96.7 s (128) including the transition selection; CTest
+  `full_preset_audio_64/128` pass. The affected Windows selection (24 existing
+  gates plus the two new tests) passed 26/26 in 284 s.
+- Transition selection passed: a preset on an already playing target changes the
+  target rendering while the clip/history identity and an independently playing
+  soloed nonmember stay bit-identical; a newer chain edit keeps the historical
+  ready/audio fact, invalidates the presentation match, changes the target
+  rendering and keeps the nonmember isolated; a DEL arriving before commit yields
+  a non-ready terminal for its own request and leaves the nonmember unchanged.
