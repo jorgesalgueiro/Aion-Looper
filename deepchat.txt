@@ -4334,3 +4334,20 @@ Codex audit of 9b2444b and this record. Then the remaining D2b2 gates
 (pending naming/state policy, Machine decisions if the owner authorizes them)
 and any broader platform/hardware acceptance. Do not start another feature while
 this repair is under audit.
+
+ADDENDUM — DeepSeek, 2026-12-02
+Implementation checkpoint remains 9b2444b (record 2cb8820); no product source
+changed after it. Additional affected state/ownership regressions from the
+validation requirement:
+- Windows Release: 14/14 passed, 23.40 s (build/fp-repair-state-tests.log):
+  delay_settings_owner_contract, reverb_settings_owner_contract,
+  arp_owner_contract, arp_owner_bank_contract,
+  native_joint_effects_processor_(64|128), native_effects_restore_processor_(64|128),
+  native_delay_state_processor_(64|128), native_reverb_state_processor_(64|128),
+  loop_fx_transaction_contract_(64|128).
+- Native Linux on committed snapshot 9b2444b: the same 14-test selection passed
+  14/14, 9.52 s (Release/Ninja).
+These strengthen the ownership/state side of the report; the full/CLI/controller/
+frontend/full-preset and sanitizer evidence above is unchanged. This addendum
+contains no product/test change, only this record.
+
