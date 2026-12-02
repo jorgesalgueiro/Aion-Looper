@@ -3881,3 +3881,44 @@ native registry extension, stable IDs and the shared native ownership path.
 Current owner authorization covers publishing the existing audited commit chain
 and this scoped correction/handoff; it does not change deferred Machine/Harmony
 scope. Post-commit Linux verification and final publishing result follow below.
+
+POST-COMMIT VERIFICATION / PUBLISH RECORD — Codex, 2026-12-02
+Validated committed snapshot: 226f29113bbcc9c8aa27059287ec6dc237b5fa90.
+- tools/SetupWslWorkspace.sh completed successfully against the CLEAN native
+  /home/jorge/projects/Aion-Looper mirror and fast-forwarded to 226f291. Unrelated
+  dirty/untracked Windows work was NOT copied or staged.
+- Native Linux Release rebuilt aion_drive_processor_tests,
+  aion_full_preset_processor_tests, owner and catalog. Build log:
+  /tmp/codex-drive-harness-linux-build.log.
+- Same focused seven-test regex as the Windows audit: 7/7 PASS, 48.89s.
+  Log: /tmp/codex-drive-harness-linux-tests.log. Includes full default preset
+  64/128, both drive runs with real external CLI, owner/catalog/JS oracle.
+- Windows and Linux AionLooper_Standalone both link at this snapshot; logs:
+  build/codex-audit-windows-standalone.log and
+  /tmp/codex-audit-linux-standalone.log. No package or wrapper build generated.
+- Rebuilt Linux Debug ASan/UBSan full-preset Processor target:
+  cmake --build build/zigz-asan --target aion_full_preset_processor_tests --parallel 2
+  Build log: /tmp/codex-preset-lifetime-asan-build.log.
+  Ran the FULL unfiltered executable at 64 and 128 with
+  ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1.
+  Both exited 0 and completed every default case. Logs:
+  /tmp/codex-preset-lifetime-asan-64.log and -128.log.
+  Explicit diagnostic scan found ZERO ASan/LeakSanitizer/UBSan diagnostics,
+  JUCE Assertion lines or Leaked objects detected reports. This confirms the
+  ScopedJuceInitialiser_GUI correction fixes the earlier test-lifetime symptom
+  for these runs; no assertion/diagnostic was suppressed. It is not a hardware,
+  audio-parity or whole-product leak certificate.
+- Windows result remains 7/7 PASS, 71.33s, recorded above. The broader 74-test
+  matrix was NOT re-run after these test-only corrections; do not describe the
+  focused result as a new full-matrix pass. Both known drive schema failures are
+  now independently fixed and passed on both platforms with stronger legacy
+  evidence. No remaining failure in the executed scope.
+
+Actual changes: tests/DriveProcessorTests.cpp, tests/FullPresetProcessorTests.cpp,
+docs/FULL_PRESETS.md and this handoff only. Product implementation/schema/DSP and
+unrelated dirty/private files were left untouched. Checked queued commit paths:
+no voice.wav/output/Harmony research/third_party changes are being published.
+The owner explicitly authorized commit and push of the audited branch. Final
+verification record is committed next, then origin/main is pushed and verified.
+Latest active DeepSeek assignment remains ORIGINAL FULL PRESET SELECTOR AND EXACT
+CLI COMPLETION above. Future slices still stop for audit without automatic push.
