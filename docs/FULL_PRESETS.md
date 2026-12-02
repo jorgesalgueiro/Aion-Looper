@@ -1213,3 +1213,18 @@ audit before D2b Processor/state/name/GUI/CLI integration. Preserve the `.afx`
 effect identity/letter/descriptor extension seam. Product FULL PRESET and native
 `.afx` loading remain unimplemented; Harmony remains deferred. No new real UI,
 physical device, listening, wrapper, packaging or release claim is made.
+
+## Codex audit and test-harness correction — 2 December 2026
+
+The accepted-command-order preset save repair was reviewed at `30f20a9`.
+Fresh drive Processor binaries exposed an outdated assertion that expected MIDI
+schema 8 although the production writer exports schema 13. The replacement
+asserts schema 13, pins the historical slot boundaries, verifies every retained
+v6/v7 binding (including PC0, exact channels and the final drive slot), and checks
+that subsequently appended slots load unassigned. No product schema or ID changed.
+
+The full-preset Processor test now owns a `ScopedJuceInitialiser_GUI` for its
+entire lifetime, so its MessageManager is destroyed after the Processor fixtures.
+This repairs test lifetime setup; assertions and sanitizer diagnostics remain
+unsuppressed. Validation and the next GUI/CLI assignment are recorded in
+`deepchat.txt`; unit/fixture passes do not establish device or listening acceptance.

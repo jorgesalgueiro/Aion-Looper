@@ -47,11 +47,31 @@ int main(int argc,char** argv){
   check(static_cast<double>(state["tracks"][19]["drives"][juce::Identifier(aion::driveNames[pair[0]].data())]["values"][juce::Identifier(control.name.data())])==control.maximum,"Every MIDI control publishes the new telemetry value");
   check(static_cast<int>(state["midi"]["bindings"][static_cast<int>(aion::MidiSettings::driveBase+i)])==aion::midiBinding(2,11+i),"Learned binding persists");
  }
- // v6's 133 slots remain unchanged; v7 appends fourteen empty bindings.
- p->getStateInformation(saved);xml=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));auto* mappings=xml->getChildByName("MidiSettings");check(mappings->getIntAttribute("version")==8,"MIDI schema v8 retains v6/7 compatibility");mappings->setAttribute("version",6);
+ // Current exports retain all historical IDs. Loading v6 preserves its 133
+ // bindings exactly and initializes all subsequently appended targets empty.
+ p->getStateInformation(saved);xml=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));auto* mappings=xml->getChildByName("MidiSettings");check(mappings->getIntAttribute("version")==13,"Current MIDI schema v13 export");
+ check(aion::MidiSettings::driveBase==133&&aion::MidiSettings::delayBase==147&&aion::MidiSettings::bindingCount==179,"Stable v6/v7/current binding boundaries");
+ mappings->setAttribute("binding19",static_cast<int>(aion::midiBinding(3,0,2)));
+ mappings->setAttribute("binding33",static_cast<int>(aion::midiBinding(2,42,16)));
+ mappings->setAttribute("binding132",static_cast<int>(aion::midiBinding(2,43,7)));
+ std::array<int,aion::MidiSettings::driveBase> v6Bindings{};
+ for(unsigned i=0;i<v6Bindings.size();++i)v6Bindings[i]=mappings->getIntAttribute("binding"+juce::String(i));
+ mappings->setAttribute("version",6);
  for(unsigned i=aion::MidiSettings::driveBase;i<aion::MidiSettings::bindingCount;++i)mappings->removeAttribute("binding"+juce::String(i));juce::AudioProcessor::copyXmlToBinary(*xml,bad);p->setStateInformation(bad.getData(),static_cast<int>(bad.getSize()));
  for(unsigned n=0;n<100;++n){state=process();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+ for(unsigned i=0;i<v6Bindings.size();++i)check(static_cast<int>(state["midi"]["bindings"][static_cast<int>(i)])==v6Bindings[i],"v6 retains every legacy binding including PC0 and channel filters");
  for(unsigned i=aion::MidiSettings::driveBase;i<aion::MidiSettings::bindingCount;++i)check(static_cast<int>(state["midi"]["bindings"][static_cast<int>(i)])==0,"v6 appends unassigned drive mappings");
+ // v7 additionally owns all fourteen drive slots; preserve them, including the
+ // final slot, while all later effect families remain unassigned.
+ p->getStateInformation(saved);xml=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));mappings=xml->getChildByName("MidiSettings");
+ mappings->setAttribute("version",7);mappings->setAttribute("binding133",static_cast<int>(aion::midiBinding(2,11,1)));mappings->setAttribute("binding146",static_cast<int>(aion::midiBinding(2,24,16)));
+ std::array<int,aion::MidiSettings::delayBase> v7Bindings{};
+ for(unsigned i=0;i<v7Bindings.size();++i)v7Bindings[i]=mappings->getIntAttribute("binding"+juce::String(i));
+ for(unsigned i=aion::MidiSettings::delayBase;i<aion::MidiSettings::bindingCount;++i)mappings->removeAttribute("binding"+juce::String(i));
+ juce::AudioProcessor::copyXmlToBinary(*xml,bad);p->setStateInformation(bad.getData(),static_cast<int>(bad.getSize()));
+ for(unsigned n=0;n<100;++n){state=process();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+ for(unsigned i=0;i<v7Bindings.size();++i)check(static_cast<int>(state["midi"]["bindings"][static_cast<int>(i)])==v7Bindings[i],"v7 retains every legacy and drive binding");
+ for(unsigned i=aion::MidiSettings::delayBase;i<aion::MidiSettings::bindingCount;++i)check(static_cast<int>(state["midi"]["bindings"][static_cast<int>(i)])==0,"v7 appends unassigned later-effect mappings");
  // Shared CLI talks to this exact processor; it never creates another engine.
  const auto root=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("drive-cli-"+juce::Uuid().toString());
  {aion::LocalCommandServer server([&](const juce::var& r){return p->request({r});},root);check(server.ready(),"CLI mailbox");juce::ChildProcess child;juce::StringArray args{AION_CLI_PYTHON,AION_DRIVE_CLI_TEST,root.getFullPathName(),server.id()};check(child.start(args),"External CLI starts");

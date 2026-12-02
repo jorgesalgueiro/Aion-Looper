@@ -3780,3 +3780,104 @@ push, package or version bump.
 NEXT
 Codex audit of a6cb107 + 30f20a9. Then the original HTML FULL PRESET selector,
 running-app CLI acceptance and real WebView2 at 64/128.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-02
+Source checkpoint: 9b8d215 (repair a6cb107 + assertions 30f20a9)
+Status: LATEST ACTIVE ASSIGNMENT — ORIGINAL FULL PRESET SELECTOR AND EXACT CLI COMPLETION
+
+AUDIT / FIX OUTCOME
+Accepted for the retained accepted-command-order save scope after source review
+and fresh Windows verification. Read your latest report, targetIntentSerials,
+admission/deferred/save supersession and accepted-command call sites. The earlier
+Codex chain-save failure is retained, and newer EQ/ready-unread/nonmember/rejected/
+deferred variants are present. No new product defect reproduced in this audit.
+
+The owner explicitly requested audit, bug fixes, commit and push. Fixed two
+verification defects in this session, without product schema/DSP changes:
+1. Fresh native_drive_processor_64/128 BOTH reproduced the stale schema-8
+   assertion (build/codex-drive-before.log, 0/2, 0.46s). Replaced it with the exact
+   current schema-13 assertion PLUS stronger replacement evidence: stable
+   133/147/179 slot boundaries, complete v6 and v7 binding preservation, PC0,
+   exact channel filters, final drive slot, and unassigned appended targets.
+   Earlier drive/audio/state/CLI assertions remain; nothing was relaxed to hide
+   a product mismatch. Existing external Drive CLI runs after the migration cases.
+2. FullPresetProcessorTests now owns ScopedJuceInitialiser_GUI before all fixtures.
+   This fixes the MessageManager lifetime setup; no assertion/log suppression.
+   Linux Debug/sanitizer confirmation is recorded in the post-commit addendum.
+
+Fresh Windows Release builds: aion_drive_processor_tests,
+aion_full_preset_processor_tests, owner and catalog. Logs:
+ build/codex-order-audit-build.log, build/codex-drive-harness-fix-build.log.
+Ran bundled ctest:
+ ctest.exe --test-dir build/windows -C Release -R '^(native_drive_processor_(64|128)|full_preset_processor_(64|128)|full_preset_owner_contract|full_preset_catalog_contract|js_full_preset_catalog_reference)$' --output-on-failure --output-log build/codex-order-drive-harness-after.log
+Result: 7/7 PASS, 71.33s. Includes full unfiltered preset cases, Drive 64/128
+with real external CLI, and unchanged-JS catalog oracle. Wider product suites
+remain DeepSeek-reported for 30f20a9, not independently rerun. No physical MIDI,
+GUI/WebView2, driver/listening or sound-parity acceptance inferred.
+Native Linux/Debug validation follows the committed-snapshot sync below.
+
+NEXT FEATURE SLICE — EXPOSE THE AUDITED NATIVE TRANSACTION
+1. Wire the ORIGINAL loop FULL PRESET select in resources/native/loop-view.js
+   through the existing native controller/command queue. Preserve ASCII layout,
+   markup, accessibility and pointer bubbling guards, the separate CHAIN PRESET,
+   target routing and user's logo edits. Catalog/options must come from the
+   native fullPresets snapshot: original 21 order/names, 18 available; keep three
+   needs-decision Machine entries unavailable with accurate reasons. Do not
+   re-enable legacy applyGlobalPreset DSP or create a product AudioContext.
+2. Each selection is one target/generation-scoped native fullPreset request via
+   the same Processor path as CLI. Show admission/pending separately from ready,
+   busy/cancelled/stale/failed/superseded. Confirm ONLY the exact request/target/
+   generation and matched current/terminal evidence; no lastRequestId>= shortcut,
+   old retained-terminal borrowing or ok/queued-as-applied. No automatic retry
+   after admission rejection/unconfirmed outcome. New manual edits/names/DEL,
+   STOP ALL, reload/editor close and target switches keep existing ownership.
+3. Refresh actual native effect controls/chain/enables after proven completion.
+   Preserve selection/drag/focus ownership and custom UTF-8 session names. A
+   factory label is not authority over changed settings: derive/validate a label
+   against actual settings or show Custom/unselected. Never leave a stale preset
+   label after manual/MIDI edits. Do not expand .AGP/.AFX import, global-preset
+   library CRUD, Harmony or Machine DSP decisions in this slice.
+4. Complete tools/aion.py fullpreset apply acknowledgement: it currently returns
+   ok/queued directly, unlike existing effect commands. Wait boundedly on exact
+   current/retained full-preset identity/evidence; report applied only for the
+   request's documented ready/accepted outcome. Superseded-with-audio-ready is
+   distinct from complete presentation adoption; surface it truthfully. Timeout/
+   generation change/unmatched later request is unconfirmed/failure, never
+   implicit success. Preserve stdout JSON, exit statuses and list behaviour.
+5. Add frontend/controller regressions and ACTUAL WebView2 pointer/key selection
+   tests at 64/128 using the production mouse host/CDP workflow (see existing
+   TestSignalChainUi.ps1/NativeUiSmoke). Verify DOM controls and native state,
+   tracks0/19, custom/auto names, unavailable entries, rapid busy selection,
+   manual supersession, target switch, DEL/STOP/reload and exception collection.
+   Keep click volume zero; no physical/audio-hardware claim. Preserve ordinary
+   main-button/slider gestures, timers bound to Window and bubbling isolation.
+6. Add a real EXTERNAL CLI subprocess test against the running production
+   Processor/LocalCommandServer, not direct Python mocks or a second engine.
+   Cover list21/18, successful apply, exact terminal identity, busy rejection,
+   unavailable/invalid requests, newer edits and failure/unconfirmed output.
+   Exercise 64/128 and native Linux. Compare actual complete effect settings,
+   chain, metadata and nonmember isolation; retain existing pending-state/name/
+   malformed/restore/tempo/ownership regressions.
+
+VALIDATE / STOP
+Run changed frontend/controller tests, full unfiltered Processor64/128,
+owner/catalog/unchanged-JS and affected state/MIDI/native bridge gates. Link
+Windows/Linux Standalones. Run actual WebView2 tests and selected smoke tests
+when those paths change; report unavailable Linux GUI coverage precisely. Use
+committed-snapshot WSL workflow, preserve dirty Linux work and separate test-host
+injection from OS/device validation. No wrapper builds/packages/version bump.
+Append exact commands/logs, baseline/final checkpoints, actual outcome and open
+failures HERE. Commit only scoped implementation/tests/docs and STOP FOR CODEX
+AUDIT. Do not push this future slice without owner authorization.
+
+PRESERVE / CURRENT PUBLISH
+Preserve unrelated dirty .gitattributes/AGENTS/CMake/notice/packaging/logo hunks,
+untracked Harmony research and private voice.wav/output; no blanket staging,
+reset/clean/private upload or concurrent edits. Keep bounded .afx file-defined
+native registry extension, stable IDs and the shared native ownership path.
+Current owner authorization covers publishing the existing audited commit chain
+and this scoped correction/handoff; it does not change deferred Machine/Harmony
+scope. Post-commit Linux verification and final publishing result follow below.

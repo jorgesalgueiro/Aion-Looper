@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "plugin/Processor.h"
+#include <juce_gui_extra/juce_gui_extra.h>
 #include <cstdlib>
 #include <iostream>
 static void check(bool ok,const char* why){if(!ok){std::cerr<<why<<'\n';std::exit(1);}}
@@ -2401,6 +2402,7 @@ static void auditDeferredIntentSuperseded(int block,unsigned target){
  std::cerr<<"AUDIT deferred-intent supersession: target="<<target<<" droppedByTarget=1 keptByNonmember=1\n";
 }
 int main(int argc,char** argv){
+ juce::ScopedJuceInitialiser_GUI gui;
  // argv[2] is an optional diagnostic case filter. CTest registers only the
  // unfiltered default path, so the registered 64/128 tests always run every case.
  const int block=argc>1?std::atoi(argv[1]):64;
