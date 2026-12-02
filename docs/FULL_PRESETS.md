@@ -1272,8 +1272,8 @@ Verification at this checkpoint (Windows Release):
 
 - `full_preset_processor_(64|128)`, owner/catalog contracts and the unchanged-JS
   catalog reference pass; the new `js_full_preset_controller` contract and
-  `native_frontend_commands` pass; focused selection 9/9, 75.92 s
-  (`build/fp-ui-focused-windows.log`).
+  `native_frontend_commands` pass; focused selection 9/9, 76.76 s
+  (`build/fp-ui-focused-windows-final.log`).
 - New `full_preset_cli_(64|128)`: a real external `tools/aion.py` subprocess against
   the production Processor's `LocalCommandServer` covers list 21/18,
   exact completion identity, deterministic busy rejection while one request stays
