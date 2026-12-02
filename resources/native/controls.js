@@ -64,21 +64,29 @@
             Object.assign(this,{ready,run,notify,now,limit});
             this.items=[]; this.active=false; this.closed=false;
         }
-        enqueue(resolve, {key=null, stop=false, track=null, clearTrack=false, metadata=false, barrier=false}={}) {
-            if(this.closed)return;
-            if(clearTrack&&(!Number.isInteger(track)||track<0)){this.notify('Track clear requires a valid track.');return;}
+        enqueue(resolve, {key=null, stop=false, track=null, clearTrack=false, metadata=false, barrier=false, abandon=null}={}) {
+            const drop=(item,reason)=>{if(item&&item.abandon)try{item.abandon(reason);}catch{}};
+            if(this.closed){if(abandon)try{abandon('closed');}catch{}return;}
+            if(clearTrack&&(!Number.isInteger(track)||track<0)){if(abandon)try{abandon('invalid-track');}catch{}this.notify('Track clear requires a valid track.');return;}
             if(stop){
                 // Panic cancels performance work; committed/user-entered labels are metadata.
+                for(const item of this.items)if(!item.metadata)drop(item,'stopped');
                 this.items=this.items.filter(item=>item.metadata);
                 if(this.items.length>=this.limit){
                     this.items=this.items.slice(0,Math.max(0,this.limit-1));
                     this.notify('Pending name edit cancelled to reserve room for STOP ALL.');
                 }
             }
-            else if(clearTrack)this.items=this.items.filter(item=>item.track!==track);
-            if(key)this.items=this.items.filter(item=>item.key!==key);
-            if(this.items.length>=this.limit){this.notify('Too many pending actions; wait for audio processing.');return;}
-            const item={resolve,key,stop,track,clearTrack,metadata,barrier,deadline:this.now()+3000};
+            else if(clearTrack){
+                for(const item of this.items)if(item.track===track)drop(item,'cleared');
+                this.items=this.items.filter(item=>item.track!==track);
+            }
+            if(key){
+                for(const item of this.items)if(item.key===key)drop(item,'replaced');
+                this.items=this.items.filter(item=>item.key!==key);
+            }
+            if(this.items.length>=this.limit){if(abandon)try{abandon('queue-full');}catch{}this.notify('Too many pending actions; wait for audio processing.');return;}
+            const item={resolve,key,stop,track,clearTrack,metadata,barrier,abandon,deadline:this.now()+3000};
             if(stop)this.items.unshift(item);
             else if(clearTrack||barrier||metadata){
                 // Labels bypass audio waits, but stay after panic/clears and prior labels.
@@ -94,7 +102,7 @@
             try {
                 while(!this.closed && this.ready() && this.items.length) {
                     const item=this.items.shift();
-                    if(!item.stop && this.now()>item.deadline){this.notify('Pending action expired before audio resumed.');continue;}
+                    if(!item.stop && this.now()>item.deadline){if(item.abandon)try{item.abandon('expired');}catch{}this.notify('Pending action expired before audio resumed.');continue;}
                     try {
                         const command=item.resolve();
                         if(command===window.AionCommandQueue.wait){this.items.unshift(item);break;}
@@ -104,7 +112,7 @@
                 }
             } finally {this.active=false;}
         }
-        reset() {this.items=[];}
+        reset() {for(const item of this.items)if(item.abandon)try{item.abandon('reset');}catch{}this.items=[];}
         close() {this.closed=true;this.reset();}
     };
     // A momentary gesture remains cancellable after its start resolver is queued.

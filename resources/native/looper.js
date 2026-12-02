@@ -141,6 +141,7 @@
                 if(c.action==='griz')return sendGriz(c.track,c.griz);
                 if(c.action==='signalChain')return sendChain(c.track,c.order);
                 if(c.action==='signalChainPreset')return sendChainPreset(c.track,c.preset,c.intent);
+                if(c.action==='fullPreset')return sendFullPreset(c);
                 if(c.action==='exportLoop'){
                     const reply=await rpc({operation:'exportLoop',track:c.track,generation:c.generation,waveformId:c.waveformId,filename:c.filename});
                     if(!reply.ok&&!reply.exportBusy)throw Error(reply.error||'WAV export unavailable');
@@ -214,7 +215,8 @@
             enqueuePreset:(track,preset,intent)=>scheduler.enqueue(()=>({action:'signalChainPreset',track,preset,intent}),{track})});
         // Original loop FULL PRESET selector: one native request per selection and
         // exact per-request pending/terminal reporting. No WebAudio/DSP here.
-        const fullPreset=window.AionFullPresetUI({rpc,current:()=>snapshot,select:id=>equalizer.select(id),notify:message=>notify(message)});
+        const fullPreset=window.AionFullPresetUI({rpc,current:()=>snapshot,select:id=>equalizer.select(id),notify:message=>notify(message),
+            enqueue:(resolve,options)=>scheduler.enqueue(resolve,options)});
         async function sendChain(track,order){
             if(!enabled())return;
             error='';const generation=snapshot.generation;
@@ -231,6 +233,18 @@
             if(!reply.ok)throw Error(reply.error||'Chain preset rejected');
             await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,resolve,reject,deadline:Date.now()+4000};});
             } finally {signalChain.presetSettled(intent);}
+        }
+        async function sendFullPreset(command){
+            // Ordered by AionCommandQueue with the other scoped edits: older queued
+            // work runs first, DEL/STOP/queue limits retire an unsent selection, and
+            // exactly one native request is sent for this intent.
+            if(fullPreset.model.current(command.track)!==command.intent)return;
+            error='';
+            try {
+                const reply=await rpc({operation:'fullPreset',action:'apply',track:command.track,name:command.name,generation:command.generation});
+                if(!reply.ok){fullPreset.model.fail(command.intent,reply.error||'Full preset command was rejected');notify(reply.error||'Full preset command was rejected');return;}
+                fullPreset.model.setRequest(command.intent,reply.requestId);
+            } catch(e) {fullPreset.model.fail(command.intent,e.message);notify(e.message);}
         }
         async function sendDelay(track,settings){
             delay.commandStarted(settings);

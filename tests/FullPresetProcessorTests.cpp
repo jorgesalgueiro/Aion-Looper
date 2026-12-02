@@ -2401,6 +2401,39 @@ static void auditDeferredIntentSuperseded(int block,unsigned target){
  expect(f.p->fullPresetAccepted()&&f.p->fullPresetStatusText()=="ready","the retained record completes ready");
  std::cerr<<"AUDIT deferred-intent supersession: target="<<target<<" droppedByTarget=1 keptByNonmember=1\n";
 }
+static void auditPresetSettingsIdentity(int block,unsigned target){
+ // The terminal publishes an authoritative current-settings match against the
+ // exact candidate the ready completion adopted. A manual edit invalidates the
+ // match while keeping the historical ready/audio fact; a new preset becomes the
+ // next authoritative candidate.
+ auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
+ juce::AudioBuffer<float> audio(2,block);audio.clear();juce::MidiBuffer midi;
+ p->processBlock(audio,midi);p->serviceOwnersForTest();
+ const auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+ auto state=snap();const int generation=static_cast<int>(state["generation"]);
+ const auto apply=[&](const char* name){auto r=juce::JSON::parse(R"({"operation":"fullPreset","action":"apply"})");
+  auto* object=r.getDynamicObject();object->setProperty("track",static_cast<int>(target));object->setProperty("name",juce::String(name));
+  object->setProperty("generation",generation);return p->request({r});};
+ const auto settle=[&]{for(unsigned n=0;n<40000&&p->fullPresetPending();++n){p->processBlock(audio,midi);p->serviceOwnersForTest();}};
+ check(static_cast<bool>(apply("Voice (Lead)")["ok"]),"settings identity admission");
+ settle();state=snap();auto terminal=state["fullPresetTerminal"];
+ check(terminal["status"].toString()=="ready"&&static_cast<bool>(terminal["settingsMatch"]),"a ready completion proves the current settings match");
+ check(terminal["settings"]["signalChain"].toString()==state["tracks"][static_cast<int>(target)]["signalChain"].toString(),"the adopted chain is the settings baseline");
+ // Production manual chain command; the terminal stays ready but the match fails.
+ check(AionJointEffectsProcessorTestAccess::newerChain(*p,generation,target),"manual chain edit accepted");
+ p->processBlock(audio,midi);p->serviceOwnersForTest();state=snap();terminal=state["fullPresetTerminal"];
+ check(terminal["status"].toString()=="ready"&&static_cast<bool>(terminal["audioReady"]),"the historical ready/audio fact survives the edit");
+ check(!static_cast<bool>(terminal["settingsMatch"]),"newer manual settings invalidate the match");
+ check(!terminal.hasProperty("settings"),"no adopted baseline is published while the match fails");
+ // Reopen the target's readiness fence, then a new preset is the new baseline.
+ for(unsigned n=0;n<4000&&!AionJointEffectsProcessorTestAccess::targetReady(*p,target);++n){p->processBlock(audio,midi);p->serviceOwnersForTest();}
+ check(AionJointEffectsProcessorTestAccess::targetReady(*p,target),"target readiness reopened for the next preset");
+ check(static_cast<bool>(apply("Ambient Pad")["ok"]),"second settings identity admission");
+ settle();state=snap();terminal=state["fullPresetTerminal"];
+ check(terminal["status"].toString()=="ready"&&static_cast<bool>(terminal["settingsMatch"]),"the new ready completion proves the new settings");
+ check(terminal["settings"]["signalChain"].toString()==state["tracks"][static_cast<int>(target)]["signalChain"].toString(),"the new adopted chain is the baseline");
+ std::cerr<<"AUDIT preset settings identity: target="<<target<<" matched="<<static_cast<bool>(terminal["settingsMatch"])<<'\n';
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  // argv[2] is an optional diagnostic case filter. CTest registers only the
@@ -2551,5 +2584,6 @@ int main(int argc,char** argv){
  if(all||only=="order"){auditPendingSavePreservedControls(block,0);auditPendingSavePreservedControls(block,19);}
  if(all||only=="order"){auditCommittedPresetThenNewerChainSave(block,0);auditCommittedPresetThenNewerChainSave(block,19);}
  if(all||only=="order"){auditDeferredIntentSuperseded(block,0);auditDeferredIntentSuperseded(block,19);}
+ if(all||only=="identity"){auditPresetSettingsIdentity(block,0);auditPresetSettingsIdentity(block,19);}
  std::cout<<"PASS production Processor full-preset owner: first/zero-delay/immediate-busy/settled commands, snapshot, needs-decision rejection, newer member edits after the audio-ready commit and the STOP/MIDI-Stop/panic lifecycle\n";
 }

@@ -1296,3 +1296,83 @@ PCM-parity acceptance follows. `docs/MIGRATION_CURRENT.md` still carries an
 unrelated owner working-tree hunk and was not edited. Three Machine presets remain
 unavailable; Harmony stays deferred; the bounded `.afx` file-defined
 letter/control/native-DSP requirement is untouched.
+
+## D2b2 FULL PRESET label proof and admission lifetime repair — 2 December 2026
+
+The retained controller regression reproduced two interleavings at 64/128:
+a historical ready terminal certified newer manual settings as the factory preset
+when the first render already saw the changed snapshot, and an unacknowledged
+admission that observed a native pending poll was finished as `unconfirmed`, so
+its later exact reply/terminal could never confirm it.
+
+Root causes:
+
+- `finish()` captured `signature(current snapshot)` as the factory baseline. A
+  terminal proves past adoption, not that today's settings still equal the preset.
+- `classify()` treated any pending transaction as "another request" while
+  `requestId` was still 0 (the admission promise was in flight), and `render()`
+  finished that unconfirmed outcome permanently. `setRequest()` then only wrote the
+  id and could not reopen the stored terminal.
+
+Repair:
+
+- Native completion identity. `FullPresetCompletion` retains the exact
+  `LoopFxSettings`/`ArpOwnedSettings` candidate only for an accepted ready
+  completion. The snapshot publishes `fullPresetTerminal.settingsMatch` from an
+  authoritative comparison of the current confirmed caches against that candidate,
+  and `settings` (the adopted settings object, in the same shape as a track
+  snapshot) only while the match holds. A historical terminal therefore keeps its
+  exact `ready`/`audioReady`/callback facts, but a changed manual or MIDI setting
+  makes the current label unverifiable. A missing/invalid baseline never matches.
+- Controller lifetime. `requestId==0` is `submitting/queued`, not another
+  request's outcome; an early/foreign pending or retained terminal cannot finalize
+  it. `setRequest()` guards done/failed intents, clears a submitting timeout and
+  extends one bounded confirmation window. Unconfirmed outcomes are no longer
+  finished by `render()`; a later exact terminal can still confirm them. A new
+  target/generation/clear still terminates the intent explicitly. `abandon()`
+  records a local cancellation when the ordered queue retires an unsent gesture.
+- Factory label. The label stores only the request/target/generation identity. It
+  is displayed only while the terminal identity matches and the native
+  `settingsMatch`/adopted baseline agree with the current snapshot; a manual/MIDI
+  edit, clear, newer request or missing baseline clears it. The label can reappear
+  if the current settings are restored to the adopted candidate.
+- Ordered command path. The selector now enqueues exactly one
+  `{action:'fullPreset'}` item through the existing `AionCommandQueue` instead of
+  calling `rpc` directly. Older scoped edits run first, the preset admits before
+  later work, and `clearTrack`/`stop`/queue-limit/expiry/reset retire an unsent
+  selection through the new bounded `abandon` hook. One selection still produces
+  one native request; no automatic retry is added.
+
+Verification at this checkpoint (Windows Release):
+
+- The retained 28-line audit regression (two diagnostic selectors and the default
+  CTest) passes unchanged: delayed-label is empty, delayed admission reply reaches
+  `status:'ready'` with its own request id.
+- Extended `js_full_preset_controller`: first observation after chain/EQ/MIDI
+  edit, newer same/different target, delayed rejection, timeout then exact late
+  completion, historical ready fact vs current clear, local abandon, and production
+  `AionCommandQueue` FIFO/held/DEL/STOP/queue-full/expiry behavior.
+- `full_preset_processor_(64|128)` pass with the new `identity` case at targets
+  0/19: ready match, manual chain invalidates the match while the historical fact
+  survives, and a new preset becomes the new baseline.
+- Focused Windows selection 9/9, 73.98 s (`build/fp-repair-focused-windows.log`);
+  real external CLI 64/128 pass; `native_frontend_commands` passes.
+- Actual WebView2 `TestFullPresetUi.ps1` passes at 64 and 128 with: ordered
+  admission/ready, native-settings label proof, a held UI snapshot whose first
+  terminal observation is after a real manual chain edit (no false label), a held
+  fullPreset bridge completion (UI stays submitting/queued, refuses a second
+  request, then confirms its own terminal), a held older chain edit ahead of the
+  newer preset (invoke order `signalChain` then `fullPreset`, final chain from the
+  preset), and DEL/STOP retiring a queued preset with no native request. These
+  transport holds are controlled test seams over real native requests; no audio is
+  delayed, no fade shortened and no DOM/native state is faked.
+- `TestSignalChainUi.ps1` at 64 and `NativeUiSmoke.cjs` against the Standalone
+  pass after the shared signal-chain/controls/looper changes. Windows Standalone
+  links.
+
+Native Linux, sanitizer and Standalone verification for the committed snapshot is
+recorded in `deepchat.txt` with exact commands/logs. Limits: the WebView2 fixture
+is synthetic-audio WebView2, not physical hardware; Linux has no GUI/WebView2 run;
+the label baseline is a native snapshot value, not a second frontend compiler;
+three Machine presets remain unavailable, Harmony deferred and unrelated dirty
+files untouched.

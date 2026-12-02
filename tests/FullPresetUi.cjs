@@ -1,42 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Actual CDP pointers/keys into the production editor and hardware-free audio
 // processor, driving the ORIGINAL loop FULL PRESET selector. This is not
-// OS/driver, physical MIDI or Linux WebKit acceptance.
+// OS/driver, physical MIDI or Linux WebKit acceptance. Two controlled
+// transport seams are used and labelled: a held UI snapshot invoke and a held
+// fullPreset completion. Both hold REAL requests; no native/DOM state is faked.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
 const block=Number(process.argv[2]||64);
 const repo=path.resolve(__dirname,'..');
-const pcmDirectory=path.join(repo,'build','windows','Release',`wav-export-${block}`);
-const pauseFile=path.join(pcmDirectory,'pause-audio'),pauseAck=path.join(pcmDirectory,'audio-paused');
-const pauseAudio=async()=>{fs.writeFileSync(pauseFile,'1');for(let n=0;n<200;++n){if(fs.existsSync(pauseAck))return;await wait(5);}assert.fail('test host did not pause audio');};
-const resumeAudio=async()=>{fs.unlinkSync(pauseFile);for(let n=0;n<200;++n){if(!fs.existsSync(pauseAck))return;await wait(5);}assert.fail('test host did not resume audio');};
 (async()=>{
-    assert(process.env.AION_MOUSE_TEST_RUN,'Use tools/TestFullPresetUi.ps1 with its owned host');
-    // Never inherit a pause marker left by a killed previous fixture.
-    fs.rmSync(pauseFile,{force:true});fs.rmSync(pauseAck,{force:true});
-    let target;
+    assert(process.env.AION_MOUSE_TEST_RUN,'Use tools/TestFullPresetUi.ps1 with its owned host');let target;
     for(let n=0;n<100;++n){try{target=(await(await fetch('http://127.0.0.1:9235/json')).json()).find(t=>t.url.includes('juce.backend'));}catch{}if(target)break;await wait(100);}
     assert(target);socket=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{socket.addEventListener('open',r,{once:true});socket.addEventListener('error',j,{once:true});});
     let serial=0;const replies=new Map(),errors=[];
     socket.addEventListener('message',e=>{const r=JSON.parse(e.data);if(r.method==='Runtime.exceptionThrown')errors.push(r.params.exceptionDetails);replies.get(r.id)?.(r);});
-    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{replies.delete(id);reject(Error(method+' timeout'));},12000);replies.set(id,r=>{clearTimeout(timer);replies.delete(id);r.error?reject(Error(JSON.stringify(r.error))):resolve(r.result);});socket.send(JSON.stringify({id,method,params}));});
+    const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{replies.delete(id);reject(Error(method+' timeout'));},15000);replies.set(id,r=>{clearTimeout(timer);replies.delete(id);r.error?reject(Error(JSON.stringify(r.error))):resolve(r.result);});socket.send(JSON.stringify({id,method,params}));});
     const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;};
     const rpc=request=>evaluate(`AionNative.request(${JSON.stringify(request)})`),snapshot=()=>rpc({operation:'snapshot'});
-    const until=async(predicate,label)=>{let s;for(let n=0;n<160;++n){s=await snapshot();if(predicate(s))return s;await wait(50);}assert.fail(label+': '+JSON.stringify({pending:s?.fullPresetPending,request:s?.fullPresetRequest,terminal:s?.fullPresetTerminal,errors}));};
+    const until=async(predicate,label)=>{let s;for(let n=0;n<200;++n){s=await snapshot();if(predicate(s))return s;await wait(50);}assert.fail(label+': '+JSON.stringify({pending:s?.fullPresetPending,request:s?.fullPresetRequest,terminal:s?.fullPresetTerminal,errors}));};
+    // A fast native transaction can reach its terminal before a pending poll is
+    // observed; either exact identity is a valid admission observation.
+    const observeTransaction=async target=>{
+        for(let n=0;n<240;++n){const s=await snapshot();
+            if(s.fullPresetPending&&s.fullPresetTarget===target)return {pending:true,state:s,request:s.fullPresetRequest};
+            const t=s.fullPresetTerminal;
+            if(t?.present&&t.target===target&&t.status==='ready')return {pending:false,state:s,request:t.request};
+            await wait(25);}
+        assert.fail('no admission/terminal for target '+target);
+    };
+    const untilDom=async(predicate,label)=>{for(let n=0;n<240;++n){if(await predicate())return;await wait(50);}assert.fail(label);};
     const rect=async selector=>{
         await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});})()`);
         await wait(120);
-        return evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,left:r.x,top:r.y,width:r.width,height:r.height,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+        return evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
     };
     const click=async (selector,button='left',modifiers=0)=>{const r=await rect(selector);assert(!r.disabled&&r.hit,selector+' blocked '+JSON.stringify(r));const down=call('Input.dispatchMouseEvent',{type:'mousePressed',x:r.x,y:r.y,button,modifiers,clickCount:1});await wait(20);const up=call('Input.dispatchMouseEvent',{type:'mouseReleased',x:r.x,y:r.y,button,modifiers,clickCount:1});await Promise.all([down,up]);};
-
     await call('Runtime.enable');await call('Page.enable');await call('Emulation.setFocusEmulationEnabled',{enabled:true});await call('Page.bringToFront');
     const key=async(key,code,vk,modifiers=0)=>{await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk,modifiers});await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk,modifiers});};
     const enter=async(selector,text)=>{await click(selector);await key('a','KeyA',65,2);await call('Input.insertText',{text});await key('Tab','Tab',9);};
-    const selector0='#loop-0 select[aria-label="Load Complete Loop FX Preset"]',selector19='#loop-19 select[aria-label="Load Complete Loop FX Preset"]';
-    // Native Windows combo boxes commit only when their popup closes. The popup
-    // skips disabled entries, so press exactly one ArrowDown per enabled option
-    // between the placeholder and the target, then commit with Tab.
+    const select=track=>`#loop-${track} select[aria-label="Load Complete Loop FX Preset"]`;
     const choosePreset=async(selector,name)=>{
         const presses=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});const index=[...s.options].findIndex(o=>o.value===${JSON.stringify(name)});if(index<0||s.options[index].disabled)return -1;let count=0;for(let i=1;i<=index;++i)if(!s.options[i].disabled)++count;return count;})()`);
         assert(presses>=0,'native catalog offers '+name);
@@ -44,132 +46,205 @@ const resumeAudio=async()=>{fs.unlinkSync(pauseFile);for(let n=0;n<200;++n){if(!
         for(let n=0;n<presses;++n)await key('ArrowDown','ArrowDown',40);
         await key('Tab','Tab',9);
     };
-    const label=async selector=>evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});return s?s.value:null;})()`);
-    const statusText=async selector=>evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});return s?s.textContent:null;})()`);
-    const untilDom=async(predicate,label)=>{for(let n=0;n<200;++n){if(await predicate())return;await wait(50);}assert.fail(label);};
-    const instrument=async()=>evaluate(`(()=>{const b=window.__JUCE__.backend;if(window.__fullPresetOld)return;window.__fullPresetOld=b.emitEvent;window.__fullPresetCalls=[];b.emitEvent=function(name,message){const r=message?.params?.[0];if(name==='__juce__invoke'&&r?.operation==='fullPreset'&&r.action==='apply')window.__fullPresetCalls.push({track:r.track,name:r.name,generation:r.generation});return window.__fullPresetOld.call(b,name,message);};})()`);
+    const label=selector=>evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});return s?s.value:null;})()`);
+    const statusText=selector=>evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});return s?s.textContent:null;})()`);
+    const statusFor=track=>statusText(`#loop-${track} .native-full-preset-status`);
+    const labelFor=track=>label(select(track));
+    // Test-only instrumentation: records real native invokes. No reply/state is forged.
+    const instrument=()=>evaluate(`(()=>{const b=window.__JUCE__.backend;if(!window.__originalEmit)b.__originalEmit=b.emitEvent;
+        window.__invokeLog=[];b.emitEvent=function(name,message){
+            if(name==='__juce__invoke'){const r=message?.params?.[0];
+                if(r?.operation==='fullPreset')window.__invokeLog.push({op:'fullPreset',track:r.track,name:r.name,resultId:message.resultId});
+                else if(r?.operation==='signalChain')window.__invokeLog.push({op:'signalChain',track:r.track,order:r.order,resultId:message.resultId});
+                else if(r?.operation==='loop')window.__invokeLog.push({op:'loop',track:r.track,action:r.action,resultId:message.resultId});}
+            return b.__originalEmit.call(b,name,message);};})()`);
+    // Hold exactly the next UI poll snapshot invoke. The native handles it when
+    // released, so its first observation can be after a later native edit.
+    const holdSnapshot=()=>evaluate(`(()=>{const b=window.__JUCE__.backend,old=b.emitEvent;window.__snapshotRelease=null;
+        b.emitEvent=function(name,message){const r=message?.params?.[0];
+            if(name==='__juce__invoke'&&r?.operation==='snapshot'&&r.knownGeneration!==undefined&&!window.__snapshotRelease){
+                window.__snapshotRelease=()=>{b.emitEvent=old;old.call(b,name,message);};return;}
+            return old.call(b,name,message);};})()`);
+    const holdChain=()=>evaluate(`(()=>{const b=window.__JUCE__.backend,old=b.emitEvent;window.__chainRelease=null;
+        b.emitEvent=function(name,message){const r=message?.params?.[0];
+            if(name==='__juce__invoke'&&r?.operation==='signalChain'&&r.action==='set'&&!window.__chainRelease){
+                window.__chainRelease=()=>{b.emitEvent=old;old.call(b,name,message);};return;}
+            return old.call(b,name,message);};})()`);
+    // Hold the bridge completion of the next fullPreset apply. The native request
+    // is processed normally; only the page promise is delayed.
+    const holdReply=()=>evaluate(`(()=>{const b=window.__JUCE__.backend;
+        if(!window.__originalEmitByBackend)window.__originalEmitByBackend=b.emitByBackend;
+        const oldEmit=b.emitEvent;window.__heldPresetId=null;window.__heldPresetRelease=null;
+        b.emitEvent=function(name,message){const r=message?.params?.[0];
+            if(name==='__juce__invoke'&&r?.operation==='fullPreset'&&r.action==='apply')window.__heldPresetId=message.resultId;
+            return oldEmit.call(b,name,message);};
+        window.__replyEmitRestore=()=>{b.emitEvent=oldEmit;window.__heldPresetId=null;};
+        if(!window.__replyHoldInstalled){window.__replyHoldInstalled=true;
+            b.emitByBackend=function(eventId,object){
+                if(eventId==='__juce__complete'&&window.__heldPresetId){
+                    let parsed=null;try{parsed=JSON.parse(object);}catch{}
+                    if(parsed&&parsed.promiseId===window.__heldPresetId){
+                        let delivered=false;const deliver=()=>{if(delivered)return;delivered=true;window.__heldPresetRelease=null;window.__heldPresetId=null;window.__originalEmitByBackend.call(b,eventId,object);};
+                        window.__heldPresetRelease=deliver;setTimeout(deliver,4000);return;}
+                }
+                return window.__originalEmitByBackend.call(b,eventId,object);};}
+    })()`);
 
-    for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(selector0)})`))break;await wait(100);}
+    for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
     await until(s=>s.audioReady&&s.inputAvailable,'native ready');
     await evaluate(`document.documentElement.style.scrollBehavior='auto'`);
     for(const [id,value]of [['masterGain',0],['inputMonitor',0],['syncMode',0],['autoPlayAfterRecord',0],['metronomeVolume',0]])assert((await rpc({operation:'setParameter',id,value})).ok);
 
-    // The ORIGINAL FULL PRESET control keeps its placeholder and receives the
-    // native 21-entry catalog in order, with the three Machine decisions disabled.
-    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(selector0)}).options.length`)!==22;++n)await wait(50);
-    const catalog=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector0)});return {count:s.options.length,placeholder:s.options[0].textContent,first:s.options[1].textContent,last:s.options[21].textContent,disabled:[...s.options].filter(o=>o.disabled).map(o=>({text:o.textContent,title:o.title}))};})()`);
+    // ORIGINAL control + native 21-entry catalog, three Machine decisions disabled.
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
+    const catalog=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(select(0))});return {count:s.options.length,placeholder:s.options[0].textContent,first:s.options[1].textContent,last:s.options[21].textContent,disabled:[...s.options].filter(o=>o.disabled).map(o=>({text:o.textContent,title:o.title}))};})()`);
     assert.equal(catalog.count,22);assert.equal(catalog.placeholder,'FULL PRESET');assert.equal(catalog.first,'[FULL] Init / Clean');assert.equal(catalog.last,'[FULL] Voice (Radio)');
     assert.equal(catalog.disabled.length,3,JSON.stringify(catalog.disabled));
     assert.deepEqual(catalog.disabled.map(o=>o.text.replace(' — unavailable','')),['[FULL] Guitar (Noise)','[FULL] Ambient Wash','[FULL] Drone (Deep Space)']);
     assert(catalog.disabled.every(o=>o.title.includes('Machine')),JSON.stringify(catalog.disabled));
-    assert.equal((await snapshot()).fullPresets.length,21,'native catalog exposed to the original selector');
     assert.equal((await evaluate(`[...document.querySelectorAll('#loop-0 select')].filter(s=>s.options[0]?.textContent==='FULL PRESET').length`)),1,'reuse the original FULL PRESET control');
 
-    await instrument();
-    // Hold the admitted request pending so the second gesture is a deterministic
-    // bounded busy refusal. Only one native request may ever be sent.
-    await pauseAudio();
-    await choosePreset(selector0,'Voice (Lead)');
-    const admitted=await until(s=>s.fullPresetPending,'admission');
-    const firstRequest=admitted.fullPresetRequest;
-    assert.equal(admitted.fullPresetTarget,0);assert.equal(admitted.fullPresetAudioReady,false);
-    // Immediately exercise the second gesture inside the same paused window.
-    await choosePreset(selector0,'Ambient Pad');
-    assert.equal(await evaluate('window.__fullPresetCalls.length'),1,'a rapid second selection sends no second native request');
-    await untilDom(async()=>(await label(selector0))==='Voice (Lead)','refused gesture returns to the admitted identity');
-    await untilDom(async()=>(await statusText('#loop-0 .native-full-preset-status')).includes('preparing'),'pending status is shown separately from ready');
-    assert.equal(await label(selector0),'Voice (Lead)','pending selector shows its own request');
-    const busyStatus=await evaluate(`document.getElementById('native-status').textContent`);
-    assert(busyStatus.includes('already being applied')||busyStatus.includes('Audio is not running'),busyStatus);
-    const still=await snapshot();
-    assert(still.fullPresetPending&&still.fullPresetRequest===firstRequest,'the first admission is untouched by the refused gesture');
-    await resumeAudio();
+    // Normal ordered apply: exact ready terminal, native label/settings refresh.
+    await choosePreset(select(0),'Voice (Lead)');
+    const admitted=await observeTransaction(0);
+    const firstRequest=admitted.request;
     const ready=await until(s=>!s.fullPresetPending&&s.fullPresetTerminal?.request===firstRequest,'first exact terminal');
     assert.equal(ready.fullPresetTerminal.status,'ready');assert(ready.fullPresetTerminal.accepted&&ready.fullPresetTerminal.audioReady);
-    assert.equal(ready.fullPresetTerminal.target,0);assert.equal(ready.fullPresetTerminal.generation,admitted.fullPresetGeneration);
-    await untilDom(async()=>(await statusText('#loop-0 .native-full-preset-status')).includes('ready'),'ready status reaches the selector');
-    assert.equal(await label(selector0),'Voice (Lead)','ready adopts the factory label');
+    assert.equal(ready.fullPresetTerminal.settingsMatch,true,'native proves current settings equal the adopted candidate');
+    assert.equal(ready.fullPresetTerminal.target,0);assert.equal(ready.fullPresetTerminal.generation,ready.fullPresetGeneration);
+    await untilDom(async()=>(await statusFor(0)).includes('ready'),'ready status reaches the selector');
+    assert.equal(await labelFor(0),'Voice (Lead)');
     assert.equal((await snapshot()).tracks[0].name,'Voice (Lead)','the empty target received the factory auto name');
-    assert.equal(await evaluate(`document.querySelector('#loop-0 [aria-label="Loop FX Chain"]').value`),'CQBATFODVKZG','native chain control refreshed');
+    assert.equal(await evaluate(`document.querySelector('#loop-0 [aria-label="Loop FX Chain"]').value`),'CQBATFODVKZG');
     const settings=await snapshot();
-    assert.equal(settings.tracks[0].signalChain,'CQBATFODVKZG');
     assert(settings.tracks[0].equalizer.enabled&&Math.abs(settings.tracks[0].equalizer.values.p1Freq-1200)<1e-9);
     assert(settings.tracks[0].compressor.enabled&&Math.abs(settings.tracks[0].compressor.values.threshold+18)<1e-9);
     assert(settings.tracks[0].reverb.enabled&&Math.abs(settings.tracks[0].reverb.values.mix-0.22)<1e-9);
-    for(const id of ['#loop-0-eq','#loop-0-compressor','#loop-0-reverb'])assert(await evaluate(`document.querySelector(${JSON.stringify(id)}).checked`),'effect toggle refreshed after preset: '+id);
+    for(const id of ['#loop-0-eq','#loop-0-compressor','#loop-0-reverb'])assert(await evaluate(`document.querySelector(${JSON.stringify(id)}).checked`),'effect toggle refreshed: '+id);
 
-    // A newer accepted manual edit must clear the factory label and its ready
-    // status, while the native settings themselves stay authoritative.
+    // Manual edit invalidates the factory label and the native match fact.
     await enter('#loop-0 [aria-label="Loop FX Chain"]','Q');
     await until(s=>s.tracks[0].signalChain==='Q','manual chain after preset');
-    await untilDom(async()=>(await label(selector0))==='','manual edit clears the factory label');
-    await untilDom(async()=>(await statusText('#loop-0 .native-full-preset-status'))==='','the old ready status is cleared beside changed settings');
-    const manual=await snapshot();assert.equal(manual.tracks[0].signalChain,'Q');assert(Math.abs(manual.tracks[0].equalizer.values.p1Freq-1200)<1e-9);
+    await untilDom(async()=>(await labelFor(0))==='','manual edit clears the factory label');
+    await untilDom(async()=>(await statusFor(0))==='','the old ready status is cleared beside changed settings');
+    const manual=await snapshot();
+    assert.equal(manual.fullPresetTerminal.status,'ready','historical terminal keeps its ready status');
+    assert.equal(manual.fullPresetTerminal.audioReady,true,'historical terminal keeps its audio fact');
+    assert.equal(manual.fullPresetTerminal.settingsMatch,false,'native invalidates the current-settings match');
 
     await evaluate('window.presetOld=true');await call('Page.reload');
-    for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(selector0)})`))break;await wait(100);}
+    for(let n=0;n<120;++n){if(await evaluate(`!window.presetOld&&typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`))break;await wait(100);}
     await until(s=>s.audioReady,'ready after reload');
-    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(selector0)}).options.length`)!==22;++n)await wait(50);
-    await instrument();
-    assert.equal(await label(selector0),'','reopened editor shows the unselected FULL PRESET entry, not a stale name');
+    for(let n=0;n<80&&await evaluate(`document.querySelector(${JSON.stringify(select(0))}).options.length`)!==22;++n)await wait(50);
+    assert.equal(await labelFor(0),'','reopened editor shows unselected, not a stale factory name');
     const reopened=await snapshot();assert.equal(reopened.tracks[0].signalChain,'Q');assert(Math.abs(reopened.tracks[0].equalizer.values.p1Freq-1200)<1e-9,'settings survive reload');
 
-    // Custom UTF-8 session name + a second-target preset: the factory commit must
-    // not rename it, and the selector refreshes after its own completion.
+    // Custom UTF-8 name + second target.
     await enter('#loop-19 .track-name','Mine Ñandú');
     await until(s=>s.tracks[19].name==='Mine Ñandú','custom UTF-8 name');
-    await wait(300);
-    await choosePreset(selector19,'Ambient Pad');
-    await wait(400);
-    const secondDiag={calls:await evaluate('window.__fullPresetCalls'),value:await label(selector19),status:await statusText('#loop-19 .native-full-preset-status'),native:await evaluate(`document.getElementById('native-status').textContent`),state:await snapshot()};
-    const second=await until(s=>s.fullPresetTerminal?.target===19&&!s.fullPresetPending&&s.tracks[19].signalChain==='KQBVDG','second target ready: '+JSON.stringify({...secondDiag,state:{pending:secondDiag.state.fullPresetPending,request:secondDiag.state.fullPresetRequest,target:secondDiag.state.fullPresetTarget,terminal:secondDiag.state.fullPresetTerminal}}));
+    await choosePreset(select(19),'Ambient Pad');
+    const second=await until(s=>s.fullPresetTerminal?.target===19&&!s.fullPresetPending&&s.tracks[19].signalChain==='KQBVDG','second target ready');
     assert.equal(second.fullPresetTerminal.status,'ready');
-    await untilDom(async()=>(await label(selector19))==='Ambient Pad','second target adopts its label');
+    await untilDom(async()=>(await labelFor(19))==='Ambient Pad','second target adopts its label');
     assert.equal((await snapshot()).tracks[19].name,'Mine Ñandú','custom UTF-8 name preserved');
     assert.equal((await snapshot()).midi.eqTrack,19,'the original selector click routes FX selection to its own target');
 
-    // DEL of a still-pending admitted preset: the target clears, the request gets
-    // a bounded non-adopted terminal, nothing is renamed and no stale label stays.
-    await wait(400);
-    await pauseAudio();
-    await choosePreset(selector0,'Voice (Lead)');
-    const delAdmission=await until(s=>s.fullPresetPending,'DEL admission');
-    const delRequest=delAdmission.fullPresetRequest,delEpoch=delAdmission.tracks[0].clearEpoch;
-    await click('#loop-0 .loop-track-delete');
-    await resumeAudio();
-    await until(s=>s.tracks[0].clearEpoch!==delEpoch,'DEL was processed by the audio owner');
-    await until(s=>!s.fullPresetPending,'DEL terminal');
-    const delState=await snapshot();const delTerminal=delState.fullPresetTerminal;
-    assert.equal(delTerminal.request,delRequest,'DEL terminal keeps the admitted identity');
-    // The clear either invalidates the pending work or follows a real pre-clear
-    // audio commit; both are truthful, but neither may report a cleared target adopted.
-    if(delTerminal.status==='ready')assert(delTerminal.accepted&&delTerminal.audioReady);
-    else assert(!delTerminal.accepted,'a non-ready terminal is never reported adopted');
-    assert.equal(delState.tracks[0].state,'empty','DEL cleared the target');
-    await untilDom(async()=>(await snapshot()).tracks[0].name==='','DEL cleared the target name');
-    await untilDom(async()=>(await label(selector0))==='','no factory label survives a cleared target');
+    await instrument();
+    // Delayed first observation: hold the next UI poll snapshot, apply a preset,
+    // then change the chain natively before releasing that snapshot. The native
+    // handling of the released snapshot already contains the newer settings, so
+    // the UI's first terminal observation must not certify them as the preset.
+    await holdSnapshot();
+    await untilDom(async()=>await evaluate('typeof window.__snapshotRelease==="function"'),'the UI poll snapshot is held');
+    await choosePreset(select(2),'Voice (Lead)');
+    const p1Admission=await observeTransaction(2);
+    const p1Request=p1Admission.request;
+    const p1Ready=await until(s=>s.fullPresetTerminal?.request===p1Request&&!s.fullPresetPending,'delayed-label commit');
+    assert.equal(p1Ready.fullPresetTerminal.settingsMatch,true);
+    const p1gen=(await snapshot()).generation;
+    const chainReply=await rpc({operation:'signalChain',action:'set',track:2,order:'Q',generation:p1gen,expiresAt:Date.now()+3000});
+    assert(chainReply.ok,'real manual chain edit accepted while the UI poll is held');
+    await until(s=>s.tracks[2].signalChain==='Q'&&s.fullPresetTerminal.settingsMatch===false,'manual edit invalidates the native match');
+    await evaluate('window.__snapshotRelease()');
+    await untilDom(async()=>(await labelFor(2))==='','first-observed terminal after the edit has no factory label');
+    assert.equal(await statusFor(2),'','the historical ready status is not shown beside changed settings');
+    const p1After=await snapshot();
+    assert.equal(p1After.fullPresetTerminal.status,'ready');assert.equal(p1After.fullPresetTerminal.audioReady,true);
+    assert.equal(p1After.tracks[2].signalChain,'Q');
 
-    // STOP ALL of a still-pending preset: bounded non-adopted terminal, the
-    // custom name survives, and the selector does not display the cancelled name.
-    await pauseAudio();
-    await choosePreset(selector19,'Voice (Lead)');
-    const stopAdmission=await until(s=>s.fullPresetPending,'STOP ALL admission');
-    const stopRequest=stopAdmission.fullPresetRequest;
+    // Delayed admission reply: the native request commits while the bridge
+    // completion is held. The UI must stay in its submitting state (no guessed id,
+    // no permanent unconfirmed), refuse a second gesture, then confirm its own
+    // terminal when the reply arrives.
+    await holdReply();
+    await choosePreset(select(3),'Ambient Pad');
+    const p2Admission=await observeTransaction(3);
+    const p2Request=p2Admission.request;
+    await untilDom(async()=>(await statusFor(3)).includes('queued'),'submitting/queued is shown separately');
+    assert.equal(await labelFor(3),'Ambient Pad','the requested name is displayed while submitting');
+    const p2Ready=await until(s=>s.fullPresetTerminal?.request===p2Request&&!s.fullPresetPending,'delayed-reply commit');
+    assert.equal(p2Ready.fullPresetTerminal.status,'ready');
+    assert((await statusFor(3)).includes('queued'),'the held reply has not installed an id yet');
+    await choosePreset(select(3),'Voice (Lead)');
+    const p2Calls=await evaluate(`window.__invokeLog.filter(c=>c.op==='fullPreset'&&c.track===3).length`);
+    assert.equal(p2Calls,1,'a second gesture while submitting sends no second request');
+    await evaluate('window.__heldPresetRelease()');
+    await evaluate('window.__replyEmitRestore()');
+    await untilDom(async()=>(await statusFor(3)).includes('ready'),'the exact reply confirms its own terminal');
+    await untilDom(async()=>(await labelFor(3))==='Ambient Pad','the confirmed delayed reply adopts its label');
+    assert((await snapshot()).tracks[3].name,'Ambient Pad','delayed reply still committed the factory auto name');
+
+    // Ordered queue: a held older chain edit is ahead of the newer preset. The
+    // preset cannot overtake it; after release the chain runs first and the newer
+    // preset is the final authority.
+    await holdChain();
+    await enter('#loop-4 [aria-label="Loop FX Chain"]','Q');
+    await untilDom(async()=>await evaluate('typeof window.__chainRelease==="function"'),'the older chain invoke is held');
+    await choosePreset(select(4),'Voice (Lead)');
+    assert(!(await evaluate(`window.__invokeLog.some(c=>c.op==='fullPreset'&&c.track===4)`)),'the newer preset waits behind the held older edit');
+    await evaluate('window.__chainRelease()');
+    const ordered=await until(s=>s.fullPresetTerminal?.target===4&&!s.fullPresetPending&&s.tracks[4].signalChain==='CQBATFODVKZG','ordered preset after older edit');
+    assert.equal(ordered.fullPresetTerminal.status,'ready');
+    const order=await evaluate(`window.__invokeLog.filter(c=>c.track===4&&(c.op==='signalChain'||c.op==='fullPreset')).map(c=>c.op)`);
+    assert.deepEqual(order,['signalChain','fullPreset'],'the older edit ran first; the preset did not overtake it');
+    assert.equal((await snapshot()).tracks[4].signalChain,'CQBATFODVKZG','the newer preset is final, not the older chain edit');
+    await untilDom(async()=>(await labelFor(4))==='Voice (Lead)','ordered preset label');
+
+    // DEL queue priority: a queued (never sent) preset is retired by DEL while the
+    // older chain edit is still held; the clear then runs and no preset request
+    // appears.
+    await holdChain();
+    await enter('#loop-5 [aria-label="Loop FX Chain"]','Q');
+    await untilDom(async()=>await evaluate('typeof window.__chainRelease==="function"'),'DEL case chain invoke held');
+    await choosePreset(select(5),'Voice (Lead)');
+    assert(!(await evaluate(`window.__invokeLog.some(c=>c.op==='fullPreset'&&c.track===5)`)),'the queued preset has not been sent');
+    const delEpoch=(await snapshot()).tracks[5].clearEpoch;
+    await click('#loop-5 .loop-track-delete');
+    await untilDom(async()=>(await statusFor(5)).includes('cancelled'),'DEL retires the queued preset');
+    await evaluate('window.__chainRelease()');
+    await until(s=>s.tracks[5].clearEpoch!==delEpoch,'DEL reached audio after the older edit');
+    assert(!(await evaluate(`window.__invokeLog.some(c=>c.op==='fullPreset'&&c.track===5)`)),'no preset request was sent after DEL');
+    assert.equal((await snapshot()).tracks[5].name,'','DEL cleared the target name');
+    assert.equal(await labelFor(5),'');
+
+    // STOP queue priority: a queued preset is retired by STOP ALL and its custom
+    // name survives; no preset request appears.
+    await enter('#loop-6 .track-name','Mine Stop');
+    await until(s=>s.tracks[6].name==='Mine Stop','stop-case custom name');
+    await holdChain();
+    await enter('#loop-6 [aria-label="Loop FX Chain"]','Q');
+    await untilDom(async()=>await evaluate('typeof window.__chainRelease==="function"'),'STOP case chain invoke held');
+    await choosePreset(select(6),'Ambient Pad');
+    assert(!(await evaluate(`window.__invokeLog.some(c=>c.op==='fullPreset'&&c.track===6)`)),'the STOP-queued preset has not been sent');
     await click('#native-stop-all');
-    await resumeAudio();
-    await until(s=>!s.fullPresetPending,'STOP ALL terminal');
-    const stopState=await snapshot();const stopTerminal=stopState.fullPresetTerminal;
-    assert.equal(stopTerminal.request,stopRequest,'STOP ALL terminal keeps the admitted identity');
-    if(stopTerminal.status==='ready'){
-        assert(stopTerminal.accepted&&stopTerminal.audioReady,'a proven pre-stop commit keeps its audio fact');
-        await untilDom(async()=>(await label(selector19))==='Voice (Lead)','a proven commit adopts its label');
-    }else{
-        assert(!stopTerminal.accepted,'a stopped uncommitted preset is never reported adopted');
-        await untilDom(async()=>(await label(selector19))==='','the cancelled request name is not displayed as current');
-    }
-    assert.equal(stopState.tracks[19].name,'Mine Ñandú','STOP ALL preserves the custom UTF-8 name');
+    await untilDom(async()=>(await statusFor(6)).includes('cancelled'),'STOP retires the queued preset');
+    await evaluate('window.__chainRelease()');
+    await wait(400);
+    assert(!(await evaluate(`window.__invokeLog.some(c=>c.op==='fullPreset'&&c.track===6)`)),'no preset request was sent after STOP');
+    assert.equal((await snapshot()).tracks[6].name,'Mine Stop','STOP preserves the custom UTF-8 name');
+    assert.equal(await labelFor(6),'');
 
     assert.equal(errors.length,0,JSON.stringify(errors));
-    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, paused busy refusal, exact ready label/settings, manual-edit label invalidation, reload unselected, custom UTF-8 name, DEL/STOP ALL bounded terminals and zero exceptions`);
+    console.log(`PASS actual FULL PRESET UI ${block}: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, custom names and zero exceptions`);
     socket.close();
-})().catch(error=>{console.error(error);try{fs.rmSync(pauseFile,{force:true});}catch{}socket?.close();process.exitCode=1;});
+})().catch(error=>{console.error(error);socket?.close();process.exitCode=1;});

@@ -205,7 +205,16 @@ private:
         std::uint32_t request=0,generation=0;unsigned track=0;
         bool accepted=false,audioReady=false;std::uint64_t callbackSerial=0;
         bool present=false;std::string status{"idle"};
+        // Exact candidate an accepted ready completion adopted. The snapshot
+        // publishes an authoritative match against the current confirmed caches,
+        // so a historical commit can never label newer manual/MIDI settings as
+        // the factory preset. Only a ready+accepted terminal remembers settings.
+        aion::LoopFxSettings adopted{};aion::ArpOwnedSettings adoptedArp{};
+        bool settingsRemembered=false;
     } fullPresetCompletion{};
+    // Message thread only. True only while the current confirmed settings equal
+    // the exact candidate an accepted ready completion adopted.
+    bool fullPresetSettingsMatchCurrent() const noexcept;
     std::string fullPresetStatus{"idle"};std::uint32_t fullPresetLastRequest=0;bool fullPresetLastAccepted=false;
     // Single bounded terminal path for every admitted full-preset outcome.
     void completeFullPreset(std::string_view status,bool accepted,bool audioReady,std::uint64_t callbackSerial);

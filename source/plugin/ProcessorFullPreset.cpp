@@ -163,8 +163,33 @@ void AionProcessor::completeFullPreset(std::string_view status,bool accepted,boo
  // One bounded terminal record for every admitted request: original identity,
  // status, presentation acceptance and the exact audio evidence that produced it.
  fullPresetStatus=std::string(status);fullPresetLastRequest=fullPreset.request;fullPresetLastAccepted=accepted;
- fullPresetCompletion={fullPreset.request,fullPreset.generation,fullPreset.track,accepted,audioReady,callbackSerial,true,std::string(status)};
+ fullPresetCompletion={};
+ fullPresetCompletion.request=fullPreset.request;fullPresetCompletion.generation=fullPreset.generation;
+ fullPresetCompletion.track=fullPreset.track;fullPresetCompletion.accepted=accepted;
+ fullPresetCompletion.audioReady=audioReady;fullPresetCompletion.callbackSerial=callbackSerial;
+ fullPresetCompletion.present=true;fullPresetCompletion.status=std::string(status);
+ if(accepted&&audioReady&&status=="ready"){
+  // Only an accepted ready completion remembers the exact candidate it adopted.
+  // A label can then be derived from an authoritative current-settings match,
+  // never by memorizing whatever happened to be current at first observation.
+  fullPresetCompletion.adopted=fullPreset.candidate;
+  fullPresetCompletion.adoptedArp=fullPreset.arp;
+  fullPresetCompletion.settingsRemembered=true;
+ }
  fullPreset.active=false;
+}
+bool AionProcessor::fullPresetSettingsMatchCurrent() const noexcept {
+ const auto& completion=fullPresetCompletion;
+ if(!completion.settingsRemembered||completion.track>=aion::LoopBank::trackCount)return false;
+ const auto track=completion.track;const auto& adopted=completion.adopted;
+ const auto& arp=completion.adoptedArp;
+ return eqSettings[track]==adopted.eq&&compressorSettings[track]==adopted.compressor
+  &&chainSettings[track].text()==adopted.chain.text()&&driveSettings[track]==adopted.drives
+  &&delaySettings[track]==adopted.delay&&reverbSettings[track]==adopted.reverb
+  &&duskSettings[track]==adopted.dusk&&zigZSettings[track]==adopted.zigZ
+  &&grizSettings[track]==adopted.griz&&arpSettings[track].controls==arp.controls
+  &&arpSettings[track].bpm==arp.bpm&&arpSettings[track].seed==arp.seed
+  &&arpSettings[track].fresh==arp.fresh;
 }
 bool AionProcessor::latchFullPresetReceipt(){
  // Host BPM automation reaches serviceArpTempo(true) before serviceFullPreset and

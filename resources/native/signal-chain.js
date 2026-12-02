@@ -115,20 +115,36 @@
   current(track){return this.intents.get(track)||null;}
   // The command reply's request id is the only identity that can confirm later
   // evidence; a rejected command leaves requestId 0 and never borrows a terminal.
+  // An id arriving after a submitting timeout re-opens one bounded confirmation
+  // window instead of reviving a stored unconfirmed outcome.
   setRequest(intent,requestId){
-   if(this.intents.get(intent.track)!==intent)return false;
-   intent.requestId=Number(requestId);return true;
+   if(this.intents.get(intent.track)!==intent||intent.done||intent.failed)return false;
+   intent.requestId=Number(requestId);intent.timedOut=false;
+   if(this.now()>=intent.deadline)intent.deadline=this.now()+2000;
+   return true;
   }
   fail(intent,reason){
-   if(this.intents.get(intent.track)!==intent)return;
+   if(this.intents.get(intent.track)!==intent||intent.done)return;
    intent.failed=String(reason||'rejected');intent.done=true;
+  }
+  // The ordered page queue removed this still-unsent gesture (DEL, STOP ALL,
+  // queue limit/expiry, generation reset). It never reached native admission, so
+  // its exact outcome is a local cancellation rather than a fabricated terminal.
+  abandon(intent,reason){
+   if(this.intents.get(intent.track)!==intent||intent.done)return;
+   intent.done=true;intent.outcome={phase:'terminal',status:'cancelled',
+    reason:String(reason||'cancelled before dispatch'),accepted:false,audioReady:false,requestId:intent.requestId};
+   this.labels.delete(intent.track);
   }
   finish(intent,outcome,snapshot){
    if(this.intents.get(intent.track)!==intent)return;
    if(intent.done&&intent.outcome)return;
    intent.done=true;intent.outcome=outcome;
    if(outcome?.phase==='terminal'&&outcome.status==='ready'&&outcome.accepted)
-    this.labels.set(intent.track,{name:intent.name,signature:this.signature(intent.track,snapshot)});
+    // Identity only. The current factory label is derived later from the native
+    // terminal's adopted settings identity; the settings present at this first
+    // observation are never memorized as the preset's baseline.
+    this.labels.set(intent.track,{name:intent.name,request:intent.requestId,target:intent.track,generation:intent.generation});
    else if(['superseded','adoptionRejected','cancelled','stale'].includes(outcome?.status)||(outcome?.audioReady&&!outcome?.accepted))
     // Audio committed this request but newer intent owns presentation, or the
     // track/generation moved: the old factory label no longer describes audio.
@@ -148,14 +164,22 @@
    const loop=snapshot.tracks?.[track];
    if(!loop||loop.clearEpoch!==intent.epoch)
     return {phase:'terminal',status:'cancelled',reason:'the loop was cleared',accepted:false,audioReady:false,requestId:intent.requestId};
+   if(!intent.requestId){
+    // Submitting/awaiting its admission identity. An early snapshot — including
+    // another request's pending transaction or a retained old terminal — can
+    // never finalize this live promise as a different request.
+    if(this.now()>=intent.deadline){intent.timedOut=true;
+     return {phase:'unconfirmed',status:'unconfirmed',reason:'the admission reply was not observed',requestId:0};}
+    return {phase:'submitting',status:'queued',requestId:0};
+   }
    const terminal=snapshot.fullPresetTerminal;
-   if(terminal?.present&&intent.requestId&&terminal.request===intent.requestId){
+   if(terminal?.present&&terminal.request===intent.requestId){
     if(terminal.target!==track||terminal.generation!==intent.generation)
      return {phase:'unconfirmed',status:'unconfirmed',reason:'the terminal identity does not match this request',requestId:intent.requestId};
     return {phase:'terminal',status:String(terminal.status),accepted:!!terminal.accepted,audioReady:!!terminal.audioReady,requestId:intent.requestId};
    }
    if(snapshot.fullPresetPending){
-    if(intent.requestId&&snapshot.fullPresetRequest===intent.requestId&&snapshot.fullPresetTarget===track&&snapshot.fullPresetGeneration===intent.generation)
+    if(snapshot.fullPresetRequest===intent.requestId&&snapshot.fullPresetTarget===track&&snapshot.fullPresetGeneration===intent.generation)
      return {phase:'pending',status:'preparing',requestId:intent.requestId};
     return {phase:'unconfirmed',status:'unconfirmed',reason:'another request owns the preset transaction',requestId:intent.requestId};
    }
@@ -163,15 +187,29 @@
     return {phase:'unconfirmed',status:'unconfirmed',reason:'no terminal result was observed',requestId:intent.requestId};}
    return {phase:'waiting',status:'preparing',requestId:intent.requestId};
   }
-  // Settings identity for one target. Only the effect settings audio committed,
-  // never the independent busy/pending transport fields.
-  signature(track,snapshot){
-   const t=snapshot?.tracks?.[track];if(!t)return '';
-   return JSON.stringify([t.signalChain,t.equalizer,t.compressor,t.drives,t.delay,t.reverb,t.dusk,t.zigZ,t.griz,t.arp]);
+  // Settings identity shape shared by the current track snapshot and the native
+  // terminal's adopted-settings baseline. This is not a preset compiler: both
+  // sides are native snapshot values.
+  settingsSignature(settings){
+   if(!settings)return '';
+   return JSON.stringify([settings.signalChain,settings.equalizer,settings.compressor,settings.drives,
+    settings.delay,settings.reverb,settings.dusk,settings.zigZ,settings.griz,settings.arp]);
   }
+  signature(track,snapshot){return this.settingsSignature(snapshot?.tracks?.[track]);}
   label(track,snapshot){
    const label=this.labels.get(track);if(!label)return '';
-   if(label.signature!==this.signature(track,snapshot)){this.labels.delete(track);return '';}
+   const terminal=snapshot?.fullPresetTerminal;
+   if(!terminal?.present||terminal.request!==label.request||terminal.target!==track||terminal.generation!==label.generation){
+    this.labels.delete(track);return '';
+   }
+   // Independent proof that the CURRENT confirmed settings equal the candidate the
+   // ready completion adopted. A missing/invalidated baseline is never a match;
+   // a historical ready fact stays in the terminal snapshot but cannot label newer
+   // manual/MIDI settings as the factory preset.
+   if(terminal.settingsMatch===false||!terminal.settings
+      ||this.settingsSignature(terminal.settings)!==this.signature(track,snapshot)){
+    this.labels.delete(track);return '';
+   }
    return label.name;
   }
   selectValue(track,snapshot){
@@ -181,13 +219,13 @@
   }
   clear(track){this.intents.delete(track);this.labels.delete(track);}
  };
- window.AionFullPresetUI=({rpc,current,select,notify})=>{
+ window.AionFullPresetUI=({rpc,current,select,notify,enqueue})=>{
   const model=new window.AionFullPresetModel();
   const rows=[];
   const statusText=state=>{
    if(!state)return '';
+   if(state.phase==='submitting'||state.phase==='waiting')return 'queued';
    if(state.phase==='pending')return 'preparing';
-   if(state.phase==='waiting')return 'queued';
    if(state.phase==='rejected')return 'busy — not submitted';
    if(state.phase==='unconfirmed')return 'unconfirmed — check state';
    if(state.status==='ready')return 'ready';
@@ -208,7 +246,7 @@
     row.catalogKey=key;row.control.value=previous;
    }
    const state=model.classify(row.track,snapshot);
-   if(state&&!model.current(row.track)?.done&&['terminal','unconfirmed','rejected'].includes(state.phase))
+   if(state&&!model.current(row.track)?.done&&['terminal','rejected'].includes(state.phase))
     model.finish(model.current(row.track),state,snapshot);
    // The select is a committed-choice control, not a free-text draft: a refused
    // or superseded gesture must not leave its name displayed while the admitted
@@ -235,6 +273,12 @@
    const intent=model.begin(track,name,snapshot);
    if(intent.rejected){notify(intent.error);return;}
    const generation=snapshot.generation;
+   // The ordered page queue runs older scoped edits before this request and lets
+   // DEL/STOP/queue-limit retire it through the existing bounded cancellation
+   // rules. One selection still produces exactly one native request.
+   const dispatch=()=>model.current(track)===intent?{action:'fullPreset',track,name,generation,intent}:null;
+   if(enqueue){enqueue(dispatch,{track,abandon:reason=>model.abandon(intent,reason)});return;}
+   // Standalone module fallback (the product page always passes the queue).
    try{
     rpc({operation:'fullPreset',action:'apply',track,name,generation}).then(reply=>{
      if(model.current(track)!==intent)return;
