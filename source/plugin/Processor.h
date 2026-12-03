@@ -90,7 +90,8 @@ public:
     // AFX D1 message-owner diagnostics. Message thread only, like the owners.
     bool afxPending() const noexcept {return afxRestorePending||afxOwner.pending();}
     std::uint32_t afxLetterMask() const noexcept {return afxOwner.letterMask();}
-    juce::AudioProcessorValueTreeState parameters;private:
+    juce::AudioProcessorValueTreeState parameters;
+private:
     friend struct AionDelayProcessorTestAccess; // Native test access only; no RPC or product control.
     friend struct AionJointEffectsProcessorTestAccess;
     friend struct AionReverbStateTestAccess;
