@@ -6548,3 +6548,26 @@ NEXT REQUIRED DECISION
   backend; the recommendation is a fixed native kernel catalog with descriptor
   mapping and aion.afx.stereo-gain.v1 as the smallest real stereo-DSP proof.
   Do not treat D0 as completed .afx support.
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-03
+Source checkpoints: 18a9b93 (final), c6080c9, 79cc4c1, d952304. Local only.
+Status: AFX D0 FINAL CHECKPOINT - STOPPED FOR CODEX AUDIT
+
+ADDITIONAL EVIDENCE SINCE THE PREVIOUS ENTRY
+- The unchanged reference rejects prototype-inherited parameter names
+  (toString/__proto__) as duplicate parameters and an effect named toString as
+  reserved, because it uses JavaScript `in` and property lookups. The JS fixture
+  now asserts those cases; the native parser keeps names as ordinary opaque
+  strings, and AFX_IMPORT.md requires D1 control generation to use
+  Map/own-property access rather than bare objects.
+- Windows Release at 18a9b93: 2/2 PASS (build/afx-d0-windows-build.log,
+  build/afx-d0-windows-ctest.log).
+- WSL committed snapshot 18a9b93: 2/2 PASS (build/afx-d0-linux-build.log,
+  build/afx-d0-linux-ctest.log).
+- No assertion or tolerance was changed. Final local commits: c6080c9, 79cc4c1,
+  d952304, 18a9b93. No push. Owner dirty files remain unstaged; D0 remains a
+  prerequisite, not completed .afx support. Codex audit and the D1 backend
+  decision are the next steps.
