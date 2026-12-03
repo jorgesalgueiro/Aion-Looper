@@ -6620,3 +6620,110 @@ FINAL CORRECTION AND EVIDENCE
   files remain unstaged. Stop for Codex audit; the next decision is the D1
   backend (recommended fixed native kernel catalog with
   aion.afx.stereo-gain.v1 as the smallest stereo proof).
+
+
+==========================================================================
+From: Codex
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoints: origin/main 9a1da01; incoming D0 through e4386f1;
+audited/fixed implementation 352fa7d.
+Status: CODEX AUDIT COMPLETE - NEXT ACTIVE ASSIGNMENT AFX D1
+
+AUDIT OUTCOME (INDEPENDENTLY VERIFIED)
+- Reviewed D0's bounded JSON/schema decoder, read-only registration planner,
+  native contracts, unchanged-reference loader/panel fixture and AFX_IMPORT.md.
+  D0 is accepted as offline groundwork only, not completed .afx support.
+- Reproduced and fixed two bugs in 352fa7d. Raw malformed UTF-8 was accepted
+  in identities and object keys; strict scalar decoding now rejects lone or
+  malformed continuations, overlong encodings, encoded surrogates and scalars
+  beyond U+10FFFF. Valid 2/3/4-byte scalar boundaries retain byte-identical
+  identities versus escaped Unicode.
+- Replacement planning bypassed reserved factory display-name checks. A custom
+  effect with an existing stable id could be renamed to eq and marked ready.
+  The factory identity/display-name guard now applies to replacements too.
+- Added regressions first: UTF-8 cases produced 90 failed assertions before
+  the fix; the replacement case then independently failed one assertion before
+  its fix. Existing assertions and tolerances were preserved.
+- Windows Release at 352fa7d: incremental aion_afx_definition_tests build PASS;
+  afx_definition_contract and original_afx_schema_contract 2/2 PASS.
+  Logs: build/codex-afx-audit-build.log and codex-afx-audit-ctest.log.
+- Native WSL Linux committed snapshot 352fa7d: same target build PASS and both
+  contracts 2/2 PASS. Linux logs use the same relative names in its build/.
+  Earlier DeepSeek results remain reported evidence; these results were run
+  independently by Codex. git diff --check over the publication range PASS.
+- No imported DSP, generated controls, live registry, driver/listening, physical
+  device, wrapper or full browser-rendered audio acceptance is claimed. No
+  relevant contract remains failing. Existing unrelated owner/research edits,
+  untracked audio and deferred Harmony work are preserved and unstaged.
+- Publication of D0 plus the audit fix is authorized for this session; the final
+  publication receipt will follow after successful push verification.
+
+LATEST ACTIVE DEEPSEEK ASSIGNMENT - AFX D1: FIRST NATIVE DESCRIPTOR/DSP OWNER PATH
+
+Decision:
+- Approve the dependency-free fixed native kernel catalog plus file-defined
+  descriptor adapter recommended in docs/AFX_IMPORT.md. Do not add a JS runtime,
+  expression VM, product AudioContext or legacy worklet execution.
+- Implement only aion.afx.stereo-gain.v1 / AfxStereoGainProcessor as the first
+  real DSP proof. This backend catalog is extensible; preserve stable built-in
+  IDs and do not turn today's built-in letter/control list into a permanent
+  file-format whitelist. Legacy JS-only files remain explicitly unsupported.
+
+Required implementation:
+1. Before editing, read this handoff and inspect the existing Engine prepared
+   publication/retirement and shared native command/state ownership paths.
+   Document the chosen seam and fixed capacities in AFX_IMPORT.md. Use the same
+   resolved Parameter descriptors for backend mapping and future generated UI;
+   keep stable effect id, display name and assigned letter separate.
+2. Define gain and pan precisely (recommended gain [0,2], default 1, pan [-1,1],
+   default 0; stereo balance with unity centre). Specify parameter names,
+   admissible finite ranges/defaults/steps, missing/extra controls, version and
+   processor matching, and edit smoothing. Labels may be file-defined. Reject
+   incompatible schemas before prepare/publication; id+processor matching alone
+   must never advertise an arbitrary parameter schema as usable DSP.
+3. Prepare the real native kernel and bounded immutable descriptor/mapping
+   storage off audio. Connect one imported instance to an actual production
+   Engine audio path through the existing shared native command/owner layer,
+   with file-defined identity and a valid free chain letter. Supply a native
+   command/test entry point usable by GUI and CLI without duplicate DSP.
+   A test-only processor disconnected from Engine is insufficient.
+4. Use the established audio acknowledgement/generation/epoch retirement
+   pattern. Replacement and multi-member preparation are all-or-nothing;
+   malformed/unsupported/over-capacity/OOM/cancelled/stale requests preserve
+   the previous registry, routing, values and audio. No parsing, file access,
+   full-document work, allocation/free or locks on the audio callback.
+5. Persist accepted descriptor/backend identity, assigned letter and parameter
+   values through the existing native state owner; prove reload reinstates
+   the same supported native DSP. Reject malformed or unavailable restored
+   backend/schema without partial state publication. Do not renumber built-ins.
+6. Retain all D0 regressions, including Codex UTF-8 and replacement-name cases.
+   Parameter identity maps must use explicit own-key/Map semantics when later
+   exposed to JS; prototype-like identifiers must not acquire object semantics.
+
+Acceptance before stopping:
+- Independent scalar stereo PCM oracle, nonzero unequal channels, gain/pan
+  boundaries/defaults, bypass, sample-offset edits and smoothing, silence,
+  block partition equivalence and finite output at 64/128 and 44.1/48/96 kHz.
+  Define the arithmetic/smoothing contract before selecting strict tolerances.
+- Actual production Engine command -> prepared owner -> DSP -> output evidence,
+  replacement/ack/retirement, cancellation/panic/clear/reset, state reload,
+  stale generations, full capacity and forced prepare failure rollback.
+- Callback allocation/free/lock safety evidence and bounded work/storage.
+- Affected native and original-reference regressions on Windows and native WSL
+  Linux. Use committed snapshots for Linux; preserve a dirty mirror rather
+  than resetting it. Run sanitizers for new ownership/storage paths where
+  available and report unavailable checks precisely.
+- Keep generated product controls/import picker as the following UI slice.
+  This assignment must not claim complete .afx loading/UI support. Retain
+  no-product-AudioContext checks. No packaging, version bump, wrapper work,
+  Harmony research, unrelated preset mapping or Machine preset activation.
+- Do not silently drop unsupported bundle libraries: report that they are not
+  imported and prevent a misleading complete-bundle success claim.
+
+Handoff:
+- Work serially; do not edit files concurrently with Codex. Commit only scoped
+  D1 code/tests/docs, do not push. Stop for Codex audit after the above slice.
+  Append actual commits, commands, independent versus reported evidence,
+  remaining failures and exact limits here. If an acceptance fails, repair D1;
+  do not proceed to generated controls or another effect.
