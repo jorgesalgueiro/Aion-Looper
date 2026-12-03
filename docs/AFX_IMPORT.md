@@ -5,6 +5,15 @@ effect definition, associate its chain letter with that effect, and generate
 its control UI from the file's parameter definitions. This is required product
 functionality, not a permanently closed catalog of compiled-in panels.
 
+## Status (D1, 3 December 2026)
+
+D0's bounded reader/planner is now connected to a real native DSP path. One
+compiled backend, `aion.afx.stereo-gain.v1` / `AfxStereoGainProcessor`, proves
+file descriptor -> prepared kernel -> Engine audio -> acknowledgement -> host
+state. There is still no generated panel, import picker, CLI subcommand of its
+own, preset-library merge or legacy JavaScript execution. An imported effect is
+audible only through an ordinary per-loop signal chain that names its letter.
+
 ## Status (D0, 3 December 2026)
 
 A bounded, off-audio `.afx` definition reader and a read-only registration
@@ -21,6 +30,121 @@ the audio callback. Do not represent a metadata-only panel or an unavailable DSP
 as a working imported effect. Harmony remains owner-deferred; the reference
 Harmony bundle is format evidence only, not an instruction to resume H, and it
 was not imported or executed by these fixtures.
+
+## Native D1: seam, capacities and transaction
+
+Chosen seam (audited before coding, as assigned):
+
+```
+.afx text ──parse(D0)──> candidate ──plan(D0)──> letter/identity
+                                   └─resolve──> EffectSpec (message thread)
+AfxRegistryOwner ──Engine::enqueueAfxInstall(fixed snapshot)──>
+    Engine SPSC queue ──serviceAfxInstall(beginBlock)──> LoopBank::setAfxRegistry
+        └─ all-or-nothing install ──> per-track StereoGainKernel in chain order
+    result queue ──popAfxInstallResult──> owner commit / whole-document rollback
+AionProcessor owns the RPC + ValueTree state; nothing parses or allocates on audio.
+```
+
+Fixed capacities and storage:
+
+| Item | Bound | Where |
+|---|---|---|
+| registered file-defined effects | 8 | `afx::effectCapacity` |
+| controls per backend (stereo gain) | 2 (`gain`, `pan`) | `afx::parameterCapacity` |
+| identity / label / backend id | 64 bytes each | `Display D0 limits` |
+| chain letters | 16 per chain (13 built-in + custom) | `SignalChain::capacity` |
+| install request/result queues | 2 entries each, POD | Engine construction heap |
+| per-track kernels | 20 tracks x 8 slots, construction heap | `LoopBank::afxKernels` |
+| smoothing ramp | 20 ms, clamped to 1..384000 samples | `StereoGainKernel::prepare` |
+
+Entry points:
+
+- `LoopBank::setAfxRegistry(const afx::RegistrySnapshot&)` - audio owner (or
+  stopped prepare). Validates the whole snapshot, then applies. Never a prefix.
+- `Engine::enqueueAfxInstall` / `popAfxInstallResult` / `cancelAfxInstall` /
+  `admitAfxLetters` - sole message owner; one outstanding transaction.
+- `AfxRegistryOwner` - message-thread import/edit/restore plus commit/rollback.
+- `AionProcessor::request({operation:"afx", ...})` - the same operation the GUI
+  and the external CLI (`tools/aion.py request`) already use. No second DSP path.
+
+### Descriptor contract (enforced before prepare/publication)
+
+`gain`: admissible domain `[0, 2]`, default `1`, backend step `0.01`, linear
+amplitude on both channels. `pan`: domain `[-1, 1]`, default `0`, backend step
+`0.01`, stereo balance (see arithmetic below). A file may narrow a control's
+range/label/default/step inside that domain; it can never widen it.
+
+A document is `ready` only if: a compiled `nativeBackend` id matches exactly, the
+declared `nativeBackendVersion` (when present) equals the compiled version, the
+`processorName` identifies that kernel, and exactly the two named controls are
+declared with finite `min`/`max`/`defaultValue`, `min < max`, default inside the
+range, and an optional `step` that is finite, positive and not larger than the
+range. Missing controls, substituted controls, extra controls, conflicting
+`min`/`minValue` spellings, absent defaults/ranges and out-of-domain values are
+rejected with a stable status (`missing_parameter`, `unexpected_parameter`,
+`ambiguous_schema`, `missing_default`, `missing_range`, `empty_range`,
+`default_out_of_range`, `outside_backend_range`, `invalid_step`,
+`unknown_backend`, `unsupported_version`, `processor_mismatch`, `legacy_only`,
+`no_payload`). A file whose only payload is JavaScript stays `legacy_only` and is
+never executed natively.
+
+### Arithmetic and smoothing contract
+
+```
+left'  = left  * gain * (pan <= 0 ? 1 : 1 - pan)
+right' = right * gain * (pan >= 0 ? 1 : 1 + pan)
+```
+
+Stereo balance, unity at centre, no crossfeed or channel mixing; `pan = -1`
+leaves only the left channel and `+1` only the right. Gain and pan ramp on one
+linear 20 ms schedule per sample; a retarget continues from the value in force,
+the first sample after the change already carries one step, and the ramp lands
+exactly on the target after `round(rate * 0.02)` samples. The output is therefore
+independent of block partition (verified at 64 and 128 and at 44.1/48/96 kHz
+against an independent scalar oracle at `1e-6`). `enabled = false` is an exact,
+stateless bypass (bit-identical to the un-effected signal). The letter occupies
+its chain position: `QE` is EQ (default disabled) then the imported gain, and a
+chain letter with no registered effect stays the historical pass-through.
+
+### Transaction, ownership and state
+
+- A prepared set is published atomically. `setAfxRegistry` validates the entire
+  snapshot (letters may not be built-in or duplicated, ranges/values must be in
+  domain) before touching routing, kernels or PCM; a rejected request leaves the
+  previous registry, values and audio untouched, and the revision unchanged.
+- `Engine::enqueueAfxInstall` captures the cancellation serial and requires the
+  live generation. `serviceAfxInstall` rejects a stale generation (after host
+  reconfigure) or a cancelled request and reports `stale`/`cancelled`; the owner
+  rolls its intent back to the last audible registry on any non-ready receipt and
+  keeps the intent for one republish after a generation change.
+- The acknowledgement names the request, generation and the owner's transaction
+  revision; only an exact match commits. The audio registry revision is reported
+  separately. Value edits keep the kernel instance and ramp; a changed
+  identity/schema bumps the instance and resets that kernel, so a replacement
+  never inherits another effect's smoothed state.
+- Persisted state is a versioned `AfxRegistry` child of the existing host state:
+  per effect `{id, name, letter, backend, processor, version, instance, enabled}`
+  and per control `{name, label, min, max, default, step, value, fromFile,
+  stepFromFile}`. Reading is strict (exact property sets, canonical control
+  order, finite/ordered values, unique free letters, `validEffectSpec`), and a
+  malformed or unavailable registry rejects the whole host load before any state
+  is mutated. Chain state is validated against the *restored* registry mask, and
+  the chain bank waits for the registry's audio acknowledgement, so a restored
+  chain can never name a letter that is not installed.
+- A session without the child restores no file-defined effects and its chains
+  use the built-in alphabet only.
+
+### D1-explicit limits
+
+- No unregister/remove command and no re-lettering of a live effect: a chain
+  letter, once assigned, is stable routing for the session (replacement keeps
+  it). Dropping an effect is done by loading a state without it, which restores
+  registry and chains together. The generated-controls slice owns removal UX.
+- No generated panel, import picker, file watcher, preset-library merge, MIDI
+  mapping, Harmony support or legacy worklet execution. `request({operation:
+  "afx"})` is the shared GUI/CLI command; the picker is a later slice.
+- No physical-driver, DAW, browser-rendered or listening acceptance follows from
+  the native tests.
 
 ## Observed reference contract
 

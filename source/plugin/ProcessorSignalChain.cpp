@@ -11,7 +11,7 @@ void AionProcessor::saveChains(juce::ValueTree& state){
     for(unsigned i=0;i<chainSettings.size();++i){juce::ValueTree t("Chain");t.setProperty("track",static_cast<int>(i),nullptr);t.setProperty("order",chainText(chainSettings[i]),nullptr);bank.appendChild(t,nullptr);}
     state.removeChild(state.getChildWithName("LoopSignalChains"),nullptr);state.appendChild(bank,nullptr);
 }
-bool AionProcessor::readChains(const juce::ValueTree& state,ChainBank& bank){
+bool AionProcessor::readChains(const juce::ValueTree& state,ChainBank& bank,std::uint32_t customLetters){
     bank={};const auto stored=state.getChildWithName("LoopSignalChains");if(!stored.isValid())return true;
     unsigned count=0;for(const auto& child:state)if(child.hasType("LoopSignalChains"))++count;
     if(count!=1||stored.getProperty("version").toString()!="1"||stored.getNumChildren()!=static_cast<int>(bank.size()))return false;
@@ -23,8 +23,11 @@ bool AionProcessor::readChains(const juce::ValueTree& state,ChainBank& bank){
         if(error!=std::errc{}||end!=str.data()+str.size()||id>=bank.size()||seen[id])return false;
         seen[id]=true;
         const auto order=child.getProperty("order");if(!order.isString())return false;
-        const auto text=order.toString().toStdString();if(text.empty()||text.size()>13)return false;
-        const auto next=aion::normalizedSignalChain(text);
+        const auto text=order.toString().toStdString();
+        if(text.empty()||text.size()>aion::SignalChain::capacity)return false;
+        // A registered file-defined letter is legitimate routing; the restored
+        // registry supplies that mask before the chains are validated.
+        const auto next=aion::normalizedSignalChain(text,customLetters);
         if(next.text()!=text)return false; // Persisted state is canonical, never silently repaired.
         bank[id]=next;
     }
@@ -58,16 +61,19 @@ bool AionProcessor::chainRequest(const juce::var& request,juce::DynamicObject& r
     if(!(expires.isDouble()||expires.isInt64()||expires.isInt())||!std::isfinite(static_cast<double>(expires))||static_cast<double>(expires)<now||static_cast<double>(expires)>now+5000)return fail("Chain command expired");
     const auto generation=request.getProperty("generation",{});
     if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation())||latest.generation!=engine.generation())return fail("Audio generation changed");
-    if(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||chainClearing[track])return fail("Wait for chain restore/clear acknowledgement");
+    if(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending||chainClearing[track]||afxRestorePending||afxOwner.pending())return fail("Wait for chain restore/clear acknowledgement");
+    // A registered file-defined letter survives normalization; unregistered
+    // letters are dropped exactly like the original ignored non-catalog values.
+    const auto customLetters=afxOwner.letterMask();
     if(action=="reset")next={};
     else if(action=="set"){
         const auto order=request.getProperty("order",{});if(!order.isString()||order.toString().getNumBytesAsUTF8()>256)return fail("Expected bounded chain text");
         // Unicode case conversion stays off audio; built-in codes are ASCII.
-        next=aion::normalizedSignalChain(order.toString().toUpperCase().toStdString());
+        next=aion::normalizedSignalChain(order.toString().toUpperCase().toStdString(),customLetters);
     }else if(action=="preset"){
         const auto name=request.getProperty("preset",{});if(!name.isString())return fail("Expected factory chain preset name");
         const auto text=name.toString().toStdString();const auto* preset=aion::findChainPreset(text);if(!preset)return fail("Unknown factory chain preset");
-        next=aion::normalizedSignalChain(preset->order);
+        next=aion::normalizedSignalChain(preset->order,customLetters);
     }else return fail("Unknown chain action");
     if(nextRequest==UINT32_MAX)return fail("Request IDs exhausted");
     aion::LoopCommand command{aion::LoopAction::signalChain,track,nextRequest+1,engine.generation()};

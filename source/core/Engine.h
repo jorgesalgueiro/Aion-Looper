@@ -70,6 +70,21 @@ struct LoopCommand {
     bool grizCheckEpoch=true,grizMidi=false;
     std::uint16_t grizMask=0x3ff;
 };
+// AFX D1: bounded file-defined effect registry transaction. The payload is a
+// fixed snapshot (no strings, no heap) so the audio owner can install or reject
+// it without allocation. One outstanding request, including its unread receipt.
+enum class AfxInstallStatus : std::uint8_t {ready,cancelled,stale,busy,failed};
+struct AfxInstallRequest {
+    afx::RegistrySnapshot snapshot{};
+    std::uint32_t requestId=0,generation=0;
+    std::uint64_t cancellation=0,transaction=0; // cancellation is captured by enqueue
+};
+struct AfxInstallResult {
+    std::uint32_t requestId=0,generation=0;
+    AfxInstallStatus status=AfxInstallStatus::failed;
+    std::uint64_t transaction=0,revision=0;
+    std::uint32_t letterMask=0;
+};
 struct WaveformEvent {std::uint32_t generation=0,track=0;std::uint64_t id=0;std::array<float,LoopBank::waveformWidth> peaks{};};
 struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;};
 enum class DelayEditStatus : std::uint8_t {ready,cancelled,stale,busy,failed};
@@ -280,6 +295,20 @@ public:
         return requestedGeneration==generation();
     }
     bool enqueueExport(ExportRequest request) noexcept; // Message owner, separate from performance FIFO.
+    // AFX D1: sole message producer/consumer for the bounded file-defined effect
+    // registry. One outstanding install including its unread receipt; the audio
+    // owner validates generation/cancellation and installs all-or-nothing.
+    bool enqueueAfxInstall(AfxInstallRequest) noexcept;
+    bool popAfxInstallResult(AfxInstallResult&) noexcept;
+    void cancelAfxInstall() noexcept {afxInstallCancellation.fetch_add(1,std::memory_order_release);}
+    // Message-side admission mask for chain commands that name a registered
+    // file-defined letter. Audio still validates against its installed registry:
+    // admission is not acceptance.
+    void admitAfxLetters(std::uint32_t mask) noexcept {admittedAfxLetterMask.store(mask,std::memory_order_release);}
+    std::uint32_t admittedAfxLetters() const noexcept {return admittedAfxLetterMask.load(std::memory_order_acquire);}
+    std::uint32_t installedAfxLetters() const noexcept {return loops.afxLetterMaskValue();}
+    std::uint64_t afxRegistryRevision() const noexcept {return loops.afxRevisionValue();}
+    LoopBank::AfxInspection inspectAfxAudioThread() const noexcept {return loops.inspectAfx();}
     // Single message producer/consumer. One outstanding transaction per track,
     // INCLUDING unread terminal receipts. No ordinary loop acknowledgement is
     // changed; shared GUI/CLI product integration must retain gesture ordering.
@@ -505,6 +534,14 @@ private:
     void cancelQueuedArpBank() noexcept; // stopped owner
     SpscQueue<ExportRequest,2> exportRequests;
     bool exportOutstanding=false; // Message thread only, retained across prepare.
+    // AFX install transaction: fixed-capacity SPSC queues built at construction,
+    // so the callback never allocates. The request/result payloads are POD.
+    void serviceAfxInstall() noexcept;
+    std::unique_ptr<SpscQueue<AfxInstallRequest,2>> afxRequests=std::make_unique<SpscQueue<AfxInstallRequest,2>>();
+    std::unique_ptr<SpscQueue<AfxInstallResult,2>> afxResults=std::make_unique<SpscQueue<AfxInstallResult,2>>();
+    std::atomic<std::uint64_t> afxInstallCancellation{0};
+    std::atomic<std::uint32_t> admittedAfxLetterMask{0}; // Message owner writes; admission reads.
+    std::uint32_t afxOutstandingRequest=0; // Message thread only.
     std::array<std::atomic<std::uint32_t>,LoopBank::trackCount> stutterRevisions{};
     std::array<std::uint32_t,LoopBank::trackCount> seenStutterRevisions{};
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

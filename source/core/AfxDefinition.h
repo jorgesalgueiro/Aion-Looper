@@ -78,6 +78,7 @@ struct EffectCandidate {
     std::string processorName;
     std::string color;
     std::string declaredBackend;          // optional D1 native backend id
+    std::optional<std::uint32_t> backendVersion; // optional declared backend version
     bool hasWorkletSource=false;
     std::size_t workletSourceBytes=0;
     std::uint64_t workletSourceHash=0;    // FNV-1a 64 reference, not a checksum gate

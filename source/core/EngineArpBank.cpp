@@ -3,7 +3,7 @@
 namespace aion {
 bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& settings,std::uint32_t request,const EngineView& observed) noexcept {
  if(track>=LoopBank::trackCount||!request||!observed.generation||observed.generation!=generation()||!includesLoopTrack(loopFxReadyMask.load(std::memory_order_acquire),track))return false;
- if(!validEqSettings(settings.eq)||!validCompressorSettings(settings.compressor)||!validSignalChain(settings.chain)||!validDriveBank(settings.drives)||
+ if(!validEqSettings(settings.eq)||!validCompressorSettings(settings.compressor)||!validSignalChain(settings.chain,admittedAfxLetterMask.load(std::memory_order_acquire))||!validDriveBank(settings.drives)||
     !validDelaySettings(settings.delay)||!validReverbSettings(settings.reverb)||!validDuskSettings(settings.dusk)||!validZigZSettings(settings.zigZ)||!validGrizSettings(settings.griz)||!validArpRenderSettings(settings.arp))return false;
  const auto& view=observed.tracks[track];if(request==UINT32_MAX)return false;
  ArpBankRequest r;r.requestId=request;r.generation=observed.generation;r.trackMask=singleLoopTrack(track);r.restoreEffects=true;
@@ -25,7 +25,7 @@ bool Engine::enqueueLoopFxTransaction(unsigned track,const LoopFxSettings& setti
 bool Engine::enqueueArpBank(ArpBankRequest request) noexcept {
  if(outstandingArpBank||!request.requestId||!request.generation||request.generation!=generation()||!validLoopTrackMask(request.trackMask))return false;
  if(request.tempoOnly&&request.trackMask!=allLoopTracks)return false;
- if((request.tempoOnly&&request.restoreEffects)||(request.restoreEffects&&!LoopBank::validEffectsBank(request.effects,request.trackMask)))return false;
+ if((request.tempoOnly&&request.restoreEffects)||(request.restoreEffects&&!loops.validEffectsBank(request.effects,request.trackMask)))return false;
  const bool delays=request.restoreEffects&&request.effects.restoreDelays;
  if(delays){if(outstandingDelayBank)return false;for(unsigned id=0;id<LoopBank::trackCount;++id)if(includesLoopTrack(request.trackMask,id)&&outstandingDelay[id])return false;}
  const bool reverbs=request.restoreEffects&&request.effects.restoreReverbs;

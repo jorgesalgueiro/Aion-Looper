@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+// AFX D1 message-thread registry owner.
+//
+// The owner is the sole producer and consumer of the file-defined effect
+// registry transaction: it parses/plans/resolves off the audio thread, submits a
+// fixed snapshot through the Engine's bounded queue, and commits only after the
+// audio acknowledgement names the exact generation, request and revision it
+// submitted. A cancelled/failed/stale receipt rolls the whole intent back to the
+// last audible registry; there is never a partial publication.
+//
+// D1 deliberately has no unregister command: a chain letter, once assigned, is
+// stable routing for the lifetime of the session. Reloading a different state
+// (which restores the registry and the chains together) is how a session drops
+// an effect. That keeps saved chains from ever pointing at a released letter.
+#include "core/AfxBackend.h"
+#include "core/Engine.h"
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace aion {
+enum class AfxEditStatus : std::uint8_t {queued, needsDecision, unsupported, invalid, busy, noChange};
+std::string_view toString(AfxEditStatus) noexcept;
+
+struct AfxImportOutcome {
+    AfxEditStatus status = AfxEditStatus::invalid;
+    std::string detail;       // stable machine-readable reason (never HTML)
+    std::string effectId;     // identity the document would create/replace
+    char suggestedLetter = 0; // free letter offered when the choice is interactive
+    std::uint32_t request = 0;
+};
+
+class AfxRegistryOwner {
+public:
+    explicit AfxRegistryOwner(Engine& backend) noexcept : engine(backend) {}
+    ~AfxRegistryOwner() { engine.cancelAfxInstall(); }
+    AfxRegistryOwner(const AfxRegistryOwner&) = delete;
+    AfxRegistryOwner& operator=(const AfxRegistryOwner&) = delete;
+
+    // One `.afx` document. `letter` 0 uses the file's letter when free and asks
+    // the caller otherwise; an explicit letter resolves a single-effect conflict.
+    AfxImportOutcome import(std::string_view document, char letter = 0, bool enabled = true);
+    // Value/toggle edit of a committed effect. Identity, letter and schema stay.
+    AfxImportOutcome setValues(std::string_view id,
+                               const std::array<float, afx::parameterCapacity>& values,
+                               bool enabled);
+    // Host restore: replace the whole committed set with validated prepared specs
+    // and publish it as one transaction (or reject it before touching anything).
+    AfxImportOutcome replaceAll(const std::array<afx::EffectSpec, afx::effectCapacity>&, std::uint8_t count);
+
+    // Sole consumer. Message thread only; never blocks and never waits for audio.
+    void service() noexcept;
+    void cancel() noexcept;
+    bool pending() const noexcept { return pendingRequest != 0; }
+
+    std::uint8_t count() const noexcept { return committedCount; }
+    const afx::EffectSpec* at(unsigned index) const noexcept {
+        return index < committedCount ? &committed[index] : nullptr;
+    }
+    const afx::EffectSpec* find(std::string_view id) const noexcept;
+    std::uint32_t letterMask() const noexcept;
+    std::uint64_t revision() const noexcept { return committedRevision; }
+    AfxInstallStatus lastAudioStatus() const noexcept { return lastStatus; }
+    const std::string& lastFailure() const noexcept { return lastFailureReason; }
+
+private:
+    using Registry = std::array<afx::EffectSpec, afx::effectCapacity>;
+    AfxImportOutcome admit(const afx::Definition&, char letter, bool enabled);
+    bool submit() noexcept;
+    bool differs() const noexcept;
+    static int indexOf(const Registry&, std::uint8_t count, std::string_view id) noexcept;
+    static bool sameRegistry(const Registry&, std::uint8_t, const Registry&, std::uint8_t) noexcept;
+
+    Engine& engine;
+    Registry committed{};
+    std::uint8_t committedCount = 0;
+    std::uint64_t committedRevision = 0;
+    Registry intent{};
+    std::uint8_t intentCount = 0;
+    std::uint32_t pendingRequest = 0, pendingGeneration = 0;
+    std::uint64_t pendingRevision = 0;
+    std::uint32_t nextRequest = 1, nextRevision = 1;
+    AfxInstallStatus lastStatus = AfxInstallStatus::failed;
+    std::string lastFailureReason{"idle"};
+};
+}

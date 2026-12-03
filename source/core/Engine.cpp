@@ -19,6 +19,12 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     else (void) loops.apply(LoopAction::stopAll, 0);
     loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);preparedRate = rate;
     LoopCommand oldCommand{}; while (loopCommands->pop(oldCommand)) {};
+    // A pending registry install belongs to the retired generation; the message
+    // owner treats a generation change as stale and never waits for its receipt.
+    {AfxInstallRequest discard{}; while(afxRequests->pop(discard)){}}
+    {AfxInstallResult discard{}; while(afxResults->pop(discard)){}}
+    afxOutstandingRequest=0;
+    admittedAfxLetterMask.store(loops.afxLetterMaskValue(),std::memory_order_release);
     hasPendingLoop = false; lastRequestId = 0; rejected = false;
     transport={};
     callbackClock={};
@@ -44,7 +50,7 @@ bool Engine::enqueueLoop(LoopCommand command) noexcept {
         || !std::isfinite(command.value)) return false;
     if(command.action==LoopAction::equalizer&&(!validEqSettings(command.equalizer)||(command.eqMask&~eqAllParameters)))return false;
     if(command.action==LoopAction::compressor&&(!validCompressorSettings(command.compressor)||(command.compressorMask&~compressorAllParameters)))return false;
-    if(command.action==LoopAction::signalChain&&!validSignalChain(command.signalChain))return false;
+    if(command.action==LoopAction::signalChain&&!validSignalChain(command.signalChain,admittedAfxLetterMask.load(std::memory_order_acquire)))return false;
     if(command.action==LoopAction::drive&&(!validDriveBank(command.drives)||(command.driveMask&~allDriveFields)))return false;
     if(command.action==LoopAction::arpDelay&&(!validArpRenderSettings(command.arp)||(command.arpMask&~arpAllParameters)||(command.arpPreset&&command.arpMask!=arpAllParameters)))return false;
     if(command.action==LoopAction::dusk&&(!validDuskSettings(command.dusk)||!command.duskMask||(command.duskMask&~0x1ff)))return false;
@@ -86,8 +92,9 @@ bool Engine::enqueueEffectsBank(const std::array<EqSettings,LoopBank::trackCount
     if(!firstRequest||firstRequest>UINT32_MAX-count*3||!generation())return false;
     std::array<LoopCommand,count*3> batch{};
     const auto current=generation();
+    const auto letters=admittedAfxLetterMask.load(std::memory_order_acquire);
     for(unsigned i=0;i<count;++i){
-        if(!validEqSettings(eq[i])||!validCompressorSettings(comp[i])||!validSignalChain(chain[i]))return false;
+        if(!validEqSettings(eq[i])||!validCompressorSettings(comp[i])||!validSignalChain(chain[i],letters))return false;
         auto& q=batch[i];q.action=LoopAction::equalizer;q.track=i;q.requestId=firstRequest+i;q.generation=current;q.equalizer=eq[i];q.eqCheckEpoch=false;
         auto& c=batch[i+count];c.action=LoopAction::compressor;c.track=i;c.requestId=firstRequest+count+i;c.generation=current;c.compressor=comp[i];c.compressorCheckEpoch=false;
         auto& r=batch[i+count*2];r.action=LoopAction::signalChain;r.track=i;r.requestId=firstRequest+count*2+i;r.generation=current;r.signalChain=chain[i];r.chainCheckEpoch=false;
@@ -151,6 +158,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     cancelStaleReverbEdits();
     cancelStaleReverbBank();
     loops.beginBlock();
+    serviceAfxInstall();
     serviceArpPreparations();
     serviceDelayEdits();
     serviceReverbEdits();
@@ -327,5 +335,34 @@ bool Engine::enqueueExport(ExportRequest request) noexcept {
 bool Engine::popExport(WavExport& output) noexcept {
     if(!exportOutstanding||!loops.popExport(output))return false;
     exportOutstanding=false;return true;
+}
+bool Engine::enqueueAfxInstall(AfxInstallRequest request) noexcept {
+    if(afxOutstandingRequest)return false;
+    if(!request.requestId||!generation()||request.generation!=generation())return false;
+    if(!afx::validSnapshot(request.snapshot))return false;
+    request.cancellation=afxInstallCancellation.load(std::memory_order_acquire);
+    if(!afxRequests->push(request))return false;
+    afxOutstandingRequest=request.requestId;
+    return true;
+}
+bool Engine::popAfxInstallResult(AfxInstallResult& result) noexcept {
+    if(!afxOutstandingRequest)return false;
+    if(!afxResults->pop(result))return false;
+    if(result.requestId!=afxOutstandingRequest){afxOutstandingRequest=0;return false;}
+    afxOutstandingRequest=0;
+    return true;
+}
+void Engine::serviceAfxInstall() noexcept {
+    AfxInstallRequest request{};
+    if(!afxRequests->pop(request))return;
+    AfxInstallResult result{};
+    result.requestId=request.requestId;result.generation=request.generation;result.transaction=request.transaction;
+    if(request.generation!=generation()||!request.requestId)result.status=AfxInstallStatus::stale;
+    else if(request.cancellation!=afxInstallCancellation.load(std::memory_order_acquire))result.status=AfxInstallStatus::cancelled;
+    else if(!loops.setAfxRegistry(request.snapshot))result.status=AfxInstallStatus::failed;
+    else {result.status=AfxInstallStatus::ready;result.revision=loops.afxRevisionValue();result.letterMask=loops.afxLetterMaskValue();}
+    // A rejected install leaves the previous registry, routing and PCM intact;
+    // the message owner rolls its intent back on this terminal receipt.
+    (void)afxResults->push(result);
 }
 }

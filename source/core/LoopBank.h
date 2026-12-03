@@ -23,6 +23,7 @@
 #include "core/Dusk.h"
 #include "core/ZigZ.h"
 #include "core/Griz.h"
+#include "core/AfxBackend.h"
 
 namespace aion {
 // Application queues wait for explicit source creation; direct DSP clients may schedule at the grid.
@@ -123,6 +124,19 @@ public:
     bool setGriz(unsigned,const GrizSettings&,std::uint32_t request,std::uint64_t clearEpoch=0,bool checkEpoch=true,bool midi=false,std::uint16_t mask=0x3ff) noexcept;
     void resetGriz(unsigned) noexcept;
     const Griz* grizOwner(unsigned id) const noexcept {return id<trackCount?&(*grizs)[id]:nullptr;}
+    // AFX D1: file-defined effects. One bounded registry of compiled native
+    // kernels installed all-or-nothing from an audio-owned snapshot. The letter
+    // is routing (any free A..Z); identity and descriptors never reach audio.
+    // `setAfxRegistry` validates the whole snapshot first and never applies a
+    // prefix. It is called by the audio owner or a stopped prepare, never by IPC.
+    bool setAfxRegistry(const afx::RegistrySnapshot&) noexcept;
+    std::uint32_t afxLetterMaskValue() const noexcept {return afxLetterMask.load(std::memory_order_acquire);}
+    std::uint64_t afxRevisionValue() const noexcept {return afxRevision;}
+    struct AfxInspection {
+        std::uint64_t revision=0;std::uint8_t count=0;std::uint32_t letterMask=0;
+        std::array<afx::AudioEffect,afx::effectCapacity> effects{};
+    };
+    AfxInspection inspectAfx() const noexcept {return {afxRevision,afxCount,afxLetterMaskValue(),afxEffects};}
     ReverbStorage::View reverbStorageView(unsigned id) const noexcept {return reverbStorage->view(id);}
     // All-or-nothing coordinated B restore across all twenty tracks. Product
     // state/GUI/CLI remain gated; this is the internal transaction used by them.
@@ -177,7 +191,7 @@ public:
         bool scalarFence=false;
         bool operator==(const EffectsBank&) const noexcept=default;
     };
-    static bool validEffectsBank(const EffectsBank&,LoopTrackMask mask=allLoopTracks) noexcept;
+    bool validEffectsBank(const EffectsBank&,LoopTrackMask mask=allLoopTracks) noexcept;
     enum class ArpBankStatus {none,pending,ready,failed,cancelled};
     struct ArpBankResult {std::uint32_t request=0;ArpBankStatus status=ArpBankStatus::none;};
     bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr,LoopTrackMask tracks=allLoopTracks) noexcept;
@@ -565,6 +579,20 @@ private:
     Stereo tickZigZ(unsigned,Stereo)noexcept;
     std::unique_ptr<std::array<Griz,trackCount>> grizs=std::make_unique<std::array<Griz,trackCount>>();
     Stereo tickGriz(unsigned,Stereo)noexcept;
+    // AFX registry and one prepared kernel per registered effect per track.
+    // Construction-time heap storage: the callback only reads/mutates fixed
+    // values. Kernels are matched by chain letter across installs, so replacing
+    // one effect never shifts another track's smoothed state.
+    using AfxKernels=std::array<std::array<afx::StereoGainKernel,afx::effectCapacity>,trackCount>;
+    std::unique_ptr<AfxKernels> afxKernels=std::make_unique<AfxKernels>();
+    std::array<afx::AudioEffect,afx::effectCapacity> afxEffects{};
+    std::uint8_t afxCount=0;
+    std::atomic<std::uint32_t> afxLetterMask{0}; // Audio install writes; admission reads.
+    std::uint64_t afxRevision=0;
+    int afxSlot(char code) const noexcept;
+    void prepareAfxKernels() noexcept;
+    void resetAfxKernels() noexcept;
+    Stereo tickAfx(unsigned track,unsigned slot,Stereo input,bool sourceActive) noexcept;
     std::array<std::uint16_t, maxBlocks> freeBlocks{};
     std::vector<float> audio;
     std::uint32_t totalBlocks = 0, freeCount = 0, fadeLength = 240;

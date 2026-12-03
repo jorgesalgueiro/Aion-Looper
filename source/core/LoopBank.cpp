@@ -41,6 +41,7 @@ void LoopBank::prepare(std::uint32_t frames,std::uint32_t fadeFrames,double samp
     for(std::uint32_t i=0;i<totalBlocks;++i)freeBlocks[i]=static_cast<std::uint16_t>(i);
     fadeLength=std::min(fadeFrames,1920u);poolFull=false;soloTrack=-1;
     rate=std::isfinite(sampleRate)&&sampleRate>0?sampleRate:48000;
+    prepareAfxKernels();
     (void)arpStorage->prepareStopped(rate);
     (void)delayStorage->prepareStopped(rate);
     (void)reverbStorage->prepareStopped(rate);
@@ -474,6 +475,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     (*dusks)[id].reset();
     (*zigzs)[id].reset();
     (*grizs)[id].reset();
+    for(auto& kernel:(*afxKernels)[id])kernel.reset();
     track.zigZRoute=0;
     (*meterWindows)[id].reset();meterGraphTickets[id]=meterImmediateTickets[id]=0;meterGraphFrames[id]=0;
     meterPanicKnown[id]=false;
@@ -500,6 +502,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
         resetDusk(next);
         resetZigZ(next);
         resetGriz(next);
+        for(auto& kernel:(*afxKernels)[next])kernel.reset();
         if(tracks[next].info.arp.enabled){cancelArpStorage(next);if(auto* graph=arpStorage->graph(next))(void)graph->reset(tracks[next].info.arp.seed,frame);}
         }return true;}
     if(action==LoopAction::clearAll){undoSize=redoSize=0;for(auto& track:tracks){++track.clearEpoch;clear(track);}return true;}
@@ -994,9 +997,80 @@ void LoopBank::resetEqualizers() noexcept {
     for(unsigned i=0;i<trackCount;++i)resetDrives(i);
     for(unsigned i=0;i<trackCount;++i){auto& eq=(*equalizers)[i];eq={};(void)eq.filter.prepare(rate,tracks[i].info.equalizer.values,0);eq.prepared=true;}
     for(unsigned i=0;i<trackCount;++i){auto& comp=(*compressors)[i];comp={};(void)comp.filter.prepare(rate,tracks[i].info.compressor.values,0);comp.prepared=true;}
+    resetAfxKernels();
+}
+int LoopBank::afxSlot(char code) const noexcept {
+    for(unsigned i=0;i<afxCount;++i)if(afxEffects[i].letter==code)return static_cast<int>(i);
+    return -1;
+}
+void LoopBank::prepareAfxKernels() noexcept {
+    for(auto& row:*afxKernels)for(unsigned slot=0;slot<afx::effectCapacity;++slot){
+        auto& kernel=row[slot];kernel.prepare(rate);
+        if(slot<afxCount){const auto& effect=afxEffects[slot];
+            kernel.configure(effect.minimum[0],effect.maximum[0],effect.minimum[1],effect.maximum[1]);
+            kernel.setTargets(effect.value[0],effect.value[1]);}
+        kernel.reset();
+    }
+}
+void LoopBank::resetAfxKernels() noexcept {
+    for(auto& row:*afxKernels)for(auto& kernel:row)kernel.reset();
+}
+Stereo LoopBank::tickAfx(unsigned track,unsigned slot,Stereo input,bool sourceActive) noexcept {
+    const auto& effect=afxEffects[slot];
+    // Disabled is an exact, stateless bypass: the kernel is not advanced, so a
+    // later enable starts from the value last rendered, never a silent ramp.
+    if(!effect.enabled)return input;
+    (*afxKernels)[track][slot].process(input.left,input.right);
+    // STOP's existing source tail bounds audible output; never let a file-defined
+    // effect revive PCM for a track that no longer owns a source.
+    if(!sourceActive)input={};
+    return input;
+}
+bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept {
+    // Whole-snapshot validation first: a malformed/capacity/letter conflict leaves
+    // routing, values and rendered PCM exactly as they were.
+    if(!afx::validSnapshot(snapshot))return false;
+    const auto previous=afxEffects;
+    const auto previousCount=afxCount;
+    for(unsigned track=0;track<trackCount;++track){
+        // Copy the row before rewriting it: a reordered registry must still find
+        // the kernel that belonged to each letter, not one written this pass.
+        const std::array<afx::StereoGainKernel,afx::effectCapacity> before=(*afxKernels)[track];
+        for(unsigned slot=0;slot<afx::effectCapacity;++slot){
+            auto& kernel=(*afxKernels)[track][slot];
+            if(slot>=snapshot.count){kernel=afx::StereoGainKernel{};kernel.prepare(rate);kernel.reset();continue;}
+            const auto& next=snapshot.effects[slot];
+            int source=-1;
+            for(unsigned old=0;old<previousCount;++old)
+                if(previous[old].letter==next.letter){source=static_cast<int>(old);break;}
+            const bool sameSource=source>=0
+                &&previous[static_cast<unsigned>(source)].instance==next.instance
+                &&previous[static_cast<unsigned>(source)].backend==next.backend
+                &&previous[static_cast<unsigned>(source)].parameterCount==next.parameterCount
+                &&previous[static_cast<unsigned>(source)].minimum==next.minimum
+                &&previous[static_cast<unsigned>(source)].maximum==next.maximum;
+            if(sameSource){
+                // Value edit: retarget and keep the ramp continuous.
+                kernel=before[static_cast<unsigned>(source)];
+                kernel.configure(next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1]);
+                kernel.setTargets(next.value[0],next.value[1]);
+            }else{
+                // New or replaced instance: prepared coefficients, no inherited
+                // ramp or history from the effect that used to own this letter.
+                kernel=afx::StereoGainKernel{};kernel.prepare(rate);
+                kernel.configure(next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1]);
+                kernel.setTargets(next.value[0],next.value[1]);kernel.reset();
+            }
+        }
+    }
+    afxEffects=snapshot.effects;
+    afxCount=snapshot.count;
+    afxLetterMask.store(snapshot.letterMask,std::memory_order_release);
+    ++afxRevision;
+    return true;
 }
 bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
-    if(id>=trackCount||!validSignalChain(settings)||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;
+    if(id>=trackCount||!validSignalChain(settings,afxLetterMaskValue())||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;
     cancelEffectsRestore(id);
     auto& t=tracks[id];const auto previous=t.info.signalChain;
     // Reorder retains included filters. Reinserting an omitted effect starts a
@@ -1135,6 +1209,7 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             else if(code=='O'){if(!driveBank.prepared||!driveBank.filters[1].isBypassed())equalized=tickDrive(id,1,equalized,eqSource);}
             else if(code=='F'){if(!driveBank.prepared||!driveBank.filters[2].isBypassed())equalized=tickDrive(id,2,equalized,eqSource);}
             // Unported original codes retain their position as metadata.
+            else {const int slot=afxSlot(code);if(slot>=0)equalized=tickAfx(id,static_cast<unsigned>(slot),equalized,eqSource);}
         }
         // A temporarily removed D must not strand a replacement's old owner.
         // Advance only its bounded transition with silence, then freeze it.

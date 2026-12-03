@@ -228,7 +228,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
      bool delayedClear=false;for(auto& clear:pendingDelayClears){delayedClear|=clear.request!=0;clear={};}
      delayRestorePending=delayedClear||delaySettings!=aion::DelaySettingsOwner::Bank{};delayRestoreFailed=false;
      reverbRestorePending=reverbSettings!=aion::ReverbSettingsOwner::Bank{};reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);
-     engine.prepareEqBank(eqSettings);engine.prepareCompressorBank(compressorSettings);engine.prepareDriveBank(driveSettings);driveRestorePending=false;drivePending.fill(0);driveClearing.fill(false);engine.prepareChainBank(chainSettings);chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);eqRestorePending=compressorRestorePending=false;eqPending.fill(0);eqClearing.fill(false);compressorPending.fill(0);compressorClearing.fill(false);
+     engine.prepareEqBank(eqSettings);engine.prepareCompressorBank(compressorSettings);engine.prepareDriveBank(driveSettings);driveRestorePending=false;drivePending.fill(0);driveClearing.fill(false);engine.prepareChainBank(chainSettings);chainRestorePending=afxRestorePending;chainPending.fill(0);chainClearing.fill(false);eqRestorePending=compressorRestorePending=false;eqPending.fill(0);eqClearing.fill(false);compressorPending.fill(0);compressorClearing.fill(false);
      auto renderIntent=arpSettings;for(auto& s:renderIntent)s.fresh=false;
      // Fresh classification alone needs no audio bank at first prepare. Keep a
      // previously accepted restore even for all-default legacy banks: their
@@ -441,6 +441,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveCompressors(state);
     saveDrives(state);
     saveChains(state);
+    saveAfx(state);
     saveArps(state);
     saveDelays(state);
     saveReverbs(state);
@@ -456,8 +457,10 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
 void AionProcessor::setStateInformation(const void* data, int size) {
     if (size <= 0 || size > 1024 * 1024) return;
     if (auto xml = getXmlFromBinary(data, size); xml && xml->hasTagName("AionState")) {
-        auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;DuskBank restoredDusks;ZigZBank restoredZigZs;GrizBank restoredGriz;
-        if(!readEqualizers(state,restoredEq)||!readCompressors(state,restoredCompressor)||!readChains(state,restoredChains)||!readArps(state,restoredArps)||!readDrives(state,restoredDrives)||!readDelays(state,restoredDelays)||!readReverbs(state,restoredReverbs)||!readDusks(state,restoredDusks)||!readZigZs(state,restoredZigZs)||!readGriz(state,restoredGriz))return;
+        auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;DuskBank restoredDusks;ZigZBank restoredZigZs;GrizBank restoredGriz;AfxRestored restoredAfx;
+        // The file-defined registry is validated first: a restored chain may name
+        // a registered letter, so its mask is the only admissible alphabet.
+        if(!readAfx(state,restoredAfx)||!readEqualizers(state,restoredEq)||!readCompressors(state,restoredCompressor)||!readChains(state,restoredChains,restoredAfx.letterMask)||!readArps(state,restoredArps)||!readDrives(state,restoredDrives)||!readDelays(state,restoredDelays)||!readReverbs(state,restoredReverbs)||!readDusks(state,restoredDusks)||!readZigZs(state,restoredZigZs)||!readGriz(state,restoredGriz))return;
         // Versioned deferred intent is validated with everything else before any
         // APVTS/mapping/effect/metadata state is mutated.
         RestoredFullPreset restoredIntent;
@@ -486,6 +489,11 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             eqSettings=restoredEq;eqRestorePending=true;eqPending.fill(0);eqClearing.fill(false);
             compressorSettings=restoredCompressor;compressorRestorePending=true;compressorPending.fill(0);compressorClearing.fill(false);
             chainSettings=restoredChains;chainRestorePending=true;chainPending.fill(0);chainClearing.fill(false);
+            // Retire any in-flight registry work before publishing the restored
+            // intent; the joint chain restore waits for its audio acknowledgement.
+            afxOwner.cancel();
+            afxSettings=restoredAfx;
+            afxRestorePending=true;afxRestoreSubmitted=false;afxRestoreFailed=false;
             arpSettings=restoredArps;arpRestorePending=true;
             driveSettings=restoredDrives;driveRestorePending=true;drivePending.fill(0);driveClearing.fill(false);
             delaySettings=restoredDelays;delayRestorePending=delayRestoreFailed=false;pendingDelayClears.fill({});
@@ -512,6 +520,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     serviceMidi();
     serviceMeters();
+    // A request is a message-thread service point: consume any ready file-defined
+    // registry receipt before answering, so status and edits see the audio fact.
+    serviceAfx();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
@@ -542,6 +553,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     if (operation == "hello" || operation == "snapshot") {
         result->setProperty("ok", true); result->setProperty("stage", "native-loop-preview");
         result->setProperty("legacyAudioEnabled", false);
+        afxSnapshot(*result);
         const auto& host=latest.hostTransport;auto* hostData=new juce::DynamicObject();juce::var hostReply(hostData);
         hostData->setProperty("available",host.hostValid);hostData->setProperty("callbackFrame",static_cast<juce::int64>(host.callbackFrame));
         hostData->setProperty("playing",host.playing);hostData->setProperty("recording",host.recording);hostData->setProperty("looping",host.looping);
@@ -759,6 +771,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("ok",arpRequest(request,*result));
     } else if(operation=="signalChain") {
         result->setProperty("ok",chainRequest(request,*result));
+    } else if(operation=="afx") {
+        result->setProperty("ok",afxRequest(request,*result));
     } else if(operation=="equalizer") {
         result->setProperty("ok",equalizerRequest(request,*result));
     } else if(operation=="compressor") {

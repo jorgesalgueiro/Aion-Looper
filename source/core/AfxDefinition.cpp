@@ -428,6 +428,19 @@ bool decodeEffect(Decoder& decoder,const Json& value,std::string_view bundleKey,
        value.find("nativeBackend")->type!=Json::Type::null)
         return decoder.fail(ParseErrorCode::invalidValue,"nativeBackend must not be empty",value.offset);
     if(!effect.declaredBackend.empty())effect.notes.push_back("native_backend_declared");
+    // Optional declared backend version. Absent means "the only compiled version
+    // of that id"; a declared value is compared exactly before any preparation.
+    std::optional<double> backendVersion;
+    bool versionNull=false;
+    if(!readNumber(decoder,value,"nativeBackendVersion",backendVersion,versionNull))return false;
+    if(versionNull)effect.notes.push_back("null_native_backend_version_normalized_absent");
+    if(backendVersion){
+        if(!(*backendVersion>=1.0)||*backendVersion>1.0e9||std::floor(*backendVersion)!=*backendVersion)
+            return decoder.fail(ParseErrorCode::invalidValue,
+                                "nativeBackendVersion must be a positive integer",value.offset);
+        effect.backendVersion=static_cast<std::uint32_t>(*backendVersion);
+        effect.notes.push_back("native_backend_version_declared");
+    }
     if(!bundleKey.empty()&&bundleKey!=effect.id)effect.notes.push_back("bundle_key_differs_from_name");
     const Json* parameters=value.find("parameters");
     if(!parameters||parameters->type==Json::Type::null){

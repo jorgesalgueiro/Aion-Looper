@@ -5,6 +5,7 @@
 #include "core/ArpSettingsOwner.h"
 #include "core/DelaySettingsOwner.h"
 #include "core/ReverbSettingsOwner.h"
+#include "core/AfxRegistryOwner.h"
 #include "core/CallbackAudibleTime.h"
 #include "plugin/Vst3ProgramRouting.h"
 #include "plugin/LoopMeterClearDispatcher.h"
@@ -62,6 +63,7 @@ public:
     void cancelMidiLearn(); // MIDI performance continues without an editor.
     void programInputOverflow() noexcept override {vst3ProgramOverflow.store(true,std::memory_order_release);}
     aion::AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {return engine.inspectAudioThread(track);}
+    aion::LoopBank::AfxInspection inspectAfxAudioThread() const noexcept {return engine.inspectAfxAudioThread();}
     aion::CallbackClockStamp inspectCallbackClockAudioThread() const noexcept {return engine.inspectCallbackClockAudioThread();}
     // Message owner only. Reads this processor's coherent view, never a foreign
     // supplied stamp. Reported-latency estimate; not xrun/DAC calibration or IPC.
@@ -85,8 +87,10 @@ public:
     std::uint32_t fullPresetRequestId() const noexcept {return fullPreset.active?fullPreset.request:0;}
     std::uint32_t fullPresetReceiptRequest() const noexcept {return arpOwner.restoreReceipt().requestId;}
     void serviceOwnersForTest() {serviceEqualizer();}
-    juce::AudioProcessorValueTreeState parameters;
-private:
+    // AFX D1 message-owner diagnostics. Message thread only, like the owners.
+    bool afxPending() const noexcept {return afxRestorePending||afxOwner.pending();}
+    std::uint32_t afxLetterMask() const noexcept {return afxOwner.letterMask();}
+    juce::AudioProcessorValueTreeState parameters;private:
     friend struct AionDelayProcessorTestAccess; // Native test access only; no RPC or product control.
     friend struct AionJointEffectsProcessorTestAccess;
     friend struct AionReverbStateTestAccess;
@@ -346,11 +350,26 @@ private:
     std::array<std::uint32_t,aion::LoopBank::trackCount> chainPending{};
     std::array<bool,aion::LoopBank::trackCount> chainClearing{};
     void serviceChains();
+    // AFX D1: file-defined effects. This processor is the sole message owner and
+    // result consumer; the shared Engine command installs the prepared registry
+    // all-or-nothing and the audio acknowledgement commits it. No duplicate DSP.
+    aion::AfxRegistryOwner afxOwner{engine};
+    struct AfxRestored {
+        std::array<aion::afx::EffectSpec,aion::afx::effectCapacity> specs{};
+        std::uint8_t count=0;
+        std::uint32_t letterMask=0;
+    } afxSettings{};
+    bool afxRestorePending=false,afxRestoreFailed=false,afxRestoreSubmitted=false;
+    void serviceAfx();
+    void afxSnapshot(juce::DynamicObject&);
+    bool afxRequest(const juce::var&,juce::DynamicObject&);
+    void saveAfx(juce::ValueTree&) const;
+    static bool readAfx(const juce::ValueTree&,AfxRestored&);
     void chainCleared(unsigned track,bool all,std::uint32_t request);
     void chainSnapshot(juce::DynamicObject&,unsigned track);
     bool chainRequest(const juce::var&,juce::DynamicObject&);
     void saveChains(juce::ValueTree&);
-    static bool readChains(const juce::ValueTree&,ChainBank&);
+    static bool readChains(const juce::ValueTree&,ChainBank&,std::uint32_t customLetters=0);
     using CompressorBank=std::array<aion::CompressorSettings,aion::LoopBank::trackCount>;
     CompressorBank compressorSettings{};
     bool compressorRestorePending=false;

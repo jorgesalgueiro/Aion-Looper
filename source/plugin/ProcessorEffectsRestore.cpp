@@ -8,6 +8,9 @@ bool AionProcessor::serviceEffectsRestore(){
     serviceDusk();
     serviceZigZ();
     serviceGriz();
+    // The file-defined registry is its own bounded transaction. It must commit
+    // before any restored chain that names its letters can be admitted.
+    serviceAfx();
     // An idle snapshot/Timer service must not briefly close these audio gates:
     // concurrent real MIDI can arrive between the disable and re-enable stores.
     // State setters already suspend before publishing intent; preserve that
@@ -137,6 +140,7 @@ bool AionProcessor::serviceEffectsRestore(){
         return true;
     }
     if(!meterPrepared()||latest.generation!=engine.generation()||nextRequest==UINT32_MAX)return false;
+    if(afxRestorePending)return false; // Registry install precedes the restored chain bank.
     if(!delayOwner.bound())return false;
     if(reverbRestorePending&&!reverbOwner.bound())return false;
     // This is an ordering fence, never evidence of successful settings. All

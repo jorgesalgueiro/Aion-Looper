@@ -5,7 +5,10 @@
 namespace aion {
 bool LoopBank::validEffectsBank(const EffectsBank& bank,LoopTrackMask mask) noexcept {
  if(!validLoopTrackMask(mask))return false;
- for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validEqSettings(bank.equalizers[id])||!validCompressorSettings(bank.compressors[id])||!validSignalChain(bank.chains[id])||!validDriveBank(bank.drives[id])))return false;
+ // Registered file-defined letters are valid routing: the bank validator must
+ // not treat the built-in catalog as the only possible chain alphabet.
+ const auto letters=afxLetterMaskValue();
+ for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validEqSettings(bank.equalizers[id])||!validCompressorSettings(bank.compressors[id])||!validSignalChain(bank.chains[id],letters)||!validDriveBank(bank.drives[id])))return false;
  if(bank.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validDelaySettings(bank.delays[id])||bank.delayRevisions[id]==UINT64_MAX))return false;
  if(bank.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validReverbSettings(bank.reverbs[id])||bank.reverbRevisions[id]==UINT64_MAX))return false;
  if(bank.restoreDusks)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validDuskSettings(bank.dusks[id])||bank.duskRevisions[id]==UINT64_MAX))return false;
