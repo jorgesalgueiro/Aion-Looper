@@ -1126,12 +1126,14 @@ void runSelectorSelfCheck(const juce::String& executable){
    child.kill();std::cerr<<"selector self-check timed out for '"<<item.selector<<"'\n";std::exit(1);
   }
   const auto exitCode=child.getExitCode();
+  const auto childOutput=child.readAllProcessOutput();
   std::cout<<"AUDIT selector '"<<item.selector<<"' exit="<<exitCode<<'\n';
   if(exitCode!=item.expected){
    std::cerr<<"selector self-check: '"<<item.selector<<"' exited "<<exitCode<<" instead of "<<item.expected<<'\n';
+   std::cerr<<childOutput;
    std::exit(1);
   }
-  if(item.diagnostic)check(child.readAllProcessOutput().contains(item.diagnostic),
+  if(item.diagnostic)check(childOutput.contains(item.diagnostic),
    "non-finite collector probe must fail with its exact validation diagnostic");
   ++stats.selectorChecks;
  }
