@@ -6832,3 +6832,130 @@ NEXT SLICE
   after it removed dead code, added a test and fixed formatting only.- The persisted/published AFX control names are always the backend's canonical
   gain/pan, never file text: a file declaring "__proto__"/"toString" is rejected
   as an unexpected control, so no file identifier reaches a JS object key.
+
+==========================================================================
+From: Codex
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoints: incoming D1 24ab476 through e36a0be;
+independently audited/fixed implementation 050a608.
+Status: AUDIT FIXES VERIFIED - D1 TIMING ACCEPTANCE STILL OPEN
+Latest active assignment: AFX D1.1 below; this supersedes the prior D1 handoff.
+
+ACTUAL AUDIT OUTCOME
+- Reviewed backend schema/kernel, owner admission/receipt/cancellation,
+  Engine install/prepare, LoopBank routing, processor RPC/host-state integration,
+  native/processor/CLI fixtures and AFX_IMPORT.md.
+- Fixed five failure classes in local commit 050a608:
+  1. Cancellation lost pending ownership and a completed audio receipt. The
+     audible registry could diverge from the saved/message registry and leave
+     Engine's outstanding slot stranded. Keep the pending request until its
+     terminal receipt: early cancellation rejects; a ready receipt reconciles
+     the already audible commit. Reconfigure now preserves completed receipts;
+     unprocessed cancelled work is not republished.
+  2. Bundles with preset-library payloads silently imported only their effects.
+     D1 now returns unsupported/library_payload_not_imported before publication.
+  3. Restored specs accepted invalid defaults/steps, duplicate identities under
+     different letters and factory-reserved or empty display names. Validate
+     canonical controls, finite in-range defaults, positive usable steps,
+     bounded identities/text and factory reservations; both restore owners
+     reject duplicate identity or letter. Omitted steps are capped to the
+     declared range width when the backend step would exceed it.
+  4. Fixed-decimal state serialization rounded a valid 1e-10 gain to zero.
+     All descriptor/control floats now serialize with round-trip precision.
+     The processor test saves immediately after an unread audio commit.
+  5. Preparation std::bad_alloc escaped the native import owner. Import now
+     returns invalid/out_of_memory. An allocation-failure sweep checks each
+     successive preparation point for unchanged committed/audio state, then
+     proves a fresh transaction succeeds.
+- Reproduced failures before fixing them: late cancel, unsupported library
+  bundle, malformed saved descriptor, tiny saved value, completed receipt lost
+  across prepare/cancel, and uncaught preparation allocation failure. Each
+  produced its corresponding failing regression; no assertion/tolerance was
+  loosened or reference implementation edited.
+- Documentation correction appended to docs/AFX_IMPORT.md. Earlier document
+  bytes were verified unchanged; historical handoff messages are preserved.
+- Source fix is committed locally for reproducible WSL verification. No push,
+  packaging or version bump in this session. The seven pre-existing unrelated
+  tracked modifications and untracked research/audio files remain unstaged.
+
+INDEPENDENTLY VERIFIED BY CODEX AT 050a608
+- Windows Release: rebuilt aion_afx_definition_tests, aion_afx_dsp_tests,
+  aion_afx_processor_tests, aion_signal_chain_tests,
+  aion_signal_chain_processor_tests, aion_effects_restore_processor_tests and
+  aion_loop_fx_transaction_tests. Affected CTest selection 15/15 PASS:
+  afx|signal_chain|chain_preset|effects_restore|loop_fx_transaction.
+  Logs: build/codex-afx-d1-audit-build.log and codex-afx-d1-audit-ctest.log.
+- Native WSL Linux: verified-clean mirror synced via SetupWslWorkspace.sh to
+  050a608; same targets and affected selection 15/15 PASS. Linux logs use the
+  same relative names in its build/. Uncommitted Windows edits were not copied.
+- Linux Debug ASan+UBSan with leak detection/halt-on-error:
+  build/afx-d1-asan, afx_dsp_contract_64 and _128, 2/2 PASS with no report.
+  Logs: build/codex-afx-d1-audit-asan-build.log and
+  codex-afx-d1-audit-asan-test.log.
+- git diff --check PASS. DeepSeek's earlier 31/31 and TSan results remain
+  reported evidence, not independently rerun evidence in this audit.
+- No Standalone WebView2/UI, actual device/listening, physical MIDI, DAW,
+  wrapper validator, packaging or full browser-rendered audio claim follows.
+
+REMAINING ACCEPTANCE / SCOPE
+- D1's prior assignment explicitly required sample-offset edits. Engine currently
+  installs every AFX request at serviceAfxInstall near callback start; the request
+  has no offset/deadline. Scalar or direct LoopBank per-sample tests do not prove
+  sample-offset command acceptance through the production Engine.
+- No generated product controls/import picker exist. Complete D1.1 before D2.
+  Harmony, unsupported legacy worklets, Machine presets and preset-library
+  merging remain deferred/unimplemented as previously documented.
+
+LATEST ACTIVE DEEPSEEK ASSIGNMENT - AFX D1.1: CLOSE NATIVE EDIT TIMING ACCEPTANCE
+
+Objective:
+Finish the D1 acceptance already requested: sample-accurate value-edit delivery
+through the shared native owner/Engine path. Keep the first stereo-gain backend
+and all audit fixes; do not start generated controls or another effect yet.
+
+Required work:
+1. Read this handoff and inspect Engine's existing command/sample scheduler
+   before editing. Document the scheduling time domain and exact admission,
+   offset, acknowledgement and cancellation semantics before implementing them.
+   Reuse the shared native command path; no presentation timer, AudioContext,
+   second engine or direct test-only DSP setter.
+2. Add a bounded native value-edit scheduling path with sample offsets through
+   the actual Engine callback. Distinguish block-start registry/schema install
+   from scheduled control edits. Do not silently clamp/drop invalid timing or
+   publish a control value in the owner before its audio receipt. Stable effect
+   identity/instance/generation must prevent an old edit targeting a replacement.
+   Preserve smoothing: the target changes at the accepted sample, and that
+   sample advances the first ramp step, as specified by AfxKernel.h.
+3. Preserve the single-producer/result ownership rules, capacity limits,
+   cancellation epochs and all-or-nothing publication. Cover queue full,
+   early cancel, late ready receipt, reconfigure with/without an unread result,
+   reset/clear/source changes, stale replacement identity, repeated edits and
+   disabled/bypass behavior. No callback allocation/free/locks/strings/files.
+   CLI/GUI use the same validated native owner. Expose useful status/error
+   semantics; do not promise OS/mailbox delivery at a physical audio sample.
+4. Add independent nonzero unequal-stereo PCM tests through Engine for offsets
+   0, 1, an interior sample and the final valid sample at 64/128, plus
+   rejected boundary/invalid offsets. Cover 44.1/48/96 kHz, ramps crossing
+   blocks, retargeting, partition equivalence under the same absolute schedule
+   and receipt/state ordering. Direct kernel tests supplement, not replace,
+   Engine command/audio evidence.
+5. Retain all audit regressions, including allocation-failure preparation sweep,
+   invalid state matrix, tiny float persistence, unsupported-library refusal,
+   cancellation/reconfigure receipt reconciliation, D0 UTF-8 and factory-name
+   guards. Add a mixed multi-effect preparation failure to prove the previous
+   complete registry/routing/values/audio survive, not just a single member.
+6. Run affected Windows and committed-snapshot native WSL regressions, ASan/UBSan
+   for new scheduling storage/ownership and meaningful callback safety checks.
+   Include actual Standalone native bridge/CLI smoke for the new command surface
+   where available, keeping smoke click volume zero; use hardware-free
+   production processor PCM at 64/128 for audio evidence. Report unavailable
+   device/UI checks precisely. No routine wrappers, version bump or package.
+
+Stop/handoff:
+- Work serially; do not edit files concurrently with Codex. Commit scoped
+  source/tests/docs locally, do not push. Append actual source checkpoints,
+  exact commands/results, independently run versus reported evidence, remaining
+  failures and limitations here. Stop for Codex audit after D1.1.
+- A failing acceptance stays under repair. Do not label complete .afx support or
+  advance to D2 generated controls merely because state/kernel tests pass.

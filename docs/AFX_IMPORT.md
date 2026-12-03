@@ -403,3 +403,37 @@ integration and the `.afx` registry/loader/DSP backend remain subsequent explici
 slices. Future import acceptance must include actual native audio, file-defined
 UI controls, GUI/CLI parity, letter collisions, malformed/failed-load rollback,
 state/reload identity, bounded storage/work and callback ownership.
+
+
+## Codex D1 audit corrections — 3 December 2026
+
+Implementation checkpoint: `050a608`.
+
+- Cancellation retains ownership of a pending request until its terminal audio
+  receipt. A cancellation observed before installation rolls back; a ready
+  receipt records the already audible commit even if cancellation arrives before
+  message service. The owner remains busy until that receipt is consumed.
+  Reconfiguration retains a completed receipt because its installed registry
+  survives prepare. An unprocessed cancelled request is not republished.
+- A bundle containing preset-library payloads is rejected as unsupported with
+  `library_payload_not_imported`; D1 cannot silently import only its effects
+  while reporting complete-bundle success.
+- Restored/prepared specs validate canonical controls, finite in-range defaults,
+  usable positive steps, bounded nonempty identities/display names, factory-name
+  reservations and unique effect identities as well as letters. An omitted step
+  uses the backend step capped to the declared range width.
+- Saved descriptor numbers and current controls use enough significant digits to
+  round-trip every finite float, including values below 1e-9; fixed decimal
+  places were insufficient. The processor regression saves directly after an
+  audio commit with its receipt deliberately unread.
+- Native import catches preparation allocation failures at the owner boundary.
+  The new regression injects allocation failure at successive preparation
+  points, requires complete rollback, then proves a fresh transaction succeeds.
+- Windows Release: all 15 affected AFX, chain/reference and effects-transaction
+  tests passed at this checkpoint. Linux and sanitizer results are recorded in
+  the final corresponding `deepchat.txt` audit entry.
+
+Acceptance still open: Engine AFX requests install at callback start and have no
+sample-offset field or scheduled value-edit path. Existing scalar/sample-loop
+kernel tests do not establish sample-offset command acceptance through Engine.
+Complete that D1 timing requirement before advancing to generated product controls.
