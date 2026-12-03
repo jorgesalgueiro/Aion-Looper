@@ -684,6 +684,7 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  captureRig(h,h.b,track,kCaptureFrames,captureStart);
  // Submit the public preset and the reference restore on one message pass, then
  // let both workers prepare while neither engine advances a sample.
+ const auto admittedGeneration=static_cast<juce::int64>(snapshot(h.A())["generation"]);
  const auto admitted=sendTo(h.A(),object({{"operation",juce::var("fullPreset")},{"action",juce::var("apply")},
   {"track",juce::var(static_cast<int>(track))},{"name",juce::var(juce::String(record.name.data(),static_cast<int>(record.name.size())))}}));
  check(static_cast<bool>(admitted["ok"]),"direct full preset admission "+std::string(record.name));
@@ -715,8 +716,10 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  check(static_cast<bool>(terminal["present"])&&terminal["status"].toString()=="ready"
   &&static_cast<bool>(terminal["accepted"])&&static_cast<bool>(terminal["audioReady"]),
   "direct full preset did not reach the exact ready terminal: "+text(juce::JSON::toString(terminal)));
- check(static_cast<juce::int64>(terminal["request"])==static_cast<juce::int64>(admitted["requestId"]),
-  "direct ready terminal belongs to the admitted request");
+ check(static_cast<juce::int64>(terminal["request"])==static_cast<juce::int64>(admitted["requestId"])
+  &&static_cast<int>(terminal["target"])==static_cast<int>(track)
+  &&static_cast<juce::int64>(terminal["generation"])==static_cast<juce::int64>(admittedGeneration),
+  "direct ready terminal must carry this request's own request/target/generation identity");
  // Both targets play their identical captured clip from the same callback.
  for(auto* p:{&h.A(),&h.B()})
   issue(h,*p,object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(static_cast<int>(track))}}));
