@@ -171,7 +171,31 @@ private:
                 }
             }else{
                 if(c<0x20)return fail(ParseErrorCode::invalidValue,"control character in string");
-                out.push_back(static_cast<char>(c));
+                // Raw JSON text must encode Unicode scalars, just like \u
+                // escapes. Reject malformed bytes before they become identity
+                // keys that a later UTF-8 consumer could silently replace.
+                if(c>=0x80){
+                    unsigned remaining=0,codePoint=0,minimum=0;
+                    if(c>=0xC2&&c<=0xDF){remaining=1;codePoint=c&0x1F;minimum=0x80;}
+                    else if(c>=0xE0&&c<=0xEF){remaining=2;codePoint=c&0x0F;minimum=0x800;}
+                    else if(c>=0xF0&&c<=0xF4){remaining=3;codePoint=c&0x07;minimum=0x10000;}
+                    else return fail(ParseErrorCode::malformedJson,"invalid UTF-8 lead byte");
+                    const auto start=position-1;
+                    for(unsigned i=0;i<remaining;++i){
+                        if(position>=text.size())
+                            return fail(ParseErrorCode::malformedJson,"truncated UTF-8 scalar");
+                        const auto next=static_cast<unsigned char>(text[position++]);
+                        if((next&0xC0)!=0x80)
+                            return fail(ParseErrorCode::malformedJson,"invalid UTF-8 continuation");
+                        codePoint=(codePoint<<6)|(next&0x3F);
+                    }
+                    if(codePoint<minimum||codePoint>0x10FFFF||
+                       (codePoint>=0xD800&&codePoint<=0xDFFF))
+                        return fail(ParseErrorCode::malformedJson,"invalid UTF-8 scalar");
+                    out.append(text.substr(start,position-start));
+                }else{
+                    out.push_back(static_cast<char>(c));
+                }
             }
             if(out.size()>limits.jsonStringBytes)
                 return fail(ParseErrorCode::limitExceeded,"JSON string exceeds limit");
@@ -663,7 +687,7 @@ RegistrationPlan planRegistration(const Definition& definition,const RegistryVie
         planned.requestedLetter=effect.requestedLetter;
         planned.compatibility=compatibilityOf(effect,catalog);
         bool reject=false;
-        // Stable identity is the source name; the letter is assigned separately.
+        // Stable identity is independent of display name and assigned letter.
         const auto existing=std::find_if(view.customEffects.begin(),view.customEffects.end(),
             [&effect](const RegistryEntry& entry){return entry.id==effect.id;});
         planned.replacesExisting=existing!=view.customEffects.end();
@@ -675,7 +699,7 @@ RegistrationPlan planRegistration(const Definition& definition,const RegistryVie
         const auto reserved=[&view](const std::string& value){
             return std::find(view.reservedNames.begin(),view.reservedNames.end(),value)!=view.reservedNames.end();
         };
-        if(!reject&&!planned.replacesExisting){
+        if(!reject){
             if(reserved(effect.id)){
                 planned.reasons.push_back("reserved_name");
                 reject=true;

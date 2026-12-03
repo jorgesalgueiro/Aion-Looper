@@ -92,6 +92,32 @@ void parseErrorCase(std::string_view document,ParseErrorCode code,std::string_vi
           ", got "+std::string(toString(result.error.code))+" ("+result.error.detail+")");
     check(result.definition.effects.empty(),std::string(label)+": no partial candidate set");
 }
+void utf8Contract() {
+    const std::vector<std::string> invalid={
+        "\x80", "\xBF", "\xC0\xAF", "\xC1\xBF", "\xC2", "\xC2x",
+        "\xE0\x80\x80", "\xED\xA0\x80", "\xEF\xBF", "\xE2\x28\xA1",
+        "\xF0\x80\x80\x80", "\xF4\x90\x80\x80", "\xF5\x80\x80\x80",
+        "\xF0\x90\x80", "\xFF"};
+    for(const auto& bytes:invalid){
+        parseErrorCase(effectJson(bytes,"Q"),ParseErrorCode::malformedJson,"invalid UTF-8 identity");
+        parseErrorCase(effectJson("Valid","Q","P","[]","\""+bytes+"\":0"),
+                       ParseErrorCode::malformedJson,"invalid UTF-8 unknown key");
+    }
+    const std::vector<std::pair<std::string,std::string>> valid={
+        {"\xC2\x80","\\u0080"},{"\xDF\xBF","\\u07ff"},
+        {"\xE0\xA0\x80","\\u0800"},{"\xED\x9F\xBF","\\ud7ff"},
+        {"\xEE\x80\x80","\\ue000"},{"\xEF\xBF\xBF","\\uffff"},
+        {"\xF0\x90\x80\x80","\\ud800\\udc00"},
+        {"\xF4\x8F\xBF\xBF","\\udbff\\udfff"}};
+    for(const auto& entry:valid){
+        const auto raw=parseDefinition(effectJson(entry.first,"Q"));
+        const auto escaped=parseDefinition(effectJson(entry.second,"Q"));
+        check(raw.ok&&escaped.ok,"valid UTF-8 scalar boundaries accepted");
+        if(raw.ok&&escaped.ok)
+            check(raw.definition.effects[0].id==escaped.definition.effects[0].id,
+                  "raw and escaped Unicode have identical identities");
+    }
+}
 void parseErrors() {
     parseErrorCase("",ParseErrorCode::malformedJson,"empty document");
     parseErrorCase("{",ParseErrorCode::malformedJson,"truncated object");
@@ -526,6 +552,12 @@ void plannerContract() {
         check(plan.status==PlanStatus::rejected&&
               contains(plan.effects.front().reasons,std::string("reserved_display_name")),
               "display name cannot impersonate a factory effect");
+        auto existingView=emptyView();
+        existingView.customEffects.push_back({"custom.eq",'E'});
+        const auto replacement=planRegistration(reservedDisplay.definition,existingView,catalog);
+        check(replacement.status==PlanStatus::rejected&&!replacement.publishable&&
+              contains(replacement.effects.front().reasons,std::string("reserved_display_name")),
+              "replacement display name cannot impersonate a factory effect");
     }
     // Replacement that requests its own current letter keeps it.
     const auto sameLetter=parseDefinition(single(
@@ -786,6 +818,7 @@ int main(int argc,char** argv) {
         return failures?1:0;
     }
     parseErrors();
+    utf8Contract();
     parseBounds();
     parseSchema();
     compatibilityContract();
