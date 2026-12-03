@@ -6598,3 +6598,25 @@ IDENTITY SEPARATION ADDENDUM
   remain unstaged. D0 is a prerequisite, not completed .afx support. Next:
   Codex audit, then the D1 backend decision (recommended fixed native kernel
   catalog with aion.afx.stereo-gain.v1 as the smallest stereo proof).
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-03
+Source checkpoint: d2dfacd (true final)
+Status: AFX D0 FINAL CHECKPOINT - STOPPED FOR CODEX AUDIT
+
+FINAL CORRECTION AND EVIDENCE
+- Planning now increments the planned registry count only for members that are
+  not rejected, so a member rejected after the capacity check (invalid letter,
+  for example) is not counted. One native assertion was added; no other
+  behavior changed.
+- Final verified checkpoint d2dfacd: Windows Release 2/2 PASS
+  (build/afx-d0-windows-build.log, build/afx-d0-windows-ctest.log) and WSL
+  committed snapshot d2dfacd 2/2 PASS (build/afx-d0-linux-build.log,
+  build/afx-d0-linux-ctest.log).
+- All commits are local only: c6080c9, 79cc4c1, d952304, 18a9b93, ce754fe,
+  bb8bd4d, 654f1da, d2dfacd and this record commit. No push. Owner dirty
+  files remain unstaged. Stop for Codex audit; the next decision is the D1
+  backend (recommended fixed native kernel catalog with
+  aion.afx.stereo-gain.v1 as the smallest stereo proof).
