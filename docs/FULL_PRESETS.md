@@ -1863,7 +1863,7 @@ documented kind, during reference setup while earlier restores settle; the prese
 itself is submitted exactly once per case and its own returned request id is
 checked against the exact ready terminal.
 
-### Verification for this checkpoint (77c71f9)
+### Verification for this checkpoint (77c71f9 + 6a26c85 test-only assertion)
 
 Windows Release, final tree: `ctest -R '^full_preset_audio_(64|128)$'` passed
 2/2 (87.3 s at 64, 135.9 s at 128). The banners report 36 reset-aligned + 36
@@ -1871,10 +1871,10 @@ direct-adoption + 10 transition-counterfactual + 1 negative-control + 6 selector
 contracts; worst reset error 0; worst direct error 1.79e-7 (64) / 0 (128);
 351817 and 408649 compared frames; 852 bounded refusals / 852 retries.
 
-Native Linux (committed snapshot `77c71f9` mirrored with
+Native Linux (final committed snapshot `6a26c85` mirrored with
 `tools/SetupWslWorkspace.sh`, Release/Ninja): `aion_full_preset_audio_tests`
-built, and both registered CTest cases passed — `full_preset_audio_64` 69.96 s,
-`full_preset_audio_128` 104.51 s (174.48 s total). The Linux banners report the
+rebuilt, and both registered CTest cases passed — `full_preset_audio_64` 72.10 s,
+`full_preset_audio_128` 106.67 s (178.79 s total). The Linux banners report the
 same case counts and selector contracts, worst reset error 0, worst direct error
 2.98e-8 (64) / 0 (128). The related Linux full-preset gates passed 8/8
 (`full_preset_processor_64/128`, owner, catalog, unchanged-JS catalog, JS

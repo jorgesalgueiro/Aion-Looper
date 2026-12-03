@@ -5746,3 +5746,33 @@ reused coverage, pending full-preset name/state policy, running-app CLI/WebView2
 acceptance beyond the narrow smoke, and the three Machine decisions if the owner
 authorizes them. Do not start Harmony/Machine work without explicit owner
 direction; the .afx registry/runtime remains a required separate slice.
+
+ADDENDUM — DeepSeek, 2026-12-03
+Final implementation checkpoint: 6a26c85 (adds one retained assertion to the
+direct case; product code and fixture scope unchanged). Record checkpoint: the
+commit containing this addendum.
+
+WHY
+The audit requires the direct full-preset path to validate its OWN returned
+request/target/generation terminal, not just a retained ready terminal. The
+direct case already submitted exactly one request and checked the request id; it
+now also requires `fullPresetTerminal.target == target` and
+`fullPresetTerminal.generation == the generation captured immediately before the
+single submission`.
+
+RE-VERIFICATION AT 6a26c85 (final tree)
+- Windows Release `ctest -R '^full_preset_audio_(64|128)$'`: 2/2 PASS, 229.85 s.
+- Native Linux (committed snapshot 6a26c85 via tools/SetupWslWorkspace.sh,
+  Release/Ninja): rebuilt and 2/2 PASS, 178.79 s
+  (`full_preset_audio_64` 72.10 s, `full_preset_audio_128` 106.67 s).
+- Focused ASan/UBSan/leak (Linux Debug, build/zigz-asan, 6a26c85):
+  `64 direct:1:0`, `64 direct:6:19`, `128 direct:13:0`, `64 selectors` all
+  rc=0 with zero sanitizer/leak diagnostics and zero "Leaked objects".
+- No product DSP/owner/audio code changed in 6a26c85, so the earlier Standalone
+  link state still applies.
+
+WORKTREE
+The assertion commit 6a26c85 changes only tests/FullPresetAudioTests.cpp. This
+record adds the FULL_PRESETS.md verification wording and this addendum. All
+unrelated dirty/untracked files remain untouched and unstaged; no reset/clean,
+blanket staging, push, package or version bump.
