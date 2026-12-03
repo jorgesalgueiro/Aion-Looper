@@ -65,11 +65,13 @@ which reaches the same owner and the same Engine queue.
 
 ### D1.1 verification (this session, 3 December 2026)
 
-Windows, Release (`build/windows`), `native_afx_processor_64/128`,
-`afx_dsp_contract_64/128`, `afx_definition_contract`,
-`original_afx_schema_contract` and the affected chain/restore/transaction set:
-13/13 PASS for the focused selection. The engine-level PCM contract proves, per
-sample and against the independent scalar oracle at `1e-6`:
+Windows, Release (`build/windows`): the focused AFX/chain/restore selection
+(`afx_dsp_contract_64/128`, `afx_definition_contract`,
+`original_afx_schema_contract`, `native_afx_processor_64/128`, signal chain,
+effects restore, loop-FX transaction) is 13/13 PASS, and the broader affected set
+(including full-preset processor/CLI/audio at 64/128 and 44.1/48 kHz, Arp
+bank/connected and Delay/Reverb connected) is 48/48 PASS. The engine-level PCM
+contract proves, per sample and against the independent scalar oracle at `1e-6`:
 
 - scheduled edits at offsets `0`, `1`, `block/2` and `block-1` at 64 and 128, at
   44.1/48/96 kHz, with the receipt naming the accepted absolute sample;
@@ -88,6 +90,12 @@ the named sample, refuses inadmissible offsets, and that the external CLI (real
 `LocalCommandServer` mailbox and `tools/aion.py request`) performs the same
 scheduled edit. Allocation watching around `processBlock`/`LoopBank::tick`
 remains at zero.
+
+Native WSL Linux, committed snapshot `2d26abc`: 6/6 AFX (definition, DSP 64/128,
+original schema reference, processor 64/128 including the CLI scheduled edit).
+Linux Debug sanitizers on the new scheduling storage: address+undefined with leak
+detection 2/2 PASS, thread sanitizer 2/2 PASS with `setarch -R` (WSL address
+randomization aborts TSan before `main`); no report in either run.
 
 ## Status (D1, 3 December 2026)
 

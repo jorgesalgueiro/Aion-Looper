@@ -6959,3 +6959,86 @@ Stop/handoff:
   failures and limitations here. Stop for Codex audit after D1.1.
 - A failing acceptance stays under repair. Do not label complete .afx support or
   advance to D2 generated controls merely because state/kernel tests pass.
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-03
+Source checkpoints: audit record dbce10c (audited implementation 050a608);
+D1.1 implementation 2d26abc on local main. Nothing was pushed.
+Status: AFX D1.1 IMPLEMENTED AND VERIFIED IN THIS SESSION - STOPPED FOR CODEX AUDIT
+
+SCHEDULING CONTRACT (documented before implementation in docs/AFX_IMPORT.md)
+- Registry install stays at beginBlock; a control edit names an absolute engine
+  sample in the ordinary Engine::clock domain: anchor (EngineView.frame, the
+  first sample of the next callback) + offset, 0..afx::maxScheduleOffset.
+- Offsets are validated, never clamped: negative, non-integral, out-of-range or
+  already-past frames are refused (RPC error / past_deadline receipt).
+- Bounded: fixed SPSC edit queue (32 entries, ring admits 31), a peeked head so a
+  future frame never blocks the performance command FIFO, at most two edits per
+  sample, one outstanding owner edit (imports/restores are busy meanwhile).
+- Receipt: one AfxValueResult per edit in application order, naming request,
+  generation, transaction and the accepted sample. The owner keeps the committed
+  value until that exact receipt; rejected/cancelled edits roll back.
+- Cancellation keeps ownership until the terminal receipt (like the install
+  transaction); an already applied edit still commits, an unprocessed one is
+  never republished. prepare retires unprocessed edit requests and retains a
+  completed, unread receipt because the prepared registry keeps its values.
+
+WHAT WAS DELIVERED
+- Engine: AfxValueEdit/AfxValueResult, enqueue/pop/cancel, per-sample
+  serviceAfxValues, monotonic frame admission, past-deadline/stale-identity/
+  invalid-value/cancelled/stale-generation statuses, prepare semantics.
+- LoopBank: setAfxDspValues validates letter + prepared instance + declared
+  range, retargets that effect's kernel per track and advances the same ramp
+  contract as AfxKernel.h (the accepted sample carries the first ramp step).
+- Owner: scheduleValues/cancelValues/pendingValues/valueRevision/
+  lastValueAudioStatus; receipt-driven commit; intent tracks committed values so
+  the resubmit fence cannot reinstall an old value.
+- Processor: the shared afx "set" operation accepts an integral "offset",
+  anchors it on the audio-published frame, returns afxStatus/frame/requestId and
+  refuses inadmissible offsets; snapshot publishes afxPendingValue,
+  afxValueStatus, afxValueRevision, afxLastValueFailure. The external CLI uses
+  the same operation through tools/aion.py request.
+
+EVIDENCE RUN IN THIS SESSION (reported, not yet independently audited)
+- Windows Release (build/windows): focused AFX/chain/restore selection 13/13
+  PASS; broader affected set 48/48 PASS including full-preset processor/CLI/audio
+  at 64/128 and 44.1/48 kHz, Arp bank/connected, Delay/Reverb connected.
+- Engine PCM vs the scalar oracle at 1e-6: offsets 0, 1, block/2 and block-1 at
+  64/128 and 44.1/48/96 kHz; ramps crossing blocks; a retarget inside a ramp;
+  identical output for the same absolute schedule at 64 vs 128 (common absolute
+  play frame, whole-clip-length alignment, sample-by-sample comparison);
+  rejection matrix (past deadline, invalid value, cancelled, stale instance
+  after a replacement, stale generation, full queue) with the previous value and
+  PCM unchanged; exact bit-identical bypass while disabled and a ramp from the
+  last rendered value on re-enable; mixed two-member bundle where the second
+  member fails leaves the previous registry/routing/values/PCM unchanged.
+- Owner: early cancellation, late ready receipt (commit of the audible value),
+  reconfigure with an unread result (reconciles) and without (drops, no
+  republish), repeated sequential edits, and an edit scheduled across DEL ALL
+  (applies to the surviving session registry). Processor: the saved value stays
+  the committed one until the receipt, then matches audio; three inadmissible
+  offsets refused; CLI scheduled edit observed through the real
+  LocalCommandServer mailbox.
+- Allocation watching around processBlock/LoopBank::tick: zero new/delete.
+- Native WSL Linux at committed snapshot 2d26abc: 6/6 AFX including the
+  processor/state/CLI 64/128.
+- Linux Debug ASan+UBSan with leak detection 2/2 PASS; TSan 2/2 PASS with
+  setarch -R (WSL mapping randomization aborts TSan before main). No report.
+- Standalone bridge/CLI: the smoke uses the production AionProcessor with the
+  real LocalCommandServer protocol and tools/aion.py; no audio device or click
+  is involved (click volume is structurally zero because no app audio runs).
+  The full Standalone WebView2 application was not launched.
+
+LIMITS / UNVERIFIED
+- Offset delivery is anchored to the last audio-published callback frame. In a
+  live host another callback can retire that frame before the edit is queued; the
+  request then reports past_deadline instead of promising OS/mailbox delivery at
+  a physical sample (documented). No physical audio/DAW/UI/listening claim.
+- No generated product controls, import picker or removal/re-letter UX (D2).
+- Full Standalone WebView2 UI, physical devices, wrappers and packaging not run.
+
+NEXT SLICE
+- Codex audit of D1.1. Repair any failing acceptance inside D1.1; do not start
+  D2 generated controls before the audit accepts the timing path.
