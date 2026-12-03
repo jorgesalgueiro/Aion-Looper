@@ -5,8 +5,11 @@ const {execFileSync}=require('node:child_process');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 let socket;
 (async()=>{
- const pages=await(await fetch('http://127.0.0.1:9234/json')).json();
- const page=pages.find(p=>p.type==='page'&&p.url.includes('juce.backend'));
+ let page;
+ for(let n=0;n<100&&!page;++n){
+  try {const pages=await(await fetch('http://127.0.0.1:9234/json')).json();page=pages.find(p=>p.type==='page'&&p.url.includes('juce.backend'));} catch {}
+  if(!page)await pause(150);
+ }
  assert(page,'owned Standalone WebView');
  socket=new WebSocket(page.webSocketDebuggerUrl);
  await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
@@ -24,6 +27,7 @@ let socket;
  const rpc=object=>evaluate(`AionNative.request(${JSON.stringify(object)})`);
  const cli=(...args)=>JSON.parse(execFileSync(process.env.AION_CLI_PYTHON,
   [path.resolve(__dirname,'../tools/aion.py'),'--root',process.env.AION_CLI_DIR,...args],{encoding:'utf8',timeout:15000}));
+ for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'`))break;await pause(100);}
  const initial=await rpc({operation:'snapshot'});
  assert(initial.ok&&initial.audioReady,'active native Standalone callback');
  assert((await rpc({operation:'setParameter',id:'masterGain',value:0})).ok);
@@ -35,7 +39,7 @@ let socket;
    {name:'pan',label:'Pan',defaultValue:0,min:-1,max:1,step:0.01}]};
  const imported=await rpc({operation:'afx',action:'import',document:JSON.stringify(document),generation:initial.generation,expiresAt:Date.now()+4000});
  assert(imported.ok&&imported.afxStatus==='queued',JSON.stringify(imported));
- const wait=async predicate=>{let state;for(let n=0;n<100;++n){state=cli('status');if(predicate(state))return state;await pause(30);}assert.fail(JSON.stringify(state));};
+ const wait=async predicate=>{let state;for(let n=0;n<100;++n){state=cli('status');if(predicate(state))return state;await pause(30);}assert.fail(JSON.stringify({frame:state.frame,afx:state.afx,afxValueStatus:state.afxValueStatus,afxPendingValue:state.afxPendingValue}));};
  await wait(s=>s.afx?.some(e=>e.id===document.id));
  const edit=cli('request',JSON.stringify({operation:'afx',action:'set',id:document.id,
   values:{gain:0.45,pan:-0.2},offset:30000,generation:initial.generation}));
