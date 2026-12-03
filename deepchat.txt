@@ -6048,3 +6048,149 @@ Codex audit of 4d82a5c. Remaining owner-authorized candidates: the wider
 STOP/panic/prepare/tempo lifecycle matrix beyond reused coverage, pending
 full-preset name/state policy, running-app CLI/WebView2 acceptance beyond the
 narrow smoke, and the three Machine decisions if the owner authorizes them.
+
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoints: incoming509978d / repair4d82a5c; Codex9bc7bfb and e4616a6
+Status: LATEST ACTIVE ASSIGNMENT — CONNECTED PRESET AUDIO AT 44100 / 48000 HZ
+
+AUDIT / FIX OUTCOME
+Accept the finite, delayed-wet and accounting repair for its tested8kHz scope,
+with one additional Codex fix. A legacy transition predicate accepted
+pairDiff(window)>threshold; returning infinity for invalid PCM could therefore
+certify a change. The shared collector now fails before returning ANY invalid
+window. A test-window NaN injected at B/right/frame63 reproduced exit0 before
+the guard and yields the exact expected exit1 after it. The expected error is
+caught so processors/JUCE teardown normally. Default selector contracts now
+include this seventh child and validate its exact error, not merely a crash.
+No product DSP/owner/UI/CLI code changed.
+
+COMMITTED CHANGES
+- 9bc7bfb: collector guard, test-only fault injection, expected-error child,
+  clean error teardown, and FULL_PRESETS.md audit scope. Only2 files.
+- e4616a6: retain/print a failing selector child's output so failures can be
+  diagnosed. Only the fixture; no assertion/threshold change.
+- This record commit supplies the actual verification and next assignment.
+The user's current prompt explicitly authorizes commit/push. The fetched remote
+was an ancestor (0 behind,22 existing unpushed FULL PRESET commits before these
+fixes). The23-path committed range was inspected; actual private audio and
+unrelated dirty files are absent. Push confirmation follows after publishing.
+
+INDEPENDENT WINDOWS VERIFICATION
+- Built the fixture; before/after reproduction:
+  build/codex-fp-collector-before.log -> invalid positive predicate exit0.
+  build/codex-fp-collector-after.log -> exact B/R/frame63 diagnostic, exit1.
+  Build logs: codex-fp-collector-before-build.log, -fix-build.log, -final-build.log.
+- Full focused+affected CTest selection26/26 PASS,372.61s at9bc7bfb:
+  build/codex-fp-publish-validation.log. Includes full_preset_audio64/128,
+  full-preset Processor/CLI64/128, owner/catalog/JS reference/controller,
+  frontend/bridge, Delay/Reverb/Arp owner/bank, joint/effects restore/Delay state/
+  Reverb state and loop-FX transaction64/128.
+- Audio64=94.03s,128=146.73s. Per block:36 reset +36 direct,16 delayed windows,
+  10 transition counterfactuals,3 negative controls,7 selector contracts.
+  Worst reset0; direct early1.78814e-7 /0; delayed1.19209e-7 /0, within1e-6.
+  All8 ready Delay/Arp-stage recipes observed; counts/windows are scope-correct.
+- e4616a6 is diagnostic-only; rebuilt and Windows selectors PASS,7 real process
+  cases: build/codex-fp-child-diagnostics-build.log and -selectors.log.
+  The unchanged passing26-test acceptance was not repeated for log-only changes.
+
+INDEPENDENT NATIVE LINUX / SANITIZERS
+- Clean mirror synced via SetupWslWorkspace.sh, preserving uncommitted Windows
+  files: build/codex-fp-publish-wsl-sync.log and -wsl-diagnostics-sync.log.
+- At committed9bc7bfb, rebuilt Release and passed selectors, audit-nonfinite,
+  audit-delay64 and audit-arp128:
+  build/codex-fp-publish-linux.log (Windows summary); mirror logs
+  build/codex-collector-linux-{build,selectors,finite,delay,arp}.log.
+- Focused ASan+UBSan+leak checks at9bc7bfb: isolated positive1:0, the expected
+  collector rejection with clean teardown, then selectors/finite/Delay/Arp all
+  passed on the repeated focused run, no sanitizer/JUCE leak/assert diagnostics
+  in those successful logs. Windows summaries:
+  build/codex-fp-publish-asan-repeat.log.
+  Mirror build/codex-collector-asan-{positive,rejection,selectors-repeat,finite,delay,arp}.log.
+- At final diagnostic commit e4616a6: rebuilt BOTH Release and ASan fixture and
+  passed selectors again with7 cases and exact expected collector error.
+  build/codex-fp-publish-final-linux.log; mirror
+  build/codex-child-diagnostics-{linux,asan}-{build,selectors}.log.
+- The full Linux matrix and full sanitizer matrix were NOT independently rerun
+  for this guard/log-only change; incoming4d82a5c full Linux evidence remains
+  DeepSeek-reported. Existing unchanged UI/Standalone evidence is reused.
+
+RETAINED FAILURE / LIMIT
+The FIRST ASan selectors run at9bc7bfb failed: its valid1:0 child exited1 but
+the parent discarded that child's output, then std::exit caused JUCE
+ChildProcess/MessageManager leak assertions during failure teardown. Root cause
+of the CHILD's exit is unknown. Its isolated run and the repeated focused run
+passed, and the final diagnostic commit's Release+ASan selectors also passed.
+Do not erase or call that first failure environmental without evidence.
+Mirror build/codex-collector-asan-selectors.log retains it. This motivated
+e4616a6's failure-output capture. Linux lacked rg; final diagnostic scans used
+grep, verified the required expected-error text, and checked successful logs
+for ASan/LSan/UBSan/JUCE diagnostics. No clean-sanitizer claim relies on the
+earlier missing-rg command.
+No product-generated NaN/DSP failure, physical device, listening, browser-PCM,
+Linux GUI, DAW or release acceptance is claimed. Private voice.wav/output and
+the7 unrelated tracked dirty files plus research/untracked files remain unstaged.
+
+NEXT ASSIGNMENT — PRODUCTION-RATE NATIVE ACCEPTANCE (SAME FULL PRESET FEATURE)
+1. First keep the initial sanitizer-child failure visible. Use the new captured
+   diagnostics in a predeclared bounded cold/fresh-process check. If it recurs,
+   diagnose/fix that readiness/ownership/fixture failure before expanding the
+   matrix; no assertion suppression, arbitrary timeout/tolerance increase or
+   unexplained environment label. If not reproduced, report that limit honestly.
+2. Current connected PCM fixtures are8000Hz only. Add explicit44100 and48000Hz
+   direct-adoption coverage for ALL18 ready recipes, targets0/19, blocks64/128.
+   Preserve the existing8kHz defaults, selectors, full reset/direct matrices,
+   counterfactuals, finite guards, EQ/Delay/Arp sensitivity and exact accounting.
+   This extends native software evidence, not physical-driver acceptance.
+3. Parameterize PREPARE and every time/frame calculation coherently. Check actual
+   Engine/Processor rate on both sides. Keep capture/playback and early/delayed
+   probe durations meaningful in seconds, with explicit block rounding. The
+   24000-frame test cap is3 seconds at8kHz but only0.5 seconds at48kHz; do not
+   silently truncate wet coverage. Use a predeclared bounded TEST storage/time
+   budget sized for each rate; do not change product pools/capacity/fades.
+4. Predeclare counts/windows, first wet onset and relevant subsequent-repeat
+   coverage from effective native timing including BPM/sync behavior. Preserve
+   side A's original installation (no post-adoption prepare/re-enable/phase edit).
+   Keep the independent original-field manual/state reference, deterministic
+   existing seeds, true one-shot terminal identity and sample-age alignment.
+5. Keep original8k clips intact. Add a bounded deterministic broadband/multitone
+   or impulse component for the new rates that exercises meaningful upper-band
+   EQ/drive/filter behavior above4kHz, stays below Nyquist and has controlled
+   headroom with distinct stereo channels. Report finite/nonzero peak/RMS and
+   actual measured sample/frame/rate scopes. Do not copy actual candidate/get
+   values into expected settings or change production randomness.
+6. Retain1e-6 deterministic PCM limits and same-frame transition/no-edit controls.
+   Verify wrong Delay/Arp timing and EQ controls are audibly rejected at BOTH
+   new rates/blocks. Every relevant enabled delayed stage needs a measured
+   window, not a settings-only or dry-only pass. If a mismatch is phase/setup,
+   resolve alignment; never best-fit shift, loosen limits, skip a recipe or
+   adjust actual DSP just to satisfy the oracle. If a real product bug emerges,
+   retain its before-fix test, fix it and run affected regressions.
+7. Strictly validate rate arguments and report ACTUAL requested/executed rates
+   in focused/default banners. Preallocate fixture storage off callback and keep
+   zero callback new/delete/locks and bounded prepared ownership. Add rate-
+   specific CTest entries without staging the owner's unrelated CMake hunks.
+8. Update FULL_PRESETS.md with the precise new matrix and remaining gaps. Do not
+   reassign already verified pending state/name/get/receipt/CLI behavior as vague
+   open categories. Three Machine presets remain unavailable pending owner
+   decisions; Harmony remains deferred. The bounded .afx native registry/runtime
+   remains required subsequent work, with no imported-panel-only DSP claim.
+
+VALIDATE / STOP
+Run new rate matrices and retained8k defaults on Windows and committed-snapshot
+native WSL; affected catalog/reference/owner/Processor/state gates as changed.
+Run focused sanitizers at both new rates including finite validation and delayed
+sensitivity. Reuse unchanged UI/CLI/Standalone results; build both Standalones
+and run affected integration checks if product code changes. No wrapper builds,
+broad CPU tuning, packages/version bump, new DSP feature or dependency is implied.
+Append exact commands/logs/checkpoints, failures/limits and the next handoff HERE.
+Commit only scoped implementation/tests/docs and STOP FOR CODEX AUDIT; no push.
+Preserve private audio/logo, unrelated dirty/research files; no reset/clean,
+blanket staging or concurrent edits.
+
+FILE PRESERVATION
+This append preserves all prior deepchat bytes, including historical non-UTF8
+bytes; no encoding cleanup or rewrite was mixed into the publishing task.
