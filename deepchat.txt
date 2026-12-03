@@ -6829,4 +6829,6 @@ NEXT SLICE
   set (afx, signal chain, effects restore, loop-FX transaction, Arp banks,
   Delay/Reverb connected) passed 16/16, and the Linux snapshot cc05101 passed
   6/6 AFX again. The 31/31 figure above was measured at 24ab476; the commits
-  after it removed dead code, added a test and fixed formatting only.
+  after it removed dead code, added a test and fixed formatting only.- The persisted/published AFX control names are always the backend's canonical
+  gain/pan, never file text: a file declaring "__proto__"/"toString" is rejected
+  as an unexpected control, so no file identifier reaches a JS object key.

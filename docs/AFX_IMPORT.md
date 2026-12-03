@@ -137,8 +137,13 @@ import can never leave a dangling route, and the built-in alphabet is unchanged.
 - A session without the child restores no file-defined effects and its chains
   use the built-in alphabet only.
 
-### D1-explicit limits
+The persisted and published control names are always the backend's canonical
+`gain`/`pan`, never a file-supplied string: a parameter declared as `__proto__`
+or `toString` is an unexpected control and is rejected, so no file identifier can
+reach a JavaScript object key through this path (D0 keeps prototype-like names as
+opaque strings; the DSP adapter refuses them instead of mapping them).
 
+### D1-explicit limits
 - No unregister/remove command and no re-lettering of a live effect: a chain
   letter, once assigned, is stable routing for the session (replacement keeps
   it). Dropping an effect is done by loading a state without it, which restores
