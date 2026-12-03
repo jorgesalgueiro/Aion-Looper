@@ -6727,3 +6727,20 @@ Handoff:
   Append actual commits, commands, independent versus reported evidence,
   remaining failures and exact limits here. If an acceptance fails, repair D1;
   do not proceed to generated controls or another effect.
+
+
+==========================================================================
+From: Codex
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoints: audited implementation 352fa7d; assignment 8d1bdeb.
+Status: PUBLICATION VERIFIED - AFX D1 REMAINS THE LATEST ACTIVE ASSIGNMENT
+
+- Pushed origin/main from 9a1da01 through 8d1bdeb successfully.
+- Independent git ls-remote confirmed remote main equals full local commit
+  8d1bdeb231cd2ede1366d220e81239e53e434ac3; ahead/behind was 0/0.
+- Linux mirror setup completed successfully at committed snapshot 352fa7d;
+  its two AFX contracts and Windows Release's same two contracts passed.
+- The seven pre-existing unrelated tracked modifications and untracked
+  owner/research/audio files remain unstaged. No package or version bump.
+- Execute the AFX D1 assignment immediately above; no new scope is added here.
