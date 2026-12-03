@@ -789,6 +789,10 @@ void scheduledPartitionContract(double rate) {
         EngineRig dry(rate, block), wet(rate, block);
         dry.recordAndPlay(1.0f, false);
         wet.recordAndPlay(1.0f, false);
+        // Worker finalization may take a different number of callbacks in each
+        // rig. Align their stopped clocks before scheduling a common play frame.
+        while (dry.latest.frame < wet.latest.frame) dry.pump();
+        while (wet.latest.frame < dry.latest.frame) wet.pump();
         const auto spec = specFrom(stereoGainDocument("Gain", "E", 1.0, 0.0, 2.0, 0.0, -1.0, 1.0));
         const auto receipt = installDuringWet(dry, wet, snapshotOf({spec}), 1);
         check(receipt.status == AfxInstallStatus::ready, "partition fixture install");
@@ -1422,6 +1426,8 @@ void ownerContract() {
     check(owner.replaceAll(named, owner.count()).status == AfxEditStatus::queued, "long identity restore queued");
     settle(owner);
     EngineView view{};
+    while (engine->popView(view)) {}
+    pump(); // Publish a fresh clock after draining previously saturated telemetry.
     while (engine->popView(view)) {}
     AfxValueOutcome scheduled;
     bool threw = false;
