@@ -6458,3 +6458,93 @@ All six independent Windows audio suites and the scoped Linux Release/sanitizer
 checks passed; their exact limits and the older unexplained failure remain
 recorded. No product DSP change or .afx runtime execution is claimed.
 This confirmation is record-only. Unrelated dirty/private files remain unstaged.
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-03
+Source checkpoints: c6080c9 (AFX D0 implementation), 79cc4c1 (Linux -Werror
+cleanup). Base 9a1da01. Local commits only; not pushed.
+Status: AFX D0 IMPLEMENTED AND VALIDATED - STOPPED FOR CODEX AUDIT
+
+SCOPE DELIVERED
+- docs/AFX_IMPORT.md now records the observed unchanged-reference loader and
+  panel behavior (validation order, code normalization, prompt versus
+  skipPrompt, min/max/step versus minValue/maxValue, title/color, sequential
+  partial bundle loading, silent library filtering), the Harmony sample schema
+  as format evidence only (never imported or executed), the bounded native
+  limits, labelled native strictness differences, remaining work and a concrete
+  D1 execution contract proposal. No backend, runtime or dependency is selected.
+- source/core/AfxDefinition.h and .cpp: JUCE-free offline parser plus pure
+  planner. Predeclared limits: 65536 document/JSON string bytes, 32768 worklet
+  evidence bytes, 64 name/label/library bytes, 8 code bytes, 128 processor bytes,
+  64 backend-id bytes, depth 24, 4096 nodes, 16 effects, 64 parameters, 256
+  library entries, 64 view capacity. Malformed, duplicate, oversized and
+  non-finite input is rejected; a rejected bundle exposes no partial candidate
+  set; worklet source is stored as size plus FNV reference only.
+- Identity (name) is separate from the assignable letter. Planning honours the
+  supplied built-in/reserved letters and factory names, matches the reference
+  skipPrompt first-free A..Z search, reports a single-effect conflict as
+  needs-decision with a suggested letter instead of prompting, enforces
+  capacity and exhaustion, validates the supplied view, returns one
+  all-or-nothing verdict, reports library payloads without merging them, and
+  never mutates the view, backend catalog or built-in catalog. No apply or
+  publish entry point exists; publishable is a planning verdict only.
+- Compatibility is classified separately from parse validity: available only
+  when a supplied catalog marks the declared backend implemented with matching
+  processor identity. Legacy worklet source, unknown/unimplemented backend,
+  no payload and identity mismatch are explicit non-ready results. No JS is
+  evaluated and no imported effect is playable.
+- tests/AfxDefinitionTests.cpp (native contracts plus a plan stdin oracle)
+  covers exact boundaries, malformed JSON and types, lone surrogates and control
+  characters, duplicate keys/parameters/identities, non-finite numbers, missing
+  fields, alias conflicts, out-of-range and degenerate ranges, capacity and
+  exhaustion, identity/letter separation, all-or-nothing bundles, unknown and
+  unimplemented backends, processor mismatch, library reporting, deterministic
+  planning and no mutation on success or failure.
+- tests/AfxSchemaReference.cjs slices the unchanged loadCustomEffect,
+  loadBundle, registerCustomEffect, createSlider and the custom-panel branch,
+  then runs small synthetic non-Harmony documents with stubs only for worklet
+  registration, UI and prompts. It asserts state fan-out, off-by-default
+  imports, uppercase code handling, prompts and overwrite, duplicate/reserved
+  rejection, worklet-failure ordering, panel markup (including literal
+  min="undefined" for minValue records), bundle letter assignment, partial
+  reference loading versus native atomic rejection, library filtering, and
+  native id/default/letter parity through the oracle.
+
+EVIDENCE (commands and logs)
+- Windows Release: cmake --build build/windows --config Release --target
+  aion_afx_definition_tests (build/afx-d0-windows-build.log);
+  ctest --test-dir build/windows -C Release -R afx --output-on-failure
+  (build/afx-d0-windows-ctest.log) => 2/2 PASS: afx_definition_contract and
+  original_afx_schema_contract.
+- WSL committed snapshot 79cc4c1: SetupWslWorkspace fast-forwarded
+  46ed9f7..79cc4c1 (build/afx-d0-wsl-sync.log); cmake --preset linux with the
+  cached JUCE source (build/afx-d0-linux-configure.log); build target
+  aion_afx_definition_tests (build/afx-d0-linux-build.log); ctest -R afx
+  (build/afx-d0-linux-ctest.log) => 2/2 PASS.
+- The first Linux build failed -Werror=unused-but-set-variable on an unused
+  planner helper; 79cc4c1 removes that helper. Windows was rebuilt and re-passed
+  after the change. No assertion or tolerance was relaxed.
+
+PUBLISHING
+- Commits c6080c9 and 79cc4c1 are local only; no push. CMakeLists.txt was
+  staged as HEAD plus only the three AFX hunks (separate blob via
+  git update-index cacheinfo), so the owner's dirty Harmony/vocal-pitch
+  CMake, notices, AGENTS, licensing and package changes remain unstaged. No
+  unrelated or private file was staged. No package or version change.
+
+LIMITS
+- Native software contracts and unchanged-JS source execution with stubs only.
+  There is no native DSP backend, no imported effect execution, no generated
+  control UI, no import button/CLI/watcher, no letter routing, no preset merge
+  and no state-schema bump. No physical driver, DAW, browser-rendered PCM or
+  listening evidence follows. Harmony remains owner-deferred and untouched; the
+  three Machine presets and the full-preset name/state policy remain prior open
+  items. D0 is a prerequisite, not completed .afx support.
+
+NEXT REQUIRED DECISION
+- Codex audit of 79cc4c1, both fixtures and AFX_IMPORT.md. Then decide the D1
+  backend; the recommendation is a fixed native kernel catalog with descriptor
+  mapping and aion.afx.stereo-gain.v1 as the smallest real stereo-DSP proof.
+  Do not treat D0 as completed .afx support.
