@@ -110,6 +110,10 @@ void parseErrors() {
     parseErrorCase("{\"type\":\"ascii_looper_bundle\",\"customEffects\":{\"a\":"+
                    effectJson("Dup","E")+",\"b\":"+effectJson("Dup","F")+"}}",
                    ParseErrorCode::duplicateEffect,"duplicate effect identity");
+    parseErrorCase(std::string("{\"type\":\"ascii_looper_bundle\",\"customEffects\":{\"a\":")+
+                   "{\"id\":\"same.id\",\"name\":\"First\",\"code\":\"E\",\"processorName\":\"P\"},"+
+                   "\"b\":{\"id\":\"same.id\",\"name\":\"Second\",\"code\":\"F\",\"processorName\":\"P\"}}}",
+                   ParseErrorCode::duplicateEffect,"duplicate declared identity");
     parseErrorCase("{\"name\":\"A\",\"code\":\"Q\",\"processorName\":\"P\",\"parameters\":[{\"name\":\"x\",\"defaultValue\":1e999}]}",
                    ParseErrorCode::invalidValue,"unrepresentable number");
     parseErrorCase("{\"name\":\"A\",\"code\":\"Q\",\"processorName\":\"P\",\"parameters\":[{\"name\":\"x\",\"label\":\""+
@@ -214,7 +218,8 @@ void parseSchema() {
     check(definition.effects.size()==1,"one candidate");
     if(definition.effects.size()!=1)return;
     const auto& effect=definition.effects.front();
-    check(effect.id=="Test Gain","identity is the source name");
+    check(effect.id=="Test Gain"&&effect.name=="Test Gain","legacy files derive identity from the name");
+    check(contains(effect.notes,std::string("identity_derived_from_name")),"identity fallback noted");
     check(effect.requestedCode=="g"&&effect.requestedLetter=='G',"raw code retained, letter normalized");
     check(contains(effect.notes,std::string("code_uppercased_first_letter")),"uppercase normalization noted");
     check(effect.processorName=="ValidatorProcessor","processor identity retained");
@@ -321,6 +326,18 @@ void parseSchema() {
         "\"parameters\":[{\"name\":\"__proto__\",\"defaultValue\":0,\"min\":0,\"max\":1,\"step\":1}]"));
     check(prototypeNames.ok&&prototypeNames.definition.effects.front().id=="toString",
           "prototype-like names are ordinary native strings, not JavaScript properties");
+    // A declared id is the stable identity; the name is display text only.
+    const auto explicitId=parseDefinition(single(
+        "\"id\":\"stable.effect.one\",\"name\":\"Display Name\",\"code\":\"E\",\"processorName\":\"P\""));
+    check(explicitId.ok,"explicit-id fixture parses");
+    if(explicitId.ok){
+        const auto& effect=explicitId.definition.effects.front();
+        check(effect.id=="stable.effect.one"&&effect.name=="Display Name",
+              "declared identity is separate from display name");
+        check(contains(effect.notes,std::string("identity_differs_from_name")),"identity/name difference noted");
+        check(!contains(effect.notes,std::string("identity_derived_from_name")),
+              "declared identity does not use the name fallback");
+    }
 }
 void compatibilityContract() {
     const auto legacy=parseDefinition(single(
@@ -488,6 +505,27 @@ void plannerContract() {
         check(plan.effects.front().replacesExisting,"replacement reported");
         check(plan.effects.front().assignedLetter=='E',"new free letter assigned");
         check(plan.customEffectCount==1,"replacement does not grow the registry");
+    }
+    // Renaming display text with the same stable id is still a replacement.
+    const auto renamed=parseDefinition(single(
+        "\"id\":\"stable.effect.one\",\"name\":\"Renamed Display\",\"code\":\"Y\",\"processorName\":\"ValidatorProcessor\","
+        "\"parameters\":["+parameterJson("gain",0.5,0,1,0.01)+"],"+nativeBackendExtra()));
+    if(renamed.ok){
+        RegistryView renameView=emptyView();
+        renameView.customEffects.push_back({"stable.effect.one",'Y'});
+        const auto plan=planRegistration(renamed.definition,renameView,catalog);
+        check(plan.effects.front().replacesExisting&&plan.customEffectCount==1,
+              "same identity with a new display name replaces instead of duplicating");
+        check(plan.effects.front().assignedLetter=='Y',"replacement keeps its requested letter");
+    }
+    const auto reservedDisplay=parseDefinition(single(
+        "\"id\":\"custom.eq\",\"name\":\"eq\",\"code\":\"E\",\"processorName\":\"ValidatorProcessor\","+
+        nativeBackendExtra()));
+    if(reservedDisplay.ok){
+        const auto plan=planRegistration(reservedDisplay.definition,emptyView(),catalog);
+        check(plan.status==PlanStatus::rejected&&
+              contains(plan.effects.front().reasons,std::string("reserved_display_name")),
+              "display name cannot impersonate a factory effect");
     }
     // Replacement that requests its own current letter keeps it.
     const auto sameLetter=parseDefinition(single(
@@ -734,7 +772,7 @@ void oracle(int argc,char** argv) {
         std::cout<<"fx\t"<<effect.id<<'\t'<<(effect.requestedLetter?effect.requestedLetter:'-')<<'\t'
                  <<toString(member.compatibility)<<'\t'<<toString(member.status)<<'\t'
                  <<(member.assignedLetter?member.assignedLetter:'-')<<'\t'
-                 <<(member.replacesExisting?1:0)<<'\t'<<join(parameters,";")<<'\n';
+                 <<(member.replacesExisting?1:0)<<'\t'<<join(parameters,";")<<'\t'<<effect.name<<'\n';
     }
     for(const auto& library:parsed.definition.libraries)
         std::cout<<"lib\t"<<library.name<<'\t'<<library.entries<<'\t'<<libraryStatus(library)<<'\n';

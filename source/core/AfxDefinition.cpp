@@ -353,9 +353,22 @@ bool decodeEffect(Decoder& decoder,const Json& value,std::string_view bundleKey,
                   EffectCandidate& effect) {
     if(value.type!=Json::Type::object)
         return decoder.fail(ParseErrorCode::invalidType,"effect must be an object",value.offset);
-    if(!readString(decoder,value,"name",effect.id,decoder.limits.effectNameBytes,true))return false;
-    if(!identity(effect.id))
+    if(!readString(decoder,value,"name",effect.name,decoder.limits.effectNameBytes,true))return false;
+    if(!identity(effect.name))
         return decoder.fail(ParseErrorCode::invalidValue,"effect name must not be empty",value.offset);
+    bool hasId=false;
+    if(!readString(decoder,value,"id",effect.id,decoder.limits.effectNameBytes,false,&hasId))return false;
+    if(hasId){
+        if(!identity(effect.id))
+            return decoder.fail(ParseErrorCode::invalidValue,"effect id must not be empty",value.offset);
+        if(effect.id!=effect.name)effect.notes.push_back("identity_differs_from_name");
+    }else{
+        // Legacy/reference files have no `id`; name is the only stable key they
+        // offer, so record that fallback explicitly instead of implying a
+        // permanent identity rule.
+        effect.id=effect.name;
+        effect.notes.push_back("identity_derived_from_name");
+    }
     if(!readString(decoder,value,"code",effect.requestedCode,decoder.limits.codeBytes,true))return false;
     if(effect.requestedCode.empty())
         return decoder.fail(ParseErrorCode::invalidValue,"effect code must not be empty",value.offset);
@@ -659,10 +672,18 @@ RegistrationPlan planRegistration(const Definition& definition,const RegistryVie
                 planned.reasons.push_back("duplicate_identity");
                 reject=true;
             }
-        if(!reject&&!planned.replacesExisting&&
-           std::find(view.reservedNames.begin(),view.reservedNames.end(),effect.id)!=view.reservedNames.end()){
-            planned.reasons.push_back("reserved_name");
-            reject=true;
+        const auto reserved=[&view](const std::string& value){
+            return std::find(view.reservedNames.begin(),view.reservedNames.end(),value)!=view.reservedNames.end();
+        };
+        if(!reject&&!planned.replacesExisting){
+            if(reserved(effect.id)){
+                planned.reasons.push_back("reserved_name");
+                reject=true;
+            }else if(effect.name!=effect.id&&reserved(effect.name)){
+                // Display text cannot impersonate a factory effect either.
+                planned.reasons.push_back("reserved_display_name");
+                reject=true;
+            }
         }
         if(!reject){
             // Count new identities before publishing a letter.

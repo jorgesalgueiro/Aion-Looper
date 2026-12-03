@@ -104,6 +104,12 @@ parameter names and duplicate effect identities are rejected. UTF-8 BOM is
 accepted, lone UTF-16 surrogates and raw control characters are rejected, and
 numbers must be finite JSON numbers (`1e999` is rejected).
 
+Each candidate carries a stable `id` and a display `name`. A file may declare
+`id` (native extension); without it, the parser derives identity from the legacy
+`name` and records `identity_derived_from_name` instead of implying that a
+rename is impossible. A declared id lets a display rename replace the same
+effect instead of creating a duplicate.
+
 Parse validity is separate from native DSP compatibility. `compatibilityOf`
 classifies each candidate as `available` (a caller-supplied backend catalog
 marks the declared backend implemented and its processor identity matches),
@@ -117,8 +123,11 @@ size and hash, never executed and never mapped to a vaguely similar built-in.
 read-only. The supplied view owns built-in/reserved letters, factory names,
 existing custom id/letter pairs, the free-letter domain and capacity. Planning:
 
-- keeps the stable id separate from the assignable letter;
-- rejects reserved factory names unless they replace an existing same-name custom;
+- keeps the stable id separate from the assignable letter; a new display `name`
+  under an existing id is a replacement, and a display name equal to a factory
+  identity is rejected as `reserved_display_name`;
+- rejects reserved factory identities unless they replace an existing same-id
+  custom;
 - resolves a single-effect conflict as `needs_decision` with a suggested free
   letter (the reference would prompt; a plan cannot) and a bundle conflict as the
   first free letter, exactly like the `skipPrompt` path;
@@ -148,6 +157,7 @@ unchanged parity:
 | `minValue`/`maxValue` | ignored by the panel (`undefined` attributes) | alias-resolved with provenance; conflicting aliases are a decision |
 | Missing default/range/step | `undefined` values in the UI | retained as absent; decisions, never invented |
 | Prototype-like names (`toString`, `__proto__`) | rejected by JavaScript `in`/property semantics | ordinary opaque strings; generated controls must use `Map`/own-property access |
+| Rename | `name` is the only key | stable `id` (declared, else the name fallback) survives display renames |
 | Non-letter code | accepted, first character used | rejected by planning (`invalid_letter`) |
 | Invalid preset/library record | silently filtered/dropped | whole bundle rejected (or reported, for unknown libraries) |
 | Malformed bundle member | earlier members stay registered | no partial candidate/publication |

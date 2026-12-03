@@ -66,10 +66,13 @@ struct Parameter {
     std::vector<std::string> decisions;   // schema ambiguities, no silent rewrite
 };
 
-// Parse-time evidence for one effect. `id` is the stable identity (source
-// `name`); the chain letter is assignable and resolved by planning only.
+// Parse-time evidence for one effect. `id` is the stable identity (an explicit
+// `id` when the file supplies one, otherwise the source name with a documented
+// fallback note); `name` is display text only. Neither is the chain letter,
+// which planning assigns separately.
 struct EffectCandidate {
     std::string id;
+    std::string name;
     std::string requestedCode;            // raw source `code`
     char requestedLetter=0;               // uppercase first ASCII letter, 0 if none
     std::string processorName;
