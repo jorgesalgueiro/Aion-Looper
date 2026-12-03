@@ -1630,6 +1630,11 @@ Implemented and exercised in this repository:
 - Windows 64/128: full-preset Processor/CLI/owner/catalog/JS-reference/service
   gates, real WebView2 selector and CLI-convergence cases, and a narrow
   real-Standalone apply/get smoke. AionLooper_Standalone links.
+- D2b3 connected target audio: 36 reset-aligned recipe-target PCM cases AND 36
+  direct-adoption PCM cases (the DSP the public preset transaction installed, with
+  no later repair), 10 contemporaneous newer-edit counterfactuals, one negative
+  control and six real selector-process contracts, per block size. Selector
+  execution is strict; a focused run reports only its own case.
 
 Remaining specific work (not claimed complete):
 
@@ -1688,8 +1693,10 @@ Predeclared acceptance matrix for `tests/FullPresetAudioTests.cpp` (registered a
   effect must be predeclared here before measuring; none is assumed.
 - Settings/state acceptance: both sides' actual audio `LoopView` must equal the
   oracle exactly (all FX banks plus compiled Arp render settings); stored PCM
-  length/waveform identity, undo/redo counts and transport position must match
-  between A and B and be nonzero.
+  length, waveform identity, undo/redo counts and transport position must match
+  between A and B and be nonzero. Those metadata identities are not a byte-level
+  comparison of the stored PCM; stored-content equality is covered separately by
+  the immutable lease/export suites.
 - Small connected transition selection (representative prepared/tail effects):
   preset applied to an already playing target, a newer manual target edit after
   adoption, cancellation/failure before commit, and an independent playing
@@ -1704,8 +1711,10 @@ Implementation notes for the fixture:
   the recipe's active effects, so values of disabled effects keep the real native
   initial state instead of an unrelated constructed default. Comparison is
   effective-state: chain, every enabled flag, and the values/engine/room of
-  enabled effects (disabled-effect implementation values are bypassed and are not
-  defined by a recipe).
+  enabled effects. The original `rawJson` DOES define inactive parameter values
+  (the catalog and inactive-state reference suites check them); this audio fixture
+  deliberately omits their inaudible values because a bypassed effect contributes
+  no PCM here. That is a fixture scope, not a claim that the data omits them.
 - Both processors are driven in lockstep for every callback, so clocks and DSP
   history length are equal. After both settings settle, a production same-rate
   `prepareToPlay` (which keeps the captured clips because capacity is unchanged)
@@ -1751,3 +1760,105 @@ diagnostics. The complete 36-case matrix was not re-run under ASan: the first
 full attempt did not finish inside the foreground window, and a background WSL
 session did not return its result, so this checkpoint claims the focused subset
 only; the Release Linux run above covers all 36 cases per block.
+
+## D2b3 direct-adoption repair and trustworthy fixture reporting — 3 December 2026
+
+Audit findings this slice repairs (source-verified, not new DSP defects):
+
+1. The diagnostic filter could exit 0 without running any case: `main()` skipped
+   every case for an unmatched selector, still printed a full-matrix PASS banner,
+   and did not validate block/recipe/target.
+2. The retained 72 reset-aligned comparisons run a production `prepareToPlay`,
+   effect disable/enable pairs and ZigZ phase restarts on BOTH sides before the
+   equality window. That proves state-restored/restarted equivalence; it does not
+   prove the DSP the original preset transaction installed, because those later
+   gestures could repair a bad installation.
+3. The newer-edit predicate compared windows of the same target taken at different
+   source times, so an unchanged periodic clip could satisfy it without any edit
+   effect. It was not causal evidence.
+4. `issue()` retried every rejected request up to 40000 times with no reason
+   filtering or reporting, and `reachOracle` could replay a whole settings batch.
+   That is not evidence of one accepted gesture.
+5. This AUDIO fixture's prose claimed a factory recipe does not define
+   disabled-effect values (false: `rawJson` defines them) and implied waveform
+   identity/counts are stored-PCM equality.
+
+### Trustworthy selector and reporting contract
+
+- Arguments are strict: exactly `<64|128> [selector]`. The block must be the text
+  `64` or `128`. A selector is `recipeIndex:target` with digits only, a catalog
+  index in range, and a target of exactly 0 or 19; `direct`, `direct:R:T` and
+  `selectors` are the only non-matrix forms.
+- Invalid/malformed/unknown/out-of-matrix selectors exit 2; a catalog entry that is
+  not an available factory recipe exits 3 with its exact reason. A selector that
+  would execute zero cases fails instead of passing.
+- `selectors` proves the contract with real child processes of this binary:
+  `0:18`, `99:0`, `7:0` (Guitar (Noise), needs decision), `abc` and `1:7` must exit
+  nonzero with their own codes, and `1:0` must exit 0. The default matrix run also
+  includes these six child-process checks.
+- The final banner prints the ACTUAL executed counts: available recipes,
+  reset-aligned cases, direct-adoption cases, transition counterfactuals, negative
+  controls, selector contracts, compared frames, worst measured errors and the
+  bounded admission refusals/retries. A focused run prints `1 of 36
+  recipe-target cases` and its own scope only.
+
+### Direct-adoption PCM gate (`tests/FullPresetAudioTests.cpp`)
+
+For every available recipe x targets 0/19 x 64/128:
+
+- Side A receives exactly one public `fullPreset/apply` request. After its commit
+  the test never prepares, re-enables, re-phases, replays or reinstalls anything on
+  A before the comparison window.
+- The independent reference is built from the same test-local unchanged-`rawJson`
+  oracle through the production host-state restore path (`getStateInformation` on
+  a donor manually configured through the public per-effect commands, then
+  `setStateInformation` on a fresh instance). That restore installs every effect
+  bank in one atomic audio commit, exactly like the preset transaction, so it is
+  not a per-effect sequential-setter reconstruction.
+- Both sides capture the same deterministic stereo clip from the same input index
+  through the production `loop record`/`finish` path. Each engine is advanced
+  independently until its own atomic install commits, so both start their
+  free-running effect state (ZigZ/Griz/Dusk LFOs, delay pan LFO and ring, reverb
+  convolution tail, Arp timeline) at the same sample. They then run in lockstep,
+  play from the same callback and are compared over 1536 (64) / 3072 (128) frames.
+- The comparison requires nonzero peak, finite identical transport/length, and
+  paired stereo PCM within `1e-6` relative. The measured worst direct error is
+  0 at 128 and 1.79e-7 at 64 (only `Exp (Glitch Texture)` and `Style:
+  Experimental` differ at all; both are float-level, well inside the limit).
+- Seams are test-only and documented: the donor is a third production processor
+  used only to serialize the oracle settings; the independent pump alignment
+  advances one engine while both transports are stopped; a 250 ms worker wait is
+  followed by explicit commit detection, not a guessed settling block count. No
+  product DSP, fade, pool, storage or timer is changed.
+
+### Negative control
+
+`Voice (Lead)` target 0 is run twice: once normally, and once with the reference
+installed from a deliberately mismatched recipe (EQ `p1Gain` +6 dB) while side A
+still receives the true factory preset. A's settings/receipt match the true oracle,
+so a settings-only check would pass; the direct PCM gate rejects it (measured
+error > 1e-3). This proves the direct comparison is sensitive to wrong target
+processing. It is a test-only reference construction, not a product fault
+injection.
+
+### Newer-edit counterfactual
+
+The paired direct engines keep playing after the equality window. A no-edit control
+window taken many blocks later must remain bit-identical (`controlError = 0` on
+every representative case), so elapsed playback/source time alone cannot satisfy
+the edit gate. Then a newer accepted chain edit is applied to A only and the
+contemporaneous paired window must differ (> 1e-3, measured 0.9 for Voice (Lead)).
+The historical `ready`/`audioReady` terminal is retained, `settingsMatch` becomes
+false, the clip/history identity is preserved and the newer chain reaches audio.
+The representative transition set is `Voice (Lead)`, `Guitar (Psychedelic)`,
+`Electronic Pulse`, `Lo-Fi Tape` and `Style: Experimental` on targets 0/19.
+
+### Admission discipline
+
+`issue()` retries only the product's documented bounded "not yet settled"
+refusals (the exact `Wait for ... acknowledgement/restore` messages plus a full
+command queue), records every refusal, and fails immediately on any other error.
+The default 64/128 runs report 852 bounded refusals/852 retries, all of that
+documented kind, during reference setup while earlier restores settle; the preset
+itself is submitted exactly once per case and its own returned request id is
+checked against the exact ready terminal.

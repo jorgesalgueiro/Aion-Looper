@@ -42,6 +42,15 @@ constexpr double kPcmLimit=1e-6;
 void check(bool value,const std::string& why){if(!value){std::cerr<<why<<'\n';std::exit(1);}}
 std::string text(const juce::String& s){return s.toStdString();}
 
+// Actual executed coverage, printed by the final banner. A focused run reports its
+// own single case; it never claims the whole matrix.
+struct AcceptanceStats {
+ unsigned resetAligned=0,direct=0,transitions=0,negativeControls=0,selectorChecks=0;
+ unsigned comparedFrames=0;
+ double worstReset=0,worstDirect=0;
+};
+AcceptanceStats stats;
+
 juce::var snapshot(AionProcessor& p){return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
 int generation(AionProcessor& p){return static_cast<int>(snapshot(p)["generation"]);}
 juce::var object(std::initializer_list<std::pair<const char*,juce::var>> props){
@@ -198,14 +207,36 @@ struct Harness {
  void pumpService(){a.p->serviceOwnersForTest();b.p->serviceOwnersForTest();}
 };
 
+// Manual setup commands can be refused while an already accepted effect restore
+// is still settling. Only those documented bounded waits are retried; every
+// refusal is counted and reported, and any other refusal fails the run instead of
+// being retried into apparent acceptance.
+unsigned admissionRefusals=0,admissionRetries=0,admissionBatches=0;
+bool transientRefusal(const juce::String& error){
+ // Every message the product uses for a bounded "not yet settled" refusal.
+ static const char* waits[]={
+  "Wait for pending EQ state restore","Wait for full preset acknowledgement",
+  "Wait for Arp restore/edit/clear acknowledgement","Wait for chain restore/clear acknowledgement",
+  "Wait for Compressor restore/clear acknowledgement","Wait for Delay restore/edit/clear/transition acknowledgement",
+  "Wait for effects restore/clear acknowledgement","Wait for effects restore/edit/clear acknowledgement",
+  "Wait for EQ restore/clear acknowledgement","Wait for Reverb restore/edit/clear/transition acknowledgement",
+  "Audio generation changed or command queue is full"};
+ for(const char* wait:waits)if(error==wait)return true;
+ return false;
+}
 juce::var issue(Harness& h,AionProcessor& p,juce::var request){
- for(unsigned attempt=0;attempt<40000;++attempt){
+ ++admissionBatches;
+ for(unsigned attempt=0;attempt<4000;++attempt){
   auto copy=juce::JSON::parse(juce::JSON::toString(request));
   auto* o=copy.getDynamicObject();
   o->setProperty("generation",generation(p));
   o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
   const auto reply=p.request({copy});
   if(static_cast<bool>(reply["ok"]))return reply;
+  const auto error=reply["error"].toString();
+  ++admissionRefusals;
+  check(transientRefusal(error),("manual command refused: "+text(error)+" for "+text(juce::JSON::toString(request))).c_str());
+  ++admissionRetries;
   h.pump(false);
  }
  check(false,"manual command was never accepted: "+text(juce::JSON::toString(request)));
@@ -291,32 +322,35 @@ std::string settingsDifference(const aion::LoopFxSettings& s,const aion::LoopVie
  return {};
 }
 
-void applyManual(Harness& h,unsigned track,const Oracle& oracle){
+// Every recipe parameter the native manual path exposes. `enableEffects=false`
+// installs the identical values while leaving every effect bypassed, so a later
+// coordinated enable can start all free-running effect state at one callback.
+void applyManual(Harness& h,unsigned track,const Oracle& oracle,bool enableEffects=true){
  auto& p=h.B();
  const auto& fx=oracle.fx;
  // Chain order first.
  issue(h,p,object({{"operation",juce::var("signalChain")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"order",juce::var(juce::String(fx.chain.text().data(),static_cast<int>(fx.chain.text().size())))}}));
  if(fx.eq.enabled){
   issue(h,p,object({{"operation",juce::var("equalizer")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"values",valuesObject(aion::eqParameters,fx.eq.values)}}));
-  issue(h,p,object({{"operation",juce::var("equalizer")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("equalizer")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  if(fx.compressor.enabled){
   issue(h,p,object({{"operation",juce::var("compressor")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"values",valuesObject(aion::compressorParameters,fx.compressor.values)}}));
-  issue(h,p,object({{"operation",juce::var("compressor")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("compressor")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  for(const auto kind:{aion::DriveKind::distortion,aion::DriveKind::overdrive,aion::DriveKind::fuzz}){
   const auto& drive=fx.drives[static_cast<unsigned>(kind)];
   if(!drive.enabled)continue;
   const auto name=juce::String(aion::driveNames[static_cast<unsigned>(kind)].data(),static_cast<int>(aion::driveNames[static_cast<unsigned>(kind)].size()));
   issue(h,p,object({{"operation",juce::var("drive")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"effect",juce::var(name)},{"values",valuesObject(aion::driveControls(kind),drive.values)}}));
-  issue(h,p,object({{"operation",juce::var("drive")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"effect",juce::var(name)},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("drive")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"effect",juce::var(name)},{"enabled",juce::var(true)}}));
  }
  if(fx.delay.enabled){
   for(unsigned i=0;i<aion::delayControls.size();++i){
    const auto name=juce::String(aion::delayControls[i].name.data(),static_cast<int>(aion::delayControls[i].name.size()));
    issue(h,p,object({{"operation",juce::var("delay")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"parameter",juce::var(name)},{"value",juce::var(fx.delay.values[i])}}));
   }
-  issue(h,p,object({{"operation",juce::var("delay")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("delay")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  if(fx.reverb.enabled){
   issue(h,p,object({{"operation",juce::var("reverb")},{"action",juce::var("engine")},{"track",juce::var(static_cast<int>(track))},{"engine",juce::var("convolution")}}));
@@ -326,28 +360,28 @@ void applyManual(Harness& h,unsigned track,const Oracle& oracle){
    const auto name=juce::String(aion::reverbControls[i].name.data(),static_cast<int>(aion::reverbControls[i].name.size()));
    issue(h,p,object({{"operation",juce::var("reverb")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"parameter",juce::var(name)},{"value",juce::var(fx.reverb.values[i])}}));
   }
-  issue(h,p,object({{"operation",juce::var("reverb")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("reverb")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  if(fx.dusk.enabled){
   for(unsigned i=0;i<aion::duskControls.size();++i){
    const auto name=juce::String(aion::duskControls[i].name.data(),static_cast<int>(aion::duskControls[i].name.size()));
    issue(h,p,object({{"operation",juce::var("dusk")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"parameter",juce::var(name)},{"value",juce::var(fx.dusk.values[i])}}));
   }
-  issue(h,p,object({{"operation",juce::var("dusk")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("dusk")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  if(fx.zigZ.enabled){
   for(unsigned i=0;i<aion::zigZControls.size();++i){
    const auto name=juce::String(aion::zigZControls[i].name.data(),static_cast<int>(aion::zigZControls[i].name.size()));
    issue(h,p,object({{"operation",juce::var("zigZ")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"parameter",juce::var(name)},{"value",juce::var(fx.zigZ.values[i])}}));
   }
-  issue(h,p,object({{"operation",juce::var("zigZ")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("zigZ")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  if(fx.griz.enabled){
   for(unsigned i=0;i<aion::grizControls.size();++i){
    const auto name=juce::String(aion::grizControls[i].name.data(),static_cast<int>(aion::grizControls[i].name.size()));
    issue(h,p,object({{"operation",juce::var("griz")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"parameter",juce::var(name)},{"value",juce::var(fx.griz.values[i])}}));
   }
-  issue(h,p,object({{"operation",juce::var("griz")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("griz")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  if(fx.arp.enabled){
   issue(h,p,object({{"operation",juce::var("arp")},{"action",juce::var("voice")},{"track",juce::var(static_cast<int>(track))},{"voicing",juce::var(oracle.voicing==aion::ArpVoicing::loose?"loose":"original")}}));
@@ -355,7 +389,7 @@ void applyManual(Harness& h,unsigned track,const Oracle& oracle){
    const auto name=juce::String(aion::arpControls[i].name.data(),static_cast<int>(aion::arpControls[i].name.size()));
    issue(h,p,object({{"operation",juce::var("arp")},{"action",juce::var("set")},{"track",juce::var(static_cast<int>(track))},{"parameter",juce::var(name)},{"value",juce::var(oracle.arp.values[i])}}));
   }
-  issue(h,p,object({{"operation",juce::var("arp")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
+  if(enableEffects)issue(h,p,object({{"operation",juce::var("arp")},{"action",juce::var("enable")},{"track",juce::var(static_cast<int>(track))},{"enabled",juce::var(true)}}));
  }
  settle(h,track);
 }
@@ -429,6 +463,8 @@ void renderCompare(Harness& h,unsigned track){
  check(maxRatio<=kPcmLimit,"paired stereo PCM differs beyond 1e-6: maxError="+std::to_string(maxError)
   +" ratio="+std::to_string(maxRatio)+" at sample "+std::to_string(worstIndex)+" peak="+std::to_string(peakA));
  std::cout<<"PASS connected factory audio: track "<<track<<" peak="<<peakA<<" rms="<<rmsA<<" maxError="<<maxError<<'\n';
+ ++stats.resetAligned;++stats.comparedFrames+=static_cast<unsigned>(h.outAL.size());
+ stats.worstReset=std::max(stats.worstReset,maxError);
 }
 
 void resetAndSettle(Harness& h,unsigned track,const Oracle& oracle){
@@ -520,15 +556,6 @@ double pairDiff(const Window& window){
  }
  return difference;
 }
-double windowDiff(const Window& first,const Window& second){
- check(first.al.size()==second.al.size(),"window sizes match");
- double difference=0;
- for(std::size_t i=0;i<first.al.size();++i){
-  difference=std::max(difference,static_cast<double>(std::abs(first.al[i]-second.al[i])));
-  difference=std::max(difference,static_cast<double>(std::abs(first.ar[i]-second.ar[i])));
- }
- return difference;
-}
 void solo(Harness& h,unsigned track,bool on){
  for(auto* p:{&h.A(),&h.B()})
   issue(h,*p,object({{"operation",juce::var("loop")},{"action",juce::var("solo")},
@@ -543,6 +570,211 @@ juce::var sendOnce(AionProcessor& p,juce::var request){
  o->setProperty("generation",generation(p));
  o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
  return p.request({copy});
+}
+
+// One message-side command without advancing any audio: used to submit the
+// preset and the reference restore on the same message pass.
+juce::var sendTo(AionProcessor& p,juce::var request){
+ return sendOnce(p,std::move(request));
+}
+// Pump exactly one processor. Both engines otherwise share one lockstep pump, so
+// the direct gate may advance one side alone while both transports are stopped;
+// that is a test-only alignment of the effect-state origin, not a product change.
+void pumpRig(Harness& h,Rig& rig,bool capture){
+ float* l=rig.audio.getWritePointer(0);float* r=rig.audio.getWritePointer(1);
+ const auto base=h.inputIndex;
+ for(unsigned i=0;i<h.block;++i){
+  float left=0,right=0;
+  if(capture){
+   const auto n=static_cast<double>(base+i);
+   left=static_cast<float>(0.30*std::sin(n*2.0*3.141592653589793*220.0/kRate)+0.10*std::sin(n*2.0*3.141592653589793*660.0/kRate));
+   right=static_cast<float>(0.24*std::sin(n*2.0*3.141592653589793*330.0/kRate)+0.08*std::sin(n*2.0*3.141592653589793*880.0/kRate));
+  }
+  l[i]=left;r[i]=right;
+ }
+ rig.midi.clear();
+ {watch=true;rig.p->processBlock(rig.audio,rig.midi);watch=false;}
+ check(heapOperations==0,"single-processor pump heap operation");
+ rig.p->serviceOwnersForTest();
+ h.inputIndex+=h.block;
+}
+// Capture the fixture clip on one processor from the same deterministic input
+// stream (index restarts at zero), so both sides hold byte-identical PCM.
+void captureRig(Harness& h,Rig& rig,unsigned track,unsigned frames,unsigned long long startIndex){
+ const auto saved=h.inputIndex;h.inputIndex=startIndex;
+ auto& p=*rig.p;
+ const auto send=[&](juce::var request){return p.request({[&]{auto copy=juce::JSON::parse(juce::JSON::toString(request));auto* o=copy.getDynamicObject();
+  o->setProperty("generation",generation(p));o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));return copy;}()});};
+ const auto reply=send(object({{"operation",juce::var("loop")},{"action",juce::var("record")},{"track",juce::var(static_cast<int>(track))}}));
+ check(static_cast<bool>(reply["ok"]),"direct reference capture record: "+text(juce::JSON::toString(reply)));
+ pumpRig(h,rig,true);
+ for(unsigned done=h.block;done<frames;done+=h.block)pumpRig(h,rig,true);
+ check(static_cast<bool>(send(object({{"operation",juce::var("loop")},{"action",juce::var("finish")},{"track",juce::var(static_cast<int>(track))}}))["ok"]),
+  "direct reference capture finish");
+ for(unsigned n=0;n<20000;++n){
+  pumpRig(h,rig,false);
+  if(rig.p->inspectAudioThread(track).track.state==aion::LoopState::stopped)break;
+ }
+ h.inputIndex=saved;
+}
+
+// Direct-adoption acceptance: measure the DSP the public fullPreset transaction
+// installed, with NO prepare, effect re-enable, phase edit, replay or second
+// install on A after its commit. The reference is built from the independent
+// oracle through the production host-state restore path, which installs every
+// effect bank in one atomic audio commit exactly like the preset transaction.
+// Each side is then advanced independently until its own commit, so both start
+// the recipe's free-running effect state on the same sample; the captured window
+// begins after A's exact ready receipt, so no adoption ramp is compared.
+double directCase(unsigned block,unsigned index,unsigned track,bool transitions,bool negativeControl=false){
+ const auto& record=aion::fullPresetAt(index);
+ Harness h(block);
+ h.prepare();configure(h);
+ const auto captureStart=h.inputIndex;
+ capture(h,track,kCaptureFrames);
+ const auto baselineView=h.A().inspectAudioThread(track).track;
+ aion::LoopFxSettings baseline;
+ baseline.eq=baselineView.equalizer;baseline.compressor=baselineView.compressor;baseline.chain=baselineView.signalChain;
+ baseline.drives=baselineView.drives;baseline.delay=baselineView.delay;baseline.reverb=baselineView.reverb;
+ baseline.dusk=baselineView.dusk;baseline.zigZ=baselineView.zigZ;baseline.griz=baselineView.griz;baseline.arp=baselineView.arp;
+ Oracle oracle;
+ check(buildOracle(record,97.5,123456789,aion::ArpVoicing::original,baseline,oracle),
+  "direct oracle build "+std::string(record.name)+": "+oracle.error);
+ // Negative control: the reference is installed from a deliberately mismatched
+ // recipe (one audible band moved 6 dB) while A still receives the true factory
+ // preset. A's settings and receipt are therefore correct; only the target
+ // processing differs, and the PCM gate must reject it.
+ Oracle reference=oracle;
+ if(negativeControl){
+  if(oracle.fx.eq.enabled){
+   const auto band=indexOf(aion::eqParameters,"p1Gain");
+   check(band>=0,"negative control EQ band exists");
+   const auto& control=aion::eqParameters[static_cast<unsigned>(band)];
+   reference.fx.eq.values[static_cast<unsigned>(band)]=static_cast<float>(
+    std::clamp(static_cast<double>(oracle.fx.eq.values[static_cast<unsigned>(band)])+6.0,
+     static_cast<double>(control.minimum),static_cast<double>(control.maximum)));
+  }else if(oracle.fx.compressor.enabled){
+   reference.fx.compressor.values[0]=oracle.fx.compressor.values[0]-6.0;
+  }else{
+   check(false,"negative control needs an enabled tone-shaping effect");
+  }
+ }
+ // Donor: the independent oracle's exact values through the production manual
+ // path, then serialized with the production state writer. Only its settings are
+ // used; its audio state is irrelevant and is never compared.
+ applyManual(h,track,reference,true);
+ check(reachOracle(h,track,reference,false),"direct donor never reached the oracle settings");
+ check(sameSettings(reference.fx,h.B().inspectAudioThread(track).track),"direct donor settings mismatch");
+ juce::MemoryBlock bytes;h.b.p->getStateInformation(bytes);
+ check(bytes.getSize()>0,"direct donor state is empty");
+ // Fresh reference instance: same rate/block/parameters and the identical clip.
+ h.b=Rig(block);
+ h.b.p->setPlayConfigDetails(2,2,kRate,static_cast<int>(block));
+ h.b.p->prepareToPlay(kRate,static_cast<int>(block));
+ {
+  struct Parameter {const char* id;double value;};
+  const Parameter parameters[]={{"masterGain",1.0},{"inputMonitor",0.0},{"autoPlayAfterRecord",0.0},
+   {"metronomeVolume",0.0},{"syncMode",0.0},{"syncBpm",97.5}};
+  for(const auto& parameter:parameters){
+   auto reply=h.B().request({object({{"operation",juce::var("setParameter")},{"id",juce::var(parameter.id)},{"value",juce::var(parameter.value)}})});
+   check(static_cast<bool>(reply["ok"]),"direct reference parameter "+std::string(parameter.id));
+  }
+ }
+ pumpRig(h,h.b,false); // Publish this instance's prepared view before it is driven.
+ captureRig(h,h.b,track,kCaptureFrames,captureStart);
+ // Submit the public preset and the reference restore on one message pass, then
+ // let both workers prepare while neither engine advances a sample.
+ const auto admitted=sendTo(h.A(),object({{"operation",juce::var("fullPreset")},{"action",juce::var("apply")},
+  {"track",juce::var(static_cast<int>(track))},{"name",juce::var(juce::String(record.name.data(),static_cast<int>(record.name.size())))}}));
+ check(static_cast<bool>(admitted["ok"]),"direct full preset admission "+std::string(record.name));
+ h.b.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+ h.A().serviceOwnersForTest();h.B().serviceOwnersForTest();
+ for(int i=0;i<250;++i)juce::Thread::sleep(1);
+ // Advance each side alone until its own atomic install commits. Both then have
+ // exactly one processed block since the commit sample, so their effect-state
+ // origins are identical before any playback or comparison happens.
+ unsigned aPumps=0;
+ for(;aPumps<400;++aPumps){
+  pumpRig(h,h.a,false);
+  if(sameSettings(oracle.fx,h.A().inspectAudioThread(track).track))break;
+ }
+ check(aPumps<400,"direct preset never committed its audio settings");
+ unsigned bPumps=0;
+ for(;bPumps<400;++bPumps){
+  pumpRig(h,h.b,false);
+  if(sameSettings(reference.fx,h.B().inspectAudioThread(track).track))break;
+ }
+ check(bPumps<400,"direct reference never committed its restored settings");
+ check(sameSettings(reference.fx,h.B().inspectAudioThread(track).track),
+  "direct reference restore mismatch: "+settingsDifference(reference.fx,h.B().inspectAudioThread(track).track));
+ check(sameSettings(oracle.fx,h.A().inspectAudioThread(track).track),
+  "public full preset installed settings that differ from the independent oracle");
+ // Resume in lockstep: both effect states now age together.
+ for(unsigned n=0;n<40000&&h.A().fullPresetPending();++n)h.pump(false);
+ const auto terminal=snapshot(h.A())["fullPresetTerminal"];
+ check(static_cast<bool>(terminal["present"])&&terminal["status"].toString()=="ready"
+  &&static_cast<bool>(terminal["accepted"])&&static_cast<bool>(terminal["audioReady"]),
+  "direct full preset did not reach the exact ready terminal: "+text(juce::JSON::toString(terminal)));
+ check(static_cast<juce::int64>(terminal["request"])==static_cast<juce::int64>(admitted["requestId"]),
+  "direct ready terminal belongs to the admitted request");
+ // Both targets play their identical captured clip from the same callback.
+ for(auto* p:{&h.A(),&h.B()})
+  issue(h,*p,object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(static_cast<int>(track))}}));
+ for(unsigned n=0;n<8;++n)h.pump(false);
+ const auto a=h.A().inspectAudioThread(track).track;
+ const auto b=h.B().inspectAudioThread(track).track;
+ check(a.state==aion::LoopState::playing&&b.state==aion::LoopState::playing,"direct targets are playing");
+ check(a.length==b.length&&a.length>0,"direct targets share the captured clip length");
+ Window window;collect(h,24,window);
+ const auto difference=pairDiff(window);
+ double peakA=0;
+ for(std::size_t i=0;i<window.al.size();++i)peakA=std::max(peakA,static_cast<double>(std::abs(window.al[i])));
+ std::cout<<"AUDIT direct adoption "<<record.name<<" target "<<track<<": frames="<<window.al.size()
+  <<" peak="<<peakA<<" maxError="<<difference<<'\n';
+ check(peakA>1e-4,"direct adoption window is silent");
+ ++stats.comparedFrames+=static_cast<unsigned>(window.al.size());
+ if(negativeControl){
+  check(difference>1e-3,"negative control must make the direct PCM gate fail: "
+   +std::string(record.name)+" target "+std::to_string(track)+" maxError="+std::to_string(difference));
+  ++stats.negativeControls;
+  std::cout<<"PASS direct negative control (mismatched reference rejected): "<<record.name<<" target "<<track<<'\n';
+  return difference;
+ }
+ ++stats.direct;
+ stats.worstDirect=std::max(stats.worstDirect,difference);
+ check(difference<=kPcmLimit,"direct adoption PCM differs from the independent manual oracle: "+std::string(record.name)
+  +" target "+std::to_string(track)+" maxError="+std::to_string(difference));
+ std::cout<<"PASS direct factory adoption: "<<record.name<<" target "<<track<<'\n';
+ if(transitions){
+  // No-edit control: the same paired engines, many blocks later and at a later
+  // source position, must still be bit-identical. Advancing playback alone can
+  // therefore never satisfy the edit gate below.
+  Window control;collect(h,16,control);
+  check(pairDiff(control)<=kPcmLimit,"no-edit control must stay bit-identical across elapsed playback");
+  const auto beforeEdit=h.A().inspectAudioThread(track).track;
+  const juce::String newerOrder=juce::String(beforeEdit.signalChain.text().data(),static_cast<int>(beforeEdit.signalChain.text().size()))=="Q"?juce::String("CQ"):juce::String("Q");
+  issue(h,h.A(),object({{"operation",juce::var("signalChain")},{"action",juce::var("set")},
+   {"track",juce::var(static_cast<int>(track))},{"order",juce::var(newerOrder)}}));
+  settle(h,track);
+  // Contemporaneous counterfactual: A carries the newer accepted edit, the
+  // reference does not; both play the same clip at the same callback.
+  Window edited;collect(h,16,edited);
+  const auto editedDifference=pairDiff(edited);
+  check(editedDifference>1e-3,"a newer manual edit must change the target rendering at the same source frame: "
+   +std::string(record.name)+" target "+std::to_string(track)+" maxError="+std::to_string(editedDifference));
+  const auto afterEdit=h.A().inspectAudioThread(track).track;
+  check(afterEdit.length==beforeEdit.length&&afterEdit.undoCount==beforeEdit.undoCount&&afterEdit.redoCount==beforeEdit.redoCount,
+   "newer edit preserves the target clip/history identity");
+  check(afterEdit.signalChain.text()==newerOrder.toStdString(),"newer edit reaches the audio chain");
+  const auto editedTerminal=snapshot(h.A())["fullPresetTerminal"];
+  check(static_cast<bool>(editedTerminal["present"])&&editedTerminal["status"].toString()=="ready"
+   &&static_cast<bool>(editedTerminal["audioReady"])&&!static_cast<bool>(editedTerminal["settingsMatch"]),
+   "newer edit keeps the proven ready/audio fact and invalidates the presentation match");
+  std::cout<<"AUDIT transition counterfactual "<<record.name<<" target "<<track
+   <<": controlError="<<pairDiff(control)<<" editError="<<editedDifference<<'\n';
+  ++stats.transitions;
+ }
+ return difference;
 }
 
 // Small connected transition/isolation selection: preset on an already playing
@@ -588,8 +820,11 @@ void transitionCases(unsigned block){
  const auto editedTrack=h.A().inspectAudioThread(0).track;
  check(editedTrack.length==reference.length&&editedTrack.waveformId==reference.waveformId
    &&editedTrack.undoCount==reference.undoCount,"newer edit preserves clip/history identity");
+ // The causal newer-edit oracle lives in the paired direct-adoption transition
+ // case (same clip, same callback, only the edited target differs); a window taken
+ // at a later source time cannot prove the edit changed the rendering.
  Window afterEdit;collect(h,8,afterEdit);
- check(windowDiff(afterPreset,afterEdit)>1e-3,"newer chain edit must change the target rendering");
+ check(pairDiff(afterEdit)>1e-3,"edited target still differs from the untouched reference");
  solo(h,1,true);
  Window nonmemberAfter;collect(h,4,nonmemberAfter);
  check(pairDiff(nonmemberAfter)<=kPcmLimit,"nonmember stays isolated across the newer target edit: "+std::to_string(pairDiff(nonmemberAfter)));
@@ -665,25 +900,162 @@ void runCase(unsigned block,unsigned index,unsigned track,bool audio){
 }
 }
 
+struct SelectorDecision {
+ enum Kind {invalid,matrix,focused,directAll,directOne,selectors} kind=invalid;
+ int recipe=-1,target=-1;juce::String error;
+};
+SelectorDecision classifySelector(const juce::String& text){
+ SelectorDecision decision;
+ if(text.isEmpty()){decision.kind=SelectorDecision::matrix;return decision;}
+ if(text=="selectors"){decision.kind=SelectorDecision::selectors;return decision;}
+ if(text=="direct"){decision.kind=SelectorDecision::directAll;return decision;}
+ juce::String recipeText,targetText;
+ if(text.startsWith("direct:")){
+  decision.kind=SelectorDecision::directOne;
+  const auto rest=text.fromFirstOccurrenceOf(":",false,false);
+  const auto tokens=juce::StringArray::fromTokens(rest,":","");
+  if(tokens.size()!=2){decision.error="malformed direct selector '"+text+"'";decision.kind=SelectorDecision::invalid;return decision;}
+  recipeText=tokens[0];targetText=tokens[1];
+ }else{
+  decision.kind=SelectorDecision::focused;
+  const auto tokens=juce::StringArray::fromTokens(text,":","");
+  if(tokens.size()!=2){decision.error="malformed selector '"+text+"'; expected recipeIndex:target";decision.kind=SelectorDecision::invalid;return decision;}
+  recipeText=tokens[0];targetText=tokens[1];
+ }
+ if(recipeText.isEmpty()||targetText.isEmpty()||!recipeText.containsOnly("0123456789")||!targetText.containsOnly("0123456789")){
+  decision.kind=SelectorDecision::invalid;decision.error="malformed selector '"+text+"'; expected recipeIndex:target";return decision;
+ }
+ if(recipeText.length()>9||targetText.length()>9){decision.kind=SelectorDecision::invalid;decision.error="selector field is out of range: '"+text+"'";return decision;}
+ decision.recipe=recipeText.getIntValue();decision.target=targetText.getIntValue();
+ if(decision.recipe<0||decision.recipe>=static_cast<int>(aion::fullPresetCount())){
+  decision.kind=SelectorDecision::invalid;decision.error="unknown factory recipe index "+recipeText+" (catalog has "
+   +juce::String(static_cast<int>(aion::fullPresetCount()))+" entries)";return decision;
+ }
+ if(decision.target!=0&&decision.target!=19){
+  decision.kind=SelectorDecision::invalid;decision.error="target "+targetText+" is outside the accepted 0/19 matrix";return decision;
+ }
+ const auto& record=aion::fullPresetAt(static_cast<std::size_t>(decision.recipe));
+ Oracle probe;
+ if(!buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe)){
+  decision.kind=SelectorDecision::invalid;
+  decision.error="factory recipe '"+juce::String(std::string(record.name).c_str())+"' is unavailable: "+probe.error;
+ }
+ return decision;
+}
+bool transitionRecipe(const std::string& name){
+ static const char* names[]={"Voice (Lead)","Guitar (Psychedelic)","Electronic Pulse","Lo-Fi Tape","Style: Experimental"};
+ for(const char* candidate:names)if(name==candidate)return true;
+ return false;
+}
+int recipeIndexByName(const char* name){
+ for(std::size_t index=0;index<aion::fullPresetCount();++index)
+  if(std::string(aion::fullPresetAt(index).name)==name)return static_cast<int>(index);
+ return -1;
+}
+// The selector contract is proven by real child processes: an invalid selector
+// must exit nonzero with its own code, and one valid focused selector must run
+// exactly the requested case at zero.
+void runSelectorSelfCheck(const juce::String& executable){
+ struct Case {const char* selector;int expected;};
+ const Case cases[]={{"0:18",2},{"99:0",2},{"7:0",3},{"abc",2},{"1:7",2},{"1:0",0}};
+ for(const auto& item:cases){
+  juce::ChildProcess child;
+  juce::StringArray arguments;
+  arguments.add(executable);arguments.add(juce::String("64"));arguments.add(juce::String(item.selector));
+  if(!child.start(arguments)){
+   std::cerr<<"selector self-check could not start the test binary\n";std::exit(1);
+  }
+  if(!child.waitForProcessToFinish(600000)){
+   child.kill();std::cerr<<"selector self-check timed out for '"<<item.selector<<"'\n";std::exit(1);
+  }
+  const auto exitCode=child.getExitCode();
+  std::cout<<"AUDIT selector '"<<item.selector<<"' exit="<<exitCode<<'\n';
+  if(exitCode!=item.expected){
+   std::cerr<<"selector self-check: '"<<item.selector<<"' exited "<<exitCode<<" instead of "<<item.expected<<'\n';
+   std::exit(1);
+  }
+  ++stats.selectorChecks;
+ }
+}
+
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
- const auto block=argc>1?static_cast<unsigned>(juce::String(argv[1]).getIntValue()):64;
- check(block==64||block==128,"usage: full_preset_audio_tests [64|128] [recipeIndex:target]");
+ if(argc<2||argc>3){
+  std::cerr<<"usage: full_preset_audio_tests <64|128> [recipeIndex:target|direct[:recipe:target]|selectors]\n";
+  return 2;
+ }
+ const juce::String blockText(argv[1]);
+ if(blockText!="64"&&blockText!="128"){
+  std::cerr<<"invalid block size '"<<text(blockText)<<"'; expected 64 or 128\n";
+  return 2;
+ }
+ const unsigned block=static_cast<unsigned>(blockText.getIntValue());
  const juce::String only=argc>2?juce::String(argv[2]):juce::String();
- unsigned ready=0;
+ const auto decision=classifySelector(only);
+ if(decision.kind==SelectorDecision::invalid){
+  std::cerr<<text(decision.error)<<'\n';
+  return decision.error.startsWith("factory recipe")?3:2;
+ }
+ if(decision.kind==SelectorDecision::selectors){
+  runSelectorSelfCheck(juce::String(argv[0]));
+  std::cout<<"PASS selector contract: "<<stats.selectorChecks<<" real process cases\n";
+  return 0;
+ }
+ const bool single=decision.kind==SelectorDecision::directOne||decision.kind==SelectorDecision::focused;
+ if(decision.kind==SelectorDecision::directAll||decision.kind==SelectorDecision::directOne){
+  unsigned executed=0;
+  for(std::size_t index=0;index<aion::fullPresetCount();++index){
+   const auto& record=aion::fullPresetAt(index);
+   Oracle probe;
+   if(!buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe))continue;
+   if(single&&static_cast<int>(index)!=decision.recipe)continue;
+   for(const unsigned candidate:{0u,19u}){
+    if(single&&static_cast<int>(candidate)!=decision.target)continue;
+    directCase(block,static_cast<unsigned>(index),candidate,transitionRecipe(std::string(record.name)));
+    ++executed;
+   }
+  }
+  if(executed==0){std::cerr<<"direct selector executed no cases\n";return 2;}
+  std::cout<<"PASS direct factory adoption: "<<executed<<" recipe-target cases at "<<block
+   <<" samples, maxError="<<stats.worstDirect<<'\n';
+  return 0;
+ }
+ unsigned ready=0,executed=0;
  for(std::size_t index=0;index<aion::fullPresetCount();++index){
   const auto& record=aion::fullPresetAt(index);
   Oracle probe;
   if(!buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe))continue; // unavailable recipes
   ++ready;
   for(const unsigned track:{0u,19u}){
-   const auto tag=juce::String(static_cast<int>(index))+":"+juce::String(static_cast<int>(track));
-   if(only.isNotEmpty()&&only!=tag)continue;
-   runCase(block,index,track,true);
+   if(single&&(static_cast<int>(index)!=decision.recipe||static_cast<int>(track)!=decision.target))continue;
+   runCase(block,static_cast<unsigned>(index),track,true);
+   directCase(block,static_cast<unsigned>(index),track,transitionRecipe(std::string(record.name)));
+   ++executed;
   }
  }
  check(ready==18,"exactly the 18 supported factory recipes are available");
- if(only.isEmpty())transitionCases(block);
- std::cout<<"PASS connected factory target audio "<<block<<" samples: "<<ready<<" available recipes, targets 0/19, independent manual oracle, nonzero stereo PCM at 1e-6\n";
+ if(executed==0){std::cerr<<"selector executed no cases\n";return 2;}
+ if(single&&executed!=1){std::cerr<<"focused selector executed "<<executed<<" cases\n";return 2;}
+ if(!single){
+  // Instrument sensitivity: with A's independent receipt/settings correct, a
+  // reference whose target processing is deliberately 6 dB off must fail the
+  // direct PCM gate. The perturbation is a test-only reference construction; no
+  // product DSP is changed.
+  const auto voice=recipeIndexByName("Voice (Lead)");
+  check(voice>=0,"voice recipe exists for the negative control");
+  directCase(block,static_cast<unsigned>(voice),0,false,true);
+  transitionCases(block);
+  runSelectorSelfCheck(juce::String(argv[0]));
+  std::cout<<"PASS connected factory target audio "<<block<<" samples: "<<ready<<" available recipes, "
+   <<stats.resetAligned<<" reset-aligned + "<<stats.direct<<" direct-adoption + "<<stats.transitions
+   <<" transition-counterfactual + "<<stats.negativeControls<<" negative-control + "<<stats.selectorChecks
+   <<" selector contracts, targets 0/19, independent manual oracle, nonzero stereo PCM at 1e-6"
+   <<" (worst reset error "<<stats.worstReset<<", worst direct error "<<stats.worstDirect
+   <<", "<<stats.comparedFrames<<" compared frames, "<<admissionRefusals<<" bounded refusals/"<<admissionRetries<<" retries)\n";
+ }else{
+  std::cout<<"PASS focused factory target audio "<<block<<" samples: recipe "<<decision.recipe<<" target "
+   <<decision.target<<" (1 of 36 recipe-target cases), direct maxError="<<stats.worstDirect
+   <<", reset maxError="<<stats.worstReset<<", "<<stats.comparedFrames<<" compared frames\n";
+ }
  return 0;
 }
