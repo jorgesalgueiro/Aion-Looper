@@ -331,6 +331,15 @@ int main(int argc, char** argv) {
     p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
     settle([&] { return !p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].value[0] == 1.4f; },
            "host restore cancels future value work before restoring its registry");
+    // Closed/slow editors can saturate lossy telemetry. Command time must still
+    // come from the audio owner, never the old view at the front of that queue.
+    for (unsigned n = 0; n < 128; ++n) { audio.clear(); p->processBlock(audio, midi); }
+    scheduled.getDynamicObject()->setProperty("offset", 0);
+    scheduled.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.65,"pan":0.25})"));
+    check(send(scheduled)["ok"], "edit after saturated telemetry queued");
+    state = process();
+    check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].value[0] == 0.65f,
+          "scheduled edits use a fresh audio anchor despite saturated telemetry");
     std::cout << "PASS AFX D1 processor RPC/state/legacy/CLI at " << block << " samples\n";
     return 0;
 }

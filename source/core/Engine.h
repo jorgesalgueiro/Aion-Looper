@@ -333,6 +333,7 @@ public:
     // non-decreasing per producer; the audio applies each at its exact sample.
     bool enqueueAfxValueEdit(AfxValueEdit) noexcept;
     bool popAfxValueResult(AfxValueResult&) noexcept;
+    std::uint64_t afxScheduleAnchor() const noexcept {return afxScheduleFrame.load(std::memory_order_acquire);}
     void cancelAfxValueEdits() noexcept {
         afxValueCancellation.fetch_add(1,std::memory_order_release);
         lastAfxValueFrame=0; // A new cancellation epoch may start an earlier schedule.
@@ -583,6 +584,7 @@ private:
     bool hasPendingAfxValue=false;
     std::uint64_t lastAfxValueFrame=0; // Message admission monotonicity; reset at prepare.
     unsigned afxValueOutstanding=0; // Message owner: queued + peeked + unread receipts.
+    std::atomic<std::uint64_t> afxScheduleFrame{0}; // Next frame, independent of lossy views.
     std::array<std::atomic<std::uint32_t>,LoopBank::trackCount> stutterRevisions{};
     std::array<std::uint32_t,LoopBank::trackCount> seenStutterRevisions{};
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

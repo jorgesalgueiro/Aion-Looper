@@ -41,6 +41,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     callbackClock={};
     outputLatency=validatedOutputLatency(reportedOutputLatency,rate);
     frame = 0; gain = target = increment = renderedMasterPeak = 0.0f; remaining = 0;
+    afxScheduleFrame.store(0,std::memory_order_release);
     rampLength = static_cast<std::uint32_t>(std::clamp(rate * 0.02, 1.0, 38400.0));
     GainCommand discard{}; while (commands.pop(discard)) {};
     hasPending = false;
@@ -312,6 +313,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     renderedMasterPeak=masterPeak;
     LoopTrackMask ready=0;for(unsigned id=0;id<LoopBank::trackCount;++id)if(loops.fullPresetReady(id))ready|=singleLoopTrack(id);loopFxReadyMask.store(ready,std::memory_order_release);
     callbackClock=thisCallback;callbackClock.endFrame=frame;
+    afxScheduleFrame.store(frame,std::memory_order_release);
     (void) meters.push({frame, peak});
     const auto tracks=loops.view();
     meterTransfer->publish(generation(),frame,preparedRate,[&](unsigned id,MeterWindowEvent& event) noexcept {

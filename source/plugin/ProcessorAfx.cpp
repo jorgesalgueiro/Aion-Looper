@@ -269,9 +269,9 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
             enabled = static_cast<bool>(value);
         }
         // Sample offset from the first sample of the next callback. The anchor is
-        // the audio-published frame of the last completed callback (views were
-        // refreshed at request entry); a stale anchor is rejected by audio as
-        // past-deadline rather than silently clamped.
+        // audio-owned end of the last completed callback, published separately
+        // from lossy telemetry. Audio may still advance after this read; such a
+        // deadline race is rejected rather than silently clamped.
         std::uint64_t offset = 0;
         if (object->hasProperty("offset")) {
             const auto value = request.getProperty("offset", {});
@@ -283,7 +283,7 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
                 return fail("Sample offset outside the admitted range");
             offset = static_cast<std::uint64_t>(number);
         }
-        const std::uint64_t frame = static_cast<std::uint64_t>(latest.frame) + offset;
+        const std::uint64_t frame = engine.afxScheduleAnchor() + offset;
         const auto outcome = afxOwner.scheduleValues(id.toString().toStdString(), next, enabled, frame);
         result.setProperty("afxStatus", juce::String(aion::toString(outcome.status).data(),
                                                      static_cast<int>(aion::toString(outcome.status).size())));
