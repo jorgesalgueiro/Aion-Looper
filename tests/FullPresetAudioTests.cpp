@@ -37,13 +37,68 @@ void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}
 void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
 
 namespace {
-constexpr double kRate=8000.0;
-constexpr unsigned kCaptureFrames=4096;
-constexpr unsigned kRenderFrames=8192;
+// Fixture rate profile. The default profile preserves the original 8000 Hz
+// matrix byte-for-byte; the 44100/48000 profiles run the same connected scenario
+// at production rates. Capture/render/cap durations are defined in seconds and
+// rounded down to a 128-frame boundary so every block size divides them.
+struct RateProfile {
+ double rate=8000.0;
+ unsigned captureFrames=4096;      // 0.512 s
+ unsigned renderFrames=8192;       // 1.024 s
+ unsigned delayedCapFrames=24000;  // 3.000 s
+ bool broadbandInput=false;
+};
+RateProfile fixture;
 constexpr double kPcmLimit=1e-6;
+
+unsigned blockAligned(double frames){return static_cast<unsigned>(std::floor(frames/128.0))*128u;}
+bool selectRate(const juce::String& text){
+ if(text=="8000"){fixture={};return true;}
+ if(text=="44100"){
+  fixture={};fixture.rate=44100.0;fixture.captureFrames=blockAligned(0.512*fixture.rate);
+  fixture.renderFrames=blockAligned(1.024*fixture.rate);
+  fixture.delayedCapFrames=static_cast<unsigned>(std::ceil(3.0*fixture.rate));
+  fixture.broadbandInput=true;
+  return true;
+ }
+ if(text=="48000"){
+  fixture={};fixture.rate=48000.0;fixture.captureFrames=blockAligned(0.512*fixture.rate);
+  fixture.renderFrames=blockAligned(1.024*fixture.rate);
+  fixture.delayedCapFrames=static_cast<unsigned>(std::ceil(3.0*fixture.rate));
+  fixture.broadbandInput=true;
+  return true;
+ }
+ return false;
+}
+// One deterministic stereo input stream shared by both production engines.
+// 8000 Hz keeps the original two-tone-per-channel signal. The production-rate
+// profiles add a bounded multitone upper band above 4 kHz (all components below
+// each Nyquist frequency) so EQ/drive/filter behavior there is exercised, with
+// distinct left/right spectra and controlled headroom (peaks 0.71 / 0.59).
+float fixtureInput(unsigned long long index,bool right){
+ if(!fixture.broadbandInput){
+  // Retained original 8000 Hz expression, unchanged operation order.
+  const auto n=static_cast<double>(index);
+  if(!right)return static_cast<float>(0.30*std::sin(n*2.0*3.141592653589793*220.0/8000.0)+0.10*std::sin(n*2.0*3.141592653589793*660.0/8000.0));
+  return static_cast<float>(0.24*std::sin(n*2.0*3.141592653589793*330.0/8000.0)+0.08*std::sin(n*2.0*3.141592653589793*880.0/8000.0));
+ }
+ constexpr double tau=6.283185307179586;
+ const auto n=static_cast<double>(index);
+ const auto wave=[&](double frequency){return std::sin(n*tau*frequency/fixture.rate);};
+ if(!right)
+  return static_cast<float>(0.30*wave(220.0)+0.10*wave(660.0)+0.14*wave(5230.0)+0.10*wave(8150.0)+0.07*wave(11400.0));
+ return static_cast<float>(0.24*wave(330.0)+0.08*wave(880.0)+0.12*wave(6470.0)+0.09*wave(9730.0)+0.06*wave(12900.0));
+}
+// Requested and actual rate evidence: both engines and their published snapshots
+// must run at the profile rate, never silently at the default.
 
 void check(bool value,const std::string& why){if(!value){std::cerr<<why<<'\n';std::exit(1);}}
 std::string text(const juce::String& s){return s.toStdString();}
+void checkPreparedRate(const AionProcessor& p,const char* side){
+ const auto actual=p.getSampleRate();
+ check(std::abs(actual-fixture.rate)<0.5,
+  std::string(side)+" processor prepared at "+std::to_string(actual)+" Hz instead of "+std::to_string(fixture.rate));
+}
 
 // Actual executed coverage, printed by the final banner. A focused run reports its
 // own single case; it never claims the whole matrix.
@@ -63,6 +118,12 @@ AcceptanceStats stats;
 
 juce::var snapshot(AionProcessor& p){return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
 int generation(AionProcessor& p){return static_cast<int>(snapshot(p)["generation"]);}
+void checkSnapshotRate(AionProcessor& p,const char* side){
+ const auto state=snapshot(p);
+ const auto actual=static_cast<double>(state["sampleRate"]);
+ check(std::abs(actual-fixture.rate)<0.5,
+  std::string(side)+" published sampleRate "+std::to_string(actual)+" instead of "+std::to_string(fixture.rate));
+}
 juce::var object(std::initializer_list<std::pair<const char*,juce::var>> props){
  auto* o=new juce::DynamicObject;for(const auto& item:props)o->setProperty(item.first,item.second);return juce::var(o);
 }
@@ -187,13 +248,15 @@ struct Harness {
  std::vector<float> outAL,outAR,outBL,outBR;
  unsigned long long inputIndex=0;
  explicit Harness(unsigned size):block(size){
-  outAL.reserve(kRenderFrames);outAR.reserve(kRenderFrames);outBL.reserve(kRenderFrames);outBR.reserve(kRenderFrames);
+  outAL.reserve(fixture.renderFrames);outAR.reserve(fixture.renderFrames);
+  outBL.reserve(fixture.renderFrames);outBR.reserve(fixture.renderFrames);
  }
  AionProcessor& A(){return *a.p;}AionProcessor& B(){return *b.p;}
  void prepare(){
   for(auto* rig:{&a,&b}){
-   rig->p->setPlayConfigDetails(2,2,kRate,static_cast<int>(block));
-   rig->p->prepareToPlay(kRate,static_cast<int>(block));
+   rig->p->setPlayConfigDetails(2,2,fixture.rate,static_cast<int>(block));
+   rig->p->prepareToPlay(fixture.rate,static_cast<int>(block));
+   checkPreparedRate(*rig->p,"fixture");
   }
  }
  void pump(bool capture){
@@ -202,9 +265,8 @@ struct Harness {
   for(unsigned i=0;i<block;++i){
    float l=0,r=0;
    if(capture){
-    const auto n=static_cast<double>(inputIndex+i);
-    l=static_cast<float>(0.30*std::sin(n*2.0*3.141592653589793*220.0/kRate)+0.10*std::sin(n*2.0*3.141592653589793*660.0/kRate));
-    r=static_cast<float>(0.24*std::sin(n*2.0*3.141592653589793*330.0/kRate)+0.08*std::sin(n*2.0*3.141592653589793*880.0/kRate));
+    l=fixtureInput(inputIndex+i,false);
+    r=fixtureInput(inputIndex+i,true);
    }
    la[i]=l;ra[i]=r;lb[i]=l;rb[i]=r;
   }
@@ -278,6 +340,20 @@ void configure(Harness& h){
   }
  }
  h.pump(false);h.pump(false);
+ checkSnapshotRate(h.A(),"fixture A");
+ checkSnapshotRate(h.B(),"fixture B");
+ const auto bpmA=static_cast<double>(snapshot(h.A())["syncBpm"]);
+ check(std::abs(bpmA-97.5)<1e-9,"fixture tempo is 97.5 BPM");
+ static bool reportedRate=false;
+ if(!reportedRate){
+  reportedRate=true;
+  std::cout<<"AUDIT fixture rate: requested="<<fixture.rate
+   <<" actualA="<<static_cast<double>(snapshot(h.A())["sampleRate"])
+   <<" actualB="<<static_cast<double>(snapshot(h.B())["sampleRate"])
+   <<" captureFrames="<<fixture.captureFrames<<" renderFrames="<<fixture.renderFrames
+   <<" delayedCapFrames="<<fixture.delayedCapFrames
+   <<" input="<<(fixture.broadbandInput?"broadband-multitone":"retained-8000-tones")<<'\n';
+ }
 }
 
 void capture(Harness& h,unsigned track,unsigned frames){
@@ -461,7 +537,7 @@ void renderCompare(Harness& h,unsigned track){
   h.outAL.push_back(h.a.audio.getSample(0,static_cast<int>(i)));h.outAR.push_back(h.a.audio.getSample(1,static_cast<int>(i)));
   h.outBL.push_back(h.b.audio.getSample(0,static_cast<int>(i)));h.outBR.push_back(h.b.audio.getSample(1,static_cast<int>(i)));
  }
- for(unsigned done=h.block;done<kRenderFrames;done+=h.block){
+ for(unsigned done=h.block;done<fixture.renderFrames;done+=h.block){
   h.pump(false);
   for(unsigned i=0;i<h.block;++i){
    h.outAL.push_back(h.a.audio.getSample(0,static_cast<int>(i)));h.outAR.push_back(h.a.audio.getSample(1,static_cast<int>(i)));
@@ -499,7 +575,7 @@ void renderCompare(Harness& h,unsigned track){
  check(maxRatio<=kPcmLimit,"paired stereo PCM differs beyond 1e-6: maxError="+std::to_string(maxError)
   +" ratio="+std::to_string(maxRatio)+" at sample "+std::to_string(worstIndex)+" peak="+std::to_string(peakA));
  std::cout<<"PASS connected factory audio: track "<<track<<" peak="<<peakA<<" rms="<<rmsA<<" maxError="<<maxError<<'\n';
- check(h.outAL.size()==kRenderFrames,"reset-aligned window size is deterministic");
+ check(h.outAL.size()==fixture.renderFrames,"reset-aligned window size is deterministic");
  ++stats.resetAligned;
  ++stats.resetWindows;stats.resetFrames+=static_cast<unsigned>(h.outAL.size());
  stats.worstReset=std::max(stats.worstReset,maxError);
@@ -509,7 +585,7 @@ void resetAndSettle(Harness& h,unsigned track,const Oracle& oracle){
  // Production stopped-lifecycle reset: same rate/capacity keeps the captured
  // clips, resets callback DSP/timeline state and re-adopts each side's confirmed
  // settings through the ordinary restore path at the same relative callback.
- for(auto* p:{&h.A(),&h.B()})p->prepareToPlay(kRate,static_cast<int>(h.block));
+ for(auto* p:{&h.A(),&h.B()})p->prepareToPlay(fixture.rate,static_cast<int>(h.block));
  for(unsigned n=0;n<60000;++n){
   h.pump(false);
   const auto sa=snapshot(h.A()),sb=snapshot(h.B());
@@ -623,23 +699,48 @@ double peakOf(const Window& window){
  }
  return peak;
 }
-// Bounded delayed-response window derived from the recipe's enabled native Delay
-// and Arp timing at the fixture sample rate: the first wet response plus three
-// repeats/cycles with a fixed settle margin. Returns 0 when the recipe has no
-// enabled delayed stage, so dry recipes keep only the short early window.
-unsigned delayedResponseFrames(const Oracle& oracle){
- unsigned frames=0;
- const auto delayTime=indexOf(aion::delayControls,"time");
- if(oracle.fx.delay.enabled&&delayTime>=0){
-  const double seconds=oracle.fx.delay.values[static_cast<unsigned>(delayTime)];
-  frames=std::max(frames,static_cast<unsigned>(std::ceil(seconds*3.0*kRate))+2048u);
+// Effective native delay/arp timing from the installed render settings,
+// including each stage's own sync flag and the fixture BPM. Delay reads
+// time*(sync?60/bpm:1) and the native read position is clamped to 1 sample..4 s;
+// Arp snaps a synced time to the product's subdivision table, scales it by
+// 60/bpm and floors its period at 32 samples.
+constexpr std::array<double,10> kArpSyncSubdivisions{{.166,.25,.333,.5,.666,.75,1,1.333,1.5,2}};
+double effectiveDelaySeconds(const aion::DelaySettings& delay,double bpm){
+ const auto time=indexOf(aion::delayControls,"time");
+ const auto sync=indexOf(aion::delayControls,"sync");
+ if(time<0)return 0;
+ double seconds=delay.values[static_cast<unsigned>(time)];
+ if(sync>=0&&delay.values[static_cast<unsigned>(sync)]!=0)seconds*=60.0/std::clamp(bpm,10.0,999.0);
+ return std::clamp(seconds,1.0/fixture.rate,4.0);
+}
+double effectiveArpSeconds(const aion::ArpRenderSettings& arp,double bpm){
+ double seconds=static_cast<double>(arp.values[0]);
+ if(arp.values[5]>0.5){
+  double nearest=kArpSyncSubdivisions[0];
+  for(auto candidate:kArpSyncSubdivisions)
+   if(std::abs(seconds-candidate)<std::abs(seconds-nearest))nearest=candidate;
+  seconds=nearest*60.0/std::clamp(bpm,30.0,300.0);
  }
- const auto arpTime=indexOf(aion::arpControls,"time");
- if(oracle.arp.enabled&&arpTime>=0){
-  const double seconds=oracle.arp.values[static_cast<unsigned>(arpTime)];
-  frames=std::max(frames,static_cast<unsigned>(std::ceil(seconds*3.0*kRate))+2048u);
- }
- return std::min(frames,24000u);
+ return std::max(seconds,32.0/fixture.rate);
+}
+struct DelayedWindow {
+ unsigned frames=0;double firstOnset=0,period=0;unsigned repeats=0;bool active=false;
+};
+DelayedWindow delayedWindow(const aion::LoopFxSettings& fx,double bpm){
+ double period=0;
+ if(fx.delay.enabled)period=std::max(period,effectiveDelaySeconds(fx.delay,bpm));
+ if(fx.arp.enabled)period=std::max(period,effectiveArpSeconds(fx.arp,bpm));
+ if(period<=0)return {};
+ const auto required=static_cast<unsigned>(std::ceil(3.0*period*fixture.rate))+2048u;
+ check(required<=fixture.delayedCapFrames,
+  "delayed-response window would be truncated at "+std::to_string(fixture.rate)+" Hz: required="
+  +std::to_string(required)+" cap="+std::to_string(fixture.delayedCapFrames));
+ DelayedWindow window;window.active=true;window.frames=std::min(required,fixture.delayedCapFrames);
+ window.firstOnset=period;window.period=period;
+ const auto onsetFrames=static_cast<unsigned>(std::ceil(period*fixture.rate));
+ const auto periodFrames=std::max(1u,onsetFrames);
+ window.repeats=window.frames>onsetFrames?(window.frames-onsetFrames)/periodFrames:0u;
+ return window;
 }
 // Recipes whose delayed-response window was actually compared, so the matrix can
 // prove every enabled Delay/Arp stage is observed instead of claiming dry-only
@@ -675,9 +776,8 @@ void pumpRig(Harness& h,Rig& rig,bool capture){
  for(unsigned i=0;i<h.block;++i){
   float left=0,right=0;
   if(capture){
-   const auto n=static_cast<double>(base+i);
-   left=static_cast<float>(0.30*std::sin(n*2.0*3.141592653589793*220.0/kRate)+0.10*std::sin(n*2.0*3.141592653589793*660.0/kRate));
-   right=static_cast<float>(0.24*std::sin(n*2.0*3.141592653589793*330.0/kRate)+0.08*std::sin(n*2.0*3.141592653589793*880.0/kRate));
+   left=fixtureInput(base+i,false);
+   right=fixtureInput(base+i,true);
   }
   l[i]=left;r[i]=right;
  }
@@ -720,7 +820,7 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  Harness h(block);
  h.prepare();configure(h);
  const auto captureStart=h.inputIndex;
- capture(h,track,kCaptureFrames);
+ capture(h,track,fixture.captureFrames);
  const auto baselineView=h.A().inspectAudioThread(track).track;
  aion::LoopFxSettings baseline;
  baseline.eq=baselineView.equalizer;baseline.compressor=baselineView.compressor;baseline.chain=baselineView.signalChain;
@@ -750,7 +850,10 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
    check(aion::compileArpSettings(reference.arp,oracle.bpm,oracle.seed,reference.fx.arp),
     "arp sensitivity reference compiles to valid render settings");
   }else if(oracle.fx.eq.enabled){
-   const auto band=indexOf(aion::eqParameters,"p1Gain");
+   // The production-rate profiles carry real >4 kHz content, so their EQ
+   // sensitivity control moves the high shelf; the retained 8000 Hz control keeps
+   // its original p1 band.
+   const auto band=indexOf(aion::eqParameters,fixture.broadbandInput?"hsGain":"p1Gain");
    check(band>=0,"negative control EQ band exists");
    const auto& control=aion::eqParameters[static_cast<unsigned>(band)];
    reference.fx.eq.values[static_cast<unsigned>(band)]=static_cast<float>(
@@ -772,8 +875,9 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  check(bytes.getSize()>0,"direct donor state is empty");
  // Fresh reference instance: same rate/block/parameters and the identical clip.
  h.b=Rig(block);
- h.b.p->setPlayConfigDetails(2,2,kRate,static_cast<int>(block));
- h.b.p->prepareToPlay(kRate,static_cast<int>(block));
+ h.b.p->setPlayConfigDetails(2,2,fixture.rate,static_cast<int>(block));
+ h.b.p->prepareToPlay(fixture.rate,static_cast<int>(block));
+ checkPreparedRate(h.B(),"direct reference");
  {
   struct Parameter {const char* id;double value;};
   const Parameter parameters[]={{"masterGain",1.0},{"inputMonitor",0.0},{"autoPlayAfterRecord",0.0},
@@ -784,7 +888,9 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
   }
  }
  pumpRig(h,h.b,false); // Publish this instance's prepared view before it is driven.
- captureRig(h,h.b,track,kCaptureFrames,captureStart);
+ checkSnapshotRate(h.A(),"direct preset A");
+ checkSnapshotRate(h.B(),"direct reference B");
+ captureRig(h,h.b,track,fixture.captureFrames,captureStart);
  // Submit the public preset and the reference restore on one message pass, then
  // let both workers prepare while neither engine advances a sample.
  const auto admittedGeneration=static_cast<juce::int64>(snapshot(h.A())["generation"]);
@@ -844,34 +950,28 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  // Delayed wet response derived from the effective native Delay/Arp timing. The
  // short early window cannot see a 0.5 s first repeat at 64 samples; this window
  // covers the first response and several later repeats without touching A.
- const auto delayedFrames=delayedResponseFrames(oracle);
+ const auto delayed=delayedWindow(oracle.fx,oracle.bpm);
  double delayedDifference=0,delayedPeak=0;
- if(delayedFrames>0){
-  const auto blocks=(delayedFrames+h.block-1u)/h.block;
-  Window delayed;collect(h,blocks,delayed);
-  requireFinite(delayed,"direct delayed-response window");
-  delayedDifference=pairDiff(delayed);
-  delayedPeak=peakOf(delayed);
-  const auto delayedSize=static_cast<unsigned>(delayed.al.size());
-  std::cout<<"AUDIT direct delayed response "<<record.name<<" target "<<track<<": frames="<<delayedSize
-   <<" peak="<<delayedPeak<<" maxError="<<delayedDifference<<'\n';
+ if(delayed.active){
+  const auto blocks=(delayed.frames+h.block-1u)/h.block;
+  Window window;collect(h,blocks,window);
+  requireFinite(window,"direct delayed-response window");
+  delayedDifference=pairDiff(window);
+  delayedPeak=peakOf(window);
+  const auto delayedSize=static_cast<unsigned>(window.al.size());
+  std::cout<<"AUDIT delayed probe "<<record.name<<" target "<<track<<": rate="<<fixture.rate
+   <<" onsetMs="<<delayed.firstOnset*1000.0<<" periodMs="<<delayed.period*1000.0
+   <<" frames="<<delayedSize<<" repeats="<<delayed.repeats<<" peak="<<delayedPeak
+   <<" maxError="<<delayedDifference<<'\n';
   check(delayedPeak>1e-4,"direct delayed-response window is silent");
-  // Derived coverage: the window must reach the first wet response of every
-  // enabled Delay/Arp stage (using the reference's own timing for a sensitivity
-  // control), with one block of margin.
-  double firstResponse=0;
-  const auto delayTimeIndex=indexOf(aion::delayControls,"time");
-  const auto arpTimeIndex=indexOf(aion::arpControls,"time");
-  if(oracle.fx.delay.enabled&&delayTimeIndex>=0)
-   firstResponse=std::max(firstResponse,oracle.fx.delay.values[static_cast<unsigned>(delayTimeIndex)]);
-  if(oracle.arp.enabled&&arpTimeIndex>=0)
-   firstResponse=std::max(firstResponse,oracle.arp.values[static_cast<unsigned>(arpTimeIndex)]);
-  if(negativeDelay&&delayTimeIndex>=0)
-   firstResponse=std::max(firstResponse,reference.fx.delay.values[static_cast<unsigned>(delayTimeIndex)]);
-  if(negativeArp&&arpTimeIndex>=0)
-   firstResponse=std::max(firstResponse,reference.arp.values[static_cast<unsigned>(arpTimeIndex)]);
-  check(delayedFrames>=static_cast<unsigned>(std::ceil(firstResponse*kRate))+h.block,
+  // Predeclared effective-timing coverage: the collected window must reach the
+  // first wet response of every enabled Delay/Arp stage (using the reference's own
+  // timing for a sensitivity control) and cover at least two later repeats.
+  const auto referenceTiming=delayedWindow(reference.fx,reference.bpm);
+  const double firstOnset=std::max(delayed.firstOnset,referenceTiming.firstOnset);
+  check(delayedSize>=static_cast<unsigned>(std::ceil(firstOnset*fixture.rate))+h.block,
    "delayed window covers the first wet response from effective native timing");
+  check(delayed.repeats>=2,"delayed window covers at least two subsequent repeats");
   if(negativeControl){++stats.negativeWindows;stats.negativeFrames+=delayedSize;}
   else{
    ++stats.directDelayedWindows;stats.directDelayedFrames+=delayedSize;
@@ -892,7 +992,7 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  stats.worstDirect=std::max(stats.worstDirect,worstDifference);
  check(earlyDifference<=kPcmLimit,"direct adoption PCM differs from the independent manual oracle: "+std::string(record.name)
   +" target "+std::to_string(track)+" maxError="+std::to_string(earlyDifference));
- if(delayedFrames>0)
+ if(delayed.active)
   check(delayedDifference<=kPcmLimit,"direct delayed-response PCM differs from the independent manual oracle: "
    +std::string(record.name)+" target "+std::to_string(track)+" maxError="+std::to_string(delayedDifference));
  std::cout<<"PASS direct factory adoption: "<<record.name<<" target "<<track<<'\n';
@@ -939,7 +1039,7 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
 // tempo ownership matrix is covered by the existing full-preset suites.
 void transitionCases(unsigned block){
  Harness h(block);h.prepare();configure(h);
- capture(h,0,kCaptureFrames);capture(h,1,kCaptureFrames);
+ capture(h,0,fixture.captureFrames);capture(h,1,fixture.captureFrames);
  for(auto* p:{&h.A(),&h.B()})for(const unsigned track:{0u,1u})
   issue(h,*p,object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(static_cast<int>(track))}}));
  for(unsigned n=0;n<4;++n)h.pump(false);
@@ -1018,7 +1118,7 @@ void runCase(unsigned block,unsigned index,unsigned track,bool audio){
  const auto& record=aion::fullPresetAt(index);
  Harness h(block);
  h.prepare();configure(h);
- capture(h,track,kCaptureFrames);
+ capture(h,track,fixture.captureFrames);
  // The recipe replaces only its active effects. Preserve the target's native
  // pre-apply values for inactive effects so the oracle models the actual
  // "disabled/inactive" state instead of an unrelated zero/default construction.
@@ -1111,14 +1211,21 @@ int recipeIndexByName(const char* name){
 // The selector contract is proven by real child processes: an invalid selector
 // must exit nonzero with its own code, and one valid focused selector must run
 // exactly the requested case at zero.
-void runSelectorSelfCheck(const juce::String& executable){
- struct Case {const char* selector;int expected;const char* diagnostic=nullptr;};
- const Case cases[]={{"0:18",2},{"99:0",2},{"7:0",3},{"abc",2},{"1:7",2},{"1:0",0},
-  {"audit-collected-nonfinite",1,"collected PCM window: non-finite PCM at side=B channel=R frame=63"}};
+void runSelectorSelfCheck(const juce::String& executable,unsigned block){
+ // The injected NaN is the last collected frame of the current block, so the
+ // expected diagnostic is block-dependent (63 at 64, 127 at 128). A hard-coded 63
+ // is what the first retained 128-sample run failed on.
+ const std::string nonFiniteDiagnostic="collected PCM window: non-finite PCM at side=B channel=R frame="
+  +std::to_string(block-1u);
+ struct Case {const char* selector;int expected;std::string diagnostic;};
+ const Case cases[]={{"0:18",2,{}},{"99:0",2,{}},{"7:0",3,{}},{"abc",2,{}},{"1:7",2,{}},{"1:0",0,{}},
+  {"audit-collected-nonfinite",1,nonFiniteDiagnostic}};
  for(const auto& item:cases){
   juce::ChildProcess child;
   juce::StringArray arguments;
-  arguments.add(executable);arguments.add(juce::String("64"));arguments.add(juce::String(item.selector));
+  arguments.add(executable);arguments.add(juce::String(static_cast<int>(block)));
+  arguments.add(juce::String(item.selector));
+  arguments.add(juce::String(static_cast<int>(fixture.rate)));
   if(!child.start(arguments)){
    std::cerr<<"selector self-check could not start the test binary\n";std::exit(1);
   }
@@ -1133,7 +1240,7 @@ void runSelectorSelfCheck(const juce::String& executable){
    std::cerr<<childOutput;
    std::exit(1);
   }
-  if(item.diagnostic)check(childOutput.contains(item.diagnostic),
+  if(!item.diagnostic.empty())check(childOutput.contains(juce::String(item.diagnostic)),
    "non-finite collector probe must fail with its exact validation diagnostic");
   ++stats.selectorChecks;
  }
@@ -1162,7 +1269,7 @@ void auditFiniteComparator(){
 void accountingCheck(unsigned block){
  const auto blockFrames=static_cast<unsigned>(block);
  check(stats.resetWindows==stats.resetAligned,"reset window count matches reset-aligned cases");
- check(stats.resetFrames==stats.resetWindows*kRenderFrames,"reset frame accounting");
+ check(stats.resetFrames==stats.resetWindows*fixture.renderFrames,"reset frame accounting");
  check(stats.directEarlyWindows==stats.direct,"direct early window count matches direct cases");
  check(stats.directEarlyFrames==stats.directEarlyWindows*24u*blockFrames,"direct early frame accounting");
  check(stats.transitionWindows==stats.transitions*2u,"transition windows are two per counterfactual case");
@@ -1191,8 +1298,8 @@ void coverageCheck(){
 
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
- if(argc<2||argc>3){
-  std::cerr<<"usage: full_preset_audio_tests <64|128> [recipeIndex:target|direct[:recipe:target]|selectors]\n";
+ if(argc<2||argc>4){
+  std::cerr<<"usage: full_preset_audio_tests <64|128> [recipeIndex:target|direct[:recipe:target]|selectors|audit-nonfinite|audit-delay|audit-arp|audit-collected-nonfinite] [8000|44100|48000]\n";
   return 2;
  }
  const juce::String blockText(argv[1]);
@@ -1201,7 +1308,12 @@ int main(int argc,char** argv){
   return 2;
  }
  const unsigned block=static_cast<unsigned>(blockText.getIntValue());
- const juce::String only=argc>2?juce::String(argv[2]):juce::String();
+ const juce::String rateText=argc>=4?juce::String(argv[3]):juce::String("8000");
+ if(!selectRate(rateText)){
+  std::cerr<<"invalid rate '"<<text(rateText)<<"'; expected 8000, 44100 or 48000\n";
+  return 2;
+ }
+ const juce::String only=argc>=3?juce::String(argv[2]):juce::String();
  if(only=="audit-collected-nonfinite"){
   Harness h(block);h.prepare();configure(h);Window probe;
   try{collect(h,1,probe,true);}
@@ -1224,7 +1336,7 @@ int main(int argc,char** argv){
   return decision.error.startsWith("factory recipe")?3:2;
  }
  if(decision.kind==SelectorDecision::selectors){
-  runSelectorSelfCheck(juce::String(argv[0]));
+  runSelectorSelfCheck(juce::String(argv[0]),block);
   std::cout<<"PASS selector contract: "<<stats.selectorChecks<<" real process cases\n";
   return 0;
  }
@@ -1243,8 +1355,27 @@ int main(int argc,char** argv){
    }
   }
   if(executed==0){std::cerr<<"direct selector executed no cases\n";return 2;}
+  if(!single){
+   // Direct-run sensitivity controls at the executed production/default rate:
+   // wrong upper-band EQ, wrong Delay time and wrong Arp time must each be
+   // rejected by the paired PCM gate, not just by settings comparison.
+   const auto voice=recipeIndexByName("Voice (Lead)");
+   check(voice>=0,"voice recipe exists for the negative control");
+   directCase(block,static_cast<unsigned>(voice),0,false,true);
+   const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
+   directCase(block,static_cast<unsigned>(dub),0,false,true,true);
+   const auto pulse=recipeIndexByName("Electronic Pulse");check(pulse>=0,"Electronic Pulse recipe exists");
+   directCase(block,static_cast<unsigned>(pulse),0,false,true,false,true);
+   accountingCheck(block);
+   coverageCheck();
+  }
   std::cout<<"PASS direct factory adoption: "<<executed<<" recipe-target cases at "<<block
-   <<" samples, maxError="<<stats.worstDirect<<'\n';
+   <<" samples, requested/executed rate="<<fixture.rate<<" Hz ("
+   <<stats.directEarlyWindows<<" early + "<<stats.directDelayedWindows<<" delayed windows, "
+   <<stats.directEarlyFrames+stats.directDelayedFrames<<" frames), "
+   <<stats.negativeControls<<" negative controls, worst early error="<<stats.worstDirect
+   <<", worst delayed error="<<stats.worstDelayed<<", "<<delayedObserved.size()
+   <<" delayed-stage recipes observed\n";
   return 0;
  }
  unsigned ready=0,executed=0;
@@ -1272,7 +1403,7 @@ int main(int argc,char** argv){
   check(voice>=0,"voice recipe exists for the negative control");
   directCase(block,static_cast<unsigned>(voice),0,false,true);
   transitionCases(block);
-  runSelectorSelfCheck(juce::String(argv[0]));
+  runSelectorSelfCheck(juce::String(argv[0]),block);
   // Wet-path sensitivity: the same 0.5 s -> 0.75 s Delay-time reference and an
   // Arp-time reference must be rejected by the delayed-response window at 64.
   const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
@@ -1282,7 +1413,8 @@ int main(int argc,char** argv){
   auditFiniteComparator();
   accountingCheck(block);
   coverageCheck();
-  std::cout<<"PASS connected factory target audio "<<block<<" samples: "<<ready<<" available recipes, "
+  std::cout<<"PASS connected factory target audio "<<block<<" samples, requested/executed rate="
+   <<fixture.rate<<" Hz: "<<ready<<" available recipes, "
    <<stats.resetAligned<<" reset-aligned ("<<stats.resetWindows<<" windows/"<<stats.resetFrames<<" frames) + "
    <<stats.direct<<" direct-adoption ("<<stats.directEarlyWindows<<" early + "<<stats.directDelayedWindows
    <<" delayed = "<<stats.directEarlyFrames+stats.directDelayedFrames<<" frames) + "
@@ -1295,7 +1427,8 @@ int main(int argc,char** argv){
    <<" delayed-stage recipes observed, "<<admissionRefusals<<" bounded refusals/"
    <<admissionRetries<<" retries)\n";
  }else{
-  std::cout<<"PASS focused factory target audio "<<block<<" samples: recipe "<<decision.recipe<<" target "
+  std::cout<<"PASS focused factory target audio "<<block<<" samples, requested/executed rate="
+   <<fixture.rate<<" Hz: recipe "<<decision.recipe<<" target "
    <<decision.target<<" (1 of 36 recipe-target cases), direct maxError="<<stats.worstDirect
    <<", delayed maxError="<<stats.worstDelayed<<", reset maxError="<<stats.worstReset
    <<", "<<stats.resetFrames<<" reset frames + "<<stats.directEarlyFrames+stats.directDelayedFrames
