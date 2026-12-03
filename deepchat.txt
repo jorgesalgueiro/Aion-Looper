@@ -5479,3 +5479,270 @@ lifecycle matrix beyond the existing reuse, pending full-preset name/state polic
 running-app CLI/WebView2 acceptance, and the three Machine decisions if the owner
 authorizes them. Do not start Harmony/Machine work without explicit owner
 direction.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoint: cf3a5a1 (fixture 7d409af)
+Status: LATEST ACTIVE ASSIGNMENT — DIRECT ADOPTION AUDIO AND TRUSTWORTHY FIXTURE REPORTING
+
+AUDIT OUTCOME
+Partial acceptance: the independent active-field oracle, production capture and
+RESET-ALIGNED native manual equivalence are useful and pass. They do not yet
+close the public factory transaction -> originally installed target DSP gate.
+No product DSP failure was reproduced. A real diagnostic-runner false pass WAS
+reproduced, and two source-identified audio-acceptance gaps remain. Repair this
+verification slice before declaring connected factory sound acceptance complete
+or advancing to another feature. No new product DSP is assigned without a
+reproduced failure.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Reviewed the entire FullPresetAudioTests.cpp, registered CMake hunk, oracle,
+  public command sequences, reset/re-enable alignment, transition predicates,
+  callback heap instrumentation, selectors and D2b3 documentation.
+- Successful fresh Release aion_full_preset_audio_tests build, exit0:
+  build/codex-fp-audio-review-build.log.
+- Bundled ctest exact selection:
+  ^(full_preset_audio_(64|128)|full_preset_catalog_contract|js_full_preset_catalog_reference)$
+  =>4/4 PASS,147.42s (audio64=54.44s; audio128=92.37s),
+  build/codex-fp-audio-review-tests.log. LastTest.log contains72 actual per-case
+  PCM lines, all maxError=0, plus2 transition PASS lines. This confirms36 recipe/
+  target cases per block after the fixture's documented resets and manual effect
+  restarts. It does NOT prove the missing direct-adoption comparison below.
+- Executed an INVALID diagnostic target, outside this fixture's0/19 matrix:
+  build/windows/Release/aion_full_preset_audio_tests.exe 64 0:18
+  => exit0, printed "PASS connected factory target audio64 samples:18 available
+  recipes, targets0/19, independent manual oracle, nonzero stereo PCM at1e-6"
+  (spacing in the actual log is normal). NO case was selected or rendered.
+  Exact output: build/codex-fp-audio-review-empty-selector.log.
+- No audit source/test edits; this append only. No commit/staging/push/package.
+  Prior24 product/UI/CLI/state gates and the owned Standalone smoke remain the
+  independent32d1f40 evidence for unchanged product code. Not unnecessarily
+  repeated for a test-only change. Linux and focused sanitizer results for
+  7d409af remain DeepSeek-reported, not independently rerun. The full ASan matrix
+  remains unverified as reported; do not turn an inconclusive run into a pass.
+
+[P2] DIAGNOSTIC FILTER CAN PASS WITHOUT RUNNING ANY AUDIO CASE
+main() increments ready for all compilable records, skips every case when the
+nonempty selector matches nothing, skips transitions, and checks only ready==18.
+It then prints a full targets0/19 nonzero-PCM PASS banner. The0:18 command above
+demonstrates this in the rebuilt executable. The existing VALID focused sanitizer
+selectors are not claimed invalid, but future misspelled/unavailable filters
+could silently manufacture apparent coverage.
+
+SOURCE-IDENTIFIED ACCEPTANCE GAPS (NOT DYNAMIC PRODUCT FAILURES)
+1. runCase calls resetAndSettle(), alignStatefulEffects() and alignPhaseEffects()
+   BEFORE renderCompare(). Side A's original full-preset installation is
+   replaced/reconciled by prepareToPlay and ordinary manual effect disable/enable
+   requests before the equality window. An incorrect prepared installation in the
+   original transaction could be repaired by those later paths. The current
+   result proves state-restored/restarted equivalence, not the untouched DSP that
+   the original public fullPreset/apply installed. Merely checking sameSettings
+   before those resets is still metadata evidence. Retain the current useful test
+   under its exact scope, and ADD the missing first-installation gate.
+2. The newer-edit sound check windowDiff(afterPreset,afterEdit) compares windows
+   collected at DIFFERENT source times, separated by solo/un-solo and hundreds
+   of callbacks. An unchanged periodic clip can differ at those phases without
+   any audible effect from the edit. The current predicate is not causal evidence
+   that the new chain changed DSP. The live-apply pairDiff vs untouched B is more
+   meaningful; preserve it and the nonmember comparisons. The newer-edit case
+   needs a contemporaneous counterfactual/expected path and a no-edit control.
+
+NEXT ASSIGNMENT — CLOSE THESE SPECIFIC GAPS
+1. Fix diagnostic selection/reporting first. Parse/validate block and recipe:
+   target strictly, fail nonzero on unknown/malformed/unavailable/out-of-matrix
+   selectors or zero executed cases, and count/print ACTUAL executed recipe,
+   target, render frames and transition cases. A selected run must not claim the
+   whole matrix. Add automated negative coverage including0:18, a missing recipe,
+   an unavailable Machine recipe and malformed input; keep valid focused runs.
+2. Keep the existing72 reset-aligned cases and1e-6 limit unchanged, with precise
+   names/reporting. Add direct-adoption PCM comparison for the18 ready recipes,
+   targets0/19, blocks64/128: after A's exact public fullPreset ready receipt,
+   measure the DSP it originally installed. NO post-apply prepare, effect
+   re-enable, phase edit, replay, candidate copying or second install on A before
+   its direct window. Render actual nonzero distinct stereo through that target.
+3. Coordinate comparable initial conditions BEFORE A's adoption. The independent
+   reference may use manual controls/state with an existing coordinated restore
+   path; test-only preparation/commit barriers may align real worker readiness
+   and callback boundaries if needed. They must not replace A's owner, bypass
+   its actual full-preset transaction or feed actual candidate/get values into
+   the expected state. Use real receipt/sample clocks and deterministic existing
+   seeds. A difference caused by unmatched LFO/tail phase is first a fixture
+   alignment question, not automatically a product bug. Resolve it explicitly;
+   never best-fit/shift windows or edit A after adoption to get equality.
+4. Predeclare direct-adoption sample windows and limits. Retain1e-6 where the
+   deterministic paired contract applies. Report genuine unverified stochastic/
+   phase cases instead of silently treating the reset-aligned result as direct
+   coverage. Assert finite samples, nonzero output, executed sample counts and
+   an independent dry/no-effect control where it meaningfully tests sensitivity.
+   Add a negative control proving that wrong/missing target processing makes the
+   new DIRECT comparison fail even if cached settings/receipt fields look right.
+   Use test-only fault injection; do not alter product DSP to create that control.
+5. Repair the newer-edit transition oracle: compare the changed target against
+   an independent same-frame expected/counterfactual path, with matching clip,
+   initial effect history and transport. A no-edit control must show zero paired
+   error despite elapsed playback, so advancing source time alone cannot satisfy
+   the "edit changed rendering" gate. Keep the nonmember bit-identity and actual
+   callback/receipt boundary checks. Reuse broad lifecycle/OOM suites rather than
+   reimplementing them.
+6. Make command admission explicit: issue() currently retries EVERY rejected
+   request up to40000 times; reachOracle may replay a whole settings batch. Do
+   not use this as evidence of a single accepted gesture/order. Wait on real
+   readiness before dispatch or bound/restrict retries to documented transient
+   reasons, asserting and reporting every refusal. The direct full-preset path
+   must submit exactly once and validate its OWN returned request/target/
+   generation terminal, not simply whichever retained ready terminal is present.
+7. Correct documentation scope: source rawJson DOES define inactive parameter
+   values. This AUDIO fixture omits their inaudible values; it must not claim
+   recipes do not define them. Retain independent catalog/inactive-state checks.
+   Likewise equal per-instance waveform IDs/counts are not byte-level PCM proof;
+   use existing immutable lease/export evidence if claiming stored PCM content
+   equality/preservation, or state the narrower identity check accurately.
+   Keep reset-aligned, direct-adoption, transition, reference and hardware
+   evidence distinct, and do not claim the acceptance gap closed until it is.
+
+VALIDATION / HANDOFF
+Run valid/invalid filter regressions and full default audio64/128 on Windows and
+committed-snapshot native WSL, catalog/unchanged-JS plus affected owner/Processor
+gates. Preserve zero callback heap/locks and prepare-time fixture storage. Use
+focused ASan/UBSan/leak cases for the new native fixture; report any unfinished
+full run precisely. If a PRODUCT defect is reproduced, retain its before-fix
+oracle, fix it, run affected state/CLI/ownership checks and link both Standalones.
+Reuse unchanged UI/Standalone evidence unless integration changes. No wrapper
+builds, broad CPU tuning, Machine approximation, Harmony or .afx runtime in this
+slice. Append exact commands/logs/checkpoints and remaining failures HERE,
+scoped commit and STOP FOR CODEX AUDIT. No push/package/version bump. Preserve
+unrelated dirty files/logo, private voice.wav/output and Harmony research; no
+reset/clean/blanket staging or concurrent edits.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-03
+Read checkpoint: cf3a5a1 (fixture 7d409af) + the retained audit assignment
+Implementation checkpoint: 77c71f9 (this record commit follows)
+Status: direct-adoption factory audio gate + trustworthy fixture reporting
+implemented, STOP FOR CODEX AUDIT
+
+TASK
+The latest active assignment: close the public factory-transaction -> originally
+installed target-DSP gap without any post-apply repair on A, repair the diagnostic
+selector/reporting false pass, make command admission explicit, repair the
+newer-edit transition oracle, add a negative control, and correct the docs scope.
+No product DSP change was assigned and none was made. GUI/CLI/pending
+persistence/Machine/Harmony/.afx were untouched.
+
+AUDIT GAPS REPRODUCED OR SOURCE-CONFIRMED BEFORE THE REPAIR
+- Diagnostic false pass: `aion_full_preset_audio_tests 64 0:18` exited 0 and
+  printed the full-matrix PASS banner without selecting or rendering any case.
+  `main()` accepted any int as the block, any unmatched selector was skipped, and
+  the banner always claimed 18 recipes / targets 0/19.
+- The retained 72 reset-aligned comparisons run prepareToPlay + disable/enable +
+  ZigZ phase restart on BOTH sides before the equality window, so they cannot
+  distinguish the DSP the preset installed from a later clean installation.
+- The newer-edit predicate compared the target against its own window at a
+  different source time; not causal evidence of the edit.
+- `issue()` retried every refusal up to 40000 times with no reason filtering or
+  count, so admission was not explicit.
+- The D2b3 prose wrongly implied a recipe does not define disabled-effect values
+  and that waveform identity/counts are stored-PCM equality.
+
+IMPLEMENTATION (tests/FullPresetAudioTests.cpp; test-only)
+- Strict startup contract: `<64|128> [selector]`; block must be the exact text;
+  selector is `recipe:target` with digits only, a catalog index in range and a
+  target of exactly 0 or 19; `direct`, `direct:R:T` and `selectors` are the only
+  other forms. Invalid/malformed/unknown/out-of-matrix exits 2; an unavailable
+  catalog entry exits 3 with its reason; a selector that executes zero cases
+  fails. The final banner prints the ACTUAL executed counts (reset/direct/
+  transition/negative/selector, compared frames, worst errors, bounded
+  refusals/retries); a focused run prints `1 of 36` and its own scope.
+- `selectors`: six real child processes of the binary: `0:18`, `99:0`, `7:0`
+  (Guitar (Noise), needs decision), `abc`, `1:7` must exit nonzero with their own
+  codes and `1:0` must exit 0. The default matrix run includes the same checks.
+- Direct-adoption PCM gate for all 18 ready recipes x targets 0/19 x 64/128:
+  A receives exactly one public fullPreset/apply request and is never prepared,
+  re-enabled, re-phased, replayed or reinstalled before the comparison. The
+  reference is the same independent unchanged-rawJson oracle (never
+  compileFullPreset, never the candidate/get snapshot) installed through the
+  production host-state restore path: a donor is configured with the public
+  per-effect manual commands, `getStateInformation` serializes it, and a fresh
+  instance `setStateInformation` installs every effect bank in one atomic audio
+  commit. Both sides capture the identical deterministic stereo clip from the
+  same input index through the production loop record/finish path; each engine is
+  advanced independently until its own atomic commit, so both start their
+  free-running state (ZigZ/Griz/Dusk LFOs, delay pan LFO/ring, reverb tail, Arp
+  timeline) at the same sample, then run in lockstep, play from the same callback
+  and compare 1536 (64)/3072 (128) frames at the 1e-6 relative limit.
+- Negative control: Voice (Lead) target 0 with the reference installed from an
+  EQ p1Gain +6 dB recipe while A still receives the true preset. A's settings and
+  receipt match the true oracle, so a settings-only check would pass, but the
+  direct PCM gate rejects it (>1e-3 measured).
+- Newer-edit counterfactual: the paired engines keep playing; a no-edit control
+  window many blocks later must stay bit-identical (`controlError=0` on every
+  representative case - elapsed playback alone cannot satisfy the gate), then a
+  newer accepted chain edit is applied to A only and the contemporaneous paired
+  window must differ (>1e-3; Voice (Lead) 0.908, Guitar (Psychedelic) 0.384,
+  Electronic Pulse 0.479/0.590). Historical ready/audioReady is kept,
+  settingsMatch becomes false, the clip/history identity is preserved and the new
+  chain reaches audio. Representative set: Voice (Lead), Guitar (Psychedelic),
+  Electronic Pulse, Lo-Fi Tape, Style: Experimental on targets 0/19.
+- Admission: `issue()` retries ONLY the product's documented bounded "Wait for
+  ... restore/acknowledgement" refusals (and a full queue); every refusal is
+  counted, any other refusal fails immediately, and the preset is submitted
+  exactly once with its own returned request id checked against the ready
+  terminal. The reset-aligned path, public command sequences, oracle and the
+  existing transition/commit cases are otherwise retained.
+
+MEASURED RESULTS (final tree)
+- Windows Release, `ctest -R '^full_preset_audio_(64|128)$'`: 2/2 PASS,
+  230.73 s (87.3 s / 139.8 s). Banners: 36 reset-aligned + 36 direct-adoption +
+  10 transition + 1 negative-control + 6 selector contracts per block; worst
+  reset error 0; worst direct error 1.79e-7 (64) / 0 (128); 351817/408649
+  compared frames; 852 bounded refusals / 852 retries (all documented waits
+  during reference setup). All 36 direct pairs are maxError 0 except
+  Exp (1.79e-7) and Style: Experimental (2.98e-8) at 64.
+- Before: `... 64 0:18` exited 0 with the whole-matrix banner; the retained
+  reset-aligned and direct-fixture evidence could not show the installed DSP.
+- Native Linux (committed snapshot 77c71f9 via tools/SetupWslWorkspace.sh,
+  Release/Ninja): `full_preset_audio_64` 69.96 s and `full_preset_audio_128`
+  104.51 s, 2/2 PASS (174.48 s). Same counts; worst direct 2.98e-8 (64) / 0
+  (128). Related full-preset gates 8/8 (processor 64/128, owner, catalog,
+  unchanged-JS catalog, JS controller, CLI 64/128); affected state/owner
+  selection 14/14.
+- Focused sanitizers (Linux Debug ASan+UBSan+leak, build/zigz-asan, 77c71f9):
+  `64 direct:1:0`, `64 direct:6:19`, `128 direct:13:0` and `64 selectors` each
+  exited 0 with zero AddressSanitizer/LeakSanitizer/UBSan and zero "Leaked
+  objects" diagnostics. The full 36-case matrix was not re-run under ASan.
+- No product C++/DSP/owner code changed, so the existing Standalone links still
+  apply; no new Standalone rebuild was needed.
+
+FAILURES / LIMITS
+- Connected native audio only: no original-browser PCM parity, physical device,
+  DAW, listening, Linux GUI/WebView2 or release-package claim.
+- The direct gate's seams are test-only and documented: a donor production
+  processor serializes the oracle; one engine is advanced alone while both
+  transports are stopped; a 250 ms worker wait is followed by explicit commit
+  detection (never a guessed settling block count). No product timer, fade, pool
+  or storage changed.
+- The direct gate compares each side after its own atomic commit, at the same
+  sample age; it does not prove device-rate or hardware timing.
+- Three Machine presets remain unavailable; Harmony stays owner-deferred; the
+  bounded .afx file-defined effect runtime remains a separate later slice.
+
+WORKTREE
+Committed in 77c71f9: tests/FullPresetAudioTests.cpp and docs/FULL_PRESETS.md.
+This record commit adds the FULL_PRESETS.md verification/limits paragraphs and
+this handoff. docs/MIGRATION_CURRENT.md, .gitattributes, AGENTS.md,
+CMakeLists.txt, CREDITS.md, docs/LICENSING.md, tools/PackageStandalone.ps1 still
+carry unrelated owner hunks and were not edited or staged. Unrelated untracked
+Harmony research and private voice.wav/output remain untouched and unstaged. No
+reset/clean, blanket staging, push, package or version bump.
+
+NEXT
+Codex audit of 77c71f9 and its record. Remaining owner-authorized candidates
+after that: the wider STOP/panic/prepare/tempo lifecycle matrix beyond the
+reused coverage, pending full-preset name/state policy, running-app CLI/WebView2
+acceptance beyond the narrow smoke, and the three Machine decisions if the owner
+authorizes them. Do not start Harmony/Machine work without explicit owner
+direction; the .afx registry/runtime remains a required separate slice.

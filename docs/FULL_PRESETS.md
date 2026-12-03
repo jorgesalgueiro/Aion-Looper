@@ -1862,3 +1862,34 @@ The default 64/128 runs report 852 bounded refusals/852 retries, all of that
 documented kind, during reference setup while earlier restores settle; the preset
 itself is submitted exactly once per case and its own returned request id is
 checked against the exact ready terminal.
+
+### Verification for this checkpoint (77c71f9)
+
+Windows Release, final tree: `ctest -R '^full_preset_audio_(64|128)$'` passed
+2/2 (87.3 s at 64, 135.9 s at 128). The banners report 36 reset-aligned + 36
+direct-adoption + 10 transition-counterfactual + 1 negative-control + 6 selector
+contracts; worst reset error 0; worst direct error 1.79e-7 (64) / 0 (128);
+351817 and 408649 compared frames; 852 bounded refusals / 852 retries.
+
+Native Linux (committed snapshot `77c71f9` mirrored with
+`tools/SetupWslWorkspace.sh`, Release/Ninja): `aion_full_preset_audio_tests`
+built, and both registered CTest cases passed — `full_preset_audio_64` 69.96 s,
+`full_preset_audio_128` 104.51 s (174.48 s total). The Linux banners report the
+same case counts and selector contracts, worst reset error 0, worst direct error
+2.98e-8 (64) / 0 (128). The related Linux full-preset gates passed 8/8
+(`full_preset_processor_64/128`, owner, catalog, unchanged-JS catalog, JS
+controller, CLI 64/128) and the affected state/owner selection passed 14/14.
+
+Focused sanitizers (Linux Debug ASan+UBSan+leak, `build/zigz-asan`, source
+`77c71f9`): `direct:1:0` at 64, `direct:6:19` at 64, `direct:13:0` at 128 and the
+`selectors` contract each exited 0 with zero AddressSanitizer/LeakSanitizer/UBSan
+and zero "Leaked objects" diagnostics. The complete 36-case matrix was not
+re-run under ASan; the Release Linux run above covers it.
+
+Limits of this repair: platform/hardware evidence is unchanged (no physical
+device, DAW, listening, Linux GUI or PCM-parity claim). The direct gate compares
+the connected native DSP against an independently specified native manual
+recipe, not original-browser PCM. The donor processor, the one-sided pump
+alignment and the 250 ms worker wait followed by explicit commit detection are
+test-only seams documented above. The three Machine presets remain unavailable;
+Harmony stays owner-deferred; the bounded `.afx` runtime remains a separate slice.
