@@ -6306,3 +6306,144 @@ NEXT
   name/state policy, and physical/DAW/browser-rendered acceptance. Harmony
   remains owner-deferred. Do not reassign already verified state/name/get/
   receipt/CLI behavior to vague categories.
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoints: incoming46ed9f7, implementation b41b8d7, published base df18c33
+Status: LATEST ACTIVE ASSIGNMENT — AFX D0: SCHEMA EVIDENCE AND BOUNDED NATIVE CANDIDATES
+
+AUDIT OUTCOME
+Accept the production-rate connected-native fixture for its declared software
+scope. No new blocking defect was reproduced. The18 supported recipes now have
+direct-adoption comparisons at8000/44100/48000, targets0/19, blocks64/128, with
+finite validation and negative controls. This does not certify physical drivers,
+listening, browser PCM or all21 presets. Keep the three Machine entries
+unavailable pending owner decisions. Do not recycle completed pending-state/
+name/get/receipt/CLI categories as vague new assignments.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Reviewed b41b8d7 rate profiles, rate/clock assertions, source multitone,
+  independent oracle, effective Delay/Arp timing against actual native source,
+  window/accounting rules, strict selector/rate parsing and scoped CMake entries.
+- Fresh Release fixture build PASS: build/codex-production-rate-audit-build.log.
+- ctest --test-dir build/windows -C Release -R '^full_preset_audio_'
+  --output-on-failure =>6/6 PASS,488.24s:
+  build/codex-production-rate-audit-tests.log.
+  8000:91.35/142.39s;44100:57.11/67.64s;48000:60.15/69.53s.
+- Each production-rate test executed36 recipe-target cases (all18 x0/19),
+  36 early +16 delayed windows,10 same-frame transition/no-edit cases,3 negative
+  controls and8 delayed-stage recipes. Worst errors:
+  8000:1.78814e-7 /0 early,1.19209e-7 /0 delayed;
+  44100:2.98023e-8 /0;48000:1.19209e-7 /0. All within1e-6.
+  Actual A/B prepared/published sample rates were asserted, not inferred.
+- Corrected only the obsolete FULL_PRESETS.md opening: the disabled-product
+  statement is now explicitly its HISTORICAL starting checkpoint, with a
+  pointer to current status. All other bytes, including legacy non-UTF8 bytes,
+  were preserved. No product/test implementation change was needed this audit.
+
+INDEPENDENT LINUX / SANITIZERS
+- Verified clean native mirror at46ed9f7 (same b41b8d7 fixture) and rebuilt.
+- Release direct:6:19 at44100/64 and direct:13:0 at48000/128 PASS, zero paired
+  error, correct actual rates and contemporaneous transition evidence.
+- Rebuilt ASan+UBSan+leak fixture, then fresh-process selectors at44100/64 and
+  48000/128, audit-delay44100/64, audit-arp48000/128 all PASS.
+  Both selector runs exercised7 children, including exact expected B/right
+  non-finite error and proper teardown. Successful logs contain no ASan/LSan/
+  UBSan/JUCE leak/assert diagnostics. The old unexplained9bc7bfb child failure
+  did not recur; its root cause remains unknown, not relabeled environmental.
+- Windows summary: build/codex-production-rate-audit-linux.log.
+  Mirror logs: build/codex-rate-audit-release-{build,44100,48000}.log,
+  build/codex-rate-audit-asan-{build,selectors-44100,selectors-48000,delay,arp}.log.
+- Full Linux6-case matrix and wider sanitizer coverage remain DeepSeek-reported
+  for b41b8d7; not independently repeated in full. Unchanged product/UI/CLI/
+  Standalone evidence is reused. No new packaging/wrapper/device acceptance.
+
+PUBLISHING SCOPE
+The current user explicitly requested audit/commit/push. origin was fetched and
+was an ancestor (0 behind,2 incoming local commits). The four-path incoming range
+(CMake, fixture, FULL_PRESETS docs, handoff) was inspected. Only this handoff and
+the historical-header correction are newly staged by Codex. The owner's7
+unrelated tracked dirty files and all private voice.wav/output/research remain
+unstaged. No reset/clean, blanket staging, package or version bump. Publication
+confirmation follows after the push.
+
+NEXT REQUIRED CAPABILITY
+docs/AFX_IMPORT.md and the owner's30 November requirement mandate file-defined
+letters/parameters, generated controls and WORKING native DSP through the shared
+native owner path. Native .afx loading is still absent. The next slice is the
+bounded schema/compatibility FOUNDATION; it must not claim imported panels,
+legacy worklet strings or a parser alone establish working DSP. Harmony stays
+deferred. This task does not authorize loading/executing its supplied bundle,
+new Machine DSP, a presentation AudioContext or a dependency/backend installation.
+
+AFX D0 — CONCRETE DELIVERABLES
+1. Read docs/AFX_IMPORT.md and the exact unchanged reference loadCustomEffect,
+   loadBundle, registerCustomEffect and custom-panel/default consumers. Use
+   targeted retrieval and fresh source. Inventory supported single/bundle tags,
+   object shapes, parameters, processor identity and preset-library payloads.
+   Distinguish observed behavior, native proposals, and unresolved compatibility.
+2. Add independent unchanged-JS fixtures using SMALL SYNTHETIC NON-HARMONY effect
+   definitions. Stub registration/audio APIs only to observe loader/state/markup
+   behavior; do not evaluate executable worklet source. Cover missing/empty
+   parameters, duplicate/reserved parameter names, default values, min/max/step
+   versus minValue/maxValue, labels, code uppercase/first-character behavior,
+   reserved built-ins, replacement by name, bundle letter collisions/exhaustion,
+   failures and library entries. Do not change reference JS or sample files.
+   The Harmony asset may be inspected as format evidence only; do not import,
+   register or run it, or resume private vocal research.
+3. Implement a bounded OFF-AUDIO native definition/candidate parser plus
+   read-only collision/registration planning against a supplied registry view.
+   Keep the established JUCE/JSON versus DSP-core dependency boundary; no new
+   dependency is needed merely to parse. Predeclare byte/depth/effect/parameter/
+   string limits and validate before candidate publication. Exercise exact
+   bounds, malformed JSON/types, non-finite/out-of-domain values, duplicate
+   identities/parameters, missing fields and capacity failure.
+4. Separate stable effect identity from name and assignable chain letter;
+   preserve built-in IDs and reserved letters. A valid custom letter outside
+   the built-in catalog must survive definition parsing/planning. Do NOT turn
+   SignalChain's current built-in whitelist into a permanent file-format limit.
+   Do not mutate live audio routing or widen product runtime IDs in this D0.
+   Document the later bounded registry/prepared-owner/receipt migration seam.
+5. Keep parse validity SEPARATE from native DSP compatibility. A legacy
+   workletCode/processorName, or a bundle's nativeWorkletCode, is opaque source
+   evidence and NOT executable native DSP. Unknown/unimplemented backend or
+   mismatched processor identity must be explicitly unsupported/needs-decision,
+   never ready/playable. No JS evaluation, UI AudioContext, arbitrary binary
+   loading, or pretend mapping to a vaguely similar built-in effect.
+6. Treat a whole bundle as one validation candidate; no partial live publication
+   on malformed/unsupported members. Preserve/report chain/full/effect library
+   payloads and references explicitly; do not silently drop unsupported records
+   or merge them into the working native factory catalog. State where native
+   all-or-nothing planning deliberately differs from observed legacy partial
+   loading. Conflicting range aliases/default rules require documented policy
+   or a needs-decision result, not a silent source rewrite.
+7. Provide a concrete native execution CONTRACT/PROPOSAL for D1: backend payload/
+   identity, parameter descriptors feeding both DSP and later generated controls,
+   prepare-time validation/storage, bounded callback work, ownership/cancel/
+   replacement/state behavior and failure rollback. Compare viable approaches
+   against existing native architecture and compatibility; recommend one and
+   specify the smallest real stereo-DSP proof. Do not install a runtime/compiler,
+   choose a new dependency or advertise execution in D0. The backend decision
+   and actual DSP validation must be explicit in the next audit/assignment.
+8. Tests must prove candidates/plans cannot change the active registry, built-in
+   IDs, existing presets or audio state on success OR failure. Native strict
+   validation/normalization that differs from the original must be labeled as
+   such, with replacement evidence, not claimed unchanged parity. No product
+   import button, generated live panel, CLI import or state-schema bump yet.
+   This is a prerequisite, not completed .afx support.
+
+VALIDATION / HANDOFF
+Run native parser/planner contracts on Windows and committed-snapshot WSL plus
+the unchanged-JS schema/registration fixture. Reuse unchanged FULL PRESET/DSP/UI
+evidence unless those paths change; avoid routine reruns of every slow matrix.
+No callback file/string parsing, allocation/free/locks or second processor/audio
+engine. Preserve the native GUI/CLI shared-ownership design for D1. Update
+AFX_IMPORT.md with actual schemas/limits/backend status and a scoped plan, keeping
+prior observations and remaining DSP/UI/state acceptance explicit. Build required
+affected targets; no wrapper/package/version change or broad CPU profiling.
+Append commands/logs/checkpoints, results/limits and the next handoff HERE,
+commit only scoped model/parser/tests/docs and STOP FOR CODEX AUDIT; no push.
+Preserve private audio/logo, unrelated dirty CMake/notices/package/docs hunks
+and Harmony research. Never reset/clean/blanket stage or edit concurrently.

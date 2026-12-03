@@ -1,6 +1,8 @@
 # Factory loop FULL PRESET implementation
 
-Started 30 November 2026 from `3a05ae9`. Product FULL PRESET remains disabled.
+Historical starting checkpoint: 30 November 2026, `3a05ae9`, when product FULL
+PRESET was disabled. See CURRENT FULL PRESET status and the later verification
+sections below for the implemented native scope and its remaining limits.
 The owner also requires file-defined `.afx` effects: chain letter plus generated
 control UI. See `AFX_IMPORT.md`; built-in factory mapping must not close that
 future registry/descriptor extension seam. This reminder does not replace D0/D1.
