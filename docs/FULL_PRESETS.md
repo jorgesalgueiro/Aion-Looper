@@ -1983,3 +1983,25 @@ Limits: the delayed window length is derived from the native Delay/Arp `time`
 values rather than measured onset detection; reverb/dusk tails remain covered by
 the reset-aligned 8192-frame window; no browser PCM, hardware, DAW, listening,
 Linux GUI or release claim follows.
+
+
+## Independent collector guard — 3 December 2026
+
+The finite-PCM repair at 4d82a5c protects equality checks, but a legacy
+transition predicate used pairDiff(window) > threshold. Returning infinity for
+invalid PCM could satisfy that positive predicate. The independent audit's
+audit-collected-nonfinite probe injected NaN into the collected test window
+(side B, right channel, frame 63); before the guard it exited successfully.
+
+The shared window collector now validates all samples before returning a
+window to any equality, peak, or changed-audio predicate. The same probe now
+exits 1 with the exact non-finite diagnostic. Its expected error is caught so
+the disposable processors and JUCE initializer tear down normally. This is
+test-window fault injection, with no change to product DSP or callback data.
+The default child-process contract includes this seventh check and requires
+both its exit code and its precise diagnostic; unrelated crashes cannot pass it.
+The existing NaN/Infinity metric controls and delayed wet-path controls remain.
+
+Connected audio coverage remains an 8000 Hz fixture. Production-rate native
+comparisons at 44100/48000 Hz are the next explicit verification slice; this
+note makes no device, listening, browser-PCM, or release claim.

@@ -20,6 +20,7 @@
 #include <limits>
 #include <new>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -574,7 +575,8 @@ void alignPhaseEffects(Harness& h,unsigned track,const Oracle& oracle){
 }
 
 struct Window {std::vector<float> al,ar,bl,br;};
-void collect(Harness& h,unsigned blocks,Window& window){
+void requireFinite(const Window& window,const char* context);
+void collect(Harness& h,unsigned blocks,Window& window,bool injectNonFinite=false){
  window={};window.al.reserve(blocks*h.block);window.ar.reserve(blocks*h.block);
  window.bl.reserve(blocks*h.block);window.br.reserve(blocks*h.block);
  for(unsigned n=0;n<blocks;++n){
@@ -584,6 +586,11 @@ void collect(Harness& h,unsigned blocks,Window& window){
    window.bl.push_back(h.b.audio.getSample(0,static_cast<int>(i)));window.br.push_back(h.b.audio.getSample(1,static_cast<int>(i)));
   }
  }
+ // Test-window fault injection, never product DSP or callback data.
+ if(injectNonFinite)window.br.back()=std::numeric_limits<float>::quiet_NaN();
+ // Also protect positive "changed audio" predicates: infinity is greater than
+ // their threshold, so returning infinity from pairDiff alone is insufficient.
+ requireFinite(window,"collected PCM window");
 }
 NonFinitePcm scanNonFinite(const Window& window){
  NonFinitePcm report;
@@ -593,7 +600,7 @@ NonFinitePcm scanNonFinite(const Window& window){
 }
 void requireFinite(const Window& window,const char* context){
  const auto report=scanNonFinite(window);
- if(report.found)check(false,std::string(context)+": "+nonFiniteText(report));
+ if(report.found)throw std::runtime_error(std::string(context)+": "+nonFiniteText(report));
 }
 double pairDiff(const Window& window){
  const auto report=scanNonFinite(window);
@@ -1105,8 +1112,9 @@ int recipeIndexByName(const char* name){
 // must exit nonzero with its own code, and one valid focused selector must run
 // exactly the requested case at zero.
 void runSelectorSelfCheck(const juce::String& executable){
- struct Case {const char* selector;int expected;};
- const Case cases[]={{"0:18",2},{"99:0",2},{"7:0",3},{"abc",2},{"1:7",2},{"1:0",0}};
+ struct Case {const char* selector;int expected;const char* diagnostic=nullptr;};
+ const Case cases[]={{"0:18",2},{"99:0",2},{"7:0",3},{"abc",2},{"1:7",2},{"1:0",0},
+  {"audit-collected-nonfinite",1,"collected PCM window: non-finite PCM at side=B channel=R frame=63"}};
  for(const auto& item:cases){
   juce::ChildProcess child;
   juce::StringArray arguments;
@@ -1123,6 +1131,8 @@ void runSelectorSelfCheck(const juce::String& executable){
    std::cerr<<"selector self-check: '"<<item.selector<<"' exited "<<exitCode<<" instead of "<<item.expected<<'\n';
    std::exit(1);
   }
+  if(item.diagnostic)check(child.readAllProcessOutput().contains(item.diagnostic),
+   "non-finite collector probe must fail with its exact validation diagnostic");
   ++stats.selectorChecks;
  }
 }
@@ -1190,6 +1200,13 @@ int main(int argc,char** argv){
  }
  const unsigned block=static_cast<unsigned>(blockText.getIntValue());
  const juce::String only=argc>2?juce::String(argv[2]):juce::String();
+ if(only=="audit-collected-nonfinite"){
+  Harness h(block);h.prepare();configure(h);Window probe;
+  try{collect(h,1,probe,true);}
+  catch(const std::runtime_error& error){std::cerr<<error.what()<<'\n';return 1;}
+  check(pairDiff(probe)>1e-3,"legacy changed-audio predicate");
+  return 0;
+ }
  if(only=="audit-nonfinite"){auditFiniteComparator();return 0;}
  if(only=="audit-delay"){
   const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
