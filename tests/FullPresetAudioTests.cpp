@@ -17,7 +17,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <new>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,8 +48,15 @@ std::string text(const juce::String& s){return s.toStdString();}
 // own single case; it never claims the whole matrix.
 struct AcceptanceStats {
  unsigned resetAligned=0,direct=0,transitions=0,negativeControls=0,selectorChecks=0;
- unsigned comparedFrames=0;
- double worstReset=0,worstDirect=0;
+ // Counted comparison windows and frames by scope. Each counter is incremented
+ // exactly once per collected window; the banner re-derives the totals and rejects
+ // any mismatch, so no setup block or uncounted window can inflate the report.
+ unsigned resetWindows=0,resetFrames=0;
+ unsigned directEarlyWindows=0,directEarlyFrames=0;
+ unsigned directDelayedWindows=0,directDelayedFrames=0;
+ unsigned transitionWindows=0,transitionFrames=0;
+ unsigned negativeWindows=0,negativeFrames=0;
+ double worstReset=0,worstDirect=0,worstDelayed=0;
 };
 AcceptanceStats stats;
 
@@ -417,6 +426,25 @@ void applyPreset(Harness& h,unsigned track,const char* name){
    "full preset did not reach the exact ready terminal: "+text(juce::JSON::toString(terminal)));
 }
 
+// One shared finite-PCM validator. NaN comparisons are false, and Inf-Inf is NaN,
+// so a plain std::max accumulator can certify invalid audio as zero error. Invalid
+// samples are detected on either processor/channel/frame BEFORE any peak, RMS or
+// error statistic and can never satisfy the comparison limit.
+struct NonFinitePcm {
+ bool found=false;std::size_t frame=0;bool sideB=false;bool right=false;float value=0;
+};
+void scanNonFinite(const std::vector<float>& left,const std::vector<float>& right,bool sideB,NonFinitePcm& report){
+ if(report.found)return;
+ const auto count=std::min(left.size(),right.size());
+ for(std::size_t i=0;i<count;++i){
+  if(!std::isfinite(left[i])){report={true,i,sideB,false,left[i]};return;}
+  if(!std::isfinite(right[i])){report={true,i,sideB,true,right[i]};return;}
+ }
+}
+std::string nonFiniteText(const NonFinitePcm& report){
+ return std::string("non-finite PCM at side=")+(report.sideB?"B":"A")+" channel="+(report.right?"R":"L")
+  +" frame="+std::to_string(report.frame)+" value="+std::to_string(report.value);
+}
 void renderCompare(Harness& h,unsigned track){
  for(auto* p:{&h.A(),&h.B()})
   issue(h,*p,object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(static_cast<int>(track))}}));
@@ -442,6 +470,13 @@ void renderCompare(Harness& h,unsigned track){
  const auto after=h.A().inspectAudioThread(track).track;
  const auto afterB=h.B().inspectAudioThread(track).track;
  check(after.length==afterB.length&&after.position==afterB.position&&after.state==afterB.state,"transport identity after playback");
+ // Invalid audio must be rejected before any statistic can hide it.
+ {
+  NonFinitePcm report;
+  scanNonFinite(h.outAL,h.outAR,false,report);
+  scanNonFinite(h.outBL,h.outBR,true,report);
+  if(report.found)check(false,std::string("reset-aligned comparison produced ")+nonFiniteText(report));
+ }
  double peakA=0,rmsA=0,peakB=0,maxError=0,maxRatio=0;
  std::size_t worstIndex=0;
  const auto compareSample=[&](float first,float second,std::size_t index){
@@ -463,7 +498,9 @@ void renderCompare(Harness& h,unsigned track){
  check(maxRatio<=kPcmLimit,"paired stereo PCM differs beyond 1e-6: maxError="+std::to_string(maxError)
   +" ratio="+std::to_string(maxRatio)+" at sample "+std::to_string(worstIndex)+" peak="+std::to_string(peakA));
  std::cout<<"PASS connected factory audio: track "<<track<<" peak="<<peakA<<" rms="<<rmsA<<" maxError="<<maxError<<'\n';
- ++stats.resetAligned;++stats.comparedFrames+=static_cast<unsigned>(h.outAL.size());
+ check(h.outAL.size()==kRenderFrames,"reset-aligned window size is deterministic");
+ ++stats.resetAligned;
+ ++stats.resetWindows;stats.resetFrames+=static_cast<unsigned>(h.outAL.size());
  stats.worstReset=std::max(stats.worstReset,maxError);
 }
 
@@ -548,7 +585,22 @@ void collect(Harness& h,unsigned blocks,Window& window){
   }
  }
 }
+NonFinitePcm scanNonFinite(const Window& window){
+ NonFinitePcm report;
+ scanNonFinite(window.al,window.ar,false,report);
+ scanNonFinite(window.bl,window.br,true,report);
+ return report;
+}
+void requireFinite(const Window& window,const char* context){
+ const auto report=scanNonFinite(window);
+ if(report.found)check(false,std::string(context)+": "+nonFiniteText(report));
+}
 double pairDiff(const Window& window){
+ const auto report=scanNonFinite(window);
+ if(report.found){
+  std::cerr<<"AUDIT non-finite PCM: "<<nonFiniteText(report)<<'\n';
+  return std::numeric_limits<double>::infinity();
+ }
  double difference=0;
  for(std::size_t i=0;i<window.al.size();++i){
   difference=std::max(difference,static_cast<double>(std::abs(window.al[i]-window.bl[i])));
@@ -556,6 +608,36 @@ double pairDiff(const Window& window){
  }
  return difference;
 }
+double peakOf(const Window& window){
+ double peak=0;
+ for(std::size_t i=0;i<window.al.size();++i){
+  peak=std::max(peak,static_cast<double>(std::abs(window.al[i])));
+  peak=std::max(peak,static_cast<double>(std::abs(window.ar[i])));
+ }
+ return peak;
+}
+// Bounded delayed-response window derived from the recipe's enabled native Delay
+// and Arp timing at the fixture sample rate: the first wet response plus three
+// repeats/cycles with a fixed settle margin. Returns 0 when the recipe has no
+// enabled delayed stage, so dry recipes keep only the short early window.
+unsigned delayedResponseFrames(const Oracle& oracle){
+ unsigned frames=0;
+ const auto delayTime=indexOf(aion::delayControls,"time");
+ if(oracle.fx.delay.enabled&&delayTime>=0){
+  const double seconds=oracle.fx.delay.values[static_cast<unsigned>(delayTime)];
+  frames=std::max(frames,static_cast<unsigned>(std::ceil(seconds*3.0*kRate))+2048u);
+ }
+ const auto arpTime=indexOf(aion::arpControls,"time");
+ if(oracle.arp.enabled&&arpTime>=0){
+  const double seconds=oracle.arp.values[static_cast<unsigned>(arpTime)];
+  frames=std::max(frames,static_cast<unsigned>(std::ceil(seconds*3.0*kRate))+2048u);
+ }
+ return std::min(frames,24000u);
+}
+// Recipes whose delayed-response window was actually compared, so the matrix can
+// prove every enabled Delay/Arp stage is observed instead of claiming dry-only
+// acceptance. Fixed catalog size; test-only bookkeeping off the audio callback.
+std::set<std::string> delayedObserved;
 void solo(Harness& h,unsigned track,bool on){
  for(auto* p:{&h.A(),&h.B()})
   issue(h,*p,object({{"operation",juce::var("loop")},{"action",juce::var("solo")},
@@ -626,7 +708,7 @@ void captureRig(Harness& h,Rig& rig,unsigned track,unsigned frames,unsigned long
 // Each side is then advanced independently until its own commit, so both start
 // the recipe's free-running effect state on the same sample; the captured window
 // begins after A's exact ready receipt, so no adoption ramp is compared.
-double directCase(unsigned block,unsigned index,unsigned track,bool transitions,bool negativeControl=false){
+double directCase(unsigned block,unsigned index,unsigned track,bool transitions,bool negativeControl=false,bool negativeDelay=false,bool negativeArp=false){
  const auto& record=aion::fullPresetAt(index);
  Harness h(block);
  h.prepare();configure(h);
@@ -646,7 +728,21 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  // processing differs, and the PCM gate must reject it.
  Oracle reference=oracle;
  if(negativeControl){
-  if(oracle.fx.eq.enabled){
+  if(negativeDelay){
+   check(oracle.fx.delay.enabled,"delay sensitivity control requires an enabled Delay");
+   const auto time=indexOf(aion::delayControls,"time");
+   check(time>=0,"delay sensitivity time control exists");
+   reference.fx.delay.values[static_cast<unsigned>(time)]+=0.25;
+   check(aion::validDelaySettings(reference.fx.delay),"delay sensitivity reference remains valid");
+  }else if(negativeArp){
+   check(oracle.arp.enabled,"arp sensitivity control requires an enabled Arp");
+   const auto time=indexOf(aion::arpControls,"time");
+   check(time>=0,"arp sensitivity time control exists");
+   reference.arp.values[static_cast<unsigned>(time)]+=0.25;
+   check(aion::validArpSettings(reference.arp),"arp sensitivity reference remains valid");
+   check(aion::compileArpSettings(reference.arp,oracle.bpm,oracle.seed,reference.fx.arp),
+    "arp sensitivity reference compiles to valid render settings");
+  }else if(oracle.fx.eq.enabled){
    const auto band=indexOf(aion::eqParameters,"p1Gain");
    check(band>=0,"negative control EQ band exists");
    const auto& control=aion::eqParameters[static_cast<unsigned>(band)];
@@ -728,32 +824,80 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  const auto b=h.B().inspectAudioThread(track).track;
  check(a.state==aion::LoopState::playing&&b.state==aion::LoopState::playing,"direct targets are playing");
  check(a.length==b.length&&a.length>0,"direct targets share the captured clip length");
- Window window;collect(h,24,window);
- const auto difference=pairDiff(window);
- double peakA=0;
- for(std::size_t i=0;i<window.al.size();++i)peakA=std::max(peakA,static_cast<double>(std::abs(window.al[i])));
- std::cout<<"AUDIT direct adoption "<<record.name<<" target "<<track<<": frames="<<window.al.size()
-  <<" peak="<<peakA<<" maxError="<<difference<<'\n';
- check(peakA>1e-4,"direct adoption window is silent");
- ++stats.comparedFrames+=static_cast<unsigned>(window.al.size());
+ Window early;collect(h,24,early);
+ requireFinite(early,"direct adoption window");
+ const auto earlyDifference=pairDiff(early);
+ const auto earlyPeak=peakOf(early);
+ std::cout<<"AUDIT direct adoption "<<record.name<<" target "<<track<<": frames="<<early.al.size()
+  <<" peak="<<earlyPeak<<" maxError="<<earlyDifference<<'\n';
+ check(earlyPeak>1e-4,"direct adoption window is silent");
+ const auto earlySize=static_cast<unsigned>(early.al.size());
+ if(negativeControl){++stats.negativeWindows;stats.negativeFrames+=earlySize;}
+ else{++stats.directEarlyWindows;stats.directEarlyFrames+=earlySize;}
+ // Delayed wet response derived from the effective native Delay/Arp timing. The
+ // short early window cannot see a 0.5 s first repeat at 64 samples; this window
+ // covers the first response and several later repeats without touching A.
+ const auto delayedFrames=delayedResponseFrames(oracle);
+ double delayedDifference=0,delayedPeak=0;
+ if(delayedFrames>0){
+  const auto blocks=(delayedFrames+h.block-1u)/h.block;
+  Window delayed;collect(h,blocks,delayed);
+  requireFinite(delayed,"direct delayed-response window");
+  delayedDifference=pairDiff(delayed);
+  delayedPeak=peakOf(delayed);
+  const auto delayedSize=static_cast<unsigned>(delayed.al.size());
+  std::cout<<"AUDIT direct delayed response "<<record.name<<" target "<<track<<": frames="<<delayedSize
+   <<" peak="<<delayedPeak<<" maxError="<<delayedDifference<<'\n';
+  check(delayedPeak>1e-4,"direct delayed-response window is silent");
+  // Derived coverage: the window must reach the first wet response of every
+  // enabled Delay/Arp stage (using the reference's own timing for a sensitivity
+  // control), with one block of margin.
+  double firstResponse=0;
+  const auto delayTimeIndex=indexOf(aion::delayControls,"time");
+  const auto arpTimeIndex=indexOf(aion::arpControls,"time");
+  if(oracle.fx.delay.enabled&&delayTimeIndex>=0)
+   firstResponse=std::max(firstResponse,oracle.fx.delay.values[static_cast<unsigned>(delayTimeIndex)]);
+  if(oracle.arp.enabled&&arpTimeIndex>=0)
+   firstResponse=std::max(firstResponse,oracle.arp.values[static_cast<unsigned>(arpTimeIndex)]);
+  if(negativeDelay&&delayTimeIndex>=0)
+   firstResponse=std::max(firstResponse,reference.fx.delay.values[static_cast<unsigned>(delayTimeIndex)]);
+  if(negativeArp&&arpTimeIndex>=0)
+   firstResponse=std::max(firstResponse,reference.arp.values[static_cast<unsigned>(arpTimeIndex)]);
+  check(delayedFrames>=static_cast<unsigned>(std::ceil(firstResponse*kRate))+h.block,
+   "delayed window covers the first wet response from effective native timing");
+  if(negativeControl){++stats.negativeWindows;stats.negativeFrames+=delayedSize;}
+  else{
+   ++stats.directDelayedWindows;stats.directDelayedFrames+=delayedSize;
+   stats.worstDelayed=std::max(stats.worstDelayed,delayedDifference);
+   delayedObserved.insert(std::string(record.name));
+  }
+ }
+ const auto worstDifference=std::max(earlyDifference,delayedDifference);
  if(negativeControl){
-  check(difference>1e-3,"negative control must make the direct PCM gate fail: "
-   +std::string(record.name)+" target "+std::to_string(track)+" maxError="+std::to_string(difference));
+  check(worstDifference>1e-3,"negative control must make the direct PCM gate fail: "
+   +std::string(record.name)+" target "+std::to_string(track)+" early="+std::to_string(earlyDifference)
+   +" delayed="+std::to_string(delayedDifference));
   ++stats.negativeControls;
   std::cout<<"PASS direct negative control (mismatched reference rejected): "<<record.name<<" target "<<track<<'\n';
-  return difference;
+  return worstDifference;
  }
  ++stats.direct;
- stats.worstDirect=std::max(stats.worstDirect,difference);
- check(difference<=kPcmLimit,"direct adoption PCM differs from the independent manual oracle: "+std::string(record.name)
-  +" target "+std::to_string(track)+" maxError="+std::to_string(difference));
+ stats.worstDirect=std::max(stats.worstDirect,worstDifference);
+ check(earlyDifference<=kPcmLimit,"direct adoption PCM differs from the independent manual oracle: "+std::string(record.name)
+  +" target "+std::to_string(track)+" maxError="+std::to_string(earlyDifference));
+ if(delayedFrames>0)
+  check(delayedDifference<=kPcmLimit,"direct delayed-response PCM differs from the independent manual oracle: "
+   +std::string(record.name)+" target "+std::to_string(track)+" maxError="+std::to_string(delayedDifference));
  std::cout<<"PASS direct factory adoption: "<<record.name<<" target "<<track<<'\n';
  if(transitions){
   // No-edit control: the same paired engines, many blocks later and at a later
   // source position, must still be bit-identical. Advancing playback alone can
   // therefore never satisfy the edit gate below.
   Window control;collect(h,16,control);
-  check(pairDiff(control)<=kPcmLimit,"no-edit control must stay bit-identical across elapsed playback");
+  requireFinite(control,"transition no-edit control");
+  const auto controlDifference=pairDiff(control);
+  ++stats.transitionWindows;stats.transitionFrames+=static_cast<unsigned>(control.al.size());
+  check(controlDifference<=kPcmLimit,"no-edit control must stay bit-identical across elapsed playback");
   const auto beforeEdit=h.A().inspectAudioThread(track).track;
   const juce::String newerOrder=juce::String(beforeEdit.signalChain.text().data(),static_cast<int>(beforeEdit.signalChain.text().size()))=="Q"?juce::String("CQ"):juce::String("Q");
   issue(h,h.A(),object({{"operation",juce::var("signalChain")},{"action",juce::var("set")},
@@ -762,7 +906,9 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
   // Contemporaneous counterfactual: A carries the newer accepted edit, the
   // reference does not; both play the same clip at the same callback.
   Window edited;collect(h,16,edited);
+  requireFinite(edited,"transition edited window");
   const auto editedDifference=pairDiff(edited);
+  ++stats.transitionWindows;stats.transitionFrames+=static_cast<unsigned>(edited.al.size());
   check(editedDifference>1e-3,"a newer manual edit must change the target rendering at the same source frame: "
    +std::string(record.name)+" target "+std::to_string(track)+" maxError="+std::to_string(editedDifference));
   const auto afterEdit=h.A().inspectAudioThread(track).track;
@@ -777,7 +923,7 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
    <<": controlError="<<pairDiff(control)<<" editError="<<editedDifference<<'\n';
   ++stats.transitions;
  }
- return difference;
+ return worstDifference;
 }
 
 // Small connected transition/isolation selection: preset on an already playing
@@ -981,6 +1127,56 @@ void runSelectorSelfCheck(const juce::String& executable){
  }
 }
 
+// Owner audit: matching non-finite samples are still invalid audio. Exercise the
+// actual comparison helper, keeping ordinary nonzero finite samples in the same
+// window so the existing nonzero-peak condition cannot hide this counterexample.
+void auditFiniteComparator(){
+ bool rejectedAll=true;
+ for(const auto value:{std::numeric_limits<float>::quiet_NaN(),
+                       std::numeric_limits<float>::infinity(),
+                       -std::numeric_limits<float>::infinity()}){
+  Window sample{{0.25f,value},{0.5f,0.5f},{0.25f,value},{0.5f,0.5f}};
+  const auto error=pairDiff(sample);
+  const bool rejected=!std::isfinite(error)||error>kPcmLimit;
+  std::cout<<"AUDIT non-finite PCM: sample="<<value<<" comparisonError="<<error
+           <<" rejected="<<rejected<<'\n';
+  rejectedAll=rejectedAll&&rejected;
+ }
+ check(rejectedAll,"AUDIT FAILURE: non-finite PCM must never be accepted as zero-error audio");
+}
+
+// Deterministic accounting: every counted window has its fixed size, and the
+// counters can only describe windows that were actually collected.
+void accountingCheck(unsigned block){
+ const auto blockFrames=static_cast<unsigned>(block);
+ check(stats.resetWindows==stats.resetAligned,"reset window count matches reset-aligned cases");
+ check(stats.resetFrames==stats.resetWindows*kRenderFrames,"reset frame accounting");
+ check(stats.directEarlyWindows==stats.direct,"direct early window count matches direct cases");
+ check(stats.directEarlyFrames==stats.directEarlyWindows*24u*blockFrames,"direct early frame accounting");
+ check(stats.transitionWindows==stats.transitions*2u,"transition windows are two per counterfactual case");
+ check(stats.transitionFrames==stats.transitionWindows*16u*blockFrames,"transition frame accounting");
+ check(stats.negativeWindows>=stats.negativeControls,"each negative control collected a window");
+ check(stats.negativeWindows<=stats.negativeControls*2u,"negative controls collect at most early+delayed");
+ std::cout<<"AUDIT accounting: reset="<<stats.resetWindows<<"/"<<stats.resetFrames
+  <<" directEarly="<<stats.directEarlyWindows<<"/"<<stats.directEarlyFrames
+  <<" directDelayed="<<stats.directDelayedWindows<<"/"<<stats.directDelayedFrames
+  <<" transition="<<stats.transitionWindows<<"/"<<stats.transitionFrames
+  <<" negative="<<stats.negativeWindows<<"/"<<stats.negativeFrames<<'\n';
+}
+// Every ready recipe that enables a native Delay or Arp stage must have produced
+// a delayed-response window; a dry-only pass cannot silently stand in for it.
+void coverageCheck(){
+ std::set<std::string> needed;
+ for(std::size_t index=0;index<aion::fullPresetCount();++index){
+  const auto& record=aion::fullPresetAt(index);
+  Oracle probe;
+  if(!buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe))continue;
+  if(probe.fx.delay.enabled||probe.arp.enabled)needed.insert(std::string(record.name));
+ }
+ check(delayedObserved==needed,"every ready recipe with an enabled Delay/Arp stage produced a delayed-response window");
+ std::cout<<"AUDIT delayed-stage coverage: "<<needed.size()<<" recipes observed\n";
+}
+
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  if(argc<2||argc>3){
@@ -994,6 +1190,15 @@ int main(int argc,char** argv){
  }
  const unsigned block=static_cast<unsigned>(blockText.getIntValue());
  const juce::String only=argc>2?juce::String(argv[2]):juce::String();
+ if(only=="audit-nonfinite"){auditFiniteComparator();return 0;}
+ if(only=="audit-delay"){
+  const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
+  directCase(block,static_cast<unsigned>(dub),0,false,true,true);return 0;
+ }
+ if(only=="audit-arp"){
+  const auto pulse=recipeIndexByName("Electronic Pulse");check(pulse>=0,"Electronic Pulse recipe exists");
+  directCase(block,static_cast<unsigned>(pulse),0,false,true,false,true);return 0;
+ }
  const auto decision=classifySelector(only);
  if(decision.kind==SelectorDecision::invalid){
   std::cerr<<text(decision.error)<<'\n';
@@ -1049,16 +1254,33 @@ int main(int argc,char** argv){
   directCase(block,static_cast<unsigned>(voice),0,false,true);
   transitionCases(block);
   runSelectorSelfCheck(juce::String(argv[0]));
+  // Wet-path sensitivity: the same 0.5 s -> 0.75 s Delay-time reference and an
+  // Arp-time reference must be rejected by the delayed-response window at 64.
+  const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
+  directCase(block,static_cast<unsigned>(dub),0,false,true,true);
+  const auto pulse=recipeIndexByName("Electronic Pulse");check(pulse>=0,"Electronic Pulse recipe exists");
+  directCase(block,static_cast<unsigned>(pulse),0,false,true,false,true);
+  auditFiniteComparator();
+  accountingCheck(block);
+  coverageCheck();
   std::cout<<"PASS connected factory target audio "<<block<<" samples: "<<ready<<" available recipes, "
-   <<stats.resetAligned<<" reset-aligned + "<<stats.direct<<" direct-adoption + "<<stats.transitions
-   <<" transition-counterfactual + "<<stats.negativeControls<<" negative-control + "<<stats.selectorChecks
+   <<stats.resetAligned<<" reset-aligned ("<<stats.resetWindows<<" windows/"<<stats.resetFrames<<" frames) + "
+   <<stats.direct<<" direct-adoption ("<<stats.directEarlyWindows<<" early + "<<stats.directDelayedWindows
+   <<" delayed = "<<stats.directEarlyFrames+stats.directDelayedFrames<<" frames) + "
+   <<stats.transitions<<" transition-counterfactual ("<<stats.transitionWindows<<" windows/"
+   <<stats.transitionFrames<<" frames) + "<<stats.negativeControls<<" negative-control ("
+   <<stats.negativeWindows<<" windows/"<<stats.negativeFrames<<" frames) + "<<stats.selectorChecks
    <<" selector contracts, targets 0/19, independent manual oracle, nonzero stereo PCM at 1e-6"
-   <<" (worst reset error "<<stats.worstReset<<", worst direct error "<<stats.worstDirect
-   <<", "<<stats.comparedFrames<<" compared frames, "<<admissionRefusals<<" bounded refusals/"<<admissionRetries<<" retries)\n";
+   <<" (worst reset error "<<stats.worstReset<<", worst direct early error "<<stats.worstDirect
+   <<", worst delayed error "<<stats.worstDelayed<<", "<<delayedObserved.size()
+   <<" delayed-stage recipes observed, "<<admissionRefusals<<" bounded refusals/"
+   <<admissionRetries<<" retries)\n";
  }else{
   std::cout<<"PASS focused factory target audio "<<block<<" samples: recipe "<<decision.recipe<<" target "
    <<decision.target<<" (1 of 36 recipe-target cases), direct maxError="<<stats.worstDirect
-   <<", reset maxError="<<stats.worstReset<<", "<<stats.comparedFrames<<" compared frames\n";
+   <<", delayed maxError="<<stats.worstDelayed<<", reset maxError="<<stats.worstReset
+   <<", "<<stats.resetFrames<<" reset frames + "<<stats.directEarlyFrames+stats.directDelayedFrames
+   <<" direct frames\n";
  }
  return 0;
 }

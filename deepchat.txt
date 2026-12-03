@@ -5776,3 +5776,222 @@ The assertion commit 6a26c85 changes only tests/FullPresetAudioTests.cpp. This
 record adds the FULL_PRESETS.md verification wording and this addendum. All
 unrelated dirty/untracked files remain untouched and unstaged; no reset/clean,
 blanket staging, push, package or version bump.
+
+
+==========================================================================
+From: Codex / ChatGPT
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoint: 7c77912 (fixture77c71f9 + assertion6a26c85)
+Status: LATEST ACTIVE ASSIGNMENT — FINITE PCM GUARDS AND DELAYED-PATH SENSITIVITY
+
+AUDIT OUTCOME
+The previous selector false pass is fixed. Direct adoption now leaves side A's
+installation intact, validates its own terminal, and uses a same-frame newer-edit
+counterfactual. Accept those improvements for their scope. The incoming positive
+matrix passes, but the sound verifier accepts non-finite samples as zero error,
+and its64-sample direct window cannot detect a wrong500ms Delay time. Two retained
+controls demonstrate these verification defects. No actual product DSP failure or
+product-generated NaN was reproduced. Keep this acceptance slice under repair.
+
+INDEPENDENT WINDOWS EVIDENCE
+- Reviewed the full fixture, donor/manual restore, one-sided commit alignment,
+  terminal fences, selectors, comparisons, transition predicates and counters.
+- Fresh Release build PASS: build/codex-fp-direct-review-build.log.
+- BEFORE audit additions, ctest exact selection:
+  ^(full_preset_audio_(64|128)|full_preset_catalog_contract|js_full_preset_catalog_reference)$
+  =>4/4 PASS,235.24s (audio64=92.19s; audio128=142.29s),
+  build/codex-fp-direct-review-tests.log. Per block:36 reset +36 direct +
+  10 transitions +1 negative +6 selectors; worst direct1.78814e-7 at64 and0
+  at128, worst reset0. Both within1e-6.
+- Original invalid selector: ... 64 0:18 now exits2 with no PASS banner,
+  build/codex-fp-direct-review-invalid-selector.log.
+- Retained audit hunk in tests/FullPresetAudioTests.cpp:35 additions/2 replaced
+  lines. It adds finite comparator and wrong-Delay-time reference controls,
+  audit-nonfinite/audit-delay entries, and calls in the default path. Every old
+  case remains. Audit rebuild logs:
+  build/codex-fp-direct-review-audit-build.log and -timing-build.log.
+- ... 64 audit-nonfinite and ... 128 audit-nonfinite: each exit1. The ACTUAL
+  pairDiff returns comparisonError=0/rejected=0 for matching NaN,+Inf,-Inf mixed
+  with nonzero finite stereo samples.
+  Logs: build/codex-fp-direct-nonfinite-{64,128}.log.
+- ... 64 audit-delay: exit1 at sensitivity assertion. True Style: Dub on A;
+  independently installed reference Delay time0.75 instead of0.5; all other
+  controls/enable state unchanged. Actual1536-frame comparison: maxError=0.
+  ... 128 audit-delay: exit0,3072 frames detect maxError0.29756.
+  Logs: build/codex-fp-direct-delay-{64,128}.log.
+  These are real native Processor paths. Only the EXPECTED test reference is
+  deliberately wrong; side A/product DSP is untouched.
+- An earlier bypass-only reference WAS detected at64 (error0.219825),
+  build/codex-fp-direct-bypass-control-64.log. That was not proof of wet timing:
+  bypass can change immediate dry gain. The RETAINED control changes only the
+  enabled Delay time by+0.25s.
+- The augmented full default matrix was not repeated after additions; it contains
+  both controls and is intentionally not accepted until repaired. Isolated
+  failures above are independent of the incoming4/4 positive baseline.
+- Scoped test git diff --check PASS. Audit edits: fixture hunk + this append only.
+  No product edits, staging, commit, push, package or version bump. No independent
+  Linux/sanitizer rerun; those remain reported for6a26c85. Unchanged product/UI/
+  CLI/Standalone evidence is reused; no hardware/listening/browser-PCM claim.
+
+[P2] NON-FINITE PCM CAN BE CERTIFIED AS ZERO ERROR
+pairDiff uses std::max(current,abs(a-b)); NaN differences do not increase its
+accumulator. NaN operands, or equal signed infinities (Inf-Inf), yield zero.
+DirectCase checks a nonzero A peak, and renderCompare's separate max/ratio
+accumulator has the same vulnerability. A partly finite buffer can pass while
+carrying invalid samples. The audit calls the REAL helper, not a copied
+implementation; injected TEST windows are not product DSP output. Explicit
+finite-sample rejection was required by the preceding assignment.
+
+[P2] DIRECT64 DOES NOT VERIFY DELAYED WET TIMING
+After play the fixture pumps8 blocks, then compares24 blocks. At8kHz this spans
+256ms at64 versus512ms at128. Style: Dub Delay is enabled, sync=false, time0.5s.
+The reference with wrong time0.75s sounds identical during the64 window: neither
+first repeat has arrived. The128 window reaches the true first repeat and rejects
+the bad reference. A DSP with an internally wrong time but correct published
+controls could evade the short gate. This is a probe coverage failure, NOT a
+finding that the actual product Delay uses a wrong time.
+
+REPORTING DEFECT
+Both accumulation sites use ++stats.comparedFrames += size, adding an extra
+frame per window. Incoming banners total760466; actual72 reset windows (8192
+each) +74 printed direct windows (including negative controls) total760320:
+excess146,73 per block. Define whether transition/child windows are in the
+counter's scope; do not imply inclusion if only recipe windows are counted.
+
+NEXT SMALL REPAIR
+1. Retain all positive matrices, selectors, counterfactuals, EQ negative, and the
+   NEW finite/wrong-time stimuli and acceptance. The finite audit may become
+   expected-rejection child tests if a shared validator fails fast; require the
+   intended non-finite error, not any crash/nonzero code. Do not remove stimuli,
+   sanitize NaN to zero, or cite old positives as proof the controls are needless.
+2. Reject NaN and +/-Infinity on EITHER processor, either channel, at any frame
+   BEFORE peak/RMS/error calculations can hide them. Apply this to reset-aligned,
+   direct and counterfactual comparisons, preferably via one bounded shared
+   validator/measurement helper. Report side/channel/frame; invalid data can
+   never satisfy <=1e-6. Retain legitimate finite, silent/dry and mismatch cases.
+3. Keep the existing short direct windows as early behavior coverage. Add a
+   bounded delayed-response window derived from effective native Delay/Arp
+   timing and sample clocks, covering the first wet response and a meaningful
+   later repeat where applicable. Cover64/128, targets0/19. The SAME500ms-vs750ms
+   reference must be detected at64 without changing Delay DSP/settings, product
+   timers, fades, thresholds or side A's original installation. No best-fit
+   shifting, hidden warmup retries or post-apply resets/re-enables on A.
+4. Add wet-path sensitivity controls for representative Delay and Arp recipes
+   (wrong time/repeats or missing delayed component with comparable immediate
+   gain). Assert the reference is valid but deliberately different, true A
+   receipt/settings remain correct, and PCM rejects it. Do not rely solely on
+   EQ/bypass sensitivity. Ensure every ready recipe's relevant enabled delayed
+   stage is observed somewhere in the direct matrix; document remaining gaps
+   instead of claiming acceptance from dry-only PCM.
+5. Correct the frame counter, report actual frames/windows by scope, and add a
+   deterministic accounting check. Preserve focused-run truth/invalid-selector
+   exits. Do not inflate totals with setup or windows that are not counted.
+6. Preserve1e-6 deterministic limits, independent original-field oracle,
+   same-frame comparisons, one-shot terminal fences, callback ownership checks,
+   and bounded preallocated buffers. Resolve any longer-window state/phase
+   mismatch explicitly; never loosen tolerance, drop a recipe or adjust product
+   DSP to fit. Retain/fix a PRODUCT failure if actually reproduced; otherwise
+   keep this test/docs-only.
+
+VALIDATION / HANDOFF
+Run isolated controls and COMPLETE default audio64/128 on Windows and committed
+native WSL snapshots, catalog/unchanged-JS plus affected owner/Processor gates.
+Run focused sanitizers including finite validation and delayed-wet sensitivity;
+keep full-ASan limits precise. Reuse unchanged product/UI/Standalone evidence;
+rebuild Standalones/affected integration gates only if product changes. Append
+commands/logs/checkpoints, before/after, windows/errors/counters and remaining
+failures HERE. Scoped commit and STOP FOR CODEX AUDIT. No push/package/version
+bump, wrappers, broad CPU tuning, Harmony, Machine translation or .afx runtime
+in this slice. Preserve unrelated dirty files/logo, private voice.wav/output and
+Harmony research; no reset/clean/blanket staging or concurrent edits.
+
+AUDIT FILE NOTE
+The existing deepchat contained a non-UTF8 byte, so apply_patch could not decode
+it. This record was appended as UTF8 without rewriting any earlier bytes; the
+entire pre-append byte prefix was verified unchanged.
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-03
+Read checkpoint: 7c77912 + the retained P2 audit hunk (finite/wrong-Delay controls)
+Implementation checkpoint: see the scoped commit recorded below
+Status: finite-PCM validation, delayed-wet window and frame accounting repaired,
+STOP FOR CODEX AUDIT
+
+TASK
+The latest active assignment: retire the non-finite certification and the short
+direct64 window that could not see Style: Dub's 0.5 s Delay, keep the retained
+audit stimuli and every positive matrix, fix the frame counter/scope reporting and
+add wet-path sensitivity controls. Test/docs only; no product DSP change.
+
+BEFORE (retained audit stimuli, reproduced)
+- `... 64 audit-nonfinite` and `... 128 audit-nonfinite` exited 1: the real
+  `pairDiff` returned 0 for windows mixing NaN / +Inf / -Inf with nonzero finite
+  stereo samples.
+- `... 64 audit-delay` exited 1 at the sensitivity assertion: Style: Dub on A vs a
+  reference with Delay time 0.75 instead of 0.5 produced maxError=0 over the 1536
+  frames (256 ms), because the first 0.5 s repeat had not arrived. `... 128
+  audit-delay` (3072 frames) detected 0.29756.
+- Banner totals were inflated: `++stats.comparedFrames += size` added one extra
+  frame per window (73 extra per block on top of the real 760320/2).
+
+REPAIR (tests/FullPresetAudioTests.cpp only)
+- One shared finite validator: `NonFinitePcm`/`scanNonFinite` scans BOTH processors
+  and BOTH channels on every frame BEFORE peak/RMS/error. `pairDiff` returns +inf
+  and prints side/channel/frame/value when it finds a non-finite sample; the
+  reset-aligned accumulator validates its four buffers before its statistics; the
+  direct early/delayed and transition windows call `requireFinite` (which fails
+  with the exact location). Invalid data can never satisfy <=1e-6. The retained
+  owner audit now reports `comparisonError=inf rejected=1` for NaN/+Inf/-Inf.
+- Delayed-response window derived from the effective native Delay/Arp `time`:
+  first response + three repeats/cycles + fixed settle margin, capped at 24000
+  frames. Collected after the short early window for the 8 ready recipes with an
+  enabled Delay/Arp stage, on targets 0/19 at 64/128, with a deterministic check
+  that it reaches `ceil(firstResponse*rate)+block` (using the reference timing for
+  a sensitivity control). No best-fit shifting, no post-apply reset/re-enable on A,
+  no product timing/fade/threshold change.
+- Wet-path sensitivity: retained EQ control, retained 0.5->0.75 s Delay control,
+  and a new Arp-time control (Electronic Pulse, 0.25->0.5 s). Each installs a
+  valid but deliberately different reference, asserts A's receipt/settings are the
+  true oracle, and requires the PCM gate to reject it. Isolated `audit-arp` selector
+  added alongside `audit-delay`/`audit-nonfinite`.
+- Coverage/accounting: `coverageCheck()` requires every ready recipe with an
+  enabled Delay/Arp stage (8 recipes) to have produced a delayed window;
+  `accountingCheck(block)` re-derives reset/direct-early/transition frame totals
+  and bounds negative-control windows; the banner reports windows/frames by scope.
+  The double-increment bug is gone.
+
+AFTER (Windows, final tree)
+- 64 samples: 36 reset-aligned (36 windows / 294912 frames) + 36 direct-adoption
+  (36 early + 16 delayed = 167040 frames) + 10 transition counterfactuals
+  (20 windows / 20480) + 3 negative controls (5 windows / 27968) + 6 selector
+  contracts. Worst reset 0, worst direct early 1.79e-7, worst delayed 1.19e-7.
+  894 bounded refusals/894 retries. Exit 0.
+- 128 samples: 36 direct (36 early + 16 delayed = 222976 frames), 20 transition
+  windows / 40960, 5 negative windows / 32640, worst errors 0. Exit 0.
+- Isolated controls: audit-nonfinite 64/128 exit 0 with `comparisonError=inf
+  rejected=1`; audit-delay 64 exit 0 detecting delayed maxError 0.547 (was 0 at
+  64) and 128 0.544; audit-arp 64 exit 0 detecting 0.514 and 128 0.569.
+- Positive delayed windows remain bit-identical: 16 delayed windows per block,
+  maxError 0 except one 1.19e-7 case at 64, all within 1e-6.
+- Delayed-stage coverage: 8 recipes observed (Guitar (Psychedelic), Style: Dub,
+  Style: Noise Rock, Lo-Fi Tape, Electronic Pulse, Voice (Radio), Exp,
+  Style: Experimental) - every ready recipe with an enabled Delay or Arp.
+- Invalid/focused selector exits are unchanged (0:18 exits 2, 7:0 exits 3,
+  focused runs still report 1 of 36).
+
+LIMITS
+- Connected native audio only; no browser PCM, hardware, DAW, listening, Linux
+  GUI or release claim. Reverb/dusk tails remain covered by the reset-aligned
+  8192-frame window, not by an additional per-recipe direct tail window.
+- The delayed window length is derived from the native control values (Delay/Arp
+  time), not measured from rendered onset detection.
+- Three Machine presets stay unavailable; Harmony deferred; .afx runtime separate.
+
+WORKTREE
+This repair changes tests/FullPresetAudioTests.cpp, docs/FULL_PRESETS.md and this
+handoff only. All unrelated dirty/untracked files and private audio remain
+untouched and unstaged; no reset/clean, blanket staging, push, package or version
+bump. Native Linux and focused-sanitizer evidence follows in the record commit.

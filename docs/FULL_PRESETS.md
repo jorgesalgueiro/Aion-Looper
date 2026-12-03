@@ -1893,3 +1893,62 @@ recipe, not original-browser PCM. The donor processor, the one-sided pump
 alignment and the 250 ms worker wait followed by explicit commit detection are
 test-only seams documented above. The three Machine presets remain unavailable;
 Harmony stays owner-deferred; the bounded `.afx` runtime remains a separate slice.
+
+## D2b3 finite-PCM and delayed-wet repair — 3 December 2026
+
+Audit findings this slice repairs (verification defects; no product DSP failure was
+reproduced):
+
+1. `pairDiff` accumulated `std::max(current, abs(a-b))`. NaN comparisons are
+   false and `Inf-Inf` is NaN, so a window mixing NaN/Inf with nonzero finite
+   samples could be certified as `maxError = 0`.
+2. The direct comparison window was 256 ms at 64 samples, but `Style: Dub` enables
+   Delay at 0.5 s. A reference with the wrong 0.75 s Delay time sounded identical
+   inside that window, so the gate did not verify delayed wet timing at 64.
+3. The frame counter used `++stats.comparedFrames += size`, adding one extra frame
+   per window, and did not define which windows were counted.
+
+### Finite-PCM validator
+
+One shared validator (`NonFinitePcm`/`scanNonFinite`) scans BOTH processors and
+BOTH channels for every frame before any peak, RMS or error statistic. `pairDiff`
+returns `+inf` and prints `side/channel/frame/value` when it finds an invalid
+sample, so invalid data can never satisfy `<= 1e-6`. The reset-aligned
+accumulator validates its four captured buffers before computing peak/RMS/error,
+and the direct and transition windows call the same validator before comparison.
+The retained owner audit calls the real `pairDiff` with NaN, `+Inf` and `-Inf`
+samples; each reports `comparisonError = inf, rejected = 1`.
+
+### Delayed-response window
+
+`delayedResponseFrames(oracle)` derives a bounded window from the recipe's
+effective native Delay and Arp `time` at the fixture sample rate: the first wet
+response plus three repeats/cycles with a fixed settle margin, capped at 24 000
+frames (3 s). Dry recipes keep the short early window. The window is collected
+after the early comparison and covers the first response and later repeats; a
+deterministic check requires it to reach `ceil(firstResponse * rate) + block`,
+using the *reference's* timing for a sensitivity control. The same 0.5 s -> 0.75 s
+Style: Dub reference is now rejected at 64 (`delayed maxError = 0.547`), and the
+Arp-time Electronic Pulse reference is rejected at both blocks (`0.514` at 64).
+The positive matrix is unchanged: all 36 recipe-target cases still compare
+bit-identically over both windows (worst delayed error 1.19e-7 at 64, 0 at 128).
+
+### Wet-path coverage and accounting
+
+- `coverageCheck()` proves every ready recipe with an enabled Delay or Arp stage
+  (`8` recipes: Guitar (Psychedelic), Style: Dub, Style: Noise Rock, Lo-Fi Tape,
+  Electronic Pulse, Voice (Radio), Exp, Style: Experimental) produced a
+  delayed-response window. Recipes with no delayed stage are documented as covered
+  by the short early window only; reverb/dusk tails remain covered by the
+  reset-aligned 8192-frame window.
+- The frame counter bug is fixed: each counter increments once per collected
+  window. `accountingCheck(block)` re-derives reset (`cases * 8192`), direct-early
+  (`cases * 24 * block`), transition (`cases * 2 windows * 16 * block`) and bounds
+  the negative-control windows, and the banner reports windows and frames by
+  scope.
+- Measured (Windows, final tree): 64 samples - 36 reset (36 windows / 294912
+  frames), 36 direct (36 early + 16 delayed = 167040 frames), 10 transition
+  counterfactuals (20 windows / 20480), 3 negative controls (5 windows / 27968);
+  worst reset 0, worst direct early 1.79e-7, worst delayed 1.19e-7; 894 bounded
+  refusals/894 retries. 128 samples - 36 direct (36 early + 16 delayed = 222976),
+  20 transition windows / 40960, 5 negative windows / 32640; worst errors 0.
