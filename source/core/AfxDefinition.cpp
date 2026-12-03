@@ -642,13 +642,6 @@ RegistrationPlan planRegistration(const Definition& definition,const RegistryVie
             }
         }
     }
-    std::vector<char> used;
-    for(char code:view.builtinLetters)used.push_back(code);
-    for(char code:view.reservedLetters)used.push_back(code);
-    for(const auto& entry:view.customEffects)used.push_back(entry.letter);
-    const auto isUsed=[&used](char code){
-        return std::find(used.begin(),used.end(),code)!=used.end();
-    };
     std::size_t count=view.customEffects.size();
     bool anyRejected=false,anyUnsupported=false,anyNeeds=false;
     for(const auto& effect:definition.effects){
@@ -766,7 +759,6 @@ RegistrationPlan planRegistration(const Definition& definition,const RegistryVie
             }else{
                 planned.status=MemberStatus::ready;
             }
-            if(planned.assignedLetter)used.push_back(planned.assignedLetter);
         }
         plan.effects.push_back(std::move(planned));
     }
