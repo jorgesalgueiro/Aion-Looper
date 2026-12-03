@@ -1006,6 +1006,18 @@ void scheduledRejectionContract(unsigned block) {
     AfxValueResult editResult{};
     while (wet.engine->popAfxValueResult(editResult)) ++accepted;
     check(accepted == capacity, "every queued edit produced exactly one receipt");
+    // Unread receipts own capacity too; refilling the request ring must not
+    // silently overflow its independent result ring.
+    const auto unreadBase = wet.latest.frame;
+    for (unsigned n = 0; n < capacity; ++n)
+        check(wet.engine->enqueueAfxValueEdit(makeEdit(unreadBase + n, {0.9f, 0.1f}, 500 + n)),
+              "receipt-capacity edit admitted");
+    dry.pump(); wet.pump();
+    check(!wet.engine->enqueueAfxValueEdit(makeEdit(wet.latest.frame, {0.9f, 0.1f}, 600)),
+          "unread terminal receipts reserve edit capacity");
+    accepted = 0;
+    while (wet.engine->popAfxValueResult(editResult)) ++accepted;
+    check(accepted == capacity, "every accepted edit retains its unread terminal receipt");
     // Let the last accepted ramp finish before the invariant comparison; the
     // oracle then represents the settled surviving value.
     for (unsigned n = 0; n < 960 / block + 2; ++n) {
@@ -1124,6 +1136,16 @@ void ownerScheduledEditContract() {
         owner.service();
     }
     check(owner.count() == 1, "scheduled owner import commits");
+    check(owner.scheduleValues("Gain", {0.1f, 0.0f}, true, latest.frame + 30000).status == AfxEditStatus::queued,
+          "far future edit queued");
+    pump(); // Make the future edit the audio-owned peeked head.
+    owner.cancel();
+    pump(); owner.service();
+    check(!owner.pendingValues() && owner.find("Gain")->values[0] == 0.9f,
+          "shared cancellation retires a future value edit on the next callback");
+    check(owner.scheduleValues("Gain", {0.9f, 0.1f}, true, latest.frame).status == AfxEditStatus::queued,
+          "a fresh earlier edit is admitted after cancelling a future edit");
+    pump(); owner.service();
     const auto baseFrame = [&] {
         pump();
         return latest.frame;
@@ -1393,6 +1415,24 @@ void ownerContract() {
     }
     check(recovered && failed > 10 && owner.find("Gain")->values[0] == 0.9f,
           "exhaustive import allocation failure sweep recovers with a fresh transaction");
+    std::array<afx::EffectSpec, afx::effectCapacity> named{};
+    for (unsigned i = 0; i < owner.count(); ++i) named[i] = *owner.at(i);
+    const std::string longId = "a-stable-scheduled-effect-identity-longer-than-SSO";
+    afx::assignText(named[0].id, longId);
+    check(owner.replaceAll(named, owner.count()).status == AfxEditStatus::queued, "long identity restore queued");
+    settle(owner);
+    EngineView view{};
+    while (engine->popView(view)) {}
+    AfxValueOutcome scheduled;
+    bool threw = false;
+    failAllocationAfter = 0;
+    try { scheduled = owner.scheduleValues(longId, {0.8f, 0.2f}, true, view.frame); }
+    catch (const std::bad_alloc&) { threw = true; }
+    failAllocationAfter = -1;
+    check(!threw && scheduled.status == AfxEditStatus::queued && owner.pendingValues(),
+          "scheduled identity ownership is established without an allocation after publication");
+    pump(); owner.service();
+    check(owner.find(longId)->values[0] == 0.8f, "long identity scheduled edit reconciles its receipt");
 }
 
 // -------------------------------------------------------------- sections  ---

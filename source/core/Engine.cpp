@@ -27,7 +27,8 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     // queue is emptied and never republished. Completed receipts stay queued so
     // the message owner can reconcile values that are already installed (the
     // registry and its values survive prepare).
-    {AfxValueEdit discard{}; while(afxValueEdits->pop(discard)){}}
+    {AfxValueEdit discard{}; while(afxValueEdits->pop(discard)){--afxValueOutstanding;}}
+    if(hasPendingAfxValue)--afxValueOutstanding;
     hasPendingAfxValue=false;
     lastAfxValueFrame=0;
     {AfxInstallResult completed{};
@@ -377,6 +378,7 @@ void Engine::serviceAfxInstall() noexcept {
     (void)afxResults->push(result);
 }
 bool Engine::enqueueAfxValueEdit(AfxValueEdit edit) noexcept {
+    if(afxValueOutstanding>=afxValueQueueCapacity-1)return false;
     if(!edit.requestId||!generation()||edit.generation!=generation())return false;
     if(edit.letter<'A'||edit.letter>'Z'||!edit.instance)return false;
     // Non-decreasing frames keep the single-consumer queue ordered; a stale frame
@@ -385,11 +387,14 @@ bool Engine::enqueueAfxValueEdit(AfxValueEdit edit) noexcept {
     for(float value:edit.values)if(!std::isfinite(value))return false;
     edit.cancellation=afxValueCancellation.load(std::memory_order_acquire);
     if(!afxValueEdits->push(edit))return false;
+    ++afxValueOutstanding;
     lastAfxValueFrame=edit.frame;
     return true;
 }
 bool Engine::popAfxValueResult(AfxValueResult& result) noexcept {
-    return afxValueResults->pop(result);
+    if(!afxValueResults->pop(result))return false;
+    --afxValueOutstanding;
+    return true;
 }
 void Engine::serviceAfxValues(std::uint64_t sample) noexcept {
     for(unsigned n=0;n<afxValuePerSample;++n){
@@ -397,7 +402,8 @@ void Engine::serviceAfxValues(std::uint64_t sample) noexcept {
             if(!afxValueEdits->pop(pendingAfxValue))return;
             hasPendingAfxValue=true;
         }
-        if(pendingAfxValue.frame>sample)return; // earliest scheduled edit is still ahead
+        const bool cancelled=pendingAfxValue.cancellation!=afxValueCancellation.load(std::memory_order_acquire);
+        if(!cancelled&&pendingAfxValue.frame>sample)return;
         const auto edit=pendingAfxValue;
         hasPendingAfxValue=afxValueEdits->pop(pendingAfxValue);
         AfxValueResult result{};
@@ -407,8 +413,8 @@ void Engine::serviceAfxValues(std::uint64_t sample) noexcept {
         if(!edit.requestId||edit.generation!=generation())result.status=AfxValueStatus::staleGeneration;
         // A frame older than this sample was never serviced on time: reject it
         // instead of applying it late (no silent clamping).
+        else if(cancelled)result.status=AfxValueStatus::cancelled;
         else if(edit.frame<sample)result.status=AfxValueStatus::pastDeadline;
-        else if(edit.cancellation!=afxValueCancellation.load(std::memory_order_acquire))result.status=AfxValueStatus::cancelled;
         else switch(loops.setAfxDspValues(edit.letter,edit.instance,edit.values,edit.enabled)){
         case afx::ValueApply::ready:result.status=AfxValueStatus::ready;break;
         case afx::ValueApply::staleIdentity:result.status=AfxValueStatus::staleIdentity;break;

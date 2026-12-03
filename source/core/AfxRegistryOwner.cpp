@@ -361,6 +361,7 @@ void AfxRegistryOwner::service() noexcept {
     if (!pendingRequest && !hasPendingValue && engine.generation() && differs()) submit();
 }
 void AfxRegistryOwner::cancel() noexcept {
+    cancelValues();
     engine.cancelAfxInstall();
     // Audio may already have installed this intent. Keep its ownership until
     // the terminal receipt: ready commits the audible fact; cancelled rolls
@@ -466,7 +467,7 @@ AfxValueOutcome AfxRegistryOwner::scheduleValues(std::string_view id,
         return outcome;
     }
     if (++nextRequest == 0) nextRequest = 1;
-    pendingValue.id.assign(afx::textOf(spec.id));
+    pendingValue.id = spec.id;
     pendingValue.values = values;
     pendingValue.enabled = enabled;
     pendingValue.request = edit.requestId;
@@ -501,7 +502,7 @@ void AfxRegistryOwner::commitValue(const AfxValueResult& result) noexcept {
         lastValueFailureReason = std::string(valueStatusText(result.status));
         return;
     }
-    const int index = indexOf(committed, committedCount, pendingValue.id);
+    const int index = indexOf(committed, committedCount, afx::textOf(pendingValue.id));
     if (index < 0) {
         lastValueStatus = AfxValueStatus::staleIdentity;
         lastValueFailureReason = "identity_missing";
@@ -512,7 +513,7 @@ void AfxRegistryOwner::commitValue(const AfxValueResult& result) noexcept {
     // The desired registry tracks the committed value: otherwise the resubmit
     // fence would mistake this accepted edit for a stale intent and reinstall the
     // old value.
-    const int desired = indexOf(intent, intentCount, pendingValue.id);
+    const int desired = indexOf(intent, intentCount, afx::textOf(pendingValue.id));
     if (desired >= 0) {
         intent[static_cast<unsigned>(desired)].values = pendingValue.values;
         intent[static_cast<unsigned>(desired)].enabled = pendingValue.enabled;

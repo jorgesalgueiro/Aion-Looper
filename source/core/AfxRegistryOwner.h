@@ -45,7 +45,7 @@ struct AfxValueOutcome {
 class AfxRegistryOwner {
 public:
     explicit AfxRegistryOwner(Engine& backend) noexcept : engine(backend) {}
-    ~AfxRegistryOwner() { engine.cancelAfxInstall(); }
+    ~AfxRegistryOwner() { engine.cancelAfxInstall(); engine.cancelAfxValueEdits(); }
     AfxRegistryOwner(const AfxRegistryOwner&) = delete;
     AfxRegistryOwner& operator=(const AfxRegistryOwner&) = delete;
 
@@ -112,7 +112,7 @@ private:
     // replacement cannot redirect the commit; imports/restores are busy until
     // this receipt arrives.
     struct PendingValue {
-        std::string id;
+        std::array<char, afx::nameBytes + 1> id{};
         std::array<float, afx::parameterCapacity> values{};
         bool enabled = true;
         std::uint32_t request = 0, generation = 0, instance = 0;

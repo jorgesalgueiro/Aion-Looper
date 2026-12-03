@@ -319,6 +319,18 @@ int main(int argc, char** argv) {
     }
     check(std::abs(static_cast<double>(state["afx"][0]["values"]["gain"]) - 1.1) < 1e-6,
           "refused offsets leave the committed value");
+    scheduled.getDynamicObject()->setProperty("offset", 30000);
+    scheduled.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.3,"pan":0.0})"));
+    check(send(scheduled)["ok"], "far-future RPC edit queued");
+    process();
+    check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "shared cancel accepted");
+    state = process();
+    check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].value[0] == 1.1f,
+          "shared RPC cancellation promptly retires a peeked future edit");
+    check(send(scheduled)["ok"], "fresh future edit after cancellation queued");
+    p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    settle([&] { return !p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].value[0] == 1.4f; },
+           "host restore cancels future value work before restoring its registry");
     std::cout << "PASS AFX D1 processor RPC/state/legacy/CLI at " << block << " samples\n";
     return 0;
 }

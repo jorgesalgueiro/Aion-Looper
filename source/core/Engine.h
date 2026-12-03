@@ -333,7 +333,10 @@ public:
     // non-decreasing per producer; the audio applies each at its exact sample.
     bool enqueueAfxValueEdit(AfxValueEdit) noexcept;
     bool popAfxValueResult(AfxValueResult&) noexcept;
-    void cancelAfxValueEdits() noexcept {afxValueCancellation.fetch_add(1,std::memory_order_release);}
+    void cancelAfxValueEdits() noexcept {
+        afxValueCancellation.fetch_add(1,std::memory_order_release);
+        lastAfxValueFrame=0; // A new cancellation epoch may start an earlier schedule.
+    }
     std::uint64_t afxValueRevision() const noexcept {return loops.afxValueRevisionValue();}
     LoopBank::AfxInspection inspectAfxAudioThread() const noexcept {return loops.inspectAfx();}
     // Single message producer/consumer. One outstanding transaction per track,
@@ -579,6 +582,7 @@ private:
     AfxValueEdit pendingAfxValue{}; // Audio owner only.
     bool hasPendingAfxValue=false;
     std::uint64_t lastAfxValueFrame=0; // Message admission monotonicity; reset at prepare.
+    unsigned afxValueOutstanding=0; // Message owner: queued + peeked + unread receipts.
     std::array<std::atomic<std::uint32_t>,LoopBank::trackCount> stutterRevisions{};
     std::array<std::uint32_t,LoopBank::trackCount> seenStutterRevisions{};
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
