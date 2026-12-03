@@ -1952,3 +1952,34 @@ bit-identically over both windows (worst delayed error 1.19e-7 at 64, 0 at 128).
   worst reset 0, worst direct early 1.79e-7, worst delayed 1.19e-7; 894 bounded
   refusals/894 retries. 128 samples - 36 direct (36 early + 16 delayed = 222976),
   20 transition windows / 40960, 5 negative windows / 32640; worst errors 0.
+
+### Verification for the finite/delayed-wet repair (4d82a5c)
+
+Windows Release, final tree: `ctest -R '^full_preset_audio_(64|128)$'` passed
+2/2. Banners report 36 reset-aligned (36 windows / 294912 frames), 36
+direct-adoption (36 early + 16 delayed = 167040 frames at 64, 222976 at 128), 10
+transition counterfactuals (20 windows / 20480 at 64, 40960 at 128), 3 negative
+controls (5 windows / 27968 at 64, 32640 at 128) and 6 selector contracts; worst
+reset 0, worst direct early 1.79e-7 (64) / 0 (128), worst delayed 1.19e-7 (64) /
+0 (128); 894 bounded refusals/894 retries. Isolated `audit-nonfinite`,
+`audit-delay` and `audit-arp` each exit 0 at both blocks.
+
+Native Linux (committed snapshot `4d82a5c` via `tools/SetupWslWorkspace.sh`,
+Release/Ninja): `aion_full_preset_audio_tests` rebuilt; both registered CTest
+cases passed - `full_preset_audio_64` 76.87 s, `full_preset_audio_128` 112.48 s
+(189.36 s total), with the same window/frame/error banners as Windows. The 22
+related full-preset and affected state/owner gates passed 22/22. Isolated Linux
+`audit-nonfinite`/`audit-delay`/`audit-arp` exit 0 with the intended
+`comparisonError=inf rejected=1` and delayed maxError 0.547/0.514.
+
+Focused sanitizers (Linux Debug ASan+UBSan+leak, `build/zigz-asan`, source
+`4d82a5c`): `direct:1:0` at 64, `direct:6:19` at 64 (Delay recipe with the delayed
+window), `direct:13:0` at 128 (Arp recipe), `audit-nonfinite`, `audit-delay`,
+`audit-arp` and `selectors` at 64 each exited 0 with zero
+AddressSanitizer/LeakSanitizer/UBSan and zero "Leaked objects" diagnostics. The
+complete 36-case matrix was not re-run under ASan; the Release Linux run covers it.
+
+Limits: the delayed window length is derived from the native Delay/Arp `time`
+values rather than measured onset detection; reverb/dusk tails remain covered by
+the reset-aligned 8192-frame window; no browser PCM, hardware, DAW, listening,
+Linux GUI or release claim follows.

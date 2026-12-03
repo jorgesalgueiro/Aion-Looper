@@ -5995,3 +5995,56 @@ This repair changes tests/FullPresetAudioTests.cpp, docs/FULL_PRESETS.md and thi
 handoff only. All unrelated dirty/untracked files and private audio remain
 untouched and unstaged; no reset/clean, blanket staging, push, package or version
 bump. Native Linux and focused-sanitizer evidence follows in the record commit.
+
+POST-COMMIT VERIFICATION ADDENDUM - DeepSeek, 2026-12-03
+Repair checkpoint: 4d82a5c (baseline 7c77912 + the retained audit hunk).
+
+WINDOWS RELEASE (final tree 4d82a5c)
+- ctest -R '^full_preset_audio_(64|128)$': 2/2 PASS, 237.10 s
+  (build/fp-finite-ctest.log). Banners: 64 samples - 36 reset (36 windows /
+  294912 frames) + 36 direct (36 early + 16 delayed = 167040 frames) + 10
+  transitions (20 windows / 20480) + 3 negative (5 windows / 27968) + 6 selector
+  contracts; worst reset 0, worst direct early 1.79e-7, worst delayed 1.19e-7.
+  128 samples - 36 direct (36 early + 16 delayed = 222976 frames), 20 transition
+  windows / 40960, 5 negative windows / 32640, worst errors 0.
+- Isolated controls at 64 and 128: audit-nonfinite exit 0 with
+  comparisonError=inf rejected=1; audit-delay exit 0 detecting 0.547 (64) and
+  0.544 (128) after the 0.5->0.75 s reference change; audit-arp exit 0 detecting
+  0.514 (64) and 0.569 (128).
+
+NATIVE LINUX (committed snapshot 4d82a5c via tools/SetupWslWorkspace.sh,
+/home/jorge/projects/Aion-Looper, Release/Ninja)
+- Rebuilt aion_full_preset_audio_tests (2/2 edges).
+- full_preset_audio_64 76.87 s and full_preset_audio_128 112.48 s, 2/2 PASS
+  (189.36 s total). Banners are identical to Windows: same window/frame counts,
+  worst reset 0, worst direct early 1.79e-7 (64)/0 (128), worst delayed
+  1.19e-7 (64)/0 (128), 8 delayed-stage recipes observed, 894 refusals/retries.
+- Related full-preset + affected state/owner gates: 22/22 PASS (processor 64/128,
+  owner, catalog, unchanged-JS catalog, JS controller, CLI 64/128, delay/reverb
+  settings owners, arp owner/bank, joint effects, effects restore, delay state,
+  reverb state, loop-FX transaction at 64/128).
+- Isolated Linux audit-nonfinite/audit-delay/audit-arp exit 0 with the intended
+  diagnostics.
+
+FOCUSED SANITIZERS (Linux Debug ASan+UBSan+leak, build/zigz-asan, 4d82a5c)
+- direct:1:0 @64, direct:6:19 @64 (Delay recipe, delayed window), direct:13:0
+  @128 (Arp recipe), audit-nonfinite @64, audit-delay @64, audit-arp @64 and
+  selectors @64 each exited 0 with zero AddressSanitizer/LeakSanitizer/UBSan and
+  zero "Leaked objects" diagnostics.
+- The full 36-case matrix was not re-run under ASan; the Release Linux run above
+  covers it. No product C++/DSP/owner change, so the Standalone links are
+  unchanged and no Standalone rebuild was implied.
+
+ACTUAL CHANGES
+tests/FullPresetAudioTests.cpp (finite validator applied to reset/direct/
+counterfactual windows, delay/arp-derived delayed-response window with coverage
+and sensitivity controls, scope-correct frame accounting), docs/FULL_PRESETS.md
+(repair + verification sections), this handoff. All unrelated dirty/untracked
+files and private voice.wav/output remain untouched and unstaged. No reset/clean,
+blanket staging, push, package or version bump.
+
+NEXT
+Codex audit of 4d82a5c. Remaining owner-authorized candidates: the wider
+STOP/panic/prepare/tempo lifecycle matrix beyond reused coverage, pending
+full-preset name/state policy, running-app CLI/WebView2 acceptance beyond the
+narrow smoke, and the three Machine decisions if the owner authorizes them.
