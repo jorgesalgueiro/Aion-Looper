@@ -529,3 +529,31 @@ Acceptance still open: Engine AFX requests install at callback start and have no
 sample-offset field or scheduled value-edit path. Existing scalar/sample-loop
 kernel tests do not establish sample-offset command acceptance through Engine.
 Complete that D1 timing requirement before advancing to generated product controls.
+
+
+## Release audit correction — 3 December 2026
+
+This supersedes D1.1's earlier use of EngineView.frame as the RPC scheduling
+anchor. The actual Standalone bridge/CLI smoke reproduced past_deadline for a
+valid future edit after a slow editor had saturated lossy telemetry.
+
+Engine now publishes the next sample frame independently through the lock-free
+afxScheduleAnchor() value at callback completion (and resets it at prepare).
+The afx set request uses that fresh audio-owned anchor plus the validated offset.
+A callback can still advance after this read: such deadline races remain explicit
+failures, without late application or silent clamping. Processor regressions
+cover saturated telemetry at 64/128, and the rebuilt actual Windows Standalone
+passes WebView/CLI import, scheduled edit and shared receipt checks.
+
+Cancellation now retires a peeked future edit without waiting for its deadline;
+the shared cancel/host-restore/destruction paths cancel scheduled values as well
+as installs. New cancellation epochs reset producer schedule ordering so a fresh
+earlier edit can be admitted. Fixed outstanding credits cover queued edits,
+the audio-owned peeked head and unread terminal receipts; capacity cannot be
+refilled at the expense of losing receipts. Pending identity storage is fixed
+before publication and cannot allocate afterward.
+
+D1.1's native timing path is verified for the documented compiled backend.
+Imported values are still session-wide while chain routing is per loop.
+Generated controls, file-picker loading and per-loop control ownership remain
+the next product slice; arbitrary legacy worklet execution remains unsupported.
