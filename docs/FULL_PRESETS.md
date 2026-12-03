@@ -1634,7 +1634,8 @@ Implemented and exercised in this repository:
 Remaining specific work (not claimed complete):
 
 - Three Machine presets need an owner decision; no legacy DSP translation.
-- Linux native build/tests for this slice and Linux GUI/WebView2.
+- Linux GUI/WebView2 only (native Linux builds/tests passed for `151430a` and the
+  connected-audio `7d409af` checkpoint).
 - Running-app CLI `get` against a long-lived user session, physical MIDI/GUI
   hardware, DAW hosts, listening and release packaging.
 - The bounded `.afx` file-defined effect registry/runtime (separate owner
@@ -1734,3 +1735,19 @@ Measured results for this checkpoint (Windows, 8 kHz fixture, targets 0/19):
   ready/audio fact, invalidates the presentation match, changes the target
   rendering and keeps the nonmember isolated; a DEL arriving before commit yields
   a non-ready terminal for its own request and leaves the nonmember unchanged.
+
+Native Linux verification for `7d409af` (committed snapshot mirrored with
+`tools/SetupWslWorkspace.sh`, Release/Ninja): `aion_full_preset_audio_tests`
+passed at 64 and 128, again with 36/36 per block and `maxError = 0`. `ctest -R
+full_preset` passed 10/10 in 174.9 s (`full_preset_audio_64` 41.8 s,
+`full_preset_audio_128` 68.6 s), and the affected state/owner groups passed
+14/14. Linux GUI/WebView2 remains unavailable.
+
+Focused sanitizer coverage for the new fixture (Linux Debug ASan+UBSan+leak,
+`build/zigz-asan`, source `7d409af`): representative recipe-target cases
+`0:0`, `1:0`, `6:0`, `12:0`, `13:0` and `17:19` at 64 and 128 (12 runs) all
+exited 0 with `maxError = 0` and no AddressSanitizer/LeakSanitizer/UBSan
+diagnostics. The complete 36-case matrix was not re-run under ASan: the first
+full attempt did not finish inside the foreground window, and a background WSL
+session did not return its result, so this checkpoint claims the focused subset
+only; the Release Linux run above covers all 36 cases per block.
