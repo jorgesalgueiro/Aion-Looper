@@ -313,6 +313,14 @@ void parseSchema() {
         check(effect.requestedLetter=='Q',"first letter normalized");
         check(contains(effect.notes,std::string("code_has_extra_characters")),"extra code characters noted");
     }
+    // Names remain opaque native strings. The reference's JavaScript `in` and
+    // property lookups reject inherited names (toString/__proto__); D1 control
+    // generation must therefore use Map/own-property access, not bare objects.
+    const auto prototypeNames=parseDefinition(single(
+        "\"name\":\"toString\",\"code\":\"E\",\"processorName\":\"P\","
+        "\"parameters\":[{\"name\":\"__proto__\",\"defaultValue\":0,\"min\":0,\"max\":1,\"step\":1}]"));
+    check(prototypeNames.ok&&prototypeNames.definition.effects.front().id=="toString",
+          "prototype-like names are ordinary native strings, not JavaScript properties");
 }
 void compatibilityContract() {
     const auto legacy=parseDefinition(single(

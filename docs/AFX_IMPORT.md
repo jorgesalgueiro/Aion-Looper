@@ -37,7 +37,10 @@ small synthetic documents in `tests/AfxSchemaReference.cjs`:
   rejected when it is a factory name and is not already a custom effect;
   `parameters == null` becomes `[]`, any other non-array is rejected, and each
   parameter must have a unique non-empty string `name`; a same-name overwrite
-  asks for confirmation unless the bundle path passes `skipPrompt`.
+  asks for confirmation unless the bundle path passes `skipPrompt`. JavaScript
+  property semantics leak into this validation: the `in` checks reject inherited
+  names such as `toString`/`__proto__` as duplicate parameters, and an effect
+  named `toString` is rejected as reserved.
 - Registration computes `code = fxData.code.toUpperCase().charAt(0)`. A single
   conflict prompts for a replacement letter; a bundle conflict silently takes
   the first free letter of `A..Z` or throws `No free effect codes available`.
@@ -144,6 +147,7 @@ unchanged parity:
 | Missing worklet/backend | rejected as invalid format | parses as `no_payload`, plan reports unsupported (kept for diagnostics) |
 | `minValue`/`maxValue` | ignored by the panel (`undefined` attributes) | alias-resolved with provenance; conflicting aliases are a decision |
 | Missing default/range/step | `undefined` values in the UI | retained as absent; decisions, never invented |
+| Prototype-like names (`toString`, `__proto__`) | rejected by JavaScript `in`/property semantics | ordinary opaque strings; generated controls must use `Map`/own-property access |
 | Non-letter code | accepted, first character used | rejected by planning (`invalid_letter`) |
 | Invalid preset/library record | silently filtered/dropped | whole bundle rejected (or reported, for unknown libraries) |
 | Malformed bundle member | earlier members stay registered | no partial candidate/publication |

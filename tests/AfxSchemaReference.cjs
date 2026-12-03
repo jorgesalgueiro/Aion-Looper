@@ -157,8 +157,11 @@ function defaultsOf(paramsText){
         ['missing processor',effect({processorName:''}),/Invalid \.afx file format/],
         ['missing worklet',effect({workletCode:''}),/Invalid \.afx file format/],
         ['reserved name',effect({name:'eq'}),/is reserved/],
+        ['prototype reserved name',effect({name:'toString'}),/is reserved/],
         ['parameters not an array',effect({parameters:'gain'} ),/Invalid effect parameters/],
         ['duplicate parameters',effect({parameters:[{name:'gain',defaultValue:0},{name:'gain',defaultValue:1}]}),/Invalid or duplicate effect parameter/],
+        ['prototype parameter name',effect({parameters:[{name:'toString',defaultValue:0}]}),/Invalid or duplicate effect parameter/],
+        ['proto parameter name',effect({parameters:[{name:'__proto__',defaultValue:0}]}),/Invalid or duplicate effect parameter/],
         ['empty parameter name',effect({parameters:[{name:'',defaultValue:0}]}),/Invalid or duplicate effect parameter/],
         ['numeric parameter name',effect({parameters:[{name:5,defaultValue:0}]}),/Invalid or duplicate effect parameter/]
     ];
