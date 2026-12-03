@@ -13,14 +13,6 @@ const std::vector<std::string>& factoryEffectNames() {
         "arpDelay", "dusk", "harmony", "griz", "zigZ", "eq", "reverb"};
     return names;
 }
-std::string join(const std::vector<std::string>& values) {
-    std::string out;
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (i) out += ',';
-        out += values[i];
-    }
-    return out;
-}
 char upperLetter(char code) noexcept {
     return code >= 'a' && code <= 'z' ? static_cast<char>(code - 'a' + 'A') : code;
 }
