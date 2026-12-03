@@ -80,6 +80,7 @@ private:
     Registry intent{};
     std::uint8_t intentCount = 0;
     std::uint32_t pendingRequest = 0, pendingGeneration = 0;
+    bool pendingCancellation = false;
     std::uint64_t pendingRevision = 0;
     std::uint32_t nextRequest = 1, nextRevision = 1;
     AfxInstallStatus lastStatus = AfxInstallStatus::failed;

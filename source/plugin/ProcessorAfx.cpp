@@ -5,10 +5,18 @@
 // kernel. This file only validates/persists/decodes product-facing input.
 #include "plugin/Processor.h"
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 namespace {
+juce::String afxNumber(float value) {
+    char text[64]{};
+    const auto result = std::to_chars(std::begin(text), std::end(text), value,
+                                    std::chars_format::general, std::numeric_limits<float>::max_digits10);
+    return juce::String::fromUTF8(text, static_cast<int>(result.ptr - text));
+}
 template <std::size_t N>
 juce::String afxText(const std::array<char, N>& value) {
     return juce::String::fromUTF8(value.data(), static_cast<int>(aion::afx::textOf(value).size()));
@@ -270,11 +278,11 @@ void AionProcessor::saveAfx(juce::ValueTree& state) const {
             stored.setProperty("name", juce::String::fromUTF8(
                 parameter.name.data(), static_cast<int>(aion::afx::textOf(parameter.name).size())), nullptr);
             stored.setProperty("label", afxText(parameter.label), nullptr);
-            stored.setProperty("min", juce::String(static_cast<double>(parameter.minimum), 9), nullptr);
-            stored.setProperty("max", juce::String(static_cast<double>(parameter.maximum), 9), nullptr);
-            stored.setProperty("default", juce::String(static_cast<double>(parameter.defaultValue), 9), nullptr);
-            stored.setProperty("step", juce::String(static_cast<double>(parameter.step), 9), nullptr);
-            stored.setProperty("value", juce::String(static_cast<double>(spec->values[p]), 9), nullptr);
+            stored.setProperty("min", afxNumber(parameter.minimum), nullptr);
+            stored.setProperty("max", afxNumber(parameter.maximum), nullptr);
+            stored.setProperty("default", afxNumber(parameter.defaultValue), nullptr);
+            stored.setProperty("step", afxNumber(parameter.step), nullptr);
+            stored.setProperty("value", afxNumber(spec->values[p]), nullptr);
             stored.setProperty("fromFile", parameter.fileLabel ? 1 : 0, nullptr);
             stored.setProperty("stepFromFile", parameter.fileStep ? 1 : 0, nullptr);
             effect.appendChild(stored, nullptr);
@@ -336,7 +344,8 @@ bool AionProcessor::readAfx(const juce::ValueTree& state, AfxRestored& restored)
             ++index;
         }
         for (unsigned earlier = 0; earlier < restored.count; ++earlier)
-            if (restored.specs[earlier].letter == spec.letter) return false;
+            if (restored.specs[earlier].letter == spec.letter ||
+                aion::afx::sameIdentity(restored.specs[earlier], spec)) return false;
         if (!aion::afx::validEffectSpec(spec)) return false;
         restored.specs[restored.count++] = spec;
         restored.letterMask |= aion::afx::letterBit(spec.letter);

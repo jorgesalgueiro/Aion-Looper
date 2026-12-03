@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
         for (unsigned n = 0; n < 4; ++n) state = process();
         return state;
     };
-    for (unsigned corruption = 0; corruption < 9; ++corruption) {
+    for (unsigned corruption = 0; corruption < 17; ++corruption) {
         auto xml = p->getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
         check(xml != nullptr, "saved XML");
         auto* node = xml->getChildByName("AfxRegistry");
@@ -201,6 +201,18 @@ int main(int argc, char** argv) {
             auto* parameter = savedEffect->getChildElement(0);
             parameter->setAttribute("value", 9.0);
         }
+        if (corruption == 9) savedEffect->getChildElement(0)->setAttribute("default", 9.0);
+        if (corruption == 10) savedEffect->getChildElement(0)->setAttribute("step", -0.01);
+        if (corruption == 11) savedEffect->getChildElement(0)->setAttribute("step", 0.0);
+        if (corruption == 12) savedEffect->getChildElement(0)->setAttribute("step", 3.0);
+        if (corruption == 13) {
+            auto* duplicate = new juce::XmlElement(*savedEffect);
+            duplicate->setAttribute("letter", "I");
+            node->addChildElement(duplicate);
+        }
+        if (corruption == 14) savedEffect->setAttribute("id", "eq");
+        if (corruption == 15) savedEffect->setAttribute("name", "delay");
+        if (corruption == 16) savedEffect->setAttribute("name", "");
         state = load(*xml);
         check(static_cast<int>(state["afxCount"]) == 1 &&
                   std::abs(static_cast<double>(state["afx"][0]["values"]["gain"]) - 1.4) < 1e-6 &&
@@ -209,6 +221,22 @@ int main(int argc, char** argv) {
         check(p->inspectAfxAudioThread().count == 1 && p->inspectAfxAudioThread().effects[0].value[0] == 1.4f,
               "malformed registry never reaches audio");
     }
+    // Saving immediately after audio commit must retain even sub-nanounit
+    // controls exactly; fixed decimal places silently round these to zero.
+    auto tiny = juce::JSON::parse(R"({"operation":"afx","action":"set","id":"Gain","values":{"gain":0.0000000001,"pan":0.2}})");
+    check(send(tiny)["ok"], "tiny control edit queued");
+    audio.clear();
+    p->processBlock(audio, midi); // Deliberately leave its receipt unread.
+    juce::MemoryBlock tinySaved;
+    p->getStateInformation(tinySaved);
+    const auto tinyXml = p->getXmlFromBinary(tinySaved.getData(), static_cast<int>(tinySaved.getSize()));
+    check(tinyXml != nullptr, "tiny state serializes");
+    const auto tinyValue = tinyXml->getChildByName("AfxRegistry")->getChildByName("Effect")
+        ->getChildElement(0)->getDoubleAttribute("value");
+    check(static_cast<float>(tinyValue) == 1e-10f,
+          "state preserves the exact float from an unread audio commit");
+    p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    settle([&] { return p->inspectAfxAudioThread().effects[0].value[0] == 1.4f; }, "saved control restored after precision test");
     // A legacy session without the bank loads with no file-defined effects, and
     // its chains are the built-in alphabet only.
     auto legacy = p->getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));

@@ -2,6 +2,7 @@
 #include "core/AfxRegistryOwner.h"
 #include <algorithm>
 #include <cmath>
+#include <new>
 #include <vector>
 namespace aion {
 namespace {
@@ -51,7 +52,7 @@ std::string_view toString(AfxEditStatus status) noexcept {
     }
     return "unknown";
 }
-AfxImportOutcome AfxRegistryOwner::import(std::string_view document, char letter, bool enabled) {
+AfxImportOutcome AfxRegistryOwner::import(std::string_view document, char letter, bool enabled) try {
     AfxImportOutcome outcome;
     if (pendingRequest) {
         outcome.status = AfxEditStatus::busy;
@@ -65,9 +66,21 @@ AfxImportOutcome AfxRegistryOwner::import(std::string_view document, char letter
         return outcome;
     }
     return admit(parsed.definition, letter, enabled);
+} catch (const std::bad_alloc&) {
+    // Admission allocates only in local preparation, before submit transfers a
+    // fixed snapshot. A failed parse/plan/resolve must remain a failed command.
+    AfxImportOutcome outcome;
+    outcome.status = AfxEditStatus::invalid;
+    outcome.detail = "out_of_memory";
+    return outcome;
 }
 AfxImportOutcome AfxRegistryOwner::admit(const afx::Definition& definition, char letter, bool enabled) {
     AfxImportOutcome outcome;
+    if (!definition.libraries.empty()) {
+        outcome.status = AfxEditStatus::unsupported;
+        outcome.detail = "library_payload_not_imported";
+        return outcome;
+    }
     if (definition.effects.empty()) {
         outcome.status = AfxEditStatus::invalid;
         outcome.detail = "no_effects";
@@ -254,9 +267,9 @@ AfxImportOutcome AfxRegistryOwner::replaceAll(const std::array<afx::EffectSpec, 
             return outcome;
         }
         for (unsigned j = 0; j < i; ++j)
-            if (next[j].letter == specs[i].letter) {
+            if (next[j].letter == specs[i].letter || afx::sameIdentity(next[j], specs[i])) {
                 outcome.status = AfxEditStatus::invalid;
-                outcome.detail = "duplicate_letter";
+                outcome.detail = "duplicate_identity_or_letter";
                 return outcome;
             }
         next[i] = specs[i];
@@ -312,6 +325,10 @@ void AfxRegistryOwner::service() noexcept {
         // keep the intent and republish it into the new generation instead of
         // silently dropping an accepted edit.
         pendingRequest = 0;
+        if (pendingCancellation) {
+            intent = committed;
+            intentCount = committedCount;
+        }
         lastStatus = AfxInstallStatus::stale;
         lastFailureReason = "generation_changed";
     }
@@ -319,9 +336,14 @@ void AfxRegistryOwner::service() noexcept {
 }
 void AfxRegistryOwner::cancel() noexcept {
     engine.cancelAfxInstall();
-    pendingRequest = 0;
-    intent = committed;
-    intentCount = committedCount;
+    // Audio may already have installed this intent. Keep its ownership until
+    // the terminal receipt: ready commits the audible fact; cancelled rolls
+    // back. Discarding the request here would also strand Engine's queue slot.
+    pendingCancellation = pendingRequest != 0;
+    if (!pendingRequest) {
+        intent = committed;
+        intentCount = committedCount;
+    }
     lastStatus = AfxInstallStatus::cancelled;
     lastFailureReason = "cancelled";
 }
@@ -339,6 +361,7 @@ bool AfxRegistryOwner::submit() noexcept {
     request.transaction = snapshot.revision;
     if (!engine.enqueueAfxInstall(request)) return false;
     pendingRequest = request.requestId;
+    pendingCancellation = false;
     pendingGeneration = request.generation;
     pendingRevision = snapshot.revision;
     if (++nextRequest == 0) nextRequest = 1;

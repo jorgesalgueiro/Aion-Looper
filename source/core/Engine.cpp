@@ -19,11 +19,14 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     else (void) loops.apply(LoopAction::stopAll, 0);
     loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);preparedRate = rate;
     LoopCommand oldCommand{}; while (loopCommands->pop(oldCommand)) {};
-    // A pending registry install belongs to the retired generation; the message
-    // owner treats a generation change as stale and never waits for its receipt.
+    // Retire unprocessed requests, but retain an already completed receipt.
+    // Its registry survives prepare, so the message owner must still reconcile
+    // that audible fact, including a cancellation after this reconfigure.
     {AfxInstallRequest discard{}; while(afxRequests->pop(discard)){}}
-    {AfxInstallResult discard{}; while(afxResults->pop(discard)){}}
-    afxOutstandingRequest=0;
+    {AfxInstallResult completed{};
+     if(afxResults->pop(completed)&&completed.requestId==afxOutstandingRequest)
+         (void)afxResults->push(completed);
+     else afxOutstandingRequest=0;}
     admittedAfxLetterMask.store(loops.afxLetterMaskValue(),std::memory_order_release);
     hasPendingLoop = false; lastRequestId = 0; rejected = false;
     transport={};

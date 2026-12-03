@@ -42,6 +42,19 @@ constexpr Domain stereoGainDomains[] = {
     {"gain", stereoGainMinimum, stereoGainMaximum, stereoGainStep},
     {"pan", stereoPanMinimum, stereoPanMaximum, stereoPanStep}};
 bool finite(float value) { return std::isfinite(value); }
+template <std::size_t N>
+bool validText(const std::array<char, N>& value, bool required) noexcept {
+    const auto text = textOf(value);
+    if (text.size() == N || (required && text.empty())) return false;
+    for (unsigned char byte : text) if (byte < 0x20 || byte == 0x7F) return false;
+    return true;
+}
+bool reservedIdentity(std::string_view text) noexcept {
+    constexpr std::string_view names[] = {"compressor", "delay", "distortion", "fuzz", "overdrive",
+        "machineReverb", "arpDelay", "dusk", "harmony", "griz", "zigZ", "eq", "reverb"};
+    for (auto name : names) if (text == name) return true;
+    return false;
+}
 bool insideBackend(const AudioEffect& effect) noexcept {
     if (effect.backend != Backend::stereoGain) return false;
     if (effect.parameterCount != StereoGainKernel::parameterCount) return false;
@@ -196,7 +209,7 @@ Resolution resolveEffect(const EffectCandidate& candidate, char letter, bool ena
             spec.step = static_cast<float>(step);
             spec.fileStep = true;
         } else {
-            spec.step = domain.step;
+            spec.step = std::min(domain.step, spec.maximum - spec.minimum);
         }
         effect.values[index] = spec.defaultValue;
     }
@@ -228,7 +241,17 @@ bool validEffectSpec(const EffectSpec& effect) noexcept {
     }
     if (effect.version != backendVersion(effect.backend)) return false;
     if (effect.instance == 0) return false;
-    if (effect.id[0] == 0) return false;
+    if (!validText(effect.id, true) || !validText(effect.displayName, true) || !validText(effect.color, false)) return false;
+    if (reservedIdentity(textOf(effect.id)) || reservedIdentity(textOf(effect.displayName))) return false;
+    for (unsigned i = 0; i < parameterCapacity; ++i) {
+        const auto& parameter = effect.parameters[i];
+        if (!validText(parameter.name, true) || !validText(parameter.label, false)) return false;
+        if (textOf(parameter.name) != stereoGainDomains[i].name) return false;
+        if (!finite(parameter.defaultValue) || parameter.defaultValue < parameter.minimum ||
+            parameter.defaultValue > parameter.maximum) return false;
+        if (!finite(parameter.step) || !(parameter.step > 0) ||
+            parameter.step > parameter.maximum - parameter.minimum) return false;
+    }
     if (effect.letter && signalChainCodes.find(effect.letter) != std::string_view::npos) return false;
     if (effect.letter && (effect.letter < 'A' || effect.letter > 'Z')) return false;
     return insideBackend(audio);

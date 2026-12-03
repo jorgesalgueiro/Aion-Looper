@@ -22,6 +22,7 @@
 namespace {
 thread_local bool watchingAudio = false;
 thread_local unsigned audioHeap = 0;
+thread_local int failAllocationAfter = -1;
 std::atomic<unsigned> audioHeapTotal{0};
 void check(bool condition, const std::string& why) {
     if (condition) return;
@@ -30,6 +31,8 @@ void check(bool condition, const std::string& why) {
 }
 }
 void* operator new(std::size_t n) {
+    if (failAllocationAfter == 0) { failAllocationAfter = -1; throw std::bad_alloc(); }
+    if (failAllocationAfter > 0) --failAllocationAfter;
     if (watchingAudio) {
         ++audioHeap;
         audioHeapTotal.fetch_add(1);
@@ -693,6 +696,28 @@ void ownerContract() {
     check(owner.letterMask() == afx::letterBit('E'), "assigned letter is published");
     check(engine->inspectAfxAudioThread().count == 1, "audio owner holds the prepared effect");
     check(engine->admittedAfxLetters() == afx::letterBit('E'), "chain admission mask follows the commit");
+    // Cancel after audio has committed but before the message owner consumes its
+    // receipt. That receipt must still reconcile the audible and saved registry.
+    check(owner.setValues("Gain", {0.6f, 0.1f}, true).status == AfxEditStatus::queued,
+          "late-cancel edit queued");
+    pump();
+    owner.cancel();
+    owner.service();
+    check(owner.find("Gain")->values == engine->inspectAfxAudioThread().effects[0].value,
+          "late cancellation retains the committed audio receipt");
+    check(owner.setValues("Gain", {0.8f, 0.2f}, true).status == AfxEditStatus::queued,
+          "early-cancel edit queued");
+    owner.cancel();
+    pump();
+    owner.service();
+    check(!owner.pending() && owner.find("Gain")->values == engine->inspectAfxAudioThread().effects[0].value,
+          "early cancellation drains its terminal receipt without divergence");
+    const auto bundled = "{\"type\":\"ascii_looper_bundle\",\"customEffects\":{\"x\":"+
+        stereoGainDocument("Library Member", "I")+"},\"fxChainPresets\":{\"Custom\":\"EI\"}}";
+    const auto libraryImport = owner.import(bundled);
+    check(libraryImport.status == AfxEditStatus::unsupported && libraryImport.detail == "library_payload_not_imported",
+          "bundle library cannot be silently discarded by a successful import");
+    check(!owner.pending() && owner.count() == 1, "unsupported bundle never publishes a subset");
     // A value edit keeps identity/letter and only ramps the prepared kernel.
     const auto instanceBefore = owner.find("Gain")->instance;
     const auto edited = owner.setValues("Gain", {1.4f, 0.25f}, true);
@@ -751,6 +776,35 @@ void ownerContract() {
     }
     check(owner.find("Gain")->values[0] == 1.1f, "a reconfigure republishes the accepted intent");
     check(engine->inspectAfxAudioThread().count == afx::effectCapacity, "audio registry follows the republished intent");
+    check(owner.setValues("Gain", {0.4f, 0.15f}, true).status == AfxEditStatus::queued,
+          "edit before completed-receipt reconfigure queued");
+    pump();
+    engine->prepare(48000, 16384);
+    owner.cancel();
+    owner.service();
+    check(owner.find("Gain")->values == engine->inspectAfxAudioThread().effects[0].value,
+          "reconfigure preserves a completed receipt even when cancellation follows");
+    const auto oomDocument = stereoGainDocument("Gain", "E", 0.9, 0.0, 2.0, 0.1, -1.0, 1.0);
+    bool recovered = false;
+    unsigned failed = 0;
+    for (int failurePoint = 0; failurePoint < 512; ++failurePoint) {
+        AfxImportOutcome result;
+        bool threw = false;
+        failAllocationAfter = failurePoint;
+        try { result = owner.import(oomDocument); }
+        catch (const std::bad_alloc&) { threw = true; }
+        failAllocationAfter = -1;
+        check(!threw, "preparation OOM must return a failure instead of escaping the command owner");
+        if (result.status == AfxEditStatus::queued) { settle(owner); recovered = true; break; }
+        check(result.status == AfxEditStatus::invalid && result.detail == "out_of_memory",
+              "forced preparation failure reports OOM");
+        check(!owner.pending() && owner.find("Gain")->values[0] == 0.4f &&
+                  engine->inspectAfxAudioThread().effects[0].value[0] == 0.4f,
+              "each failed preparation preserves complete audible and committed state");
+        ++failed;
+    }
+    check(recovered && failed > 10 && owner.find("Gain")->values[0] == 0.9f,
+          "exhaustive import allocation failure sweep recovers with a fresh transaction");
 }
 
 // -------------------------------------------------------------- sections  ---
