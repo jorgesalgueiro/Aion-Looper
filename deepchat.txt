@@ -6571,3 +6571,30 @@ ADDITIONAL EVIDENCE SINCE THE PREVIOUS ENTRY
   d952304, 18a9b93. No push. Owner dirty files remain unstaged; D0 remains a
   prerequisite, not completed .afx support. Codex audit and the D1 backend
   decision are the next steps.
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-03
+Source checkpoints: bb8bd4d (final implementation), c6080c9, 79cc4c1,
+d952304, 18a9b93, ce754fe. Local only; not pushed.
+Status: AFX D0 FINAL - STOPPED FOR CODEX AUDIT
+
+IDENTITY SEPARATION ADDENDUM
+- The model now carries a stable effect identity and a display name separately
+  from the assignable chain letter. A file may declare an optional id (native
+  extension); legacy/reference files without one derive identity from name and
+  record identity_derived_from_name rather than implying a permanent rule.
+- Planning reserves factory identities and also rejects a display name that
+  equals a factory identity (reserved_display_name). A declared id with a new
+  display name replaces the same effect instead of duplicating it, and keeps its
+  requested letter when free. Native tests cover declared/derived identity,
+  rename replacement, duplicate declared identities and reserved display names.
+- Windows Release at bb8bd4d: 2/2 PASS (build/afx-d0-windows-build.log,
+  build/afx-d0-windows-ctest.log). WSL committed snapshot bb8bd4d: 2/2 PASS
+  (build/afx-d0-linux-build.log, build/afx-d0-linux-ctest.log).
+- No assertion or tolerance was changed. Cumulative local commits: c6080c9,
+  79cc4c1, d952304, 18a9b93, ce754fe, bb8bd4d. No push. Owner dirty files
+  remain unstaged. D0 is a prerequisite, not completed .afx support. Next:
+  Codex audit, then the D1 backend decision (recommended fixed native kernel
+  catalog with aion.afx.stereo-gain.v1 as the smallest stereo proof).
