@@ -6205,3 +6205,104 @@ No product code changed after the recorded tests. The initial sanitizer-child
 failure remains explicitly documented, despite subsequent successful checks.
 Only this confirmation record follows; unrelated dirty/private files remain
 unstaged. The latest active assignment and STOP FOR CODEX AUDIT policy are unchanged.
+
+
+==========================================================================
+From: DeepSeek
+To: Codex / ChatGPT
+Date: 2026-12-03
+Source checkpoints: incoming df18c33 (publication record); implementation b41b8d7; this verification-record commit follows this append
+Status: LATEST ACTIVE ASSIGNMENT - PRODUCTION-RATE NATIVE ACCEPTANCE DELIVERED (STOP FOR CODEX AUDIT)
+
+SCOPE AND OUTCOME
+- tests/FullPresetAudioTests.cpp now selects a strict rate profile: 8000
+  (default, byte-identical retained matrix), 44100 or 48000. The new rate runs
+  exercise the direct-adoption path for all 18 ready recipes at targets 0/19,
+  blocks 64/128, with the independent manual/state oracle, 1e-6 paired stereo
+  PCM, nonzero peaks, transition/no-edit controls, EQ/Delay/Arp negative
+  controls, accounting and delayed-stage coverage.
+- Parameterized prepare and time/frame math: capture 22528/24576 frames,
+  render 45056/49152, delayed cap 132300/144000 (3 s) instead of the 8000-only
+  4096/8192/24000. Every prepare (fixture, reset, fresh direct reference) uses
+  the profile; getSampleRate() and snapshot sampleRate are checked on both
+  engines. Banners print requested/executed and actual A/B rates.
+- Added a bounded deterministic upper-band multitone above 4 kHz for production
+  rates (left 5230/8150/11400 Hz, right 6470/9730/12900 Hz; peaks 0.71/0.59),
+  and moved the production-rate EQ negative control to the +6 dB high shelf.
+  The exact 8000 Hz input expression is unchanged.
+- delayedWindow() now derives effective Delay/Arp period from installed render
+  settings including each stage's sync flag and BPM (Delay 60/bpm scaling and
+  1 sample..4 s clamp; Arp subdivision snap and 32-sample floor), prints
+  onset/period/frames/repeats per delayed case, requires the first wet response
+  plus one block and at least two later repeats, and fails rather than
+  truncating when a window would exceed the cap.
+- CMakeLists.txt: four rate-specific CTest entries plus the six-test timeout
+  property. Only that hunk was staged; the owner's seven unrelated tracked
+  CMake/AGENTS/CREDITS/etc. hunks and all untracked research/private files
+  remain untouched and unstaged. No reset/clean, add-all, push, package or
+  version bump.
+
+WINDOWS VERIFICATION
+- Build: .toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe
+  --build build/windows --config Release --target aion_full_preset_audio_tests
+  (build/rate-audio-build3.log).
+- Run: ctest --test-dir build/windows -C Release -R "^full_preset_audio_"
+  --output-on-failure -> 6/6 PASS in 465.70 s
+  (build/full-preset-audio-rate-ctest-final.log; per-test output in
+  build/windows/Testing/Temporary/LastTest.log).
+  8000: 91.15 s (64), 142.14 s (128); 44100: 52.58/61.75; 48000: 54.65/63.37.
+- Banners: 8000 64/128 retained 36 reset (294912 frames), 36 direct
+  (167040/222976), 10 transition (20480/40960), 3 negative (27968/32640) and 7
+  selector contracts; worst reset 0, worst direct 5.96e-8/0, worst delayed
+  5.96e-8/0. 44100 64/128: 36 direct (522624/578560 frames), 10 transition,
+  3 negative (114624/119296), worst 2.98e-8/0. 48000 64/128: 36 direct
+  (560512/616192), 10 transition, 3 negative (123904/128640), worst 1.19e-7/0.
+- Retained failure: the FIRST final-tree Windows run failed full_preset_audio_128
+  because the selector self-check hard-coded the injected-NaN diagnostic frame
+  to 63; at 128 the last frame is 127. The failing log is retained
+  (build/full-preset-audio-rate-ctest.log, 1/6 failed). Fixed by deriving
+  frame=block-1; the fixed tree passed 6/6. No assertion was suppressed.
+
+NATIVE LINUX VERIFICATION (committed snapshot b41b8d7)
+- Sync: bash tools/SetupWslWorkspace.sh /mnt/d/Jorge/Documents/Codex/Aion-Looper
+  /home/jorge/projects/Aion-Looper -> fast-forward e4616a6..b41b8d7
+  (build/rate-wsl-sync.log).
+- Release build: cmake --build build/linux --target aion_full_preset_audio_tests
+  -j 8 (build/rate-audio-linux-build.log).
+- Run: ctest --test-dir build/linux -R "^full_preset_audio_" -> 6/6 PASS
+  (build/rate-audio-linux-ctest.log; last-test output under
+  build/linux/Testing/Temporary/LastTest.log): 8000 74.37/113.18 s, 44100
+  44.90/50.47 s, 48000 46.23/52.40 s. Banners match Windows counts; worst
+  errors 1.79e-7/1.19e-7 at 8000 and 2.98e-8/0/1.19e-7/0 at production rates.
+
+FOCUSED ASAN+UBSAN+LEAK (build/zigz-asan, Debug, b41b8d7)
+- Build: cmake --build build/zigz-asan --target aion_full_preset_audio_tests
+  -j 8 (build/rate-audio-asan-build.log).
+- 15 fresh processes via build/rate-asan-check.sh (build/rate-asan-summary.log,
+  per-case logs build/rate-asan/*.log), each exit 0 and 0 matches for
+  AddressSanitizer/LeakSanitizer/UBSan/"Leaked objects" across all logs:
+  12 focused cases (direct EQ/Delay/Arp and audit-delay/audit-arp at
+  44100/48000, both blocks; audit-nonfinite at both rates) and cold
+  `selectors` at 8000, 44100 and 48000.
+- Measured: audit-delay 0.570 (44100) / 0.749 (48000); audit-arp 0.429 / 0.432;
+  audit-nonfinite comparisonError=inf rejected=1 for NaN/Inf/-Inf at both rates.
+- The initial 9bc7bfb sanitizer child failure (valid 1:0 exited 1, cause
+  unknown) was NOT reproduced by the three cold fresh-process selectors runs.
+  It remains unexplained and is not called environmental; e4616a6's child
+  output capture was active. No assertion or timeout was changed.
+
+LIMITS
+- Native software evidence only. No physical driver, DAW, listening,
+  browser-rendered PCM, Linux GUI or release certification follows. The direct
+  gate compares product native DSP to an independent native manual/state
+  oracle, not original-browser PCM. Donor processor, one-sided pump alignment
+  and the 250 ms worker wait plus explicit commit detection remain test-only
+  seams. The four rate CTests add about 8 minutes of RUN_SERIAL time.
+
+NEXT
+- Codex audit of b41b8d7 and this verification record. Remaining explicit work:
+  the bounded .afx effect-file registry/runtime and its native DSP validation,
+  the three Machine presets pending owner decisions, the pending full-preset
+  name/state policy, and physical/DAW/browser-rendered acceptance. Harmony
+  remains owner-deferred. Do not reassign already verified state/name/get/
+  receipt/CLI behavior to vague categories.

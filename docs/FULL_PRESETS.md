@@ -2005,3 +2005,111 @@ The existing NaN/Infinity metric controls and delayed wet-path controls remain.
 Connected audio coverage remains an 8000 Hz fixture. Production-rate native
 comparisons at 44100/48000 Hz are the next explicit verification slice; this
 note makes no device, listening, browser-PCM, or release claim.
+
+
+## D2b3 production-rate native acceptance (44100/48000) - 3 December 2026
+
+The connected FULL PRESET audio fixture previously ran only at 8000 Hz. This
+slice adds explicit production-rate native software evidence at 44100 and
+48000 Hz for the direct-adoption path, while retaining the 8000 Hz matrix.
+
+### Rate profiles and fixture parameterization
+
+- `tests/FullPresetAudioTests.cpp` now selects one of three strict profiles:
+  8000 (default, byte-identical to the retained matrix), 44100 and 48000. The
+  arguments are `<64|128> [selector] [8000|44100|48000]`; an unknown rate, block
+  or selector exits 2 before any case runs.
+- Capture/render/cap durations stay in seconds and are block-aligned:
+  8000 = 4096/8192/24000 frames (0.512/1.024/3.000 s); 44100 =
+  22528/45056/132300; 48000 = 24576/49152/144000. The 3 s delayed cap replaces
+  the fixed 24000-frame cap only for production rates, so 0.65 s Delay coverage
+  is not silently truncated to 0.5 s; a window that would exceed the cap fails
+  instead of being clamped.
+- Every prepare (fixture, reset path, fresh direct reference) uses the profile
+  rate, and the test checks both `getSampleRate()` and the published snapshot
+  `sampleRate` on both engines. The banner prints requested/executed rate, the
+  measured actual A/B rates, capture/render/cap frames and the input mode.
+
+### Input and upper-band sensitivity
+
+- The 8000 Hz fixture keeps the original two-tone-per-channel expression
+  unchanged (operation order included).
+- 44100/48000 add a deterministic multitone upper band above 4 kHz: left
+  5230/8150/11400 Hz at 0.14/0.10/0.07 and right 6470/9730/12900 Hz at
+  0.12/0.09/0.06, all below Nyquist. Worst-case source peaks are 0.71/0.59.
+- The production-rate EQ negative control moves the high shelf +6 dB (8000 Hz
+  keeps its original p1 gain control), so the sensitivity check exercises real
+  upper-band content rather than a low band the fixture never generated.
+
+### Effective delayed timing and predeclared coverage
+
+- `delayedWindow()` derives each stage's period from the installed render
+  settings: Delay `time*(sync?60/bpm:1)` clamped to the native 1 sample..4 s
+  read position; Arp synced time snapped to the product's {.166,.25,.333,.5,
+  .666,.75,1,1.333,1.5,2} subdivision table and scaled by 60/bpm, floored at 32
+  samples. BPM is the fixture's 97.5 (validated from the snapshot) and each
+  recipe's own sync flags are used.
+- The window is 3 periods + 2048 frames, capped at 3 s. Each delayed case prints
+  `AUDIT delayed probe ... onsetMs/periodMs/frames/repeats` and requires the
+  collected window to reach the first wet response of the reference timing plus
+  one block and to contain at least two subsequent repeats.
+- Negative Delay (0.5 -> 0.75 s) and Arp-time (+0.25 s) references must still be
+  rejected at both new rates and blocks. Measured delayed errors in the positive
+  matrix were 2.98e-8/0 at 44100 and 1.19e-7/0 at 48000.
+
+### Matrix and verification
+
+- New CTest entries `full_preset_audio_44100_64/128` and
+  `full_preset_audio_48000_64/128` run `direct` at the requested rate: all 18
+  ready recipes x targets 0/19 (36 recipe-target cases per block) plus the EQ,
+  Delay and Arp negative controls, transition/no-edit windows, accounting and
+  delayed-stage coverage. The retained `full_preset_audio_64/128` remain the
+  full reset-aligned matrix at 8000 Hz.
+- Windows Release (`build/windows`,
+  `ctest -C Release -R '^full_preset_audio_'`) passed 6/6 in 465.70 s: 8000
+  91.15/142.14 s, 44100 52.58/61.75 s, 48000 54.65/63.37 s.
+  - 8000 64/128: 36 reset (294912 frames), 36 direct (167040/222976), 10
+    transition (20480/40960), 3 negative (27968/32640), 7 selector contracts;
+    worst reset 0, worst direct 5.96e-8 / 0, worst delayed 5.96e-8 / 0.
+  - 44100 64/128: 36 direct (522624/578560 frames: 36 early + 16 delayed), 10
+    transition (20480/40960), 3 negative (114624/119296); worst 2.98e-8 / 0.
+  - 48000 64/128: 36 direct (560512/616192 frames), 10 transition
+    (20480/40960), 3 negative (123904/128640); worst 1.19e-7 / 0.
+- Native Linux Release (committed snapshot `b41b8d7`, `build/linux`,
+  Release/Ninja) passed the same 6/6: 74.37/113.18 s at 8000, 44.90/50.47 s at
+  44100, 46.23/52.40 s at 48000; identical banners, worst errors 1.79e-7 /
+  1.19e-7 at 8000 and 2.98e-8 / 0 / 1.19e-7 / 0 at the production rates.
+- Focused ASan+UBSan+leak (`build/zigz-asan`, Debug) at `b41b8d7`: 12 focused
+  cases (direct EQ/Delay/Arp and audit-delay/audit-arp at 44100/48000, both
+  blocks, plus audit-nonfinite at both rates) and three cold/fresh-process
+  `selectors` runs (8000/44100/48000) each exited 0 with zero
+  AddressSanitizer/LeakSanitizer/UBSan/"Leaked objects" lines (0 matches across
+  the 15 logs). `audit-delay`/`audit-arp` measured 0.570/0.429 at 44100 and
+  0.749/0.432 at 48000; `audit-nonfinite` reported
+  `comparisonError=inf rejected=1` for NaN/Inf/-Inf at both rates.
+
+### Retained failure evidence
+
+- The first final-tree Windows run of `full_preset_audio_128` failed at the
+  selector self-check: the injected NaN is the last frame of the current block
+  (127 at 128), but the expected diagnostic was hard-coded to 63. The 128 case
+  therefore rejected the correct diagnostic. The check now derives
+  `frame=block-1`; the failing log is retained at
+  `build/full-preset-audio-rate-ctest.log`, and the fixed tree passed 6/6.
+- The previously reported first ASan `selectors` child failure at `9bc7bfb`
+  (valid `1:0` child exited 1, unknown cause) was not reproduced by the three
+  cold fresh-process `selectors` runs above. It remains unexplained and is not
+  relabeled environmental; the captured child-output path added at `e4616a6`
+  was active.
+
+### Limits
+
+This is native software evidence only: no physical driver, DAW, listening,
+browser-rendered PCM or Linux GUI acceptance. The direct gate compares the
+product's installed DSP against an independent native manual/state oracle, not
+original-browser PCM. The donor processor, one-sided pump alignment and 250 ms
+worker wait followed by explicit commit detection remain test-only seams. The
+three Machine presets remain unavailable pending owner decisions, Harmony
+remains deferred, and the bounded `.afx` registry/runtime remains subsequent
+work. No product DSP, effect pool, state schema, UI, preset catalog or owner
+behavior changed.
