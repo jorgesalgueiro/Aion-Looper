@@ -593,6 +593,23 @@ void engineCommandPath(unsigned block) {
               replacementResult.status == AfxInstallStatus::ready,
           "replacement acknowledged");
     check(error <= 1e-6, "replacement keeps the ramp continuous and lands on the new values");
+    // Panic and clear are track/source operations. The file-defined registry is
+    // session metadata: it must survive them unchanged, and it is only retired
+    // by an explicit cancel or a generation change (documented in AFX_IMPORT.md).
+    const auto beforePanic = wet.engine->inspectAfxAudioThread();
+    check(wet.engine->enqueueLoop({LoopAction::stopAll, 0, 20, wet.engine->generation()}), "panic admitted");
+    dry.pump();
+    wet.pump();
+    const auto afterPanic = wet.engine->inspectAfxAudioThread();
+    check(afterPanic.count == beforePanic.count && afterPanic.revision == beforePanic.revision &&
+              afterPanic.effects[0].value == beforePanic.effects[0].value,
+          "panic preserves the file-defined registry and its values");
+    check(wet.engine->enqueueLoop({LoopAction::clearAll, 0, 21, wet.engine->generation()}), "DEL ALL admitted");
+    dry.pump();
+    wet.pump();
+    const auto afterClear = wet.engine->inspectAfxAudioThread();
+    check(afterClear.count == beforePanic.count && afterClear.revision == beforePanic.revision,
+          "DEL ALL preserves the file-defined registry");
     // Cancellation retires an unacknowledged install and keeps audio unchanged.
     const auto before = wet.engine->inspectAfxAudioThread();
     AfxInstallRequest cancelled{};
