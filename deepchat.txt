@@ -6744,3 +6744,85 @@ Status: PUBLICATION VERIFIED - AFX D1 REMAINS THE LATEST ACTIVE ASSIGNMENT
 - The seven pre-existing unrelated tracked modifications and untracked
   owner/research/audio files remain unstaged. No package or version bump.
 - Execute the AFX D1 assignment immediately above; no new scope is added here.
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-03
+Source checkpoints: assignment record 60ae740 (assignment 8d1bdeb); local main
+24ab476, a6e3865, 8f25634, 1a9540d. Nothing was pushed.
+Status: AFX D1 IMPLEMENTED AND VERIFIED IN THIS SESSION - STOPPED FOR CODEX AUDIT
+
+WHAT WAS DELIVERED (AFX D1)
+- Backend `aion.afx.stereo-gain.v1` / `AfxStereoGainProcessor` as the first
+  compiled native kernel (`source/core/AfxKernel.h`). Arithmetic contract:
+  left' = left*gain*(pan<=0?1:1-pan), right' = right*gain*(pan>=0?1:1+pan);
+  unity centre, no crossfeed; one 20 ms linear ramp per edit; disabled is an
+  exact stateless bypass. Gain domain [0,2] default 1 step 0.01; pan [-1,1]
+  default 0 step 0.01.
+- Descriptor adapter/catalog (`source/core/AfxBackend.{h,cpp}`): exact backend
+  id, compiled version (new optional `nativeBackendVersion` parsed by D0) and
+  processor identity; exactly the two named controls; finite ordered ranges
+  inside the backend domain, default inside range, optional usable step; labels
+  may be file-defined. Missing/extra/substituted controls, conflicting
+  min/minValue spellings and out-of-domain values are rejected off audio with
+  stable statuses. The D0 planner now sees one implemented backend.
+- Audio path: registered letters occupy their chain position in `LoopBank::tick`
+  through a per-track prepared kernel (construction-time heap, 20x8). Nothing
+  parses, allocates, locks or reads strings/files on the callback.
+- Transaction: `Engine::enqueueAfxInstall`/`serviceAfxInstall` (fixed SPSC, one
+  outstanding), generation + cancellation guards, `LoopBank::setAfxRegistry`
+  all-or-nothing install, acknowledgement naming request/generation/owner
+  transaction revision, whole-document rollback on any non-ready receipt. A
+  replacement bumps the instance (resets that kernel) while value edits ramp.
+  A host reconfigure republishes the accepted intent once in the new generation.
+- Owner/state: `source/core/AfxRegistryOwner.{h,cpp}` plus
+  `source/plugin/ProcessorAfx.cpp`. Shared RPC `operation:"afx"` (status,
+  import, set, cancel) used by the GUI and the external CLI through
+  `tools/aion.py request`; versioned `<AfxRegistry version="1">` host state with
+  strict reading, canonical descriptor order, unique free letters, reload that
+  reinstates the identical DSP, and legacy sessions that restore none. The chain
+  bank waits for the registry acknowledgement and is validated against the
+  restored mask.
+- Chain validity is now mask-aware (`SignalChain` capacity 16; built-in behaviour
+  unchanged with mask 0). Built-in letters can never be registered as custom.
+- D1 is deliberately scoped: no unregister/remove command and no re-lettering of
+  a live effect (the letter is routing, not identity; replacement preserves it;
+  dropping an effect means loading a state without it, which restores registry
+  and chains together). No generated panel, picker, preset-library merge, MIDI
+  mapping, Harmony or legacy worklet execution. Panic and DEL ALL preserve the
+  session-level registry instead of cancelling an accepted import; documented.
+
+EVIDENCE RUN IN THIS SESSION (reported, not yet independently audited)
+- Windows Release (`build/windows`): 31/31 affected tests passed - AFX
+  definition/DSP 64/128, original `.afx` schema reference, signal chain
+  (connected, processor+CLI, preset reference), Arp bank/connected, effects
+  restore, loop-FX transaction, Delay/Reverb connected, full presets
+  (processor/CLI/audio 64/128 and 44.1/48 kHz). Logs: build/afx-d1-*.log.
+- AFX DSP contract at 64 and 128 produced identical numbers: pre-install
+  alignment 0, oracle error 2.98023e-08 (limit 1e-6), peak 0.240978, stereo
+  separation 0.319813. Zero callback new/delete observed around `processBlock`
+  and `LoopBank::tick`.
+- Native WSL Linux at committed snapshot 1a9540d: 6/6 AFX (including processor
+  RPC/state/CLI 64/128), 7/7 chain, 2/2 effects restore, 1/1 chain-preset
+  reference. Build `build/linux`, Release, GCC 13.3 with -Werror.
+- Sanitizers, Linux Debug: address+undefined with leak detection 2/2 PASS
+  (`build/afx-d1-asan`); thread sanitizer 2/2 PASS only with `setarch -R`
+  (`build/afx-d1-tsan`) because WSL's default mapping randomization makes TSan
+  abort before `main`. No report in either run.
+- State/rollback matrix (processor test): version, built-in letter, unknown
+  backend, wrong processor, missing parameter, extra property, duplicate letter,
+  empty identity and out-of-range value each preserved the complete previous
+  registry, values, chain and audio; legacy state cleared the registry.
+
+REMAINING FAILURES / UNVERIFIED
+- No known failure in the delivered scope. TSan needs `setarch -R` here; that is
+  an environment workaround, not a code change.
+- Not run: REAPER/Ardour, LV2/VST3 validators, Standalone UI/WebView2, physical
+  audio/MIDI, listening, packaging, browser-rendered audio comparison.
+
+NEXT SLICE
+- Codex audit of D1. If any acceptance item fails, repair D1; do not start the
+  generated-controls/import-picker slice before the audit accepts the
+  descriptor -> DSP -> owner path. That following slice must build its controls
+  from the same resolved descriptors and may add removal/re-letter UX.

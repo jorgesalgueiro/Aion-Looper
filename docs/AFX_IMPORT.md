@@ -51,7 +51,7 @@ Fixed capacities and storage:
 |---|---|---|
 | registered file-defined effects | 8 | `afx::effectCapacity` |
 | controls per backend (stereo gain) | 2 (`gain`, `pan`) | `afx::parameterCapacity` |
-| identity / label / backend id | 64 bytes each | `Display D0 limits` |
+| identity / label / backend id | 64 bytes each | D0 limits table |
 | chain letters | 16 per chain (13 built-in + custom) | `SignalChain::capacity` |
 | install request/result queues | 2 entries each, POD | Engine construction heap |
 | per-track kernels | 20 tracks x 8 slots, construction heap | `LoopBank::afxKernels` |
@@ -103,8 +103,11 @@ exactly on the target after `round(rate * 0.02)` samples. The output is therefor
 independent of block partition (verified at 64 and 128 and at 44.1/48/96 kHz
 against an independent scalar oracle at `1e-6`). `enabled = false` is an exact,
 stateless bypass (bit-identical to the un-effected signal). The letter occupies
-its chain position: `QE` is EQ (default disabled) then the imported gain, and a
-chain letter with no registered effect stays the historical pass-through.
+its chain position: `QE` is EQ (default disabled) then the imported gain. The
+chain RPC normalizes with the committed letter mask, so an unregistered letter is
+dropped exactly like the original ignored non-catalog characters, and a chain
+enqueued directly with such a letter is refused by the mask check; a failed
+import can never leave a dangling route, and the built-in alphabet is unchanged.
 
 ### Transaction, ownership and state
 
@@ -145,6 +148,33 @@ chain letter with no registered effect stays the historical pass-through.
   "afx"})` is the shared GUI/CLI command; the picker is a later slice.
 - No physical-driver, DAW, browser-rendered or listening acceptance follows from
   the native tests.
+
+### D1 verification (this session, 3 December 2026)
+
+Windows, Release, Visual Studio 17 2022 (`build/windows`):
+
+| Check | Result |
+|---|---|
+| `aion_afx_definition_tests` (D0 retained), `aion_afx_dsp_tests 64`, `aion_afx_dsp_tests 128` | PASS |
+| `original_afx_schema_contract` (unchanged-JS loader/panel oracle) | PASS |
+| affected set: `afx`, signal chain (+CLI/reference), Arp bank/connected, effects restore, loop-FX transaction, Delay/Reverb connected, full presets (processor/CLI/audio 64/128, 44.1/48 kHz) | 31/31 PASS |
+| AFX DSP contract numbers (both block sizes) | pre-install alignment `0`; oracle error `2.98023e-08` (limit `1e-6`); peak `0.240978`; stereo separation `0.319813` |
+| callback allocation | zero `operator new/delete` observed around `processBlock` and `LoopBank::tick` |
+| processor RPC/state/legacy/CLI (`native_afx_processor_64/128`) | PASS |
+
+Native WSL Linux, committed snapshot `1a9540d` (`/home/jorge/projects/Aion-Looper`):
+
+- 6/6 AFX: definition, DSP 64/128, original schema reference, processor 64/128
+  (including the external CLI import/refusal/routing test).
+- 7/7 chain (connected + processor/CLI + preset reference), 2/2 effects restore.
+- Sanitizers, GNU 13.3 Debug: address+undefined with leak detection 2/2 PASS;
+  thread sanitizer 2/2 PASS (run with `setarch -R` because WSL's default address
+  randomization makes TSan abort with "unexpected memory mapping" before any
+  code runs). No sanitizer report was produced.
+
+Not run here (explicit): REAPER/Ardour, LV2/VST3 validators, Standalone UI /
+WebView2, physical audio/MIDI devices, listening, packaging and any
+browser-rendered audio comparison. This slice is native software evidence.
 
 ## Observed reference contract
 
