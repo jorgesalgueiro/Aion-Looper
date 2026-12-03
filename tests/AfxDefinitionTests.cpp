@@ -566,6 +566,7 @@ void plannerContract() {
         check(plan.effects.front().status==MemberStatus::rejected&&
               contains(plan.effects.front().reasons,std::string("invalid_letter")),
               "non-letter code rejected by planning");
+        check(plan.customEffectCount==0,"rejected member is not counted in the planned registry");
     }
     // Processor identity mismatch and unknown backend.
     const auto mismatch=parseDefinition(single(

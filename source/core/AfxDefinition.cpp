@@ -686,14 +686,11 @@ RegistrationPlan planRegistration(const Definition& definition,const RegistryVie
             }
         }
         if(!reject){
-            // Count new identities before publishing a letter.
-            if(!planned.replacesExisting){
-                if(count>=view.maxCustomEffects){
-                    planned.reasons.push_back("capacity");
-                    reject=true;
-                }else{
-                    ++count;
-                }
+            // Capacity is checked before a letter is published; the count is
+            // incremented only once this member is known not to be rejected.
+            if(!planned.replacesExisting&&count>=view.maxCustomEffects){
+                planned.reasons.push_back("capacity");
+                reject=true;
             }
         }
         bool letterConflict=false;
@@ -780,6 +777,7 @@ RegistrationPlan planRegistration(const Definition& definition,const RegistryVie
             }else{
                 planned.status=MemberStatus::ready;
             }
+            if(!planned.replacesExisting)++count;
         }
         plan.effects.push_back(std::move(planned));
     }
