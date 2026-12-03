@@ -6825,4 +6825,8 @@ NEXT SLICE
 - Codex audit of D1. If any acceptance item fails, repair D1; do not start the
   generated-controls/import-picker slice before the audit accepts the
   descriptor -> DSP -> owner path. That following slice must build its controls
-  from the same resolved descriptors and may add removal/re-letter UX.
+  from the same resolved descriptors and may add removal/re-letter UX.- Re-run after the final record commits (cc05101): the quick affected Windows
+  set (afx, signal chain, effects restore, loop-FX transaction, Arp banks,
+  Delay/Reverb connected) passed 16/16, and the Linux snapshot cc05101 passed
+  6/6 AFX again. The 31/31 figure above was measured at 24ab476; the commits
+  after it removed dead code, added a test and fixed formatting only.
