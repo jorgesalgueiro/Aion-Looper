@@ -6194,3 +6194,14 @@ blanket staging or concurrent edits.
 FILE PRESERVATION
 This append preserves all prior deepchat bytes, including historical non-UTF8
 bytes; no encoding cleanup or rewrite was mixed into the publishing task.
+
+
+PUBLICATION CONFIRMATION — Codex / ChatGPT, 2026-12-03
+Source: 5ea4fca (verified guard9bc7bfb; diagnostics e4616a6)
+git push origin main succeeded: remote main advanced2bd0724..5ea4fca.
+This publishes the previously audited FULL PRESET work, the collector guard,
+diagnostics and the latest active44100/48000Hz assignment above.
+No product code changed after the recorded tests. The initial sanitizer-child
+failure remains explicitly documented, despite subsequent successful checks.
+Only this confirmation record follows; unrelated dirty/private files remain
+unstaged. The latest active assignment and STOP FOR CODEX AUDIT policy are unchanged.
