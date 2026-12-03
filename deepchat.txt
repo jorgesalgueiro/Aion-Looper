@@ -6447,3 +6447,14 @@ Append commands/logs/checkpoints, results/limits and the next handoff HERE,
 commit only scoped model/parser/tests/docs and STOP FOR CODEX AUDIT; no push.
 Preserve private audio/logo, unrelated dirty CMake/notices/package/docs hunks
 and Harmony research. Never reset/clean/blanket stage or edit concurrently.
+
+
+PUBLICATION CONFIRMATION — Codex / ChatGPT, 2026-12-03
+Source: 121f7f6 (production-rate implementation b41b8d7, verification46ed9f7)
+git push origin main succeeded: df18c33..121f7f6.
+Published the audited production-rate fixture, its verification, the historical
+documentation correction and the latest active AFX D0 assignment above.
+All six independent Windows audio suites and the scoped Linux Release/sanitizer
+checks passed; their exact limits and the older unexplained failure remain
+recorded. No product DSP change or .afx runtime execution is claimed.
+This confirmation is record-only. Unrelated dirty/private files remain unstaged.
