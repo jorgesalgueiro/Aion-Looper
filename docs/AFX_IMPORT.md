@@ -5,54 +5,228 @@ effect definition, associate its chain letter with that effect, and generate
 its control UI from the file's parameter definitions. This is required product
 functionality, not a permanently closed catalog of compiled-in panels.
 
-Native `.afx` import is not implemented. Do not represent a metadata-only panel
-or an unavailable DSP as a working imported effect. Harmony remains deferred;
-the reference Harmony bundle is format evidence, not an instruction to resume H.
+## Status (D0, 3 December 2026)
+
+A bounded, off-audio `.afx` definition reader and a read-only registration
+planner now exist in the JUCE-free DSP core:
+
+- `source/core/AfxDefinition.h` / `AfxDefinition.cpp`
+- `tests/AfxDefinitionTests.cpp` (native contracts plus a `plan` oracle)
+- `tests/AfxSchemaReference.cjs` (unchanged-JS loader/panel evidence)
+
+That is a prerequisite, not `.afx` support. There is no product import button,
+file watcher, CLI import, generated live panel, letter routing, preset merge or
+state-schema change in this slice, and nothing in the parser is reachable from
+the audio callback. Do not represent a metadata-only panel or an unavailable DSP
+as a working imported effect. Harmony remains owner-deferred; the reference
+Harmony bundle is format evidence only, not an instruction to resume H, and it
+was not imported or executed by these fixtures.
 
 ## Observed reference contract
 
-Unchanged `.reference/Ascii-Looper/Modules/effects.js`:
+Unchanged `.reference/Ascii-Looper/Modules/effects.js`, exercised directly by
+small synthetic documents in `tests/AfxSchemaReference.cjs`:
 
-- `loadCustomEffect` parses JSON, accepting a single effect or bundles tagged
-  `ascii_looper_bundle` / `ascii_looper_fx_bundle`.
-- Single-effect metadata includes `name`, `code`, `processorName`, `workletCode`
-  and a parameter list; missing parameters normalize to an empty list. Duplicate
-  or invalid parameter names reject before worklet registration/state mutation.
-- Registration normalizes the chain code to its uppercase first character,
-  checks built-in/custom code collisions, supports replacement by name and
-  resolves bundle collisions with a free letter. Preserve stable effect identity
-  separately from its assignable chain letter in native state.
-- Custom panels are generated from parameter name/label, range, step and current
-  value. Controls feed the same effect state that drives processing. Optional
-  color/name supply the original module presentation; imports default off.
-- Bundles may also contain custom effects, chain/full/effect preset libraries.
-  Their compatibility and atomic loading need explicit acceptance, not silent
-  partial publication or a rewrite of the source files.
+- `loadCustomEffect(fileInput)` reads each selected file, `JSON.parse`s it, and
+  routes `ascii_looper_bundle` / `ascii_looper_fx_bundle` to `loadBundle`, a
+  single object with `name` + `code` + `processorName` to
+  `registerCustomEffect`, and anything else to `Unrecognized .afx format`.
+  Failures are caught per file and logged; later files still load.
+- `registerCustomEffect` validates before touching the worklet realm, in this
+  order: `name`/`code`/`processorName`/`workletCode` must be truthy; a name is
+  rejected when it is a factory name and is not already a custom effect;
+  `parameters == null` becomes `[]`, any other non-array is rejected, and each
+  parameter must have a unique non-empty string `name`; a same-name overwrite
+  asks for confirmation unless the bundle path passes `skipPrompt`.
+- Registration computes `code = fxData.code.toUpperCase().charAt(0)`. A single
+  conflict prompts for a replacement letter; a bundle conflict silently takes
+  the first free letter of `A..Z` or throws `No free effect codes available`.
+  The chosen code is written back into the supplied definition, so replacement
+  mutates the caller's object. Stable identity is the effect `name`; the chain
+  letter is assignable and is not the identity.
+- After the AudioWorklet module resolves, the effect is stored in
+  `state.customEffects[name]`, its defaults are copied into `effects[name]`,
+  `FACTORY_EFFECTS[name]`, every loop's params/off state, `InputManager`'s
+  master params/state and each `DroneSynth` instance. A worklet failure throws
+  and leaves all of that unchanged.
+- The custom panel is generated from `fx.parameters`: `paramDef.label ||
+  paramDef.name`, `paramDef.min`, `paramDef.max`, `paramDef.step`, the current
+  value `p[paramDef.name]`, the module title `NAME (code)` and `fx.color ||
+  '#fff'`. It does **not** read `minValue`/`maxValue`, and an absent range or
+  step is interpolated literally as `undefined` in the range input.
+- `loadBundle` processes `customEffects` one by one, then merges
+  `fxChainPresets` (string-to-non-empty-string only), `globalPresets` (object
+  with `chain` string, `active` object, `params` object), and `effectPresets`
+  into `FXNAME_PRESETS` when that library exists (`machineReverb` maps to
+  `MACHINE_PRESETS`). Invalid records are silently filtered/dropped, unknown
+  effect libraries are ignored, and a throwing member stops the loop with the
+  earlier members already registered: the observed behaviour is sequential and
+  partial, not atomic.
 
-The original audio payload is JavaScript AudioWorklet code. Native Aion keeps
-C++ audio ownership and no product AudioContext: a future import slice must
-define and verify an actual native DSP execution/translation path. UI generation
-alone cannot provide legacy worklet execution. No backend or new dependency is
-selected by this requirement reminder.
+Observed sample evidence: `.reference/Ascii-Looper/harmony-effect.afx` (read as
+JSON only, never registered) is an `ascii_looper_bundle` v0.76.13 with a top-level
+`nativeWorkletCode`, one `customEffects.harmony` record
+(`name`/`code`/`processorName`/`workletCode`/`parameters`) whose parameter
+records use `name`/`defaultValue`/`minValue`/`maxValue` and no `min`/`max`/`step`,
+plus an `effectPresets.harmony` library. Its parameter schema therefore does not
+match the custom-panel renderer. One sample is not a format specification and
+it is not modified or imported; the native parser accepts both range spellings
+with explicit provenance instead of assuming either sample is canonical.
 
-The supplied reference `harmony-effect.afx` is a bundle with `nativeWorkletCode`,
-custom effects and preset libraries. Its parameter records use `minValue` and
-`maxValue`, whereas the custom-panel renderer reads `min`/`max`/`step`. Preserve
-and test actual schema variants/default behavior with an unchanged-JS fixture;
-do not assume one sample is a consistent format specification or alter it to
-make the loader pass. Likewise verify processor identifiers against the actual
-registered DSP name. Do not run/import this deferred Harmony sample now.
+## Native D0: bounded parsing
+
+`parseDefinition(text, limits)` is a strict, allocation-bounded JSON reader that
+decodes directly into the declaration model. It never executes JavaScript, never
+opens a URL/device, and is only called off the audio thread.
+
+Predeclared limits (all checked; tests exercise exact boundaries):
+
+| Limit | Default |
+|---|---|
+| whole document bytes | 65,536 |
+| one JSON string (parse bound) | 65,536 |
+| retained worklet source | 32,768 (recorded as size + FNV-1a reference only) |
+| effect name / label / library key | 64 / 64 / 64 bytes |
+| raw code text | 8 bytes |
+| processorName / backend id | 128 / 64 bytes |
+| nesting depth / JSON nodes | 24 / 4,096 |
+| effects per document / parameters per effect | 16 / 64 |
+| entries per library object | 256 |
+| custom effects in a supplied registry view | 64 (view field) |
+
+A rejected document exposes no partial candidate set: a bundle is decoded into a
+fresh definition and cleared on any malformed/unsupported member. Unknown JSON
+keys are ignored for forward compatibility; duplicate JSON keys, duplicate
+parameter names and duplicate effect identities are rejected. UTF-8 BOM is
+accepted, lone UTF-16 surrogates and raw control characters are rejected, and
+numbers must be finite JSON numbers (`1e999` is rejected).
+
+Parse validity is separate from native DSP compatibility. `compatibilityOf`
+classifies each candidate as `available` (a caller-supplied backend catalog
+marks the declared backend implemented and its processor identity matches),
+`unavailable`, `processor_mismatch`, `legacy_worklet` or `no_payload`. Legacy
+`workletCode`/`nativeWorkletCode` is retained only as opaque source evidence:
+size and hash, never executed and never mapped to a vaguely similar built-in.
+
+## Native D0: registration planning
+
+`planRegistration(definition, registryView, backendCatalog)` is pure and
+read-only. The supplied view owns built-in/reserved letters, factory names,
+existing custom id/letter pairs, the free-letter domain and capacity. Planning:
+
+- keeps the stable id separate from the assignable letter;
+- rejects reserved factory names unless they replace an existing same-name custom;
+- resolves a single-effect conflict as `needs_decision` with a suggested free
+  letter (the reference would prompt; a plan cannot) and a bundle conflict as the
+  first free letter, exactly like the `skipPrompt` path;
+- reports capacity and free-letter exhaustion, and validates the view itself;
+- treats one bundle as one verdict: any rejected member rejects the document, an
+  unsupported member keeps the whole bundle unpublishable, and library payloads
+  are reported as `library_payload_not_imported` rather than merged;
+- never mutates the view, the backend catalog or the built-in catalog, and
+  exposes no apply/publish entry point. `publishable` is a planning verdict only.
+
+A letter outside the built-in `signalChainCodes` catalog survives parsing and
+planning (the tests use `E`); `SignalChain`'s current list is a default view, not
+a permanent file-format whitelist. No live routing, APVTS, preset or audio state
+is touched by any D0 entry point.
+
+## Documented native strictness (differences from the reference)
+
+These are intentional, labelled differences with replacement evidence in
+`tests/AfxDefinitionTests.cpp` and `tests/AfxSchemaReference.cjs`, not claimed
+unchanged parity:
+
+| Case | Reference | Native D0 |
+|---|---|---|
+| Duplicate JSON key | last value wins | rejected (`duplicate_key`) |
+| Duplicate effect identity in one bundle | later record overwrites earlier state | whole document rejected |
+| Missing worklet/backend | rejected as invalid format | parses as `no_payload`, plan reports unsupported (kept for diagnostics) |
+| `minValue`/`maxValue` | ignored by the panel (`undefined` attributes) | alias-resolved with provenance; conflicting aliases are a decision |
+| Missing default/range/step | `undefined` values in the UI | retained as absent; decisions, never invented |
+| Non-letter code | accepted, first character used | rejected by planning (`invalid_letter`) |
+| Invalid preset/library record | silently filtered/dropped | whole bundle rejected (or reported, for unknown libraries) |
+| Malformed bundle member | earlier members stay registered | no partial candidate/publication |
+| Single letter conflict | interactive prompt | `needs_decision` + suggested letter |
+| Processor identity | passed to the worklet | compared with the backend identity; mismatch is a decision |
+| Worklet source | registered as AudioWorklet JS | never executed; opaque evidence only |
+
+## Not implemented (explicit)
+
+- No native DSP backend, so every real file is `unsupported`/`needs_decision`;
+  no imported effect is playable.
+- No generated controls, import UI, CLI command, chain-letter routing, registry
+  owner, persistence or state-schema bump.
+- No preset-library import, no bundle merge, no Harmony support.
+- No physical-driver, DAW, browser-rendered or listening acceptance; D0 evidence
+  is native software contracts plus unchanged-JS source execution with stubs.
+
+## D1 execution contract proposal
+
+Approaches compared:
+
+1. **Fixed native kernel catalog + file-defined descriptor mapping
+   (recommended).** The file selects a `nativeBackend` id and supplies its
+   parameter descriptors; a small native kernel implements the DSP. Bounded,
+   dependency-free, deterministic, and the existing native owner/transaction
+   model applies directly. It cannot execute arbitrary legacy JS, so those files
+   stay explicitly unsupported instead of pretending.
+2. **Restricted expression VM / JS-to-C++ translation.** Closer to arbitrary
+   file DSP, but adds a compiler/VM, new numeric semantics, and its own bounds,
+   verification and performance slice. It is a later, separate decision, not a
+   prerequisite for useful file-defined effects.
+3. **Embedded JS engine (QuickJS et al.).** Rejected: new runtime/dependency,
+   real-time-safety and ownership burden, for no D1 product requirement.
+4. **Product `AudioContext`/AudioWorklet execution.** Rejected by the project
+   policy: native C++ owns audio, no product AudioContext.
+
+Recommended D1 contract (one concrete shape, to be audited before coding):
+
+- Backend payload/identity: the file keeps `name`, `code`, `processorName` and
+  `parameters`, and adds `nativeBackend` (id) plus an optional backend version.
+  A compiled backend entry carries `{id, processorName, parameter strategy,
+  prepare/process/reset functions}`. The id and processor name must match, or
+  the plan is `needs_decision`; an unknown id is `unsupported`.
+- Parameter descriptors: the resolved `Parameter` records in this slice already
+  carry the values both sides need: stable name, label, finite default, min, max,
+  step and range provenance. The same descriptors feed the DSP mapping and the
+  later generated controls; no second schema and no duplicate authority.
+- Prepare-time validation/storage: parse → plan → prepare on the message thread.
+  Preparation validates the descriptor, allocates immutable DSP state and smooth
+  coefficients up front, and publishes through the existing native owner pattern
+  (message-thread command, audio-owned prepared snapshot, generation/epoch
+  guards). No reading, parsing or allocation in `process`.
+- Bounded callback work: one prepared instance per track/slot, fixed maximum
+  block, no locks, no dynamic storage, no device/file/string access; parameter
+  smoothing uses the existing native controls.
+- Ownership/cancel/replacement/state: a prepared set is published atomically.
+  Replacement publishes the new set and retires the old one only after the audio
+  acknowledgement; cancel before commit leaves the previous set and PCM intact;
+  failure rolls the whole bundle back. Persisted state is
+  `{stable id, letter, parameter values}` after commit; changing the letter does
+  not change the identity.
+- Failure rollback: all-or-nothing bundle preparation, matching D0's verdict.
+- Smallest real stereo-DSP proof (D1): one new backend
+  `aion.afx.stereo-gain.v1` (`AfxStereoGainProcessor`) with `gain` and `pan`
+  descriptors, a file-defined name/letter, a prepared stereo gain/pan kernel and
+  exact nonzero stereo PCM at 64/128 blocks and 44.1/48/96 kHz against an
+  independent scalar oracle, including prepare/replace/rollback and state/reload.
+  That proves the file→descriptor→DSP→owner path; generated controls follow in
+  the UI slice built from the same descriptors. The backend decision and actual
+  DSP validation must be explicit in the next audit/assignment; D0 selects no
+  runtime, compiler or dependency and advertises no execution.
 
 ## Consequences for current full-preset work
 
 `LoopTrackMask` masks tracks, not effect letters. D0 storage selection and D1's
 cross-effect commit machinery must not redefine the existing built-in letter
-list as a permanent file-format whitelist. Preserve built-in IDs; provide a
-future bounded registry/descriptor/prepared-owner extension seam for file-defined
-effects and descriptor-driven controls, without duplicating DSP in JavaScript.
+list as a permanent file-format whitelist. Preserve built-in IDs; the bounded
+registry/descriptor/prepared-owner seam above is the extension point for
+file-defined effects and descriptor-driven controls, without duplicating DSP in
+JavaScript.
 
 Keep D1 focused on the existing native transaction. Factory mapping/product
-integration and the `.afx` registry/loader/DSP backend are subsequent explicit
+integration and the `.afx` registry/loader/DSP backend remain subsequent explicit
 slices. Future import acceptance must include actual native audio, file-defined
 UI controls, GUI/CLI parity, letter collisions, malformed/failed-load rollback,
 state/reload identity, bounded storage/work and callback ownership.
