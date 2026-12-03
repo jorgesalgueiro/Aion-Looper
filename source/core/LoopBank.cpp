@@ -1026,8 +1026,7 @@ Stereo LoopBank::tickAfx(unsigned track,unsigned slot,Stereo input,bool sourceAc
     if(!sourceActive)input={};
     return input;
 }
-bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept {
-    // Whole-snapshot validation first: a malformed/capacity/letter conflict leaves
+bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept {    // Whole-snapshot validation first: a malformed/capacity/letter conflict leaves
     // routing, values and rendered PCM exactly as they were.
     if(!afx::validSnapshot(snapshot))return false;
     const auto previous=afxEffects;
@@ -1068,6 +1067,28 @@ bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept {
     afxLetterMask.store(snapshot.letterMask,std::memory_order_release);
     ++afxRevision;
     return true;
+}
+afx::ValueApply LoopBank::setAfxDspValues(char letter,std::uint32_t instance,
+                                           const std::array<float,afx::parameterCapacity>& values,
+                                           bool enabled) noexcept {
+    const int slot=afxSlot(letter);
+    if(slot<0)return afx::ValueApply::staleIdentity;
+    auto& effect=afxEffects[static_cast<unsigned>(slot)];
+    // Identity check first: an edit prepared for a previous instance must never
+    // retarget the replacement that now owns this letter.
+    if(effect.instance!=instance)return afx::ValueApply::staleIdentity;
+    for(unsigned p=0;p<effect.parameterCount;++p){
+        const float value=values[p];
+        if(!std::isfinite(value)||value<effect.minimum[p]||value>effect.maximum[p])
+            return afx::ValueApply::invalidValue;
+    }
+    // Per-track kernels keep their own ramp; the target changes on this sample,
+    // and the next processed sample advances the first ramp step.
+    for(auto& row:*afxKernels)row[static_cast<unsigned>(slot)].setTargets(values[0],values[1]);
+    effect.value=values;
+    effect.enabled=enabled;
+    ++afxValueRevision;
+    return afx::ValueApply::ready;
 }
 bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
     if(id>=trackCount||!validSignalChain(settings,afxLetterMaskValue())||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;

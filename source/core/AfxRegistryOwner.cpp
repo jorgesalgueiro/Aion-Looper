@@ -27,6 +27,17 @@ std::string_view installStatusText(AfxInstallStatus status) noexcept {
     }
     return "unknown";
 }
+std::string_view valueStatusText(AfxValueStatus status) noexcept {
+    switch (status) {
+    case AfxValueStatus::ready: return "ready";
+    case AfxValueStatus::pastDeadline: return "past_deadline";
+    case AfxValueStatus::staleIdentity: return "stale_identity";
+    case AfxValueStatus::invalidValue: return "invalid_value";
+    case AfxValueStatus::cancelled: return "cancelled";
+    case AfxValueStatus::staleGeneration: return "stale_generation";
+    }
+    return "unknown";
+}
 bool sameSchema(const afx::EffectSpec& a, const afx::EffectSpec& b) noexcept {
     if (a.backend != b.backend || a.version != b.version || a.parameterCount != b.parameterCount) return false;
     for (unsigned i = 0; i < afx::parameterCapacity; ++i) {
@@ -54,7 +65,7 @@ std::string_view toString(AfxEditStatus status) noexcept {
 }
 AfxImportOutcome AfxRegistryOwner::import(std::string_view document, char letter, bool enabled) try {
     AfxImportOutcome outcome;
-    if (pendingRequest) {
+    if (pendingRequest || hasPendingValue) {
         outcome.status = AfxEditStatus::busy;
         outcome.detail = "transaction_pending";
         return outcome;
@@ -204,7 +215,7 @@ AfxImportOutcome AfxRegistryOwner::setValues(std::string_view id,
                                              bool enabled) {
     AfxImportOutcome outcome;
     outcome.effectId = std::string(id);
-    if (pendingRequest) {
+    if (pendingRequest || hasPendingValue) {
         outcome.status = AfxEditStatus::busy;
         outcome.detail = "transaction_pending";
         return outcome;
@@ -249,7 +260,7 @@ AfxImportOutcome AfxRegistryOwner::setValues(std::string_view id,
 AfxImportOutcome AfxRegistryOwner::replaceAll(const std::array<afx::EffectSpec, afx::effectCapacity>& specs,
                                               std::uint8_t count) {
     AfxImportOutcome outcome;
-    if (pendingRequest) {
+    if (pendingRequest || hasPendingValue) {
         outcome.status = AfxEditStatus::busy;
         outcome.detail = "transaction_pending";
         return outcome;
@@ -292,6 +303,21 @@ AfxImportOutcome AfxRegistryOwner::replaceAll(const std::array<afx::EffectSpec, 
     return outcome;
 }
 void AfxRegistryOwner::service() noexcept {
+    // Scheduled value edits are drained first: an audio receipt produced before a
+    // reconfigure still describes a value that survives in the prepared registry,
+    // so it must commit even when the generation has already changed.
+    AfxValueResult valueResult{};
+    while (engine.popAfxValueResult(valueResult)) {
+        if (!hasPendingValue || valueResult.requestId != pendingValue.request) continue;
+        commitValue(valueResult);
+    }
+    if (hasPendingValue && pendingValue.generation != engine.generation()) {
+        // Unprocessed work of a retired generation is not republished; the old
+        // value stays committed (the audio never applied this edit).
+        hasPendingValue = false;
+        lastValueStatus = AfxValueStatus::staleGeneration;
+        lastValueFailureReason = "generation_changed";
+    }
     AfxInstallResult result{};
     while (engine.popAfxInstallResult(result)) {
         if (!pendingRequest || result.requestId != pendingRequest) continue; // cancelled/older
@@ -332,7 +358,7 @@ void AfxRegistryOwner::service() noexcept {
         lastStatus = AfxInstallStatus::stale;
         lastFailureReason = "generation_changed";
     }
-    if (!pendingRequest && engine.generation() && differs()) submit();
+    if (!pendingRequest && !hasPendingValue && engine.generation() && differs()) submit();
 }
 void AfxRegistryOwner::cancel() noexcept {
     engine.cancelAfxInstall();
@@ -395,5 +421,104 @@ bool AfxRegistryOwner::sameRegistry(const Registry& a, std::uint8_t aCount, cons
         if (a[i].values != b[i].values) return false;
     }
     return true;
+}
+AfxValueOutcome AfxRegistryOwner::scheduleValues(std::string_view id,
+                                                 const std::array<float, afx::parameterCapacity>& values,
+                                                 bool enabled, std::uint64_t frame) {
+    AfxValueOutcome outcome;
+    if (pendingRequest || hasPendingValue) {
+        outcome.status = AfxEditStatus::busy;
+        outcome.detail = "transaction_pending";
+        return outcome;
+    }
+    const int index = indexOf(committed, committedCount, id);
+    if (index < 0) {
+        outcome.status = AfxEditStatus::invalid;
+        outcome.detail = "unknown_effect";
+        return outcome;
+    }
+    const auto& spec = committed[static_cast<unsigned>(index)];
+    for (unsigned p = 0; p < spec.parameterCount; ++p) {
+        const float value = values[p];
+        if (!std::isfinite(value) || value < spec.parameters[p].minimum || value > spec.parameters[p].maximum) {
+            outcome.status = AfxEditStatus::invalid;
+            outcome.detail = "value_out_of_range";
+            return outcome;
+        }
+    }
+    if (!engine.generation()) {
+        outcome.status = AfxEditStatus::invalid;
+        outcome.detail = "engine_not_prepared";
+        return outcome;
+    }
+    AfxValueEdit edit{};
+    edit.frame = frame;
+    edit.letter = spec.letter;
+    edit.instance = spec.instance;
+    edit.values = values;
+    edit.enabled = enabled;
+    edit.requestId = nextRequest;
+    edit.generation = engine.generation();
+    edit.transaction = nextValueTransaction;
+    if (!engine.enqueueAfxValueEdit(edit)) {
+        outcome.status = AfxEditStatus::invalid;
+        outcome.detail = "engine_rejected";
+        return outcome;
+    }
+    if (++nextRequest == 0) nextRequest = 1;
+    pendingValue.id.assign(afx::textOf(spec.id));
+    pendingValue.values = values;
+    pendingValue.enabled = enabled;
+    pendingValue.request = edit.requestId;
+    pendingValue.generation = edit.generation;
+    pendingValue.instance = spec.instance;
+    pendingValue.transaction = nextValueTransaction++;
+    pendingValue.frame = frame;
+    hasPendingValue = true;
+    outcome.status = AfxEditStatus::queued;
+    outcome.request = edit.requestId;
+    outcome.frame = frame;
+    return outcome;
+}
+void AfxRegistryOwner::cancelValues() noexcept {
+    // Keep ownership until the terminal receipt, exactly like the registry
+    // transaction: an edit audio already applied still commits, and one it never
+    // serviced reports cancelled without republishing.
+    engine.cancelAfxValueEdits();
+    lastValueStatus = AfxValueStatus::cancelled;
+    lastValueFailureReason = "cancelled";
+}
+void AfxRegistryOwner::commitValue(const AfxValueResult& result) noexcept {
+    hasPendingValue = false;
+    if (result.requestId != pendingValue.request || result.transaction != pendingValue.transaction) {
+        lastValueStatus = AfxValueStatus::staleGeneration;
+        lastValueFailureReason = "transaction_mismatch";
+        return;
+    }
+    if (result.status != AfxValueStatus::ready) {
+        // Rejected edits leave the previously committed value audible and saved.
+        lastValueStatus = result.status;
+        lastValueFailureReason = std::string(valueStatusText(result.status));
+        return;
+    }
+    const int index = indexOf(committed, committedCount, pendingValue.id);
+    if (index < 0) {
+        lastValueStatus = AfxValueStatus::staleIdentity;
+        lastValueFailureReason = "identity_missing";
+        return;
+    }
+    committed[static_cast<unsigned>(index)].values = pendingValue.values;
+    committed[static_cast<unsigned>(index)].enabled = pendingValue.enabled;
+    // The desired registry tracks the committed value: otherwise the resubmit
+    // fence would mistake this accepted edit for a stale intent and reinstall the
+    // old value.
+    const int desired = indexOf(intent, intentCount, pendingValue.id);
+    if (desired >= 0) {
+        intent[static_cast<unsigned>(desired)].values = pendingValue.values;
+        intent[static_cast<unsigned>(desired)].enabled = pendingValue.enabled;
+    }
+    committedValueRevision = pendingValue.transaction;
+    lastValueStatus = AfxValueStatus::ready;
+    lastValueFailureReason = "ready";
 }
 }

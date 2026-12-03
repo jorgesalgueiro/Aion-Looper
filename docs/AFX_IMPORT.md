@@ -5,6 +5,90 @@ effect definition, associate its chain letter with that effect, and generate
 its control UI from the file's parameter definitions. This is required product
 functionality, not a permanently closed catalog of compiled-in panels.
 
+## Native D1.1: sample-accurate control edits
+
+Registry/schema install and control edits are two different time domains and
+must not be conflated:
+
+| | registry install | control edit |
+|---|---|---|
+| when | `beginBlock`, before any sample of the callback renders | an exact sample offset inside a rendered callback |
+| transport | `Engine::enqueueAfxInstall` -> `serviceAfxInstall` | `Engine::enqueueAfxValueEdit` -> per-sample `serviceAfxValues` |
+| payload | whole prepared snapshot (bounded, POD) | `{frame, letter, instance, values, enabled}` |
+| receipt | `AfxInstallResult` (request/generation/transaction/revision) | `AfxValueResult` (request/generation/transaction/applied frame) |
+| rejection | stale generation, cancelled, invalid snapshot | past deadline, stale identity, invalid value, cancelled, stale generation |
+
+**Time domain.** An AFX value edit names an absolute engine sample frame in the
+same `Engine::clock()` domain the existing command scheduler uses. The message
+owner computes it as `anchor + offset`, where `anchor` is `EngineView.frame` (the
+first sample of the next callback, as published by the last completed callback)
+and `offset` is `0 ... maxScheduleOffset` samples. `offset == 0` means the first
+sample of the next callback; `offset == block - 1` means its last sample. The
+offset is rejected, never clamped, when it is negative, non-integral, larger than
+`maxScheduleOffset`, or the resulting frame is older than the audio frame when it
+is serviced (`past_deadline`). An edit whose frame is in the past is *not* applied
+late.
+
+**Admission.** Edits are bounded: a fixed SPSC queue of
+`afxValueQueueCapacity` entries, frames must be non-decreasing per producer, and
+the audio services at most `afxValuePerSample` edits per sample. A full queue or
+a non-monotonic/ill-formed request is refused at the Engine boundary. The message
+owner allows one outstanding edit at a time (imports/restores are `busy` until its
+receipt), so owner-submitted edits are also ordered and bounded.
+
+**Application.** At the accepted sample, before the loop bank renders that
+sample, `LoopBank::setAfxDspValues` checks that the letter still names the same
+instance (a replacement bumps the instance), validates both values against the
+installed declared range, retargets that effect's kernel for every track and
+advances the same kernel ramp contract as `AfxKernel.h`: the first sample that
+processed after the edit already carries one ramp step. A disabled effect stays
+an exact bypass (the kernel is not advanced); re-enabling continues from the last
+rendered value. Each track keeps its own ramp, advancing only on samples where
+its chain actually processes that letter.
+
+**Receipt and publication.** The audio owner publishes one `AfxValueResult` per
+edit in application order. The message owner keeps `committed` values unchanged
+until the receipt for its exact request/transaction arrives ready; a rejected or
+cancelled edit rolls the pending value back (the previous value stays audible and
+saved). Cancellation bumps a serial and keeps ownership until the terminal
+receipt, exactly like the install transaction: a receipt observed after a cancel
+still commits an already audible edit, and an unprocessed cancelled edit is never
+republished. `prepare` retires unprocessed edit requests while a completed,
+unread receipt is retained so the owner can reconcile the value that is already
+in the prepared registry (the registry and its values survive prepare).
+
+**State.** Saved values remain the committed ones; a pending edit is not written
+to host state before its receipt. `afxv`/revision diagnostics are published for
+tests and the later UI, but no presentation timer, AudioContext or direct DSP
+setter is involved: the GUI and the external CLI send the same `afx` operation,
+which reaches the same owner and the same Engine queue.
+
+### D1.1 verification (this session, 3 December 2026)
+
+Windows, Release (`build/windows`), `native_afx_processor_64/128`,
+`afx_dsp_contract_64/128`, `afx_definition_contract`,
+`original_afx_schema_contract` and the affected chain/restore/transaction set:
+13/13 PASS for the focused selection. The engine-level PCM contract proves, per
+sample and against the independent scalar oracle at `1e-6`:
+
+- scheduled edits at offsets `0`, `1`, `block/2` and `block-1` at 64 and 128, at
+  44.1/48/96 kHz, with the receipt naming the accepted absolute sample;
+- a 20 ms ramp crossing several blocks and a second retarget inside the ramp;
+- identical output for the same absolute schedule at 64 and 128 (the fixture
+  plays at a common absolute engine frame and compares every sample);
+- rejection of past-deadline, cancelled, invalid-value, stale-instance,
+  stale-generation and over-capacity edits, with the previous value and PCM
+  unchanged, and an exact stateless bypass while disabled;
+- a bundle whose second member cannot be prepared leaves the previous complete
+  registry, routing, values and audible PCM unchanged.
+
+The processor fixture proves the shared `afx` operation with `offset` queues the
+edit, keeps the saved value at the committed one until the receipt, applies it at
+the named sample, refuses inadmissible offsets, and that the external CLI (real
+`LocalCommandServer` mailbox and `tools/aion.py request`) performs the same
+scheduled edit. Allocation watching around `processBlock`/`LoopBank::tick`
+remains at zero.
+
 ## Status (D1, 3 December 2026)
 
 D0's bounded reader/planner is now connected to a real native DSP path. One

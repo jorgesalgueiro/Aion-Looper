@@ -282,6 +282,43 @@ int main(int argc, char** argv) {
         check(child.getExitCode() == 0, "CLI results");
     }
     check(root.deleteFile(), "empty fixture mailbox removed");
+    // D1.1: a scheduled edit through the shared operation. The saved value stays
+    // the committed one until the exact audio receipt arrives.
+    state = process();
+    const double committedGain = state["afx"][0]["values"]["gain"];
+    auto scheduled = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+    scheduled.getDynamicObject()->setProperty("id", juce::String("Gain"));
+    scheduled.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":1.1,"pan":-0.15})"));
+    scheduled.getDynamicObject()->setProperty("offset", 0);
+    const auto scheduledReply = send(scheduled);
+    check(scheduledReply["ok"] && scheduledReply["afxStatus"].toString() == "queued", "scheduled edit queued");
+    check(scheduledReply["frame"].isInt() || scheduledReply["frame"].isInt64(), "scheduled reply names its sample");
+    check(p->afxValuesPending(), "owner keeps the scheduled edit until its receipt");
+    {
+        juce::MemoryBlock pendingState;
+        p->getStateInformation(pendingState);
+        const auto pendingXml = p->getXmlFromBinary(pendingState.getData(), static_cast<int>(pendingState.getSize()));
+        check(pendingXml != nullptr, "pending state serializes");
+        const auto* pendingBank = pendingXml->getChildByName("AfxRegistry");
+        const auto* pendingEffect = pendingBank ? pendingBank->getChildByName("Effect") : nullptr;
+        check(pendingEffect != nullptr, "pending registry serializes");
+        const auto savedGain = pendingEffect->getChildElement(0)->getStringAttribute("value").getDoubleValue();
+        check(std::abs(savedGain - committedGain) < 1e-9, "state keeps the committed value until the audio receipt");
+    }
+    settle([&] { return std::abs(static_cast<double>(state["afx"][0]["values"]["gain"]) - 1.1) < 1e-6; },
+           "scheduled edit commits after its receipt");
+    check(std::abs(p->inspectAfxAudioThread().effects[0].value[0] - 1.1f) <= 1e-6f,
+          "audio applied the scheduled value at its sample");
+    check(!p->afxValuesPending(), "scheduled edit clears after its receipt");
+    for (const char* badOffset : {R"(-1)", R"(40000)", R"(1.5)"}) {
+        auto badEdit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        badEdit.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        badEdit.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.9,"pan":0.0})"));
+        badEdit.getDynamicObject()->setProperty("offset", juce::JSON::parse(badOffset));
+        check(!static_cast<bool>(send(badEdit)["ok"]), "an inadmissible sample offset is refused");
+    }
+    check(std::abs(static_cast<double>(state["afx"][0]["values"]["gain"]) - 1.1) < 1e-6,
+          "refused offsets leave the committed value");
     std::cout << "PASS AFX D1 processor RPC/state/legacy/CLI at " << block << " samples\n";
     return 0;
 }

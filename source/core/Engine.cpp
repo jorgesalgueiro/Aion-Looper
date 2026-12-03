@@ -23,6 +23,13 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     // Its registry survives prepare, so the message owner must still reconcile
     // that audible fact, including a cancellation after this reconfigure.
     {AfxInstallRequest discard{}; while(afxRequests->pop(discard)){}}
+    // Scheduled control edits of the retired generation are unprocessed work: the
+    // queue is emptied and never republished. Completed receipts stay queued so
+    // the message owner can reconcile values that are already installed (the
+    // registry and its values survive prepare).
+    {AfxValueEdit discard{}; while(afxValueEdits->pop(discard)){}}
+    hasPendingAfxValue=false;
+    lastAfxValueFrame=0;
     {AfxInstallResult completed{};
      if(afxResults->pop(completed)&&completed.requestId==afxOutstandingRequest)
          (void)afxResults->push(completed);
@@ -279,6 +286,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         }
         midi->tick(midiContext,nonRealtime);
         if(nonRealtime)loops.completeOfflineEdits();
+        serviceAfxValues(frame);
         const float left = count > 0 && channels[0] && std::isfinite(channels[0][i]) ? channels[0][i] : 0.0f;
         const float right = count > 1 && channels[1] && std::isfinite(channels[1][i]) ? channels[1][i] : left;
         inputPeak = std::max(inputPeak, std::max(std::abs(left), std::abs(right)));
@@ -367,5 +375,46 @@ void Engine::serviceAfxInstall() noexcept {
     // A rejected install leaves the previous registry, routing and PCM intact;
     // the message owner rolls its intent back on this terminal receipt.
     (void)afxResults->push(result);
+}
+bool Engine::enqueueAfxValueEdit(AfxValueEdit edit) noexcept {
+    if(!edit.requestId||!generation()||edit.generation!=generation())return false;
+    if(edit.letter<'A'||edit.letter>'Z'||!edit.instance)return false;
+    // Non-decreasing frames keep the single-consumer queue ordered; a stale frame
+    // is never silently clamped. Equal frames apply in submission order.
+    if(edit.frame<lastAfxValueFrame)return false;
+    for(float value:edit.values)if(!std::isfinite(value))return false;
+    edit.cancellation=afxValueCancellation.load(std::memory_order_acquire);
+    if(!afxValueEdits->push(edit))return false;
+    lastAfxValueFrame=edit.frame;
+    return true;
+}
+bool Engine::popAfxValueResult(AfxValueResult& result) noexcept {
+    return afxValueResults->pop(result);
+}
+void Engine::serviceAfxValues(std::uint64_t sample) noexcept {
+    for(unsigned n=0;n<afxValuePerSample;++n){
+        if(!hasPendingAfxValue){
+            if(!afxValueEdits->pop(pendingAfxValue))return;
+            hasPendingAfxValue=true;
+        }
+        if(pendingAfxValue.frame>sample)return; // earliest scheduled edit is still ahead
+        const auto edit=pendingAfxValue;
+        hasPendingAfxValue=afxValueEdits->pop(pendingAfxValue);
+        AfxValueResult result{};
+        result.requestId=edit.requestId;result.generation=edit.generation;
+        result.transaction=edit.transaction;result.frame=sample;
+        result.letter=edit.letter;result.instance=edit.instance;
+        if(!edit.requestId||edit.generation!=generation())result.status=AfxValueStatus::staleGeneration;
+        // A frame older than this sample was never serviced on time: reject it
+        // instead of applying it late (no silent clamping).
+        else if(edit.frame<sample)result.status=AfxValueStatus::pastDeadline;
+        else if(edit.cancellation!=afxValueCancellation.load(std::memory_order_acquire))result.status=AfxValueStatus::cancelled;
+        else switch(loops.setAfxDspValues(edit.letter,edit.instance,edit.values,edit.enabled)){
+        case afx::ValueApply::ready:result.status=AfxValueStatus::ready;break;
+        case afx::ValueApply::staleIdentity:result.status=AfxValueStatus::staleIdentity;break;
+        case afx::ValueApply::invalidValue:result.status=AfxValueStatus::invalidValue;break;
+        }
+        (void)afxValueResults->push(result);
+    }
 }
 }

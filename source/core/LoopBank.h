@@ -130,13 +130,20 @@ public:
     // `setAfxRegistry` validates the whole snapshot first and never applies a
     // prefix. It is called by the audio owner or a stopped prepare, never by IPC.
     bool setAfxRegistry(const afx::RegistrySnapshot&) noexcept;
+    // Scheduled control edit: retarget one installed effect's kernel at the
+    // exact sample the Engine scheduler accepted. Identity is the letter plus
+    // the prepared instance, so an edit aimed at a replaced effect is refused.
+    afx::ValueApply setAfxDspValues(char letter,std::uint32_t instance,
+                                    const std::array<float,afx::parameterCapacity>& values,
+                                    bool enabled) noexcept;
     std::uint32_t afxLetterMaskValue() const noexcept {return afxLetterMask.load(std::memory_order_acquire);}
     std::uint64_t afxRevisionValue() const noexcept {return afxRevision;}
+    std::uint64_t afxValueRevisionValue() const noexcept {return afxValueRevision;}
     struct AfxInspection {
-        std::uint64_t revision=0;std::uint8_t count=0;std::uint32_t letterMask=0;
+        std::uint64_t revision=0,valueRevision=0;std::uint8_t count=0;std::uint32_t letterMask=0;
         std::array<afx::AudioEffect,afx::effectCapacity> effects{};
     };
-    AfxInspection inspectAfx() const noexcept {return {afxRevision,afxCount,afxLetterMaskValue(),afxEffects};}
+    AfxInspection inspectAfx() const noexcept {return {afxRevision,afxValueRevision,afxCount,afxLetterMaskValue(),afxEffects};}
     ReverbStorage::View reverbStorageView(unsigned id) const noexcept {return reverbStorage->view(id);}
     // All-or-nothing coordinated B restore across all twenty tracks. Product
     // state/GUI/CLI remain gated; this is the internal transaction used by them.
@@ -589,6 +596,7 @@ private:
     std::uint8_t afxCount=0;
     std::atomic<std::uint32_t> afxLetterMask{0}; // Audio install writes; admission reads.
     std::uint64_t afxRevision=0;
+    std::uint64_t afxValueRevision=0; // Monotone accepted-edit counter (diagnostics/tests).
     int afxSlot(char code) const noexcept;
     void prepareAfxKernels() noexcept;
     void resetAfxKernels() noexcept;

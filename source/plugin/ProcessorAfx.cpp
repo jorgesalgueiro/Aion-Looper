@@ -39,6 +39,17 @@ const char* afxInstallStatusText(aion::AfxInstallStatus status) {
     }
     return "unknown";
 }
+const char* valueStatusText(aion::AfxValueStatus status) {
+    switch (status) {
+    case aion::AfxValueStatus::ready: return "ready";
+    case aion::AfxValueStatus::pastDeadline: return "past_deadline";
+    case aion::AfxValueStatus::staleIdentity: return "stale_identity";
+    case aion::AfxValueStatus::invalidValue: return "invalid_value";
+    case aion::AfxValueStatus::cancelled: return "cancelled";
+    case aion::AfxValueStatus::staleGeneration: return "stale_generation";
+    }
+    return "unknown";
+}
 bool afxPropertyNumber(const juce::ValueTree& tree, const juce::Identifier& key, double& out) {
     const auto text = tree.getProperty(key).toString();
     if (text.isEmpty() || text.length() > 64) return false;
@@ -169,6 +180,10 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
     object.setProperty("afxLetterMask", static_cast<int>(afxOwner.letterMask()));
     object.setProperty("afxRevision", static_cast<juce::int64>(afxOwner.revision()));
     object.setProperty("afxPending", afxOwner.pending());
+    object.setProperty("afxPendingValue", afxOwner.pendingValues());
+    object.setProperty("afxValueRevision", static_cast<juce::int64>(afxOwner.valueRevision()));
+    object.setProperty("afxValueStatus", juce::String(valueStatusText(afxOwner.lastValueAudioStatus())));
+    object.setProperty("afxLastValueFailure", juce::String::fromUTF8(afxOwner.lastValueFailure().c_str()));
     object.setProperty("afxRestorePending", afxRestorePending);
     object.setProperty("afxRestoreFailed", afxRestoreFailed);
     object.setProperty("afxLastStatus", juce::String(afxInstallStatusText(afxOwner.lastAudioStatus())));
@@ -253,7 +268,30 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
             if (!value.isBool()) return fail("Expected a boolean enabled flag");
             enabled = static_cast<bool>(value);
         }
-        return report(afxOwner.setValues(id.toString().toStdString(), next, enabled));
+        // Sample offset from the first sample of the next callback. The anchor is
+        // the audio-published frame of the last completed callback (views were
+        // refreshed at request entry); a stale anchor is rejected by audio as
+        // past-deadline rather than silently clamped.
+        std::uint64_t offset = 0;
+        if (object->hasProperty("offset")) {
+            const auto value = request.getProperty("offset", {});
+            if (!(value.isInt() || value.isInt64() || value.isDouble()))
+                return fail("Expected an integral sample offset");
+            const double number = static_cast<double>(value);
+            if (!std::isfinite(number) || number < 0 ||
+                number > static_cast<double>(aion::afx::maxScheduleOffset) || std::floor(number) != number)
+                return fail("Sample offset outside the admitted range");
+            offset = static_cast<std::uint64_t>(number);
+        }
+        const std::uint64_t frame = static_cast<std::uint64_t>(latest.frame) + offset;
+        const auto outcome = afxOwner.scheduleValues(id.toString().toStdString(), next, enabled, frame);
+        result.setProperty("afxStatus", juce::String(aion::toString(outcome.status).data(),
+                                                     static_cast<int>(aion::toString(outcome.status).size())));
+        result.setProperty("frame", static_cast<juce::int64>(outcome.frame));
+        if (outcome.request) result.setProperty("requestId", static_cast<juce::int64>(outcome.request));
+        if (outcome.status == aion::AfxEditStatus::queued) return true;
+        result.setProperty("error", juce::String::fromUTF8(outcome.detail.c_str()));
+        return false;
     }
     return fail("Unknown afx action");
 }

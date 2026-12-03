@@ -85,6 +85,27 @@ struct AfxInstallResult {
     std::uint64_t transaction=0,revision=0;
     std::uint32_t letterMask=0;
 };
+// AFX D1.1: one scheduled control edit. `frame` is an absolute engine sample in
+// the same clock domain as the ordinary command scheduler; the effect identity
+// is the chain letter plus the prepared instance, so an edit prepared for a
+// previous instance can never retarget a replacement. The payload is POD.
+enum class AfxValueStatus : std::uint8_t {ready,pastDeadline,staleIdentity,invalidValue,cancelled,staleGeneration};
+struct AfxValueEdit {
+    std::uint64_t frame=0,cancellation=0,transaction=0;
+    std::array<float,afx::parameterCapacity> values{};
+    char letter=0;
+    bool enabled=true;
+    std::uint32_t instance=0,requestId=0,generation=0;
+};
+struct AfxValueResult {
+    std::uint32_t requestId=0,generation=0;
+    AfxValueStatus status=AfxValueStatus::invalidValue;
+    std::uint64_t transaction=0,frame=0; // accepted sample, or the rejecting sample
+    char letter=0;
+    std::uint32_t instance=0;
+};
+inline constexpr unsigned afxValueQueueCapacity=32; // bounded scheduling storage
+inline constexpr unsigned afxValuePerSample=2;      // bounded callback work
 struct WaveformEvent {std::uint32_t generation=0,track=0;std::uint64_t id=0;std::array<float,LoopBank::waveformWidth> peaks{};};
 struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;};
 enum class DelayEditStatus : std::uint8_t {ready,cancelled,stale,busy,failed};
@@ -308,6 +329,12 @@ public:
     std::uint32_t admittedAfxLetters() const noexcept {return admittedAfxLetterMask.load(std::memory_order_acquire);}
     std::uint32_t installedAfxLetters() const noexcept {return loops.afxLetterMaskValue();}
     std::uint64_t afxRegistryRevision() const noexcept {return loops.afxRevisionValue();}
+    // AFX D1.1: sole message producer of scheduled control edits. Frames must be
+    // non-decreasing per producer; the audio applies each at its exact sample.
+    bool enqueueAfxValueEdit(AfxValueEdit) noexcept;
+    bool popAfxValueResult(AfxValueResult&) noexcept;
+    void cancelAfxValueEdits() noexcept {afxValueCancellation.fetch_add(1,std::memory_order_release);}
+    std::uint64_t afxValueRevision() const noexcept {return loops.afxValueRevisionValue();}
     LoopBank::AfxInspection inspectAfxAudioThread() const noexcept {return loops.inspectAfx();}
     // Single message producer/consumer. One outstanding transaction per track,
     // INCLUDING unread terminal receipts. No ordinary loop acknowledgement is
@@ -542,6 +569,16 @@ private:
     std::atomic<std::uint64_t> afxInstallCancellation{0};
     std::atomic<std::uint32_t> admittedAfxLetterMask{0}; // Message owner writes; admission reads.
     std::uint32_t afxOutstandingRequest=0; // Message thread only.
+    // Scheduled AFX control edits: fixed SPSC queues, construction heap. The
+    // audio keeps one peeked head so a future frame blocks only this queue, never
+    // the performance command FIFO.
+    void serviceAfxValues(std::uint64_t sample) noexcept;
+    std::unique_ptr<SpscQueue<AfxValueEdit,afxValueQueueCapacity>> afxValueEdits=std::make_unique<SpscQueue<AfxValueEdit,afxValueQueueCapacity>>();
+    std::unique_ptr<SpscQueue<AfxValueResult,afxValueQueueCapacity>> afxValueResults=std::make_unique<SpscQueue<AfxValueResult,afxValueQueueCapacity>>();
+    std::atomic<std::uint64_t> afxValueCancellation{0};
+    AfxValueEdit pendingAfxValue{}; // Audio owner only.
+    bool hasPendingAfxValue=false;
+    std::uint64_t lastAfxValueFrame=0; // Message admission monotonicity; reset at prepare.
     std::array<std::atomic<std::uint32_t>,LoopBank::trackCount> stutterRevisions{};
     std::array<std::uint32_t,LoopBank::trackCount> seenStutterRevisions{};
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

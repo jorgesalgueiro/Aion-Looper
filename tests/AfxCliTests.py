@@ -68,4 +68,18 @@ while time.monotonic() < deadline:
 assert status['tracks'][19]['signalChain'] == 'IQ', (
     status['tracks'][19]['signalChain'], status['tracks'][19]['clearEpoch'], status['afxCount'],
     status['afxLetterMask'], status['afxLastStatus'])
-print('PASS external AFX CLI: shared import, refusal, routing, status')
+# A scheduled value edit travels through the same operation with a sample offset.
+edit = cli('request', json.dumps({"operation": "afx", "action": "set", "id": "Gain",
+                                  "values": {"gain": 0.8, "pan": 0.0}, "offset": 0,
+                                  "generation": generation}))
+assert edit.get('ok') and edit.get('afxStatus') == 'queued', edit
+assert isinstance(edit.get('frame'), int), edit
+deadline = time.monotonic() + 6
+while time.monotonic() < deadline:
+    status = cli('status')
+    if abs(status['afx'][0]['values']['gain'] - 0.8) < 1e-6:
+        break
+    time.sleep(0.05)
+assert abs(status['afx'][0]['values']['gain'] - 0.8) < 1e-6, status['afx']
+assert not status['afxPendingValue'], status
+print('PASS external AFX CLI: shared import, refusal, routing, scheduled edit')

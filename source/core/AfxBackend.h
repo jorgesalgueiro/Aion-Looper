@@ -129,6 +129,16 @@ RegistrySnapshot snapshotOf(const std::array<EffectSpec, effectCapacity>&, std::
 bool validSnapshot(const RegistrySnapshot&) noexcept;
 std::uint32_t letterBit(char) noexcept;
 
+// Result of one scheduled control edit applied to the audio-owned registry. A
+// replacement (new instance) or a removed letter is `staleIdentity`; a value
+// outside the installed declared range is `invalidValue`. Neither mutates audio.
+enum class ValueApply : std::uint8_t {ready, staleIdentity, invalidValue};
+
+// Largest admitted future offset from the next callback start, in samples. The
+// queue and the message transaction are bounded, so an edit may not name an
+// arbitrarily distant sample.
+inline constexpr std::uint64_t maxScheduleOffset = 32768;
+
 // Bounded text helpers shared by the adapter, the state owner and its callers.
 template <std::size_t N>
 void assignText(std::array<char, N>& out, std::string_view text) noexcept {

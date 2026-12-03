@@ -89,6 +89,7 @@ public:
     void serviceOwnersForTest() {serviceEqualizer();}
     // AFX D1 message-owner diagnostics. Message thread only, like the owners.
     bool afxPending() const noexcept {return afxRestorePending||afxOwner.pending();}
+    bool afxValuesPending() const noexcept {return afxOwner.pendingValues();}
     std::uint32_t afxLetterMask() const noexcept {return afxOwner.letterMask();}
     juce::AudioProcessorValueTreeState parameters;
 private:

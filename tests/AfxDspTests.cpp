@@ -469,7 +469,7 @@ struct EngineRig {
         check(audioHeapTotal.load() == 0, "zero allocation in the Engine callback");
         poll();
     }
-    void recordAndPlay(float gain = 1.0f) {
+    void recordAndPlay(float gain = 1.0f, bool startPlayback = true) {
         check(engine->enqueueLoop({LoopAction::record, 0, 1, engine->generation()}), "record admitted");
         for (unsigned n = 0; n < 4096; n += block) pump(true, n);
         check(engine->enqueueLoop({LoopAction::finish, 0, 2, engine->generation()}), "finish admitted");
@@ -479,6 +479,7 @@ struct EngineRig {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         check(latest.tracks[0].state == LoopState::stopped, "capture finalizes");
+        if (!startPlayback) return;
         LoopCommand zigZ{LoopAction::zigZ, 0, 3, engine->generation()};
         zigZ.zigZ.enabled = true;
         zigZ.zigZMask = 0xf;
@@ -665,7 +666,594 @@ void engineCommandPath(unsigned block) {
           "registry can be replaced wholesale");
 }
 
+// ------------------------------------------------------- scheduled edits  ----
+struct PlannedEdit {
+    unsigned offset = 0; // samples after the first sample of the scheduling callback
+    float gain = 1.0f, pan = 0.0f;
+};
+// Drives two production Engines (dry without the effect, wet with it), schedules
+// value edits at absolute engine frames derived from the published anchor, and
+// compares every rendered sample against the independent scalar oracle. The
+// oracle retargets immediately before the accepted sample, exactly like the
+// kernel contract.
+static void runScheduledPlan(double rate, unsigned block, const std::vector<PlannedEdit>& plan,
+                             unsigned settleSamples, unsigned renderSamples, double& error,
+                             double& peak, double& separation, std::vector<float>* wetLeft = nullptr,
+                             std::vector<float>* wetRight = nullptr) {
+    EngineRig dry(rate, block), wet(rate, block);
+    dry.recordAndPlay();
+    wet.recordAndPlay();
+    const auto spec = specFrom(stereoGainDocument("Gain", "E", 1.0, 0.0, 2.0, 0.0, -1.0, 1.0));
+    const auto receipt = installDuringWet(dry, wet, snapshotOf({spec}), 1);
+    check(receipt.status == AfxInstallStatus::ready, "scheduled-edit fixture install");
+    wet.engine->admitAfxLetters(receipt.letterMask);
+    const auto route = [](EngineRig& rig, const char* text, std::uint32_t request, std::uint32_t mask) {
+        LoopCommand command{LoopAction::signalChain, 0, request, rig.engine->generation()};
+        command.signalChain = normalizedSignalChain(text, mask);
+        command.chainClearEpoch = rig.latest.tracks[0].clearEpoch;
+        check(rig.engine->enqueueLoop(command), std::string("scheduled-edit chain: ") + text);
+    };
+    route(dry, "Q", 10, 0);
+    route(wet, "QE", 10, receipt.letterMask);
+    check(settleSamples % block == 0 && renderSamples % block == 0,
+          "scheduled plan sample counts are block aligned");
+    for (unsigned n = 0; n < settleSamples; n += block) {
+        dry.pump();
+        wet.pump();
+    }
+    const auto anchor = wet.latest.frame;
+    const auto instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+    for (std::size_t index = 0; index < plan.size(); ++index) {
+        AfxValueEdit edit{};
+        edit.frame = anchor + plan[index].offset;
+        edit.letter = 'E';
+        edit.instance = instance;
+        edit.values = {plan[index].gain, plan[index].pan};
+        edit.requestId = 1000 + static_cast<std::uint32_t>(index);
+        edit.generation = wet.engine->generation();
+        check(wet.engine->enqueueAfxValueEdit(edit), "scheduled edit admitted");
+    }
+    OracleGain oracle;
+    oracle.prepare(rate);
+    oracle.configure(0, 2, -1, 1);
+    oracle.setTargets(1.0f, 0.0f);
+    oracle.reset();
+    std::size_t nextEdit = 0;
+    error = peak = separation = 0;
+    if (wetLeft) { wetLeft->clear(); wetRight->clear(); }
+    for (unsigned base = 0; base < renderSamples; base += block) {
+        dry.pump();
+        wet.pump();
+        for (unsigned i = 0; i < block; ++i) {
+            while (nextEdit < plan.size() && plan[nextEdit].offset == base + i) {
+                oracle.setTargets(plan[nextEdit].gain, plan[nextEdit].pan);
+                ++nextEdit;
+            }
+            float expectedLeft = dry.left[i], expectedRight = dry.right[i];
+            oracle.process(expectedLeft, expectedRight);
+            error = std::max({error, std::abs(double(wet.left[i]) - expectedLeft),
+                              std::abs(double(wet.right[i]) - expectedRight)});
+            peak = std::max({peak, std::abs(double(wet.left[i])), std::abs(double(wet.right[i]))});
+            separation = std::max(separation, std::abs(double(wet.left[i]) - wet.right[i]));
+            if (wetLeft) {
+                wetLeft->push_back(wet.left[i]);
+                wetRight->push_back(wet.right[i]);
+            }
+        }
+    }
+    for (std::size_t index = 0; index < plan.size(); ++index) {
+        AfxValueResult result{};
+        check(wet.engine->popAfxValueResult(result), "scheduled edit receipt");
+        check(result.status == AfxValueStatus::ready, "scheduled edit applied at its sample");
+        check(result.requestId == 1000 + index, "receipt names the submitted edit");
+        check(result.frame == anchor + plan[index].offset, "receipt names the accepted sample");
+    }
+    const auto inspection = wet.engine->inspectAfxAudioThread();
+    check(inspection.valueRevision == plan.size(), "audio value revision counts accepted edits");
+    check(std::abs(inspection.effects[0].value[0] - plan.back().gain) <= 1e-6f &&
+              std::abs(inspection.effects[0].value[1] - plan.back().pan) <= 1e-6f,
+          "audio owner holds the last accepted value");
+}
+void scheduledOffsetsContract(double rate) {
+    for (unsigned block : {64u, 128u}) {
+        for (unsigned offset : {0u, 1u, block / 2, block - 1}) {
+            double error = 0, peak = 0, separation = 0;
+            runScheduledPlan(rate, block, {{offset, 0.35f, -0.4f}}, 8 * block, 6 * block, error, peak, separation);
+            check(error <= 1e-6, "scheduled edit at offset " + std::to_string(offset) + " matches the oracle");
+            check(peak > 1e-4 && separation > 1e-3, "scheduled edit keeps audible unequal stereo");
+        }
+    }
+}
+void scheduledRampContract(double rate) {
+    // A 20 ms ramp crosses several 64/128-sample blocks; the oracle must follow
+    // every sample, and a retarget inside the ramp continues from the value in
+    // force.
+    for (unsigned block : {64u, 128u}) {
+        double error = 0, peak = 0, separation = 0;
+        const unsigned blocksForRamp = static_cast<unsigned>(std::ceil(rate * 0.02 / block)) + 2;
+        runScheduledPlan(rate, block, {{1, 1.8f, 0.7f}}, 8 * block, blocksForRamp * block, error, peak, separation);
+        check(error <= 1e-6, "ramp crossing blocks matches the oracle");
+        runScheduledPlan(rate, block, {{1, 0.2f, -0.8f}, {block / 2, 1.7f, 0.6f}}, 8 * block, blocksForRamp * block,
+                         error, peak, separation);
+        check(error <= 1e-6, "retarget during a ramp continues from the value in force");
+    }
+}
+void scheduledPartitionContract(double rate) {
+    // Both partitions play the same clip at the same absolute engine frame and
+    // apply the same absolute edit schedule, so their outputs are directly
+    // comparable sample by sample as well as against the oracle.
+    const std::vector<PlannedEdit> plan{{1, 0.4f, 0.25f}, {97, 1.6f, -0.5f}};
+    constexpr std::uint64_t align = 65536, settle = 1024, render = 768;
+    std::vector<float> left64, right64, left128, right128;
+    for (unsigned block : {64u, 128u}) {
+        EngineRig dry(rate, block), wet(rate, block);
+        dry.recordAndPlay(1.0f, false);
+        wet.recordAndPlay(1.0f, false);
+        const auto spec = specFrom(stereoGainDocument("Gain", "E", 1.0, 0.0, 2.0, 0.0, -1.0, 1.0));
+        const auto receipt = installDuringWet(dry, wet, snapshotOf({spec}), 1);
+        check(receipt.status == AfxInstallStatus::ready, "partition fixture install");
+        wet.engine->admitAfxLetters(receipt.letterMask);
+        LoopCommand dryRoute{LoopAction::signalChain, 0, 10, dry.engine->generation()};
+        dryRoute.signalChain = normalizedSignalChain("Q");
+        dryRoute.chainClearEpoch = dry.latest.tracks[0].clearEpoch;
+        check(dry.engine->enqueueLoop(dryRoute), "partition dry chain");
+        LoopCommand wetRoute{LoopAction::signalChain, 0, 10, wet.engine->generation()};
+        wetRoute.signalChain = normalizedSignalChain("QE", receipt.letterMask);
+        wetRoute.chainClearEpoch = wet.latest.tracks[0].clearEpoch;
+        check(wet.engine->enqueueLoop(wetRoute), "partition wet chain");
+        for (EngineRig* rig : {&dry, &wet}) {
+            LoopCommand zigZ{LoopAction::zigZ, 0, 11, rig->engine->generation()};
+            zigZ.zigZ.enabled = true;
+            zigZ.zigZMask = 0xf;
+            zigZ.zigZCheckEpoch = true;
+            zigZ.zigZClearEpoch = rig->latest.tracks[0].clearEpoch;
+            check(rig->engine->enqueueLoop(zigZ), "partition stereo routing");
+        }
+        dry.pump();
+        wet.pump();
+        // A fixed absolute play frame makes the two partitions sample-identical.
+        const auto playFrame = ((wet.latest.frame + align - 1) / align) * align;
+        LoopCommand dryPlay{LoopAction::play, 0, 20, dry.engine->generation()};
+        dryPlay.frame = playFrame;
+        check(dry.engine->enqueueLoop(dryPlay), "partition dry play");
+        LoopCommand wetPlay{LoopAction::play, 0, 20, wet.engine->generation()};
+        wetPlay.frame = playFrame;
+        check(wet.engine->enqueueLoop(wetPlay), "partition wet play");
+        while (wet.latest.frame < playFrame) {
+            dry.pump();
+            wet.pump();
+        }
+        check(wet.latest.frame == playFrame && dry.latest.frame == playFrame, "partition play frame is exact");
+        for (unsigned n = 0; n < settle; n += block) {
+            dry.pump();
+            wet.pump();
+        }
+        const auto anchor = wet.latest.frame;
+        const auto instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+        for (std::size_t index = 0; index < plan.size(); ++index) {
+            AfxValueEdit edit{};
+            edit.frame = anchor + plan[index].offset;
+            edit.letter = 'E';
+            edit.instance = instance;
+            edit.values = {plan[index].gain, plan[index].pan};
+            edit.requestId = 1000 + static_cast<std::uint32_t>(index);
+            edit.generation = wet.engine->generation();
+            check(wet.engine->enqueueAfxValueEdit(edit), "partition edit admitted");
+        }
+        OracleGain oracle;
+        oracle.prepare(rate);
+        oracle.configure(0, 2, -1, 1);
+        oracle.setTargets(1.0f, 0.0f);
+        oracle.reset();
+        auto& outLeft = block == 64 ? left64 : left128;
+        auto& outRight = block == 64 ? right64 : right128;
+        std::size_t nextEdit = 0;
+        double error = 0;
+        for (unsigned base = 0; base < render; base += block) {
+            dry.pump();
+            wet.pump();
+            for (unsigned i = 0; i < block; ++i) {
+                while (nextEdit < plan.size() && plan[nextEdit].offset == base + i) {
+                    oracle.setTargets(plan[nextEdit].gain, plan[nextEdit].pan);
+                    ++nextEdit;
+                }
+                float expectedLeft = dry.left[i], expectedRight = dry.right[i];
+                oracle.process(expectedLeft, expectedRight);
+                error = std::max({error, std::abs(double(wet.left[i]) - expectedLeft),
+                                  std::abs(double(wet.right[i]) - expectedRight)});
+                outLeft.push_back(wet.left[i]);
+                outRight.push_back(wet.right[i]);
+            }
+        }
+        check(error <= 1e-6, "each partition matches the oracle for the same absolute schedule");
+        for (std::size_t index = 0; index < plan.size(); ++index) {
+            AfxValueResult result{};
+            check(wet.engine->popAfxValueResult(result) && result.status == AfxValueStatus::ready &&
+                      result.frame == anchor + plan[index].offset,
+                  "partition edit receipt names the accepted absolute sample");
+        }
+    }
+    check(left64.size() == left128.size() && left64.size() == render, "partition runs cover the same samples");
+    double difference = 0;
+    for (std::size_t i = 0; i < left64.size(); ++i) {
+        const double left = std::abs(double(left64[i]) - left128[i]);
+        const double right = std::abs(double(right64[i]) - right128[i]);
+        if (std::max(left, right) > 1e-6 && difference == 0)
+            std::cout << "partition mismatch i=" << i << " l64=" << left64[i] << " l128=" << left128[i]
+                      << " r64=" << right64[i] << " r128=" << right128[i] << '\n';
+        difference = std::max({difference, left, right});
+    }
+    check(difference <= 1e-6, "the same absolute schedule is independent of block partition");
+}
+void scheduledRejectionContract(unsigned block) {
+    EngineRig dry(48000, block), wet(48000, block);
+    dry.recordAndPlay();
+    wet.recordAndPlay();
+    const auto spec = specFrom(stereoGainDocument("Gain", "E", 1.0, 0.0, 2.0, 0.0, -1.0, 1.0));
+    const auto receipt = installDuringWet(dry, wet, snapshotOf({spec}), 1);
+    check(receipt.status == AfxInstallStatus::ready, "rejection fixture install");
+    wet.engine->admitAfxLetters(receipt.letterMask);
+    const auto route = [](EngineRig& rig, const char* text, std::uint32_t request, std::uint32_t mask) {
+        LoopCommand command{LoopAction::signalChain, 0, request, rig.engine->generation()};
+        command.signalChain = normalizedSignalChain(text, mask);
+        command.chainClearEpoch = rig.latest.tracks[0].clearEpoch;
+        check(rig.engine->enqueueLoop(command), "rejection fixture chain");
+    };
+    route(dry, "Q", 10, 0);
+    route(wet, "QE", 10, receipt.letterMask);
+    dry.pump();
+    wet.pump();
+    dry.pump();
+    wet.pump();
+    const auto instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+    const auto makeEdit = [&](std::uint64_t frame, const std::array<float, 2>& values, std::uint32_t id) {
+        AfxValueEdit edit{};
+        edit.frame = frame;
+        edit.letter = 'E';
+        // Always the currently installed instance: an edit prepared before a
+        // replacement keeps its old instance out of band in the stale-identity case.
+        edit.instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+        edit.values = values;
+        edit.requestId = id;
+        edit.generation = wet.engine->generation();
+        return edit;
+    };
+    {
+        auto edit = makeEdit(wet.latest.frame, {0.5f, 0.0f}, 200);
+        edit.generation += 1;
+        check(!wet.engine->enqueueAfxValueEdit(edit), "stale generation refused at admission");
+    }
+    {
+        const auto frame = wet.latest.frame;
+        check(frame > 0, "engine has advanced");
+        auto edit = makeEdit(frame - 1, {0.5f, 0.0f}, 201);
+        check(wet.engine->enqueueAfxValueEdit(edit), "past-due edit admitted");
+    }
+    dry.pump();
+    wet.pump();
+    {
+        AfxValueResult result{};
+        check(wet.engine->popAfxValueResult(result) && result.status == AfxValueStatus::pastDeadline,
+              "a past-due edit is rejected, never applied late");
+    }
+    check(wet.engine->inspectAfxAudioThread().effects[0].value[0] == 1.0f, "past-due edit leaves the value");
+    // Invalid values and cancellation are serviced against the current instance;
+    // cancellation is applied after the invalid edit has been serviced so each
+    // rejection path is observed independently.
+    check(wet.engine->enqueueAfxValueEdit(makeEdit(wet.latest.frame + block, {3.0f, 0.0f}, 202)),
+          "invalid-value edit admitted");
+    for (unsigned n = 0; n < 2; ++n) {
+        dry.pump();
+        wet.pump();
+    }
+    {
+        AfxValueResult result{};
+        check(wet.engine->popAfxValueResult(result) && result.requestId == 202 &&
+                  result.status == AfxValueStatus::invalidValue,
+              "a value outside the installed range is rejected by audio");
+    }
+    check(wet.engine->enqueueAfxValueEdit(makeEdit(wet.latest.frame + block, {0.4f, 0.0f}, 203)),
+          "cancelled edit admitted");
+    wet.engine->cancelAfxValueEdits();
+    for (unsigned n = 0; n < 2; ++n) {
+        dry.pump();
+        wet.pump();
+    }
+    {
+        AfxValueResult result{};
+        check(wet.engine->popAfxValueResult(result) && result.requestId == 203 &&
+                  result.status == AfxValueStatus::cancelled,
+              "a cancelled edit is rejected before it can publish");
+    }
+    check(wet.engine->inspectAfxAudioThread().effects[0].value[0] == 1.0f, "refused edits leave the value");
+    // A stale instance: schedule ahead, then replace the effect (schema change
+    // bumps the instance) before the edit is due.
+    const auto staleFrame = wet.latest.frame + block;
+    check(wet.engine->enqueueAfxValueEdit(makeEdit(staleFrame, {0.3f, 0.0f}, 204)),
+          "future edit admitted");
+    auto narrower = specFrom(stereoGainDocument("Gain", "E", 1.0, 0.0, 1.5, 0.0, -1.0, 1.0));
+    // The message owner bumps the instance when an imported schema changes; a
+    // direct Engine test must publish the same prepared identity.
+    narrower.instance = instance + 1;
+    const auto replaced = installDuringWet(dry, wet, snapshotOf({narrower}, 2), 2);
+    check(replaced.status == AfxInstallStatus::ready, "replacement with a new schema installs");
+    check(wet.engine->inspectAfxAudioThread().effects[0].instance != instance, "replacement bumps the instance");
+    for (unsigned n = 0; n < 2; ++n) {
+        dry.pump();
+        wet.pump();
+    }
+    {
+        AfxValueResult result{};
+        check(wet.engine->popAfxValueResult(result) && result.requestId == 204 &&
+                  result.status == AfxValueStatus::staleIdentity,
+              "an edit prepared for a replaced instance is rejected");
+    }
+    // Bounded queue: the SPSC ring reserves one slot, so the exact admitted
+    // capacity is N-1 and the next push is refused without mutation.
+    const unsigned capacity = afxValueQueueCapacity - 1;
+    const auto base = wet.latest.frame;
+    for (unsigned n = 0; n < capacity; ++n) {
+        check(wet.engine->enqueueAfxValueEdit(makeEdit(base + n + 1, {0.9f, 0.1f}, 300 + n)),
+              "bounded edit queue admits its capacity");
+    }
+    check(!wet.engine->enqueueAfxValueEdit(makeEdit(base + capacity + 1, {0.9f, 0.1f}, 400)),
+          "a full edit queue refuses the next edit");
+    for (unsigned n = 0; n < 2; ++n) {
+        dry.pump();
+        wet.pump();
+    }
+    unsigned accepted = 0;
+    AfxValueResult editResult{};
+    while (wet.engine->popAfxValueResult(editResult)) ++accepted;
+    check(accepted == capacity, "every queued edit produced exactly one receipt");
+    // Let the last accepted ramp finish before the invariant comparison; the
+    // oracle then represents the settled surviving value.
+    for (unsigned n = 0; n < 960 / block + 2; ++n) {
+        dry.pump();
+        wet.pump();
+    }
+    // The refused edits never reached PCM: the track still renders the surviving
+    // value, so a plain oracle comparison over two blocks holds.
+    OracleGain oracle;
+    oracle.prepare(48000);
+    oracle.configure(0, 2, -1, 1);
+    oracle.setTargets(0.9f, 0.1f);
+    oracle.reset();
+    double error = 0;
+    for (unsigned n = 0; n < 2 * block; ++n) {
+        if (n % block == 0) { dry.pump(); wet.pump(); }
+        float expectedLeft = dry.left[n % block], expectedRight = dry.right[n % block];
+        oracle.process(expectedLeft, expectedRight);
+        error = std::max({error, std::abs(double(wet.left[n % block]) - expectedLeft),
+                          std::abs(double(wet.right[n % block]) - expectedRight)});
+    }
+    check(error <= 1e-6, "rejected edits leave the audible path intact");
+}
+void scheduledBypassContract(unsigned block) {
+    EngineRig dry(48000, block), wet(48000, block);
+    dry.recordAndPlay();
+    wet.recordAndPlay();
+    const auto spec = specFrom(stereoGainDocument("Gain", "E", 1.0, 0.0, 2.0, 0.0, -1.0, 1.0));
+    const auto receipt = installDuringWet(dry, wet, snapshotOf({spec}), 1);
+    wet.engine->admitAfxLetters(receipt.letterMask);
+    LoopCommand wetChain{LoopAction::signalChain, 0, 10, wet.engine->generation()};
+    wetChain.signalChain = normalizedSignalChain("QE", receipt.letterMask);
+    wetChain.chainClearEpoch = wet.latest.tracks[0].clearEpoch;
+    check(wet.engine->enqueueLoop(wetChain), "bypass chain");
+    LoopCommand dryChain{LoopAction::signalChain, 0, 10, dry.engine->generation()};
+    dryChain.signalChain = normalizedSignalChain("Q");
+    dryChain.chainClearEpoch = dry.latest.tracks[0].clearEpoch;
+    check(dry.engine->enqueueLoop(dryChain), "bypass dry chain");
+    dry.pump();
+    wet.pump();
+    dry.pump();
+    wet.pump();
+    const auto instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+    const auto schedule = [&](std::uint64_t frame, float gain, float pan, bool enabled, std::uint32_t id) {
+        AfxValueEdit edit{};
+        edit.frame = frame;
+        edit.letter = 'E';
+        edit.instance = instance;
+        edit.values = {gain, pan};
+        edit.enabled = enabled;
+        edit.requestId = id;
+        edit.generation = wet.engine->generation();
+        check(wet.engine->enqueueAfxValueEdit(edit), "bypass edit admitted");
+    };
+    schedule(wet.latest.frame, 1.0f, 0.0f, false, 500);
+    double bypassError = 0;
+    for (unsigned n = 0; n < 2 * block; ++n) {
+        if (n % block == 0) { dry.pump(); wet.pump(); }
+        bypassError = std::max({bypassError, std::abs(double(wet.left[n % block]) - dry.left[n % block]),
+                                std::abs(double(wet.right[n % block]) - dry.right[n % block])});
+    }
+    check(bypassError == 0.0, "a disabled scheduled edit is an exact stateless bypass");
+    {
+        AfxValueResult result{};
+        check(wet.engine->popAfxValueResult(result) && result.status == AfxValueStatus::ready,
+              "disable receipt");
+    }
+    // Re-enable with a new target: the kernel was not advanced while bypassed, so
+    // the ramp starts from the last rendered value (unity).
+    OracleGain oracle;
+    oracle.prepare(48000);
+    oracle.configure(0, 2, -1, 1);
+    oracle.setTargets(1.0f, 0.0f);
+    oracle.reset();
+    schedule(wet.latest.frame + 2, 0.4f, 0.3f, true, 501);
+    double error = 0;
+    for (unsigned n = 0; n < 3 * block; ++n) {
+        if (n % block == 0) { dry.pump(); wet.pump(); }
+        if (n == 2) oracle.setTargets(0.4f, 0.3f);
+        float expectedLeft = dry.left[n % block], expectedRight = dry.right[n % block];
+        oracle.process(expectedLeft, expectedRight);
+        error = std::max({error, std::abs(double(wet.left[n % block]) - expectedLeft),
+                          std::abs(double(wet.right[n % block]) - expectedRight)});
+    }
+    check(error <= 1e-6, "re-enabling ramps from the last rendered value");
+    {
+        AfxValueResult result{};
+        check(wet.engine->popAfxValueResult(result) && result.status == AfxValueStatus::ready,
+              "enable receipt");
+    }
+}
+
+// Owner-level scheduling: early cancellation, a late ready receipt, reconfigure
+// with and without an unread result, repeated edits and track clear/panic.
+void ownerScheduledEditContract() {
+    auto engine = std::make_unique<Engine>();
+    engine->prepare(48000, 16384);
+    engine->setMonitoring(false);
+    engine->setAutoPlay(false);
+    check(engine->enqueue({0, 1.0f}), "scheduled owner gain");
+    std::array<float, 64> left{}, right{};
+    EngineView latest{};
+    const auto pump = [&] {
+        float* channels[]{left.data(), right.data()};
+        watchingAudio = true;
+        engine->process(channels, 2, 64);
+        watchingAudio = false;
+        while (engine->popView(latest)) {}
+    };
+    AfxRegistryOwner owner(*engine);
+    pump();
+    const auto imported = owner.import(stereoGainDocument("Gain", "E", 0.9, 0.0, 2.0, 0.1, -1.0, 1.0));
+    check(imported.status == AfxEditStatus::queued, "scheduled owner import queued");
+    for (unsigned n = 0; n < 200 && (owner.pending() || owner.lastAudioStatus() != AfxInstallStatus::ready); ++n) {
+        pump();
+        owner.service();
+    }
+    check(owner.count() == 1, "scheduled owner import commits");
+    const auto baseFrame = [&] {
+        pump();
+        return latest.frame;
+    };
+    // Early cancel: the edit is retired before it is serviced and never commits.
+    check(owner.scheduleValues("Gain", {0.5f, 0.0f}, true, baseFrame()).status == AfxEditStatus::queued,
+          "early-cancel scheduled edit queued");
+    owner.cancelValues();
+    pump();
+    owner.service();
+    check(!owner.pendingValues() && owner.lastValueAudioStatus() == AfxValueStatus::cancelled,
+          "an early-cancelled scheduled edit reports cancelled");
+    check(owner.find("Gain")->values[0] == 0.9f, "an early-cancelled edit leaves the committed value");
+    // Late ready receipt: the value was already applied, so cancellation must
+    // still reconcile the audible fact.
+    check(owner.scheduleValues("Gain", {0.6f, 0.2f}, true, baseFrame()).status == AfxEditStatus::queued,
+          "late-receipt edit queued");
+    pump();
+    owner.cancelValues();
+    owner.service();
+    check(owner.find("Gain")->values[0] == 0.6f && owner.find("Gain")->values[1] == 0.2f,
+          "a late ready receipt still commits the audible value");
+    check(engine->inspectAfxAudioThread().effects[0].value[0] == owner.find("Gain")->values[0],
+          "owner and audio agree after the late receipt");
+    // Reconfigure with an unread ready result: the value survives prepare.
+    check(owner.scheduleValues("Gain", {0.7f, 0.3f}, true, baseFrame()).status == AfxEditStatus::queued,
+          "reconfigure unread edit queued");
+    pump();
+    engine->prepare(48000, 16384);
+    check(engine->enqueue({0, 1.0f}), "scheduled owner gain after reconfigure");
+    owner.service();
+    check(owner.find("Gain")->values[0] == 0.7f, "a reconfigure reconciles an already applied value");
+    // Reconfigure without a serviced result: unprocessed work is not republished.
+    pump();
+    check(owner.scheduleValues("Gain", {0.2f, 0.4f}, true, latest.frame + 32).status == AfxEditStatus::queued,
+          "unserviced edit queued");
+    engine->prepare(48000, 16384);
+    check(engine->enqueue({0, 1.0f}), "scheduled owner gain after second reconfigure");
+    owner.service();
+    check(!owner.pendingValues(), "a reconfigure retires unprocessed work");
+    check(owner.find("Gain")->values[0] == 0.7f, "unprocessed work is not republished");
+    // Repeated sequential edits: each receipt commits its own values.
+    for (const float gain : {0.8f, 0.3f}) {
+        pump();
+        check(owner.scheduleValues("Gain", {gain, 0.1f}, true, latest.frame).status == AfxEditStatus::queued,
+              "repeated scheduled edit queued");
+        pump();
+        owner.service();
+        check(owner.find("Gain")->values[0] == gain, "repeated edits commit in order");
+    }
+    // Track clear/panic: the registry and its values are session state and a
+    // scheduled edit still applies to it; the clear keeps the session silent.
+    pump();
+    check(owner.scheduleValues("Gain", {0.45f, -0.2f}, true, latest.frame + 16).status == AfxEditStatus::queued,
+          "edit across clear queued");
+    check(engine->enqueueLoop({LoopAction::clearAll, 0, 30, engine->generation()}), "clear all admitted");
+    pump();
+    owner.service();
+    check(owner.find("Gain")->values[0] == 0.45f, "an edit scheduled across a clear still applies");
+    check(engine->inspectAfxAudioThread().count == 1, "clear does not unregister the effect");
+    check(engine->inspectAfxAudioThread().effects[0].value[0] == 0.45f, "audio holds the value across the clear");
+}
+
 // ---------------------------------------------------------------- owner  ----
+// A multi-member document whose second member cannot be prepared must reject the
+// whole document: the previously committed registry, routing, values and audible
+// output all survive, not just the first member.
+void mixedPreparationFailureContract(unsigned block) {
+    EngineRig rig(48000, block);
+    rig.recordAndPlay();
+    AfxRegistryOwner owner(*rig.engine);
+    const auto settleOwner = [&] {
+        for (unsigned n = 0; n < 600 && (owner.pending() || owner.lastAudioStatus() != AfxInstallStatus::ready); ++n) {
+            rig.pump();
+            owner.service();
+        }
+        check(!owner.pending(), "mixed fixture owner settles");
+    };
+    check(owner.import(stereoGainDocument("Gain", "E", 0.7, 0.0, 2.0, -0.3, -1.0, 1.0)).status ==
+              AfxEditStatus::queued,
+          "mixed fixture first effect queued");
+    settleOwner();
+    check(owner.import(stereoGainDocument("Other", "I", 0.4, 0.0, 2.0, 0.2, -1.0, 1.0)).status ==
+              AfxEditStatus::queued,
+          "mixed fixture second effect queued");
+    settleOwner();
+    check(owner.count() == 2, "mixed fixture commits two effects");
+    rig.engine->admitAfxLetters(owner.letterMask());
+    LoopCommand chain{LoopAction::signalChain, 0, 10, rig.engine->generation()};
+    chain.signalChain = normalizedSignalChain("QEI", owner.letterMask());
+    chain.chainClearEpoch = rig.latest.tracks[0].clearEpoch;
+    check(rig.engine->enqueueLoop(chain), "mixed fixture routing admitted");
+    for (unsigned n = 0; n < 4; ++n) rig.pump();
+    check(rig.latest.tracks[0].signalChain.text() == "QEI", "mixed fixture routing applied");
+    std::array<float, 128> baselineLeft{}, baselineRight{};
+    rig.pump();
+    std::copy(rig.left.begin(), rig.left.begin() + block, baselineLeft.begin());
+    std::copy(rig.right.begin(), rig.right.begin() + block, baselineRight.begin());
+    const auto before = rig.engine->inspectAfxAudioThread();
+    const auto firstValues = owner.find("Gain")->values;
+    const auto secondValues = owner.find("Other")->values;
+    const auto firstInstance = owner.find("Gain")->instance;
+    // One bundle member is incomplete, so the whole bundle must be refused.
+    const std::string bundle = "{\"type\":\"ascii_looper_bundle\",\"customEffects\":{\"a\":" +
+        stereoGainDocument("Second", "J") + ",\"b\":" +
+        document("Broken", "K", {parameter("gain", 1, 0, 2)}) + "}}";
+    const auto failed = owner.import(bundle);
+    check(failed.status == AfxEditStatus::unsupported, "mixed bundle member failure rejects the document");
+    owner.service();
+    check(!owner.pending() && owner.count() == 2, "the previous complete registry survives");
+    check(owner.find("Second") == nullptr, "no member of the rejected bundle is published");
+    check(owner.find("Gain")->values == firstValues && owner.find("Other")->values == secondValues,
+          "the previous values survive");
+    check(owner.find("Gain")->instance == firstInstance, "the previous identity survives");
+    const auto after = rig.engine->inspectAfxAudioThread();
+    check(after.count == before.count && after.revision == before.revision &&
+              after.effects[0].value == before.effects[0].value &&
+              after.effects[1].value == before.effects[1].value,
+          "the previous audible registry survives");
+    check(rig.latest.tracks[0].signalChain.text() == "QEI", "the previous routing survives");
+    // One clip length later the same phase renders the same PCM: the rejected
+    // preparation never touched the audible path.
+    for (unsigned n = 0; n < 4096 / block; ++n) rig.pump();
+    double difference = 0;
+    for (unsigned i = 0; i < block; ++i)
+        difference = std::max({difference, std::abs(double(rig.left[i]) - baselineLeft[i]),
+                               std::abs(double(rig.right[i]) - baselineRight[i])});
+    check(difference == 0.0, "the previous audible output is unchanged after a rejected preparation");
+}
+
 void ownerContract() {
     auto engine = std::make_unique<Engine>();
     engine->prepare(48000, 16384);
@@ -820,6 +1408,15 @@ int main(int argc, char** argv) {
     }
     bypassContract();
     engineCommandPath(static_cast<unsigned>(block));
+    for (double rate : {44100.0, 48000.0, 96000.0}) {
+        scheduledOffsetsContract(rate);
+        scheduledRampContract(rate);
+    }
+    scheduledPartitionContract(48000.0);
+    scheduledRejectionContract(static_cast<unsigned>(block));
+    scheduledBypassContract(static_cast<unsigned>(block));
+    mixedPreparationFailureContract(static_cast<unsigned>(block));
+    ownerScheduledEditContract();
     ownerContract();
     std::cout << "PASS AFX D1 native descriptors/DSP/owner at " << block << " samples\n";
     return 0;

@@ -32,6 +32,16 @@ struct AfxImportOutcome {
     std::uint32_t request = 0;
 };
 
+// One scheduled control edit submission. `frame` is the absolute engine sample
+// the caller derived from the audio-published anchor (see AFX_IMPORT.md); the
+// value is not published in `committed` before its audio receipt.
+struct AfxValueOutcome {
+    AfxEditStatus status = AfxEditStatus::invalid;
+    std::string detail;
+    std::uint32_t request = 0;
+    std::uint64_t frame = 0;
+};
+
 class AfxRegistryOwner {
 public:
     explicit AfxRegistryOwner(Engine& backend) noexcept : engine(backend) {}
@@ -46,6 +56,19 @@ public:
     AfxImportOutcome setValues(std::string_view id,
                                const std::array<float, afx::parameterCapacity>& values,
                                bool enabled);
+    // D1.1: schedule one control edit at an absolute engine sample frame. The
+    // owner stays busy until the exact audio receipt; `committed` values do not
+    // change before it. `frame` comes from the caller's audio-published anchor.
+    AfxValueOutcome scheduleValues(std::string_view id,
+                                   const std::array<float, afx::parameterCapacity>& values,
+                                   bool enabled, std::uint64_t frame);
+    // Retire every not-yet-serviced edit while keeping ownership of one whose
+    // receipt may still arrive ready (an already audible edit still commits).
+    void cancelValues() noexcept;
+    bool pendingValues() const noexcept { return hasPendingValue; }
+    std::uint64_t valueRevision() const noexcept { return committedValueRevision; }
+    AfxValueStatus lastValueAudioStatus() const noexcept { return lastValueStatus; }
+    const std::string& lastValueFailure() const noexcept { return lastValueFailureReason; }
     // Host restore: replace the whole committed set with validated prepared specs
     // and publish it as one transaction (or reject it before touching anything).
     AfxImportOutcome replaceAll(const std::array<afx::EffectSpec, afx::effectCapacity>&, std::uint8_t count);
@@ -85,5 +108,20 @@ private:
     std::uint32_t nextRequest = 1, nextRevision = 1;
     AfxInstallStatus lastStatus = AfxInstallStatus::failed;
     std::string lastFailureReason{"idle"};
+    // One outstanding scheduled edit. The id is copied so a later registry
+    // replacement cannot redirect the commit; imports/restores are busy until
+    // this receipt arrives.
+    struct PendingValue {
+        std::string id;
+        std::array<float, afx::parameterCapacity> values{};
+        bool enabled = true;
+        std::uint32_t request = 0, generation = 0, instance = 0;
+        std::uint64_t transaction = 0, frame = 0;
+    } pendingValue{};
+    bool hasPendingValue = false;
+    std::uint64_t nextValueTransaction = 1, committedValueRevision = 0;
+    AfxValueStatus lastValueStatus = AfxValueStatus::ready;
+    std::string lastValueFailureReason{"idle"};
+    void commitValue(const AfxValueResult&) noexcept;
 };
 }
