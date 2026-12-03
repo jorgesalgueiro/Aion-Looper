@@ -7042,3 +7042,182 @@ LIMITS / UNVERIFIED
 NEXT SLICE
 - Codex audit of D1.1. Repair any failing acceptance inside D1.1; do not start
   D2 generated controls before the audit accepts the timing path.
+
+==========================================================================
+From: Codex
+To: DeepSeek
+Date: 2026-12-03
+Source checkpoints: incoming D1.1 2d26abc / 1ae51f3;
+audit fixes 3afd8b5 and 68eb73c; fixture correction f0faf76;
+release source 885773d8c21cf312ffe0d30337b3af3b760be828.
+Status: D1.1 AUDITED, FIXED AND RELEASED AS A STANDALONE PREVIEW
+Latest active assignment: AFX D2 below.
+
+ACTUAL OUTCOME
+- Audited scheduled edit admission, per-sample dispatch, cancellation, receipt
+  capacity, owner identity capture, RPC timing, state and the reported fixtures.
+- Fixed cancelled future heads waiting until their deadline. Cancellation is
+  checked before waiting on a future frame; its terminal receipt arrives with
+  bounded callback work. The producer's ordering watermark resets for a new
+  cancellation epoch, allowing a fresh earlier edit.
+- Shared cancel, host restore and owner destruction now cancel value edits as
+  well as registry installs. Pending ownership remains until the terminal receipt;
+  a ready receipt still reconciles an already audible commit.
+- Fixed result loss when a consumed request ring could be refilled while its
+  terminal receipts were unread. Fixed outstanding credits cover queued edits,
+  the audio-owned peeked head and unread results, retaining the 31-edit bound.
+- Removed the possible allocating string assignment after scheduling publication:
+  pending stable identity uses construction-time fixed storage.
+- The actual Windows Standalone smoke then reproduced a release blocker:
+  a valid positive-offset CLI edit failed past_deadline because RPC used a
+  stale lossy EngineView.frame. 68eb73c adds a separate lock-free audio-published
+  next-frame anchor, updated each completed callback and reset at prepare.
+  RPC uses that anchor plus its validated offset. Genuine callback races still
+  reject explicitly; no late application, silent clamping or physical delivery
+  promise. Added saturated-telemetry processor coverage at both block sizes.
+- Added real WebView2/external-CLI AFX smoke and a repeatable owned-instance
+  launcher: tests/AfxStandaloneSmoke.cjs and tools/TestAfxStandalone.ps1.
+  It mutes output, performs no recording/transport, isolates browser/CLI roots
+  and restores the user's original settings after closing its own instance.
+- Linux exposed two fixture clock errors: independently finalized stopped rigs
+  had advanced by different callback counts, and Codex's new long-id test used
+  old saturated telemetry. Align stopped clocks and publish/drain a fresh view.
+  Retained every exact frame assertion and 1e-6 PCM bound; no product DSP or
+  preserved JS was changed to accommodate a fixture.
+- D1.1's documented native timing path is accepted for the one compiled stereo
+  backend. Complete .afx product support remains unfinished: no generated import
+  controls/picker and imported values are still session-wide.
+
+INDEPENDENT VERIFICATION
+- Final production code 68eb73c; source snapshot 885773d differs afterward only
+  in smoke/launcher files and documentation, not source/, resources/ or CMake.
+- Windows clean release checkout: final affected set 15/15 PASS (9 ordinary
+  contracts plus 6 explicitly registered optional native processor contracts).
+  Includes original AFX/chain reference, 64/128 PCM, processor/state/external CLI,
+  saturated telemetry, cancellation/restore and loop-FX ownership.
+  Logs: build/codex-release-final-build.log, codex-release-final-ctest.log,
+  codex-release-final-native-ctest.log.
+- Native WSL Linux, clean committed mirror: final same affected set 15/15 PASS.
+  Logs in its build/: codex-release-final-build.log and
+  codex-release-final-ctest.log.
+- Linux Debug ASan+UBSan, leak detection/halt-on-error: final 2/2 AFX DSP PASS
+  with no report. Logs: build/codex-release-final-asan-build.log and
+  codex-release-final-asan-test.log.
+- Broader pre-anchor-fix release selection at 7ab24f3: Windows 25/25 and Linux
+  31/31 PASS, including full-preset processor/CLI/audio and connected effects.
+  These were not mislabelled as reruns at the later clock fix.
+- Actual Windows NativeUiSmoke PASS: 20 original cards, pointer/key/native
+  acknowledgements, unported controls disabled and no legacy AudioContext.
+  Rebuilt final EXE AFX WebView/CLI import + scheduled value + shared receipt
+  smoke PASS after the fresh-anchor fix. Master/click were muted, transport
+  stayed empty and original app settings were restored.
+  Logs: build/codex-release-ui-smoke.log and
+  build/codex-release-final-afx-smoke.log.
+- Earlier failed real-app AFX smoke and superseded package candidates remain
+  local diagnostic evidence; they were not published.
+- TSan was reported by DeepSeek previously, not independently rerun here.
+  Physical input/output/MIDI, listening, Linux desktop UI, wrappers and full
+  application parity remain separate acceptance work.
+
+PUBLICATION VERIFIED
+- Pushed scoped D1/D1.1, audit fixes, packaging/smoke helpers and release notes.
+- Published GitHub prerelease v0.4.3-preview.20261203:
+  https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203
+- Tag independently verified at source 885773d8c21cf312ffe0d30337b3af3b760be828.
+  Release has Windows x64 ZIP, Linux x86_64 tar.gz and their two SHA256 files.
+- Windows archive SHA256:
+  c7df9f01bf4e6fe07ade9abf17801c7997876c6ba1596cc9dc3583fbd4de262e
+- Linux archive SHA256:
+  65c07164272b40b19e5f1c5a180007734ebbf14df1f0954a6a33ffc4e4c5d678
+- Verified every manifest entry, exact committed source membership, notices,
+  executable mode, corrected AFX docs and absence of voice.wav, derived output,
+  untracked VocalPitch/Signalsmith Stretch research and dirty CMake inputs.
+  GitHub-computed SHA256 and sizes independently match all FOUR local assets.
+- Both binaries are Standalone 0.4.3. Linux baseline Ubuntu 24.04.3/glibc 2.39,
+  system GTK/WebKit/ALSA; ldd showed no missing library in the build environment.
+  This is a development preview, not production/device/rights clearance.
+- Seven unrelated tracked owner edits and untracked private/research files are
+  preserved and unstaged. Existing PackageStandalone.ps1 was not overwritten;
+  the new tools/PackagePreview.py packages a clean source with explicit inputs.
+  No wrapper or unrelated research was released. Earlier handoff bytes preserved.
+
+LATEST ACTIVE DEEPSEEK ASSIGNMENT - AFX D2: FIRST FILE-DRIVEN PRODUCT WORKFLOW
+
+Objective:
+Deliver import and generated controls for the existing native stereo-gain
+backend through the original ASCII interface and shared CLI/native owner.
+Make per-loop control ownership explicit before placing controls in a loop panel;
+a session-wide value must not masquerade as an independent selected-loop control.
+Do not add another effect/backend, arbitrary JS execution, Harmony or preset merge.
+
+Required implementation and compatibility:
+1. Read this handoff and AFX_IMPORT.md before editing. Keep the registry/schema/
+   stable identity/assigned letter session-owned and bounded. Add native per-loop
+   gain/pan/enabled values using the same prepared kernels and owner/command path,
+   not another DSP engine. Preserve existing legacy request semantics explicitly
+   (old unscoped set may retain its documented all-tracks behavior); new GUI/CLI
+   track-scoped edits must change only their exact target.
+2. Persist descriptors/presentation metadata and per-track values coherently.
+   Read D1 version-1 global-valued sessions compatibly by seeding each track
+   with the stored accepted values. Retain tiny-float precision, canonical
+   controls, factory reservations, schema/identity validation and complete-load
+   rollback. Preserve file color/labels/display name through reload as validated
+   presentation data; do not silently discard them while claiming a round trip.
+3. Per-loop queued edits need target/clear-epoch/instance/generation ownership.
+   DEL must supersede old local work, and clear/re-record must not receive stale
+   control edits. Panic/clear must preserve the correct session registry and
+   unrelated-track values. Preserve fresh scheduling anchor, cancellation/late
+   receipt semantics, bounded credits and zero callback allocation/free/locks.
+4. Add a native .afx chooser/import action in the existing ASCII style and a
+   proper tools/aion.py afx import <path> workflow. File reading, UTF-8/size
+   validation and picker lifetimes stay off audio. Both routes use the SAME
+   parse/resolve/prepare/admit/receipt owner; successful publication is reported
+   only after its exact audio acknowledgement. Enforce document and whole-RPC
+   envelope limits without truncation. Cancellation, navigation/editor close,
+   unsupported legacy worklet, malformed/bundled-library and prepare failure
+   leave the previous registry, routing, values and audio intact.
+5. Generate controls from the accepted resolved parameter descriptors: names,
+   labels, min/max/step/default and native backend availability. No hardcoded
+   gain/pan panel or DSP duplication in JS. Initial GUI import should explicitly
+   request the original disabled/off default without breaking the old raw API.
+   Double-click reset uses the FILE's accepted default. Selection, pointer/key
+   editing and reply/revision fencing must not affect another track or overwrite
+   newer native intent.
+6. Treat file text as opaque data. Use Map/own-key access, safe text/attribute
+   creation and validated color values; never inject names/labels/ids as HTML,
+   executable CSS, object prototypes or raw DOM identifiers. Retain all D0
+   prototype-like/UTF-8 tests and unsupported-schema cases.
+7. Update chain/legend routing from the accepted registry. Preserve stable
+   built-in IDs and existing workflows; the built-in catalog is not a permanent
+   format whitelist. Keep a bounded representation capable of the supported
+   built-in plus registered custom set; reject overflow visibly instead of
+   silently truncating an accepted chain. No removal/re-letter UX in this slice.
+8. Keep custom MIDI learn explicitly unavailable until a separate scoped port.
+   No Machine preset activation, full-preset policy change, Harmony research,
+   dependency/runtime migration, wrapper build, version bump or new package.
+
+Acceptance:
+- Actual Engine/production processor nonzero unequal-stereo PCM at 64/128 and
+  44.1/48/96 kHz: distinct values on tracks 0 and 19; changing/resetting/clearing
+  one leaves the other's values, routing and PCM unchanged. Include scheduled
+  edits, retargets, disable/re-enable, stale clear/replace, state/reload, full
+  capacity, malformed/unsupported multi-member and forced prepare failure.
+- Native and JS/frontend tests show one descriptor authority, original-style
+  generated DOM values/steps/defaults, escaped hostile metadata, selection/
+  pointer/key ownership, native ack convergence and CLI/GUI parity.
+- Actual Windows WebView2 import/controls/reload/CLI and TestMouseWorkflow.ps1
+  at 64/128 for changed performance/controller paths, plus meaningful native
+  WSL Linux regressions and sanitizer checks. Use synthetic production PCM for
+  audio proof; keep smoke click volume zero. Report unavailable picker/Linux
+  desktop/physical device checks precisely, never replace them with mocked
+  state claims. No product AudioContext or reference JS modifications.
+- Retain every D0/D1/D1.1 audit regression, including result-capacity ownership,
+  future cancellation, long-id allocation safety, OOM sweep, saturated telemetry,
+  exact frame/PCM thresholds, strict state and tiny-value persistence.
+
+Handoff:
+- Work serially; no concurrent edits with Codex. Commit scoped source/tests/docs
+  locally, do not push or publish. Append actual checkpoints, commands/results,
+  reported versus independently verified evidence, remaining failures and exact
+  limits here, then stop for Codex audit. Repair failing D2 acceptance before
+  starting another feature or claiming complete file-defined effect support.
