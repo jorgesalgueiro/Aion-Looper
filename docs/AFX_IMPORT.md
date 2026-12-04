@@ -933,9 +933,10 @@ label, CSS or HTML ever enters the record.
 - A newer unrelated receipt (external CLI import, host restore, superseding
   chooser) retires the pending claim instead of borrowing the receipt.
 - OS Cancel (`completeAfxChooser` with no file) publishes `cancelled`; an
-  explicit `afx cancel` retires the picker and publishes `cancelled` for the
-  pending import only. A terminal `ready`/`refused` caption is never rewritten
-  by a later cancel gesture.
+  explicit `afx cancel` retires an unadmitted picker immediately. For an admitted
+  install, feedback waits for its exact receipt: cancelled if audio rejected it,
+  ready if audio already installed it before cancellation. A terminal caption
+  is never rewritten by a later cancel gesture.
 - Host state load retires the record immediately. A reconfigure retires the
   pending-generation record; the owner's documented republish of an accepted
   registry intent into the new generation never revives that retired caption.
@@ -993,10 +994,17 @@ hooks; no production bypass RPC):
 
 `AfxStandaloneSmoke.cjs` checks the real Standalone WebView2 page: the import
 line exists empty before any import, and an editor-free CLI `importFile` neither
-fabricates picker feedback nor fills the line. The OS dialog itself is still not
-automated; injected paths are not OS-button evidence.
+fabricates picker feedback nor fills the line. The Codex audit extends this to
+nonempty choosing/cancelled captions through the real native snapshot fields,
+opening the actual chooser and cancelling it through the production API. It
+does not click OS buttons or select a file through the OS dialog.
 
-### D2.3 verification (this session)
+### D2.3 reported verification (DeepSeek, before Codex audit)
+
+These historical passes did not establish nonempty native-to-DOM feedback: the
+frontend fixture incorrectly used a nested object instead of the native flat
+fields, and the original Standalone smoke only checked an empty caption. The
+Codex audit corrects those fixtures while retaining their existing assertions.
 
 Windows Release, Visual Studio 17 2022 (`build/windows`, incremental):
 
@@ -1027,3 +1035,27 @@ no Linux desktop/WebKit interaction, physical device/listening, chooser
 sanitizer/concurrency, DAW or packaging evidence. No product `AudioContext` or
 arbitrary worklet execution was added; the native stereo-gain/pan backend
 remains the only supported imported backend.
+
+### Codex D2.3 audit
+
+The audit reproduced two defects missed by the original fixtures: the UI read a
+nested feedback object while native snapshots expose flat `afxImport*` fields,
+and explicit cancellation could report cancelled after audio had already
+installed the import but before its ready receipt was consumed. The UI now reads
+the public wire fields. Admitted cancellation remains pending until its exact
+receipt establishes ready or cancelled; cancelled intent is not proof of rollback.
+Frontend fixtures now use the actual wire shape and retain their existing
+caption, escaping and lifecycle assertions.
+
+A strengthened real-chooser smoke also reproduced a cancellation stall. Moving
+native dialog destruction outside the picker mutex resolved that observed stall:
+the actual dialog now opens and is programmatically cancelled through production
+RPC, nonempty choosing/cancelled captions reach the DOM, navigation retires the
+caption, and the original CLI/panel/escaping/reload/scheduled-edit smoke passes.
+No OS-button clicking or OS file selection is claimed.
+
+Final clean Windows/Linux Standalone builds pass targeted bridge/AFX processor
+and coordinated restore checks, 5/5 per platform at 64/128 samples. The general
+NativeUiSmoke passed before the final dialog-lock cleanup; the strengthened AFX
+Standalone smoke passed after it. Sanitizers were not rerun for these UI/message
+owner changes. Source checkpoints: `dd75b40`, `3e50cc1`.

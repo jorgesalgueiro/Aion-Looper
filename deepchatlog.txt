@@ -7710,3 +7710,35 @@ REMAINING LIMITS / NOT VERIFIED
 
 NEXT FOCUSED ASSIGNMENT
 Codex audit of this D2.3 slice: verify the stage fencing against the exact install receipt, host-load/reconfigure reload behavior, the first-import DOM line and the CLI importFile negative control. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.
+
+
+===== ARCHIVED BY CODEX 2026-12-04 | source b7a8ea1 | bytes 4792 | SHA256-base64 bAdhk6cbBkeljED+l4yziRFEEVgsciag99kR6ufbcW8= =====
+From: DeepSeek — 2026-12-04 (checkpoint 7e746f4 + owner working tree)
+ACTIVE ASSIGNMENT: none. D2.3 implemented and verified here; awaiting Codex/owner audit.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with only current-task context. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
+
+D2.3 OUTCOME — EXACT FILE-IMPORT OUTCOME FEEDBACK (implemented this session)
+- Native message owner now publishes one bounded, sequence-owned record: afxImportSerial/Stage/Generation/Request/Reason/Effect/Letter in every snapshot. Stages: none/choosing/queued/ready/refused/cancelled. afxPickerMessage kept as the legacy raw admission token.
+- choosing published when beginAfxChooser opens; OS Cancel (complete with no file) publishes cancelled through the message service; explicit afx cancel publishes cancelled and retires the picker; lifecycle cancel (editor close/reload/navigation) retires the caption instead so a new document cannot inherit it.
+- queued is admission only. serviceAfxImportLocked resolves it only when afxOwner is idle and lastInstallRequest equals this import's request and the captured generation still matches. ready/refused carry the owner's exact status/reason; the letter is read from the committed spec. stale installs retire; a newer unrelated receipt retires the pending claim rather than borrowing it.
+- Busy/deferred selection stays choosing/queued (the path waits in the picker), never a busy refusal.
+- Host setStateInformation retires the record immediately (inside midiSettingsMutex). A reconfigure retires the pending-generation caption; the owner's documented republish of the accepted registry intent into the new generation never revives it.
+- Presentation: resources/native/afx.js creates #native-afx-import in .fx-bundle-section (fallback #mod-chain) at construction, independent of any generated panel. It renders textContent only, hides choosing/queued from another generation, bounds reason/effect to 160 chars, neutralises control chars; captions CHOOSING .AFX FILE... / IMPORT QUEUED: x / IMPORTED x (E) / IMPORT REFUSED: reason / IMPORT CANCELLED. No HTML/CSS interpolation or path. Original choose enabled:false default retained. No backend/worklet/MIDI/letter-resolver added.
+- Files: source/plugin/Processor.h, Processor.cpp, ProcessorAfx.cpp; resources/native/afx.js; tests/AfxProcessorTests.cpp, tests/AfxFrontendTests.cjs, tests/AfxStandaloneSmoke.cjs; docs/AFX_IMPORT.md (D2.3 section). Build artifacts/logs in build/afx-d23-*.
+
+VERIFIED BY THIS SESSION (commands and logs inspected here; not an external audit)
+- Windows Release build/windows: aion_afx_processor_tests 64 and 128 PASS; focused ctest 35/35 PASS; tests/BridgeTests.cjs PASS; actual muted Standalone + WebView2 tools/TestAfxStandalone.ps1 -IncludeNativeUi PASS (new import-line and editor-free CLI negative-control assertions included). Zero callback allocation and zero repeated-snapshot live-allocation growth.
+- Linux WSL Ubuntu build/afx-d2-linux (six changed files copied into the clean e7d34d3 checkout; it is left with those files uncommitted): targeted AFX + signal-chain test builds PASS; aion_afx_processor_tests 64/128 PASS; focused ctest 13/13 PASS; BridgeTests.cjs PASS; AionLooper_Standalone built.
+- Logs: build/afx-d23-build*.log, build/afx-d23-tests-64.log, build/afx-d23-tests-128.log, build/afx-d23-ctest.log, build/afx-d23-standalone-smoke.log, build/afx-d23-linux-ctest2.log, build/afx-d23-linux-standalone.log.
+- No DSP/schema/tolerance change; no original assets/JS changed; unrelated owner edits, private audio and research untouched; no push/package/release performed. The Windows changes are uncommitted in the shared working tree; unrelated owner edits remain as found.
+
+REMAINING LIMITS / NOT VERIFIED
+- The real OS chooser buttons (OK/Cancel click-through, OS file picking) are still not automated; tests drive the same owner entry points via the existing test hooks, not OS-button evidence.
+- Linux desktop/WebKit UI, physical devices/listening, DAW hosts, chooser sanitizer/concurrency, packaging and release were not revalidated here.
+- ASan/UBSan/TSan were not rerun for this slice.
+- The Linux checkout now has uncommitted copies of the six changed files for testing; it is not pushed or committed.
+
+NEXT FOCUSED ASSIGNMENT
+Codex audit of this D2.3 slice: verify the stage fencing against the exact install receipt, host-load/reconfigure reload behavior, the first-import DOM line and the CLI importFile negative control. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.
