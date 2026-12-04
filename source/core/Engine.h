@@ -112,7 +112,7 @@ struct AfxValueResult {
 inline constexpr unsigned afxValueQueueCapacity=32; // bounded scheduling storage
 inline constexpr unsigned afxValuePerSample=2;      // bounded callback work
 struct WaveformEvent {std::uint32_t generation=0,track=0;std::uint64_t id=0;std::array<float,LoopBank::waveformWidth> peaks{};};
-struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;};
+struct ExportRequest {std::uint32_t track=0,generation=0;std::uint64_t waveformId=0;bool floatPcm=false;};
 enum class DelayEditStatus : std::uint8_t {ready,cancelled,stale,busy,failed};
 struct DelayEditRequest {
     std::uint32_t track=0,requestId=0,generation=0;
@@ -574,6 +574,7 @@ private:
     void cancelQueuedArpBank() noexcept; // stopped owner
     SpscQueue<ExportRequest,2> exportRequests;
     bool exportOutstanding=false; // Message thread only, retained across prepare.
+    ExportRequest outstandingExport{}; // Exact admitted identity for the published result.
     // AFX install transaction: fixed-capacity SPSC queues built at construction,
     // so the callback never allocates. The request/result payloads are POD.
     void serviceAfxInstall() noexcept;

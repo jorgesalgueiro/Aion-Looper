@@ -133,6 +133,24 @@ void AionProcessor::serviceMidi(){
     }
    #endif
 }
+bool AionProcessor::exportClipFloatForTest(unsigned track){
+    if(track>=aion::LoopBank::trackCount||clipFloatBusy)return false;
+    const auto view=engine.inspectAudioThread(track);
+    if(!view.track.waveformId||!view.track.length)return false;
+    const auto generation=engine.generation();
+    if(!generation)return false;
+    if(!engine.enqueueExport({track,generation,view.track.waveformId,true}))return false;
+    clipFloatBusy=true;clipFloatTrack=track;clipFloatWaveform=view.track.waveformId;clipFloatGeneration=generation;
+    return true;
+}
+bool AionProcessor::takeClipFloatForTest(unsigned track,aion::WavExport& out){
+    if(!clipFloatBusy||track!=clipFloatTrack)return false;
+    if(engine.generation()!=clipFloatGeneration){clipFloatBusy=false;return false;}
+    if(!engine.popExport(out))return false;
+    clipFloatBusy=false;
+    return out.waveformId==clipFloatWaveform&&!out.floatLeft.empty()&&
+        out.floatLeft.size()==out.floatRight.size()&&out.sampleRate>0;
+}
 void AionProcessor::cancelExport(){
     if(exportBusy&&exportWriteResult->load()==0){
         ++exportSequence;exportAbandoned=true;exportChooser.reset();exportStatus="WAV export cancelled";

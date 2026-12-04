@@ -21,7 +21,6 @@ public:
         if(nativePicker)_putenv_s("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS","--remote-debugging-address=127.0.0.1 --remote-debugging-port=9235 --disable-background-timer-throttling --disable-renderer-backgrounding");
        #endif
         blockSize = args.contains("128") ? 128 : 64;
-        dcInput = args.contains("--dc-input");
         // Deterministic picker for the hardware-free integration fixture only.
         // All encoding, ownership, file writing and IPC remain production code.
         const auto exportDirectory=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("wav-export-"+juce::String(blockSize));
@@ -42,7 +41,8 @@ public:
         // preallocated buffer. Nothing is allocated, freed or locked on audio;
         // the message thread turns a completed capture into a binary evidence
         // file afterwards. The product processor/DSP path is unchanged.
-        for(const auto* name:{"output-capture-start","output-capture-stop","output-capture-started","output-capture-rejected.json","output-capture.json","output-capture.bin"})
+        for(const auto* name:{"output-capture-start","output-capture-stop","output-capture-started","output-capture-rejected.json","output-capture.json","output-capture.bin",
+            "clip-float-request","clip-float.json","clip-float.bin"})
             (void)pcmDirectory.getChildFile(name).deleteFile();
         processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker));
         processor->setPlayConfigDetails(2, 2, 48000, blockSize);
@@ -86,12 +86,8 @@ public:
                     if(!running.load())break;
                 }
                 for (int i = 0; i < blockSize; ++i, ++frame) {
-                    // The connected imported-effect gate needs a phase-free known
-                    // stereo source: two distinct constant channels. Existing
-                    // sine-based fixtures keep their signal unless this opt-in
-                    // test-host flag is present.
-                    buffer.setSample(0, i, dcInput ? 0.20f : 0.25f * std::sin(float(frame % 48000) * 0.057595865f));
-                    buffer.setSample(1, i, dcInput ? 0.10f : 0.17f * std::sin(float(frame % 48000) * 0.079848813f));
+                    buffer.setSample(0, i, 0.25f * std::sin(float(frame % 48000) * 0.057595865f));
+                    buffer.setSample(1, i, 0.17f * std::sin(float(frame % 48000) * 0.079848813f));
                 }
                 midi.clear();MidiPacket packet{};std::uint32_t midiSequence=0;
                 for(unsigned n=0;n<256&&midiPackets.pop(packet);++n){midi.addEvent(packet.bytes.data(),packet.size,packet.offset);midiSequence=packet.sequence;}
@@ -157,6 +153,8 @@ private:
     // allocated before the audio thread starts; capture never grows it.
     aion::test::RenderedOutputCapture outputCapture{48000*8};
     bool outputCaptureStartReported=false;
+    int pendingClipFloatTrack=-1;
+    std::uint32_t pendingClipFloatSerial=0;
     void writePcmEvidence(){
         auto* data=new juce::DynamicObject();juce::var report(data);
         data->setProperty("epoch",static_cast<juce::int64>(latestPcm.epoch));data->setProperty("heard",latestPcm.heard);
@@ -258,6 +256,48 @@ private:
                 (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("1");}
             else (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("0");
         }
+        // Test-only exact committed float reference. The production WAV export
+        // route is unchanged; this uses the same pinned worker ownership and is
+        // only reachable through this EXCLUDE_FROM_ALL fixture.
+        const auto clipFloatRequest=pcmDirectory.getChildFile("clip-float-request");
+        if(pendingClipFloatTrack<0&&clipFloatRequest.existsAsFile()){
+            const auto data=juce::JSON::parse(clipFloatRequest.loadFileAsString());(void)clipFloatRequest.deleteFile();
+            const int track=static_cast<int>(data.getProperty("track",-1));
+            const auto serial=static_cast<std::uint32_t>(static_cast<juce::int64>(data.getProperty("serial",0)));
+            if(track>=0&&track<static_cast<int>(aion::LoopBank::trackCount)&&serial>0){
+                for(const auto* name:{"clip-float.json","clip-float.bin"})
+                    (void)pcmDirectory.getChildFile(name).deleteFile();
+                if(processor->exportClipFloatForTest(static_cast<unsigned>(track))){
+                    pendingClipFloatTrack=track;pendingClipFloatSerial=serial;
+                }else{
+                    auto* rejection=new juce::DynamicObject();juce::var value(rejection);
+                    rejection->setProperty("serial",static_cast<juce::int64>(serial));
+                    rejection->setProperty("rejected","busy");
+                    (void)pcmDirectory.getChildFile("clip-float.json").replaceWithText(juce::JSON::toString(value));
+                }
+            }
+        }
+        if(pendingClipFloatTrack>=0){
+            aion::WavExport out;
+            if(processor->takeClipFloatForTest(static_cast<unsigned>(pendingClipFloatTrack),out)){
+                const auto frames=out.floatLeft.size();
+                juce::MemoryBlock block(frames*2*sizeof(float),true);
+                auto* target=static_cast<float*>(block.getData());
+                for(std::size_t i=0;i<frames;++i){target[i]=out.floatLeft[i];target[frames+i]=out.floatRight[i];}
+                const bool wrote=frames>0&&pcmDirectory.getChildFile("clip-float.bin").replaceWithData(block.getData(),block.getSize());
+                auto* data=new juce::DynamicObject();juce::var report(data);
+                data->setProperty("serial",static_cast<juce::int64>(pendingClipFloatSerial));
+                data->setProperty("track",pendingClipFloatTrack);
+                data->setProperty("frames",static_cast<juce::int64>(frames));
+                data->setProperty("sampleRate",out.sampleRate);
+                data->setProperty("waveformId",static_cast<juce::int64>(out.waveformId));
+                data->setProperty("generation",static_cast<juce::int64>(out.generation));
+                data->setProperty("bytes",static_cast<juce::int64>(block.getSize()));
+                data->setProperty("wrote",wrote);
+                (void)pcmDirectory.getChildFile("clip-float.json").replaceWithText(juce::JSON::toString(report));
+                pendingClipFloatTrack=-1;
+            }
+        }
         // Rendered-output capture control and publication. Only the audio thread
         // fills the fixed buffer; file I/O and JSON construction stay here.
         const auto captureStart=pcmDirectory.getChildFile("output-capture-start");
@@ -346,7 +386,6 @@ private:
     };
     int blockSize = 64;
     bool afxDecisionMode = false;
-    bool dcInput = false;
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
     bool hostPauseHeld=false;
     int pendingInputChannels=-1;

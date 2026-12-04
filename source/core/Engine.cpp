@@ -194,7 +194,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     std::size_t midiRead=0;
     ExportRequest exportRequest{};
     if(exportRequests.pop(exportRequest))
-        (void)loops.requestExport(exportRequest.generation==generation()?exportRequest.track:LoopBank::trackCount,exportRequest.waveformId);
+        (void)loops.requestExport(exportRequest.generation==generation()?exportRequest.track:LoopBank::trackCount,exportRequest.waveformId,exportRequest.floatPcm);
     for(unsigned id=0;id<LoopBank::trackCount;++id){const auto revision=stutterRevisions[id].load(std::memory_order_acquire);
         if(revision!=seenStutterRevisions[id]){loops.apply(LoopAction::stutterStop,id);seenStutterRevisions[id]=revision;}
     }
@@ -348,10 +348,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
 bool Engine::enqueueExport(ExportRequest request) noexcept {
     if(exportOutstanding||request.generation!=generation()||!request.generation||request.track>=LoopBank::trackCount||!request.waveformId)return false;
     if(!exportRequests.push(request))return false;
+    outstandingExport=request;
     exportOutstanding=true;return true;
 }
 bool Engine::popExport(WavExport& output) noexcept {
     if(!exportOutstanding||!loops.popExport(output))return false;
+    output.generation=outstandingExport.generation;
     exportOutstanding=false;return true;
 }
 bool Engine::enqueueAfxInstall(AfxInstallRequest request) noexcept {

@@ -61,6 +61,11 @@ public:
     void setStateInformation(const void*, int) override;
     void releaseStutter() noexcept {engine.cancelStutter();}
     void cancelExport(); // Editor close cancels an unchosen destination.
+    // Test-only exact committed float PCM reference for the connected AFX
+    // acceptance fixture. Message thread only; bounded worker copy through the
+    // same pinned-export ownership as the product WAV route. No RPC/UI surface.
+    bool exportClipFloatForTest(unsigned track);
+    bool takeClipFloatForTest(unsigned track,aion::WavExport& out);
     void cancelMidiLearn(); // MIDI performance continues without an editor.
     void programInputOverflow() noexcept override {vst3ProgramOverflow.store(true,std::memory_order_release);}
     aion::AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {return engine.inspectAudioThread(track);}
@@ -137,6 +142,10 @@ private:
     juce::ThreadPool exportWriter{1};
     std::shared_ptr<std::atomic<int>> exportWriteResult=std::make_shared<std::atomic<int>>(0);
     bool exportBusy=false,exportEncoding=false,exportAbandoned=false;
+    bool clipFloatBusy=false; // Test-only exact float reference request ownership.
+    unsigned clipFloatTrack=0;
+    std::uint32_t clipFloatGeneration=0;
+    std::uint64_t clipFloatWaveform=0;
     std::uint32_t exportGeneration=0;
     std::uint64_t exportSequence=0;
     juce::String exportFilename,exportStatus;

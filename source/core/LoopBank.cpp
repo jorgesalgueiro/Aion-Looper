@@ -68,8 +68,18 @@ void LoopBank::workerLoop() noexcept {
     // Drain a pinned export even during prepare/shutdown before destroying clips.
     while(!stopping.load(std::memory_order_acquire)||exportState.load(std::memory_order_acquire)==1){
         if(exportState.load(std::memory_order_acquire)==1){
-            try {if(exportClip)exported.bytes=encodeWav(exportClip->channels[0],exportClip->channels[1],exportRate);}
-            catch(...){exported.bytes.clear();}
+            try {
+                exported.sampleRate=exportRate;
+                exported.waveformId=exportClip?exportClip->waveformId:0;
+                if(exportClip&&exportFloat){
+                    // Exact committed float reference for the connected PCM
+                    // acceptance fixture. The worker already owns the pinned
+                    // clip; no audio-thread allocation or access is involved.
+                    exported.floatLeft=exportClip->channels[0];
+                    exported.floatRight=exportClip->channels[1];
+                } else if(exportClip)exported.bytes=encodeWav(exportClip->channels[0],exportClip->channels[1],exportRate);
+            }
+            catch(...){exported.bytes.clear();exported.floatLeft.clear();exported.floatRight.clear();}
             releaseOnWorker(exportClip);exportClip=nullptr;
             exportState.store(2,std::memory_order_release);
         }
@@ -149,16 +159,20 @@ void LoopBank::workerLoop() noexcept {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
-bool LoopBank::requestExport(std::uint32_t id,std::uint64_t waveformId) noexcept {
+bool LoopBank::requestExport(std::uint32_t id,std::uint64_t waveformId,bool floatPcm) noexcept {
     if(exportState.load(std::memory_order_acquire)!=0)return false;
     exportClip=id<trackCount?tracks[id].clip:nullptr;
     if(exportClip&&(!waveformId||exportClip->waveformId!=waveformId))exportClip=nullptr;
     if(exportClip)exportClip->leases.fetch_add(1,std::memory_order_relaxed);
+    exportFloat=floatPcm;
     exportRate=rate;exportState.store(1,std::memory_order_release);return true;
 }
 bool LoopBank::popExport(WavExport& output) noexcept {
     if(exportState.load(std::memory_order_acquire)!=2)return false;
     output.bytes.swap(exported.bytes);exported.bytes.clear();
+    output.floatLeft=std::move(exported.floatLeft);output.floatRight=std::move(exported.floatRight);
+    output.sampleRate=exported.sampleRate;output.waveformId=exported.waveformId;
+    exported.floatLeft.clear();exported.floatRight.clear();
     exportState.store(0,std::memory_order_release);return true;
 }
 void LoopBank::submitQueuedMeterGraph(std::uint32_t id,std::uint32_t ticket,std::uint64_t queueId,std::uint64_t bufferId,std::uint32_t generation) noexcept {

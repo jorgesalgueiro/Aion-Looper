@@ -316,6 +316,13 @@ function readCapture() {
         [path.join(repo, 'tools/aion.py'), '--root', endpoint.root, '--instance', endpoint.instance, ...args],
         { encoding: 'utf8', timeout: 40000 }));
     const raw = request => cli('request', JSON.stringify(request));
+    const rawOutcome = request => {
+        try { return raw(request); } catch (error) {
+            const stdout = error && error.stdout ? String(error.stdout) : '';
+            try { return JSON.parse(stdout); } catch {}
+            return { ok: false, error: String(error && error.message || error) };
+        }
+    };
     for (let n = 0; n < 150; ++n) {
         try { if (await evaluate(`typeof window.AionNative?.request==='function'`)) break; } catch {}
         await wait(100);
@@ -357,6 +364,36 @@ function readCapture() {
     assert((await rpc({ operation: 'setParameter', id: 'syncMode', value: 0 })).ok, 'sync off for playback');
     const syncoff = await untilSnapshot(s => s.syncMode === 0, 'sync-off playback');
     stage('two recorded clips committed');
+    // Exact committed float PCM through the test-only pinned-worker export. This
+    // is the source reference for the rendered oracle (never a fitted effect
+    // output and never a quantized WAV).
+    const fetchClip = async (track, label) => {
+        const serial = Date.now() % 900000 + 1000;
+        for (const name of ['clip-float.json', 'clip-float.bin']) { try { fs.unlinkSync(path.join(runDir, name)); } catch {} }
+        fs.writeFileSync(path.join(runDir, 'clip-float-request'), JSON.stringify({ track, serial }), 'utf8');
+        let meta;
+        for (let n = 0; n < 600 && !meta; ++n) {
+            try { const candidate = JSON.parse(fs.readFileSync(path.join(runDir, 'clip-float.json'), 'utf8')); if (candidate.serial === serial) meta = candidate; } catch {}
+            if (!meta) await wait(20);
+        }
+        assert(meta, label + ': exact float clip published');
+        assert(!meta.rejected, label + ': float clip request refused: ' + JSON.stringify(meta));
+        assert(meta.wrote, label + ': float clip file written');
+        const buffer = fs.readFileSync(path.join(runDir, 'clip-float.bin'));
+        assert.equal(buffer.length, meta.frames * 2 * 4, label + ': exact stereo float size');
+        const all = new Float32Array(buffer.buffer, buffer.byteOffset, buffer.length / 4);
+        const left = all.slice(0, meta.frames), right = all.slice(meta.frames, meta.frames * 2);
+        const state = await snapshot();
+        assert.equal(meta.track, track, label + ': requested track');
+        assert.equal(meta.waveformId, state.tracks[track].waveformId, label + ': committed identity');
+        assert.equal(meta.generation, state.generation, label + ': audio generation');
+        assert.equal(meta.frames, 384000, label + ': exact clip length');
+        assert.equal(meta.sampleRate, 48000, label + ': clip sample rate');
+        return { left, right, length: meta.frames, waveformId: meta.waveformId, generation: meta.generation };
+    };
+    const clip0 = await fetchClip(0, 'loop1');
+    const clip1 = await fetchClip(1, 'loop2');
+    stage('exact float clips committed');
     const beforeControls = { tracks: stopped.tracks.map(t => ({ ...t })), lastRequestId: stopped.lastRequestId };
 
     // 2. Import through the real picker hook; resolve the occupied built-in Q
@@ -526,22 +563,56 @@ function readCapture() {
         for (let i = 1; i < edits.length; ++i) assert(edits[i].frame > edits[i - 1].frame, 'each edit names a distinct applied frame');
         return edits;
     };
-    // The opt-in test-host source is two distinct constant stereo channels, so a
-    // phase-free known input reaches the real capture/playback path. The dry
-    // rendered level is the exact source reference; the oracle is the documented
-    // gain/pan kernel arithmetic on that rendered level.
-    const medianOf = values => { const copy = [...values].sort((a, b) => a - b); return copy[copy.length >> 1]; };
-    const dryLevel = (label, data) => {
-        assert(data.meta.frames > 8192, label + ': capture has a dry prefix');
-        const prefix = new Float32Array(2000);
-        for (let n = 0; n < prefix.length; ++n) prefix[n] = data.samples[(512 + n) * 2];
-        const level = medianOf(prefix);
-        let deviation = 0;
-        for (let n = 0; n < 4096 && n < data.meta.frames; ++n) deviation = Math.max(deviation, Math.abs(data.samples[n * 2] - level));
-        assert(deviation <= 1e-6, label + ': the known stereo source renders a stable constant: ' + deviation);
-        assert(Math.abs(level) > 1e-4, label + ': the conditioned clip residue is too small for this invalid constant-source oracle; see the D2.6 continuation');
-        return level;
+    // Exact committed float references for both loops, taken through the
+    // test-only pinned-worker export (identity/generation validated). The oracle
+    // uses those samples directly: never a fitted effect output, a quantized
+    // WAV, or an assumed capture conditioning.
+    const clipMonoAt = (clip, index) => f32(0.5 * f32(clip.left[index] + clip.right[index]));
+    const clipLerp = (samples, index, fraction) => f32(samples[index] + f32(f32(samples[index + 1] - samples[index]) * fraction));
+    const fitPlayback = (label, data, clip, frameLimit) => {
+        const length = clip.length;
+        const probe = 64;
+        const prefix = Math.min(frameLimit, data.meta.frames, 4096);
+        assert(prefix > probe * 2, label + ': enough dry prefix for a playback fit');
+        let best = null, bestScore = Infinity;
+        const shape = new Float64Array(probe + 1);
+        for (let o = 0; o + prefix + 1 < length; ++o) {
+            for (let i = 0; i <= probe; ++i) shape[i] = clipMonoAt(clip, o + i);
+            let Saa = 0, Sbb = 0, Sab = 0, Say = 0, Sby = 0;
+            for (let i = 0; i < probe; ++i) {
+                const a = shape[i], b = shape[i + 1] - a, y = data.samples[i * 2];
+                Saa += a * a; Sbb += b * b; Sab += a * b; Say += a * y; Sby += b * y;
+            }
+            const det = Saa * Sbb - Sab * Sab;
+            if (Math.abs(det) < 1e-12) continue;
+            const scale = (Say * Sbb - Sby * Sab) / det;
+            const c1 = (Sby * Saa - Say * Sab) / det;
+            if (!(scale > 0.3 && scale < 1.2)) continue;
+            const fraction = c1 / scale;
+            if (!(fraction > -0.1 && fraction < 1.1)) continue;
+            let max = 0;
+            for (let i = 0; i < probe; ++i) max = Math.max(max, Math.abs(data.samples[i * 2] - scale * (shape[i] + fraction * (shape[i + 1] - shape[i]))));
+            if (max < bestScore) { bestScore = max; best = { o, fraction, scale }; }
+            if (max <= 1e-8) break;
+        }
+        assert(best && bestScore <= 1e-7, label + ': dry rendered prefix matches the exact committed float clip (best ' + bestScore + ')');
+        let maximum = 0;
+        for (let n = 0; n < prefix; ++n) {
+            const index = best.o + n;
+            assert(index + 1 < length, label + ': capture stays inside one clip pass');
+            const expected = best.scale * clipLerpFloat(clip, index, best.fraction);
+            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected));
+        }
+        assert(maximum <= 1e-6, `${label} dry playback must match the exact float clip at 1e-6: ${maximum}`);
+        stage(label + ' playback fit o=' + best.o + ' fraction=' + best.fraction + ' scale=' + best.scale + ' max=' + maximum);
+        return { ...best, max: maximum };
     };
+    const clipLerpFloat = (clip, index, fraction) =>
+        f32(0.5 * (clipLerp(clip.left, index, fraction) + clipLerp(clip.right, index, fraction)));
+    const clipSource = (clip, index, fraction) => ({
+        left: clipLerp(clip.left, index, fraction),
+        right: clipLerp(clip.right, index, fraction)
+    });
     const kernelState = (enabled, gain, pan) => ({
         enabled: !!enabled, gainCurrent: f32(gain), panCurrent: f32(pan),
         gainTarget: f32(gain), panTarget: f32(pan), gainStep: 0, panStep: 0, remaining: 0
@@ -556,48 +627,39 @@ function readCapture() {
         state.panCurrent = f32(state.panCurrent + state.panStep);
         if (--state.remaining === 0) { state.gainCurrent = state.gainTarget; state.panCurrent = state.panTarget; }
     };
-    const gainOracle = (label, data, edits, initial, level) => {
+    const gainOracle = (label, data, clip, edits, initial) => {
         assert(edits.every(edit => f32(edit.values.pan) === 0), label + ': this window exercises the gain path at centre pan');
         const firstEdit = edits[0].frame - data.meta.startFrame;
         assert(firstEdit > 0, label + ': the first edit is inside the capture');
+        const fit = fitPlayback(label, data, clip, firstEdit);
         const state = kernelState(initial.enabled, initial.gain, initial.pan);
         let next = 0, maximum = 0, changed = 0;
         for (let n = 0; n < data.meta.frames; ++n) {
             const frame = data.meta.startFrame + n;
             while (next < edits.length && edits[next].frame === frame) applyReceiptEdit(state, edits[next++], frame);
             advanceKernel(state);
+            const index = fit.o + n;
+            assert(index + 1 < clip.length, label + ': capture stays inside one clip pass');
+            const source = clipSource(clip, index, fit.fraction);
+            let outL = source.left, outR = source.right;
+            if (state.enabled) {
+                const balL = state.panCurrent <= 0 ? 1 : f32(1 - state.panCurrent);
+                const balR = state.panCurrent >= 0 ? 1 : f32(1 + state.panCurrent);
+                outL = f32(f32(source.left * state.gainCurrent) * balL);
+                outR = f32(f32(source.right * state.gainCurrent) * balR);
+            }
+            const expected = fit.scale * f32(0.5 * f32(outL + outR));
+            const dryExpected = fit.scale * f32(0.5 * f32(source.left + source.right));
             const actual = data.samples[n * 2];
-            const expected = state.enabled ? level * state.gainCurrent : level;
             maximum = Math.max(maximum, Math.abs(actual - expected));
-            changed = Math.max(changed, Math.abs(actual - level));
+            changed = Math.max(changed, Math.abs(actual - dryExpected));
         }
         assert.equal(next, edits.length, label + ': every exact receipt frame was reached');
-        assert(changed > 1e-5, label + ': the imported effect is audible');
-        assert(maximum <= 1e-6, `${label} connected imported-effect PCM must match the rendered-source kernel contract at 1e-6: ${maximum}`);
-        stage(label + ' gain oracle max=' + maximum + ' level=' + level + ' edits=' + edits.length + ' frames=' + data.meta.frames);
-        return { maximum, level, edits: edits.length, frames: data.meta.frames };
+        assert(changed > 0.001, label + ': the imported effect is audible');
+        assert(maximum <= 1e-6, `${label} connected imported-effect PCM must match the exact float-clip kernel contract at 1e-6: ${maximum}`);
+        stage(label + ' gain oracle max=' + maximum + ' edits=' + edits.length + ' frames=' + data.meta.frames);
+        return { maximum, edits: edits.length, frames: data.meta.frames, scale: fit.scale };
     };
-    const panSumOracle = (label, data, plusFrame, minusFrame, pan, gain, level) => {
-        const window = 2000;
-        const p = f32(Math.abs(pan)), g = f32(gain);
-        let maximum = 0, changed = 0;
-        for (let n = 0; n < window; ++n) {
-            const iPlus = plusFrame + n - data.meta.startFrame;
-            const iMinus = minusFrame + n - data.meta.startFrame;
-            assert(iPlus >= 0 && iMinus >= 0 && iMinus < data.meta.frames, label + ': pan windows inside the capture');
-            const plus = data.samples[iPlus * 2], minus = data.samples[iMinus * 2];
-            // +p: L + (1-p)R; -p: (1-p)L + R; their sum is (2-p)(L+R)/2 * g.
-            maximum = Math.max(maximum, Math.abs(plus + minus - (2 - p) * g * level));
-            changed = Math.max(changed, Math.abs(plus + minus - 2 * g * level));
-        }
-        const iPlus = plusFrame - data.meta.startFrame, iMinus = minusFrame - data.meta.startFrame;
-        console.error('pan oracle detail', { p, g, level, changed, plus: data.samples[iPlus * 2], minus: data.samples[iMinus * 2],
-            expected: (2 - p) * g * level, drySum: 2 * g * level });
-        assert(changed > 1e-5, label + ': pan changes the rendered stereo balance');
-        assert(maximum <= 1e-6, `${label} symmetric-pan PCM must match the rendered-source kernel contract at 1e-6: ${maximum}`);
-        stage(label + ' pan oracle max=' + maximum + ' pan=' + pan + ' gain=' + gain + ' level=' + level);
-    };
-
     // Window A: enable then gain through the generated controls, a rapid slider
     // -> checkbox off/on while the slider request is unacknowledged, and one
     // scheduled CLI edit with its own exact admitted frame.
@@ -659,68 +721,120 @@ function readCapture() {
     stage('CLI receipt ' + cliSettled.afxLastValueRequest + ' @ ' + cliSettled.afxLastValueFrame);
     await wait(120);
     const dataA = await stopCapture('A');
-    const levelA = dryLevel('A', dataA);
     const wireA = await wireFor('A');
     const editsA = await editsFor('A', wireA, cliReply.requestId);
     editsA.push({ frame: cliReply.frame, values: { gain: f32(cliValues.gain), pan: f32(cliValues.pan) }, enabled: true });
     editsA.sort((a, b) => a.frame - b.frame);
     for (let i = 1; i < editsA.length; ++i) assert(editsA[i].frame > editsA[i - 1].frame, 'A: distinct applied frames');
     stage('A edits ' + JSON.stringify(editsA));
-    const resultA = gainOracle('A', dataA, editsA, { enabled: false, gain: 0.75, pan: 0.0 }, levelA);
+    const resultA = gainOracle('A', dataA, clip0, editsA, { enabled: false, gain: 0.75, pan: 0.0 });
 
-    // Window B: the generated pan control at +p and -p; the known constant
-    // source makes the symmetric-pan sum an exact rendered-source contract.
-    // Reset the generated gain to its file default first, so every pan gesture
-    // above carries one identical gain value (the panel sends its full state).
-    await doubleClick('#native-afx-gain');
-    await untilSnapshot(s => !s.afxPendingValue && Math.abs(fx(s).tracks[0].values.gain - 0.75) < 1e-6,
-        'file-default gain before pan window', 15000);
-    await click('#native-stop-all');
-    await untilSnapshot(s => s.tracks[0].state === 'stopped', 'stop for pan window');
-    const baseB = await untilSnapshot(s => !s.afxPendingValue, 'gain settled before pan window');
-    const panGain = fx(baseB).tracks[0].values.gain;
-    assert(fx(baseB).tracks[0].enabled, 'the effect is still enabled for the pan window');
-    await click('#loop-action-0');
-    await untilSnapshot(s => s.tracks[0].state === 'playing' && s.outputPeak > 0.00005, 'fresh playback for pan window', 20000);
-    await wait(300);
-    const captureB = await startCapture('B');
-    await wait(450);
-    let beforePan = (await snapshot()).afxLastValueRequest;
-    const panPlus = await dragRange('#native-afx-pan', 0.78);
-    assert(panPlus > 0.05, 'the generated pan control produced a positive target: ' + panPlus);
-    const plusSettled = await untilSnapshot(s => !s.afxPendingValue &&
-        Math.abs(fx(s).tracks[0].values.pan - panPlus) < 1e-6, 'positive pan settled', 15000);
-    await wait(450);
-    // Set the opposite target exactly with the generated range control's own
-    // keyboard steps: HOME (-0.80) then floor((0.80-panPlus)/step) right steps.
-    await rect('#native-afx-pan');
-    await evaluate(`document.getElementById('native-afx-pan').focus()`);
-    await key('Home', 'Home', 36);
-    const panStep = Number(await evaluate(`document.getElementById('native-afx-pan').step`));
-    const steps = Math.round((0.8 - panPlus) / panStep);
-    for (let n = 0; n < steps; ++n) await key('ArrowRight', 'ArrowRight', 39);
-    const minusSettled = await untilSnapshot(s => !s.afxPendingValue &&
-        Math.abs(fx(s).tracks[0].values.pan + panPlus) < 1e-6, 'negative pan settled', 15000);
-    const panMinus = fx(minusSettled).tracks[0].values.pan;
-    assert(Math.abs(panPlus + panMinus) < 1e-6, 'symmetric generated pan targets: ' + panPlus + '/' + panMinus);
-    await wait(500);
-    const dataB = await stopCapture('B');
-    const levelB = dryLevel('B', dataB);
-    const plusFrame = plusSettled.afxLastValueFrame + 1500;
-    const minusFrame = minusSettled.afxLastValueFrame + 1500;
-    assert(minusFrame + 2000 <= dataB.meta.startFrame + dataB.meta.frames, 'the pan windows are inside the capture');
-    stage('pan receipts ' + plusSettled.afxLastValueFrame + '/' + minusSettled.afxLastValueFrame + ' targets ' + panPlus + '/' + panMinus);
-    panSumOracle('B', dataB, plusFrame, minusFrame, panPlus, panGain, levelB);
-    const maximum = resultA.maximum, peak = resultA.level;
-    const captureFrames = resultA.frames + dataB.meta.frames;
-    stage('oracle max=' + maximum + ' level=' + peak);
+    // Pan: two settled rendered windows, each target set through the real
+    // generated control while stopped, then played and compared against the exact
+    // float clip. The gain window above already covers ramps, rapid gestures and
+    // the scheduled CLI edit.
+    const fitShape = (label, data, clip, shapeAt, frameLimit) => {
+        const probe = 64;
+        const prefix = Math.min(frameLimit, data.meta.frames, 4096);
+        assert(prefix > probe * 2, label + ': enough prefix for a shape fit');
+        const shape = new Float64Array(probe + 1);
+        let best = null, bestScore = Infinity;
+        for (let o = 0; o + prefix + 1 < clip.length; ++o) {
+            for (let i = 0; i <= probe; ++i) shape[i] = shapeAt(o + i, 0);
+            // Integer-phase playback is the normal sync-off case; try it first so
+            // a fractional basis cannot choose an ill-conditioned local optimum.
+            let num = 0, den = 0;
+            for (let i = 0; i < probe; ++i) { num += data.samples[i * 2] * shape[i]; den += shape[i] * shape[i]; }
+            if (den > 1e-12) {
+                const scale0 = num / den;
+                if (scale0 > 0.3 && scale0 < 1.2) {
+                    let max0 = 0;
+                    for (let i = 0; i < probe; ++i) max0 = Math.max(max0, Math.abs(data.samples[i * 2] - scale0 * shape[i]));
+                    if (max0 <= 1e-7) { best = { o, fraction: 0, scale: scale0 }; break; }
+                }
+            }
+            let Saa = 0, Sbb = 0, Sab = 0, Say = 0, Sby = 0;
+            for (let i = 0; i < probe; ++i) {
+                const a = shape[i], b = shape[i + 1] - a, y = data.samples[i * 2];
+                Saa += a * a; Sbb += b * b; Sab += a * b; Say += a * y; Sby += b * y;
+            }
+            const det = Saa * Sbb - Sab * Sab;
+            if (Math.abs(det) < 1e-12) continue;
+            const scale = (Say * Sbb - Sby * Sab) / det;
+            const c1 = (Sby * Saa - Say * Sab) / det;
+            if (!(scale > 0.3 && scale < 1.2)) continue;
+            const fraction = c1 / scale;
+            if (!(fraction > -0.1 && fraction < 1.1)) continue;
+            let max = 0;
+            for (let i = 0; i < probe; ++i) max = Math.max(max, Math.abs(data.samples[i * 2] - scale * (shape[i] + fraction * (shape[i + 1] - shape[i]))));
+            if (max < bestScore) { bestScore = max; best = { o, fraction, scale }; }
+            if (max <= 1e-8) break;
+        }
+        assert(best && bestScore <= 1e-7, label + ': rendered prefix matches the exact clip shape (best ' + bestScore + ')');
+        let maximum = 0;
+        for (let n = 0; n < prefix; ++n) {
+            const index = best.o + n;
+            assert(index + 1 < clip.length, label + ': capture stays inside one clip pass');
+            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - best.scale * shapeAt(index, best.fraction)));
+        }
+        assert(maximum <= 1e-6, `${label} prefix must match the exact clip shape at 1e-6: ${maximum}`);
+        return best;
+    };
+    const panRuns = [];
+    let panFrames = 0;
+    for (const [label, fraction] of [['P+', 0.78], ['P-', 0.22]]) {
+        await click('#native-stop-all');
+        await untilSnapshot(s => s.tracks[0].state === 'stopped', 'stop for ' + label);
+        const beforePanState = await snapshot();
+        const panGain = fx(beforePanState).tracks[0].values.gain;
+        const beforePan = beforePanState.afxLastValueRequest;
+        const panTarget = await dragRange('#native-afx-pan', fraction);
+        assert(label === 'P+' ? panTarget > 0.05 : panTarget < -0.05, label + ' produced the expected pan side: ' + panTarget);
+        await waitReceiptAfter(beforePan, label + ' pan receipt');
+        await untilSnapshot(s => !s.afxPendingValue && Math.abs(fx(s).tracks[0].values.pan - panTarget) < 1e-6,
+            label + ' pan settled', 15000);
+        const settled = await snapshot();
+        assert(Math.abs(fx(settled).tracks[0].values.gain - panGain) < 1e-6,
+            label + ' keeps its gain: ' + JSON.stringify(fx(settled).tracks[0].values));
+        await wait(100);
+        await click('#loop-action-0');
+        await untilSnapshot(s => s.tracks[0].state === 'playing' && s.outputPeak > 0.00005, label + ' playback', 20000);
+        await wait(300);
+        await startCapture(label);
+        await wait(500);
+        const data = await stopCapture(label);
+        panFrames += data.meta.frames;
+        const signedPan = f32(panTarget);
+        const balL = signedPan <= 0 ? 1 : f32(1 - signedPan);
+        const balR = signedPan >= 0 ? 1 : f32(1 + signedPan);
+        const g = f32(panGain);
+        const shape = (index, fraction) => {
+            const L = clipLerp(clip0.left, index, fraction), R = clipLerp(clip0.right, index, fraction);
+            return f32(0.5 * f32(f32(f32(L * g) * balL) + f32(f32(R * g) * balR)));
+        };
+        const fit = fitShape(label, data, clip0, shape, Math.min(data.meta.frames, 4096));
+        let maximum = 0;
+        for (let n = 0; n < data.meta.frames; ++n) {
+            const index = fit.o + n;
+            assert(index + 1 < clip0.length, label + ': capture stays inside one clip pass');
+            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - fit.scale * shape(index, fit.fraction)));
+        }
+        assert(maximum <= 1e-6, `${label} pan PCM must match the exact float-clip kernel contract at 1e-6: ${maximum}`);
+        stage(label + ' pan oracle max=' + maximum + ' pan=' + panTarget + ' gain=' + panGain);
+        panRuns.push({ maximum, panTarget });
+    }
+    const panMax = Math.max(...panRuns.map(run => run.maximum));
+    const maximum = Math.max(resultA.maximum, panMax);
+    const captureFrames = resultA.frames + panFrames;
+    stage('oracle max=' + maximum);
     // 6. The other track's controls and audio are unchanged.
     unchangedIdentity(await snapshot());
     const afterCapture = await snapshot();
     const other = afterCapture.afx.find(e => e.id === 'ConnectedGain').tracks[1];
     assert.equal(other.enabled, false, 'the other track was never enabled');
     assert(Math.abs(other.values.gain - 0.75) < 1e-6 && Math.abs(other.values.pan) < 1e-6, 'the other track keeps its file defaults');
-    // Fit its rendered audio (routed but disabled = exact bypass).
+    // Fit its rendered audio (routed but disabled = exact bypass) against the
+    // other committed float clip.
     await click('#native-stop-all');
     await untilSnapshot(s => s.tracks[0].state === 'stopped', 'stop loop 1');
     await click('#loop-action-1');
@@ -729,33 +843,72 @@ function readCapture() {
     const captureC = await startCapture('C');
     await wait(500);
     const otherData = await stopCapture('C');
-    assert(otherData.meta.frames > period, 'the other track capture spans a full period');
-    let periodError = 0, otherPeak = 0;
-    for (let n = 0; n < Math.min(otherData.meta.frames - period, 8192); ++n) {
-        periodError = Math.max(periodError, Math.abs(otherData.samples[n * 2] - otherData.samples[(n + period) * 2]));
-        otherPeak = Math.max(otherPeak, Math.abs(otherData.samples[n * 2]));
+    const otherFit = fitPlayback('C', otherData, clip1, Math.min(otherData.meta.frames, 4096));
+    let otherMaximum = 0, otherPeak = 0;
+    for (let n = 0; n < otherData.meta.frames; ++n) {
+        const index = otherFit.o + n;
+        assert(index + 1 < clip1.length, 'other-track window stays inside one clip pass');
+        const source = clipSource(clip1, index, otherFit.fraction);
+        const expected = otherFit.scale * f32(0.5 * f32(source.left + source.right));
+        const actual = otherData.samples[n * 2];
+        otherMaximum = Math.max(otherMaximum, Math.abs(actual - expected));
+        otherPeak = Math.max(otherPeak, Math.abs(actual));
     }
-    assert(otherPeak > 1e-4, 'the routed-but-disabled other track renders its nonzero clip');
-    assert(periodError <= 1e-6, 'the unchanged other track is a stable exact bypass: ' + periodError);
-    stage('other track period check passed');
-    // 7. A default zero-offset CLI edit is either an exact applied receipt or an
-    //    explicit unapplied past-deadline refusal; never a late success.
+    assert(otherPeak > 0.01, 'the routed-but-disabled other track renders its nonzero clip');
+    assert(otherMaximum <= 1e-6, 'the unchanged other track is an exact bypass against its float clip: ' + otherMaximum);
+    stage('other track exact bypass max=' + otherMaximum);
+    // 7. A default zero-offset CLI edit is either its OWN exact applied receipt
+    //    or an explicit unapplied past-deadline refusal. A queued admission is
+    //    not success: validate the terminal request/frame before claiming it.
     const beforeZero = await snapshot();
-    let zeroReply;
-    try { zeroReply = raw({ operation: 'afx', action: 'set', id: 'ConnectedGain', track: 0,
-        values: { gain: 1.05, pan: 0.3 }, enabled: true, offset: 0, generation: beforeZero.generation }); }
-    catch (error) { zeroReply = { ok: false, error: String(error.message) }; }
+    const zeroValues = { ...fx(beforeZero).tracks[0].values };
+    const zeroReply = rawOutcome({ operation: 'afx', action: 'set', id: 'ConnectedGain', track: 0,
+        values: { gain: 1.05, pan: 0.3 }, enabled: true, offset: 0, generation: beforeZero.generation });
     if (zeroReply.ok && zeroReply.afxStatus === 'queued') {
-        const zeroSettled = await waitReceiptAfter(zeroReply.requestId - 1, 'zero-offset receipt');
-        assert.equal(zeroSettled.afxLastValueFrame, zeroReply.frame, 'zero-offset edit applied at its admitted frame');
-        assert.equal(zeroSettled.afxValueStatus, 'ready');
+        assert(Number.isSafeInteger(zeroReply.requestId), 'zero-offset queued reply names its request');
+        let zeroSettled;
+        for (let n = 0; n < 1500 && !zeroSettled; ++n) {
+            const s = await snapshot();
+            if (s && !s.afxPendingValue && s.afxLastValueRequest >= zeroReply.requestId) zeroSettled = s;
+            else await wait(10);
+        }
+        assert(zeroSettled, 'zero-offset request reaches its terminal state');
+        assert.equal(zeroSettled.afxLastValueRequest, zeroReply.requestId, 'zero-offset terminal request is its own');
+        if (zeroSettled.afxValueStatus === 'ready') {
+            assert.equal(zeroSettled.afxLastValueFrame, zeroReply.frame,
+                'zero-offset edit applied at its admitted frame: ' + JSON.stringify({ admitted: zeroReply.frame, applied: zeroSettled.afxLastValueFrame }));
+            assert(Math.abs(fx(zeroSettled).tracks[0].values.gain - 1.05) < 1e-6 &&
+                Math.abs(fx(zeroSettled).tracks[0].values.pan - 0.3) < 1e-6, 'zero-offset values committed');
+        } else {
+            assert.equal(zeroSettled.afxValueStatus, 'past_deadline',
+                'a queued zero-offset edit terminates ready or explicitly past-deadline: ' + zeroSettled.afxValueStatus);
+            assert(Math.abs(fx(zeroSettled).tracks[0].values.gain - zeroValues.gain) < 1e-6 &&
+                Math.abs(fx(zeroSettled).tracks[0].values.pan - zeroValues.pan) < 1e-6,
+                'an unapplied zero-offset edit leaves the committed values');
+        }
     } else {
         assert.match(String(zeroReply.error || ''), /past_deadline|deadline/i,
             'a refused zero-offset edit is an explicit past-deadline refusal: ' + JSON.stringify(zeroReply));
         const unchanged = await snapshot();
         assert.equal(unchanged.afxLastValueRequest, beforeZero.afxLastValueRequest, 'a refused edit is not applied late');
-        assert(Math.abs(fx(unchanged).tracks[0].values.gain - 1.28) < 1e-6, 'a refused edit leaves the committed value');
+        assert(Math.abs(fx(unchanged).tracks[0].values.gain - zeroValues.gain) < 1e-6 &&
+            Math.abs(fx(unchanged).tracks[0].values.pan - zeroValues.pan) < 1e-6, 'a refused edit leaves the committed values');
     }
+    // Immediate refusals: negative, fractional, over-range and stale-generation
+    // offsets are refused before any audio schedule.
+    const immediate = await snapshot();
+    for (const offset of [-1, 0.5, 32769]) {
+        const reply = rawOutcome({ operation: 'afx', action: 'set', id: 'ConnectedGain', track: 0,
+            values: { gain: 1.1, pan: 0.1 }, enabled: true, offset, generation: immediate.generation });
+        assert(!reply.ok, 'an inadmissible offset is refused immediately: ' + offset);
+        assert.match(String(reply.error || ''), /offset|range|integral|deadline/i, 'refusal reason names the offset: ' + offset);
+        const after = await snapshot();
+        assert.equal(after.afxLastValueRequest, immediate.afxLastValueRequest, 'inadmissible offset is not scheduled');
+    }
+    const staleGeneration = rawOutcome({ operation: 'afx', action: 'set', id: 'ConnectedGain', track: 0,
+        values: { gain: 1.1, pan: 0.1 }, enabled: true, offset: 64, generation: immediate.generation > 0 ? immediate.generation - 1 : 0 });
+    assert(!staleGeneration.ok, 'a stale-generation offset edit is refused');
+    assert.equal((await snapshot()).afxLastValueRequest, immediate.afxLastValueRequest, 'stale generation is not scheduled');
     // 8. Cancel/refusal leaves the audible effect alone and a later import works.
     const countBefore = (await snapshot()).afxCount;
     const cancelFile = writeFixture('cancel', effectDoc({ name: 'CancelledGain', code: 'Q' }));

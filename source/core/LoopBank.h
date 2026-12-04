@@ -229,7 +229,7 @@ public:
     bool copyWaveform(std::uint32_t,std::uint64_t,std::array<float,waveformWidth>&) const noexcept;
     // Audio pins one immutable clip; worker encodes it; message thread takes bytes.
     // One outstanding request, including failures, until popExport consumes it.
-    bool requestExport(std::uint32_t track,std::uint64_t waveformId) noexcept;
+    bool requestExport(std::uint32_t track,std::uint64_t waveformId,bool floatPcm=false) noexcept;
     bool popExport(WavExport&) noexcept;
     void beginBlock() noexcept;
     void setAutoPlay(bool enabled) noexcept { autoPlay = enabled; }
@@ -532,6 +532,7 @@ private:
     std::atomic<unsigned> exportState{0}; // 0 idle/message released; 1 worker; 2 message result.
     Clip* exportClip=nullptr;
     double exportRate=48000;
+    bool exportFloat=false; // Test-only exact float reference; WAV route stays default.
     WavExport exported;
     double rate = 48000;
     std::uint64_t frame=0;

@@ -1381,55 +1381,79 @@ WebView held-action decision ownership flows pass at both block sizes. The audit
 does not add OS-button clicking/file selection, Linux desktop, physical device
 or sanitizer evidence. Product checkpoint: `87562be`.
 
-## D2.6: connected imported-effect PCM gate remains open - 4 December 2026
 
-Codex audit of source checkpoint `34036bb`. This slice is test infrastructure,
-not accepted product DSP or a completed connected PCM gate.
+## D2.6: connected imported-effect PCM gate accepted - 4 December 2026 (continuation)
 
-The reported constant-input artifact is explained by the production static
-recorder: it folds up to 20 ms of recorded tail into the clip head, then subtracts
-the clip mean. WAV export subsequently quantizes to PCM16. An independent model
-of those operations matches EVERY sample code in both channels of the reported
-96,000-frame, 48 kHz `d26clip.wav` (zero differing codes). This is intended capture
-conditioning, not evidence of an AC-coupling/high-pass defect. Keep it unchanged.
-A raw generator formula, fitted settled residue or PCM16 export cannot establish
-the required 1e-6 immutable-float rendered-output reference.
+The connected gate is now closed at 64 and 128 samples with an exact immutable
+float reference. The previous constant/residue and PCM16-fitting oracle was
+invalid: the production static recorder folds up to 20 ms of tail into the clip
+head and subtracts the clip mean, and WAV adds PCM16 quantization. That
+conditioning is intended and unchanged.
 
-### Audit fixes and independent verification
+### Exact reference seam
 
-- The test-host recorder now retains one capture owner from admission until file
-  publication finishes. Busy starts cannot reset flags, relabel or overwrite
-  pending/active/unpublished evidence. Admission rejects malformed serials.
-- Evidence uses the processor callback's beginFrame and generation, rather than
-  the host synthetic-input counter. Clock/generation discontinuities are explicit;
-  partial capacity correctly accounts for copied frames. Audio storage is fixed
-  before callbacks and performs bounded copies without allocation/free/locks.
-- `rendered_output_capture_contract` exercises busy/reuse/stop/capacity, native
-  clock epochs/gaps, 1,000 concurrent publications and an independent exact-byte
-  static-conditioning WAV comparison at 64/128, with callback allocation checks.
-  Windows Release passed. Platform follow-up is recorded in `deepchat.txt`.
-- Windows host rebuilt. The connected 64 run reached gain edits and matched its
-  narrow residue window at 3.48e-11, then FAILED the pan source-magnitude assertion.
-  This narrow fitted window is diagnostic only; the full gate remains failed.
-- The client now rejects discontinuous/wrong-generation capture, waits for its own
-  serial, and checks only surviving track identities after DEL/replacement.
+A test-only, bounded worker path supplies the committed clip's exact float
+channels without touching the audio callback:
 
-DeepSeek previously reported focused Windows/Linux 34/34 passes; this audit does
-not re-label that report as independently repeated evidence. Logs for this audit
-are `build/afx-d26-audit-{build,tests,connected-64,mouse}.log`.
+- LoopBank::requestExport(track, waveformId, floatPcm) reuses the existing
+  pinned-export ownership and single-outstanding bound. The worker copies
+  channels[0]/channels[1] into WavExport::floatLeft/floatRight, with
+  sampleRate, waveformId and the admitted generation. The product WAV route
+  remains loatPcm=false and unchanged.
+- AionProcessor::exportClipFloatForTest(track) /
+  	akeClipFloatForTest(track, WavExport&) are message-thread test methods only.
+  They validate the live waveform identity and generation, refuse busy/stale
+  requests, and are not exposed through RPC/UI/CLI. The mouse host writes the
+  arrays as clip-float.bin / clip-float.json for the fixture.
+- No allocation, free or lock was added to the callback: the request admission
+  is a bounded POD queue push; the copy happens on the existing export worker.
+  ExportTests also exercises the same float path at Engine and LoopBank level,
+  consecutive exports, stale identity and the single-outstanding bound.
 
-### Latest continuation (full instructions in deepchat.txt)
+### Oracle and coverage
 
-Replace the invalid constant/fitted source assumption with an independently
-conditioned or exact immutable float reference, retaining 1e-6 stereo output
-checks, exact native receipts and real GUI/CLI paths at 64/128. No production
-AudioContext, product filtering change, tolerance relaxation or fitted-output
-substitute. The existing 500 ms other-track check references an undefined
-`period` and cannot span the eight-second clip; replace it with meaningful
-nonzero exact bypass evidence. A queued zero-offset edit may terminate with
-`past_deadline`; check its own terminal receipt and unchanged committed values
-instead of assuming queued means applied. Preserve all lifecycle cases.
+	ests/AfxConnectedAudio.cjs now:
 
-No full 128 connected pass, OS picker button, Linux desktop/WebKit, physical
-listening/device or sanitizer result is claimed. No push/package/release in this
-audit. Native AFX kernel/processor/chain evidence remains separately scoped.
+- records two real eight-second stereo clips through the GUI, then fetches both
+  exact committed float clips (identity/generation checked against the snapshot);
+- imports a supported file through the picker hook, resolves the occupied Q
+  letter with real key/pointer input, routes the file letter with the generated
+  per-loop checkboxes, and keeps the original disabled default;
+- fits the playback phase once against the exact clip, then predicts every
+  rendered sample as the documented stereo-gain kernel applied to those exact
+  samples and the fitted centre-pan/master scale;
+- Window A covers bypass, enable, two generated gain-drag requests, the rapid
+  slider while the checkbox off/on runs on the held unacknowledged invoke, and
+  one scheduled CLI edit whose receipt is the exact admitted frame;
+- Windows P+/P- set the generated pan control to both sides, play, and compare
+  every rendered sample against the exact clip with the signed balance;
+- runs the other track against its own exact float clip as an exact bypass.
+  The previous undefined period/500 ms other-track branch is removed.
+- zero-offset CLI handling now validates its OWN terminal request: `ready` must
+  equal the admitted frame and values; past_deadline must leave the committed
+  values. Negative, fractional, over-range and stale-generation offsets are
+  checked as immediate refusals. Cancel, malformed import, DEL, reload and
+  same-identity replacement cases are reached by both block sizes.
+
+Maximum absolute rendered error (limit 1e-6) at the exact float reference:
+
+| Window | 64 samples | 128 samples |
+|---|---|---|
+| A gain/enable/rapid/CLI | 1.85e-8 | 2.52e-8 |
+| P+ pan | 1.83e-8 | 2.01e-8 |
+| P- pan | 1.74e-8 | 1.88e-8 |
+| other-track exact bypass | 1.44e-8 | 1.44e-8 |
+
+Real Windows Standalone/WebView2, production processor/editor, 64 and 128:
+both runs PASS with the real picker hook, generated controls, routing, CLI
+mailbox and rendered-output capture. `rendered_output_capture_contract` (the
+c6d4ca7 ownership/native-clock/conditioning regression) also passes.
+
+### Explicit limits
+
+The OS file-chooser buttons are still not automated (the picker hook seeds a
+completed selection). Linux desktop/WebKit, physical devices/listening, DAW
+hosts, sanitizer/concurrency and packaging were not revalidated in this
+continuation. The float export is a test-only seam; the shipped product WAV/CLI
+and DSP paths are unchanged. No push, package or release was performed for this
+assignment.
