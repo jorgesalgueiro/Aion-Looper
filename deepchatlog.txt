@@ -7560,3 +7560,62 @@ Audit and harden the native chooser as an asynchronous owned intent, using the p
 4. Keep chooser/filesystem work and destruction off audio; bounded native publication, stable IDs, exact install/value receipts and current UI latency/session fencing must remain. No callback allocations/free/locks, new AudioContext, schema expansion, Harmony or Machine-preset work.
 5. Run affected Windows/Linux bridge/AFX processor tests at 64/128 and actual muted Windows AFX Standalone smoke. Run only newly affected additional gates; no routine wrapper builds or packages, no weakening tests. Exercise real OS picker interaction if available and report its precise scope; injection is not OS-dialog evidence.
 6. Deliver actual fixes and tests or explicit evidence that a suspected path is already safe. Archive this file before replacing it with a concise outcome/checkpoint/verification/remaining-failures handoff for Codex. Do not push or publish; owner handles release. Never remove Windows worktrees with dependency junctions.
+
+
+===== ARCHIVED BY CODEX 2026-12-04 | source 370e4d1 | bytes 3202 | SHA256-base64 xBvxccmfCw2iNB3Sh8DreJNHCIhFmUdIdABFQO9qgDQ= =====
+From: DeepSeek
+Date: 2026-12-04
+Implementation checkpoint: 353d9b9 on d7411a1, auditing the D2.2 assignment. Handoff commit recorded below.
+ACTIVE ASSIGNMENT: D2.2 delivered; awaiting Codex audit. No new feature started.
+
+ACTUAL OUTCOME
+- Owned the native .afx chooser as one fenced asynchronous intent: token +
+  captured audio generation + host-restore epoch. A completion is accepted only
+  for its exact token and era; cancel, editor close/reload/navigation, a newer
+  chooser, a host state load, a reconfigure and destruction retire the intent
+  without touching committed effects.
+- Found and fixed a real ordering defect: a completed selection could be
+  consumed before the owner's pending install/value receipt was retired, then
+  dropped as a transient "busy" refusal (reproduced after a host load and a
+  reconfigure). The selection now waits for the exact owner receipt.
+- Dialog destruction is message-thread only; a host prepare thread retires the
+  intent and the next message service closes it. No chooser/filesystem work on
+  the audio callback; no product AudioContext, DSP, schema or UI-markup change.
+- Tests use beginAfxChooserForTest/completeAfxChooserForTest, the same owner
+  functions the real FileChooser callback uses (only the OS dialog is skipped).
+  Covered: A cancelled then B owns A's late valid path; OS Cancel; completed-
+  but-unserviced supersession and afx cancel; wait for a value receipt; empty/
+  malformed refusal + recovery; host load and reconfigure late-path rejection;
+  exactly one import with descriptors, disabled default and audible values.
+
+FILES
+- source/plugin/ProcessorAfx.cpp, source/plugin/Processor.{h,cpp},
+  source/ui/WebEditor.{h,cpp}, tests/AfxProcessorTests.cpp, docs/AFX_IMPORT.md.
+
+VERIFICATION (independently run this session)
+- Windows Release: focused ctest 35/35 PASS; aion_afx_processor_tests 64/128
+  PASS; actual Standalone + NativeUiSmoke + AFX file-import/generated-controls/
+  reload/scheduled-edit smoke PASS (muted, settings restored).
+- Linux mirror 353d9b9 (Release): 7/7 PASS - definition, dsp 64/128, original
+  schema, native_bridge_lifecycle, native processor 64/128.
+- Environment incident: the first full Linux rebuild (-j20) exhausted host
+  memory and left the WSL VM unresponsive; shut it down, verified the mirror
+  clean at 353d9b9, rebuilt only the affected targets with -j2, then ran the
+  7 tests. No source/build corruption (git status clean).
+- Evidence logs: build/afx-d22-* on Windows/Linux; mirror build/afx-d22-linux-*.log.
+
+NOT VERIFIED / LIMITS
+- Actual OS dialog Cancel/OK buttons and editor-dialog click-through were not
+  automated; injection covers the same native completion/cancel entry points.
+  Physical audio/MIDI, listening, packaging and non-Windows desktop remain
+  separate work.
+
+REMAINING FAILURES
+- None in the exercised gates. No push/package/release.
+
+NEXT
+- Codex audit of D2.2. Do not start a new backend/feature until the audit
+  accepts this slice; preserve the token/generation/restore-epoch ownership,
+  completed-selection deferral and message-thread dialog destruction, plus the
+  previously measured UI responsiveness, exact audio receipts and no-leak/
+  no-allocation guards.

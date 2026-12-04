@@ -874,3 +874,18 @@ native cancellation method, but the dialog itself was not clicked in this
 session. Physical audio/MIDI, listening, packaging and non-Windows desktop UI
 remain separate checks. No product `AudioContext` was added and the committed
 registry/routing/value semantics are unchanged.
+
+### Codex D2.2 audit, 4 December 2026
+
+The audit reproduced a completed-selection cancellation ordering defect: the
+ordinary request service read/imported a selection before handling `afx cancel`.
+Cancellation now retires the picker after envelope/session validation and before
+that service pass. A regression uses an empty selected file so an obsolete
+read/status publication cannot be hidden behind an unchanged `queued` caption.
+Completions are one-shot, including after OS Cancel; duplicate valid paths cannot
+replace the accepted path. Processor destruction now obtains message-manager
+ownership before changing chooser lifetime state or destroying the dialog.
+
+Clean Windows and Linux Standalone builds and targeted bridge/AFX/coordinated
+restore tests (5/5 per platform, including processor 64/128) pass. This does not
+add OS dialog interaction, physical device, or chooser sanitizer evidence.
