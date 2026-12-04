@@ -185,6 +185,18 @@ private:
             (void)pcmDirectory.getChildFile("input-channels-ack").replaceWithText(juce::String(pendingInputChannels));
             pendingInputChannels=-1;audioPauseRequested.store(false,std::memory_order_release);
         }
+        // Test-host-only audio reconfigure on the production prepare path. The
+        // audio thread is paused first, exactly like the input-channel fixture.
+        const auto reconfigure=pcmDirectory.getChildFile("reconfigure");
+        if(pendingReconfigure<0&&reconfigure.existsAsFile()){
+            const auto text=reconfigure.loadFileAsString().trim();(void)reconfigure.deleteFile();
+            if(text=="1"){pendingReconfigure=1;audioPauseRequested.store(true,std::memory_order_release);}
+        }
+        if(pendingReconfigure>0&&audioPaused.load(std::memory_order_acquire)){
+            processor->prepareToPlay(48000,blockSize);
+            (void)pcmDirectory.getChildFile("reconfigure-ack").replaceWithText("1");
+            pendingReconfigure=-1;audioPauseRequested.store(false,std::memory_order_release);
+        }
         // Test-host IO only: exercise an early callback through the production
         // message-thread adapter without adding a public/debug RPC operation.
         const auto early=pcmDirectory.getChildFile("early-source-start");
@@ -271,6 +283,7 @@ private:
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
     bool hostPauseHeld=false;
     int pendingInputChannels=-1;
+    int pendingReconfigure = -1;
     std::thread audio;
     std::unique_ptr<AionProcessor> processor;
     std::unique_ptr<aion::LocalCommandServer> cliServer;

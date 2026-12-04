@@ -545,11 +545,22 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("_aionSession",session); // Echo on success AND failure, message thread only.
     }
     const auto operation = request.getProperty("operation", {}).toString();
+    const auto requestAction = request.getProperty("action", {}).toString();
     // Cancel owns the boundary before ordinary service can read/import a
     // completed picker selection. Validate the envelope/session first so an
     // invalid request cannot retire a live dialog. This is an explicit user
     // cancellation, so it publishes the cancelled import stage.
-    if(operation=="afx"&&request.getProperty("action",{}).toString()=="cancel")cancelAfxChooser(true);
+    const bool afxCancel = operation == "afx" && requestAction == "cancel";
+    // A decision-specific gesture is scoped: validate and cancel that exact
+    // serial/token/generation BEFORE ordinary service can consume a newer
+    // selected path. A stale gesture can never touch a newer decision. The
+    // legacy no-serial afx cancel stays global for CLI callers.
+    const bool scopedDecisionCancel = afxCancel && request.getDynamicObject()->hasProperty("decision");
+    if (afxCancel && !scopedDecisionCancel) cancelAfxChooser(true);
+    if (scopedDecisionCancel) {
+        cancelAfxDecisionScoped(request, *result);
+        return reply;
+    }
     // Other requests consume ready file-defined receipts before answering.
     serviceAfx();
     // Consume acknowledged clears before reading/editing labels. Only fixed-size

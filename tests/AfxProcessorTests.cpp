@@ -1389,6 +1389,214 @@ int main(int argc, char** argv) {
               "an unresolved bundle conflict is an atomic refusal without a decision");
         for (int i = 0; i < fixtures.size(); ++i) check(fixtures[i].deleteFile(), "D2.4 fixture removed");
     }
+    // D2.5: decision-specific confirm/cancel gestures are owned by the exact
+    // serial/token/generation they were rendered for. A delayed gesture for an
+    // older decision can never act on a newer one, while the legacy no-serial
+    // afx cancel remains a global CLI operation.
+    {
+        const auto tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory);
+        juce::Array<juce::File> fixtures;
+        const auto writeDoc = [&](const juce::String& tag, std::string_view name,
+                                  std::string_view code, double gain) {
+            auto file = tempRoot.getNonexistentChildFile("aion-afx-d25-" + tag + "-" + juce::Uuid().toString(), ".afx");
+            check(file.replaceWithText(juce::String(document(std::string(name), std::string(code), gain, 0.0))),
+                  "D2.5 fixture document written");
+            fixtures.add(file);
+            return file;
+        };
+        const auto stage = [&] { return state["afxImportStage"].toString(); };
+        const auto decisionSerial = [&] { return static_cast<juce::int64>(state["afxDecisionSerial"]); };
+        const auto decisionToken = [&] { return static_cast<juce::int64>(state["afxDecisionToken"]); };
+        const auto generationNow = [&] { return static_cast<juce::int64>(state["generation"]); };
+        const auto effectById = [&](const char* id) -> juce::var {
+            const auto* list = state["afx"].getArray();
+            if (!list) return {};
+            for (const auto& item : *list)
+                if (item["id"].toString() == id) return item;
+            return {};
+        };
+        const auto seed = [&](const juce::File& file) {
+            const auto token = p->beginAfxChooserForTest(false);
+            p->completeAfxChooserForTest(token, file.getFullPathName());
+            state = snapshot();
+        };
+        const auto confirm = [&](char letter, juce::int64 serialValue, juce::int64 tokenValue) {
+            auto value = juce::JSON::parse(R"({"operation":"afx","action":"confirmLetter"})");
+            value.getDynamicObject()->setProperty("letter", juce::String::charToString(letter));
+            value.getDynamicObject()->setProperty("decision", serialValue);
+            value.getDynamicObject()->setProperty("token", tokenValue);
+            value.getDynamicObject()->setProperty("generation", static_cast<int>(generationNow()));
+            value.getDynamicObject()->setProperty("expiresAt",
+                                                  static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return p->request({value});
+        };
+        const auto scopedCancel = [&](juce::int64 serialValue, juce::int64 tokenValue,
+                                      juce::int64 generationValue) {
+            auto value = juce::JSON::parse(R"({"operation":"afx","action":"cancel"})");
+            value.getDynamicObject()->setProperty("decision", serialValue);
+            value.getDynamicObject()->setProperty("token", tokenValue);
+            value.getDynamicObject()->setProperty("generation", generationValue);
+            value.getDynamicObject()->setProperty("expiresAt",
+                                                  static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return p->request({value});
+        };
+        auto globalCancel = [&] {
+            return p->request({juce::JSON::parse(R"({"operation":"afx","action":"cancel"})")});
+        };
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   !static_cast<bool>(state["afxRestorePending"]);
+        }, "D2.5 baseline restored");
+        const auto baselineCount = static_cast<int>(state["afxCount"]);
+        // A owns a decision; a new chooser replaces it with B. Delayed A confirm
+        // and scoped cancel must both be refused, leaving B's ownership intact.
+        const auto fileA = writeDoc("a", "DelayA", "E", 0.51);
+        const auto fileB = writeDoc("b", "DelayB", "E", 0.52);
+        seed(fileA);
+        check(stage() == "needs_decision" && static_cast<bool>(state["afxDecisionActive"]),
+              "D2.5 decision A is active");
+        const auto serialA = decisionSerial();
+        const auto tokenA = decisionToken();
+        const auto generationA = generationNow();
+        const auto tokenBChooser = p->beginAfxChooserForTest(false);
+        p->completeAfxChooserForTest(tokenBChooser, fileB.getFullPathName());
+        state = snapshot();
+        check(stage() == "needs_decision" && static_cast<bool>(state["afxDecisionActive"]) &&
+                  state["afxDecisionEffect"].toString() == "DelayB",
+              "decision B replaces A after the new chooser");
+        const auto serialB = decisionSerial();
+        const auto tokenB = decisionToken();
+        check(serialB != serialA && tokenB != tokenA && tokenB != 0,
+              "B owns a new serial and chooser token");
+        const auto lettersB = state["afxDecisionLetters"].toString();
+        const auto staleConfirmA = confirm(static_cast<char>(lettersB[0]), serialA, tokenA);
+        check(!static_cast<bool>(staleConfirmA["ok"]) && effectById("DelayA").isVoid(),
+              "a delayed confirm for A is refused without importing");
+        state = snapshot();
+        check(static_cast<bool>(state["afxDecisionActive"]) && decisionSerial() == serialB &&
+                  decisionToken() == tokenB && state["afxDecisionEffect"].toString() == "DelayB",
+              "A's delayed confirm leaves B's ownership, serial and token intact");
+        const auto staleCancelA = scopedCancel(serialA, tokenA, generationA);
+        check(!static_cast<bool>(staleCancelA["ok"]) && effectById("DelayA").isVoid(),
+              "a delayed scoped cancel for A is refused");
+        state = snapshot();
+        check(static_cast<bool>(state["afxDecisionActive"]) && decisionSerial() == serialB &&
+                  state["afxDecisionEffect"].toString() == "DelayB",
+              "A's delayed cancel never retires B");
+        // Malformed scoped cancels never fall back to the global operation.
+        auto missingToken = juce::JSON::parse(R"({"operation":"afx","action":"cancel"})");
+        missingToken.getDynamicObject()->setProperty("decision", serialB);
+        missingToken.getDynamicObject()->setProperty("generation", static_cast<int>(generationNow()));
+        check(!static_cast<bool>(p->request({missingToken})["ok"]), "a scoped cancel without a token is refused");
+        check(!static_cast<bool>(scopedCancel(0, tokenB, generationNow())["ok"]),
+              "a zero decision serial is refused");
+        check(!static_cast<bool>(scopedCancel(serialB, tokenB, generationNow() + 1)["ok"]),
+              "a wrong rendered generation is refused");
+        state = snapshot();
+        check(static_cast<bool>(state["afxDecisionActive"]) && decisionSerial() == serialB,
+              "malformed scoped cancels leave B untouched");
+        // B's own fresh confirm still works exactly once and stays disabled/off.
+        const auto chosenB = static_cast<char>(lettersB[lettersB.length() - 1]);
+        check(confirm(chosenB, serialB, tokenB)["ok"], "B's own confirmation is accepted");
+        state = process();
+        const auto delayB = effectById("DelayB");
+        check(stage() == "ready" && !delayB.isVoid() &&
+                  delayB["letter"].toString() == juce::String::charToString(chosenB) &&
+                  !static_cast<bool>(delayB["enabled"]) && static_cast<int>(state["afxCount"]) == baselineCount + 1,
+              "B's fresh confirmation imports exactly one disabled effect");
+        // A matching scoped cancel retires only the named decision.
+        const auto fileC = writeDoc("c", "DelayC", "E", 0.53);
+        seed(fileC);
+        const auto serialC = decisionSerial();
+        const auto tokenC = decisionToken();
+        const auto cancelledC = scopedCancel(serialC, tokenC, generationNow());
+        check(static_cast<bool>(cancelledC["ok"]) && static_cast<bool>(cancelledC["cancelled"]),
+              "a matching scoped cancel is accepted");
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "cancelled" &&
+                  effectById("DelayC").isVoid(),
+              "a matching scoped cancel retires only its decision and imports nothing");
+        // The legacy no-serial cancel remains global for CLI compatibility.
+        const auto fileD = writeDoc("d", "DelayD", "E", 0.54);
+        seed(fileD);
+        check(static_cast<bool>(globalCancel()["ok"]), "legacy global cancel accepted");
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "cancelled" &&
+                  effectById("DelayD").isVoid(),
+              "legacy global cancel retires the current decision without importing");
+        // A token mismatch is a stale gesture, not a fresh confirmation.
+        const auto fileE = writeDoc("e", "DelayE", "E", 0.55);
+        seed(fileE);
+        const auto serialE = decisionSerial();
+        const auto tokenE = decisionToken();
+        const auto lettersE = state["afxDecisionLetters"].toString();
+        check(!static_cast<bool>(confirm(static_cast<char>(lettersE[0]), serialE, tokenE + 1)["ok"]),
+              "a confirm with the wrong decision token is refused");
+        state = snapshot();
+        check(static_cast<bool>(state["afxDecisionActive"]) && decisionSerial() == serialE,
+              "a token-mismatched confirm leaves the decision unchanged");
+        check(static_cast<bool>(scopedCancel(serialE, tokenE, generationNow())["ok"]),
+              "the same decision can then be cancelled");
+        // A stale scoped cancel is validated before ordinary service can consume
+        // a newer pending selection; B's path is then serviced normally.
+        const auto fileF = writeDoc("f", "DelayF", "E", 0.56);
+        const auto fileG = writeDoc("g", "DelayG", "E", 0.57);
+        seed(fileF);
+        const auto serialF = decisionSerial();
+        const auto tokenF = decisionToken();
+        const auto generationF = generationNow();
+        const auto tokenGChooser = p->beginAfxChooserForTest(false);
+        p->completeAfxChooserForTest(tokenGChooser, fileG.getFullPathName());
+        check(!static_cast<bool>(scopedCancel(serialF, tokenF, generationF)["ok"]),
+              "the old decision's scoped cancel is refused while a new selection waits");
+        state = snapshot();
+        check(stage() == "needs_decision" && static_cast<bool>(state["afxDecisionActive"]) &&
+                  state["afxDecisionEffect"].toString() == "DelayG",
+              "the pending newer selection is serviced after the stale scoped cancel");
+        const auto serialG = decisionSerial();
+        const auto tokenG = decisionToken();
+        check(static_cast<bool>(scopedCancel(serialG, tokenG, generationNow())["ok"]),
+              "the newer decision can then be cancelled");
+        // Host load and reconfigure retire the decision; its scoped cancel is stale.
+        const auto fileH = writeDoc("h", "DelayH", "E", 0.58);
+        seed(fileH);
+        const auto serialH = decisionSerial();
+        const auto tokenH = decisionToken();
+        const auto generationH = generationNow();
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        check(!static_cast<bool>(scopedCancel(serialH, tokenH, generationH)["ok"]),
+              "a host load makes the old scoped cancel stale");
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   !static_cast<bool>(state["afxRestorePending"]);
+        }, "D2.5 host load settles");
+        const auto fileI = writeDoc("i", "DelayI", "E", 0.59);
+        seed(fileI);
+        const auto serialI = decisionSerial();
+        const auto tokenI = decisionToken();
+        const auto generationI = generationNow();
+        p->prepareToPlay(48000, block);
+        state = process();
+        check(!static_cast<bool>(state["afxDecisionActive"]), "a reconfigure retires the decision");
+        check(!static_cast<bool>(scopedCancel(serialI, tokenI, generationI)["ok"]),
+              "a reconfigured decision's scoped cancel is stale");
+        check(effectById("DelayI").isVoid(), "a stale scoped cancel never imports");
+        // The rendered generation is checked exactly; the correct one still cancels.
+        const auto fileJ = writeDoc("j", "DelayJ", "E", 0.6);
+        seed(fileJ);
+        const auto serialJ = decisionSerial();
+        const auto tokenJ = decisionToken();
+        const auto generationJ = static_cast<juce::int64>(state["afxDecisionGeneration"]);
+        check(!static_cast<bool>(scopedCancel(serialJ, tokenJ, generationJ + 1)["ok"]),
+              "a wrong generation scoped cancel is refused");
+        state = snapshot();
+        check(static_cast<bool>(state["afxDecisionActive"]) && decisionSerial() == serialJ,
+              "the wrong-generation cancel leaves the decision active");
+        check(static_cast<bool>(scopedCancel(serialJ, tokenJ, generationJ)["ok"]),
+              "the exact rendered generation cancels the decision");
+        for (int i = 0; i < fixtures.size(); ++i) check(fixtures[i].deleteFile(), "D2.5 fixture removed");
+    }
     for (unsigned n = 0; n < 8; ++n) (void)snapshot();
     const auto liveBefore = liveAllocations.load();
     for (unsigned n = 0; n < 200; ++n) (void)snapshot();

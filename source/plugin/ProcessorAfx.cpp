@@ -558,6 +558,43 @@ void AionProcessor::cancelAfxChooser(bool userCancel) {
   }
     closeAfxChooser();
 }
+bool AionProcessor::cancelAfxDecisionScoped(const juce::var& request, juce::DynamicObject& result) {
+    // D2.5: a decision-specific gesture names the exact serial, stable chooser
+    // token and audio generation it was rendered with. This runs from the request
+    // boundary BEFORE ordinary service, so a pending newer selection cannot be
+    // consumed first. A matching decision is retired; a stale one is refused
+    // without touching the picker, the registry, a restore or a newer decision.
+    std::lock_guard guard(midiSettingsMutex);
+    result.setProperty("ok", false);
+    const auto fail = [&](const char* why) { result.setProperty("error", why); return false; };
+    const auto decisionValue = request.getProperty("decision", {});
+    const auto tokenValue = request.getProperty("token", {});
+    const auto generationValue = request.getProperty("generation", {});
+    if (!(decisionValue.isInt() || decisionValue.isInt64())) return fail("Expected a decision serial");
+    if (!(tokenValue.isInt() || tokenValue.isInt64())) return fail("Expected a decision token");
+    if (!(generationValue.isInt() || generationValue.isInt64())) return fail("Expected an audio generation");
+    const auto serial = static_cast<juce::int64>(decisionValue);
+    const auto token = static_cast<juce::int64>(tokenValue);
+    const auto renderedGeneration = static_cast<juce::int64>(generationValue);
+    if (!afxDecision.active || serial <= 0 || token <= 0 ||
+        static_cast<std::uint64_t>(serial) != afxDecision.serial ||
+        static_cast<std::uint64_t>(token) != afxDecision.token ||
+        renderedGeneration != static_cast<juce::int64>(afxDecision.generation) ||
+        afxDecision.generation != engine.generation() ||
+        afxDecision.restoreEpoch != afxPickerRestoreEpoch ||
+        afxDecision.token != afxChooserToken)
+        return fail("The letter decision is no longer current");
+    // Matching decision only. No picker/dialog, registry transaction, restore
+    // state, committed effect or newer feedback is touched.
+    const auto generationNow = engine.generation();
+    retireAfxDecisionLocked();
+    if (afxImport.stage == AfxImportStage::needsDecision)
+        publishAfxImportLocked(AfxImportStage::cancelled, generationNow, 0, "cancelled");
+    result.setProperty("ok", true);
+    result.setProperty("cancelled", true);
+    result.setProperty("decision", serial);
+    return true;
+}
 unsigned AionProcessor::beginAfxChooserForTest(bool enabled) { return beginAfxChooser(enabled); }
 void AionProcessor::completeAfxChooserForTest(unsigned token, const juce::String& path) {
     completeAfxChooser(token, juce::File(path));
@@ -717,6 +754,7 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
     // published: the GUI receives only bounded identity/availability text and the
     // serial that fences its explicit confirmation against a refreshed decision.
     object.setProperty("afxDecisionSerial", static_cast<juce::int64>(afxDecision.serial));
+    object.setProperty("afxDecisionToken", static_cast<juce::int64>(afxDecision.token));
     object.setProperty("afxDecisionActive", afxDecision.active);
     object.setProperty("afxDecisionGeneration", static_cast<juce::int64>(afxDecision.generation));
     object.setProperty("afxDecisionEffect", juce::String::fromUTF8(afxDecision.effect.c_str()));
@@ -788,6 +826,17 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
         if (!afxDecision.active || decisionSerial <= 0 ||
             static_cast<std::uint64_t>(decisionSerial) != afxDecision.serial)
             return fail("The letter decision is no longer current");
+        // The GUI sends the stable chooser token it rendered. Keep the token
+        // optional for existing callers, but when present it must match: a
+        // gesture for an older decision can never confirm a newer one.
+        if (object->hasProperty("token")) {
+            const auto tokenValue = request.getProperty("token", {});
+            if (!(tokenValue.isInt() || tokenValue.isInt64()))
+                return fail("Expected a decision token");
+            const auto token = static_cast<juce::int64>(tokenValue);
+            if (token <= 0 || static_cast<std::uint64_t>(token) != afxDecision.token)
+                return fail("The letter decision is no longer current");
+        }
         if (afxDecision.generation != engine.generation() ||
             afxDecision.restoreEpoch != afxPickerRestoreEpoch ||
             afxDecision.token != afxChooserToken) {

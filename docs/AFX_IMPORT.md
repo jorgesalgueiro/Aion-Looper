@@ -1239,3 +1239,114 @@ open/programmatic cancel. Output muted and original settings restored. No OS
 button clicking, Linux desktop, physical-device or sanitizer evidence is added.
 DeepSeek's dirty Linux copies were preserved on `codex/d24-linux-preserved`
 before syncing clean committed sources; no dirty checkout was reset.
+
+## D2.5: decision-action ownership under delayed requests — 4 December 2026
+
+D2.5 hardens one supported single-effect letter decision when decision A is
+replaced by decision B while A's confirm/cancel request or reply is still in
+flight. The audit reproduced the defect before repairing it: `confirmDecision`
+read `current()` at dispatch, so a B snapshot appearing after A had rendered sent
+B's serial together with A's rendered letter; `cancelDecision` sent an unscoped
+global `afx cancel`; and one global busy flag plus unowned catch/finally allowed A's
+late reply to clear, hide, notify about or replay against B. The new frontend
+regression failed with `9 !== 4` (B's serial instead of A's) before the repair.
+
+### Rendering ownership
+
+`renderDecision` records the exact decision it rendered: serial, audio generation
+and the stable native chooser token (`afxDecisionToken`). Confirm and cancel act on
+that rendered record, never on a newer `current()` snapshot substituted at
+dispatch. If B becomes current before the next poll, a click on A's still-rendered
+controls remains an A gesture and is refused natively instead of silently acting
+on B.
+
+In-flight decision requests are tracked per rendered key, not in one global flag.
+A's pending confirm/cancel cannot disable B's controls; B can confirm or cancel
+while A is still delayed. A reply, error or finally deletes only its own pending
+key and only notifies or updates when its key is still the rendered decision. A
+delayed A success cannot hide B, and a delayed A failure cannot notify about or
+clear B. A failure for the same decision re-enables its controls for one fresh
+explicit retry; there is no automatic confirmation or retry loop. A closed page
+still suppresses every late notification/action (D2.4 audit).
+
+### Scoped cancellation
+
+A decision cancel is now
+`{operation:"afx", action:"cancel", decision, token, generation}`.
+`Processor.cpp` validates and services this scoped form BEFORE ordinary service can
+consume a newer selected path. Under the owner lock it requires an active decision
+with the exact serial, the exact stable token, the exact rendered audio generation
+and current host-restore epoch. A mismatch is refused without touching the picker,
+the registry, a restore or a newer decision. A matching cancel retires only that
+decision and publishes its cancelled stage; it does not cancel an unrelated owned
+transaction or reset host-restore state.
+
+The legacy no-serial `afx cancel` remains a global operation for CLI callers that
+intentionally cancel current work. A malformed scoped cancel (missing/wrong token,
+zero serial, wrong generation) is an error and never falls back to the global
+operation. `confirmLetter` accepts the stable token when present and rejects a
+mismatch; existing callers that omit it keep the serial/generation/epoch fencing.
+
+### Regressions added
+
+Frontend (`AfxFrontendTests.cjs`): a rendered A confirm/cancel uses A's serial and
+token when B is already current; A's in-flight request does not block B; A's late
+failure is not reported against B and does not clear B's busy state; A's late
+success does not hide B; a same-decision failure permits one fresh explicit retry.
+The pre-existing pagehide late-reply suppression is retained.
+
+Native (`AfxProcessorTests.cpp`): delayed A confirm and scoped cancel after B
+replaces A; malformed/missing-token/zero-serial/wrong-generation scoped cancels;
+token-mismatched confirm; B's own fresh confirm; a matching scoped cancel retires
+only its decision; legacy global cancel still cancels the current decision; a stale
+scoped cancel is validated before service while a newer selection path waits (the
+newer decision is then created normally); host load and reconfigure retire the
+decision and make its scoped cancel stale; the exact rendered generation is
+required.
+
+Real UI (`tests/AfxDecisionUi.cjs` / `tools/TestAfxDecisionUi.ps1`): a view-layer
+test-only hold queues A's actual confirm/cancel invoke (the real bridge/native
+paths are unchanged), B is created through the test-host picker injection, the
+held A invoke is released, and B must remain active; B's fresh confirm/cancel then
+succeeds. The same flow covers a host state load, an audio reconfigure (test-host
+audio-pause handshake around the production `prepareToPlay`) and editor reload,
+including a confirm captured before reload and released after it. All
+choice/confirm/cancel input is real CDP pointer/keyboard; no product bypass RPC
+exists.
+
+### D2.5 verification (this session)
+
+Windows Release, Visual Studio 17 2022 (`build/windows`, incremental):
+
+| Check | Result |
+|---|---|
+| `aion_afx_processor_tests 64` / `128` (all D2.4 plus D2.5 ownership cases) | PASS |
+| focused ctest (`afx*`, `native_bridge_lifecycle`, `native_effects_restore*`, `signal_chain*`, `loop_fx_*`) | 35/35 PASS |
+| `tests/BridgeTests.cjs` (real `afx.js` + bridge contracts, including the D2.5 frontend cases) | PASS |
+| `tools/TestAfxDecisionUi.ps1` real WebView2 delayed-ownership flow at 64 / 128 | PASS |
+| actual muted Standalone `TestAfxStandalone.ps1 -IncludeNativeUi` | PASS |
+| zero processor callback allocation and zero repeated-snapshot live-allocation growth | PASS |
+
+Linux WSL Ubuntu (`build/afx-d2-linux`, scoped commits 499c0b7/1995965; the
+build/test run used the product/test sources of 499c0b7, and the later commits add
+the reload-held UI case and this documentation):
+
+| Check | Result |
+|---|---|
+| targeted builds (`aion_afx_processor_tests`, `aion_signal_chain_processor_tests`, AFX/DSP/loop-FX/restore targets) | PASS |
+| `aion_afx_processor_tests 64` / `128` (all D2.4 plus D2.5 ownership cases) | PASS |
+| focused ctest (`afx*`, `native_bridge_lifecycle`, `native_effects_restore*`, `signal_chain*`, `loop_fx_*`) | 35/35 PASS |
+| `tests/BridgeTests.cjs` (including the D2.5 frontend cases) | PASS |
+| `AionLooper_Standalone` link/build | PASS |
+
+The Linux mirror is clean (scoped commits only; no copied uncommitted sources). No
+tolerance was changed and the original JS/assets were not modified.
+
+### D2.5 explicit limits
+
+The real OS chooser buttons are still not automated; decision creation uses the
+test-host picker injection and the held-action cases queue the real view-layer
+invoke, not an OS button. Linux desktop/WebKit, physical devices/listening, chooser
+sanitizer/concurrency, DAW hosts and packaging were not revalidated here.
+Sanitizers were not rerun for this slice. No product `AudioContext`, new backend,
+MIDI target or bundle-resolution broadening was added.

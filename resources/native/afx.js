@@ -27,7 +27,8 @@
         let importLine = null, importCaption = null;
         let decisionBox = null, decisionText = null, decisionSelect = null;
         let decisionConfirm = null, decisionCancel = null;
-        let decisionKey = '', decisionBusy = false;
+        let decisionKey = '', decisionRendered = null;
+        const decisionPending = new Set();
         const container = document.getElementById('fx-controls-container');
 
         const effects = () => Array.isArray(current()?.afx) ? current().afx : [];
@@ -274,15 +275,23 @@
             const active = !!(snapshot && snapshot.afxDecisionActive) &&
                 snapshot.afxImportStage === 'needs_decision' &&
                 Number(snapshot.afxDecisionGeneration) === Number(generation());
-            if (!active) { decisionBox.hidden = true; decisionBox.style.display = 'none'; decisionKey = ''; return; }
+            if (!active) {
+                decisionBox.hidden = true; decisionBox.style.display = 'none';
+                decisionKey = ''; decisionRendered = null; return;
+            }
             const letters = (String(snapshot.afxDecisionLetters || '')
                 .toUpperCase().replace(/[^A-Z]/g, '')).slice(0, 26);
-            if (!letters) { decisionBox.hidden = true; decisionBox.style.display = 'none'; decisionKey = ''; return; }
+            if (!letters) {
+                decisionBox.hidden = true; decisionBox.style.display = 'none';
+                decisionKey = ''; decisionRendered = null; return;
+            }
             const effect = importText(snapshot.afxDecisionEffect) || 'effect';
             const requested = importText(snapshot.afxDecisionRequested);
             const suggested = importText(snapshot.afxDecisionSuggested);
             const serial = Number(snapshot.afxDecisionSerial);
-            const key = `${serial}|${letters}|${suggested}|${effect}`;
+            const decisionGeneration = Number(snapshot.afxDecisionGeneration);
+            const token = Number(snapshot.afxDecisionToken);
+            const key = `${serial}|${decisionGeneration}|${token}|${letters}|${suggested}|${effect}`;
             if (key !== decisionKey) {
                 decisionKey = key;
                 decisionText.textContent = `FREE LETTER FOR ${effect} (REQUESTED ${requested || '?'}):`;
@@ -297,42 +306,78 @@
                 // other still-free letter remains selectable.
                 decisionSelect.value = letters.includes(suggested) ? suggested : letters[0];
             }
+            // Bind the next gesture to this exact rendered decision, including
+            // the stable chooser token. A newer snapshot may not be substituted
+            // later at dispatch.
+            decisionRendered = { serial, generation: decisionGeneration, token, key };
             decisionBox.hidden = false;
             decisionBox.style.display = 'flex';
-            decisionSelect.disabled = decisionBusy;
-            decisionConfirm.disabled = decisionBusy || !decisionSelect.value;
-            decisionCancel.disabled = decisionBusy;
+            const busy = decisionPending.has(key);
+            decisionSelect.disabled = busy;
+            decisionConfirm.disabled = busy || !decisionSelect.value;
+            decisionCancel.disabled = busy;
         }
         async function confirmDecision() {
-            const snapshot = current();
-            if (!alive || !snapshot?.afxDecisionActive || decisionBusy) return;
+            if (!alive) return;
+            const owned = decisionRendered;
+            if (!owned || decisionKey !== owned.key || decisionPending.has(owned.key)) return;
             const letter = String(decisionSelect?.value || '').toUpperCase();
             if (!/^[A-Z]$/.test(letter)) { notify('Choose a free chain letter'); return; }
-            decisionBusy = true;
+            const requestKey = owned.key;
+            decisionPending.add(requestKey);
             renderDecision();
+            let accepted = false;
             try {
                 const reply = await rpc({ operation: 'afx', action: 'confirmLetter', letter,
-                    decision: Number(snapshot.afxDecisionSerial), generation: generation(),
+                    decision: owned.serial, token: owned.token, generation: owned.generation,
                     expiresAt: Date.now() + 4000 });
                 if (!reply.ok) throw Error(reply.error || 'Letter confirmation refused');
-            } catch (error) { if (alive) notify(error.message || 'Letter confirmation failed'); }
-            finally {
-                decisionBusy = false;
-                if (alive) { renderDecision(); update(); }
+                accepted = true;
+            } catch (error) {
+                // Only a completion that still owns the rendered controls may
+                // report; a reply for replaced decision A cannot notify for B.
+                if (alive && decisionKey === requestKey) notify(error.message || 'Letter confirmation failed');
+            } finally {
+                decisionPending.delete(requestKey);
+                if (alive && decisionKey === requestKey) {
+                    if (accepted) {
+                        decisionBox.hidden = true; decisionBox.style.display = 'none';
+                        decisionKey = ''; decisionRendered = null;
+                    } else {
+                        renderDecision(); update();
+                    }
+                }
             }
         }
         async function cancelDecision() {
-            if (!alive || decisionBusy) return;
-            decisionBusy = true;
+            if (!alive) return;
+            const owned = decisionRendered;
+            if (!owned || decisionKey !== owned.key || decisionPending.has(owned.key)) return;
+            const requestKey = owned.key;
+            decisionPending.add(requestKey);
             renderDecision();
+            let accepted = false;
             try {
+                // Scoped cancel: the native owner validates this decision's
+                // serial/token/generation before touching anything. It can never
+                // retire a newer decision.
                 const reply = await rpc({ operation: 'afx', action: 'cancel',
-                    generation: generation(), expiresAt: Date.now() + 4000 });
+                    decision: owned.serial, token: owned.token, generation: owned.generation,
+                    expiresAt: Date.now() + 4000 });
                 if (!reply.ok) throw Error(reply.error || 'Import cancellation refused');
-            } catch (error) { if (alive) notify(error.message || 'Import cancellation failed'); }
-            finally {
-                decisionBusy = false;
-                if (alive) { renderDecision(); update(); }
+                accepted = true;
+            } catch (error) {
+                if (alive && decisionKey === requestKey) notify(error.message || 'Import cancellation failed');
+            } finally {
+                decisionPending.delete(requestKey);
+                if (alive && decisionKey === requestKey) {
+                    if (accepted) {
+                        decisionBox.hidden = true; decisionBox.style.display = 'none';
+                        decisionKey = ''; decisionRendered = null;
+                    } else {
+                        renderDecision(); update();
+                    }
+                }
             }
         }
 
@@ -450,7 +495,8 @@
             decisionCancel.textContent = 'CANCEL';
             decisionBox.append(decisionText, decisionSelect, decisionConfirm, decisionCancel);
             decisionSelect.addEventListener('change', () => {
-                decisionConfirm.disabled = decisionBusy || !decisionSelect.value;
+                const busy = decisionRendered ? decisionPending.has(decisionRendered.key) : false;
+                decisionConfirm.disabled = busy || !decisionSelect.value;
             });
             decisionConfirm.addEventListener('click', confirmDecision);
             decisionCancel.addEventListener('click', cancelDecision);

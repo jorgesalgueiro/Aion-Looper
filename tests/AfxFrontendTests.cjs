@@ -67,7 +67,8 @@ const harness=(overrides={},sharedState=null,reply=null)=>{
   state['afxImport'+key[0].toUpperCase()+key.slice(1)]=entry;};
    const decision=value=>{state.afxDecisionActive=false;
    for(const [key,entry] of Object.entries(value||{}))
-    state['afxDecision'+key[0].toUpperCase()+key.slice(1)]=entry;};
+    state['afxDecision'+key[0].toUpperCase()+key.slice(1)]=entry;
+   if(value&&value.active&&value.token===undefined)state.afxDecisionToken=13;};
   const decisionBox=()=>findIn(bundle,'native-afx-decision');
   const decisionSelect=()=>findIn(bundle,'native-afx-letter');
   const decisionConfirm=()=>findIn(bundle,'native-afx-confirm-letter');
@@ -554,8 +555,113 @@ module.exports=async()=>{
   h.ui.update();
   assert.equal(h.decisionBox().hidden,true,'a closed document ignores a late decision');
  }
+ // D2.5: a decision gesture is bound to the controls actually rendered. A
+ // newer snapshot appearing before the click must not be substituted.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.feedback({serial:30,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:4,generation:3,token:11,effect:'A',requested:'E',suggested:'D',letters:'DFGH'});
+  h.ui.update();
+  // Decision B becomes current before the next poll; the DOM still renders A.
+  h.decision({active:true,serial:9,generation:3,token:12,effect:'B',requested:'E',suggested:'D',letters:'DFGH'});
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  assert.equal(h.calls.length,1);
+  assert.equal(h.calls[0].action,'confirmLetter');
+  assert.equal(h.calls[0].decision,4,'confirm is bound to the rendered serial');
+  assert.equal(h.calls[0].token,11,'confirm is bound to the rendered token');
+  assert.notEqual(h.calls[0].decision,9,'a newer decision serial is not substituted');
+ }
+ // A decision cancel is scoped to the rendered decision, never a global cancel
+ // that could retire a newer decision.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.feedback({serial:32,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:4,generation:3,token:11,effect:'A',requested:'E',suggested:'D',letters:'DFGH'});
+  h.ui.update();
+  h.decision({active:true,serial:9,generation:3,token:12,effect:'B',requested:'E',suggested:'D',letters:'DFGH'});
+  h.decisionCancel().events.get('click')();
+  await h.tick();
+  assert.equal(h.calls.length,1);
+  assert.equal(h.calls[0].action,'cancel');
+  assert.equal(h.calls[0].decision,4,'cancel is scoped to the rendered serial');
+  assert.equal(h.calls[0].token,11,'cancel carries the rendered token');
+ }
+ // An in-flight A request cannot block, clear or mis-notify a newer B.
+ {
+  const resolvers=[];
+  const h=harness({},null,request=>new Promise(resolve=>resolvers.push({request,resolve})));
+  h.state.afx=[];
+  h.feedback({serial:34,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:4,generation:3,token:11,effect:'A',requested:'E',suggested:'D',letters:'DFGH'});
+  h.ui.update();
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  assert.equal(resolvers.length,1,'A confirm is in flight');
+  h.feedback({serial:35,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:9,generation:3,token:12,effect:'B',requested:'E',suggested:'D',letters:'DFGH'});
+  h.ui.update();
+  assert.equal(h.decisionConfirm().disabled,false,'A pending does not block B');
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  assert.equal(resolvers.length,2,'B can confirm while A is still pending');
+  assert.equal(resolvers[1].request.decision,9);
+  resolvers[0].resolve({ok:false,error:'The letter decision is no longer current'});
+  await h.tick();
+  assert.equal(h.errors.length,0,'A late failure is not reported against B');
+  assert.equal(h.decisionConfirm().disabled,true,'B remains busy for its own reply');
+  assert.equal(h.calls.length,2,'A late failure replays nothing');
+  resolvers[1].resolve({ok:true,afxStatus:'queued'});
+  await h.tick();
+  assert.equal(h.decisionBox().hidden,true,'B success retires its own controls');
+ }
+ // A late A success after B is rendered must not hide B or clear B's busy state.
+ {
+  const resolvers=[];
+  const h=harness({},null,request=>new Promise(resolve=>resolvers.push({request,resolve})));
+  h.state.afx=[];
+  h.feedback({serial:36,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:4,generation:3,token:11,effect:'A',requested:'E',suggested:'D',letters:'DFGH'});
+  h.ui.update();
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  h.feedback({serial:37,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:9,generation:3,token:12,effect:'B',requested:'E',suggested:'D',letters:'DFGH'});
+  h.ui.update();
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  assert.equal(resolvers.length,2);
+  resolvers[0].resolve({ok:true,afxStatus:'queued'});
+  await h.tick();
+  assert.equal(h.decisionBox().hidden,false,'A success does not hide B');
+  assert.equal(h.decisionConfirm().disabled,true,'A success does not clear B pending busy');
+  resolvers[1].resolve({ok:true,afxStatus:'queued'});
+  await h.tick();
+  assert.equal(h.decisionBox().hidden,true,'B success retires its own controls');
+ }
+ // A same-decision failure still permits one fresh explicit retry.
+ {
+  const resolvers=[];
+  const h=harness({},null,request=>new Promise(resolve=>resolvers.push({request,resolve})));
+  h.state.afx=[];
+  h.feedback({serial:38,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:4,generation:3,token:11,effect:'A',requested:'E',suggested:'D',letters:'DFGH'});
+  h.ui.update();
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  resolvers[0].resolve({ok:false,error:'transaction_pending'});
+  await h.tick();
+  assert.equal(h.errors.length,1,'a same-decision failure is reported once');
+  assert.equal(h.decisionConfirm().disabled,false,'a same-decision failure re-enables confirm');
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  assert.equal(resolvers.length,2,'a fresh gesture is one new request');
+ }
  console.log('PASS imported control receipt ownership, coalescing, scheduling lead and bounded retries');
  console.log('PASS imported control lifecycle: generation, stale take, supersession, close, track and escaping');
  console.log('PASS native import feedback: first-import refusal, queued/ready, cancelled, hostile text and late-document suppression');
  console.log('PASS native letter decision: explicit confirm/cancel, availability refresh, hostile text and late-document suppression');
+ console.log('PASS decision-action ownership: rendered serial/token binding, scoped cancel, per-decision busy and late-reply fencing');
 };

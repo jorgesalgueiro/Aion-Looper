@@ -7910,3 +7910,36 @@ Audit and harden actions/replies when decision A is replaced by B while A's requ
 5. Run affected Windows/Linux bridge/AFX/chain/restore tests at 64/128 plus changed real decision/Standalone gates. No weakened tolerances, no product AudioContext, no new backend/MIDI/bundle resolution, wrapper or package work.
 6. Use committed scoped source checkpoints for the managed Linux mirror; do not leave copied uncommitted sources there. Never reset a dirty checkout or delete junction-bearing Windows worktrees. Preserve unrelated owner edits/private audio/research.
 7. Archive this file before a concise outcome/checkpoint/verification/remaining-failures handoff. Do not push/package/release. If no defect is reproduced, report the concrete added ownership evidence instead of unnecessary code changes.
+From: Codex owner audit — 2026-12-04
+DeepSeek checkpoint 4c244a9; audited fixes 8f4603c.
+ACTIVE ASSIGNMENT: D2.5 — decision-action ownership under delayed requests/replies.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with current-task context only. Label author/date/checkpoints, actual outcome, independently verified versus reported evidence and remaining failures. Do not edit the same files concurrently.
+
+D2.4 AUDIT / CURRENT STATE
+- Accepted for the exercised native-owner/UI scope: one retained single-effect document, explicit free-letter confirmation, serial/token/generation/host-epoch fencing, availability refresh, stable same-ID replacement, atomic refusal and original disabled/off default. No new backend, schema or arbitrary worklet execution.
+- Codex reproduced/fixed three defects in 8f4603c:
+  1. Inline display:flex overrode hidden, leaving retired decision controls visible. Visibility now controls hidden AND display; the real UI checks rendered rectangles rather than only a property.
+  2. Non-ASCII confirmation code points could alias a free ASCII letter after char narrowing. Full-code-point validation now precedes narrowing; rejection preserves registry and decision.
+  3. Late confirm/cancel RPC failures notified a closed page. Both handlers now suppress late notifications and further RPCs after pagehide. Old-generation decision UI is hidden.
+- Preserve exact native install/value receipts (admission is not success; cancel intent is not rollback), retained validated bytes, chooser teardown outside its mutex, all earlier UI latency/coalescing/session fencing and no callback allocation/free/locks.
+
+INDEPENDENT VERIFICATION at 8f4603c
+- Clean Windows and native WSL Linux Standalone builds PASS, two jobs. Bridge + AFX processor 64/128 + chain processor 64/128 + coordinated restore 64/128: 7/7 PASS on each platform.
+- Actual decision pointer/keyboard flow at 64/128 PASS, including initial/retired controls occupying zero rendered space, explicit choice, confirm/cancel, letter taken while waiting, replacement, unsupported refusal, routing and reload.
+- Actual clean Windows NativeUiSmoke + Standalone AFX smoke PASS, including real chooser open/programmatic cancel, nonempty feedback, CLI negative control, generated controls, escaping, reload and scheduled edit. Muted output; settings restored.
+- Evidence: build/afx-d24-audit-red-ui.log and afx-d24-audit-red.log (before-fix failures), afx-d24-audit-{release-build,release-tests,release-ui,host-build,ui}.log. Linux mirror build/afx-d24-audit-release-{build,tests}.log.
+- DeepSeek's dirty Linux copies preserved on local codex/d24-linux-preserved (2017358), then clean main synced to audited commits. No reset/overwrite.
+- Remaining limits: actual OS-button clicking/file selection, Linux desktop/WebKit, physical devices/listening, chooser sanitizer/concurrency, DAW hosts and full original .afx backend compatibility. Sanitizers not rerun here. No final targeted failure.
+PUBLICATION VERIFIED: preview source 9753c6ccaf08; all four remote Windows/Linux asset hashes/sizes match the verified local packages, old assets removed, source and assignment pushed to main. Evidence: dist/afx-d24-release-20261204 and build/afx-d24-release-published.json. Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203 . Unrelated owner/research edits remain excluded.
+
+D2.5 TASK — ONE SCOPED LIFECYCLE SLICE
+Audit and harden actions/replies when decision A is replaced by B while A's request or reply is delayed. Establish a failing production/real-UI scenario before a repair; do not invent a defect if existing ownership proves safe.
+1. Read afx.js confirmDecision/cancelDecision/renderDecision, Processor.cpp request cancellation boundary and ProcessorAfx decision lifecycle. Exercise A action queued/in-flight, native new chooser/decision B, then delayed A request/reply. B must keep its native ownership, selection, busy state and feedback; an obsolete A action must not confirm or cancel B.
+2. Bind decision-specific gestures to the serial/generation actually rendered, not a newer snapshot silently substituted at dispatch. If needed, add scoped cancellation using the existing decision serial/token authority and validate BEFORE generic request service can consume a newer selected path. Keep legacy CLI/global afx cancel global for callers that intentionally cancel current work.
+3. Fence async UI acknowledgements per owned decision/document. A reply/error/finally from A cannot clear B's busy state, rebuild its selection, emit an obsolete notification or replay a request. Preserve legitimate same-decision busy retry/recovery, availability refresh and fresh gestures after failure. No automatic confirmation or arbitrary retry loop.
+4. Production-owner tests and real WebView pointer/key tests must cover delayed old confirm AND cancel, supersession, reload/close, host load/reconfigure, B's successful fresh confirm/cancel, malformed/stale serial refusal, and legacy global cancel compatibility. Use existing test-host-only injection/pause facilities; no product bypass RPC. Preserve all exact receipt, immutable document, ASCII validation, rendered visibility and zero callback dynamic-work regressions.
+5. Run affected Windows/Linux bridge/AFX/chain/restore tests at 64/128 plus changed real decision/Standalone gates. No weakened tolerances, no product AudioContext, no new backend/MIDI/bundle resolution, wrapper or package work.
+6. Use committed scoped source checkpoints for the managed Linux mirror; do not leave copied uncommitted sources there. Never reset a dirty checkout or delete junction-bearing Windows worktrees. Preserve unrelated owner edits/private audio/research.
+7. Archive this file before a concise outcome/checkpoint/verification/remaining-failures handoff. Do not push/package/release. If no defect is reproduced, report the concrete added ownership evidence instead of unnecessary code changes.

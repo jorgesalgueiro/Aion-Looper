@@ -107,6 +107,25 @@ const effectDoc = (name, code, gain) => ({
     const seedDecision = async file => {
         fs.writeFileSync(path.join(runDir, 'afx-decision-command.json'), JSON.stringify({ path: file }), 'utf8');
     };
+    // Hold one decision-specific invoke without dispatching it. This is a
+    // test-only view-layer queue: the real RPC/bridge/native path is unchanged.
+    const holdDecisionInvoke = async action => {
+        await evaluate(`(()=>{const b=__JUCE__.backend,send=b.emitEvent;window.__heldDecision=null;
+            b.emitEvent=function(type,value){
+                if(type==='__juce__invoke'&&value.params&&value.params[0]&&
+                   value.params[0].operation==='afx'&&value.params[0].action===${JSON.stringify(action)}){
+                    window.__heldDecision=value;b.emitEvent=send;return;
+                }
+                return send.call(this,type,value);
+            };
+            return true;})()`);
+    };
+    const releaseHeldDecision = async () => {
+        const held = await evaluate(`(()=>{const h=window.__heldDecision;window.__heldDecision=null;return h||null;})()`);
+        assert(held, 'a decision invoke was held');
+        await evaluate(`__JUCE__.backend.emitEvent('__juce__invoke',${JSON.stringify(held)})`);
+        return held;
+    };
     const options = async () => evaluate(`[...document.getElementById('native-afx-letter').options].map(o=>o.value)`);
 
     // 1. Occupy E through the production CLI, then seed a conflicting file.
@@ -199,7 +218,52 @@ const effectDoc = (name, code, gain) => ({
     assert.equal((await snapshot()).afxDecisionActive, false, 'unsupported files open no decision');
     assert(!(await snapshot()).afx.some(e => e.id === 'UnsupportedEffect'), 'unsupported file imported nothing');
 
-    // 7. Editor reload retires a pending decision for the next document.
+    // 7. A delayed confirm for decision A cannot confirm decision B. The A
+    // invoke is held at the view layer; B replaces A natively before release.
+    const delayAFile = writeFixture('delay-a', effectDoc('DelayA', 'E', 0.61));
+    const delayBFile = writeFixture('delay-b', effectDoc('DelayB', 'E', 0.62));
+    await seedDecision(delayAFile);
+    await untilDom(async () => await decisionVisible('DelayA'), 'delayed confirm A rendered');
+    await holdDecisionInvoke('confirmLetter');
+    await click('#native-afx-confirm-letter');
+    let heldA = false;
+    for (let n = 0; n < 80 && !heldA; ++n) { heldA = await evaluate(`!!window.__heldDecision`); if (!heldA) await wait(50); }
+    assert(heldA, 'A confirm held');
+    await seedDecision(delayBFile);
+    await untilDom(async () => await decisionVisible('DelayB'), 'decision B after held A confirm');
+    await releaseHeldDecision();
+    await wait(300);
+    const afterHeldConfirm = await snapshot();
+    assert(afterHeldConfirm.afxDecisionActive && afterHeldConfirm.afxDecisionEffect === 'DelayB',
+        'a delayed A confirm leaves B active');
+    assert(!afterHeldConfirm.afx.some(e => e.id === 'DelayA'), 'a delayed A confirm imports nothing');
+    await click('#native-afx-confirm-letter');
+    const confirmedB = await untilSnapshot(s => s.afx.some(e => e.id === 'DelayB'), 'B fresh confirm after delayed A');
+    assert.equal(confirmedB.afx.find(e => e.id === 'DelayB').tracks[0].enabled, false,
+        'B keeps its disabled default after the delayed A gesture');
+    await untilDom(async () => (await caption()).startsWith('IMPORTED'), 'B ready caption');
+
+    // 8. A delayed cancel for decision A cannot cancel decision B.
+    const cancelDelayA = writeFixture('cancel-delay-a', effectDoc('CancelDelayA', 'E', 0.63));
+    const cancelDelayB = writeFixture('cancel-delay-b', effectDoc('CancelDelayB', 'E', 0.64));
+    await seedDecision(cancelDelayA);
+    await untilDom(async () => await decisionVisible('CancelDelayA'), 'delayed cancel A rendered');
+    await holdDecisionInvoke('cancel');
+    await click('#native-afx-cancel-letter');
+    await untilDom(async () => await evaluate(`!!window.__heldDecision`), 'A cancel held');
+    await seedDecision(cancelDelayB);
+    await untilDom(async () => await decisionVisible('CancelDelayB'), 'decision B after held A cancel');
+    await releaseHeldDecision();
+    await wait(300);
+    const afterHeldCancel = await snapshot();
+    assert(afterHeldCancel.afxDecisionActive && afterHeldCancel.afxDecisionEffect === 'CancelDelayB',
+        'a delayed A cancel leaves B active');
+    assert(!afterHeldCancel.afx.some(e => e.id === 'CancelDelayA'), 'a delayed A cancel imports nothing');
+    await click('#native-afx-cancel-letter');
+    await untilDom(async () => (await caption()).includes('IMPORT CANCELLED'), 'B fresh cancel after delayed A');
+    assert(!(await snapshot()).afx.some(e => e.id === 'CancelDelayB'), 'B cancel imports nothing');
+
+    // 9. Editor reload retires a pending decision for the next document.
     const reloadFile = writeFixture('reload', effectDoc('ReloadEffect', 'E', 0.54));
     await seedDecision(reloadFile);
     await untilDom(async () => await decisionVisible('ReloadEffect'), 'reload decision rendered');
@@ -211,8 +275,69 @@ const effectDoc = (name, code, gain) => ({
     assert(!reloaded.afx.some(e => e.id === 'ReloadEffect'), 'a reloaded decision never imports');
     assert.equal(await evaluate(`document.getElementById('native-afx-import').textContent`), '', 'no caption survives reload');
     assert.equal(await evaluate(`document.getElementById('native-afx-decision').hidden`), true, 'no decision UI survives reload');
+    // 10. A host state load retires A; a held A confirm cannot import.
+    const saveId = String(Date.now() % 900000 + 1000);
+    const saveAck = path.join(runDir, 'state-save-ack');
+    try { fs.unlinkSync(saveAck); } catch {}
+    fs.writeFileSync(path.join(runDir, 'state-save'), saveId, 'utf8');
+    await untilDom(async () => { try { return fs.readFileSync(saveAck, 'utf8').trim() === saveId; } catch { return false; } }, 'host state saved');
+    const hostDelayFile = writeFixture('host-delay', effectDoc('HostDelay', 'E', 0.67));
+    await seedDecision(hostDelayFile);
+    await untilDom(async () => await decisionVisible('HostDelay'), 'host-load decision rendered');
+    await holdDecisionInvoke('confirmLetter');
+    await click('#native-afx-confirm-letter');
+    await untilDom(async () => await evaluate(`!!window.__heldDecision`), 'A confirm held before host load');
+    const loadAck = path.join(runDir, 'state-load-ack');
+    try { fs.unlinkSync(loadAck); } catch {}
+    fs.writeFileSync(path.join(runDir, 'state-load'), saveId, 'utf8');
+    await untilDom(async () => { try { return fs.readFileSync(loadAck, 'utf8').trim() === saveId; } catch { return false; } }, 'host state loaded');
+    await untilDom(async () => await evaluate(`document.getElementById('native-afx-decision').hidden`), 'host load retires the decision UI');
+    await releaseHeldDecision();
+    await wait(300);
+    const afterHostLoad = await snapshot();
+    assert.equal(afterHostLoad.afxDecisionActive, false, 'host load retires the decision');
+    assert(!afterHostLoad.afx.some(e => e.id === 'HostDelay'), 'a delayed A confirm cannot import after a host load');
+
+    // 11. A reconfigure retires A; a held A confirm cannot import.
+    const reconfFile = writeFixture('reconfig-delay', effectDoc('ReconfDelay', 'E', 0.68));
+    await seedDecision(reconfFile);
+    await untilDom(async () => await decisionVisible('ReconfDelay'), 'reconfigure decision rendered');
+    await holdDecisionInvoke('confirmLetter');
+    await click('#native-afx-confirm-letter');
+    await untilDom(async () => await evaluate(`!!window.__heldDecision`), 'A confirm held before reconfigure');
+    const reconfAck = path.join(runDir, 'reconfigure-ack');
+    try { fs.unlinkSync(reconfAck); } catch {}
+    fs.writeFileSync(path.join(runDir, 'reconfigure'), '1', 'utf8');
+    await untilDom(async () => { try { return fs.readFileSync(reconfAck, 'utf8').trim() === '1'; } catch { return false; } }, 'host reconfigure ack');
+    await untilDom(async () => await evaluate(`document.getElementById('native-afx-decision').hidden`), 'reconfigure retires the decision UI');
+    await releaseHeldDecision();
+    await wait(300);
+    const afterReconfigure = await snapshot();
+    assert.equal(afterReconfigure.afxDecisionActive, false, 'reconfigure retires the decision');
+    assert(!afterReconfigure.afx.some(e => e.id === 'ReconfDelay'), 'a delayed A confirm cannot import after a reconfigure');
+
+    // 12. An editor reload retires A; a held A confirm captured before reload and
+    // released afterwards cannot import into the new document.
+    const reloadHoldFile = writeFixture('reload-hold', effectDoc('ReloadHold', 'E', 0.69));
+    await seedDecision(reloadHoldFile);
+    await untilDom(async () => await decisionVisible('ReloadHold'), 'reload-held decision rendered');
+    await holdDecisionInvoke('confirmLetter');
+    await click('#native-afx-confirm-letter');
+    await untilDom(async () => await evaluate(`!!window.__heldDecision`), 'A confirm held before reload');
+    const heldAcrossReload = await evaluate(`(()=>{const h=window.__heldDecision;window.__heldDecision=null;return h||null;})()`);
+    assert(heldAcrossReload, 'reload-held confirm captured');
+    await call('Page.reload');
+    await wait(300);
+    for (let n = 0; n < 120; ++n) { if (await evaluate(`typeof window.AionNative?.request==='function' && !!document.getElementById('native-afx-import')`)) break; await wait(100); }
+    await untilSnapshot(s => s.audioReady, 'reloaded editor ready after held confirm');
+    await evaluate(`__JUCE__.backend.emitEvent('__juce__invoke',${JSON.stringify(heldAcrossReload)})`);
+    await wait(300);
+    const afterReloadHeld = await snapshot();
+    assert(!afterReloadHeld.afx.some(e => e.id === 'ReloadHold'), 'a held confirm released after reload imports nothing');
+    assert.equal(afterReloadHeld.afxDecisionActive, false, 'a reloaded document owns no delayed decision');
+
     assert.deepEqual(pageErrors, [], 'no page exceptions during the decision flow');
-    console.log('PASS real WebView2 D2.4 letter decision: occupied-letter choice, explicit confirm/cancel, refresh, replacement, unsupported refusal and reload retirement at ' + block + ' samples');
+    console.log('PASS real WebView2 D2.5 decision ownership: held confirm/cancel cannot act on a newer decision, B fresh actions, host load and reconfigure retirement at ' + block + ' samples');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
     for (const file of fixtures) { try { fs.unlinkSync(file); } catch {} }
     try { fs.unlinkSync(path.join(runDir, 'afx-decision-command.json')); } catch {}

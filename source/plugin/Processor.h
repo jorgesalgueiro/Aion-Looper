@@ -458,6 +458,10 @@ private:
     void retireAfxDecisionLocked();
     void serviceAfxDecisionLocked();
     void publishAfxDecisionStageLocked(const juce::String& reason);
+    // D2.5 scoped cancellation for a decision-specific gesture. Validated before
+    // ordinary request service can consume a newer selected path; the legacy
+    // no-serial afx cancel stays global for CLI callers.
+    bool cancelAfxDecisionScoped(const juce::var& request,juce::DynamicObject& result);
     // Set by an OS Cancel completion (picker mutex) and consumed by the message
     // service under midiSettingsMutex; a completion with no file is a real stage.
     bool afxPickerCancelled=false;
