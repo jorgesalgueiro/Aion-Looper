@@ -26,7 +26,7 @@ class Element {
 const walk=(node,out=[])=>{out.push(node);for(const child of node.children)walk(child,out);return out;};
 // One isolated document/owner per scenario: the real module captures its
 // container document at construction, so each lifecycle case needs its own.
-const harness=(overrides={},sharedState=null)=>{
+const harness=(overrides={},sharedState=null,reply=null)=>{
  const root=new Element();
  const chain=new Element();chain.id='mod-chain';
  const bundle=new Element();bundle.className='preset-section fx-bundle-section';
@@ -53,7 +53,7 @@ const harness=(overrides={},sharedState=null)=>{
  const ui=scope.window.AionAfxUI({current:()=>state,generation:()=>state.generation,
   notify:message=>errors.push(message),
   rpc:async request=>{calls.push(request);state.afxPendingValue=true;
-   return {ok:true,afxStatus:'queued',requestId:calls.length};}});
+   return reply ? reply(request) : {ok:true,afxStatus:'queued',requestId:calls.length};}});
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
  const gain=()=>find('native-afx-gain');
  const status=()=>find('native-afx-status').textContent;
@@ -78,6 +78,29 @@ return {root,bundle,button,inputEl,find,walk,effect,state,document,calls,errors,
   feedback,decision,decisionBox,decisionSelect,decisionConfirm,decisionCancel,chooseDecision,receipt,close:()=>pagehide.forEach(listener=>listener())};
 };
 module.exports=async()=>{
+ {
+  const h=harness();
+  h.feedback({serial:21,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:13,generation:3,effect:'Conflict',requested:'E',suggested:'J',letters:'JL'});
+  h.state.generation=4;h.ui.update();
+  assert.equal(h.decisionBox().hidden,true,'old-generation decision is not interactive');
+  assert.equal(h.decisionBox().style.display,'none','old-generation decision is removed from layout');
+  assert.equal(h.importLine().textContent,'','old-generation decision caption is retired');
+ }
+ // Decision RPC failures may arrive after pagehide. Neither completion nor a
+ // queued old-page click can revive notifications or native actions.
+ for(const action of ['confirm','cancel']) {
+  let finish;
+  const h=harness({},null,()=>new Promise(resolve=>{finish=resolve;}));
+  h.feedback({serial:20,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:12,generation:3,effect:'Conflict',requested:'E',suggested:'J',letters:'JL'});
+  h.ui.update();
+  const button=action==='confirm'?h.decisionConfirm():h.decisionCancel();
+  button.events.get('click')();h.close();finish({ok:false,error:'obsolete reply'});await h.tick();
+  assert.equal(h.errors.length,0,'closed decision ignores late '+action+' failure');
+  button.events.get('click')();await h.tick();
+  assert.equal(h.calls.length,1,'closed decision sends no later '+action+' RPC');
+ }
  // Changing the target while another loop owns a receipt must render the new
  // loop's enable flag before an immediate edit can capture the old checkbox.
  {

@@ -1146,6 +1146,17 @@ int main(int argc, char** argv) {
               "the decision is owned by the current generation and keeps routing");
         check(unchanged() && !p->afxPending() && !p->afxValuesPending(),
               "an occupied letter imports nothing");
+        // A Unicode code point with a free ASCII low byte is still NOT an ASCII
+        // chain letter. Validate before narrowing to char or it can import.
+        auto unicodeConfirm = juce::JSON::parse(R"({"operation":"afx","action":"confirmLetter"})");
+        unicodeConfirm.getDynamicObject()->setProperty("letter", juce::String::charToString(
+            static_cast<juce::juce_wchar>(0x100 + offered[0])));
+        unicodeConfirm.getDynamicObject()->setProperty("decision", firstSerial);
+        check(!static_cast<bool>(sendNow(unicodeConfirm)["ok"]),
+              "non-ASCII confirmation cannot alias a free ASCII chain letter");
+        state = snapshot();
+        check(unchanged() && static_cast<bool>(state["afxDecisionActive"]) && decisionSerial() == firstSerial,
+              "invalid Unicode confirmation preserves the decision and registry");
         // Explicitly choose a different free letter and confirm. The commit waits
         // for its own audio receipt and uses the original disabled default.
         const auto chosen = static_cast<char>(offered[offered.length() - 1]);

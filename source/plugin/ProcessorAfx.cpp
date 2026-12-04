@@ -769,7 +769,10 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
     if (object->hasProperty("letter")) {
         const auto requested = request.getProperty("letter", {}).toString();
         if (requested.length() != 1) return fail("Expected a single chain letter");
-        letter = static_cast<char>(requested[0]);
+        const auto code = requested[0];
+        if (!((code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z')))
+            return fail("Expected a single ASCII chain letter");
+        letter = static_cast<char>(code);
         if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
         if (letter < 'A' || letter > 'Z') return fail("Expected a single chain letter");
     }

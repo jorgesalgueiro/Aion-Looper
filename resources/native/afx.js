@@ -241,7 +241,7 @@
             const stage = String(feedback.stage || '');
             // A pending stage from another audio generation is obsolete: the
             // native owner retires it, and the page must not claim it either.
-            if ((stage === 'choosing' || stage === 'queued') &&
+            if ((stage === 'choosing' || stage === 'queued' || stage === 'needs_decision') &&
                 Number(feedback.generation) !== Number(generation())) return '';
             const effect = importText(feedback.effect);
             const reason = importText(feedback.reason);
@@ -272,11 +272,12 @@
             if (!decisionBox) return;
             const snapshot = current();
             const active = !!(snapshot && snapshot.afxDecisionActive) &&
-                snapshot.afxImportStage === 'needs_decision';
-            if (!active) { decisionBox.hidden = true; decisionKey = ''; return; }
+                snapshot.afxImportStage === 'needs_decision' &&
+                Number(snapshot.afxDecisionGeneration) === Number(generation());
+            if (!active) { decisionBox.hidden = true; decisionBox.style.display = 'none'; decisionKey = ''; return; }
             const letters = (String(snapshot.afxDecisionLetters || '')
                 .toUpperCase().replace(/[^A-Z]/g, '')).slice(0, 26);
-            if (!letters) { decisionBox.hidden = true; decisionKey = ''; return; }
+            if (!letters) { decisionBox.hidden = true; decisionBox.style.display = 'none'; decisionKey = ''; return; }
             const effect = importText(snapshot.afxDecisionEffect) || 'effect';
             const requested = importText(snapshot.afxDecisionRequested);
             const suggested = importText(snapshot.afxDecisionSuggested);
@@ -297,13 +298,14 @@
                 decisionSelect.value = letters.includes(suggested) ? suggested : letters[0];
             }
             decisionBox.hidden = false;
+            decisionBox.style.display = 'flex';
             decisionSelect.disabled = decisionBusy;
             decisionConfirm.disabled = decisionBusy || !decisionSelect.value;
             decisionCancel.disabled = decisionBusy;
         }
         async function confirmDecision() {
             const snapshot = current();
-            if (!snapshot?.afxDecisionActive || decisionBusy) return;
+            if (!alive || !snapshot?.afxDecisionActive || decisionBusy) return;
             const letter = String(decisionSelect?.value || '').toUpperCase();
             if (!/^[A-Z]$/.test(letter)) { notify('Choose a free chain letter'); return; }
             decisionBusy = true;
@@ -313,21 +315,21 @@
                     decision: Number(snapshot.afxDecisionSerial), generation: generation(),
                     expiresAt: Date.now() + 4000 });
                 if (!reply.ok) throw Error(reply.error || 'Letter confirmation refused');
-            } catch (error) { notify(error.message || 'Letter confirmation failed'); }
+            } catch (error) { if (alive) notify(error.message || 'Letter confirmation failed'); }
             finally {
                 decisionBusy = false;
                 if (alive) { renderDecision(); update(); }
             }
         }
         async function cancelDecision() {
-            if (decisionBusy) return;
+            if (!alive || decisionBusy) return;
             decisionBusy = true;
             renderDecision();
             try {
                 const reply = await rpc({ operation: 'afx', action: 'cancel',
                     generation: generation(), expiresAt: Date.now() + 4000 });
                 if (!reply.ok) throw Error(reply.error || 'Import cancellation refused');
-            } catch (error) { notify(error.message || 'Import cancellation failed'); }
+            } catch (error) { if (alive) notify(error.message || 'Import cancellation failed'); }
             finally {
                 decisionBusy = false;
                 if (alive) { renderDecision(); update(); }
@@ -429,7 +431,7 @@
             importLine.hidden = true;
             decisionBox = document.createElement('div');
             decisionBox.id = 'native-afx-decision';
-            decisionBox.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:6px;font-size:10px;color:#fd4;flex-wrap:wrap';
+            decisionBox.style.cssText = 'display:none;gap:6px;align-items:center;margin-top:6px;font-size:10px;color:#fd4;flex-wrap:wrap';
             decisionBox.hidden = true;
             decisionText = document.createElement('span');
             decisionText.id = 'native-afx-decision-text';

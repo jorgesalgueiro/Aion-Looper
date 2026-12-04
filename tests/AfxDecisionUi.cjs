@@ -100,6 +100,8 @@ const effectDoc = (name, code, gain) => ({
     await untilSnapshot(s => s.audioReady, 'host audio ready');
     assert((await rpc({ operation: 'setParameter', id: 'masterGain', value: 0 })).ok, 'muted output');
     await untilDom(async () => await evaluate(`!!document.getElementById('native-afx-import')`), 'import outcome line');
+    assert.equal(await evaluate(`document.getElementById('native-afx-decision').getClientRects().length`), 0,
+        'inactive decision controls occupy no rendered space');
     const caption = async () => evaluate(`document.getElementById('native-afx-import').textContent`);
     const decisionVisible = async effect => await evaluate(`(()=>{const b=document.getElementById('native-afx-decision');return !!b&&!b.hidden&&b.textContent.includes(${JSON.stringify(effect)});})()`);
     const seedDecision = async file => {
@@ -143,6 +145,8 @@ const effectDoc = (name, code, gain) => ({
     await untilDom(async () => (await caption()).startsWith('IMPORTED'), 'ready caption after confirmation');
     await untilDom(async () => await evaluate(`!!document.getElementById('native-afx-module')`), 'generated panel after confirmation');
     assert.equal(await evaluate(`document.getElementById('native-afx-decision').hidden`), true, 'decision controls retired');
+    assert.equal(await evaluate(`document.getElementById('native-afx-decision').getClientRects().length`), 0,
+        'confirmed controls are actually hidden from layout');
     const chain = cli('chain', '20', 'set', `Q${chosen}`);
     assert(chain.applied, JSON.stringify(chain));
     assert.equal(cli('chain', '20', 'get').signalChain, `Q${chosen}`, 'the chosen letter is routable');
