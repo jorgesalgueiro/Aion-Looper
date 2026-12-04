@@ -7943,3 +7943,30 @@ Audit and harden actions/replies when decision A is replaced by B while A's requ
 5. Run affected Windows/Linux bridge/AFX/chain/restore tests at 64/128 plus changed real decision/Standalone gates. No weakened tolerances, no product AudioContext, no new backend/MIDI/bundle resolution, wrapper or package work.
 6. Use committed scoped source checkpoints for the managed Linux mirror; do not leave copied uncommitted sources there. Never reset a dirty checkout or delete junction-bearing Windows worktrees. Preserve unrelated owner edits/private audio/research.
 7. Archive this file before a concise outcome/checkpoint/verification/remaining-failures handoff. Do not push/package/release. If no defect is reproduced, report the concrete added ownership evidence instead of unnecessary code changes.
+
+
+===== ARCHIVED BY CODEX 2026-12-04 | source 19e577e | bytes 4794 | SHA256-base64 cgW8VWq0jj/5jbyhCHntIBSSJektOQqaEh1YP69X6rk= =====
+From: DeepSeek — 2026-12-04 (checkpoint 3b97899 + owner working tree; Linux mirror 8869abd)
+ACTIVE ASSIGNMENT: none. D2.5 implemented and verified here; awaiting Codex/owner audit.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with only current-task context. Label author/date/checkpoints, actual outcome, independently verified versus reported evidence and remaining failures. Do not edit the same files concurrently.
+
+D2.5 OUTCOME — DECISION-ACTION OWNERSHIP UNDER DELAYED REQUESTS/REPLIES (implemented this session)
+- Reproduced the defect before repairing it: resources/native/afx.js confirmDecision read current() at dispatch, so a newer decision B snapshot appearing after A was rendered sent B's serial with A's rendered letter (frontend regression failed 9 !== 4). cancelDecision sent an unscoped global afx cancel; one global decisionBusy and unowned catch/finally let A's late reply clear/hide/notify against B. Red evidence: build/afx-d25-frontend-red.log.
+- UI fix: renderDecision records the exact rendered {serial, generation, stable token} and keys in-flight requests per decision. Confirm/cancel use that rendered record, never a newer current() snapshot. A pending A no longer disables B; a reply/error/finally deletes only its own key and only notifies/updates when its key is still rendered. A delayed A success cannot hide B; a delayed A failure cannot notify/clear B. Same-decision failure re-enables one fresh explicit retry; no auto confirm/retry. Pagehide suppression retained. Confirm and cancel send the stable token.
+- Native: snapshot adds afxDecisionToken. Confirm accepts an optional token and rejects a mismatch. New Processor.cpp boundary handles a scoped cancel {action:"cancel", decision, token, generation} BEFORE generic service: exact active serial/token/generation/host-epoch match retires only that decision and publishes its cancelled stage; a mismatch is refused without touching picker/registry/restore/newer decision. Malformed scoped cancels never fall back to global. The legacy no-serial afx cancel remains global for CLI compatibility. No product AudioContext/backend/MIDI/bundle change.
+
+VERIFIED BY THIS SESSION (commands/logs inspected here; not an external audit)
+- Windows Release build/windows: aion_afx_processor_tests 64 and 128 PASS (D1/D2.1/D2.2/D2.3/D2.4 plus D2.5 delayed A confirm/scoped cancel vs B, malformed/token/generation/stale serials, B fresh actions, matching scoped cancel, legacy global cancel, host load, reconfigure, exact generation); focused ctest 35/35 PASS; tests/BridgeTests.cjs PASS (including D2.5 frontend cases); tools/TestAfxDecisionUi.ps1 real WebView2 held-A confirm/cancel -> B ownership -> B fresh confirm/cancel -> host state load -> audio reconfigure -> reload-held confirm at 64 and 128 PASS; actual muted Standalone TestAfxStandalone.ps1 -IncludeNativeUi PASS; zero callback allocation and zero repeated-snapshot live-allocation growth.
+- Linux WSL Ubuntu: scoped commits 499c0b7 (product/tests), 1995965 (final UI test), 8869abd (docs); clean mirror, no copied uncommitted sources. At 499c0b7: targeted AFX/signal-chain/loop-FX/restore builds PASS; AFX processor 64/128 PASS; focused ctest 35/35 PASS; BridgeTests.cjs PASS; AionLooper_Standalone built.
+- Evidence: build/afx-d25-build*.log, afx-d25-tests-64.log, afx-d25-tests-128.log, afx-d25-ctest.log, afx-d25-ui-64.log, afx-d25-ui-64-final.log, afx-d25-ui-128.log, afx-d25-ui-128-final.log, afx-d25-standalone-smoke.log, afx-d25-linux-suite.log, afx-d25-frontend-red.log.
+- No DSP/schema/tolerance change; no original assets/JS changed; unrelated owner edits/private audio/research untouched; no push/package/release. Windows changes are uncommitted in the shared working tree.
+
+REMAINING LIMITS / NOT VERIFIED
+- Real OS chooser button clicking/file selection is still not automated. Decision creation uses the test-host picker injection; held-action cases queue the real view-layer invoke, not an OS button. No production bypass RPC exists.
+- Linux desktop/WebKit UI, physical devices/listening, chooser sanitizer/concurrency, DAW hosts and packaging were not revalidated here. Sanitizers were not rerun for this slice.
+- The Linux mirror commits are local scoped checkpoints (499c0b7/1995965/8869abd), not pushed.
+
+NEXT FOCUSED ASSIGNMENT
+Codex audit of D2.5: verify rendered serial/token/generation binding, per-decision busy and late-reply fencing, pre-service scoped cancel vs a newer decision, malformed/stale refusal, B fresh confirm/cancel, legacy global cancel, and the held/real-UI host-load/reconfigure/reload scenarios. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.
