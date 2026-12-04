@@ -65,8 +65,17 @@ const harness=(overrides={},sharedState=null)=>{
   state.afxValueStatus=result;ui.update();};
  const feedback=value=>{for(const [key,entry] of Object.entries(value))
   state['afxImport'+key[0].toUpperCase()+key.slice(1)]=entry;};
- return {root,bundle,button,inputEl,find,walk,effect,state,document,calls,errors,pagehide,ui,tick,gain,status,importLine,edit,selectTrack,
-  feedback,receipt,close:()=>pagehide.forEach(listener=>listener())};
+   const decision=value=>{state.afxDecisionActive=false;
+   for(const [key,entry] of Object.entries(value||{}))
+    state['afxDecision'+key[0].toUpperCase()+key.slice(1)]=entry;};
+  const decisionBox=()=>findIn(bundle,'native-afx-decision');
+  const decisionSelect=()=>findIn(bundle,'native-afx-letter');
+  const decisionConfirm=()=>findIn(bundle,'native-afx-confirm-letter');
+  const decisionCancel=()=>findIn(bundle,'native-afx-cancel-letter');
+  const chooseDecision=value=>{const select=decisionSelect();select.value=String(value);
+   select.events.get('change')();};
+return {root,bundle,button,inputEl,find,walk,effect,state,document,calls,errors,pagehide,ui,tick,gain,status,importLine,edit,selectTrack,
+  feedback,decision,decisionBox,decisionSelect,decisionConfirm,decisionCancel,chooseDecision,receipt,close:()=>pagehide.forEach(listener=>listener())};
 };
 module.exports=async()=>{
  // Changing the target while another loop owns a receipt must render the new
@@ -391,7 +400,139 @@ module.exports=async()=>{
   h.ui.update();
   assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain','a closed document ignores retirement too');
  }
+ // D2.4: an occupied letter renders a free-letter decision in the existing
+ // import area, before any generated panel, from the flat native wire fields.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.feedback({serial:12,stage:'needs_decision',generation:3,request:0,
+   reason:'letter_in_use',effect:'Conflict',letter:''});
+  h.decision({active:true,serial:4,generation:3,effect:'Conflict',
+   requested:'E',suggested:'D',letters:'DFGH',reason:'letter_in_use'});
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'LETTER IN USE: E - CHOOSE A FREE LETTER');
+  const box=h.decisionBox();
+  assert.ok(box&&!box.hidden,'the decision controls are visible without a panel');
+  assert.equal(h.find('native-afx-module'),undefined,'a decision needs no generated panel');
+  assert.equal(h.decisionSelect().children.length,4,'one option per free letter');
+  assert.deepEqual(h.decisionSelect().children.map(o=>o.value),['D','F','G','H']);
+  assert.equal(h.decisionSelect().value,'D','the planner suggestion is the default');
+  assert.equal(h.decisionConfirm().disabled,false);
+  assert.equal(h.decisionCancel().disabled,false);
+  assert.ok(box.children[0].textContent.includes('FREE LETTER FOR Conflict'));
+ }
+ // Explicit confirm sends the fenced decision serial and the chosen free letter.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.feedback({serial:12,stage:'needs_decision',generation:3,request:0,
+   reason:'letter_in_use',effect:'Conflict',letter:''});
+  h.decision({active:true,serial:4,generation:3,effect:'Conflict',
+   requested:'E',suggested:'D',letters:'DFGH',reason:'letter_in_use'});
+  h.ui.update();
+  h.chooseDecision('F');
+  assert.equal(h.decisionConfirm().disabled,false);
+  h.decisionConfirm().events.get('click')();
+  await h.tick();
+  const sent=h.calls[h.calls.length-1];
+  assert.equal(sent.operation,'afx');assert.equal(sent.action,'confirmLetter');
+  assert.equal(sent.letter,'F');assert.equal(sent.decision,4);assert.equal(sent.generation,3);
+  // The native owner retires the decision and publishes the accepted import.
+  h.state.afx=[h.effect];
+  h.feedback({serial:13,stage:'queued',generation:3,request:21,reason:'queued',effect:'Conflict',letter:'F'});
+  h.decision({active:false});
+  h.state.afxPendingValue=false;
+  h.ui.update();
+  assert.equal(h.decisionBox().hidden,true,'the decision controls retire on confirmation');
+  assert.equal(h.importLine().textContent,'IMPORT QUEUED: Conflict');
+ }
+ // Cancel retires the decision through the shared explicit cancel action.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.feedback({serial:14,stage:'needs_decision',generation:3,request:0,
+   reason:'letter_in_use',effect:'Conflict',letter:''});
+  h.decision({active:true,serial:5,generation:3,effect:'Conflict',
+   requested:'E',suggested:'D',letters:'DFGH',reason:'letter_in_use'});
+  h.ui.update();
+  h.decisionCancel().events.get('click')();
+  await h.tick();
+  const sent=h.calls[h.calls.length-1];
+  assert.equal(sent.action,'cancel');
+  h.state.afxPendingValue=false;
+  h.feedback({serial:15,stage:'cancelled',generation:3,request:0,reason:'cancelled',effect:'',letter:''});
+  h.decision({active:false});
+  h.ui.update();
+  assert.equal(h.decisionBox().hidden,true,'cancel removes the decision controls');
+  assert.equal(h.importLine().textContent,'IMPORT CANCELLED');
+ }
+ // A native availability refresh (another import took a letter) rebuilds the
+ // options and fences the old decision serial.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.feedback({serial:16,stage:'needs_decision',generation:3,request:0,
+   reason:'letter_in_use',effect:'Conflict',letter:''});
+  h.decision({active:true,serial:6,generation:3,effect:'Conflict',
+   requested:'E',suggested:'D',letters:'DFGH',reason:'letter_in_use'});
+  h.ui.update();
+  h.chooseDecision('F');
+  h.decision({active:true,serial:7,generation:3,effect:'Conflict',
+   requested:'E',suggested:'G',letters:'GHI',reason:'letter_unavailable'});
+  h.ui.update();
+  assert.deepEqual(h.decisionSelect().children.map(o=>o.value),['G','H','I']);
+  assert.equal(h.decisionSelect().value,'G','the refreshed suggestion replaces the stale selection');
+  assert.ok(h.decisionBox().children[0].textContent.includes('FREE LETTER FOR Conflict'));
+ }
+ // Hostile/Unicode identity and requested text stays bounded plain text; only
+ // A-Z letters can become options.
+ {
+  const h=harness();
+  h.state.afx=[];
+  const hostile='<img src=x onerror=alert(1)> ▲ 音';
+  h.feedback({serial:17,stage:'needs_decision',generation:3,request:0,
+   reason:'letter_in_use',effect:hostile,letter:''});
+  h.decision({active:true,serial:8,generation:3,effect:hostile,requested:'<b>',suggested:'d',
+   letters:'dF<G>9H',reason:'letter_in_use'});
+  h.ui.update();
+  const box=h.decisionBox();
+  assert.ok(box.children[0].textContent.includes(hostile),'the hostile identity is preserved as text');
+  assert.ok(box.children[0].textContent.includes('(REQUESTED <b>)'),'the requested text is plain text');
+  assert.equal(box.children.length,4,'no markup is parsed from decision text');
+  assert.deepEqual(h.decisionSelect().children.map(o=>o.value),['D','F','G','H'],
+   'only validated A-Z letters become options');
+  assert.equal(h.decisionSelect().value,'D','a non-matching suggestion falls back to the first letter');
+ }
+ // A second confirmation gesture while one is in flight is ignored.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.feedback({serial:18,stage:'needs_decision',generation:3,request:0,
+   reason:'letter_in_use',effect:'Conflict',letter:''});
+  h.decision({active:true,serial:9,generation:3,effect:'Conflict',
+   requested:'E',suggested:'D',letters:'DFGH',reason:'letter_in_use'});
+  h.ui.update();
+  const confirm=h.decisionConfirm();
+  confirm.events.get('click')();
+  confirm.events.get('click')();
+  await h.tick();
+  assert.equal(h.calls.filter(c=>c.action==='confirmLetter').length,1,
+   'one explicit confirmation is sent per gesture');
+ }
+ // A closed document never renders a late decision.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.close();
+  h.feedback({serial:19,stage:'needs_decision',generation:3,request:0,
+   reason:'letter_in_use',effect:'Conflict',letter:''});
+  h.decision({active:true,serial:10,generation:3,effect:'Conflict',
+   requested:'E',suggested:'D',letters:'DFGH',reason:'letter_in_use'});
+  h.ui.update();
+  assert.equal(h.decisionBox().hidden,true,'a closed document ignores a late decision');
+ }
  console.log('PASS imported control receipt ownership, coalescing, scheduling lead and bounded retries');
  console.log('PASS imported control lifecycle: generation, stale take, supersession, close, track and escaping');
  console.log('PASS native import feedback: first-import refusal, queued/ready, cancelled, hostile text and late-document suppression');
+ console.log('PASS native letter decision: explicit confirm/cancel, availability refresh, hostile text and late-document suppression');
 };

@@ -175,6 +175,7 @@ AfxImportOutcome AfxRegistryOwner::admit(const afx::Definition& definition, char
             outcome.status = AfxEditStatus::needsDecision;
             outcome.detail = "letter_in_use";
             outcome.effectId = candidate.id;
+            outcome.requestedLetter = candidate.requestedLetter;
             outcome.suggestedLetter = member.suggestedLetter;
             return outcome;
         } else {
@@ -440,6 +441,21 @@ std::uint32_t AfxRegistryOwner::letterMask() const noexcept {
     std::uint32_t mask = 0;
     for (unsigned i = 0; i < committedCount; ++i) mask |= afx::letterBit(committed[i].letter);
     return mask;
+}
+std::string AfxRegistryOwner::availableLetters() const {
+    // Same admissibility rule the planner applies to a single-effect conflict:
+    // the built-in chain alphabet is never available and neither is a letter an
+    // existing committed effect already routes. Reserved-name checks are about
+    // identities, not letters, and stay in the planner.
+    std::string letters;
+    for (char code = 'A'; code <= 'Z'; ++code) {
+        if (signalChainCodes.find(code) != std::string_view::npos) continue;
+        bool used = false;
+        for (unsigned i = 0; i < committedCount; ++i)
+            if (committed[i].letter == code) { used = true; break; }
+        if (!used) letters.push_back(code);
+    }
+    return letters;
 }
 int AfxRegistryOwner::indexOf(const Registry& registry, std::uint8_t count, std::string_view id) noexcept {
     for (unsigned i = 0; i < count; ++i)

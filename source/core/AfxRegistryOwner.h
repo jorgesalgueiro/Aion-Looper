@@ -28,6 +28,7 @@ struct AfxImportOutcome {
     AfxEditStatus status = AfxEditStatus::invalid;
     std::string detail;       // stable machine-readable reason (never HTML)
     std::string effectId;     // identity the document would create/replace
+    char requestedLetter = 0; // file code that was occupied (needsDecision only)
     char suggestedLetter = 0; // free letter offered when the choice is interactive
     std::uint32_t request = 0;
 };
@@ -87,6 +88,12 @@ public:
     }
     const afx::EffectSpec* find(std::string_view id) const noexcept;
     std::uint32_t letterMask() const noexcept;
+    // D2.4 availability projection for an interactive single-effect letter
+    // choice: A-Z minus the built-in chain alphabet and every committed custom
+    // letter. This mirrors the planner's conflict rule; it is NOT a resolver.
+    // `import(document, explicitLetter, ...)` remains the sole authority and is
+    // re-run (with the current registry) when the user confirms a choice.
+    std::string availableLetters() const;
     std::uint64_t revision() const noexcept { return committedRevision; }
     AfxInstallStatus lastAudioStatus() const noexcept { return lastStatus; }
     // Exact terminal evidence for the latest completed install/value transaction.

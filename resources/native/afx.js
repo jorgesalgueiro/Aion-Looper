@@ -25,6 +25,9 @@
         let inFlight = false, desired = null, pendingEdit = null, lastError = '';
         let retries = 0;
         let importLine = null, importCaption = null;
+        let decisionBox = null, decisionText = null, decisionSelect = null;
+        let decisionConfirm = null, decisionCancel = null;
+        let decisionKey = '', decisionBusy = false;
         const container = document.getElementById('fx-controls-container');
 
         const effects = () => Array.isArray(current()?.afx) ? current().afx : [];
@@ -248,6 +251,10 @@
             if (stage === 'ready') return `IMPORTED${effect ? ' ' + effect : ''}${letter ? ' (' + letter + ')' : ''}`;
             if (stage === 'refused') return `IMPORT REFUSED${reason ? ': ' + reason : ''}`;
             if (stage === 'cancelled') return 'IMPORT CANCELLED';
+            if (stage === 'needs_decision') {
+                const requested = importText(current()?.afxDecisionRequested);
+                return `LETTER IN USE${requested ? ': ' + requested : ''} - CHOOSE A FREE LETTER`;
+            }
             return '';
         }
         function renderImportFeedback() {
@@ -257,6 +264,74 @@
             importCaption = caption;
             importLine.textContent = caption;
             importLine.hidden = !caption;
+        }
+        // D2.4: the pending single-effect letter decision. The native owner
+        // publishes only bounded availability text; this renders plain options
+        // and sends one explicit confirmation with the decision serial.
+        function renderDecision() {
+            if (!decisionBox) return;
+            const snapshot = current();
+            const active = !!(snapshot && snapshot.afxDecisionActive) &&
+                snapshot.afxImportStage === 'needs_decision';
+            if (!active) { decisionBox.hidden = true; decisionKey = ''; return; }
+            const letters = (String(snapshot.afxDecisionLetters || '')
+                .toUpperCase().replace(/[^A-Z]/g, '')).slice(0, 26);
+            if (!letters) { decisionBox.hidden = true; decisionKey = ''; return; }
+            const effect = importText(snapshot.afxDecisionEffect) || 'effect';
+            const requested = importText(snapshot.afxDecisionRequested);
+            const suggested = importText(snapshot.afxDecisionSuggested);
+            const serial = Number(snapshot.afxDecisionSerial);
+            const key = `${serial}|${letters}|${suggested}|${effect}`;
+            if (key !== decisionKey) {
+                decisionKey = key;
+                decisionText.textContent = `FREE LETTER FOR ${effect} (REQUESTED ${requested || '?'}):`;
+                decisionSelect.replaceChildren();
+                for (const letter of letters) {
+                    const option = document.createElement('option');
+                    option.value = letter;
+                    option.textContent = letter;
+                    decisionSelect.append(option);
+                }
+                // The planner's suggestion is the default explicit choice; any
+                // other still-free letter remains selectable.
+                decisionSelect.value = letters.includes(suggested) ? suggested : letters[0];
+            }
+            decisionBox.hidden = false;
+            decisionSelect.disabled = decisionBusy;
+            decisionConfirm.disabled = decisionBusy || !decisionSelect.value;
+            decisionCancel.disabled = decisionBusy;
+        }
+        async function confirmDecision() {
+            const snapshot = current();
+            if (!snapshot?.afxDecisionActive || decisionBusy) return;
+            const letter = String(decisionSelect?.value || '').toUpperCase();
+            if (!/^[A-Z]$/.test(letter)) { notify('Choose a free chain letter'); return; }
+            decisionBusy = true;
+            renderDecision();
+            try {
+                const reply = await rpc({ operation: 'afx', action: 'confirmLetter', letter,
+                    decision: Number(snapshot.afxDecisionSerial), generation: generation(),
+                    expiresAt: Date.now() + 4000 });
+                if (!reply.ok) throw Error(reply.error || 'Letter confirmation refused');
+            } catch (error) { notify(error.message || 'Letter confirmation failed'); }
+            finally {
+                decisionBusy = false;
+                if (alive) { renderDecision(); update(); }
+            }
+        }
+        async function cancelDecision() {
+            if (decisionBusy) return;
+            decisionBusy = true;
+            renderDecision();
+            try {
+                const reply = await rpc({ operation: 'afx', action: 'cancel',
+                    generation: generation(), expiresAt: Date.now() + 4000 });
+                if (!reply.ok) throw Error(reply.error || 'Import cancellation refused');
+            } catch (error) { notify(error.message || 'Import cancellation failed'); }
+            finally {
+                decisionBusy = false;
+                if (alive) { renderDecision(); update(); }
+            }
         }
 
         function updateLegend() {
@@ -281,8 +356,10 @@
         function update() {
             if (!alive) return;
             // Import progress is independent of a generated panel: the first
-            // refusal must be visible while the registry is still empty.
+            // refusal or letter decision must be visible while the registry is
+            // still empty.
             renderImportFeedback();
+            renderDecision();
             if (pendingEdit) {
                 const state = current(), pending = pendingEdit;
                 if (state?.generation !== pending.request.generation)
@@ -350,7 +427,32 @@
             importLine.setAttribute('aria-live', 'polite');
             importLine.style.cssText = 'font-size:10px;color:#4fd;margin-top:6px;overflow-wrap:anywhere';
             importLine.hidden = true;
-            section.append(importLine);
+            decisionBox = document.createElement('div');
+            decisionBox.id = 'native-afx-decision';
+            decisionBox.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:6px;font-size:10px;color:#fd4;flex-wrap:wrap';
+            decisionBox.hidden = true;
+            decisionText = document.createElement('span');
+            decisionText.id = 'native-afx-decision-text';
+            decisionSelect = document.createElement('select');
+            decisionSelect.id = 'native-afx-letter';
+            decisionSelect.setAttribute('aria-label', 'Free custom chain letter');
+            decisionConfirm = document.createElement('button');
+            decisionConfirm.type = 'button';
+            decisionConfirm.id = 'native-afx-confirm-letter';
+            decisionConfirm.className = 'std-btn btn-green';
+            decisionConfirm.textContent = 'CONFIRM';
+            decisionCancel = document.createElement('button');
+            decisionCancel.type = 'button';
+            decisionCancel.id = 'native-afx-cancel-letter';
+            decisionCancel.className = 'std-btn btn-orange';
+            decisionCancel.textContent = 'CANCEL';
+            decisionBox.append(decisionText, decisionSelect, decisionConfirm, decisionCancel);
+            decisionSelect.addEventListener('change', () => {
+                decisionConfirm.disabled = decisionBusy || !decisionSelect.value;
+            });
+            decisionConfirm.addEventListener('click', confirmDecision);
+            decisionCancel.addEventListener('click', cancelDecision);
+            section.append(importLine, decisionBox);
             return importLine;
         }
 

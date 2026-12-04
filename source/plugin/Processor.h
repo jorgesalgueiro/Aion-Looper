@@ -379,7 +379,11 @@ private:
     // and `tools/aion.py afx import` hand the same bounded document to
     // `afxOwner.import`, so there is exactly one parse/prepare/admit/receipt path.
     void serviceAfxPicker();
-    bool afxImportFile(const juce::String& path, char letter, bool enabled, aion::AfxImportOutcome& outcome);
+    // The optional `document` receives the exact validated bytes that were handed
+    // to the owner, so a letter decision can retain them instead of ever
+    // rereading a file that may have changed by confirmation time.
+    bool afxImportFile(const juce::String& path, char letter, bool enabled, aion::AfxImportOutcome& outcome,
+                       std::string* document = nullptr);
     // One asynchronous picker intent. `token` fences a late completion; the audio
     // generation and host-restore epoch captured when it opened fence a selection
     // that outlived a reconfigure or a host state load.
@@ -410,7 +414,7 @@ private:
     // infers success from admission. All fields stay bounded machine text: never
     // a path, HTML or a file-provided label/CSS value. Guarded by
     // midiSettingsMutex (the snapshot and every publisher hold it).
-    enum class AfxImportStage : std::uint8_t {none,choosing,queued,ready,refused,cancelled};
+    enum class AfxImportStage : std::uint8_t {none,choosing,queued,ready,refused,cancelled,needsDecision};
     struct AfxImportFeedback {
         std::uint64_t serial=1;
         std::uint64_t generation=0;
@@ -426,6 +430,34 @@ private:
     void retireAfxImportFeedbackLocked();
     static const char* afxImportStageText(AfxImportStage) noexcept;
     static juce::String afxBoundedText(const juce::String&,int maxBytes);
+    // D2.4 one pending single-effect chain-letter decision. It owns the exact
+    // validated document (never the path), its identity, the occupied requested
+    // letter, the currently available custom letters and the picker token,
+    // audio generation and host-restore epoch that were authoritative when the
+    // decision was created. Confirmation is a separate explicit request; it
+    // revalidates all of that and re-runs the ordinary owner admission, so a
+    // changed registry/file/authority can never silently import. All fields are
+    // message-thread bounded state under midiSettingsMutex; nothing here touches
+    // audio or the callback.
+    struct AfxLetterDecision {
+        bool active=false;
+        std::uint64_t serial=1;
+        std::uint64_t generation=0;
+        unsigned restoreEpoch=0;
+        unsigned token=0;
+        std::string document; // exact validated bytes, <= defaultLimits.documentBytes
+        std::string effect;   // bounded accepted identity
+        std::string letters;  // bounded A-Z availability projection
+        juce::String reason;  // bounded machine reason (letter_in_use/letter_changed/busy/...)
+        char requested=0,suggested=0;
+        bool enabled=false;
+    } afxDecision;
+    bool createAfxDecisionLocked(const std::string& document,const aion::AfxImportOutcome&,
+                                 bool enabled,unsigned token);
+    bool refreshAfxDecisionLettersLocked();
+    void retireAfxDecisionLocked();
+    void serviceAfxDecisionLocked();
+    void publishAfxDecisionStageLocked(const juce::String& reason);
     // Set by an OS Cancel completion (picker mutex) and consumed by the message
     // service under midiSettingsMutex; a completion with no file is a real stage.
     bool afxPickerCancelled=false;

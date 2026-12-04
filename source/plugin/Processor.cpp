@@ -499,8 +499,10 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             // intent; the joint chain restore waits for its audio acknowledgement.
             afxOwner.cancel();
             // A host load is the new presentation authority: an older import
-            // caption (and any late receipt) must not revive into this session.
+            // caption, a pending chain-letter decision and any late receipt must
+            // not revive into this session.
             retireAfxImportFeedbackLocked();
+            retireAfxDecisionLocked();
             // A host state load supersedes a picker intent opened before it; the
             // message service retires the actual dialog and discards its path.
             ++afxPickerRestoreEpoch;

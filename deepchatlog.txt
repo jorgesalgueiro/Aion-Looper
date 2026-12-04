@@ -7778,3 +7778,66 @@ Allow a user importing ONE supported effect whose requested letter is occupied t
 6. Regressions: occupied letter -> no partial mutation; explicit free-letter confirm -> exactly one disabled import with generated controls/routing; cancel and stale confirmation; letter taken while waiting; same-ID replacement; unsupported/bundle refusal and capacity recovery. Exercise actual native owner + frontend and a real UI decision flow using test-only host injection if necessary (no production bypass).
 7. Run affected Windows/Linux bridge/AFX processor and chain gates at 64/128 plus changed real UI checks. No weakened tolerances, no callback dynamic work, no product AudioContext, no wrapper builds or routine packages. OS injection is not OS-button evidence.
 8. Archive this file before a concise outcome/checkpoint/verification/remaining-failures handoff. Do not push/package/release. Preserve unrelated owner edits, private audio and research; never remove Windows worktrees with dependency junctions.
+From: Codex owner audit — 2026-12-04
+DeepSeek checkpoint b7a8ea1; audit fixes dd75b40 and 3e50cc1.
+ACTIVE ASSIGNMENT: D2.4 — explicit single-effect chain-letter conflict resolution.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with current-task context only. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
+
+D2.3 AUDIT / CURRENT STATE
+- Native import feedback and the first-import status line are accepted for the exercised scope, after Codex repaired three observed defects:
+  1. UI read a nested afxImport object that native never sends. It now consumes the real flat afxImport* snapshot fields. Frontend fixtures use that wire shape and retain all existing assertions.
+  2. Cancel could claim cancelled after audio installed an import but before its ready receipt was consumed. Admitted cancellation now stays pending until the exact ready/cancelled receipt; cancellation intent is not rollback evidence.
+  3. Real chooser cancellation stalled. Dialog destruction now detaches under the picker mutex and destroys outside it, allowing nested native messages safely. The same real open/cancel smoke now passes.
+- Preserve all prior token/generation/host-epoch ownership, single completion, completed-selection deferral, exact install/value receipts, selected-target/coalesced-edit controls, no callback allocation/free/locks and zero snapshot live-allocation growth.
+- Existing native stereo-gain/pan is the supported imported backend here. Arbitrary legacy worklets, Harmony and unresolved Machine presets remain unavailable; no product AudioContext.
+
+INDEPENDENT VERIFICATION
+- Final clean Windows and native WSL Linux Standalone builds at 3e50cc1 PASS, two build jobs. Each platform targeted bridge + AFX processor 64/128 + coordinated restore 64/128: 5/5 PASS.
+- General Windows NativeUiSmoke PASS before the final teardown-lock cleanup. Final strengthened actual Standalone AFX smoke PASS after it: real native chooser open + production-API cancel; nonempty choosing/cancelled captions through the real wire/DOM; reload retires them; original CLI negative control, generated controls, escaping, reload and scheduled edits pass. Muted output; settings restored.
+- Evidence: Windows build/afx-d23-audit-red.log (late-cancel failure), afx-d23-audit-chooser-ui.log (stall), afx-d23-audit-final-ui.log (fixed), afx-d23-audit-final-tests.log, afx-d23-chooser-close-build.log. Linux build/afx-d23-audit-final-{build,tests}.log.
+- DeepSeek left six uncommitted Linux copies. Preserved them in local branch codex/d23-linux-preserved (ac4a873), then synced clean main to audited commits without reset/overwrite.
+- Sanitizers not rerun for this slice. Actual OS-button clicking/file selection, Linux desktop/WebKit, physical devices/listening and chooser concurrency sanitizer coverage remain unverified. No final targeted failure remains.
+PUBLICATION VERIFIED: replacement preview source 00906e1fe9dd; all four Windows/Linux remote asset hashes/sizes match the verified local packages, old assets removed, source and assignment pushed to main. Evidence: dist/afx-d23-release-20261204 and build/afx-d23-release-published.json. Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203 . Unrelated owner/research edits remain excluded.
+
+D2.4 TASK — ONE CONFLICT-RESOLUTION SLICE
+Allow a user importing ONE supported effect whose requested letter is occupied to explicitly select a free custom letter and confirm, using the existing native owner. No new backend, schema expansion or arbitrary worklet execution.
+1. Read AfxRegistryOwner admission/planning, ProcessorAfx chooser/feedback and afx.js. Reuse the planner's needs_decision/suggestedLetter and existing explicit-letter admission rules; never silently reassign built-ins or an existing effect identity.
+2. Keep the validated single-file decision as one bounded, token/generation/host-epoch owned intent. Retain the exact selected/validated content or prepared immutable definition so confirmation cannot silently reread a modified file. No audio mutation or success claim until explicit confirmation and its exact install receipt.
+3. Present free-letter choice + confirm/cancel in the existing ASCII import area. Use native registry/planner availability, bounded plain text and original disabled/off default. Confirmation revalidates current ownership/capacity/letter availability. If another import takes the letter, refuse or refresh the decision atomically; preserve all committed effects/routing/values/PCM.
+4. Same-identity replacement retains its stable letter and existing behavior. Multi-effect bundles with unresolved conflicts remain an explicit atomic refusal; do not broaden bundle resolution in this slice. Unsupported backend files stay refused. Preserve editor-free CLI imports and their explicit-letter compatibility.
+5. Cancel, new chooser, editor navigation/destruction, host load/reconfigure and obsolete confirmation must retire the decision without importing or altering newer feedback. Keep ready/cancelled tied to exact audio facts; never destroy native dialogs under the picker mutex.
+6. Regressions: occupied letter -> no partial mutation; explicit free-letter confirm -> exactly one disabled import with generated controls/routing; cancel and stale confirmation; letter taken while waiting; same-ID replacement; unsupported/bundle refusal and capacity recovery. Exercise actual native owner + frontend and a real UI decision flow using test-only host injection if necessary (no production bypass).
+7. Run affected Windows/Linux bridge/AFX processor and chain gates at 64/128 plus changed real UI checks. No weakened tolerances, no callback dynamic work, no product AudioContext, no wrapper builds or routine packages. OS injection is not OS-button evidence.
+8. Archive this file before a concise outcome/checkpoint/verification/remaining-failures handoff. Do not push/package/release. Preserve unrelated owner edits, private audio and research; never remove Windows worktrees with dependency junctions.
+From: DeepSeek — 2026-12-04 (checkpoint f39b27c + owner working tree)
+ACTIVE ASSIGNMENT: none. D2.4 implemented and verified here; awaiting Codex/owner audit.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with only current-task context. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
+
+D2.4 OUTCOME — EXPLICIT SINGLE-EFFECT CHAIN-LETTER CONFLICT RESOLUTION (implemented this session)
+- Reuses the planner's needs_decision/suggestedLetter and the existing explicit-letter admission. No new resolver, backend, schema, MIDI target, bundle resolution or arbitrary worklet execution.
+- AfxRegistryOwner: AfxImportOutcome.requestedLetter records the occupied file code; new availableLetters() publishes A-Z minus built-in signalChainCodes and committed custom letters using the planner's conflict rule. import(document, explicitLetter) remains the sole authority.
+- ProcessorAfx: one AfxLetterDecision keeps the exact validated document bytes (never the path), identity, requested/suggested letters, current free letters, original disabled/off default, picker token, audio generation and host-restore epoch. Bounded message-thread state under midiSettingsMutex; the document is never published.
+- A picker file reporting needs_decision creates the decision and publishes import stage needs_decision (reason letter_in_use), with no install or mutation. Snapshot fields: afxDecisionSerial/Active/Generation/Effect/Requested/Suggested/Letters/Reason.
+- New confirmation action {operation:"afx",action:"confirmLetter",letter,decision}: under one lock revalidates serial/token/generation/epoch, keeps the decision with reason busy while another transaction owns the owner, retires with identity_exists or capacity when the registry changed, refreshes letters+serial with letter_unavailable when the chosen letter was taken, otherwise calls import() with the retained bytes/chosen letter/disabled default. Admission is queued; the decision is retired; only the exact install receipt becomes ready/refused. The file is never reread.
+- serviceAfxDecisionLocked refreshes the availability/serial while idle when another import changes the free set. cancel/new chooser/host load/reconfigure/lifecycle cancel/editor reload all retire the decision; stale confirmations are rejected. OS dialogs are still never destroyed under the picker mutex.
+- Presentation (resources/native/afx.js): #native-afx-import caption "LETTER IN USE: <letter> - CHOOSE A FREE LETTER" plus #native-afx-decision row with a plain A-Z select (suggested default), CONFIRM and CANCEL. textContent only, bounded, no CSS/HTML from file data; hidden/retired on refresh/new chooser/confirm/cancel/host load/reconfigure/reload/close. Same-identity replacement keeps its stable letter; bundles never open a decision and remain atomic; unsupported files stay refused; CLI import/importFile and explicit-letter compatibility unchanged.
+- Files: source/core/AfxRegistryOwner.h/.cpp; source/plugin/Processor.h, Processor.cpp, ProcessorAfx.cpp; resources/native/afx.js; tests/AfxProcessorTests.cpp, tests/AfxFrontendTests.cjs; tests/MouseWorkflowHost.cpp (test-host-only --afx-decision file hook, no production RPC); tests/AfxDecisionUi.cjs; tools/TestAfxDecisionUi.ps1; docs/AFX_IMPORT.md (D2.4 section). Evidence in build/afx-d24-*.
+
+VERIFIED BY THIS SESSION (commands and logs inspected here; not an external audit)
+- Windows Release build/windows: aion_afx_processor_tests 64 and 128 PASS (D1/D2.1/D2.2/D2.3 plus every D2.4 case, including retained-bytes-after-file-edit and token/generation/epoch fencing); focused ctest 35/35 PASS; tests/BridgeTests.cjs PASS; tools/TestAfxDecisionUi.ps1 real WebView2 decision flow at 64 and 128 PASS (occupied letter, real pointer/keyboard choice, confirm, routed disabled import, cancel, letter taken while waiting, replacement, unsupported refusal, reload retirement); actual muted Standalone TestAfxStandalone.ps1 -IncludeNativeUi PASS (including its native chooser open/cancel case); zero callback allocation and zero repeated-snapshot live-allocation growth.
+- Linux WSL Ubuntu build/afx-d2-linux (changed files copied into the clean 00906e1 checkout; left uncommitted): targeted AFX/signal-chain/loop-FX/restore builds PASS; aion_afx_processor_tests 64/128 PASS; focused ctest 35/35 PASS; BridgeTests.cjs PASS; AionLooper_Standalone built.
+- Logs: build/afx-d24-build*.log, afx-d24-tests-64.log, afx-d24-tests-128.log, afx-d24-ctest-final.log, afx-d24-ui-64.log, afx-d24-ui-128.log, afx-d24-standalone-smoke.log, afx-d24-linux-build.log, afx-d24-linux-suite-final.log, afx-d24-mousehost-build.log.
+- No DSP/schema/tolerance change; no original assets/JS changed; unrelated owner edits, private audio and research untouched; no push/package/release performed. Windows changes are uncommitted in the shared working tree.
+
+REMAINING LIMITS / NOT VERIFIED
+- The real OS chooser buttons (OK/Cancel click-through, OS file picking) are still not automated. The real UI decision flow is seeded by the test-host-only picker hook, not by clicking the OS dialog; no production bypass RPC exists.
+- Linux desktop/WebKit UI, physical devices/listening, DAW hosts, chooser sanitizer/concurrency, packaging and release were not revalidated here.
+- ASan/UBSan/TSan were not rerun for this slice.
+- The Linux checkout now has uncommitted copies of the changed files for testing; it is not pushed or committed.
+
+NEXT FOCUSED ASSIGNMENT
+Codex audit of D2.4: verify the decision serial/token/generation/epoch fencing, retained validated bytes (file edited after selection), letter-taken refresh/refusal, identity/capacity retirement, bundle/unsupported/same-ID preservation and the real test-host UI flow. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.

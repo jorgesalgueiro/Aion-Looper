@@ -1059,3 +1059,158 @@ and coordinated restore checks, 5/5 per platform at 64/128 samples. The general
 NativeUiSmoke passed before the final dialog-lock cleanup; the strengthened AFX
 Standalone smoke passed after it. Sanitizers were not rerun for these UI/message
 owner changes. Source checkpoints: `dd75b40`, `3e50cc1`.
+
+## D2.4: explicit single-effect chain-letter conflict resolution — 4 December 2026
+
+D2.4 lets a GUI file import of ONE supported effect whose requested chain letter is
+occupied become an explicit user decision instead of a dead-end refusal. It reuses
+the planner's `needs_decision`/`suggestedLetter` result and the existing
+explicit-letter admission rules. It adds no backend, DSP, schema, MIDI target,
+bundle-resolution behavior or arbitrary worklet execution.
+
+### Native decision ownership
+
+`AfxRegistryOwner::availableLetters()` publishes the A-Z availability projection:
+the built-in chain alphabet and every committed custom letter are removed with the
+same conflict rule the planner uses. `AfxImportOutcome` also names the occupied
+`requestedLetter`. This is a projection, not a resolver: `import(document,
+explicitLetter, ...)` remains the sole admission authority and is re-run on
+confirmation.
+
+The message owner keeps one `AfxLetterDecision` for a picker file that parses as a
+single supported effect and reports `needs_decision`:
+
+- the exact validated document bytes (never the path), so a file edit after
+  selection can never change what the user confirms;
+- the identity, occupied `requestedLetter`, planner `suggestedLetter` and current
+  free-letter set;
+- the original disabled/off default;
+- the picker token, audio generation and host-restore epoch captured when the
+  selection was consumed.
+
+It is bounded message-thread state under `midiSettingsMutex`; the document is never
+published. Snapshot fields are `afxDecisionSerial`, `afxDecisionActive`,
+`afxDecisionGeneration`, `afxDecisionEffect`, `afxDecisionRequested`,
+`afxDecisionSuggested`, `afxDecisionLetters` and `afxDecisionReason`. The import
+stage gains `needs_decision`.
+
+### Confirmation
+
+`{operation:"afx", action:"confirmLetter", letter, decision}` carries the decision
+serial and the current generation. Under the one owner lock it revalidates the
+serial, picker token, generation and host epoch, then:
+
+- refuses stale/superseded confirmations (`The letter decision is no longer
+  current`) without touching anything;
+- keeps the decision and reports `busy` while another install/value transaction
+  owns the owner;
+- retires the decision with `identity_exists` if the same identity appeared while
+  it waited (the user can then start a normal stable-letter replacement);
+- retires it with `capacity` if the registry filled up meanwhile;
+- refreshes `afxDecisionLetters`/serial and reports `letter_unavailable` if another
+  import took the chosen letter (the GUI must select again);
+- otherwise calls the ordinary `import()` with the retained document, the chosen
+  letter and the original disabled default. Admission publishes `queued`; the
+  decision is retired, and only the exact install receipt publishes `ready` (or
+  the owner's exact refusal). No audio mutation or success claim happens before
+  that receipt.
+
+While idle, the service also refreshes the availability/caption when another import
+changes the free-letter set, so the GUI cannot keep offering a taken letter.
+
+### Presentation
+
+`resources/native/afx.js` renders, inside the existing FX-bundle import area, the
+`LETTER IN USE: <letter> - CHOOSE A FREE LETTER` caption plus one
+`#native-afx-decision` row: a plain `<select>` of the validated A-Z free letters
+(the suggested letter preselected), `CONFIRM` and `CANCEL`. Confirmation sends the
+fenced serial; cancel uses the existing explicit `afx cancel`. All text is
+`textContent`-only and bounded; no file text becomes markup or CSS. The controls are
+independent of a generated panel (a first-import decision is visible with an empty
+registry), and they are hidden/retired on a refreshed decision, a new chooser,
+confirmation, cancel, host load, reconfigure, editor reload/navigation or close.
+A closed document ignores late decision snapshots.
+
+### Preserved behavior
+
+- Same-identity replacement keeps its stable letter and creates no decision.
+- Multi-effect bundles never open a letter decision. Their existing planner rule is
+  unchanged; an unresolvable bundle (for example insufficient remaining capacity)
+  remains an explicit atomic refusal with no partial registry and no decision.
+- Unsupported backend files remain refused and create no decision.
+- `import`/`importFile` and the editor-free CLI keep their existing responses and
+  explicit-letter compatibility.
+
+### Regressions added
+
+`AfxProcessorTests`:
+
+- occupied letter creates a live serial/token/generation-owned decision with the
+  exact free-letter set, no install and no committed/audible mutation;
+- explicit non-suggested free-letter confirmation queues exactly one disabled
+  effect, publishes its generated controls and routing, and commits only after its
+  own audio receipt;
+- editing the selected file after the picker completed cannot change the confirmed
+  import: the retained validated bytes are authoritative, never a reread file;
+- same-identity replacement keeps E and adds no effect/decision;
+- cancel retires the decision without importing; a new chooser retires it and its
+  old serial is rejected;
+- another import taking a letter refreshes the decision; the old serial and the
+  taken letter are refused, a still-free letter then confirms;
+- the identity appearing while waiting retires the decision with `identity_exists`;
+- host load, reconfigure and lifecycle cancellation each retire it and reject the
+  old confirmation;
+- a decision that loses the last capacity slot is retired with `capacity`;
+- an unresolvable bundle is refused atomically with no decision.
+
+`AfxFrontendTests.cjs`:
+
+- decision rendering before a generated panel, option construction from the flat
+  wire fields, suggested default and explicit confirm/cancel requests;
+- availability refresh/serial fencing, busy double-click suppression, hostile/
+  Unicode text staying bounded plain text and only A-Z options;
+- closed-document late-decision suppression.
+
+`tests/AfxDecisionUi.cjs` with `tools/TestAfxDecisionUi.ps1` drives the real
+production `AionProcessor` + `AionWebEditor`/WebView2 in the existing
+`aion_mouse_host` test fixture. `MouseWorkflowHost --afx-decision` adds a test-host
+only file hook that seeds a completed picker selection (the OS dialog itself is not
+automated); no production RPC or product surface is added. The smoke proves the
+occupied-letter UI, a real pointer/keyboard letter choice and confirm, the disabled
+import and routed panel, cancel, a letter taken while waiting, same-identity
+replacement, unsupported refusal and reload retirement at 64/128.
+
+### D2.4 verification (this session)
+
+Windows Release, Visual Studio 17 2022 (`build/windows`, incremental):
+
+| Check | Result |
+|---|---|
+| `aion_afx_processor_tests 64` / `128` (D1/D2.1/D2.2/D2.3 plus every D2.4 case) | PASS |
+| focused ctest (`afx*`, `native_bridge_lifecycle`, `native_effects_restore*`, `signal_chain*`, `loop_fx_*`) | 35/35 PASS |
+| `tests/BridgeTests.cjs` (real `afx.js` + bridge contracts) | PASS |
+| `tools/TestAfxDecisionUi.ps1` real WebView2 decision flow at 64 / 128 | PASS |
+| actual muted Standalone `TestAfxStandalone.ps1 -IncludeNativeUi` | PASS |
+| zero processor callback allocation and zero repeated-snapshot live-allocation growth | PASS |
+
+Linux WSL Ubuntu (`build/afx-d2-linux`, Ninja):
+
+| Check | Result |
+|---|---|
+| targeted builds (`aion_afx_processor_tests`, `aion_signal_chain_processor_tests`, AFX/DSP/loop-FX/restore targets) | PASS |
+| `aion_afx_processor_tests 64` / `128` | PASS |
+| focused ctest (`afx*`, `native_bridge_lifecycle`, `native_effects_restore*`, `signal_chain*`, `loop_fx_*`) | 35/35 PASS |
+| `tests/BridgeTests.cjs` | PASS |
+| `AionLooper_Standalone` link/build | PASS |
+
+No tolerance was changed and the original JS/assets were not modified. The Linux
+checkout is left with the changed files uncommitted for this test run (no push,
+package or release).
+
+### D2.4 explicit limits
+
+The real OS chooser buttons are still not automated; the decision flow is fed
+through the test-host picker hook, not by clicking the OS dialog. Linux
+desktop/WebKit, physical devices/listening, chooser sanitizer/concurrency, DAW hosts
+and packaging were not revalidated here. No product `AudioContext`, arbitrary
+worklet execution or bundle letter-resolution broadening was added.

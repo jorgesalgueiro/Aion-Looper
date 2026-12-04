@@ -13,6 +13,7 @@ public:
     const juce::String getApplicationVersion() override { return "1"; }
     void initialise(const juce::String& args) override {
         const bool nativePicker=args.trim().isEmpty()||args.contains("--native-picker");
+        afxDecisionMode=args.contains("--afx-decision");
        #if JUCE_WINDOWS
         // This EXCLUDE_FROM_ALL fixture also supports an ordinary interactive
         // launch for OS-dialog tests. Production binaries never set this port.
@@ -212,6 +213,19 @@ private:
                 (void)midiPackets.push(packet);
             }
         }
+        // Test-host-only D2.4 injection: seed one completed picker selection on
+        // the SAME production processor/editor, so the real WebView presents the
+        // native chain-letter decision. No production RPC or product state is
+        // added; the file hook exists only in this EXCLUDE_FROM_ALL fixture.
+        const auto afxDecision=pcmDirectory.getChildFile("afx-decision-command.json");
+        if(afxDecisionMode&&afxDecision.existsAsFile()){
+            const auto data=juce::JSON::parse(afxDecision.loadFileAsString());(void)afxDecision.deleteFile();
+            const auto path=data.getProperty("path",{}).toString();
+            const auto token=processor->beginAfxChooserForTest(false);
+            if(token){processor->completeAfxChooserForTest(token,path);
+                (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("1");}
+            else (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("0");
+        }
         const auto acknowledged=midiAcknowledged.load(std::memory_order_acquire);
         if(acknowledged!=reportedMidi){reportedMidi=acknowledged;(void)pcmDirectory.getChildFile("midi-ack").replaceWithText(juce::String(acknowledged));}
         // Test-host-only state round trip for GUI restore acceptance. It calls the
@@ -253,6 +267,7 @@ private:
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
     };
     int blockSize = 64;
+    bool afxDecisionMode = false;
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
     bool hostPauseHeld=false;
     int pendingInputChannels=-1;

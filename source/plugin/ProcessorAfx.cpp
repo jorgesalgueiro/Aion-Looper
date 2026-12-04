@@ -133,6 +133,7 @@ const char* AionProcessor::afxImportStageText(AfxImportStage stage) noexcept {
     case AfxImportStage::ready: return "ready";
     case AfxImportStage::refused: return "refused";
     case AfxImportStage::cancelled: return "cancelled";
+    case AfxImportStage::needsDecision: return "needs_decision";
     }
     return "none";
 }
@@ -147,6 +148,10 @@ void AionProcessor::serviceAfx() {
     // Admission (`queued`) is never terminal and a busy/deferred transaction
     // keeps the pending stage instead of being reported as a refusal.
     serviceAfxImportLocked();
+    // A pending chain-letter decision is message-owner state too: retire it on a
+    // reconfigure/host-load/new-picker authority change and keep its available
+    // letters current when another import changes the registry.
+    serviceAfxDecisionLocked();
     // Publish the committed routing mask for chain admission. Audio still
     // validates every chain against its own installed registry.
     engine.admitAfxLetters(afxOwner.letterMask());
@@ -213,6 +218,12 @@ void AionProcessor::serviceAfxImportLocked() {
         if (afxImport.generation != generation) retireAfxImportFeedbackLocked();
         return;
     }
+    if (afxImport.stage == AfxImportStage::needsDecision) {
+        // The decision owns this pending stage; serviceAfxDecisionLocked retires
+        // both records together when its authority is gone.
+        if (afxImport.generation != generation) retireAfxImportFeedbackLocked();
+        return;
+    }
     if (afxImport.stage != AfxImportStage::queued) return;
     if (afxImport.generation != generation) {
         // The generation that would have installed this document is gone; its
@@ -251,12 +262,107 @@ void AionProcessor::serviceAfxImportLocked() {
         break;
     }
 }
+void AionProcessor::retireAfxDecisionLocked() {
+    if (!afxDecision.active) return;
+    afxDecision.active = false;
+    afxDecision.document.clear();
+    afxDecision.effect.clear();
+    afxDecision.letters.clear();
+    afxDecision.reason.clear();
+    afxDecision.requested = 0;
+    afxDecision.suggested = 0;
+    afxDecision.generation = 0;
+    afxDecision.restoreEpoch = 0;
+    afxDecision.token = 0;
+    afxDecision.enabled = false;
+    if (++afxDecision.serial == 0) afxDecision.serial = 1;
+}
+bool AionProcessor::createAfxDecisionLocked(const std::string& document,
+                                            const aion::AfxImportOutcome& outcome,
+                                            bool enabled, unsigned token) {
+    // Only one supported single-effect document whose requested letter is
+    // occupied reaches this point. Keep the exact validated bytes: a later file
+    // edit can never change what the user confirms.
+    auto letters = afxOwner.availableLetters();
+    if (letters.empty()) return false;
+    afxDecision.active = true;
+    afxDecision.document = document;
+    afxDecision.effect = outcome.effectId;
+    afxDecision.requested = outcome.requestedLetter;
+    afxDecision.suggested = letters.find(outcome.suggestedLetter) != std::string::npos
+                                ? outcome.suggestedLetter
+                                : letters.front();
+    afxDecision.letters = std::move(letters);
+    afxDecision.reason = "letter_in_use";
+    afxDecision.enabled = enabled;
+    afxDecision.generation = engine.generation();
+    afxDecision.restoreEpoch = afxPickerRestoreEpoch;
+    afxDecision.token = token;
+    if (++afxDecision.serial == 0) afxDecision.serial = 1;
+    return true;
+}
+bool AionProcessor::refreshAfxDecisionLettersLocked() {
+    auto letters = afxOwner.availableLetters();
+    if (letters == afxDecision.letters) return false;
+    afxDecision.letters = std::move(letters);
+    afxDecision.suggested = afxDecision.letters.empty() ? 0 : afxDecision.letters.front();
+    if (++afxDecision.serial == 0) afxDecision.serial = 1;
+    return true;
+}
+void AionProcessor::publishAfxDecisionStageLocked(const juce::String& reason) {
+    // The decision stage is presentation for an import that has NOT been
+    // admitted. It carries no install request and makes no success claim.
+    publishAfxImportLocked(AfxImportStage::needsDecision, engine.generation(), 0, reason,
+                           juce::String::fromUTF8(afxDecision.effect.c_str()));
+}
+void AionProcessor::serviceAfxDecisionLocked() {
+    if (!afxDecision.active) return;
+    // All writers are message-thread operations under midiSettingsMutex; a new
+    // chooser/cancel/host load retires this record directly. Re-check the
+    // captured authority anyway so a stale record can never outlive it.
+    if (afxDecision.generation != engine.generation() ||
+        afxDecision.restoreEpoch != afxPickerRestoreEpoch ||
+        afxDecision.token != afxChooserToken) {
+        const auto effect = juce::String::fromUTF8(afxDecision.effect.c_str());
+        retireAfxDecisionLocked();
+        if (afxImport.stage == AfxImportStage::needsDecision) retireAfxImportFeedbackLocked();
+        return;
+    }
+    // A transient owner transaction is not a decision failure; confirmation
+    // revalidates it. Do not rewrite the choice while the user is interacting.
+    if (afxOwner.pending() || afxOwner.pendingValues()) return;
+    if (afxOwner.find(afxDecision.effect) != nullptr) {
+        // The identity appeared while the choice waited. Replacing it here would
+        // silently ignore the chosen letter, so the stale decision is retired and
+        // the user can start a normal same-identity import.
+        const auto effect = juce::String::fromUTF8(afxDecision.effect.c_str());
+        retireAfxDecisionLocked();
+        publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0, "identity_exists", effect);
+        return;
+    }
+    if (afxOwner.count() >= aion::afx::effectCapacity) {
+        const auto effect = juce::String::fromUTF8(afxDecision.effect.c_str());
+        retireAfxDecisionLocked();
+        publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0, "capacity", effect);
+        return;
+    }
+    if (!refreshAfxDecisionLettersLocked()) return;
+    afxDecision.reason = afxDecision.letters.empty() ? "no_free_letter" : "letter_changed";
+    if (afxDecision.letters.empty()) {
+        const auto effect = juce::String::fromUTF8(afxDecision.effect.c_str());
+        retireAfxDecisionLocked();
+        publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0, "no_free_letter", effect);
+        return;
+    }
+    publishAfxDecisionStageLocked(afxDecision.reason);
+}
 void AionProcessor::serviceAfxPicker() {
     // serviceAfx holds midiSettingsMutex, so the host-load epoch read here is
     // coherent with setStateInformation. It can also be entered from a host
     // prepare thread: only the message thread may destroy the dialog object.
     juce::String path;
     bool enabled = false, cancelled = false, retired = false;
+    unsigned token = 0;
     {
         std::lock_guard picker(afxPickerMutex);
         // A host state load or a reconfigure supersedes an intent captured under
@@ -288,6 +394,7 @@ void AionProcessor::serviceAfxPicker() {
             afxPickerSeen = afxPickerSerial;
             path = afxPickerPath;
             enabled = afxPickerEnabled;
+            token = afxChooserToken;
             afxPickerPath.clear();
         }
     }
@@ -305,7 +412,8 @@ void AionProcessor::serviceAfxPicker() {
     }
     if (path.isEmpty()) return;
     aion::AfxImportOutcome outcome;
-    if (!afxImportFile(path, 0, enabled, outcome)) {
+    std::string document;
+    if (!afxImportFile(path, 0, enabled, outcome, &document)) {
         afxPickerMessage = juce::String::fromUTF8(outcome.detail.c_str());
         publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0,
                                juce::String::fromUTF8(outcome.detail.c_str()));
@@ -314,6 +422,18 @@ void AionProcessor::serviceAfxPicker() {
     afxPickerMessage = juce::String(aion::toString(outcome.status).data(),
                                     static_cast<int>(aion::toString(outcome.status).size()));
     const auto effect = juce::String::fromUTF8(outcome.effectId.c_str());
+    if (outcome.status == aion::AfxEditStatus::needsDecision) {
+        // One supported effect whose requested letter is occupied: retain the
+        // exact validated bytes and ask the user for an explicit free letter.
+        // This is still an intent; nothing is admitted or audible yet.
+        if (createAfxDecisionLocked(document, outcome, enabled, token)) {
+            publishAfxDecisionStageLocked("letter_in_use");
+        } else {
+            publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0,
+                                   "no_free_letter", effect);
+        }
+        return;
+    }
     if (outcome.status == aion::AfxEditStatus::queued) {
         // Admission only. The exact install receipt settles ready/refused later.
         publishAfxImportLocked(AfxImportStage::queued, engine.generation(), outcome.request,
@@ -359,6 +479,9 @@ unsigned AionProcessor::beginAfxChooser(bool enabled) {
     std::lock_guard guard(midiSettingsMutex);
     std::lock_guard picker(afxPickerMutex);
     if (afxPickerOpen) return 0;
+    // A new chooser supersedes any pending letter decision from a completed
+    // selection; its exact validated document is discarded, never imported.
+    retireAfxDecisionLocked();
     // Message-thread caller: a completion that was retired for a host thread can
     // be closed here, and the new intent supersedes any unserviced selection.
     afxPickerPath.clear();
@@ -407,7 +530,8 @@ void AionProcessor::cancelAfxChooser(bool userCancel) {
     // completed (and after the message thread destroyed it): an explicit cancel
     // must be able to retire it and publish the cancelled caption.
     const bool live = afxPickerOpen || !afxPickerPath.isEmpty() || afxChooser || afxChooserNeedsClose ||
-                      afxImport.stage == AfxImportStage::choosing || afxImport.stage == AfxImportStage::queued;
+                      afxImport.stage == AfxImportStage::choosing || afxImport.stage == AfxImportStage::queued ||
+                      afxDecision.active;
     if (!live) {
         // Lifecycle cancellation (reload/editor close) must not revive an old
         // caption for the next document. An explicit cancel with nothing pending
@@ -418,14 +542,17 @@ void AionProcessor::cancelAfxChooser(bool userCancel) {
     retireAfxChooserLocked();
     closeAfxChooserLocked();
     if (userCancel) {
-        // A pending chooser/import becomes cancelled; an already terminal caption
-        // belongs to a completed import and is not rewritten by this gesture.
-        // A queued install may already be audible with an unread ready receipt.
-        // Its exact terminal fact, rather than cancellation intent, owns feedback.
-        if (afxImport.stage == AfxImportStage::choosing)
+        // A pending chooser/decision becomes cancelled; an already terminal
+        // caption belongs to a completed import and is not rewritten by this
+        // gesture. A queued install may already be audible with an unread ready
+        // receipt. Its exact terminal fact, rather than cancellation intent, owns
+        // feedback.
+        if (afxImport.stage == AfxImportStage::choosing || afxImport.stage == AfxImportStage::needsDecision)
             publishAfxImportLocked(AfxImportStage::cancelled, afxImport.generation,
                                    afxImport.request, "cancelled", afxImport.effect, afxImport.letter);
+        retireAfxDecisionLocked();
     } else {
+        retireAfxDecisionLocked();
         retireAfxImportFeedbackLocked();
     }
   }
@@ -440,7 +567,7 @@ bool AionProcessor::afxChooserOpenForTest() {
     return afxPickerOpen;
 }
 bool AionProcessor::afxImportFile(const juce::String& path, char letter, bool enabled,
-                                  aion::AfxImportOutcome& outcome) {
+                                  aion::AfxImportOutcome& outcome, std::string* document) {
     outcome = {};
     outcome.status = aion::AfxEditStatus::invalid;
     if (path.isEmpty() || path.getNumBytesAsUTF8() > 4096) {
@@ -483,7 +610,9 @@ bool AionProcessor::afxImportFile(const juce::String& path, char letter, bool en
         return false;
     }
     // Exactly the same bounded owner call as the raw document action; the file
-    // route adds no second parser and no side channel.
+    // route adds no second parser and no side channel. The exact bytes are
+    // retained for a letter decision before any admission is attempted.
+    if (document) *document = text.toStdString();
     outcome = afxOwner.import(text.toStdString(), letter, enabled);
     return true;
 }
@@ -584,6 +713,19 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
     object.setProperty("afxImportReason", afxImport.reason);
     object.setProperty("afxImportEffect", afxImport.effect);
     object.setProperty("afxImportLetter", afxImport.letter ? juce::String::charToString(afxImport.letter) : juce::String());
+    // D2.4 pending chain-letter decision. The exact validated document is never
+    // published: the GUI receives only bounded identity/availability text and the
+    // serial that fences its explicit confirmation against a refreshed decision.
+    object.setProperty("afxDecisionSerial", static_cast<juce::int64>(afxDecision.serial));
+    object.setProperty("afxDecisionActive", afxDecision.active);
+    object.setProperty("afxDecisionGeneration", static_cast<juce::int64>(afxDecision.generation));
+    object.setProperty("afxDecisionEffect", juce::String::fromUTF8(afxDecision.effect.c_str()));
+    object.setProperty("afxDecisionRequested",
+                       afxDecision.requested ? juce::String::charToString(afxDecision.requested) : juce::String());
+    object.setProperty("afxDecisionSuggested",
+                       afxDecision.suggested ? juce::String::charToString(afxDecision.suggested) : juce::String());
+    object.setProperty("afxDecisionLetters", juce::String::fromUTF8(afxDecision.letters.c_str()));
+    object.setProperty("afxDecisionReason", afxDecision.reason);
 }
 bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& result) {
     const auto fail = [&](const char* why) { result.setProperty("error", why); return false; };
@@ -616,6 +758,7 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
         result.setProperty("afxStatus", juce::String(aion::toString(outcome.status).data(),
                                                      static_cast<int>(aion::toString(outcome.status).size())));
         if (!outcome.effectId.empty()) result.setProperty("effectId", juce::String::fromUTF8(outcome.effectId.c_str()));
+        if (outcome.requestedLetter) result.setProperty("requestedLetter", juce::String::charToString(outcome.requestedLetter));
         if (outcome.suggestedLetter) result.setProperty("suggestedLetter", juce::String::charToString(outcome.suggestedLetter));
         if (outcome.request) result.setProperty("requestId", static_cast<juce::int64>(outcome.request));
         if (outcome.status == aion::AfxEditStatus::queued || outcome.status == aion::AfxEditStatus::noChange) return true;
@@ -629,6 +772,98 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
         letter = static_cast<char>(requested[0]);
         if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
         if (letter < 'A' || letter > 'Z') return fail("Expected a single chain letter");
+    }
+    if (action == "confirmLetter") {
+        // D2.4 explicit confirmation of one pending single-effect decision. All
+        // validation, revalidation and submission happen under one lock: no
+        // other import can take the letter between the check and admission, and
+        // the committed registry is not touched before the audio receipt.
+        if (!object->hasProperty("letter") || letter == 0) return fail("Expected a free chain letter");
+        const auto decisionValue = request.getProperty("decision", {});
+        if (!(decisionValue.isInt() || decisionValue.isInt64())) return fail("Expected a decision serial");
+        const auto decisionSerial = static_cast<juce::int64>(decisionValue);
+        if (!afxDecision.active || decisionSerial <= 0 ||
+            static_cast<std::uint64_t>(decisionSerial) != afxDecision.serial)
+            return fail("The letter decision is no longer current");
+        if (afxDecision.generation != engine.generation() ||
+            afxDecision.restoreEpoch != afxPickerRestoreEpoch ||
+            afxDecision.token != afxChooserToken) {
+            retireAfxDecisionLocked();
+            if (afxImport.stage == AfxImportStage::needsDecision) retireAfxImportFeedbackLocked();
+            return fail("The letter decision is no longer current");
+        }
+        if (afxOwner.pending() || afxOwner.pendingValues()) {
+            // Ownership belongs to another transaction: keep the decision but
+            // report that confirmation must be retried, not refuse the import.
+            afxDecision.reason = "busy";
+            publishAfxDecisionStageLocked("busy");
+            result.setProperty("afxStatus", "busy");
+            result.setProperty("error", "transaction_pending");
+            return false;
+        }
+        if (afxOwner.find(afxDecision.effect) != nullptr) {
+            const auto effect = juce::String::fromUTF8(afxDecision.effect.c_str());
+            retireAfxDecisionLocked();
+            publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0, "identity_exists", effect);
+            return fail("That effect identity already exists; import it again to replace it");
+        }
+        auto available = afxOwner.availableLetters();
+        if (available.find(letter) == std::string::npos) {
+            // Refresh the availability projection atomically. The previous serial
+            // is fenced so the GUI's stale selection cannot be reconfirmed.
+            if (available.empty()) {
+                const auto effect = juce::String::fromUTF8(afxDecision.effect.c_str());
+                retireAfxDecisionLocked();
+                publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0, "no_free_letter", effect);
+                return fail("No free chain letter is available");
+            }
+            afxDecision.letters = std::move(available);
+            afxDecision.suggested = afxDecision.letters.front();
+            afxDecision.reason = "letter_unavailable";
+            if (++afxDecision.serial == 0) afxDecision.serial = 1;
+            publishAfxDecisionStageLocked("letter_unavailable");
+            return fail("That chain letter is no longer available");
+        }
+        if (afxOwner.count() >= aion::afx::effectCapacity) {
+            const auto effect = juce::String::fromUTF8(afxDecision.effect.c_str());
+            retireAfxDecisionLocked();
+            publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0, "capacity", effect);
+            return fail("The effect registry is full");
+        }
+        const auto outcome = afxOwner.import(afxDecision.document, letter, afxDecision.enabled);
+        if (outcome.status == aion::AfxEditStatus::queued) {
+            const auto effect = juce::String::fromUTF8(outcome.effectId.c_str());
+            const auto requestId = outcome.request;
+            retireAfxDecisionLocked();
+            publishAfxImportLocked(AfxImportStage::queued, engine.generation(), requestId, "queued", effect, letter);
+            result.setProperty("afxStatus", "queued");
+            result.setProperty("effectId", effect);
+            result.setProperty("letter", juce::String::charToString(letter));
+            result.setProperty("requestId", static_cast<juce::int64>(requestId));
+            return true;
+        }
+        if (outcome.status == aion::AfxEditStatus::busy) {
+            afxDecision.reason = "busy";
+            publishAfxDecisionStageLocked("busy");
+            result.setProperty("afxStatus", "busy");
+            result.setProperty("error", juce::String::fromUTF8(outcome.detail.c_str()));
+            return false;
+        }
+        if (outcome.status == aion::AfxEditStatus::needsDecision) {
+            refreshAfxDecisionLettersLocked();
+            afxDecision.reason = "letter_in_use";
+            publishAfxDecisionStageLocked("letter_in_use");
+            result.setProperty("error", juce::String::fromUTF8(outcome.detail.c_str()));
+            return false;
+        }
+        const auto effect = juce::String::fromUTF8(outcome.effectId.c_str());
+        const auto detail = juce::String::fromUTF8(outcome.detail.c_str());
+        retireAfxDecisionLocked();
+        publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0, detail, effect);
+        result.setProperty("afxStatus", juce::String(aion::toString(outcome.status).data(),
+                                                    static_cast<int>(aion::toString(outcome.status).size())));
+        result.setProperty("error", detail);
+        return false;
     }
     if (action == "import") {
         const auto document = request.getProperty("document", {});

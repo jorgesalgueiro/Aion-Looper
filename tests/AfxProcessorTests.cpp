@@ -1067,6 +1067,317 @@ int main(int argc, char** argv) {
               "a capacity refusal never publishes a partial registry");
         for (int i = 0; i < fixtures.size(); ++i) check(fixtures[i].deleteFile(), "D2.3 fixture removed");
     }
+    // D2.4: explicit single-effect chain-letter conflict resolution. The picker
+    // creates one token/generation/epoch-owned decision; nothing is admitted
+    // until the user confirms a free letter, and that confirmation revalidates
+    // the current registry. Bundles and unsupported files never get a decision.
+    {
+        const auto tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory);
+        juce::Array<juce::File> fixtures;
+        const auto writeDoc = [&](const juce::String& tag, std::string_view name,
+                                  std::string_view code, double gain) {
+            auto file = tempRoot.getNonexistentChildFile("aion-afx-d24-" + tag + "-" + juce::Uuid().toString(), ".afx");
+            check(file.replaceWithText(juce::String(document(std::string(name), std::string(code), gain, 0.0))),
+                  "D2.4 fixture document written");
+            fixtures.add(file);
+            return file;
+        };
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   !static_cast<bool>(state["afxRestorePending"]) &&
+                   std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 1.4) < 1e-6;
+        }, "D2.4 baseline restored");
+        const auto stage = [&] { return state["afxImportStage"].toString(); };
+        const auto decisionSerial = [&] { return static_cast<juce::int64>(state["afxDecisionSerial"]); };
+        const auto gainNow = [&] { return static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]); };
+        const auto countNow = [&] { return static_cast<int>(state["afxCount"]); };
+        const auto sendNow = [&](const juce::var& value) {
+            auto copy = value;
+            auto* object = copy.getDynamicObject();
+            object->setProperty("generation", static_cast<int>(state["generation"]));
+            object->setProperty("expiresAt", static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return p->request({copy});
+        };
+        const auto seed = [&](const juce::File& file) {
+            const auto token = p->beginAfxChooserForTest(false);
+            p->completeAfxChooserForTest(token, file.getFullPathName());
+            state = snapshot();
+        };
+        const auto confirm = [&](char letter, juce::int64 serialValue) {
+            auto value = juce::JSON::parse(R"({"operation":"afx","action":"confirmLetter"})");
+            value.getDynamicObject()->setProperty("letter", juce::String::charToString(letter));
+            value.getDynamicObject()->setProperty("decision", serialValue);
+            return sendNow(value);
+        };
+        const auto effectById = [&](const char* id) -> juce::var {
+            const auto* list = state["afx"].getArray();
+            if (!list) return {};
+            for (const auto& item : *list)
+                if (item["id"].toString() == id) return item;
+            return {};
+        };
+        const auto baselineCount = countNow();
+        const auto baselineGain = gainNow();
+        const auto baselineAudio = p->inspectAfxAudioThread();
+        const auto unchanged = [&] {
+            return countNow() == baselineCount && std::abs(gainNow() - baselineGain) < 1e-6 &&
+                   p->inspectAfxAudioThread().effects[0].values == baselineAudio.effects[0].values;
+        };
+        // An occupied requested letter creates a live decision and imports nothing.
+        const auto conflictFile = writeDoc("conflict", "Conflict", "E", 0.55);
+        seed(conflictFile);
+        const auto firstSerial = decisionSerial();
+        const auto offered = state["afxDecisionLetters"].toString();
+        check(stage() == "needs_decision" && state["afxImportReason"].toString() == "letter_in_use",
+              "an occupied letter publishes the decision stage");
+        check(static_cast<bool>(state["afxDecisionActive"]) && firstSerial > 0,
+              "the decision is active and serial-owned");
+        check(state["afxDecisionEffect"].toString() == "Conflict" &&
+                  state["afxDecisionRequested"].toString() == "E",
+              "the decision names the identity and the occupied letter");
+        check(offered.isNotEmpty() && !offered.containsChar('E') && !offered.containsChar('Q'),
+              "the decision offers only free custom letters");
+        check(state["afxDecisionSuggested"].toString().length() == 1 &&
+                  offered.contains(state["afxDecisionSuggested"].toString()),
+              "the planner suggestion is one of the free letters");
+        check(static_cast<int>(state["afxDecisionGeneration"]) == static_cast<int>(state["generation"]) &&
+                  p->afxLetterMask() == aion::afx::letterBit('E'),
+              "the decision is owned by the current generation and keeps routing");
+        check(unchanged() && !p->afxPending() && !p->afxValuesPending(),
+              "an occupied letter imports nothing");
+        // Explicitly choose a different free letter and confirm. The commit waits
+        // for its own audio receipt and uses the original disabled default.
+        const auto chosen = static_cast<char>(offered[offered.length() - 1]);
+        check(!state["afxDecisionSuggested"].toString().containsChar(chosen),
+              "the test chooses a non-suggested free letter");
+        const auto confirmReply = confirm(chosen, firstSerial);
+        check(confirmReply["ok"] && confirmReply["afxStatus"].toString() == "queued" &&
+                  confirmReply["letter"].toString() == juce::String::charToString(chosen) &&
+                  confirmReply["effectId"].toString() == "Conflict",
+              "explicit confirmation queues exactly the chosen letter");
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "queued",
+              "confirmation retires the decision and publishes admission");
+        check(unchanged(), "confirmation does not mutate before its audio receipt");
+        state = process();
+        check(stage() == "ready", "the confirmed import's exact receipt publishes ready");
+        check(countNow() == baselineCount + 1, "the confirmed import adds exactly one effect");
+        const auto confirmed = effectById("Conflict");
+        check(!confirmed.isVoid() && confirmed["letter"].toString() == juce::String::charToString(chosen) &&
+                  !static_cast<bool>(confirmed["enabled"]),
+              "the confirmed effect uses the chosen letter and the disabled default");
+        const auto* generated = confirmed["parameterList"].getArray();
+        check(generated != nullptr && generated->size() == 2,
+              "the confirmed effect publishes its generated controls");
+        check(p->afxLetterMask() == (aion::afx::letterBit('E') | aion::afx::letterBit(chosen)),
+              "admission publishes the chosen letter to routing");
+        const auto routed = juce::String("Q") + juce::String::charToString(chosen);
+        const auto chainJson = std::string("{\"operation\":\"signalChain\",\"action\":\"set\",\"track\":19,\"order\":\"") +
+                               routed.toStdString() + "\"}";
+        check(sendNow(juce::JSON::parse(chainJson.c_str()))["ok"], "a chain can route the confirmed letter");
+        state = process();
+        check(state["tracks"][19]["signalChain"].toString() == routed &&
+                  std::string(p->inspectAudioThread(19).track.signalChain.text()) == routed.toStdString(),
+              "the confirmed letter reaches the audited chain route");
+        check(sendNow(juce::JSON::parse(R"({"operation":"signalChain","action":"set","track":19,"order":"QE"})"))["ok"],
+              "the baseline route is restored");
+        state = process();
+        // The retained validated document is authoritative: editing the selected
+        // file after the picker completed cannot change what is confirmed.
+        const auto mutateFile = writeDoc("mutate", "Mutate", "E", 0.44);
+        seed(mutateFile);
+        check(static_cast<bool>(state["afxDecisionActive"]), "the mutable-file decision is active");
+        const auto mutateOffered = state["afxDecisionLetters"].toString();
+        check(mutateFile.replaceWithText(juce::String(document("Mutate", "E", 1.8, 0.0))),
+              "the selected file is replaced before confirmation");
+        const auto mutateSerial = decisionSerial();
+        const auto mutateChoice = static_cast<char>(mutateOffered[mutateOffered.length() - 1]);
+        check(confirm(mutateChoice, mutateSerial)["ok"],
+              "the retained decision still confirms after the file changed");
+        state = process();
+        const auto mutated = effectById("Mutate");
+        check(!mutated.isVoid() && mutated["letter"].toString() == juce::String::charToString(mutateChoice) &&
+                  std::abs(static_cast<double>(mutated["tracks"][0]["values"]["gain"]) - 0.44) < 1e-6,
+              "confirmation imports the validated bytes, never a reread file");
+        // Same-identity replacement keeps its stable letter and needs no decision.
+        const auto countBeforeReplacement = countNow();
+        const auto replaceFile = writeDoc("replace", "Gain", "E", 0.61);
+        seed(replaceFile);
+        check(stage() == "queued" && !static_cast<bool>(state["afxDecisionActive"]),
+              "a same-identity replacement needs no letter decision");
+        state = process();
+        const auto replaced = effectById("Gain");
+        check(stage() == "ready" && replaced["letter"].toString() == "E" &&
+                  std::abs(static_cast<double>(replaced["tracks"][0]["values"]["gain"]) - 0.61) < 1e-6 &&
+                  countNow() == countBeforeReplacement,
+              "the replacement keeps its stable letter and does not add an effect");
+        // Cancel retires the decision without importing.
+        const auto cancelFile = writeDoc("cancel", "CancelMe", "E", 0.42);
+        seed(cancelFile);
+        check(static_cast<bool>(state["afxDecisionActive"]), "the cancel fixture owns a decision");
+        const auto cancelCount = countNow();
+        check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "decision cancel accepted");
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "cancelled" &&
+                  countNow() == cancelCount && effectById("CancelMe").isVoid(),
+              "cancel retires the decision without importing or mutating");
+        // A new chooser retires the decision; its old serial cannot confirm.
+        const auto staleFile = writeDoc("stale", "Stale", "E", 0.43);
+        seed(staleFile);
+        const auto staleSerial = decisionSerial();
+        const auto nextToken = p->beginAfxChooserForTest(false);
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "choosing",
+              "a new chooser retires the pending decision");
+        const auto staleReply = confirm('D', staleSerial);
+        check(!static_cast<bool>(staleReply["ok"]) && countNow() == cancelCount &&
+                  effectById("Stale").isVoid(),
+              "an obsolete decision confirmation is rejected without importing");
+        p->completeAfxChooserForTest(nextToken, juce::String());
+        state = snapshot();
+        // Another import taking a letter refreshes the availability atomically;
+        // stale and taken-letter confirmations are refused, a new letter works.
+        const auto raceFile = writeDoc("race", "Race", "E", 0.47);
+        seed(raceFile);
+        const auto raceSerial = decisionSerial();
+        const auto raceOffered = state["afxDecisionLetters"].toString();
+        const auto taken = static_cast<char>(raceOffered[0]);
+        auto taker = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        taker.getDynamicObject()->setProperty(
+            "document", juce::String(document("Taker", std::string(1, taken), 0.5, 0.0)));
+        check(sendNow(taker)["ok"], "another import takes the first free letter");
+        state = process();
+        const auto refreshedSerial = decisionSerial();
+        const auto refreshedOffered = state["afxDecisionLetters"].toString();
+        check(stage() == "needs_decision" && refreshedSerial != raceSerial &&
+                  !refreshedOffered.containsChar(taken),
+              "the decision refreshes its letters when another import takes one");
+        const auto staleTaken = confirm(taken, raceSerial);
+        check(!static_cast<bool>(staleTaken["ok"]) && countNow() == cancelCount + 1,
+              "the pre-refresh serial cannot confirm the decision");
+        const auto takenNow = confirm(taken, refreshedSerial);
+        check(!static_cast<bool>(takenNow["ok"]) && effectById("Race").isVoid(),
+              "the taken letter cannot be confirmed and imports nothing");
+        state = snapshot();
+        const auto secondSerial = decisionSerial();
+        const auto secondOffered = state["afxDecisionLetters"].toString();
+        check(secondSerial != refreshedSerial && secondOffered.isNotEmpty(),
+              "the availability refusal fences the decision serial");
+        const auto secondChoice = static_cast<char>(secondOffered[secondOffered.length() - 1]);
+        const auto raceReply = confirm(secondChoice, secondSerial);
+        check(raceReply["ok"] && raceReply["afxStatus"].toString() == "queued",
+              "a still-free letter is accepted after the refresh");
+        state = process();
+        const auto race = effectById("Race");
+        check(stage() == "ready" && race["letter"].toString() == juce::String::charToString(secondChoice),
+              "the refreshed decision imports its chosen letter exactly once");
+        // The identity appearing while the decision waits retires it; a chosen
+        // letter is never used to silently replace the new effect.
+        const auto appearFile = writeDoc("appear", "Appear", "E", 0.49);
+        seed(appearFile);
+        const auto appearOffered = state["afxDecisionLetters"].toString();
+        const auto appearLetter = static_cast<char>(appearOffered[0]);
+        auto appearance = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        appearance.getDynamicObject()->setProperty(
+            "document", juce::String(document("Appear", std::string(1, appearLetter), 0.5, 0.0)));
+        check(sendNow(appearance)["ok"], "the decision identity appears through another import");
+        state = process();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "refused" &&
+                  state["afxImportReason"].toString() == "identity_exists",
+              "an appeared identity retires the stale decision");
+        // Host load retires the decision and a late confirmation cannot revive it.
+        const auto hostFile = writeDoc("host", "Host", "E", 0.51);
+        seed(hostFile);
+        const auto hostSerial = decisionSerial();
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "none",
+              "a host load retires the pending letter decision");
+        check(!static_cast<bool>(confirm('D', hostSerial)["ok"]),
+              "a host-retired decision cannot be confirmed");
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   !static_cast<bool>(state["afxRestorePending"]);
+        }, "the host restore settles after the decision was retired");
+        // A reconfigure retires the decision through its captured generation.
+        const auto genFile = writeDoc("gen", "Gen", "E", 0.53);
+        seed(genFile);
+        const auto genSerial = decisionSerial();
+        p->prepareToPlay(48000, block);
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "none",
+              "a reconfigure retires the pending letter decision");
+        check(!static_cast<bool>(confirm('D', genSerial)["ok"]) && effectById("Gen").isVoid(),
+              "a reconfigure-retired decision cannot import");
+        // Editor close/navigation uses the lifecycle cancellation.
+        const auto lifeFile = writeDoc("life", "Life", "E", 0.57);
+        seed(lifeFile);
+        const auto lifeSerial = decisionSerial();
+        p->cancelAfxChooser();
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "none",
+              "a lifecycle cancellation retires the pending decision");
+        check(!static_cast<bool>(confirm('D', lifeSerial)["ok"]) && effectById("Life").isVoid(),
+              "a lifecycle-retired decision cannot import");
+        // A decision that loses the last capacity slot is retired with the exact
+        // refusal, never a partial registry.
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   !static_cast<bool>(state["afxRestorePending"]);
+        }, "baseline restored before the capacity decision");
+        for (const char code : std::string_view("JLMNPR")) {
+            auto fill = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+            fill.getDynamicObject()->setProperty(
+                "document", juce::String(document(std::string("DFill") + code, std::string(1, code), 1.0, 0.0)));
+            check(sendNow(fill)["ok"], "a decision-capacity fill is queued");
+            state = process();
+        }
+        check(countNow() == 7, "the registry is one slot short of its bound");
+        const auto fullFile = writeDoc("full", "Full", "E", 0.59);
+        seed(fullFile);
+        const auto fullSerial = decisionSerial();
+        const auto fullOffered = state["afxDecisionLetters"].toString();
+        const auto fullLetter = static_cast<char>(fullOffered[0]);
+        auto lastSlot = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        lastSlot.getDynamicObject()->setProperty(
+            "document", juce::String(document("LastSlot", std::string(1, fullLetter), 1.0, 0.0)));
+        check(sendNow(lastSlot)["ok"], "the last capacity slot is taken");
+        state = process();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "refused" &&
+                  state["afxImportReason"].toString() == "capacity" && effectById("Full").isVoid(),
+              "a capacity-lost decision is retired without importing");
+        check(!static_cast<bool>(confirm(fullLetter, fullSerial)["ok"]),
+              "the capacity-retired decision cannot be confirmed");
+        // A multi-effect bundle never opens a letter decision. With insufficient
+        // remaining capacity it stays an explicit atomic refusal.
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   !static_cast<bool>(state["afxRestorePending"]);
+        }, "baseline restored before the bundle decision");
+        std::string bundle = "{\"type\":\"ascii_looper_bundle\",\"customEffects\":{";
+        for (unsigned i = 0; i < 8; ++i) {
+            if (i) bundle += ",";
+            bundle += "\"member" + std::to_string(i) + "\":" +
+                      document("Bundle" + std::to_string(i), "E", 0.5, 0.0);
+        }
+        bundle += "}}";
+        const auto bundleFile = tempRoot.getNonexistentChildFile(
+            "aion-afx-d24-bundle-" + juce::Uuid().toString(), ".afx");
+        check(bundleFile.replaceWithText(juce::String(bundle)), "D2.4 bundle fixture written");
+        fixtures.add(bundleFile);
+        const auto bundleCount = countNow();
+        const auto bundleToken = p->beginAfxChooserForTest(false);
+        p->completeAfxChooserForTest(bundleToken, bundleFile.getFullPathName());
+        state = snapshot();
+        check(!static_cast<bool>(state["afxDecisionActive"]) && stage() == "refused" &&
+                  state["afxImportReason"].toString().contains("capacity") &&
+                  countNow() == bundleCount && effectById("Bundle0").isVoid(),
+              "an unresolved bundle conflict is an atomic refusal without a decision");
+        for (int i = 0; i < fixtures.size(); ++i) check(fixtures[i].deleteFile(), "D2.4 fixture removed");
+    }
     for (unsigned n = 0; n < 8; ++n) (void)snapshot();
     const auto liveBefore = liveAllocations.load();
     for (unsigned n = 0; n < 200; ++n) (void)snapshot();
