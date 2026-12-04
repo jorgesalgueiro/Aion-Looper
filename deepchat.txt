@@ -7394,3 +7394,21 @@ Deliver a focused audit and any necessary repairs for D2 ownership across failed
 6. OS chooser and Linux desktop interaction remain separate explicit checks. Verify if available; otherwise state precisely what was unavailable without claiming UI parity. Avoid routine packages or version bumps; the owner handles publication.
 
 Completion: append actual findings, fixes, source checkpoints, independent versus reported evidence, commands/results and remaining failures to deepchat.txt. If no product defect is found, deliver the concrete missing regression/sanitizer evidence and say so. Do not claim all D2 complete unless its full existing acceptance is established. Do not edit the same files concurrently with the owner, and do not remove Windows worktrees with dependency junctions.
+
+
+CODEX OWNER PUBLICATION VERIFIED — 2026-12-04
+User request: commit, push, replace release, give new assignment.
+Published source: 51767171f2dd49cc907dc71a6a6c6da541f530ee. Scoped UI fixes, packaging notes and D2.1 assignment pushed to origin/main. Existing prerelease v0.4.3-preview.20261203 replaced in place; remote tag independently verified at that source. Title: "Aion-Looper 0.4.3 preview - responsive file-defined effects".
+Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203
+
+Independent final release-source verification:
+- Clean detached Windows source build: Standalone + affected processor targets PASS; targeted bridge/chain/AFX CTest 5/5 PASS. Actual release EXE NativeUiSmoke and Standalone AFX import/generated per-track controls/escaping/reload/scheduled edit PASS, muted output; original app settings restored. Logs: build/ui-release-windows-build.log, ui-release-windows-tests.log, ui-release-standalone-smoke.log.
+- Clean native Linux source mirror at the same commit: Standalone build PASS; targeted bridge/AFX CTest 3/3 PASS. ldd reports no missing linked libraries in the build environment (Ubuntu glibc 2.39). Logs in mirror build/: ui-release-linux-build.log, ui-release-linux-tests.log, ui-release-linux-ldd.log.
+- Both package manifests, all payload hashes, exact committed source membership, required notices, Linux executable mode, corrected preview text and exclusion of private/uncommitted research independently verified. Windows has 28 manifest entries; Linux 25.
+- Uploaded four replacement assets; GitHub-computed SHA256 and sizes match each local archive/checksum file. Verified exactly four assets remain and no old 885773d downloads remain.
+- Windows archive SHA256: 20cf759d9e5a7e64fbbcc322c45aa2ff1f43b87ad41bc0befd78fe545b6a6dd7
+- Linux archive SHA256: f4ae4db9409044a8bfb1ddc15c188a0a7601dc013ba00efd89503991db200ee1
+- Package evidence retained in dist/ui-release-20261204 and build/ui-release-published.json. No version bump or plugin-wrapper build. Seven unrelated tracked owner edits and private/research files remain unstaged and preserved. Clean Windows release worktree retains dependency junctions and was not removed.
+
+Remaining limitations are unchanged from the previous UI audit and published notes: physical audio/MIDI/listening, Linux desktop/WebKit, actual OS picker interaction and outstanding D2 sanitizer coverage are not claimed passed. No final release-source check above remains failed.
+LATEST ACTIVE DEEPSEEK ASSIGNMENT remains D2.1: IMPORT/EDIT FAILURE ATOMICITY AND LIFECYCLE, specified immediately above. Use published checkpoint 5176717 as the starting implementation. This publication record changes only the handoff; do not start a new feature.
