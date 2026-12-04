@@ -257,7 +257,7 @@ void AionProcessor::completeAfxChooser(unsigned token, const juce::File& selecte
     std::lock_guard picker(afxPickerMutex);
     // An abandoned/superseded intent touches neither the committed registry nor a
     // newer chooser's open state.
-    if (!token || token != afxChooserToken) return;
+    if (!token || token != afxChooserToken || !afxPickerOpen) return;
     afxPickerOpen = false;
     if (selected.getFullPathName().isEmpty() || !selected.existsAsFile()) return;
     afxPickerPath = selected.getFullPathName();

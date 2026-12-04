@@ -668,6 +668,7 @@ int main(int argc, char** argv) {
               "A's late completion leaves the audible owner unchanged");
         p->completeAfxChooserForTest(tokenB, firstFile.getFullPathName());
         check(!p->afxChooserOpenForTest(), "B's completion releases its own ownership");
+        p->completeAfxChooserForTest(tokenB, lateFile.getFullPathName());
         settle([&] { return std::abs(gainNow() - 0.23) < 1e-6; }, "B imports exactly one effect");
         check(state["afxPickerMessage"].toString() == "queued", "B publishes its accepted status");
         check(!static_cast<bool>(state["afx"][0]["tracks"][0]["enabled"]),
@@ -683,6 +684,7 @@ int main(int argc, char** argv) {
         const auto tokenCancel = p->beginAfxChooserForTest(false);
         p->completeAfxChooserForTest(tokenCancel, juce::String());
         check(!p->afxChooserOpenForTest(), "an OS cancel releases the chooser");
+        p->completeAfxChooserForTest(tokenCancel, lateFile.getFullPathName());
         state = process();
         check(std::abs(gainNow() - 0.23) < 1e-6 && state["afxPickerMessage"].toString() == "queued",
               "an OS cancel imports and publishes nothing");
@@ -732,6 +734,14 @@ int main(int argc, char** argv) {
         const auto emptyFile = tempRoot.getNonexistentChildFile(
             "aion-afx-d22-empty-" + juce::Uuid().toString(), ".afx");
         check(emptyFile.create(), "empty picker fixture created");
+        const auto messageBeforeCancel = state["afxPickerMessage"].toString();
+        const auto tokenCancelEmpty = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenCancelEmpty, emptyFile.getFullPathName());
+        check(request(R"({"operation":"afx","action":"cancel"})")["ok"],
+              "cancel completed invalid selection before ordinary request service");
+        state = process();
+        check(state["afxPickerMessage"].toString() == messageBeforeCancel,
+              "cancel retires completed selection before any file read or status publication");
         const auto tokenEmpty = p->beginAfxChooserForTest(true);
         p->completeAfxChooserForTest(tokenEmpty, emptyFile.getFullPathName());
         state = process();

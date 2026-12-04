@@ -72,11 +72,13 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     arpTiming=readArpTiming();
 }
 AionProcessor::~AionProcessor(){
+    // Quiesce message callbacks before touching the chooser or its lifetime
+    // flag, including destruction requested by a host thread.
+    retainMessageOwnershipForDestruction();
     // A late picker callback must observe a dead owner and touch nothing.
     afxPickerAlive->store(false,std::memory_order_release);
     cancelAfxChooser(); // Retire the token/path and close any native dialog.
     afxChooser.reset();
-    retainMessageOwnershipForDestruction();
     preparedGeneration.store(0,std::memory_order_release);
     engine.cancelDelayEdit();
     midiDeviceChanges.reset();stopTimer();exportLifetime.reset();exportWriter.removeAllJobs(true,-1);exportChooser.reset();
@@ -527,9 +529,6 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     serviceMidi();
     serviceMeters();
-    // A request is a message-thread service point: consume any ready file-defined
-    // registry receipt before answering, so status and edits see the audio fact.
-    serviceAfx();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
@@ -541,6 +540,12 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("_aionSession",session); // Echo on success AND failure, message thread only.
     }
     const auto operation = request.getProperty("operation", {}).toString();
+    // Cancel owns the boundary before ordinary service can read/import a
+    // completed picker selection. Validate the envelope/session first so an
+    // invalid request cannot retire a live dialog.
+    if(operation=="afx"&&request.getProperty("action",{}).toString()=="cancel")cancelAfxChooser();
+    // Other requests consume ready file-defined receipts before answering.
+    serviceAfx();
     // Consume acknowledged clears before reading/editing labels. Only fixed-size
     // epochs cross from audio; string allocation and destruction stay here.
     aion::EngineView view{};
