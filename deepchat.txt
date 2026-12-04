@@ -7346,3 +7346,34 @@ NOT VERIFIED
 NEXT
 - Codex audit of D2. Repair any failing D2 acceptance inside D2; do not start
   another feature or claim complete file-defined-effect support.
+
+
+CODEX OWNER AUDIT / UI RESPONSIVENESS FIX — 2026-12-04
+Source checkpoint: db0d7e8 before this session; implementation 04c5e23 and cfcd909; final workflow fixtures 8b5513a. User priority: "ui is very slow. fix it". This targeted repair takes priority over further D2 feature work.
+
+Independently diagnosed and fixed:
+- Actual WebView2 snapshot round trips averaged 1594.76ms. Native request/serialization work was only a few milliseconds. JUCE event escaping repeatedly copied a heavily escaped, nested JSON snapshot. Tagged document replies now use a versioned Base64 UTF-8 envelope, preserve 17-digit numeric serialization and session fencing, and restore the decoded completion object for document-local observers. Untagged legacy calls retain object responses. Malformed/foreign packed replies cannot consume pending requests.
+- Imported-effect controls were moved around on every unchanged snapshot. Complete chain-order comparison and minimal insertion now avoid these repeated DOM moves while retaining custom-letter routing, reinsertion and unavailable-effect controls.
+- AFX snapshot arrays leaked allocations. Local RAII arrays replace leaked heap arrays; repeated released snapshots have exact zero live-allocation growth.
+- Faster replies exposed generated AFX sliders treating queue admission as completion. Edits now await their exact audio receipt, retain newer coalesced edits, retry explicit asynchronous past_deadline/transaction_pending outcomes with a bound, and schedule two observed callback sizes ahead. Rejected/exhausted edits remain visible rather than silently disappearing.
+- Existing wire-intercept smoke fixtures now decode the versioned envelope before applying their original assertions. Signal-chain audio waits retain the original nonzero PCM assertion and wait for audible output as well as admission. Mouse LIVE availability recognizes already ported effects and explicitly routes unported H to retain a non-vacuous disabled-H guard. No audio tolerances, hold boundaries or product DSP were changed.
+
+Independent measurements:
+- Before: snapshot mean 1594.76131ms; 144 unnecessary chain element moves during 3 seconds.
+- Fixed 64: snapshot mean 76.11906ms; small AFX status RPC mean 3.4122ms; zero unchanged-chain moves.
+- Final 128 with all product fixes: snapshot mean 76.52082ms; small status RPC mean 3.43154ms; zero unchanged-chain moves. Approximately 21x faster snapshot round trips. These are local hardware-free WebView2 measurements, not physical audio latency or a claim that every rendered frame is under 16ms.
+- Local evidence: build/ui-perf-before.json, build/ui-perf-stages.json, build/ui-perf-fixed.json, build/ui-perf-final-128.json.
+
+Independent verification:
+- Windows targeted CTest: 5/5 PASS (native_bridge_lifecycle, native_signal_chain_processor 64/128, native_afx_processor 64/128); repeated snapshot live-allocation growth exactly zero. Final direct BridgeTests including frontend asynchronous-receipt regressions PASS.
+- Linux clean committed mirror cfcd909: Standalone build PASS; targeted bridge/AFX CTest 3/3 PASS. Linux desktop/WebKit interaction was not exercised.
+- Actual Windows NativeUiSmoke PASS. Actual final Standalone AFX file-import/generated-control/escaping/reload/scheduled-edit smoke PASS; isolated settings restored. See build/ui-responsive-standalone-smoke.log for generic UI PASS and the earlier pre-receipt-fix AFX failure; final AFX PASS is independently recorded in build/ui-responsive-afx-standalone.log.
+- Actual TestSignalChainUi 64/128 PASS (build/ui-responsive-chain-ui.log).
+- Full production processor/editor TestMouseWorkflow -Blocks @(64,128) -SkipMidi PASS at BOTH block sizes, exit 0 (build/ui-responsive-mouse-workflow.log), including count-in, capture, playback, holds, history, exports and MERGE exact stereo PCM. Earlier attempts exposed stale test availability assumptions and were corrected with the explicit disabled-H replacement guard, without relaxing audio/gesture assertions.
+- Windows Standalone rebuilt at build/windows/AionLooper_artefacts/Release/Standalone/Aion-Looper.exe. No package/version bump, push or release requested for this targeted task. Preserved unrelated owner edits, research files and private audio.
+
+Remaining limits / actual failures:
+No outstanding failure in the above final targeted checks. Physical listening/drivers, MIDI hardware, Linux desktop/WebKit and OS picker interactions were not revalidated here. This does not complete the entire D2 audit, establish unsupported backend DSP, resume Harmony research, or replace outstanding sanitizer/chooser/platform coverage from the preceding handoff.
+
+LATEST ACTIVE DEEPSEEK ASSIGNMENT — D2 FOLLOW-UP, RETAIN UI FIXES
+Read this and the preceding active D2 handoff before editing. Preserve 04c5e23/cfcd909/8b5513a responsiveness, session fencing, exact audio receipts, no-leak and unavailable-control regressions. Finish the outstanding D2 per-track AFX audit/validation identified in the preceding handoff; report remaining platform/chooser/sanitizer gaps precisely. Do not start a new backend/feature or Harmony research. Never restore per-snapshot control reparenting, nested escaped wire payloads, or treat queued AFX admission as applied. Run only affected gates after actual changes and append actual source checkpoints/results here. Do not edit the same files concurrently with the owner.
