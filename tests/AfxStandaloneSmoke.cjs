@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Real WebView2 + external CLI bridge smoke. Native processor tests own PCM.
-const assert=require('node:assert/strict'),path=require('node:path');
+// Real WebView2 + external CLI bridge smoke for file-defined effects. Native
+// processor tests own PCM; this proves the generated panel, per-track ownership,
+// host reload and CLI parity through the actual production editor.
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 let socket;
@@ -27,29 +29,132 @@ let socket;
  const rpc=object=>evaluate(`AionNative.request(${JSON.stringify(object)})`);
  const cli=(...args)=>JSON.parse(execFileSync(process.env.AION_CLI_PYTHON,
   [path.resolve(__dirname,'../tools/aion.py'),'--root',process.env.AION_CLI_DIR,...args],{encoding:'utf8',timeout:15000}));
+ const key=async(key,code,vk)=>{
+  await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk});
+  await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});
+ };
+ const click=async selector=>{
+  const rect=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+  assert(!rect.disabled&&rect.hit,selector+' blocked '+JSON.stringify(rect));
+  await call('Input.dispatchMouseEvent',{type:'mousePressed',x:rect.x,y:rect.y,button:'left',clickCount:1});
+  await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:rect.x,y:rect.y,button:'left',clickCount:1});
+ };
+ const untilDom=async(predicate,label)=>{for(let n=0;n<200;++n){if(await predicate())return;await pause(50);}assert.fail(label);};
+ const untilSnapshot=async(predicate,label)=>{let s;for(let n=0;n<200;++n){s=cli('status');if(predicate(s))return s;await pause(50);}assert.fail(label+': '+JSON.stringify({afx:s?.afx,value:s?.afxValueStatus,pending:s?.afxPendingValue}));};
  for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'`))break;await pause(100);}
+ await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');
  const initial=await rpc({operation:'snapshot'});
  assert(initial.ok&&initial.audioReady,'active native Standalone callback');
  assert((await rpc({operation:'setParameter',id:'masterGain',value:0})).ok);
  assert((await rpc({operation:'setParameter',id:'metronomeEnabled',value:0})).ok);
  assert((await rpc({operation:'setParameter',id:'metronomeVolume',value:0})).ok);
  assert.equal(cli('status').generation,initial.generation,'WebView and external CLI share the production processor');
- const document={id:'release.smoke.gain',name:'Release Smoke Gain',code:'E',nativeBackend:'aion.afx.stereo-gain.v1',
-  processorName:'AfxStereoGainProcessor',parameters:[{name:'gain',label:'Gain',defaultValue:0.7,min:0,max:2,step:0.01},
-   {name:'pan',label:'Pan',defaultValue:0,min:-1,max:1,step:0.01}]};
- const imported=await rpc({operation:'afx',action:'import',document:JSON.stringify(document),generation:initial.generation,expiresAt:Date.now()+4000});
- assert(imported.ok&&imported.afxStatus==='queued',JSON.stringify(imported));
- const wait=async predicate=>{let state;for(let n=0;n<100;++n){state=cli('status');if(predicate(state))return state;await pause(30);}assert.fail(JSON.stringify({frame:state.frame,afx:state.afx,afxValueStatus:state.afxValueStatus,afxPendingValue:state.afxPendingValue}));};
- await wait(s=>s.afx?.some(e=>e.id===document.id));
- const edit=cli('request',JSON.stringify({operation:'afx',action:'set',id:document.id,
-  values:{gain:0.45,pan:-0.2},offset:30000,generation:initial.generation}));
- assert(edit.ok&&edit.afxStatus==='queued',JSON.stringify(edit));
- const settled=await wait(s=>!s.afxPendingValue&&s.afxValueStatus==='ready');
- const effect=settled.afx.find(e=>e.id===document.id);
- assert(Math.abs(effect.values.gain-0.45)<1e-6&&Math.abs(effect.values.pan+0.2)<1e-6);
- assert(settled.tracks.every(t=>t.state==='empty'),'no recording or transport side effects');
- const visible=await rpc({operation:'afx',action:'status'});
- assert.equal(visible.afxValueRevision,settled.afxValueRevision,'WebView sees the CLI edit receipt');
- console.log('PASS actual Standalone WebView2/CLI AFX import, scheduled edit, exact shared receipt, empty transport, muted output');
- socket.close();
+ // File route through the CLI: the path is the only payload, the native message
+ // thread performs the bounded read and validation. Hostile presentation text is
+ // data: it must appear as text and never as markup or executable CSS.
+ const file=path.join(os.tmpdir(),'aion-afx-smoke-'+process.pid+'.afx');
+ const document={
+  id:'release.smoke.gain',name:'Smoke <img src=x onerror=alert(1)> Gain',code:'E',
+  nativeBackend:'aion.afx.stereo-gain.v1',processorName:'AfxStereoGainProcessor',
+  color:'red;background:url(x)',
+  parameters:[{name:'gain',label:'<b>Gain</b>',defaultValue:0.7,min:0,max:2,step:0.05},
+   {name:'pan',label:'<img src=y>',defaultValue:0,min:-1,max:1,step:0.01}]};
+ fs.writeFileSync(file,JSON.stringify(document),'utf8');
+ try {
+  const imported=cli('afx','import',file);
+  assert(imported.ok&&imported.applied&&imported.status==='ready',JSON.stringify(imported));
+  const state=await untilSnapshot(s=>Array.isArray(s.afx)&&s.afx.some(e=>e.id===document.id),'imported effect visible');
+  const effect=state.afx.find(e=>e.id===document.id);
+  assert.equal(effect.letter,'E');
+  assert(Math.abs(effect.tracks[0].values.gain-0.7)<1e-6,'file default is the initial value');
+  await untilDom(async()=>await evaluate(`!!document.getElementById('native-afx-module')`),'generated AFX panel');
+  // Select this exact effect using real keyboard input; the registry is the
+  // only catalog and a previous session may already contain another effect.
+  const effectIndex=state.afx.findIndex(e=>e.id===document.id);
+  await evaluate(`document.getElementById('native-afx-effect').focus()`);
+  await key('Home','Home',36);
+  for(let n=0;n<effectIndex;++n)await key('ArrowDown','ArrowDown',40);
+  await untilDom(async()=>await evaluate(`document.getElementById('native-afx-title').textContent.includes(${JSON.stringify(document.name)})`),
+    'imported effect selected in the generated panel');
+  // Exactly the descriptors the file declared: names, labels, ranges, steps and
+  // the file's default. No hardcoded gain/pan panel.
+  const panel=await evaluate(`(()=>{
+    const m=document.getElementById('native-afx-module');
+    const gain=document.getElementById('native-afx-gain'),pan=document.getElementById('native-afx-pan');
+    const label=document.querySelector('label[for="native-afx-gain"]');
+    const options=[...document.getElementById('native-afx-effect').options].map(o=>o.value);
+    return {controls:m.querySelectorAll('#native-afx-controls input[type=range]').length,
+      gainMin:gain.min,gainMax:gain.max,gainStep:gain.step,gainValue:gain.value,
+      panMin:pan.min,panMax:pan.max,panStep:pan.step,
+      labelText:label?label.textContent:null,
+      injected:m.querySelectorAll('img,b,script').length,
+      border:m.style.borderColor,
+      options};
+  })()`);
+  assert.equal(panel.controls,2,'one control per accepted descriptor');
+  assert.equal(Number(panel.gainMin),0);assert.equal(Number(panel.gainMax),2);
+  assert(Math.abs(Number(panel.gainStep)-0.05)<1e-6,'file step reaches the range input');
+  assert.equal(Number(panel.panMin),-1);assert.equal(Number(panel.panMax),1);
+  assert(Math.abs(Number(panel.panStep)-0.01)<1e-6);
+  assert.equal(panel.labelText,'<b>Gain</b>','file label is text content');
+  assert.equal(panel.injected,0,'file text never becomes markup');
+  assert(!/url|background/i.test(panel.border),'hostile color is not applied as CSS: '+panel.border);
+  assert(panel.options.includes(document.id),'registry identity is the selector option');
+  const legend=await evaluate(`(()=>{const l=document.getElementById('fxChainLegend');return l?l.textContent:'';})()`);
+  assert(legend.includes('Smoke <img'),'registry legend carries the file display name as text');
+  assert.equal(await evaluate(`!!document.querySelector('#loop-fx-container-0 input[data-afx-letter="E"]')`),true,
+    'per-loop chain toggle generated from the accepted registry');
+  // Select loop 20 with real keyboard input, then edit the gain with a trusted
+  // End key on the range. Only track 19 may change.
+  await evaluate(`document.getElementById('native-afx-track').focus()`);
+  await key('End','End',35);
+  await untilDom(async()=>await evaluate(`document.getElementById('native-afx-track').value==='19'`),'loop 20 selected');
+  await evaluate(`document.getElementById('native-afx-gain').focus()`);
+  await key('End','End',35);
+  const afterEdit=await untilSnapshot(s=>{
+    const e=s.afx.find(x=>x.id===document.id);
+    return e&&Math.abs(e.tracks[19].values.gain-2)<1e-6;
+  },'track 19 gain edit acknowledged');
+  const edited=afterEdit.afx.find(e=>e.id===document.id);
+  assert(Math.abs(edited.tracks[0].values.gain-0.7)<1e-6,'track 0 keeps its own value');
+  assert(Math.abs(edited.tracks[19].values.gain-2)<1e-6,'track 19 holds the edited value');
+  // Toggle the exact track's enable state with a trusted pointer click.
+  await click('#native-afx-enabled');
+  const toggled=await untilSnapshot(s=>{
+    const e=s.afx.find(x=>x.id===document.id);
+    return e&&e.tracks[19].enabled===false;
+  },'track 19 disabled');
+  const enabled0=toggled.afx.find(e=>e.id===document.id).tracks[0].enabled;
+  assert.equal(enabled0,true,'disabling track 19 leaves track 0 enabled');
+  // CLI parity: the same effect and target edited externally must land in the
+  // generated panel after its exact acknowledgement.
+  const external=cli('afx','set','--id',document.id,'--track','20','--gain','0.25','--off');
+  assert(external.ok&&external.applied,JSON.stringify(external));
+  await untilDom(async()=>await evaluate(`Math.abs(Number(document.getElementById('native-afx-gain').value)-0.25)<1e-9&&document.getElementById('native-afx-enabled').checked===false`),
+    'generated controls follow the CLI edit');
+  // Editor reload rebuilds the panel from the native registry, not from page state.
+  await call('Page.reload');
+  await pause(300);
+  await untilDom(async()=>await evaluate(`!!document.getElementById('native-afx-module')`),'panel rebuilt after reload');
+  const reloaded=await untilSnapshot(s=>s.afx?.some(e=>e.id===document.id),'registry survives reload');
+  const reloadedEffect=reloaded.afx.find(e=>e.id===document.id);
+  assert.equal(reloadedEffect.tracks[19].values.gain,0.25);
+  assert.equal(reloadedEffect.tracks[19].enabled,false);
+  assert.equal(reloadedEffect.color,'red;background:url(x)','file presentation color round-trips as bounded data');
+  assert.equal(reloadedEffect.parameters.gain.label,'<b>Gain</b>','file label round-trips as data');
+  // Scheduled edit through the raw operation, exact shared receipt.
+  const edit=cli('request',JSON.stringify({operation:'afx',action:'set',id:document.id,
+   values:{gain:0.45,pan:-0.2},offset:30000,generation:reloaded.generation}));
+  assert(edit.ok&&edit.afxStatus==='queued',JSON.stringify(edit));
+  const settled=await untilSnapshot(s=>!s.afxPendingValue&&s.afxValueStatus==='ready','scheduled edit receipt');
+  const scheduledEffect=settled.afx.find(e=>e.id===document.id);
+  assert(Math.abs(scheduledEffect.tracks[0].values.gain-0.45)<1e-6,'legacy unscoped scheduled edit applies');
+  const visible=await rpc({operation:'afx',action:'status'});
+  assert.equal(visible.afxValueRevision,settled.afxValueRevision,'WebView sees the CLI edit receipt');
+  assert(settled.tracks.every(t=>t.state==='empty'),'no recording or transport side effects');
+  console.log('PASS actual Standalone WebView2/CLI AFX file import, generated per-track controls, escaping, reload, scheduled edit, muted output');
+ } finally {
+  try {fs.unlinkSync(file);} catch {}
+  socket.close();
+ }
 })().catch(error=>{console.error(error);socket?.close();process.exitCode=1;});

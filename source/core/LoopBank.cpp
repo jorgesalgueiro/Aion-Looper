@@ -221,6 +221,10 @@ void LoopBank::acceptResult() noexcept {
                 track.reverseHold=track.clip; // Transfer the old audio lease.
             else retire(track.clip);
             track.clip=result;
+            // A recorded/replaced take is a new PCM identity: control edits
+            // queued against the previous take must not land on this one. NORM
+            // edits the same take and deliberately keeps the epoch.
+            if(!job.normalize)++track.afxEpoch;
             residentBlocks+=(result->length+blockFrames-1)/blockFrames;
             track.info.length=result->length;
             if(job.merge){
@@ -443,6 +447,8 @@ void LoopBank::cancelArmed(Track& track) noexcept {
 }
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     cancelArpBank(static_cast<unsigned>(&track-tracks.data()));
+    // DEL/clear invalidates every control edit queued against the old take.
+    ++track.afxEpoch;
     (*equalizers)[static_cast<unsigned>(&track-tracks.data())]={};
     (*compressors)[static_cast<unsigned>(&track-tracks.data())]={};
     (*drives)[static_cast<unsigned>(&track-tracks.data())]={};
@@ -1004,11 +1010,11 @@ int LoopBank::afxSlot(char code) const noexcept {
     return -1;
 }
 void LoopBank::prepareAfxKernels() noexcept {
-    for(auto& row:*afxKernels)for(unsigned slot=0;slot<afx::effectCapacity;++slot){
-        auto& kernel=row[slot];kernel.prepare(rate);
+    for(unsigned track=0;track<trackCount;++track)for(unsigned slot=0;slot<afx::effectCapacity;++slot){
+        auto& kernel=(*afxKernels)[track][slot];kernel.prepare(rate);
         if(slot<afxCount){const auto& effect=afxEffects[slot];
             kernel.configure(effect.minimum[0],effect.maximum[0],effect.minimum[1],effect.maximum[1]);
-            kernel.setTargets(effect.value[0],effect.value[1]);}
+            kernel.setTargets(effect.values[track][0],effect.values[track][1]);}
         kernel.reset();
     }
 }
@@ -1019,7 +1025,7 @@ Stereo LoopBank::tickAfx(unsigned track,unsigned slot,Stereo input,bool sourceAc
     const auto& effect=afxEffects[slot];
     // Disabled is an exact, stateless bypass: the kernel is not advanced, so a
     // later enable starts from the value last rendered, never a silent ramp.
-    if(!effect.enabled)return input;
+    if(!effect.enabled[track])return input;
     (*afxKernels)[track][slot].process(input.left,input.right);
     // STOP's existing source tail bounds audible output; never let a file-defined
     // effect revive PCM for a track that no longer owns a source.
@@ -1049,16 +1055,17 @@ bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept { 
                 &&previous[static_cast<unsigned>(source)].minimum==next.minimum
                 &&previous[static_cast<unsigned>(source)].maximum==next.maximum;
             if(sameSource){
-                // Value edit: retarget and keep the ramp continuous.
+                // Value edit: retarget and keep the ramp continuous. The values
+                // are this track's own state, not another loop's.
                 kernel=before[static_cast<unsigned>(source)];
                 kernel.configure(next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1]);
-                kernel.setTargets(next.value[0],next.value[1]);
+                kernel.setTargets(next.values[track][0],next.values[track][1]);
             }else{
                 // New or replaced instance: prepared coefficients, no inherited
                 // ramp or history from the effect that used to own this letter.
                 kernel=afx::StereoGainKernel{};kernel.prepare(rate);
                 kernel.configure(next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1]);
-                kernel.setTargets(next.value[0],next.value[1]);kernel.reset();
+                kernel.setTargets(next.values[track][0],next.values[track][1]);kernel.reset();
             }
         }
     }
@@ -1068,9 +1075,10 @@ bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept { 
     ++afxRevision;
     return true;
 }
-afx::ValueApply LoopBank::setAfxDspValues(char letter,std::uint32_t instance,
+afx::ValueApply LoopBank::setAfxDspValues(unsigned track,char letter,std::uint32_t instance,
                                            const std::array<float,afx::parameterCapacity>& values,
                                            bool enabled) noexcept {
+    if(track!=afx::allTracks&&track>=trackCount)return afx::ValueApply::staleIdentity;
     const int slot=afxSlot(letter);
     if(slot<0)return afx::ValueApply::staleIdentity;
     auto& effect=afxEffects[static_cast<unsigned>(slot)];
@@ -1083,10 +1091,19 @@ afx::ValueApply LoopBank::setAfxDspValues(char letter,std::uint32_t instance,
             return afx::ValueApply::invalidValue;
     }
     // Per-track kernels keep their own ramp; the target changes on this sample,
-    // and the next processed sample advances the first ramp step.
-    for(auto& row:*afxKernels)row[static_cast<unsigned>(slot)].setTargets(values[0],values[1]);
-    effect.value=values;
-    effect.enabled=enabled;
+    // and the next processed sample advances the first ramp step. The legacy
+    // unscoped edit writes every track's own state, never a shared scalar.
+    if(track==afx::allTracks){
+        for(unsigned t=0;t<trackCount;++t){
+            (*afxKernels)[t][static_cast<unsigned>(slot)].setTargets(values[0],values[1]);
+            effect.values[t]=values;
+            effect.enabled[t]=enabled;
+        }
+    }else{
+        (*afxKernels)[track][static_cast<unsigned>(slot)].setTargets(values[0],values[1]);
+        effect.values[track]=values;
+        effect.enabled[track]=enabled;
+    }
     ++afxValueRevision;
     return afx::ValueApply::ready;
 }
@@ -1348,7 +1365,7 @@ bool LoopBank::copyWaveform(std::uint32_t id,std::uint64_t expected,std::array<f
 std::array<LoopView,LoopBank::trackCount> LoopBank::view() const noexcept {
     std::array<LoopView,trackCount> views{};
     for(std::uint32_t i=0;i<trackCount;++i){views[i]=tracks[i].info;views[i].waveformId=tracks[i].clip?tracks[i].clip->waveformId:0;views[i].solo=soloTrack==static_cast<int>(i);views[i].effectiveRate=static_cast<float>(tracks[i].phaseRate);
-        views[i].clearEpoch=tracks[i].clearEpoch;views[i].sourceRevision=tracks[i].sourceRevision;views[i].fxScalarSerial=fxSerials[i];views[i].scheduledFrame=tracks[i].startAt?tracks[i].startAt:tracks[i].endAt;
+        views[i].clearEpoch=tracks[i].clearEpoch;views[i].sourceRevision=tracks[i].sourceRevision;views[i].afxEpoch=tracks[i].afxEpoch;views[i].fxScalarSerial=fxSerials[i];views[i].scheduledFrame=tracks[i].startAt?tracks[i].startAt:tracks[i].endAt;
         const auto& t=tracks[i];auto& v=views[i];v.queuedSourceReady=hasPreparedQueuedSource(t);
         v.delayTransitioning=delayStorage->view(i).transitioning;
         v.reverbTransitioning=reverbStorage->view(i).transitioning;

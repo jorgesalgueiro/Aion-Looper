@@ -60,11 +60,15 @@ bool insideBackend(const AudioEffect& effect) noexcept {
     if (effect.parameterCount != StereoGainKernel::parameterCount) return false;
     for (unsigned i = 0; i < StereoGainKernel::parameterCount; ++i) {
         const auto& domain = stereoGainDomains[i];
-        const float low = effect.minimum[i], high = effect.maximum[i], value = effect.value[i];
-        if (!finite(low) || !finite(high) || !finite(value)) return false;
+        const float low = effect.minimum[i], high = effect.maximum[i];
+        if (!finite(low) || !finite(high)) return false;
         if (!(low < high)) return false;
         if (low < domain.minimum || high > domain.maximum) return false;
-        if (value < low || value > high) return false;
+        for (unsigned track = 0; track < trackCapacity; ++track) {
+            const float value = effect.values[track][i];
+            if (!finite(value)) return false;
+            if (value < low || value > high) return false;
+        }
     }
     return true;
 }
@@ -118,7 +122,12 @@ Resolution resolveEffect(const EffectCandidate& candidate, char letter, bool ena
     assignText(effect.displayName, candidate.name);
     assignText(effect.color, candidate.color);
     effect.letter = letter;
-    effect.enabled = enabled;
+    // Every accepted effect starts at the file's own default, one independent
+    // state per track. The importer may request the original disabled default.
+    for (auto& track : effect.tracks) {
+        track.enabled = enabled;
+        track.values.fill(0.0f);
+    }
     if (candidate.id.empty() || candidate.id.size() > nameBytes)
         report(resolution, DescriptorStatus::identityTooLong,
                "effect identity must be 1.." + std::to_string(nameBytes) + " bytes");
@@ -211,7 +220,7 @@ Resolution resolveEffect(const EffectCandidate& candidate, char letter, bool ena
         } else {
             spec.step = std::min(domain.step, spec.maximum - spec.minimum);
         }
-        effect.values[index] = spec.defaultValue;
+        for (auto& track : effect.tracks) track.values[index] = spec.defaultValue;
     }
     effect.parameterCount = static_cast<std::uint8_t>(StereoGainKernel::parameterCount);
     if (!validEffectSpec(effect))
@@ -232,12 +241,14 @@ bool validEffectSpec(const EffectSpec& effect) noexcept {
     audio.letter = effect.letter;
     audio.backend = effect.backend;
     audio.instance = effect.instance;
-    audio.enabled = effect.enabled;
     audio.parameterCount = effect.parameterCount;
     for (unsigned i = 0; i < parameterCapacity; ++i) {
         audio.minimum[i] = effect.parameters[i].minimum;
         audio.maximum[i] = effect.parameters[i].maximum;
-        audio.value[i] = effect.values[i];
+    }
+    for (unsigned track = 0; track < trackCapacity; ++track) {
+        audio.values[track] = effect.tracks[track].values;
+        audio.enabled[track] = effect.tracks[track].enabled;
     }
     if (effect.version != backendVersion(effect.backend)) return false;
     if (effect.instance == 0) return false;
@@ -278,12 +289,14 @@ RegistrySnapshot snapshotOf(const std::array<EffectSpec, effectCapacity>& effect
         audio.letter = spec.letter;
         audio.backend = spec.backend;
         audio.instance = spec.instance;
-        audio.enabled = spec.enabled;
         audio.parameterCount = spec.parameterCount;
         for (unsigned p = 0; p < parameterCapacity; ++p) {
             audio.minimum[p] = spec.parameters[p].minimum;
             audio.maximum[p] = spec.parameters[p].maximum;
-            audio.value[p] = spec.values[p];
+        }
+        for (unsigned track = 0; track < trackCapacity; ++track) {
+            audio.values[track] = spec.tracks[track].values;
+            audio.enabled[track] = spec.tracks[track].enabled;
         }
         snapshot.letterMask |= letterBit(spec.letter);
     }

@@ -27,6 +27,11 @@ inline constexpr std::uint32_t stereoGainBackendVersion = 1;
 // a backend id compiles a new kernel and leaves this list untouched.
 inline constexpr unsigned effectCapacity = 8;
 inline constexpr unsigned parameterCapacity = 2;
+// D2: every accepted effect owns one value/enable state per loop track. This is
+// the same 20-track bank the rest of the product uses; LoopBank asserts the two
+// constants stay equal instead of silently writing a partial track set.
+inline constexpr unsigned trackCapacity = 20;
+inline constexpr std::uint8_t allTracks = 0xFF; // legacy unscoped edits
 inline constexpr std::size_t nameBytes = 64;
 inline constexpr std::size_t labelBytes = 64;
 
@@ -72,10 +77,20 @@ struct ParameterSpec {
 
 // Prepared, message-thread-owned description of one imported effect. The chain
 // letter is routing, `id` is identity, `displayName` is presentation; a rename
-// replaces the same identity instead of creating a second effect.
+// replaces the same identity instead of creating a second effect. Values and the
+// enable state are per loop track (D2); a legacy unscoped edit writes every
+// track, exactly like the pre-D2 session-wide value.
+struct TrackState {
+    std::array<float, parameterCapacity> values{};
+    bool enabled = true;
+    bool operator==(const TrackState&) const noexcept = default;
+};
 struct EffectSpec {
     std::array<char, nameBytes + 1> id{};
     std::array<char, nameBytes + 1> displayName{};
+    // File-supplied presentation color. Opaque bounded text: the UI may only use
+    // a strictly validated #hex subset as CSS, and state round-trips the rest
+    // without executing or discarding it.
     std::array<char, nameBytes + 1> color{};
     char letter = 0;
     Backend backend = Backend::none;
@@ -83,11 +98,11 @@ struct EffectSpec {
     // Bumped whenever the imported identity/schema changes, so audio can tell a
     // replacement (which resets a kernel) from a value edit (which ramps).
     std::uint32_t instance = 1;
-    bool enabled = true;
     std::uint8_t parameterCount = 0;
     std::array<ParameterSpec, parameterCapacity> parameters{};
-    // Current control values in backend canonical order (gain, pan).
-    std::array<float, parameterCapacity> values{};
+    // Current control values in backend canonical order (gain, pan), one state
+    // per track. TrackState is kept small so the whole spec stays a bounded POD.
+    std::array<TrackState, trackCapacity> tracks{};
 };
 
 struct Resolution {
@@ -106,17 +121,19 @@ bool validEffectSpec(const EffectSpec&) noexcept;
 bool sameIdentity(const EffectSpec&, const EffectSpec&) noexcept;
 
 // Compact audio-visible registry. No strings and no allocation: an SPSC request
-// queue copy and the LoopBank install path only need fixed values.
+// queue copy and the LoopBank install path only need fixed values. Every effect
+// carries one value/enable slot per track; `track` on an edit selects one exact
+// target or the documented legacy all-track broadcast.
 struct AudioEffect {
     bool active = false;
     char letter = 0;
     Backend backend = Backend::none;
     std::uint32_t instance = 0;
-    bool enabled = true;
     std::uint8_t parameterCount = 0;
     std::array<float, parameterCapacity> minimum{};
     std::array<float, parameterCapacity> maximum{};
-    std::array<float, parameterCapacity> value{};
+    std::array<std::array<float, parameterCapacity>, trackCapacity> values{};
+    std::array<bool, trackCapacity> enabled{};
 };
 struct RegistrySnapshot {
     std::uint8_t count = 0;

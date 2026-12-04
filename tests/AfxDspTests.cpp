@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+﻿// SPDX-License-Identifier: AGPL-3.0-only
 // AFX D1 native contracts: file-defined descriptor -> compiled kernel -> audio,
 // plus the bounded Engine registry transaction and the message-thread owner.
 //
@@ -156,9 +156,26 @@ struct OracleGain {
     }
 };
 afx::EffectSpec withValues(afx::EffectSpec spec, float gain, float pan, bool enabled = true) {
-    spec.values = {gain, pan};
-    spec.enabled = enabled;
+    for (auto& track : spec.tracks) {
+        track.values = {gain, pan};
+        track.enabled = enabled;
+    }
     return spec;
+}
+// Per-track edit helper: only the named loop's state changes.
+afx::EffectSpec withTrackValues(afx::EffectSpec spec, unsigned track, float gain, float pan, bool enabled = true) {
+    if (track < afx::trackCapacity) {
+        spec.tracks[track].values = {gain, pan};
+        spec.tracks[track].enabled = enabled;
+    }
+    return spec;
+}
+// A prepared spec and the audio-owned effect are two representations of the same
+// per-track state; this compares exactly the value slots they share.
+bool sameValues(const afx::EffectSpec& spec, const afx::AudioEffect& audio) {
+    for (unsigned track = 0; track < afx::trackCapacity; ++track)
+        if (spec.tracks[track].values != audio.values[track]) return false;
+    return true;
 }
 
 // --------------------------------------------------------------- kernel  ----
@@ -283,7 +300,7 @@ void descriptorContract() {
     check(afx::textOf(resolution.effect.parameters[0].name) == "gain" &&
               afx::textOf(resolution.effect.parameters[1].name) == "pan",
           "controls are stored in backend canonical order");
-    check(resolution.effect.values[0] == 2.0f && resolution.effect.values[1] == 0.0f,
+    check(resolution.effect.tracks[0].values[0] == 2.0f && resolution.effect.tracks[0].values[1] == 0.0f,
           "values start at the file defaults");
     check(afx::textOf(resolution.effect.parameters[0].label) == "gain" && !resolution.effect.parameters[0].fileLabel,
           "absent label falls back to the control name");
@@ -306,7 +323,7 @@ void descriptorContract() {
     const auto duplicate = afx::snapshotOf(duplicated, 2, 1);
     check(!afx::validSnapshot(duplicate), "duplicate letters are rejected");
     auto outOfRange = snapshot;
-    outOfRange.effects[0].value[0] = 3.0f;
+    outOfRange.effects[0].values[0][0] = 3.0f;
     check(!afx::validSnapshot(outOfRange), "values outside the declared range are rejected");
     auto badMask = snapshot;
     badMask.letterMask = 0;
@@ -440,7 +457,7 @@ void smoothingContract(double rate) {
     check(!wet.bank->setAfxRegistry(broken), "invalid replacement rejected");
     const auto after = wet.bank->inspectAfx();
     check(after.revision == before.revision && after.count == before.count, "rejected replacement keeps revision");
-    check(after.effects[0].value == before.effects[0].value, "rejected replacement keeps values");
+    check(after.effects[0].values == before.effects[0].values, "rejected replacement keeps values");
 }
 
 // --------------------------------------------------------------- Engine  ----
@@ -606,7 +623,7 @@ void engineCommandPath(unsigned block) {
     wet.pump();
     const auto afterPanic = wet.engine->inspectAfxAudioThread();
     check(afterPanic.count == beforePanic.count && afterPanic.revision == beforePanic.revision &&
-              afterPanic.effects[0].value == beforePanic.effects[0].value,
+              afterPanic.effects[0].values == beforePanic.effects[0].values,
           "panic preserves the file-defined registry and its values");
     check(wet.engine->enqueueLoop({LoopAction::clearAll, 0, 21, wet.engine->generation()}), "DEL ALL admitted");
     dry.pump();
@@ -628,7 +645,7 @@ void engineCommandPath(unsigned block) {
     check(wet.engine->popAfxInstallResult(cancelledResult), "cancelled install receipt");
     check(cancelledResult.status == AfxInstallStatus::cancelled, "cancellation is reported, not applied");
     const auto after = wet.engine->inspectAfxAudioThread();
-    check(after.revision == before.revision && after.effects[0].value == before.effects[0].value,
+    check(after.revision == before.revision && after.effects[0].values == before.effects[0].values,
           "cancelled install leaves the audible registry intact");
     // Stale generation and malformed payloads are refused before the queue.
     AfxInstallRequest stale = cancelled;
@@ -750,8 +767,8 @@ static void runScheduledPlan(double rate, unsigned block, const std::vector<Plan
     }
     const auto inspection = wet.engine->inspectAfxAudioThread();
     check(inspection.valueRevision == plan.size(), "audio value revision counts accepted edits");
-    check(std::abs(inspection.effects[0].value[0] - plan.back().gain) <= 1e-6f &&
-              std::abs(inspection.effects[0].value[1] - plan.back().pan) <= 1e-6f,
+    check(std::abs(inspection.effects[0].values[0][0] - plan.back().gain) <= 1e-6f &&
+              std::abs(inspection.effects[0].values[0][1] - plan.back().pan) <= 1e-6f,
           "audio owner holds the last accepted value");
 }
 void scheduledOffsetsContract(double rate) {
@@ -940,7 +957,7 @@ void scheduledRejectionContract(unsigned block) {
         check(wet.engine->popAfxValueResult(result) && result.status == AfxValueStatus::pastDeadline,
               "a past-due edit is rejected, never applied late");
     }
-    check(wet.engine->inspectAfxAudioThread().effects[0].value[0] == 1.0f, "past-due edit leaves the value");
+    check(wet.engine->inspectAfxAudioThread().effects[0].values[0][0] == 1.0f, "past-due edit leaves the value");
     // Invalid values and cancellation are serviced against the current instance;
     // cancellation is applied after the invalid edit has been serviced so each
     // rejection path is observed independently.
@@ -969,7 +986,7 @@ void scheduledRejectionContract(unsigned block) {
                   result.status == AfxValueStatus::cancelled,
               "a cancelled edit is rejected before it can publish");
     }
-    check(wet.engine->inspectAfxAudioThread().effects[0].value[0] == 1.0f, "refused edits leave the value");
+    check(wet.engine->inspectAfxAudioThread().effects[0].values[0][0] == 1.0f, "refused edits leave the value");
     // A stale instance: schedule ahead, then replace the effect (schema change
     // bumps the instance) before the edit is due.
     const auto staleFrame = wet.latest.frame + block;
@@ -1145,7 +1162,7 @@ void ownerScheduledEditContract() {
     pump(); // Make the future edit the audio-owned peeked head.
     owner.cancel();
     pump(); owner.service();
-    check(!owner.pendingValues() && owner.find("Gain")->values[0] == 0.9f,
+    check(!owner.pendingValues() && owner.find("Gain")->tracks[0].values[0] == 0.9f,
           "shared cancellation retires a future value edit on the next callback");
     check(owner.scheduleValues("Gain", {0.9f, 0.1f}, true, latest.frame).status == AfxEditStatus::queued,
           "a fresh earlier edit is admitted after cancelling a future edit");
@@ -1162,7 +1179,7 @@ void ownerScheduledEditContract() {
     owner.service();
     check(!owner.pendingValues() && owner.lastValueAudioStatus() == AfxValueStatus::cancelled,
           "an early-cancelled scheduled edit reports cancelled");
-    check(owner.find("Gain")->values[0] == 0.9f, "an early-cancelled edit leaves the committed value");
+    check(owner.find("Gain")->tracks[0].values[0] == 0.9f, "an early-cancelled edit leaves the committed value");
     // Late ready receipt: the value was already applied, so cancellation must
     // still reconcile the audible fact.
     check(owner.scheduleValues("Gain", {0.6f, 0.2f}, true, baseFrame()).status == AfxEditStatus::queued,
@@ -1170,9 +1187,9 @@ void ownerScheduledEditContract() {
     pump();
     owner.cancelValues();
     owner.service();
-    check(owner.find("Gain")->values[0] == 0.6f && owner.find("Gain")->values[1] == 0.2f,
+    check(owner.find("Gain")->tracks[0].values[0] == 0.6f && owner.find("Gain")->tracks[0].values[1] == 0.2f,
           "a late ready receipt still commits the audible value");
-    check(engine->inspectAfxAudioThread().effects[0].value[0] == owner.find("Gain")->values[0],
+    check(engine->inspectAfxAudioThread().effects[0].values[0][0] == owner.find("Gain")->tracks[0].values[0],
           "owner and audio agree after the late receipt");
     // Reconfigure with an unread ready result: the value survives prepare.
     check(owner.scheduleValues("Gain", {0.7f, 0.3f}, true, baseFrame()).status == AfxEditStatus::queued,
@@ -1181,7 +1198,7 @@ void ownerScheduledEditContract() {
     engine->prepare(48000, 16384);
     check(engine->enqueue({0, 1.0f}), "scheduled owner gain after reconfigure");
     owner.service();
-    check(owner.find("Gain")->values[0] == 0.7f, "a reconfigure reconciles an already applied value");
+    check(owner.find("Gain")->tracks[0].values[0] == 0.7f, "a reconfigure reconciles an already applied value");
     // Reconfigure without a serviced result: unprocessed work is not republished.
     pump();
     check(owner.scheduleValues("Gain", {0.2f, 0.4f}, true, latest.frame + 32).status == AfxEditStatus::queued,
@@ -1190,7 +1207,7 @@ void ownerScheduledEditContract() {
     check(engine->enqueue({0, 1.0f}), "scheduled owner gain after second reconfigure");
     owner.service();
     check(!owner.pendingValues(), "a reconfigure retires unprocessed work");
-    check(owner.find("Gain")->values[0] == 0.7f, "unprocessed work is not republished");
+    check(owner.find("Gain")->tracks[0].values[0] == 0.7f, "unprocessed work is not republished");
     // Repeated sequential edits: each receipt commits its own values.
     for (const float gain : {0.8f, 0.3f}) {
         pump();
@@ -1198,7 +1215,7 @@ void ownerScheduledEditContract() {
               "repeated scheduled edit queued");
         pump();
         owner.service();
-        check(owner.find("Gain")->values[0] == gain, "repeated edits commit in order");
+        check(owner.find("Gain")->tracks[0].values[0] == gain, "repeated edits commit in order");
     }
     // Track clear/panic: the registry and its values are session state and a
     // scheduled edit still applies to it; the clear keeps the session silent.
@@ -1208,9 +1225,9 @@ void ownerScheduledEditContract() {
     check(engine->enqueueLoop({LoopAction::clearAll, 0, 30, engine->generation()}), "clear all admitted");
     pump();
     owner.service();
-    check(owner.find("Gain")->values[0] == 0.45f, "an edit scheduled across a clear still applies");
+    check(owner.find("Gain")->tracks[0].values[0] == 0.45f, "an edit scheduled across a clear still applies");
     check(engine->inspectAfxAudioThread().count == 1, "clear does not unregister the effect");
-    check(engine->inspectAfxAudioThread().effects[0].value[0] == 0.45f, "audio holds the value across the clear");
+    check(engine->inspectAfxAudioThread().effects[0].values[0][0] == 0.45f, "audio holds the value across the clear");
 }
 
 // ---------------------------------------------------------------- owner  ----
@@ -1249,8 +1266,8 @@ void mixedPreparationFailureContract(unsigned block) {
     std::copy(rig.left.begin(), rig.left.begin() + block, baselineLeft.begin());
     std::copy(rig.right.begin(), rig.right.begin() + block, baselineRight.begin());
     const auto before = rig.engine->inspectAfxAudioThread();
-    const auto firstValues = owner.find("Gain")->values;
-    const auto secondValues = owner.find("Other")->values;
+    const auto firstValues = owner.find("Gain")->tracks;
+    const auto secondValues = owner.find("Other")->tracks;
     const auto firstInstance = owner.find("Gain")->instance;
     // One bundle member is incomplete, so the whole bundle must be refused.
     const std::string bundle = "{\"type\":\"ascii_looper_bundle\",\"customEffects\":{\"a\":" +
@@ -1261,13 +1278,13 @@ void mixedPreparationFailureContract(unsigned block) {
     owner.service();
     check(!owner.pending() && owner.count() == 2, "the previous complete registry survives");
     check(owner.find("Second") == nullptr, "no member of the rejected bundle is published");
-    check(owner.find("Gain")->values == firstValues && owner.find("Other")->values == secondValues,
+    check(owner.find("Gain")->tracks == firstValues && owner.find("Other")->tracks == secondValues,
           "the previous values survive");
     check(owner.find("Gain")->instance == firstInstance, "the previous identity survives");
     const auto after = rig.engine->inspectAfxAudioThread();
     check(after.count == before.count && after.revision == before.revision &&
-              after.effects[0].value == before.effects[0].value &&
-              after.effects[1].value == before.effects[1].value,
+              after.effects[0].values == before.effects[0].values &&
+              after.effects[1].values == before.effects[1].values,
           "the previous audible registry survives");
     check(rig.latest.tracks[0].signalChain.text() == "QEI", "the previous routing survives");
     // One clip length later the same phase renders the same PCM: the rejected
@@ -1317,14 +1334,14 @@ void ownerContract() {
     pump();
     owner.cancel();
     owner.service();
-    check(owner.find("Gain")->values == engine->inspectAfxAudioThread().effects[0].value,
+    check(sameValues(*owner.find("Gain"),engine->inspectAfxAudioThread().effects[0]),
           "late cancellation retains the committed audio receipt");
     check(owner.setValues("Gain", {0.8f, 0.2f}, true).status == AfxEditStatus::queued,
           "early-cancel edit queued");
     owner.cancel();
     pump();
     owner.service();
-    check(!owner.pending() && owner.find("Gain")->values == engine->inspectAfxAudioThread().effects[0].value,
+    check(!owner.pending() && sameValues(*owner.find("Gain"),engine->inspectAfxAudioThread().effects[0]),
           "early cancellation drains its terminal receipt without divergence");
     const auto bundled = "{\"type\":\"ascii_looper_bundle\",\"customEffects\":{\"x\":"+
         stereoGainDocument("Library Member", "I")+"},\"fxChainPresets\":{\"Custom\":\"EI\"}}";
@@ -1337,7 +1354,7 @@ void ownerContract() {
     const auto edited = owner.setValues("Gain", {1.4f, 0.25f}, true);
     check(edited.status == AfxEditStatus::queued, "value edit queued");
     settle(owner);
-    check(owner.find("Gain")->values[0] == 1.4f && owner.find("Gain")->values[1] == 0.25f, "value edit commits");
+    check(owner.find("Gain")->tracks[0].values[0] == 1.4f && owner.find("Gain")->tracks[0].values[1] == 0.25f, "value edit commits");
     check(owner.find("Gain")->instance == instanceBefore, "value edits do not restart the native instance");
     check(owner.setValues("Gain", {9.0f, 0.0f}, true).status == AfxEditStatus::invalid,
           "out-of-range value refused off audio");
@@ -1345,7 +1362,7 @@ void ownerContract() {
     // A broken document cannot disturb the committed registry.
     const auto broken = owner.import(document("Gain", "E", {parameter("gain", 1, 0, 3), parameter("pan", 0, -1, 1)}));
     check(broken.status == AfxEditStatus::unsupported, "incompatible schema refused during preparation");
-    check(owner.find("Gain")->values[0] == 1.4f, "failed preparation keeps the committed values");
+    check(owner.find("Gain")->tracks[0].values[0] == 1.4f, "failed preparation keeps the committed values");
     check(engine->inspectAfxAudioThread().count == 1, "failed preparation keeps the audible registry");
     // A second effect with a conflicting requested letter asks for a decision.
     const auto conflict = owner.import(stereoGainDocument("Other", "E"));
@@ -1377,7 +1394,7 @@ void ownerContract() {
     check(replacement.status == AfxEditStatus::queued, "replacement of an existing identity is queued");
     settle(owner);
     check(owner.find("Gain")->letter == originalLetter, "replacement preserves the routing letter");
-    check(owner.find("Gain")->values[0] == 0.2f, "replacement publishes its values");
+    check(owner.find("Gain")->tracks[0].values[0] == 0.2f, "replacement publishes its values");
     // Host reconfigure before the receipt: intent survives into the new generation.
     const auto reconfigured = owner.import(stereoGainDocument("Gain", "E", 1.1, 0.0, 2.0, 0.1, -1.0, 1.0));
     check(reconfigured.status == AfxEditStatus::queued, "pending edit queued");
@@ -1388,7 +1405,7 @@ void ownerContract() {
         pump();
         owner.service();
     }
-    check(owner.find("Gain")->values[0] == 1.1f, "a reconfigure republishes the accepted intent");
+    check(owner.find("Gain")->tracks[0].values[0] == 1.1f, "a reconfigure republishes the accepted intent");
     check(engine->inspectAfxAudioThread().count == afx::effectCapacity, "audio registry follows the republished intent");
     check(owner.setValues("Gain", {0.4f, 0.15f}, true).status == AfxEditStatus::queued,
           "edit before completed-receipt reconfigure queued");
@@ -1396,7 +1413,7 @@ void ownerContract() {
     engine->prepare(48000, 16384);
     owner.cancel();
     owner.service();
-    check(owner.find("Gain")->values == engine->inspectAfxAudioThread().effects[0].value,
+    check(sameValues(*owner.find("Gain"),engine->inspectAfxAudioThread().effects[0]),
           "reconfigure preserves a completed receipt even when cancellation follows");
     const auto oomDocument = stereoGainDocument("Gain", "E", 0.9, 0.0, 2.0, 0.1, -1.0, 1.0);
     bool recovered = false;
@@ -1412,12 +1429,12 @@ void ownerContract() {
         if (result.status == AfxEditStatus::queued) { settle(owner); recovered = true; break; }
         check(result.status == AfxEditStatus::invalid && result.detail == "out_of_memory",
               "forced preparation failure reports OOM");
-        check(!owner.pending() && owner.find("Gain")->values[0] == 0.4f &&
-                  engine->inspectAfxAudioThread().effects[0].value[0] == 0.4f,
+        check(!owner.pending() && owner.find("Gain")->tracks[0].values[0] == 0.4f &&
+                  engine->inspectAfxAudioThread().effects[0].values[0][0] == 0.4f,
               "each failed preparation preserves complete audible and committed state");
         ++failed;
     }
-    check(recovered && failed > 10 && owner.find("Gain")->values[0] == 0.9f,
+    check(recovered && failed > 10 && owner.find("Gain")->tracks[0].values[0] == 0.9f,
           "exhaustive import allocation failure sweep recovers with a fresh transaction");
     std::array<afx::EffectSpec, afx::effectCapacity> named{};
     for (unsigned i = 0; i < owner.count(); ++i) named[i] = *owner.at(i);
@@ -1438,7 +1455,237 @@ void ownerContract() {
     check(!threw && scheduled.status == AfxEditStatus::queued && owner.pendingValues(),
           "scheduled identity ownership is established without an allocation after publication");
     pump(); owner.service();
-    check(owner.find(longId)->values[0] == 0.8f, "long identity scheduled edit reconciles its receipt");
+    check(owner.find(longId)->tracks[0].values[0] == 0.8f, "long identity scheduled edit reconciles its receipt");
+}
+
+// -------------------------------------------------------------- per track  ----
+// D2 acceptance: two real loop tracks carry independent values, enable state and
+// audible PCM. Editing, disabling or clearing one leaves the other's values,
+// routing and rendered samples unchanged.
+void perTrackContract(double rate, unsigned block) {
+    EngineRig dry(rate, block), wet(rate, block);
+    // Both rigs must advance by the same number of samples: recording is driven
+    // in lockstep so every later comparison plays at a common absolute clock.
+    const auto recordBoth = [&](unsigned track, std::uint32_t request) {
+        check(dry.engine->enqueueLoop({LoopAction::record, track, request, dry.engine->generation()}),
+              "dry per-track record admitted");
+        check(wet.engine->enqueueLoop({LoopAction::record, track, request, wet.engine->generation()}),
+              "wet per-track record admitted");
+        for (unsigned n = 0; n < 4096; n += block) {
+            dry.pump(true);
+            wet.pump(true);
+        }
+        check(dry.engine->enqueueLoop({LoopAction::finish, track, request + 1, dry.engine->generation()}),
+              "dry per-track finish admitted");
+        check(wet.engine->enqueueLoop({LoopAction::finish, track, request + 1, wet.engine->generation()}),
+              "wet per-track finish admitted");
+        for (unsigned n = 0; n < 8000; ++n) {
+            dry.pump();
+            wet.pump();
+            if (dry.latest.tracks[track].state == LoopState::stopped &&
+                wet.latest.tracks[track].state == LoopState::stopped) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        check(dry.latest.tracks[track].state == LoopState::stopped &&
+                  wet.latest.tracks[track].state == LoopState::stopped,
+              "per-track capture finalizes on both rigs");
+    };
+    recordBoth(0, 1);
+    recordBoth(19, 3);
+    auto spec = specFrom(stereoGainDocument("Gain", "E", 1.0, 0.0, 2.0, 0.0, -1.0, 1.0));
+    spec = withTrackValues(spec, 0, 1.6f, 0.5f);
+    spec = withTrackValues(spec, 19, 0.45f, -0.6f);
+    installDuringWet(dry, wet, snapshotOf({spec}), 21);
+    wet.engine->admitAfxLetters(afx::letterBit('E'));
+    const auto route = [](EngineRig& rig, unsigned track, const char* text, std::uint32_t request,
+                          std::uint32_t mask) {
+        LoopCommand command{LoopAction::signalChain, track, request, rig.engine->generation()};
+        command.signalChain = normalizedSignalChain(text, mask);
+        command.chainClearEpoch = rig.latest.tracks[track].clearEpoch;
+        check(rig.engine->enqueueLoop(command), std::string("per-track chain admitted: ") + text);
+    };
+    route(dry, 0, "Q", 30, 0);
+    route(wet, 0, "QE", 30, afx::letterBit('E'));
+    route(dry, 19, "Q", 31, 0);
+    route(wet, 19, "QE", 31, afx::letterBit('E'));
+    dry.pump();
+    wet.pump();
+    // ZigZ routing keeps each loop stereo: the AFX comparison needs the two
+    // channels the effect actually processed, not the manual mono pan downmix.
+    const auto enableStereo = [](EngineRig& rig, unsigned track) {
+        LoopCommand command{LoopAction::zigZ, track, 20 + track, rig.engine->generation()};
+        command.zigZ.enabled = true;
+        command.zigZMask = 0xf;
+        command.zigZCheckEpoch = true;
+        command.zigZClearEpoch = rig.latest.tracks[track].clearEpoch;
+        check(rig.engine->enqueueLoop(command), "per-track stereo routing admitted");
+    };
+    enableStereo(dry, 0);
+    enableStereo(dry, 19);
+    enableStereo(wet, 0);
+    enableStereo(wet, 19);
+    dry.pump();
+    wet.pump();
+    const auto play = [](EngineRig& rig, unsigned track, std::uint32_t request) {
+        check(rig.engine->enqueueLoop({LoopAction::play, track, request, rig.engine->generation()}),
+              "per-track play admitted");
+    };
+    play(dry, 0, 40);
+    play(dry, 19, 41);
+    play(wet, 0, 40);
+    play(wet, 19, 41);
+    dry.pump();
+    wet.pump();
+    // Settle output gain, source fade and the ZigZ route ramp before comparing.
+    for (unsigned n = 0; n < 20 * block; ++n) { dry.pump(); wet.pump(); }
+    const auto solo = [](EngineRig& rig, unsigned track) {
+        check(rig.engine->enqueueLoop({LoopAction::solo, track, 50 + track, rig.engine->generation()}),
+              "per-track solo admitted");
+    };
+    const auto settleSolo = [&](unsigned track) {
+        // solo is an exclusive toggle of the same track; ensure idempotence so a
+        // repeated selection never accidentally makes both tracks audible. The
+        // excluded track's gain fades over a bounded ramp, so let it finish.
+        if (!dry.latest.tracks[track].solo) solo(dry, track);
+        if (!wet.latest.tracks[track].solo) solo(wet, track);
+        for (unsigned n = 0; n < 20 * block; ++n) { dry.pump(); wet.pump(); }
+    };
+    OracleGain oracle0, oracle19;
+    oracle0.prepare(rate);
+    oracle0.configure(0, 2, -1, 1);
+    oracle0.setTargets(1.6f, 0.5f);
+    oracle0.reset();
+    oracle19.prepare(rate);
+    oracle19.configure(0, 2, -1, 1);
+    oracle19.setTargets(0.45f, -0.6f);
+    oracle19.reset();
+    const auto compareSolo = [&](unsigned track, OracleGain& oracle, const char* why) {
+        settleSolo(track);
+        double error = 0, peak = 0;
+        for (unsigned n = 0; n < 6 * block; ++n) {
+            dry.pump();
+            wet.pump();
+            for (unsigned i = 0; i < block; ++i) {
+                float expectedLeft = dry.left[i], expectedRight = dry.right[i];
+                oracle.process(expectedLeft, expectedRight);
+                error = std::max({error, std::abs(double(wet.left[i]) - expectedLeft),
+                                  std::abs(double(wet.right[i]) - expectedRight)});
+                peak = std::max({peak, std::abs(double(wet.left[i])), std::abs(double(wet.right[i]))});
+            }
+        }
+        check(error <= 1e-6, why);
+        check(peak > 1e-4, "the per-track effect is audible, not a bypass");
+    };
+    compareSolo(0, oracle0, "track 0 follows its own file-defined values against the scalar oracle");
+    compareSolo(19, oracle19, "track 19 follows its own file-defined values against the scalar oracle");
+    // A scheduled edit on track 0 must not alter track 19's routing, values or PCM.
+    settleSolo(19);
+    const std::uint64_t editFrame = wet.engine->afxScheduleAnchor();
+    AfxValueEdit edit{};
+    edit.frame = editFrame;
+    edit.letter = 'E';
+    edit.instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+    edit.values = {0.5f, -0.2f};
+    edit.enabled = true;
+    edit.track = 0;
+    edit.requestId = 1001;
+    edit.generation = wet.engine->generation();
+    edit.transaction = 1001;
+    check(wet.engine->enqueueAfxValueEdit(edit), "per-track scheduled edit admitted");
+    {
+        double error = 0;
+        for (unsigned n = 0; n < 4 * block; ++n) {
+            dry.pump();
+            wet.pump();
+            for (unsigned i = 0; i < block; ++i) {
+                float expectedLeft = dry.left[i], expectedRight = dry.right[i];
+                oracle19.process(expectedLeft, expectedRight);
+                error = std::max({error, std::abs(double(wet.left[i]) - expectedLeft),
+                                  std::abs(double(wet.right[i]) - expectedRight)});
+            }
+        }
+        check(error <= 1e-6, "editing track 0 leaves track 19 on its own accepted values");
+    }
+    AfxValueResult editResult{};
+    check(wet.engine->popAfxValueResult(editResult) && editResult.status == AfxValueStatus::ready &&
+              editResult.frame == editFrame && editResult.track == 0,
+          "track 0 edit applies at its exact sample and names its target");
+    check(wet.engine->inspectAfxAudioThread().effects[0].values[0][0] == 0.5f &&
+              wet.engine->inspectAfxAudioThread().effects[0].values[19][0] == 0.45f,
+          "audio holds distinct per-track values after the edit");
+    // The edited track settles on its new file-defined values.
+    settleSolo(0);
+    {
+        OracleGain ramped;
+        ramped.prepare(rate);
+        ramped.configure(0, 2, -1, 1);
+        ramped.setTargets(0.5f, -0.2f);
+        ramped.reset();
+        double error = 0;
+        for (unsigned n = 0; n < 4 * block; ++n) {
+            dry.pump();
+            wet.pump();
+            for (unsigned i = 0; i < block; ++i) {
+                float expectedLeft = dry.left[i], expectedRight = dry.right[i];
+                ramped.process(expectedLeft, expectedRight);
+                error = std::max({error, std::abs(double(wet.left[i]) - expectedLeft),
+                                  std::abs(double(wet.right[i]) - expectedRight)});
+            }
+        }
+        check(error <= 1e-6, "the edited track settles on its new file-defined values");
+    }
+    // Disable only track 0: an exact bypass there, while track 19 is untouched.
+    AfxValueEdit disable{};
+    disable.frame = wet.engine->afxScheduleAnchor();
+    disable.letter = 'E';
+    disable.instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+    disable.values = {0.5f, -0.2f};
+    disable.enabled = false;
+    disable.track = 0;
+    disable.requestId = 1002;
+    disable.generation = wet.engine->generation();
+    disable.transaction = 1002;
+    check(wet.engine->enqueueAfxValueEdit(disable), "track 0 disable admitted");
+    settleSolo(0);
+    AfxValueResult disableResult{};
+    check(wet.engine->popAfxValueResult(disableResult) && disableResult.status == AfxValueStatus::ready,
+          "track 0 disable accepted");
+    {
+        double error = 0;
+        for (unsigned n = 0; n < 4 * block; ++n) {
+            dry.pump();
+            wet.pump();
+            for (unsigned i = 0; i < block; ++i)
+                error = std::max({error, std::abs(double(wet.left[i]) - dry.left[i]),
+                                  std::abs(double(wet.right[i]) - dry.right[i])});
+        }
+        check(error == 0.0, "a disabled per-track effect is an exact bit-identical bypass");
+    }
+    check(wet.engine->inspectAfxAudioThread().effects[0].values[19][0] == 0.45f &&
+              wet.engine->inspectAfxAudioThread().effects[0].enabled[19],
+          "disabling track 0 leaves track 19 enabled with its own value");
+    // DEL supersedes a queued take-scoped edit instead of letting it land late.
+    AfxValueEdit stale{};
+    stale.frame = wet.engine->afxScheduleAnchor() + 64;
+    stale.letter = 'E';
+    stale.instance = wet.engine->inspectAfxAudioThread().effects[0].instance;
+    stale.values = {0.9f, 0.1f};
+    stale.enabled = true;
+    stale.track = 19;
+    stale.requestId = 1003;
+    stale.generation = wet.engine->generation();
+    stale.transaction = 1003;
+    check(wet.engine->enqueueAfxValueEdit(stale), "future track 19 edit admitted");
+    check(wet.engine->enqueueLoop({LoopAction::clear, 19, 60, wet.engine->generation()}), "track 19 DEL admitted");
+    wet.pump();
+    dry.pump();
+    wet.pump();
+    AfxValueResult staleResult{};
+    check(wet.engine->popAfxValueResult(staleResult) &&
+              (staleResult.status == AfxValueStatus::staleTrack || staleResult.status == AfxValueStatus::cancelled),
+          "DEL retires the queued take-scoped edit");
+    check(wet.engine->inspectAfxAudioThread().effects[0].values[19][0] == 0.45f,
+          "the stale edit never rewrites the cleared track's value");
 }
 
 // -------------------------------------------------------------- sections  ---
@@ -1461,6 +1708,8 @@ int main(int argc, char** argv) {
     scheduledPartitionContract(48000.0);
     scheduledRejectionContract(static_cast<unsigned>(block));
     scheduledBypassContract(static_cast<unsigned>(block));
+    for (double rate : {44100.0, 48000.0, 96000.0})
+        perTrackContract(rate, static_cast<unsigned>(block));
     mixedPreparationFailureContract(static_cast<unsigned>(block));
     ownerScheduledEditContract();
     ownerContract();

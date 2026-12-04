@@ -13,7 +13,60 @@
  window.AionSignalChainUI=({current,enqueue,enqueuePreset,select})=>{
   const fields=[],groups=[],presetFields=[];
   const intent=new window.AionChainPresetIntent();
-  const keys={Q:'eq',C:'compressor',A:'arpDelay',T:'distortion',F:'fuzz',O:'overdrive',D:'delay',B:'reverb',V:'machineReverb',K:'dusk',Z:'zigZ',G:'griz',H:'harmony'};
+  const baseKeys={Q:'eq',C:'compressor',A:'arpDelay',T:'distortion',F:'fuzz',O:'overdrive',D:'delay',B:'reverb',V:'machineReverb',K:'dusk',Z:'zigZ',G:'griz',H:'harmony'};
+  // Chain letters come from the accepted registry: a registered file-defined
+  // effect is addressable exactly like a built-in one, without extending the
+  // built-in alphabet or hardcoding its letter here.
+  const keyMap=snapshot=>{
+   const keys={...baseKeys};
+   for(const effect of Array.isArray(snapshot?.afx)?snapshot.afx:[]){
+    if(effect&&typeof effect.letter==='string'&&effect.letter.length===1)keys[effect.letter]='afx-'+effect.letter.toLowerCase();
+   }
+   return keys;
+  };
+  const nodeKey=input=>input?input.dataset.effectKey||input.id.split('-').at(-1):'';
+  // One route toggle per accepted registry letter, generated from the snapshot
+  // (never a compiled list). The original loop card gets the same checkbox
+  // affordance as a built-in effect.
+  const ensureRegistrySpans=(container,track,prefix,snapshot)=>{
+   for(const effect of Array.isArray(snapshot?.afx)?snapshot.afx:[]){
+    if(!effect||typeof effect.letter!=='string'||effect.letter.length!==1)continue;
+    const letter=effect.letter,key='afx-'+letter.toLowerCase();
+    let span=[...container.children].find(node=>node.dataset?.afxLetter===letter);
+    if(!span){
+     span=document.createElement('span');
+     span.dataset.afxLetter=letter;
+     span.style.cssText='margin-right:8px;color:#4fd;white-space:nowrap';
+     const input=document.createElement('input');
+     input.type='checkbox';
+     input.id=`${prefix}-${track}-afx-${letter}`;
+     input.dataset.afxLetter=letter;
+     input.dataset.effectKey=key;
+     input.dataset.nativeControl='true';
+     input.title='File-defined effect route (.afx)';
+     const label=document.createElement('span');
+     label.style.cssText='cursor:pointer;text-decoration:underline';
+     label.textContent=String(effect.name).slice(0,8);
+     label.title=String(effect.name);
+     input.addEventListener('change',event=>{
+      event.stopPropagation();
+      const order=String(current()?.tracks[track]?.signalChain||'');
+      let next;
+      if(input.checked)next=order.includes(letter)?order:order+letter;
+      else next=order.split('').filter(code=>code!==letter).join('');
+      if(next)enqueue(track,next);
+     });
+     input.addEventListener('click',event=>{event.stopPropagation();select(track);});
+     span.append(input,label);
+     container.append(span);
+    }
+    const input=span.querySelector('input');
+    const order=String(snapshot.tracks[track].signalChain);
+    input.checked=order.includes(letter);
+    input.disabled=!snapshot.audioReady;
+    span.title=String(effect.name)+' ('+letter+')';
+   }
+  };
   return {
    presetStarted(choice){intent.start(choice,current());},
    presetSettled(choice){intent.settle(choice);},
@@ -25,10 +78,11 @@
      // Keep original toggle nodes/listeners across reorder/omission. Populate
      // absent codes once, before the EQ/C binders attach their shared controls.
      for(const node of template.querySelectorAll('*'))for(const attr of [...node.attributes])if(attr.name.startsWith('on'))node.removeAttribute(attr.name);
-     for(const key of Object.values(keys))if(!container.querySelector(`[id$="-${key}"]`)){
+     for(const key of Object.values(baseKeys))if(!container.querySelector(`[id$="-${key}"]`)){
       const input=template.querySelector(`[id$="-${key}"]`);input.disabled=true;input.title='Unavailable in this preview';container.append(input.parentElement);
      }
-     const nodes=new Map([...container.children].map(span=>[span.querySelector('input').id.split('-').at(-1),span]));
+     ensureRegistrySpans(container,track,prefix,current());
+     const nodes=new Map([...container.children].map(span=>[nodeKey(span.querySelector('input')),span]));
      groups.push({container,track,nodes,order:null});
     }
     const input=row.querySelector('[aria-label="Loop FX Chain"]');let toolbar=null;
@@ -47,22 +101,36 @@
    },
    update(){
     const snapshot=current();if(!snapshot)return;
+    const keys=keyMap(snapshot);
     for(let track=0;track<snapshot.tracks.length;++track)for(const prefix of ['loop','live-loop']){
      const container=document.getElementById(prefix+'-fx-container-'+track);if(!container||groups.some(g=>g.container===container))continue;
      const template=document.createElement('div');template.innerHTML=window.AionLoopEffectsMarkup(track,prefix);
      for(const node of template.querySelectorAll('*'))for(const attr of [...node.attributes])if(attr.name.startsWith('on'))node.removeAttribute(attr.name);
-     for(const key of Object.values(keys))if(!container.querySelector('[id$="-'+key+'"]')){const input=template.querySelector('[id$="-'+key+'"]');if(input){input.disabled=true;input.title='Unavailable in this preview';container.append(input.parentElement);}}
-     const nodes=new Map([...container.children].map(span=>{const input=span.querySelector('input');return [input?input.id.split('-').at(-1):'',span];}));
+     for(const key of Object.values(baseKeys))if(!container.querySelector('[id$="-'+key+'"]')){const input=template.querySelector('[id$="-'+key+'"]');if(input){input.disabled=true;input.title='Unavailable in this preview';container.append(input.parentElement);}}
+     ensureRegistrySpans(container,track,prefix,snapshot);
+     const nodes=new Map([...container.children].map(span=>[nodeKey(span.querySelector('input')),span]));
      groups.push({container,track,nodes,order:null});
     }
     for(let i=groups.length-1;i>=0;--i){
      const group=groups[i];if(!group.container.isConnected){groups.splice(i,1);continue;}
+     ensureRegistrySpans(group.container,group.track,group.container.id.startsWith('live-')?'live-loop':'loop',snapshot);
+     // Keep detached nodes in the map: an omitted built-in must be re-addable
+     // when the chain names it again, exactly like the original toggle grid.
+     for(const span of [...group.container.children]){const key=nodeKey(span.querySelector('input'));if(key)group.nodes.set(key,span);}
      const order=snapshot.tracks[group.track].signalChain;const wanted=['reverse',...[...order].map(code=>keys[code])];
-     const current=[...group.container.children].map(span=>{const input=span.querySelector('input');return input?input.id.split('-').at(-1):'';});
-     if(order===group.order&&current.length===wanted.length&&current.every((key,i)=>key===wanted[i]))continue;
-     for(const [key,node] of group.nodes)if(!wanted.includes(key))node.remove();
-     for(const key of wanted){const node=group.nodes.get(key);if(node)group.container.append(node);}
-     group.order=order;
+     // Registry toggles stay visible even when the effect is not yet routed, so
+     // the user can add a file-defined effect from the loop card. They sort after
+     // the built-in chain members and are never treated as omitted built-ins.
+     const current=[...group.container.children].map(span=>nodeKey(span.querySelector('input'))).filter(key=>wanted.includes(key));
+     if(!(order===group.order&&current.length===wanted.length&&current.every((key,i)=>key===wanted[i]))){
+      for(const [key,node] of group.nodes)if(!wanted.includes(key)&&!key.startsWith('afx-'))node.remove();
+      for(const key of wanted){const node=group.nodes.get(key);if(node)group.container.append(node);}
+      group.order=order;
+     }
+     for(const effect of Array.isArray(snapshot.afx)?snapshot.afx:[]){
+      if(!effect||typeof effect.letter!=='string')continue;
+      const node=group.nodes.get('afx-'+effect.letter.toLowerCase());if(node)group.container.append(node);
+     }
     }
     for(let i=fields.length-1;i>=0;--i){
      const field=fields[i],{input,track}=field;if(!input.isConnected){fields.splice(i,1);continue;}

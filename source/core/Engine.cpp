@@ -36,6 +36,8 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
          (void)afxResults->push(completed);
      else afxOutstandingRequest=0;}
     admittedAfxLetterMask.store(loops.afxLetterMaskValue(),std::memory_order_release);
+    for(unsigned track=0;track<LoopBank::trackCount;++track)
+        afxTrackEpochs[track].store(loops.afxEpochValue(track),std::memory_order_release);
     hasPendingLoop = false; lastRequestId = 0; rejected = false;
     transport={};
     callbackClock={};
@@ -314,6 +316,8 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     LoopTrackMask ready=0;for(unsigned id=0;id<LoopBank::trackCount;++id)if(loops.fullPresetReady(id))ready|=singleLoopTrack(id);loopFxReadyMask.store(ready,std::memory_order_release);
     callbackClock=thisCallback;callbackClock.endFrame=frame;
     afxScheduleFrame.store(frame,std::memory_order_release);
+    for(unsigned track=0;track<LoopBank::trackCount;++track)
+        afxTrackEpochs[track].store(loops.afxEpochValue(track),std::memory_order_release);
     (void) meters.push({frame, peak});
     const auto tracks=loops.view();
     meterTransfer->publish(generation(),frame,preparedRate,[&](unsigned id,MeterWindowEvent& event) noexcept {
@@ -383,6 +387,12 @@ bool Engine::enqueueAfxValueEdit(AfxValueEdit edit) noexcept {
     if(afxValueOutstanding>=afxValueQueueCapacity-1)return false;
     if(!edit.requestId||!generation()||edit.generation!=generation())return false;
     if(edit.letter<'A'||edit.letter>'Z'||!edit.instance)return false;
+    if(edit.track!=afx::allTracks&&edit.track>=LoopBank::trackCount)return false;
+    // A per-track edit is bound to the audio-owned take it was prepared against.
+    // Capturing the epoch here (message thread) means a clear/re-record that lands
+    // before the edit's sample rejects it instead of writing the new take.
+    if(edit.track!=afx::allTracks)
+        edit.trackEpoch=afxTrackEpochs[edit.track].load(std::memory_order_acquire);
     // Non-decreasing frames keep the single-consumer queue ordered; a stale frame
     // is never silently clamped. Equal frames apply in submission order.
     if(edit.frame<lastAfxValueFrame)return false;
@@ -405,19 +415,25 @@ void Engine::serviceAfxValues(std::uint64_t sample) noexcept {
             hasPendingAfxValue=true;
         }
         const bool cancelled=pendingAfxValue.cancellation!=afxValueCancellation.load(std::memory_order_acquire);
-        if(!cancelled&&pendingAfxValue.frame>sample)return;
+        // A clear/re-record retires the queued head immediately instead of making
+        // it wait for a deadline that can no longer own this take.
+        const bool staleTrack=pendingAfxValue.track!=afx::allTracks
+            &&pendingAfxValue.trackEpoch!=loops.afxEpochValue(pendingAfxValue.track);
+        if(!cancelled&&!staleTrack&&pendingAfxValue.frame>sample)return;
         const auto edit=pendingAfxValue;
         hasPendingAfxValue=afxValueEdits->pop(pendingAfxValue);
         AfxValueResult result{};
         result.requestId=edit.requestId;result.generation=edit.generation;
         result.transaction=edit.transaction;result.frame=sample;
-        result.letter=edit.letter;result.instance=edit.instance;
+        result.letter=edit.letter;result.instance=edit.instance;result.track=edit.track;
         if(!edit.requestId||edit.generation!=generation())result.status=AfxValueStatus::staleGeneration;
         // A frame older than this sample was never serviced on time: reject it
         // instead of applying it late (no silent clamping).
         else if(cancelled)result.status=AfxValueStatus::cancelled;
+        else if(edit.track!=afx::allTracks&&edit.trackEpoch!=loops.afxEpochValue(edit.track))
+            result.status=AfxValueStatus::staleTrack;
         else if(edit.frame<sample)result.status=AfxValueStatus::pastDeadline;
-        else switch(loops.setAfxDspValues(edit.letter,edit.instance,edit.values,edit.enabled)){
+        else switch(loops.setAfxDspValues(edit.track,edit.letter,edit.instance,edit.values,edit.enabled)){
         case afx::ValueApply::ready:result.status=AfxValueStatus::ready;break;
         case afx::ValueApply::staleIdentity:result.status=AfxValueStatus::staleIdentity;break;
         case afx::ValueApply::invalidValue:result.status=AfxValueStatus::invalidValue;break;

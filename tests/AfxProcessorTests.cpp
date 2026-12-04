@@ -143,17 +143,24 @@ int main(int argc, char** argv) {
     const auto savedXml = p->getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
     check(savedXml != nullptr, "state serializes");
     const auto* bank = savedXml->getChildByName("AfxRegistry");
-    check(bank != nullptr && bank->getStringAttribute("version") == "1", "registry bank is versioned");
+    check(bank != nullptr && bank->getStringAttribute("version") == "2", "registry bank is versioned");
     const auto* effect = bank->getChildByName("Effect");
     check(effect != nullptr && effect->getStringAttribute("id") == "Gain" &&
               effect->getStringAttribute("letter") == "E" &&
               effect->getStringAttribute("backend") == "aion.afx.stereo-gain.v1" &&
               effect->getStringAttribute("processor") == "AfxStereoGainProcessor",
           "registry persists identity, letter, backend and processor");
-    check(effect->getNumChildElements() == 2 &&
+    check(effect->getNumChildElements() == 3 &&
               effect->getChildElement(0)->getStringAttribute("name") == "gain" &&
-              effect->getChildElement(1)->getStringAttribute("name") == "pan",
-          "registry persists the canonical descriptors");
+              effect->getChildElement(1)->getStringAttribute("name") == "pan" &&
+              effect->getChildElement(2)->hasTagName("Tracks"),
+          "registry persists the canonical descriptors and per-track state");
+    const auto* savedTracks = effect->getChildElement(2);
+    check(savedTracks->getNumChildElements() == static_cast<int>(aion::afx::trackCapacity) &&
+              savedTracks->getChildElement(0)->getStringAttribute("index") == "0" &&
+              savedTracks->getChildElement(19)->getStringAttribute("index") == "19" &&
+              savedTracks->getChildElement(0)->getChildElement(0)->getStringAttribute("name") == "gain",
+          "per-track values persist in canonical order");
     // Mutate away from the saved state, then reload it.
     auto second = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
     second.getDynamicObject()->setProperty("document", juce::String(document("Other", "I", 0.5, 0.5)));
@@ -172,7 +179,7 @@ int main(int argc, char** argv) {
                state["tracks"][19]["signalChain"].toString() == "QE";
     }, "restored registry and chain settle");
     check(p->inspectAfxAudioThread().count == 1, "restore reinstates exactly one native effect");
-    check(p->inspectAfxAudioThread().effects[0].value[0] == 1.4f, "restored native DSP holds the saved values");
+    check(p->inspectAfxAudioThread().effects[0].values[0][0] == 1.4f, "restored native DSP holds the saved values");
     check(p->inspectAudioThread(19).track.signalChain.text() == "QE", "restored chain routes the effect again");
     // Corruptions must preserve the complete previous state.
     auto load = [&](juce::XmlElement& xml) {
@@ -182,13 +189,14 @@ int main(int argc, char** argv) {
         for (unsigned n = 0; n < 4; ++n) state = process();
         return state;
     };
-    for (unsigned corruption = 0; corruption < 17; ++corruption) {
+    for (unsigned corruption = 0; corruption < 24; ++corruption) {
         auto xml = p->getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
         check(xml != nullptr, "saved XML");
         auto* node = xml->getChildByName("AfxRegistry");
         check(node != nullptr, "registry bank exists");
         auto* savedEffect = node->getChildByName("Effect");
         check(savedEffect != nullptr, "saved effect exists");
+        auto* savedTrackList = savedEffect->getChildElement(2);
         if (corruption == 0) node->setAttribute("version", 999);
         if (corruption == 1) savedEffect->setAttribute("letter", "Q");
         if (corruption == 2) savedEffect->setAttribute("backend", "aion.afx.stereo-gain.v9");
@@ -197,10 +205,8 @@ int main(int argc, char** argv) {
         if (corruption == 5) savedEffect->setAttribute("extra", 1);
         if (corruption == 6) node->addChildElement(new juce::XmlElement(*savedEffect));
         if (corruption == 7) savedEffect->setAttribute("id", "");
-        if (corruption == 8) {
-            auto* parameter = savedEffect->getChildElement(0);
-            parameter->setAttribute("value", 9.0);
-        }
+        if (corruption == 8)
+            savedTrackList->getChildElement(0)->getChildElement(0)->setAttribute("value", 9.0);
         if (corruption == 9) savedEffect->getChildElement(0)->setAttribute("default", 9.0);
         if (corruption == 10) savedEffect->getChildElement(0)->setAttribute("step", -0.01);
         if (corruption == 11) savedEffect->getChildElement(0)->setAttribute("step", 0.0);
@@ -213,12 +219,21 @@ int main(int argc, char** argv) {
         if (corruption == 14) savedEffect->setAttribute("id", "eq");
         if (corruption == 15) savedEffect->setAttribute("name", "delay");
         if (corruption == 16) savedEffect->setAttribute("name", "");
+        if (corruption == 17) savedTrackList->getChildElement(3)->setAttribute("index", 2);
+        if (corruption == 18) savedTrackList->getChildElement(4)->setAttribute("enabled", "yes");
+        if (corruption == 19) savedEffect->removeChildElement(savedTrackList, true);
+        if (corruption == 20) savedTrackList->removeChildElement(savedTrackList->getChildElement(5), true);
+        if (corruption == 21)
+            savedTrackList->getChildElement(6)->getChildElement(1)->setAttribute("name", "gain");
+        if (corruption == 22) savedEffect->setAttribute("color", juce::String::repeatedString("a", 200));
+        if (corruption == 23)
+            savedTrackList->getChildElement(7)->addChildElement(new juce::XmlElement("Value"));
         state = load(*xml);
         check(static_cast<int>(state["afxCount"]) == 1 &&
                   std::abs(static_cast<double>(state["afx"][0]["values"]["gain"]) - 1.4) < 1e-6 &&
                   state["tracks"][19]["signalChain"].toString() == "QE",
               "malformed registry preserves the complete previous state");
-        check(p->inspectAfxAudioThread().count == 1 && p->inspectAfxAudioThread().effects[0].value[0] == 1.4f,
+        check(p->inspectAfxAudioThread().count == 1 && p->inspectAfxAudioThread().effects[0].values[0][0] == 1.4f,
               "malformed registry never reaches audio");
     }
     // Saving immediately after audio commit must retain even sub-nanounit
@@ -232,11 +247,113 @@ int main(int argc, char** argv) {
     const auto tinyXml = p->getXmlFromBinary(tinySaved.getData(), static_cast<int>(tinySaved.getSize()));
     check(tinyXml != nullptr, "tiny state serializes");
     const auto tinyValue = tinyXml->getChildByName("AfxRegistry")->getChildByName("Effect")
-        ->getChildElement(0)->getDoubleAttribute("value");
+        ->getChildElement(2)->getChildElement(0)->getChildElement(0)->getDoubleAttribute("value");
     check(static_cast<float>(tinyValue) == 1e-10f,
           "state preserves the exact float from an unread audio commit");
     p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
-    settle([&] { return p->inspectAfxAudioThread().effects[0].value[0] == 1.4f; }, "saved control restored after precision test");
+    settle([&] { return p->inspectAfxAudioThread().effects[0].values[0][0] == 1.4f; }, "saved control restored after precision test");
+    // D2: per-track ownership through the shared operation. Track 0 and track 19
+    // keep independent values, enable state and native kernels; editing one never
+    // rewrites the other.
+    auto setTrack = [&](int track, const char* values, bool enabled) {
+        auto edit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        edit.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        edit.getDynamicObject()->setProperty("track", track);
+        edit.getDynamicObject()->setProperty("values", juce::JSON::parse(values));
+        edit.getDynamicObject()->setProperty("enabled", enabled);
+        return send(edit);
+    };
+    check(send([&] {
+              auto edit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+              edit.getDynamicObject()->setProperty("id", juce::String("Gain"));
+              edit.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":1.4,"pan":0.1})"));
+              return edit;
+          }())["ok"],
+          "reset baseline before per-track edits");
+    settle([&] { return std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 1.4) < 1e-6; },
+           "baseline commits");
+    check(setTrack(0, R"({"gain":0.2,"pan":-0.5})", true)["ok"], "track 0 edit queued");
+    settle([&] { return std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.2) < 1e-6; },
+           "track 0 edit commits");
+    check(setTrack(19, R"({"gain":1.7,"pan":0.6})", false)["ok"], "track 19 edit queued");
+    settle([&] {
+        return std::abs(static_cast<double>(state["afx"][0]["tracks"][19]["values"]["gain"]) - 1.7) < 1e-6 &&
+               !static_cast<bool>(state["afx"][0]["tracks"][19]["enabled"]);
+    }, "track 19 edit commits");
+    check(std::abs(static_cast<double>(state["afx"][0]["tracks"][1]["values"]["gain"]) - 1.4) < 1e-6 &&
+              static_cast<bool>(state["afx"][0]["tracks"][1]["enabled"]),
+          "editing track 19 leaves every other track untouched");
+    check(std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["pan"]) + 0.5) < 1e-6,
+          "track 0 keeps its own pan");
+    {
+        const auto audio = p->inspectAfxAudioThread();
+        check(audio.effects[0].values[0][0] == 0.2f && audio.effects[0].values[0][1] == -0.5f,
+              "audio holds track 0's accepted values");
+        check(audio.effects[0].values[19][0] == 1.7f && !audio.effects[0].enabled[19],
+              "audio holds track 19's accepted value and disabled state");
+        check(audio.effects[0].values[5][0] == 1.4f && audio.effects[0].enabled[5],
+              "audio leaves unrelated tracks on the previous state");
+    }
+    // Per-track edits are owned by the take they were prepared against. A clear
+    // retires a queued future edit instead of letting it land on the cleared loop.
+    check(setTrack(0, R"({"gain":0.9,"pan":0.0})", true)["ok"], "track 0 edit queued");
+    settle([&] { return std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.9) < 1e-6; },
+           "track 0 edit commits before the clear");
+    {
+        auto scheduled = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        scheduled.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        scheduled.getDynamicObject()->setProperty("track", 0);
+        scheduled.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.35,"pan":0.0})"));
+        scheduled.getDynamicObject()->setProperty("offset", 30000);
+        check(send(scheduled)["ok"], "far-future per-track edit queued");
+    }
+    check(request(R"({"operation":"loop","action":"clear","track":0})")["ok"], "track 0 clear admitted");
+    settle([&] { return !p->afxValuesPending(); }, "stale per-track edit retires");
+    check(state["afxValueStatus"].toString() == "stale_track",
+          "the cleared take retires its queued edit with stale_track");
+    check(std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.9) < 1e-6,
+          "the rejected stale edit never rewrites the committed value");
+    // Persist and reload the per-track state.
+    juce::MemoryBlock trackSaved;
+    p->getStateInformation(trackSaved);
+    p->setStateInformation(trackSaved.getData(), static_cast<int>(trackSaved.getSize()));
+    settle([&] {
+        return std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.9) < 1e-6 &&
+               std::abs(static_cast<double>(state["afx"][0]["tracks"][19]["values"]["gain"]) - 1.7) < 1e-6 &&
+               !static_cast<bool>(state["afx"][0]["tracks"][19]["enabled"]);
+    }, "per-track values round-trip through host state");
+    // Version-1 (D1) sessions stored one global value. Reading one seeds every
+    // track with that accepted value and enable state instead of inventing a
+    // per-track split; saving it again produces version 2.
+    auto v1 = p->getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+    check(v1 != nullptr, "v2 saved XML available for the v1 compatibility fixture");
+    {
+        auto* v1bank = v1->getChildByName("AfxRegistry");
+        auto* v1effect = v1bank ? v1bank->getChildByName("Effect") : nullptr;
+        check(v1bank && v1effect, "v1 fixture effect exists");
+        v1bank->setAttribute("version", 1);
+        v1effect->removeAttribute("color");
+        v1effect->setAttribute("enabled", "0");
+        v1effect->getChildElement(0)->setAttribute("value", 0.55);
+        v1effect->getChildElement(1)->setAttribute("value", 0.25);
+        v1effect->removeChildElement(v1effect->getChildByName("Tracks"), true);
+    }
+    state = load(*v1);
+    settle([&] {
+        return std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.55) < 1e-6 &&
+               std::abs(static_cast<double>(state["afx"][0]["tracks"][19]["values"]["pan"]) - 0.25) < 1e-6 &&
+               !static_cast<bool>(state["afx"][0]["tracks"][19]["enabled"]);
+    }, "a version-1 session seeds every track with its stored value");
+    check(p->inspectAfxAudioThread().effects[0].values[19][0] == 0.55f,
+          "v1 compatibility reaches every native track");
+    {
+        juce::MemoryBlock upgraded;
+        p->getStateInformation(upgraded);
+        const auto upgradedXml = p->getXmlFromBinary(upgraded.getData(), static_cast<int>(upgraded.getSize()));
+        check(upgradedXml != nullptr &&
+                  upgradedXml->getChildByName("AfxRegistry")->getStringAttribute("version") == "2",
+              "a v1 session is rewritten as per-track version 2");
+    }
     // A legacy session without the bank loads with no file-defined effects, and
     // its chains are the built-in alphabet only.
     auto legacy = p->getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
@@ -302,12 +419,13 @@ int main(int argc, char** argv) {
         const auto* pendingBank = pendingXml->getChildByName("AfxRegistry");
         const auto* pendingEffect = pendingBank ? pendingBank->getChildByName("Effect") : nullptr;
         check(pendingEffect != nullptr, "pending registry serializes");
-        const auto savedGain = pendingEffect->getChildElement(0)->getStringAttribute("value").getDoubleValue();
+        const auto savedGain = pendingEffect->getChildElement(2)->getChildElement(0)
+                                   ->getChildElement(0)->getStringAttribute("value").getDoubleValue();
         check(std::abs(savedGain - committedGain) < 1e-9, "state keeps the committed value until the audio receipt");
     }
     settle([&] { return std::abs(static_cast<double>(state["afx"][0]["values"]["gain"]) - 1.1) < 1e-6; },
            "scheduled edit commits after its receipt");
-    check(std::abs(p->inspectAfxAudioThread().effects[0].value[0] - 1.1f) <= 1e-6f,
+    check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 1.1f) <= 1e-6f,
           "audio applied the scheduled value at its sample");
     check(!p->afxValuesPending(), "scheduled edit clears after its receipt");
     for (const char* badOffset : {R"(-1)", R"(40000)", R"(1.5)"}) {
@@ -325,11 +443,11 @@ int main(int argc, char** argv) {
     process();
     check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "shared cancel accepted");
     state = process();
-    check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].value[0] == 1.1f,
+    check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].values[0][0] == 1.1f,
           "shared RPC cancellation promptly retires a peeked future edit");
     check(send(scheduled)["ok"], "fresh future edit after cancellation queued");
     p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
-    settle([&] { return !p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].value[0] == 1.4f; },
+    settle([&] { return !p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].values[0][0] == 1.4f; },
            "host restore cancels future value work before restoring its registry");
     // Closed/slow editors can saturate lossy telemetry. Command time must still
     // come from the audio owner, never the old view at the front of that queue.
@@ -338,7 +456,7 @@ int main(int argc, char** argv) {
     scheduled.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.65,"pan":0.25})"));
     check(send(scheduled)["ok"], "edit after saturated telemetry queued");
     state = process();
-    check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].value[0] == 0.65f,
+    check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].values[0][0] == 0.65f,
           "scheduled edits use a fresh audio anchor despite saturated telemetry");
     std::cout << "PASS AFX D1 processor RPC/state/legacy/CLI at " << block << " samples\n";
     return 0;

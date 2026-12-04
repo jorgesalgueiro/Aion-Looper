@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_devices/juce_audio_devices.h>
+#include <juce_gui_basics/juce_gui_basics.h>
 #include "core/Engine.h"
 #include "core/ArpSettingsOwner.h"
 #include "core/DelaySettingsOwner.h"
@@ -363,6 +364,19 @@ private:
     } afxSettings{};
     bool afxRestorePending=false,afxRestoreFailed=false,afxRestoreSubmitted=false;
     void serviceAfx();
+    // D2 import surface. The picker, the file read and the UTF-8/size validation
+    // run on the message thread and never on the audio callback; both the picker
+    // and `tools/aion.py afx import` hand the same bounded document to
+    // `afxOwner.import`, so there is exactly one parse/prepare/admit/receipt path.
+    void serviceAfxPicker();
+    bool afxImportFile(const juce::String& path, char letter, bool enabled, aion::AfxImportOutcome& outcome);
+    std::unique_ptr<juce::FileChooser> afxChooser;
+    std::mutex afxPickerMutex;
+    juce::String afxPickerPath;
+    bool afxPickerEnabled=false,afxPickerOpen=false;
+    unsigned afxPickerSerial=0,afxPickerSeen=0;
+    juce::String afxPickerMessage; // Last native picker/file-route outcome, never HTML.
+    std::shared_ptr<std::atomic<bool>> afxPickerAlive=std::make_shared<std::atomic<bool>>(true);
     void afxSnapshot(juce::DynamicObject&);
     bool afxRequest(const juce::var&,juce::DynamicObject&);
     void saveAfx(juce::ValueTree&) const;

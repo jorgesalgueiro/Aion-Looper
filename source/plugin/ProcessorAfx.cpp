@@ -47,6 +47,7 @@ const char* valueStatusText(aion::AfxValueStatus status) {
     case aion::AfxValueStatus::invalidValue: return "invalid_value";
     case aion::AfxValueStatus::cancelled: return "cancelled";
     case aion::AfxValueStatus::staleGeneration: return "stale_generation";
+    case aion::AfxValueStatus::staleTrack: return "stale_track";
     }
     return "unknown";
 }
@@ -81,23 +82,35 @@ bool afxExactProperties(const juce::ValueTree& tree, std::initializer_list<const
     }
     return true;
 }
-// A control descriptor as persisted: the resolved schema, its provenance and the
-// accepted value. Reading requires the exact canonical order (gain, pan) so the
-// audio mapping never depends on object iteration order.
-bool afxReadParameter(const juce::ValueTree& tree, unsigned index, aion::afx::ParameterSpec& spec, float& value) {
+// A control descriptor as persisted: the resolved schema, its provenance and,
+// for version-1 state only, the single legacy accepted value. Reading requires
+// the exact canonical order (gain, pan) so the audio mapping never depends on
+// object iteration order. Version 2 stores values per track in `Tracks`.
+bool afxReadParameter(const juce::ValueTree& tree, unsigned index, aion::afx::ParameterSpec& spec,
+                      float* value, bool expectValue) {
     if (!tree.hasType("Parameter")) return false;
-    if (!afxExactProperties(tree, {"name", "label", "min", "max", "default", "step", "value", "fromFile", "stepFromFile"}))
-        return false;
+    if (expectValue) {
+        if (!afxExactProperties(tree, {"name", "label", "min", "max", "default", "step", "value", "fromFile", "stepFromFile"}))
+            return false;
+    } else {
+        if (!afxExactProperties(tree, {"name", "label", "min", "max", "default", "step", "fromFile", "stepFromFile"}))
+            return false;
+    }
     const auto expected = index == 0 ? "gain" : "pan";
     const auto name = tree.getProperty("name").toString();
     if (name != expected) return false;
     const auto label = tree.getProperty("label").toString();
     if (label.getNumBytesAsUTF8() > static_cast<int>(aion::afx::labelBytes)) return false;
-    double minimum = 0, maximum = 0, defaultValue = 0, step = 0, stored = 0;
+    double minimum = 0, maximum = 0, defaultValue = 0, step = 0;
     if (!afxPropertyNumber(tree, "min", minimum) || !afxPropertyNumber(tree, "max", maximum) ||
-        !afxPropertyNumber(tree, "default", defaultValue) || !afxPropertyNumber(tree, "step", step) ||
-        !afxPropertyNumber(tree, "value", stored))
+        !afxPropertyNumber(tree, "default", defaultValue) || !afxPropertyNumber(tree, "step", step))
         return false;
+    if (expectValue && value) {
+        double stored = 0;
+        if (!afxPropertyNumber(tree, "value", stored)) return false;
+        *value = static_cast<float>(stored);
+        if (!std::isfinite(*value)) return false;
+    }
     const auto fromFile = tree.getProperty("fromFile").toString();
     const auto stepFromFile = tree.getProperty("stepFromFile").toString();
     if ((fromFile != "0" && fromFile != "1") || (stepFromFile != "0" && stepFromFile != "1")) return false;
@@ -109,12 +122,14 @@ bool afxReadParameter(const juce::ValueTree& tree, unsigned index, aion::afx::Pa
     spec.step = static_cast<float>(step);
     spec.fileLabel = fromFile == "1";
     spec.fileStep = stepFromFile == "1";
-    value = static_cast<float>(stored);
-    return std::isfinite(value);
+    return true;
 }
 }
 void AionProcessor::serviceAfx() {
     std::lock_guard guard(midiSettingsMutex);
+    // A completed native picker is an import intent like any other: it is read
+    // and validated here, off audio, and submitted through the same owner.
+    serviceAfxPicker();
     afxOwner.service();
     // Publish the committed routing mask for chain admission. Audio still
     // validates every chain against its own installed registry.
@@ -140,6 +155,73 @@ void AionProcessor::serviceAfx() {
     afxRestorePending = false;
     afxRestoreFailed = true;
 }
+void AionProcessor::serviceAfxPicker() {
+    juce::String path;
+    bool enabled = false;
+    {
+        std::lock_guard picker(afxPickerMutex);
+        if (afxPickerSeen == afxPickerSerial) return;
+        afxPickerSeen = afxPickerSerial;
+        path = afxPickerPath;
+        enabled = afxPickerEnabled;
+        afxPickerPath.clear();
+    }
+    if (path.isEmpty()) return;
+    aion::AfxImportOutcome outcome;
+    if (!afxImportFile(path, 0, enabled, outcome))
+        afxPickerMessage = juce::String::fromUTF8(outcome.detail.c_str());
+    else
+        afxPickerMessage = juce::String(aion::toString(outcome.status).data(),
+                                        static_cast<int>(aion::toString(outcome.status).size()));
+}
+bool AionProcessor::afxImportFile(const juce::String& path, char letter, bool enabled,
+                                  aion::AfxImportOutcome& outcome) {
+    outcome = {};
+    outcome.status = aion::AfxEditStatus::invalid;
+    if (path.isEmpty() || path.getNumBytesAsUTF8() > 4096) {
+        outcome.detail = "invalid_path";
+        return false;
+    }
+    juce::File file(path);
+    if (!juce::File::isAbsolutePath(path)) file = juce::File::getCurrentWorkingDirectory().getChildFile(path);
+    if (!file.existsAsFile()) {
+        outcome.detail = "file_not_found";
+        return false;
+    }
+    const juce::int64 size = file.getSize();
+    if (size <= 0) {
+        outcome.detail = "empty_document";
+        return false;
+    }
+    if (size > static_cast<juce::int64>(aion::afx::defaultLimits.documentBytes)) {
+        outcome.detail = "document_too_large";
+        return false;
+    }
+    juce::MemoryBlock bytes;
+    if (!file.loadFileAsData(bytes) || bytes.getSize() == 0) {
+        outcome.detail = "file_read_failed";
+        return false;
+    }
+    if (bytes.getSize() > aion::afx::defaultLimits.documentBytes) {
+        outcome.detail = "document_too_large";
+        return false;
+    }
+    const auto* data = static_cast<const char*>(bytes.getData());
+    const auto count = static_cast<int>(bytes.getSize());
+    if (!juce::CharPointer_UTF8::isValidString(data, count)) {
+        outcome.detail = "invalid_utf8";
+        return false;
+    }
+    const auto text = juce::String::fromUTF8(data, count);
+    if (text.getNumBytesAsUTF8() > static_cast<int>(aion::afx::defaultLimits.documentBytes)) {
+        outcome.detail = "document_too_large";
+        return false;
+    }
+    // Exactly the same bounded owner call as the raw document action; the file
+    // route adds no second parser and no side channel.
+    outcome = afxOwner.import(text.toStdString(), letter, enabled);
+    return true;
+}
 void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
     std::lock_guard guard(midiSettingsMutex);
     juce::Array<juce::var> effects;
@@ -154,14 +236,21 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
         item->setProperty("processor", afxProcessorText(spec->backend));
         item->setProperty("version", static_cast<int>(spec->version));
         item->setProperty("instance", static_cast<juce::int64>(spec->instance));
-        item->setProperty("enabled", spec->enabled);
+        item->setProperty("color", afxText(spec->color));
+        // One ordered descriptor list is the presentation authority. The UI reads
+        // this array (never object key order) so a file name/label can never
+        // become a JavaScript prototype key or an implicit control.
+        auto* parameterList = new juce::Array<juce::var>();
         auto* values = new juce::DynamicObject;
-        auto* parameters = new juce::DynamicObject;
+        auto* parameterMap = new juce::DynamicObject;
+        std::array<juce::String, aion::afx::parameterCapacity> names{};
         for (unsigned p = 0; p < spec->parameterCount; ++p) {
             const auto& parameter = spec->parameters[p];
             const auto name = juce::String::fromUTF8(parameter.name.data(), static_cast<int>(aion::afx::textOf(parameter.name).size()));
-            values->setProperty(name, spec->values[p]);
+            names[p] = name;
+            values->setProperty(name, spec->tracks[0].values[p]);
             auto* detail = new juce::DynamicObject;
+            detail->setProperty("name", name);
             detail->setProperty("label", afxText(parameter.label));
             detail->setProperty("min", parameter.minimum);
             detail->setProperty("max", parameter.maximum);
@@ -169,10 +258,38 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
             detail->setProperty("step", parameter.step);
             detail->setProperty("fileLabel", parameter.fileLabel);
             detail->setProperty("fileStep", parameter.fileStep);
-            parameters->setProperty(name, juce::var(detail));
+            parameterList->add(juce::var(detail));
+            auto* stored = new juce::DynamicObject;
+            stored->setProperty("label", afxText(parameter.label));
+            stored->setProperty("min", parameter.minimum);
+            stored->setProperty("max", parameter.maximum);
+            stored->setProperty("default", parameter.defaultValue);
+            stored->setProperty("step", parameter.step);
+            stored->setProperty("fileLabel", parameter.fileLabel);
+            stored->setProperty("fileStep", parameter.fileStep);
+            parameterMap->setProperty(name, juce::var(stored));
+        }
+        // Per-track state: ordered values in the same descriptor order plus the
+        // track's own enable flag. No file text is used as a key.
+        auto* trackList = new juce::Array<juce::var>();
+        for (unsigned track = 0; track < aion::afx::trackCapacity; ++track) {
+            auto* state = new juce::DynamicObject;
+            auto* byName = new juce::DynamicObject;
+            auto* ordered = new juce::Array<juce::var>();
+            for (unsigned p = 0; p < spec->parameterCount; ++p) {
+                byName->setProperty(names[p], spec->tracks[track].values[p]);
+                ordered->add(juce::var(static_cast<double>(spec->tracks[track].values[p])));
+            }
+            state->setProperty("values", juce::var(byName));
+            state->setProperty("ordered", juce::var(*ordered));
+            state->setProperty("enabled", spec->tracks[track].enabled);
+            trackList->add(juce::var(state));
         }
         item->setProperty("values", juce::var(values));
-        item->setProperty("parameters", juce::var(parameters));
+        item->setProperty("enabled", spec->tracks[0].enabled);
+        item->setProperty("parameterList", juce::var(*parameterList));
+        item->setProperty("parameters", juce::var(parameterMap));
+        item->setProperty("tracks", juce::var(*trackList));
         effects.add(juce::var(item));
     }
     object.setProperty("afx", juce::var(effects));
@@ -184,10 +301,14 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
     object.setProperty("afxValueRevision", static_cast<juce::int64>(afxOwner.valueRevision()));
     object.setProperty("afxValueStatus", juce::String(valueStatusText(afxOwner.lastValueAudioStatus())));
     object.setProperty("afxLastValueFailure", juce::String::fromUTF8(afxOwner.lastValueFailure().c_str()));
+    object.setProperty("afxLastValueRequest", static_cast<juce::int64>(afxOwner.lastValueRequest()));
+    object.setProperty("afxLastValueFrame", static_cast<juce::int64>(afxOwner.lastValueAppliedFrame()));
     object.setProperty("afxRestorePending", afxRestorePending);
     object.setProperty("afxRestoreFailed", afxRestoreFailed);
     object.setProperty("afxLastStatus", juce::String(afxInstallStatusText(afxOwner.lastAudioStatus())));
+    object.setProperty("afxLastRequest", static_cast<juce::int64>(afxOwner.lastInstallRequest()));
     object.setProperty("afxLastFailure", juce::String::fromUTF8(afxOwner.lastFailure().c_str()));
+    object.setProperty("afxPickerMessage", afxPickerMessage);
 }
 bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& result) {
     const auto fail = [&](const char* why) { result.setProperty("error", why); return false; };
@@ -223,20 +344,23 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
         result.setProperty("error", juce::String::fromUTF8(outcome.detail.c_str()));
         return false;
     };
+    char letter = 0;
+    if (object->hasProperty("letter")) {
+        const auto requested = request.getProperty("letter", {}).toString();
+        if (requested.length() != 1) return fail("Expected a single chain letter");
+        letter = static_cast<char>(requested[0]);
+        if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
+        if (letter < 'A' || letter > 'Z') return fail("Expected a single chain letter");
+    }
     if (action == "import") {
         const auto document = request.getProperty("document", {});
         if (!document.isString()) return fail("Expected .afx document text");
         const auto text = document.toString();
         if (text.getNumBytesAsUTF8() > static_cast<int>(aion::afx::defaultLimits.documentBytes))
             return fail(".afx document exceeds the byte limit");
-        char letter = 0;
-        if (object->hasProperty("letter")) {
-            const auto requested = request.getProperty("letter", {}).toString();
-            if (requested.length() != 1) return fail("Expected a single chain letter");
-            letter = static_cast<char>(requested[0]);
-            if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
-            if (letter < 'A' || letter > 'Z') return fail("Expected a single chain letter");
-        }
+        // The raw API keeps its historical default: an import is enabled unless
+        // the caller asks otherwise. The generated GUI explicitly requests the
+        // original disabled default instead of changing this legacy behaviour.
         bool enabled = true;
         if (object->hasProperty("enabled")) {
             const auto value = request.getProperty("enabled", {});
@@ -245,11 +369,77 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
         }
         return report(afxOwner.import(text.toStdString(), letter, enabled));
     }
+    if (action == "importFile") {
+        // Path route for the CLI and the picker. The document itself never travels
+        // through the bounded RPC envelope, and the native read enforces the same
+        // document byte limit, UTF-8 and nonempty rules as the raw action.
+        const auto path = request.getProperty("path", {});
+        if (!path.isString()) return fail("Expected a .afx file path");
+        bool enabled = true;
+        if (object->hasProperty("enabled")) {
+            const auto value = request.getProperty("enabled", {});
+            if (!value.isBool()) return fail("Expected a boolean enabled flag");
+            enabled = static_cast<bool>(value);
+        }
+        aion::AfxImportOutcome outcome;
+        if (!afxImportFile(path.toString(), letter, enabled, outcome)) {
+            result.setProperty("afxStatus", "invalid");
+            result.setProperty("error", juce::String::fromUTF8(outcome.detail.c_str()));
+            return false;
+        }
+        return report(outcome);
+    }
+    if (action == "choose") {
+        // Native ASCII-style chooser. Only the path crosses back to the message
+        // service; no file text, parsing or allocation happens on audio.
+        {
+            std::lock_guard picker(afxPickerMutex);
+            if (afxPickerOpen) return fail("A .afx chooser is already open");
+            afxPickerOpen = true;
+            afxPickerPath.clear();
+            afxPickerEnabled = false; // Original imported effects start disabled/off.
+            if (object->hasProperty("enabled")) {
+                const auto value = request.getProperty("enabled", {});
+                if (!value.isBool()) {
+                    afxPickerOpen = false;
+                    return fail("Expected a boolean enabled flag");
+                }
+                afxPickerEnabled = static_cast<bool>(value);
+            }
+        }
+        const auto alive = afxPickerAlive;
+        afxChooser = std::make_unique<juce::FileChooser>(
+            "Import .afx effect", juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.afx;*.json");
+        afxChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                [this, alive](const juce::FileChooser& chooser) {
+            if (!alive->load(std::memory_order_acquire)) return;
+            const auto selected = chooser.getResult();
+            std::lock_guard picker(afxPickerMutex);
+            afxPickerOpen = false;
+            if (selected.getFullPathName().isEmpty() || !selected.existsAsFile()) return;
+            afxPickerPath = selected.getFullPathName();
+            ++afxPickerSerial;
+        });
+        result.setProperty("picker", true);
+        return true;
+    }
     if (action == "set") {
         const auto id = request.getProperty("id", {});
         if (!id.isString()) return fail("Expected an effect identity");
         const auto* spec = afxOwner.find(id.toString().toStdString());
         if (!spec) return fail("Unknown effect identity");
+        // Optional exact loop target. Absent keeps the documented legacy
+        // all-track value; a present target must be a real track index and can
+        // never be interpreted as another effect or another loop.
+        unsigned track = aion::afx::allTracks;
+        if (object->hasProperty("track")) {
+            const auto value = request.getProperty("track", {});
+            if (!value.isInt()) return fail("Expected an integral loop track");
+            const int target = static_cast<int>(value);
+            if (target < 0 || target >= static_cast<int>(aion::afx::trackCapacity))
+                return fail("Loop track outside 0..19");
+            track = static_cast<unsigned>(target);
+        }
         const auto values = request.getProperty("values", {});
         if (!values.isObject()) return fail("Expected a values object");
         const auto* valueObject = values.getDynamicObject();
@@ -262,7 +452,9 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
             if (!(value.isDouble() || value.isInt() || value.isInt64())) return fail("Expected a numeric control value");
             next[p] = static_cast<float>(static_cast<double>(value));
         }
-        bool enabled = spec->enabled;
+        // Absent enable flag keeps this target's own state, not another track's.
+        const auto& target = track == aion::afx::allTracks ? spec->tracks[0] : spec->tracks[track];
+        bool enabled = target.enabled;
         if (object->hasProperty("enabled")) {
             const auto value = request.getProperty("enabled", {});
             if (!value.isBool()) return fail("Expected a boolean enabled flag");
@@ -284,10 +476,11 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
             offset = static_cast<std::uint64_t>(number);
         }
         const std::uint64_t frame = engine.afxScheduleAnchor() + offset;
-        const auto outcome = afxOwner.scheduleValues(id.toString().toStdString(), next, enabled, frame);
+        const auto outcome = afxOwner.scheduleValues(id.toString().toStdString(), next, enabled, frame, track);
         result.setProperty("afxStatus", juce::String(aion::toString(outcome.status).data(),
                                                      static_cast<int>(aion::toString(outcome.status).size())));
         result.setProperty("frame", static_cast<juce::int64>(outcome.frame));
+        if (track != aion::afx::allTracks) result.setProperty("track", static_cast<int>(track));
         if (outcome.request) result.setProperty("requestId", static_cast<juce::int64>(outcome.request));
         if (outcome.status == aion::AfxEditStatus::queued) return true;
         result.setProperty("error", juce::String::fromUTF8(outcome.detail.c_str()));
@@ -297,19 +490,22 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
 }
 void AionProcessor::saveAfx(juce::ValueTree& state) const {
     juce::ValueTree bank("AfxRegistry");
-    bank.setProperty("version", 1, nullptr);
+    // Version 2: per-track values plus validated presentation data. Version 1
+    // sessions (one global value) remain readable and are seeded onto every
+    // track on load; they are never rewritten as if they had been per-track.
+    bank.setProperty("version", 2, nullptr);
     for (unsigned i = 0; i < afxOwner.count(); ++i) {
         const auto* spec = afxOwner.at(i);
         if (!spec) break;
         juce::ValueTree effect("Effect");
         effect.setProperty("id", afxText(spec->id), nullptr);
         effect.setProperty("name", afxText(spec->displayName), nullptr);
+        effect.setProperty("color", afxText(spec->color), nullptr);
         effect.setProperty("letter", juce::String::charToString(spec->letter), nullptr);
         effect.setProperty("backend", afxBackendText(spec->backend), nullptr);
         effect.setProperty("processor", afxProcessorText(spec->backend), nullptr);
         effect.setProperty("version", static_cast<int>(spec->version), nullptr);
         effect.setProperty("instance", static_cast<juce::int64>(spec->instance), nullptr);
-        effect.setProperty("enabled", spec->enabled ? 1 : 0, nullptr);
         for (unsigned p = 0; p < spec->parameterCount; ++p) {
             const auto& parameter = spec->parameters[p];
             juce::ValueTree stored("Parameter");
@@ -320,11 +516,26 @@ void AionProcessor::saveAfx(juce::ValueTree& state) const {
             stored.setProperty("max", afxNumber(parameter.maximum), nullptr);
             stored.setProperty("default", afxNumber(parameter.defaultValue), nullptr);
             stored.setProperty("step", afxNumber(parameter.step), nullptr);
-            stored.setProperty("value", afxNumber(spec->values[p]), nullptr);
             stored.setProperty("fromFile", parameter.fileLabel ? 1 : 0, nullptr);
             stored.setProperty("stepFromFile", parameter.fileStep ? 1 : 0, nullptr);
             effect.appendChild(stored, nullptr);
         }
+        juce::ValueTree tracks("Tracks");
+        for (unsigned track = 0; track < aion::afx::trackCapacity; ++track) {
+            juce::ValueTree node("Track");
+            node.setProperty("index", static_cast<int>(track), nullptr);
+            node.setProperty("enabled", spec->tracks[track].enabled ? 1 : 0, nullptr);
+            for (unsigned p = 0; p < spec->parameterCount; ++p) {
+                juce::ValueTree value("Value");
+                value.setProperty("name", juce::String::fromUTF8(
+                    spec->parameters[p].name.data(),
+                    static_cast<int>(aion::afx::textOf(spec->parameters[p].name).size())), nullptr);
+                value.setProperty("value", afxNumber(spec->tracks[track].values[p]), nullptr);
+                node.appendChild(value, nullptr);
+            }
+            tracks.appendChild(node, nullptr);
+        }
+        effect.appendChild(tracks, nullptr);
         bank.appendChild(effect, nullptr);
     }
     state.removeChild(state.getChildWithName("AfxRegistry"), nullptr);
@@ -337,18 +548,32 @@ bool AionProcessor::readAfx(const juce::ValueTree& state, AfxRestored& restored)
     unsigned count = 0;
     for (const auto& child : state) if (child.hasType("AfxRegistry")) ++count;
     if (count != 1 || !stored.hasType("AfxRegistry")) return false;
-    if (!afxExactProperties(stored, {"version"}) || stored.getProperty("version").toString() != "1") return false;
+    if (!afxExactProperties(stored, {"version"})) return false;
+    const auto versionText = stored.getProperty("version").toString();
+    // Version 1 is the D1 session-wide form: its one accepted value seeds every
+    // track. Version 2 stores each track's accepted value and enable state.
+    if (versionText != "1" && versionText != "2") return false;
+    const bool perTrack = versionText == "2";
     if (stored.getNumChildren() > static_cast<int>(aion::afx::effectCapacity)) return false;
     for (const auto& child : stored) {
         if (restored.count >= aion::afx::effectCapacity) return false;
         if (!child.hasType("Effect")) return false;
-        if (!afxExactProperties(child, {"id", "name", "letter", "backend", "processor", "version", "instance", "enabled"}))
+        if (perTrack) {
+            if (!afxExactProperties(child, {"id", "name", "color", "letter", "backend", "processor", "version", "instance"}))
+                return false;
+        } else if (!afxExactProperties(child, {"id", "name", "letter", "backend", "processor", "version", "instance", "enabled"})) {
             return false;
+        }
         aion::afx::EffectSpec spec;
         const auto id = child.getProperty("id").toString();
         const auto name = child.getProperty("name").toString();
         if (id.isEmpty() || id.getNumBytesAsUTF8() > static_cast<int>(aion::afx::nameBytes)) return false;
         if (name.getNumBytesAsUTF8() > static_cast<int>(aion::afx::nameBytes)) return false;
+        if (perTrack) {
+            const auto color = child.getProperty("color").toString();
+            if (color.getNumBytesAsUTF8() > static_cast<int>(aion::afx::labelBytes)) return false;
+            aion::afx::assignText(spec.color, color.toStdString());
+        }
         const auto letter = child.getProperty("letter").toString();
         if (letter.length() != 1) return false;
         const auto code = static_cast<char>(letter[0]);
@@ -363,23 +588,53 @@ bool AionProcessor::readAfx(const juce::ValueTree& state, AfxRestored& restored)
         if (version != static_cast<long>(aion::afx::backendVersion(backend))) return false;
         // Bounded instance identity: a persisted serial, never an unbounded count.
         if (instance < 1 || instance > 1000000L) return false;
-        const auto enabledText = child.getProperty("enabled").toString();
-        if (enabledText != "0" && enabledText != "1") return false;
         aion::afx::assignText(spec.id, id.toStdString());
         aion::afx::assignText(spec.displayName, name.toStdString());
         spec.letter = code;
         spec.backend = backend;
         spec.version = static_cast<std::uint32_t>(version);
         spec.instance = static_cast<std::uint32_t>(instance);
-        spec.enabled = enabledText == "1";
         spec.parameterCount = static_cast<std::uint8_t>(aion::afx::StereoGainKernel::parameterCount);
-        if (child.getNumChildren() != static_cast<int>(spec.parameterCount)) return false;
-        int index = 0;
-        for (const auto& parameter : child) {
-            if (index >= static_cast<int>(spec.parameterCount)) return false;
-            if (!afxReadParameter(parameter, static_cast<unsigned>(index), spec.parameters[index], spec.values[index]))
-                return false;
-            ++index;
+        if (perTrack) {
+            if (child.getNumChildren() != static_cast<int>(spec.parameterCount) + 1) return false;
+            for (unsigned p = 0; p < spec.parameterCount; ++p)
+                if (!afxReadParameter(child.getChild(static_cast<int>(p)), p, spec.parameters[p], nullptr, false))
+                    return false;
+            const auto tracks = child.getChild(static_cast<int>(spec.parameterCount));
+            if (!tracks.hasType("Tracks") || tracks.getNumProperties() != 0) return false;
+            if (tracks.getNumChildren() != static_cast<int>(aion::afx::trackCapacity)) return false;
+            for (unsigned track = 0; track < aion::afx::trackCapacity; ++track) {
+                const auto node = tracks.getChild(static_cast<int>(track));
+                if (!node.hasType("Track") || !afxExactProperties(node, {"index", "enabled"})) return false;
+                long index = -1;
+                if (!afxPropertyInteger(node, "index", index) || index != static_cast<long>(track)) return false;
+                const auto enabledText = node.getProperty("enabled").toString();
+                if (enabledText != "0" && enabledText != "1") return false;
+                spec.tracks[track].enabled = enabledText == "1";
+                if (node.getNumChildren() != static_cast<int>(spec.parameterCount)) return false;
+                for (unsigned p = 0; p < spec.parameterCount; ++p) {
+                    const auto value = node.getChild(static_cast<int>(p));
+                    if (!value.hasType("Value") || !afxExactProperties(value, {"name", "value"})) return false;
+                    const auto valueName = value.getProperty("name").toString();
+                    if (valueName.toStdString() != std::string(aion::afx::textOf(spec.parameters[p].name))) return false;
+                    double number = 0;
+                    if (!afxPropertyNumber(value, "value", number)) return false;
+                    spec.tracks[track].values[p] = static_cast<float>(number);
+                }
+            }
+        } else {
+            const auto enabledText = child.getProperty("enabled").toString();
+            if (enabledText != "0" && enabledText != "1") return false;
+            if (child.getNumChildren() != static_cast<int>(spec.parameterCount)) return false;
+            std::array<float, aion::afx::parameterCapacity> values{};
+            for (unsigned p = 0; p < spec.parameterCount; ++p)
+                if (!afxReadParameter(child.getChild(static_cast<int>(p)), p, spec.parameters[p], &values[p], true))
+                    return false;
+            const bool enabled = enabledText == "1";
+            for (auto& track : spec.tracks) {
+                track.values = values;
+                track.enabled = enabled;
+            }
         }
         for (unsigned earlier = 0; earlier < restored.count; ++earlier)
             if (restored.specs[earlier].letter == spec.letter ||

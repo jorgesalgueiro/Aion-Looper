@@ -57,6 +57,7 @@ juce::WebBrowserComponent::Options AionWebEditor::options(AionProcessor& process
         .withUserScript(juce::String::fromUTF8(AionUi::zigz_js, AionUi::zigz_jsSize))
         .withUserScript(juce::String::fromUTF8(AionUi::griz_js, AionUi::griz_jsSize))
         .withUserScript(juce::String::fromUTF8(AionUi::signalchain_js, AionUi::signalchain_jsSize))
+        .withUserScript(juce::String::fromUTF8(AionUi::afx_js, AionUi::afx_jsSize))
         .withUserScript(juce::String::fromUTF8(AionUi::looper_js, AionUi::looper_jsSize));
    #if JUCE_WINDOWS
     // Browser owns explicit blank/document hide/show navigation. Disable only

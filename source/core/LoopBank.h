@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "core/CompressorSettings.h"
 #include "core/ArpDelayStorage.h"
 #include "core/DelayStorage.h"
@@ -38,6 +38,10 @@ struct LoopView {
     std::uint64_t scheduledFrame = 0, clearEpoch = 0;
     std::uint64_t waveformId = 0, captureStartFrame = 0;
     std::uint64_t sourceRevision = 0; // Native source transitions, not analyser identity.
+    // AFX D2: bumps when this track's recorded/cleared PCM identity changes, so a
+    // queued per-loop control edit cannot land on a different take or a cleared
+    // loop. Stop/play and an ordinary NORM edit do not bump it.
+    std::uint64_t afxEpoch = 0;
     std::uint64_t mergeSerial = 0, mergeSourceWaveform = 0, mergeSourceClearEpoch = 0;
     std::uint32_t mergeSource = 20;
     double originalBpm = 0, startDelay = 0;
@@ -87,6 +91,7 @@ class LoopBank {
 public:
     static constexpr std::uint32_t trackCount = 20, blockFrames = 4096, maxBlocks = 2048;
     static_assert(trackCount==MeterGraphEvents::trackCount);
+    static_assert(trackCount==afx::trackCapacity,"AFX per-track storage must match the loop bank");
     static constexpr std::uint32_t defaultFrames = blockFrames * maxBlocks; // 64 MiB stereo
     explicit LoopBank(MeterEventScope scope=MeterEventScope::rawWindows,QueuedStartMode startMode=QueuedStartMode::sampleGrid) :meterScope(scope),queuedStartMode(startMode){}
     ~LoopBank();
@@ -133,9 +138,14 @@ public:
     // Scheduled control edit: retarget one installed effect's kernel at the
     // exact sample the Engine scheduler accepted. Identity is the letter plus
     // the prepared instance, so an edit aimed at a replaced effect is refused.
-    afx::ValueApply setAfxDspValues(char letter,std::uint32_t instance,
+    // `track` selects one loop track or `afx::allTracks` for the documented
+    // legacy unscoped edit; per-track state is independent either way.
+    afx::ValueApply setAfxDspValues(unsigned track,char letter,std::uint32_t instance,
                                     const std::array<float,afx::parameterCapacity>& values,
                                     bool enabled) noexcept;
+    std::uint64_t afxEpochValue(unsigned track) const noexcept {
+        return track<trackCount?tracks[track].afxEpoch:0;
+    }
     std::uint32_t afxLetterMaskValue() const noexcept {return afxLetterMask.load(std::memory_order_acquire);}
     std::uint64_t afxRevisionValue() const noexcept {return afxRevision;}
     std::uint64_t afxValueRevisionValue() const noexcept {return afxValueRevision;}
@@ -292,7 +302,7 @@ public:
     bool meterGraphCurrent(std::uint32_t generation,unsigned id,std::uint32_t ticket) const noexcept {return meterGraphEvents->owns(generation,id,ticket);}
     std::uint32_t meterGraphTicket(unsigned id) const noexcept {return id<trackCount?meterGraphTickets[id]:0;}
     std::uint64_t meterGraphFrame(unsigned id) const noexcept {return id<trackCount?meterGraphFrames[id]:0;}
-    LoopView trackView(std::uint32_t id) const noexcept {if(id>=trackCount)return {};auto v=tracks[id].info;v.fxScalarSerial=fxSerials[id];v.clearEpoch=tracks[id].clearEpoch;v.sourceRevision=tracks[id].sourceRevision;v.waveformId=tracks[id].clip?tracks[id].clip->waveformId:0;v.delayTransitioning=delayStorage->view(id).transitioning;v.reverbTransitioning=reverbStorage->view(id).transitioning;return v;}
+    LoopView trackView(std::uint32_t id) const noexcept {if(id>=trackCount)return {};auto v=tracks[id].info;v.fxScalarSerial=fxSerials[id];v.clearEpoch=tracks[id].clearEpoch;v.sourceRevision=tracks[id].sourceRevision;v.afxEpoch=tracks[id].afxEpoch;v.waveformId=tracks[id].clip?tracks[id].clip->waveformId:0;v.delayTransitioning=delayStorage->view(id).transitioning;v.reverbTransitioning=reverbStorage->view(id).transitioning;return v;}
     std::uint32_t capacity() const noexcept { return totalBlocks * blockFrames; }
     std::uint32_t available() const noexcept;
     int nextUndo() const noexcept { return undoSize?undoOrder[undoSize-1]:-1; }
@@ -384,6 +394,8 @@ private:
         bool queuedSourceReverse=false; // Source controls captured at early graph birth, not at its grid.
         std::uint32_t queuedSourceTicket=0; // Explicit graph callback identity; raw window resets never replace it.
         std::uint64_t revision = 0, clearEpoch = 0, sourceRevision = 0;
+        // Bumped only when the audible/recorded take is replaced or cleared.
+        std::uint64_t afxEpoch = 0;
         std::uint32_t captureLength = 0, captureOffset = 0;
         bool finalPlay = false, playWhileFinalizing = false;
         bool queuedStoredEdit = false; // NORM/MERGE/stopping MULT preserve owned deadlines while the worker runs.

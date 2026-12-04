@@ -213,6 +213,10 @@
         const signalChain=window.AionSignalChainUI({current:()=>snapshot,select:id=>equalizer.select(id),
             enqueue:(track,order)=>scheduler.enqueue(()=>({action:'signalChain',track,order}),{track}),
             enqueuePreset:(track,preset,intent)=>scheduler.enqueue(()=>({action:'signalChainPreset',track,preset,intent}),{track})});
+        // File-defined effects: one generated panel built from the accepted
+        // native descriptors, per-loop values and the native import chooser.
+        const afx=window.AionAfxUI({rpc,current:()=>snapshot,notify:message=>notify(message),
+            generation:()=>snapshot?.generation});
         // Original loop FULL PRESET selector: one native request per selection and
         // exact per-request pending/terminal reporting. No WebAudio/DSP here.
         const fullPreset=window.AionFullPresetUI({rpc,current:()=>snapshot,select:id=>equalizer.select(id),notify:message=>notify(message),
@@ -546,6 +550,7 @@
             delay.update();
             reverb.update();dusk.update();zigz.update();griz.update();
             signalChain.update();
+            afx.update();
             fullPreset.update();
             const active=enabled();
             if(document.activeElement!==master)master.value=snapshot.masterGain;

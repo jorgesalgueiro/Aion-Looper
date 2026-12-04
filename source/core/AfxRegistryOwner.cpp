@@ -35,6 +35,7 @@ std::string_view valueStatusText(AfxValueStatus status) noexcept {
     case AfxValueStatus::invalidValue: return "invalid_value";
     case AfxValueStatus::cancelled: return "cancelled";
     case AfxValueStatus::staleGeneration: return "stale_generation";
+    case AfxValueStatus::staleTrack: return "stale_track";
     }
     return "unknown";
 }
@@ -48,6 +49,28 @@ bool sameSchema(const afx::EffectSpec& a, const afx::EffectSpec& b) noexcept {
         if (p.minimum != q.minimum || p.maximum != q.maximum) return false;
         if (p.defaultValue != q.defaultValue || p.step != q.step) return false;
         if (p.fileLabel != q.fileLabel || p.fileStep != q.fileStep) return false;
+    }
+    return true;
+}
+// One control edit's effect on a prepared spec. `track == allTracks` is the
+// documented legacy broadcast; every other value addresses exactly one loop.
+void applyTrackState(afx::EffectSpec& spec, unsigned track,
+                     const std::array<float, afx::parameterCapacity>& values, bool enabled) noexcept {
+    if (track == afx::allTracks) {
+        for (auto& state : spec.tracks) {
+            state.values = values;
+            state.enabled = enabled;
+        }
+        return;
+    }
+    if (track >= afx::trackCapacity) return;
+    spec.tracks[track].values = values;
+    spec.tracks[track].enabled = enabled;
+}
+bool sameTrackState(const afx::EffectSpec& a, const afx::EffectSpec& b) noexcept {
+    for (unsigned track = 0; track < afx::trackCapacity; ++track) {
+        if (a.tracks[track].enabled != b.tracks[track].enabled) return false;
+        if (a.tracks[track].values != b.tracks[track].values) return false;
     }
     return true;
 }
@@ -236,8 +259,10 @@ AfxImportOutcome AfxRegistryOwner::setValues(std::string_view id,
             return outcome;
         }
     }
-    spec.values = values;
-    spec.enabled = enabled;
+    // Legacy unscoped edit: the pre-D2 API wrote one session-wide value, which is
+    // still exactly what "apply to every track" means. Track-scoped callers use
+    // scheduleValues(..., track).
+    applyTrackState(spec, afx::allTracks, values, enabled);
     Registry next = committed;
     next[static_cast<unsigned>(existing)] = spec;
     if (sameRegistry(next, committedCount, committed, committedCount)) {
@@ -321,6 +346,7 @@ void AfxRegistryOwner::service() noexcept {
     AfxInstallResult result{};
     while (engine.popAfxInstallResult(result)) {
         if (!pendingRequest || result.requestId != pendingRequest) continue; // cancelled/older
+        lastInstallRequestId = result.requestId;
         if (result.generation != pendingGeneration) {
             pendingRequest = 0;
             intent = committed;
@@ -350,6 +376,7 @@ void AfxRegistryOwner::service() noexcept {
         // A host reconfigure retired the generation. Audio keeps its registry;
         // keep the intent and republish it into the new generation instead of
         // silently dropping an accepted edit.
+        lastInstallRequestId = pendingRequest;
         pendingRequest = 0;
         if (pendingCancellation) {
             intent = committed;
@@ -416,20 +443,26 @@ bool AfxRegistryOwner::sameRegistry(const Registry& a, std::uint8_t aCount, cons
     for (unsigned i = 0; i < aCount; ++i) {
         if (afx::textOf(a[i].id) != afx::textOf(b[i].id)) return false;
         if (afx::textOf(a[i].displayName) != afx::textOf(b[i].displayName)) return false;
-        if (a[i].letter != b[i].letter || a[i].enabled != b[i].enabled) return false;
+        if (afx::textOf(a[i].color) != afx::textOf(b[i].color)) return false;
+        if (a[i].letter != b[i].letter) return false;
         if (a[i].instance != b[i].instance) return false;
         if (!sameSchema(a[i], b[i])) return false;
-        if (a[i].values != b[i].values) return false;
+        if (!sameTrackState(a[i], b[i])) return false;
     }
     return true;
 }
 AfxValueOutcome AfxRegistryOwner::scheduleValues(std::string_view id,
                                                  const std::array<float, afx::parameterCapacity>& values,
-                                                 bool enabled, std::uint64_t frame) {
+                                                 bool enabled, std::uint64_t frame, unsigned track) {
     AfxValueOutcome outcome;
     if (pendingRequest || hasPendingValue) {
         outcome.status = AfxEditStatus::busy;
         outcome.detail = "transaction_pending";
+        return outcome;
+    }
+    if (track != afx::allTracks && track >= afx::trackCapacity) {
+        outcome.status = AfxEditStatus::invalid;
+        outcome.detail = "invalid_track";
         return outcome;
     }
     const int index = indexOf(committed, committedCount, id);
@@ -458,6 +491,7 @@ AfxValueOutcome AfxRegistryOwner::scheduleValues(std::string_view id,
     edit.instance = spec.instance;
     edit.values = values;
     edit.enabled = enabled;
+    edit.track = track;
     edit.requestId = nextRequest;
     edit.generation = engine.generation();
     edit.transaction = nextValueTransaction;
@@ -470,6 +504,7 @@ AfxValueOutcome AfxRegistryOwner::scheduleValues(std::string_view id,
     pendingValue.id = spec.id;
     pendingValue.values = values;
     pendingValue.enabled = enabled;
+    pendingValue.track = track;
     pendingValue.request = edit.requestId;
     pendingValue.generation = edit.generation;
     pendingValue.instance = spec.instance;
@@ -491,13 +526,16 @@ void AfxRegistryOwner::cancelValues() noexcept {
 }
 void AfxRegistryOwner::commitValue(const AfxValueResult& result) noexcept {
     hasPendingValue = false;
+    lastValueRequestId = result.requestId;
+    lastValueFrame = result.frame;
     if (result.requestId != pendingValue.request || result.transaction != pendingValue.transaction) {
         lastValueStatus = AfxValueStatus::staleGeneration;
         lastValueFailureReason = "transaction_mismatch";
         return;
     }
     if (result.status != AfxValueStatus::ready) {
-        // Rejected edits leave the previously committed value audible and saved.
+        // Rejected edits (including a stale take after DEL/re-record) leave the
+        // previously committed value audible and saved.
         lastValueStatus = result.status;
         lastValueFailureReason = std::string(valueStatusText(result.status));
         return;
@@ -508,16 +546,15 @@ void AfxRegistryOwner::commitValue(const AfxValueResult& result) noexcept {
         lastValueFailureReason = "identity_missing";
         return;
     }
-    committed[static_cast<unsigned>(index)].values = pendingValue.values;
-    committed[static_cast<unsigned>(index)].enabled = pendingValue.enabled;
+    applyTrackState(committed[static_cast<unsigned>(index)], pendingValue.track, pendingValue.values,
+                    pendingValue.enabled);
     // The desired registry tracks the committed value: otherwise the resubmit
     // fence would mistake this accepted edit for a stale intent and reinstall the
     // old value.
     const int desired = indexOf(intent, intentCount, afx::textOf(pendingValue.id));
-    if (desired >= 0) {
-        intent[static_cast<unsigned>(desired)].values = pendingValue.values;
-        intent[static_cast<unsigned>(desired)].enabled = pendingValue.enabled;
-    }
+    if (desired >= 0)
+        applyTrackState(intent[static_cast<unsigned>(desired)], pendingValue.track, pendingValue.values,
+                        pendingValue.enabled);
     committedValueRevision = pendingValue.transaction;
     lastValueStatus = AfxValueStatus::ready;
     lastValueFailureReason = "ready";

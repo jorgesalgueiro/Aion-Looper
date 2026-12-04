@@ -204,6 +204,15 @@ def main(argv=None):
     full_preset.add_argument('track', type=track)
     full_preset.add_argument('action', choices=('list', 'apply', 'get'))
     full_preset.add_argument('--name', help='Factory full preset name, e.g. "Voice (Lead)"')
+    afx = commands.add_parser('afx', help='File-defined effects (.afx) through the shared native owner')
+    afx.add_argument('action', choices=('import', 'status', 'set', 'cancel'))
+    afx.add_argument('path', nargs='?', help='Path to the .afx document for import')
+    afx.add_argument('--id', help='Stable imported effect identity for set')
+    afx.add_argument('--track', type=track, help='Exact loop 1..20 for a per-loop value edit')
+    afx.add_argument('--gain', type=float, help='New gain control value for set')
+    afx.add_argument('--pan', type=float, help='New pan control value for set')
+    afx.add_argument('--on', dest='afx_enabled', action='store_true', default=None, help='Enable the target loop')
+    afx.add_argument('--off', dest='afx_enabled', action='store_false', help='Disable the target loop')
     midi = commands.add_parser('midi')
     midi.add_argument('action'); midi.add_argument('--data', type=strict_json, default={})
     for name in ('metronome', 'release-stutter', 'cancel-export'):
@@ -327,6 +336,49 @@ def main(argv=None):
             request.update(band=args.band, edge=args.edge)
     elif args.command == 'rename':
         request = {'operation': 'renameLoop', 'track': args.track, 'name': args.name}
+    elif args.command == 'afx':
+        if args.action == 'import':
+            if not args.path:
+                raise ValueError('afx import requires a .afx path')
+            path = Path(args.path).expanduser()
+            if not path.is_absolute():
+                path = Path.cwd() / path
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            # The native reader enforces the document byte limit, UTF-8 validity
+            # and nonempty-file rules. The path is the only payload: the document
+            # never has to fit the bounded request envelope.
+            request = {'operation': 'afx', 'action': 'importFile', 'path': str(path),
+                       'generation': status['generation'], 'enabled': True,
+                       'expiresAt': int(time.time() * 1000) + 4000}
+        elif args.action == 'status':
+            request = {'operation': 'afx', 'action': 'status'}
+        elif args.action == 'set':
+            if not args.id:
+                raise ValueError('afx set requires --id')
+            if args.track is None:
+                raise ValueError('afx set requires --track')
+            if args.gain is None and args.pan is None and args.afx_enabled is None:
+                raise ValueError('afx set requires --gain, --pan, --on or --off')
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            effect = next((entry for entry in status.get('afx', []) if entry.get('id') == args.id), None)
+            if effect is None:
+                return {'ok': False, 'error': 'Unknown imported effect identity'}
+            values = dict(effect['tracks'][args.track]['values'])
+            if args.gain is not None:
+                values['gain'] = args.gain
+            if args.pan is not None:
+                values['pan'] = args.pan
+            request = {'operation': 'afx', 'action': 'set', 'id': args.id, 'track': args.track,
+                       'values': values, 'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
+            if args.afx_enabled is not None:
+                request['enabled'] = args.afx_enabled
+        else:
+            request = {'operation': 'afx', 'action': 'cancel'}
     elif args.command == 'midi':
         if not isinstance(args.data, dict):
             raise ValueError('MIDI --data must be a JSON object')
@@ -339,6 +391,46 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
+    if args.command == 'afx' and reply.get('ok') and reply.get('afxStatus') == 'queued':
+        # Admission is not publication. Report success only for this exact
+        # request's own audio acknowledgement; never borrow an older ready
+        # record and never treat queued as applied.
+        wanted = reply.get('requestId')
+        is_value = args.action == 'set'
+        generation = request.get('generation')
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            if observed.get('generation') != generation:
+                return dict(reply, ok=False, queued=False, applied=False, requestId=wanted,
+                            error='Audio configuration changed before the AFX transaction completed')
+            if is_value:
+                if observed.get('afxLastValueRequest') == wanted:
+                    status = str(observed.get('afxValueStatus', ''))
+                    if status == 'ready':
+                        return dict(reply, queued=False, applied=True, status=status, requestId=wanted)
+                    return dict(reply, ok=False, queued=False, applied=False, status=status, requestId=wanted,
+                                error='AFX value edit ended as ' + (status or 'unknown'))
+                if observed.get('afxLastValueRequest', 0) > wanted:
+                    return dict(reply, ok=False, queued=False, applied=False, requestId=wanted,
+                                error='AFX value outcome was superseded by another request')
+            else:
+                if observed.get('afxLastRequest') == wanted:
+                    status = str(observed.get('afxLastStatus', ''))
+                    entry = next((item for item in observed.get('afx', []) if item.get('id') == reply.get('effectId')), None)
+                    if status == 'ready':
+                        return dict(reply, queued=False, applied=True, status=status, requestId=wanted,
+                                    effect=entry)
+                    return dict(reply, ok=False, queued=False, applied=False, status=status, requestId=wanted,
+                                error='AFX import ended as ' + (status or 'unknown') + '; no publication was reported')
+                if observed.get('afxLastRequest', 0) > wanted:
+                    return dict(reply, ok=False, queued=False, applied=False, requestId=wanted,
+                                error='AFX import outcome was superseded by another request')
+            time.sleep(.01)
+        return dict(reply, ok=False, queued=False, applied=False, requestId=wanted,
+                    error='AFX outcome is unconfirmed; inspect status before retrying')
     if args.command == 'fullpreset' and args.action == 'apply' and reply.get('ok') and reply.get('queued'):
         # Admission is not adoption. Confirm only this request's own retained
         # terminal evidence; never borrow an older ready record or a later

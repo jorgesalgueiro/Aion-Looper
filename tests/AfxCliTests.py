@@ -1,11 +1,13 @@
 """External CLI drives the same native AFX registry operation as the GUI.
 
-The document text travels through the ordinary `request` operation, so the CLI
-and the in-process request path share one owner, one validation and one DSP.
+The document path goes through the same parse/resolve/prepare/admit/receipt
+owner as the raw document request and the native picker; the CLI reports success
+only after this exact request's audio acknowledgement.
 """
 import json
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -49,12 +51,40 @@ while time.monotonic() < deadline:
     time.sleep(0.05)
 assert status['afxCount'] == 2, status
 assert any(effect['id'] == 'CliGain' and effect['letter'] == 'I' for effect in status['afx']), status['afx']
+# The file route uses the same owner. The CLI sends only the path; the native
+# message thread reads, size/UTF-8 validates and parses it off audio.
+with tempfile.TemporaryDirectory() as temporary:
+    path = Path(temporary) / 'cli-file.afx'
+    path.write_text(json.dumps({
+        "name": "CliFile",
+        "code": "J",
+        "nativeBackend": "aion.afx.stereo-gain.v1",
+        "processorName": "AfxStereoGainProcessor",
+        "color": "#12ab34",
+        "parameters": [
+            {"name": "gain", "label": "File Gain", "defaultValue": 0.3, "min": 0, "max": 2, "step": 0.05},
+            {"name": "pan", "defaultValue": -0.2, "min": -1, "max": 1},
+        ],
+    }), encoding='utf-8')
+    imported = cli('afx', 'import', str(path))
+    assert imported.get('ok') and imported.get('applied') and imported.get('status') == 'ready', imported
+    status = cli('status')
+    file_effect = next(effect for effect in status['afx'] if effect['id'] == 'CliFile')
+    assert file_effect['letter'] == 'J' and file_effect['color'] == '#12ab34', file_effect
+    assert file_effect['parameters']['gain']['label'] == 'File Gain', file_effect
+    # The GUI/file route starts disabled unless asked otherwise; this raw CLI
+    # route keeps the historical enabled default.
+    assert file_effect['tracks'][0]['enabled'] and file_effect['tracks'][19]['enabled'], file_effect
+    # A missing file is refused without touching the previous registry.
+    missing = cli('afx', 'import', str(Path(temporary) / 'absent.afx'), allow_failure=True)
+    assert not missing.get('ok') and missing.get('error') == 'file_not_found', missing
+    assert cli('status')['afxCount'] == 3
 # Refusals travel through the same operation: no partial publication.
 refused = cli('request', json.dumps({"operation": "afx", "action": "import",
                                      "document": json.dumps(dict(document, processorName="Wrong")),
-                                     "letter": "J", "generation": generation}), allow_failure=True)
+                                     "letter": "L", "generation": generation}), allow_failure=True)
 assert not refused.get('ok') and refused.get('afxStatus') == 'unsupported', refused
-assert cli('status')['afxCount'] == 2
+assert cli('status')['afxCount'] == 3
 # The file-defined letter routes through the ordinary chain command.
 assert cli('chain', '20', 'set', 'IQ')['applied']
 assert cli('chain', '20', 'get')['signalChain'] == 'IQ'
@@ -82,4 +112,29 @@ while time.monotonic() < deadline:
     time.sleep(0.05)
 assert abs(status['afx'][0]['values']['gain'] - 0.8) < 1e-6, status['afx']
 assert not status['afxPendingValue'], status
-print('PASS external AFX CLI: shared import, refusal, routing, scheduled edit')
+# The legacy unscoped edit wrote every track; a track-scoped CLI edit must write
+# only its exact target and leave the other loop's values and enable state alone.
+scoped = cli('afx', 'set', '--id', 'Gain', '--track', '20', '--gain', '1.1', '--pan', '0.4', '--off')
+assert scoped.get('ok') and scoped.get('applied'), scoped
+status = cli('status')
+gain = next(effect for effect in status['afx'] if effect['id'] == 'Gain')
+assert abs(gain['tracks'][19]['values']['gain'] - 1.1) < 1e-6, gain['tracks'][19]
+assert abs(gain['tracks'][19]['values']['pan'] - 0.4) < 1e-6, gain['tracks'][19]
+assert gain['tracks'][19]['enabled'] is False, gain['tracks'][19]
+assert abs(gain['tracks'][0]['values']['gain'] - 0.8) < 1e-6, gain['tracks'][0]
+assert gain['tracks'][0]['enabled'] is True, gain['tracks'][0]
+# A track-scoped edit through the raw operation also targets one loop only.
+raw_scoped = cli('request', json.dumps({"operation": "afx", "action": "set", "id": "Gain",
+                                        "track": 0, "values": {"gain": 0.6, "pan": 0.0},
+                                        "generation": generation}))
+assert raw_scoped.get('ok') and raw_scoped.get('afxStatus') == 'queued', raw_scoped
+deadline = time.monotonic() + 6
+while time.monotonic() < deadline:
+    status = cli('status')
+    gain = next(effect for effect in status['afx'] if effect['id'] == 'Gain')
+    if abs(gain['tracks'][0]['values']['gain'] - 0.6) < 1e-6:
+        break
+    time.sleep(0.05)
+assert abs(gain['tracks'][0]['values']['gain'] - 0.6) < 1e-6, gain['tracks'][0]
+assert abs(gain['tracks'][19]['values']['gain'] - 1.1) < 1e-6, gain['tracks'][19]
+print('PASS external AFX CLI: file import, refusal, routing, broadcast and per-track edits')

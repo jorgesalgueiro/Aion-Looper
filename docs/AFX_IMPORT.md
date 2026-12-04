@@ -557,3 +557,119 @@ D1.1's native timing path is verified for the documented compiled backend.
 Imported values are still session-wide while chain routing is per loop.
 Generated controls, file-picker loading and per-loop control ownership remain
 the next product slice; arbitrary legacy worklet execution remains unsupported.
+
+
+## D2: file-driven product workflow — 4 December 2026
+
+D2 connects the accepted descriptor/registry model to the product surface. It is
+still one compiled backend (`aion.afx.stereo-gain.v1`); the file chooses the
+backend and supplies descriptors, and the same prepared kernel serves every
+track. No JavaScript DSP, second engine, preset merge, MIDI learn or Harmony work
+was added.
+
+### Per-track model
+
+`afx::EffectSpec` now owns `tracks[20]` (values + enable), not one session-wide
+value. `AudioEffect`/`RegistrySnapshot` carry the same 20 value slots and enable
+flags, so install and edit payloads remain fixed-size POD with no strings or
+allocation. `LoopBank` still has one prepared kernel per effect per track; a
+per-track edit retargets only that track's kernel, and an unscoped legacy edit
+writes every track's state (the documented pre-D2 meaning of "session value").
+
+Saved state is version 2:
+
+```
+AfxRegistry version="2"
+  Effect id,name,color,letter,backend,processor,version,instance
+    Parameter name,label,min,max,default,step,fromFile,stepFromFile     (xN)
+    Tracks
+      Track index,enabled
+        Value name,value                                               (xN)
+```
+
+Reading is strict: exact property sets, canonical control order, exactly 20
+`Track` nodes in index order, exactly the descriptor's `Value` nodes with
+canonical names, finite in-range values and the existing identity/letter/schema
+checks. Version 1 (D1) sessions are read compatibly: the single stored
+`Parameter.value` and `Effect.enabled` seed every track, and the next save writes
+version 2. A malformed or unavailable registry still rejects the whole host load
+before any state is mutated. `color`, labels and the display name round-trip as
+bounded presentation text; only a strictly validated `#hex` value is applied as
+CSS, so a hostile color survives as data but is never executable style.
+
+### Per-loop edit ownership
+
+`AfxValueEdit` names `track` (`0..19`, or `afx::allTracks` for the legacy
+broadcast) and carries the audio-owned take epoch captured at admission. `Engine`
+publishes each track's epoch at every completed callback; `LoopBank` bumps it
+when the recorded take is replaced (`acceptResult`) and on clear/DEL, but not for
+stop/play or an ordinary NORM edit of the same take. A queued per-track edit whose
+epoch no longer matches is retired immediately with `stale_track` (rather than
+waiting for its deadline) and never rewrites the new take. The existing
+`past_deadline`, `stale_identity`, `invalid_value`, `cancelled` and
+`stale_generation` outcomes are unchanged. Imports/restores remain one
+outstanding transaction; a per-track value edit remains one outstanding edit.
+
+### Import routes
+
+Both product routes end in exactly one owner path:
+`parse -> plan -> resolve/prepare -> admit -> audio receipt -> commit`.
+
+- GUI: the original `.AFX` import button now requests a native `choose` action.
+  The JUCE file chooser, file read, byte/UTF-8 validation and ownership lifetime
+  live on the message thread. The GUI import explicitly requests the original
+  disabled/off default; the raw legacy `import` action keeps its enabled default.
+- CLI: `tools/aion.py afx import <path>` sends the path, not the document, so a
+  legal 64 KiB document does not have to fit the bounded RPC envelope. The native
+  reader enforces nonempty, `documentBytes` (65,536) and UTF-8 validity. A raw
+  `request {operation:"afx",action:"import",document:"..."}` remains available
+  and is still bounded by the same document limit; the command server's 32 KiB
+  envelope refuses larger raw requests without truncation.
+
+`choose`/`importFile`/`import` never leave a partial registry, routing, value or
+audio change on cancellation, malformed input, unsupported legacy worklet,
+unsupported bundle member, capacity exhaustion or prepare failure.
+
+### Generated controls and chain routing
+
+`resources/native/afx.js` builds one panel from the accepted snapshot:
+
+- an effect selector (the registry is the only catalog), the file display name
+  and letter, a loop selector 0..19 and the per-track enable checkbox;
+- exactly one control per accepted descriptor with the file's label, min, max,
+  step and default. Labels/names reach the DOM through `textContent`; no file
+  text is interpolated as HTML, CSS or an object key. Double-click resets to the
+  file's accepted default;
+- each edit is one `afx set` request for the exact selected track. Requests are
+  coalesced (one outstanding edit) and the control is not overwritten from the
+  committed snapshot while its receipt is pending;
+- the chain legend and every loop's effect-toggle row are generated from the
+  accepted registry, so a file-defined letter routes like a built-in one and
+  remains visible/toggleable before it is added to a chain. The built-in
+  alphabet, IDs and markup are unchanged.
+
+### D2 verification (this session, 4 December 2026)
+
+Windows Release, Visual Studio 17 2022 (`build/windows`):
+
+| Check | Result |
+|---|---|
+| `aion_afx_dsp_tests 64` / `128` (kernel, descriptors, Engine PCM, per-track contract at 44.1/48/96 kHz) | PASS |
+| `aion_afx_processor_tests 64` / `128` (RPC, state v1/v2, per-track edits, `stale_track`, file CLI, raw CLI) | PASS |
+| focused ctest AFX/chain/restore/loop-FX selection (`afx*`, `original_afx*`, `original_signal_chain`, `signal_chain_connected`, `native_afx_processor_*`, `native_signal_chain_processor_*`, `native_effects_restore_processor_*`, `loop_fx_transaction_*`, `loop_fx_audit_pcm_*`) | 16/16 PASS |
+| actual Windows Standalone + WebView2: CLI file import, generated panel, hostile text/color escaping, per-loop keyboard edits, enable toggle, host reload, CLI/DOM parity, scheduled receipt, empty transport, muted output (`tools/TestAfxStandalone.ps1`) | PASS |
+| `NativeUiSmoke` (20 original cards, pointer/key acknowledgements, no legacy AudioContext) | PASS |
+| actual chain UI at 64/128 (`tools/TestSignalChainUi.ps1`) | PASS |
+
+The per-track PCM contract proves, with the production `Engine` and 64/128
+blocks at 44.1/48/96 kHz: track 0 and track 19 render distinct file-defined
+stereo values against the scalar oracle (`1e-6`); a scheduled track-0 edit
+leaves track 19's samples unchanged; disabling track 0 is an exact bypass while
+track 19 stays enabled; DEL retires a queued take-scoped edit without rewriting
+the value. Callback allocation watching remains at zero.
+
+Explicitly not verified here: driving the OS file-chooser dialog (the native
+`choose` action is exercised only by code path, not an automated dialog), Linux
+WSL build/regressions and sanitizers in this entry, physical devices, DAW hosts,
+listening and packaging. The panel is presentation only; no product
+`AudioContext` and no reference JavaScript was modified.

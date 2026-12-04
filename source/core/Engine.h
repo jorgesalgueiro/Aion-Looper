@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "core/SpscQueue.h"
 #include "core/Transport.h"
 #include "core/OutputLatency.h"
@@ -88,13 +88,17 @@ struct AfxInstallResult {
 // AFX D1.1: one scheduled control edit. `frame` is an absolute engine sample in
 // the same clock domain as the ordinary command scheduler; the effect identity
 // is the chain letter plus the prepared instance, so an edit prepared for a
-// previous instance can never retarget a replacement. The payload is POD.
-enum class AfxValueStatus : std::uint8_t {ready,pastDeadline,staleIdentity,invalidValue,cancelled,staleGeneration};
+// previous instance can never retarget a replacement. `track` selects one loop
+// (0..19) or `afx::allTracks` for the legacy unscoped edit; a per-track edit also
+// carries the audio-owned take epoch it was prepared against, so a cleared or
+// re-recorded loop never receives a stale control value. The payload is POD.
+enum class AfxValueStatus : std::uint8_t {ready,pastDeadline,staleIdentity,invalidValue,cancelled,staleGeneration,staleTrack};
 struct AfxValueEdit {
-    std::uint64_t frame=0,cancellation=0,transaction=0;
+    std::uint64_t frame=0,cancellation=0,transaction=0,trackEpoch=0;
     std::array<float,afx::parameterCapacity> values{};
     char letter=0;
     bool enabled=true;
+    unsigned track=afx::allTracks;
     std::uint32_t instance=0,requestId=0,generation=0;
 };
 struct AfxValueResult {
@@ -102,6 +106,7 @@ struct AfxValueResult {
     AfxValueStatus status=AfxValueStatus::invalidValue;
     std::uint64_t transaction=0,frame=0; // accepted sample, or the rejecting sample
     char letter=0;
+    unsigned track=afx::allTracks;
     std::uint32_t instance=0;
 };
 inline constexpr unsigned afxValueQueueCapacity=32; // bounded scheduling storage
@@ -334,6 +339,10 @@ public:
     bool enqueueAfxValueEdit(AfxValueEdit) noexcept;
     bool popAfxValueResult(AfxValueResult&) noexcept;
     std::uint64_t afxScheduleAnchor() const noexcept {return afxScheduleFrame.load(std::memory_order_acquire);}
+    // Audio-owned take identity for one track (see AfxValueEdit::trackEpoch).
+    std::uint64_t afxTrackEpoch(unsigned track) const noexcept {
+        return track<LoopBank::trackCount?afxTrackEpochs[track].load(std::memory_order_acquire):0;
+    }
     void cancelAfxValueEdits() noexcept {
         afxValueCancellation.fetch_add(1,std::memory_order_release);
         lastAfxValueFrame=0; // A new cancellation epoch may start an earlier schedule.
@@ -585,6 +594,11 @@ private:
     std::uint64_t lastAfxValueFrame=0; // Message admission monotonicity; reset at prepare.
     unsigned afxValueOutstanding=0; // Message owner: queued + peeked + unread receipts.
     std::atomic<std::uint64_t> afxScheduleFrame{0}; // Next frame, independent of lossy views.
+    // Audio-published per-track take epoch. The message owner captures it when it
+    // admits a per-track control edit; audio rejects the edit if the take changed
+    // before its scheduled sample. Initialized to zero and refreshed every
+    // completed callback, independent of lossy telemetry.
+    std::array<std::atomic<std::uint64_t>,LoopBank::trackCount> afxTrackEpochs{};
     std::array<std::atomic<std::uint32_t>,LoopBank::trackCount> stutterRevisions{};
     std::array<std::uint32_t,LoopBank::trackCount> seenStutterRevisions{};
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);

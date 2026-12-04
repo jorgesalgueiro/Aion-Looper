@@ -56,12 +56,15 @@ public:
     AfxImportOutcome setValues(std::string_view id,
                                const std::array<float, afx::parameterCapacity>& values,
                                bool enabled);
-    // D1.1: schedule one control edit at an absolute engine sample frame. The
-    // owner stays busy until the exact audio receipt; `committed` values do not
-    // change before it. `frame` comes from the caller's audio-published anchor.
+    // D1.1/D2: schedule one control edit at an absolute engine sample frame.
+    // `track` 0..19 targets exactly that loop; `afx::allTracks` is the documented
+    // legacy unscoped edit that writes every track's state. The owner stays busy
+    // until the exact audio receipt; `committed` values do not change before it.
+    // `frame` comes from the caller's audio-published anchor.
     AfxValueOutcome scheduleValues(std::string_view id,
                                    const std::array<float, afx::parameterCapacity>& values,
-                                   bool enabled, std::uint64_t frame);
+                                   bool enabled, std::uint64_t frame,
+                                   unsigned track = afx::allTracks);
     // Retire every not-yet-serviced edit while keeping ownership of one whose
     // receipt may still arrive ready (an already audible edit still commits).
     void cancelValues() noexcept;
@@ -86,6 +89,13 @@ public:
     std::uint32_t letterMask() const noexcept;
     std::uint64_t revision() const noexcept { return committedRevision; }
     AfxInstallStatus lastAudioStatus() const noexcept { return lastStatus; }
+    // Exact terminal evidence for the latest completed install/value transaction.
+    // A presenter reports a request as applied only when its own request id
+    // matches and the status is ready; a later request never borrows an older
+    // result and an older receipt never confirms a newer one.
+    std::uint32_t lastInstallRequest() const noexcept { return lastInstallRequestId; }
+    std::uint32_t lastValueRequest() const noexcept { return lastValueRequestId; }
+    std::uint64_t lastValueAppliedFrame() const noexcept { return lastValueFrame; }
     const std::string& lastFailure() const noexcept { return lastFailureReason; }
 
 private:
@@ -107,6 +117,8 @@ private:
     std::uint64_t pendingRevision = 0;
     std::uint32_t nextRequest = 1, nextRevision = 1;
     AfxInstallStatus lastStatus = AfxInstallStatus::failed;
+    std::uint32_t lastInstallRequestId = 0, lastValueRequestId = 0;
+    std::uint64_t lastValueFrame = 0;
     std::string lastFailureReason{"idle"};
     // One outstanding scheduled edit. The id is copied so a later registry
     // replacement cannot redirect the commit; imports/restores are busy until
@@ -115,6 +127,7 @@ private:
         std::array<char, afx::nameBytes + 1> id{};
         std::array<float, afx::parameterCapacity> values{};
         bool enabled = true;
+        unsigned track = afx::allTracks;
         std::uint32_t request = 0, generation = 0, instance = 0;
         std::uint64_t transaction = 0, frame = 0;
     } pendingValue{};

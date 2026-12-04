@@ -72,6 +72,9 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     arpTiming=readArpTiming();
 }
 AionProcessor::~AionProcessor(){
+    // A late picker callback must observe a dead owner and touch nothing.
+    afxPickerAlive->store(false,std::memory_order_release);
+    afxChooser.reset();
     retainMessageOwnershipForDestruction();
     preparedGeneration.store(0,std::memory_order_release);
     engine.cancelDelayEdit();
@@ -643,7 +646,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     object->setProperty("wavePeaks",peaks);
                 }
             }
-            object->setProperty("clearEpoch",static_cast<juce::int64>(t.clearEpoch));object->setProperty("stuttering",t.stuttering);object->setProperty("stutterClock",t.stutterClock);object->setProperty("clockProgress",t.clockProgress);object->setProperty("stutterStart",t.stutterStart);object->setProperty("stutterEnd",t.stutterEnd);
+            object->setProperty("clearEpoch",static_cast<juce::int64>(t.clearEpoch));object->setProperty("afxEpoch",static_cast<juce::int64>(t.afxEpoch));object->setProperty("stuttering",t.stuttering);object->setProperty("stutterClock",t.stutterClock);object->setProperty("clockProgress",t.clockProgress);object->setProperty("stutterStart",t.stutterStart);object->setProperty("stutterEnd",t.stutterEnd);
             object->setProperty("startDelay",t.startDelay);object->setProperty("phaseApplyFrame",static_cast<juce::int64>(t.phaseApplyFrame));
             object->setProperty("scheduledFrame",static_cast<juce::int64>(t.scheduledFrame));object->setProperty("stopPending",t.stopPending);object->setProperty("queuedSourceReady",t.queuedSourceReady);
             object->setProperty("effectiveRate",t.effectiveRate);object->setProperty("dynamicRecorded",t.dynamicRecorded);
