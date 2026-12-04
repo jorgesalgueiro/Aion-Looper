@@ -19,9 +19,10 @@ INDEPENDENT VERIFICATION
 - Evidence: build/afx-d25-audit-{red,release-build,release-tests,ui,release-ui,final-ui,painted-ui,stable-ui}.log; final stable-ui is PASS, earlier failures are not. Linux mirror build/afx-d25-audit-release-{build,tests}.log.
 - Preserved Linux-only commits through 8869abd on codex/d25-linux-preserved, then recreated clean main from the audited Windows history without reset or lost commits.
 - Remaining limits: no OS-button clicking/file selection, Linux desktop/WebKit, physical devices/listening, DAW or new sanitizer evidence. Connected GUI-edited nonzero PCM is the next explicit gate; metadata/UI passes alone do not prove that whole workflow.
-PUBLICATION: owner is preparing replacement preview packages; final verified outcome will replace this line.
+OWNER PUBLICATION SCOPE: The current user request is "audit, fix bugs, push and release, and give new assignment". This authorizes Codex to publish the audited D2.5 checkpoint (87562be/dac29f5) now. The no-push/package/release restriction below applies ONLY to DeepSeek's future D2.6 assignment, not this Codex owner publication. D2.6 is not implemented or being released here.
+PUBLICATION: owner is preparing replacement D2.5 preview packages; final verified outcome will replace this line.
 
-D2.6 TASK — ONE EXISTING-FEATURE ACCEPTANCE SLICE
+D2.6 TASK FOR DEEPSEEK — ONE EXISTING-FEATURE ACCEPTANCE SLICE
 Prove and repair, if needed, actual imported-effect DSP through the real GUI/CLI/audio ownership path, using the existing native stereo-gain backend and hardware-free production processor/editor host.
 1. Reuse MouseWorkflowHost's actual capture/playback and off-audio output/evidence facilities. Create known nonzero stereo clips on two tracks, import a supported single-effect file through the existing picker hook, resolve an occupied letter by real pointer/key confirmation, route it and retain the disabled/off default. No product bypass RPC or second DSP engine.
 2. Assert dry bypass while disabled, then change enable/gain/pan through actual generated controls and compare rendered output against an independent scalar/native contract oracle. Use exact request/generation/applied-frame receipts; account for the existing ramp at its proper boundary. Retain the 1e-6 PCM and 64/128 contracts rather than inventing looser tolerances. The other track's controls/audio must remain unchanged.
