@@ -35,6 +35,9 @@
             }
         }
         if (payload?._aionSession !== session) return;
+        // Keep the established object envelope for downstream document-local
+        // completion observers (including exact-receipt diagnostics).
+        message.result = payload;
         const {_aionSession, ...result} = payload;
         try {
             const decode=object=>{for(const effect of ['arp','delay','reverb','dusk','zigZ','griz'])if(typeof object?.[effect]==='string')object[effect]=JSON.parse(object[effect]);};

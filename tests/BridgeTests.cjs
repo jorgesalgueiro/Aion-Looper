@@ -10,6 +10,7 @@ const document=(session,crypto={randomUUID:()=>session})=>{
  return {api:context.window.AionNative,backend,outgoing,timers,close:()=>page.get('pagehide')(),complete:message=>events.get('__juce__complete')(message)};
 };
 (async()=>{
+ await require('./AfxFrontendTests.cjs')();
  const packed=document('packed-session');
  const pendingPacked=packed.api.request({operation:'snapshot'});
  const packedId=packed.outgoing[0].resultId;
@@ -18,11 +19,13 @@ const document=(session,crypto={randomUUID:()=>session})=>{
   packed.complete({promiseId:packedId,result});
  assert.equal(packed.timers.size,1,'malformed/foreign packed replies cannot consume a live document request');
  const packedNumber=0.12345678901234567;
- packed.complete({promiseId:packedId,result:encode({_aionSession:'packed-session',ok:true,name:'Á 😀 " \\ <tag>',tracks:[{arp:{position:packedNumber},afx:[{label:'色'}]}]})});
+ const packedEvent={promiseId:packedId,result:encode({_aionSession:'packed-session',ok:true,name:'Á 😀 " \\ <tag>',tracks:[{arp:{position:packedNumber},afx:[{label:'色'}]}]})};
+ packed.complete(packedEvent);
  const decoded=await pendingPacked;
  assert.equal(decoded.name,'Á 😀 " \\ <tag>');
  assert.equal(decoded.tracks[0].arp.position,packedNumber,'packed replies preserve round-trip precision');
  assert.equal(decoded.tracks[0].afx[0].label,'色','packed metadata decodes UTF-8 without byte corruption');
+ assert.equal(packedEvent.result._aionSession,'packed-session','downstream completion observers retain the object envelope');
  assert.equal(packed.timers.size,0);
  const failed=document('transport-failure'),send=failed.backend.emitEvent;
  failed.backend.emitEvent=()=>{throw Error('transport unavailable');};

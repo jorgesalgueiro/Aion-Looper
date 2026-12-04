@@ -22,7 +22,7 @@
         let effectSelect = null, statusLine = null, controlsHost = null;
         let selectedId = null, track = 0, fingerprint = '', legendKey = '';
         const inputs = new Map();
-        let inFlight = false, desired = null, lastError = '';
+        let inFlight = false, desired = null, pendingEdit = null, lastError = '';
         let retries = 0;
         const container = document.getElementById('fx-controls-container');
 
@@ -149,10 +149,33 @@
             desired = {
                 operation: 'afx', action: 'set', id: effect.id, track,
                 values, enabled: enabledBox ? !!enabledBox.checked : !!state.enabled,
-                offset: 0, generation: generation(), expiresAt: Date.now() + 4000
+                // Leave two observed callbacks of scheduling lead. The native
+                // owner still chooses the fresh clock and validates the edit.
+                offset: Math.min(32768, Math.max(1, 2 * Math.max(1,
+                    number(current()?.frame) - number(current()?.hostTransport?.callbackFrame)))),
+                generation: generation(), expiresAt: Date.now() + 4000
             };
             retries = 0;
             send();
+        }
+
+        function settleEdit(request, reason = '') {
+            pendingEdit = null;
+            inFlight = false;
+            if (reason) {
+                if ((reason === 'past_deadline' || reason === 'transaction_pending') && retries < 2 && !desired) {
+                    ++retries;
+                    desired = { ...request, expiresAt: Date.now() + 4000 };
+                } else {
+                    lastError = reason;
+                    setStatus(lastError.toUpperCase());
+                    if (reason !== 'transaction_pending') notify(lastError);
+                }
+            } else {
+                retries = 0;
+                lastError = '';
+            }
+            if (alive && desired) send();
         }
 
         async function send() {
@@ -164,29 +187,13 @@
             try {
                 const reply = await rpc(request);
                 if (!alive) return;
-                if (!reply.ok) {
-                    const reason = String(reply.error || 'AFX edit refused');
-                    // A zero-offset edit can lose the anchor race with a running
-                    // callback. Retry a bounded number of times with a fresh
-                    // audio anchor; never apply late and never loop forever.
-                    if ((reason === 'past_deadline' || reason === 'transaction_pending') && retries < 2 && !desired) {
-                        ++retries;
-                        desired = { ...request, expiresAt: Date.now() + 4000 };
-                    } else {
-                        lastError = reason;
-                        setStatus(lastError.toUpperCase());
-                        if (reason !== 'transaction_pending') notify(lastError);
-                    }
-                } else {
-                    retries = 0;
-                    lastError = '';
-                    setStatus('QUEUED');
+                if (reply.ok && reply.afxStatus === 'queued' && Number.isSafeInteger(reply.requestId)) {
+                    pendingEdit = { request, id: reply.requestId };
+                    return; // Admission is not the audio receipt.
                 }
+                settleEdit(request, reply.ok ? '' : String(reply.error || 'AFX edit refused'));
             } catch (error) {
-                if (alive) { lastError = error.message || 'AFX edit failed'; notify(lastError); }
-            } finally {
-                inFlight = false;
-                if (alive && desired) send();
+                if (alive) settleEdit(request, error.message || 'AFX edit failed');
             }
         }
 
@@ -211,6 +218,15 @@
 
         function update() {
             if (!alive) return;
+            if (pendingEdit) {
+                const state = current(), pending = pendingEdit;
+                if (state?.generation !== pending.request.generation)
+                    settleEdit(pending.request, 'Audio generation changed');
+                else if (state.afxLastValueRequest === pending.id && !state.afxPendingValue)
+                    settleEdit(pending.request, state.afxValueStatus === 'ready' ? '' : String(state.afxValueStatus));
+                else if (state.afxLastValueRequest > pending.id)
+                    settleEdit(pending.request, 'AFX edit superseded; inspect native state');
+            }
             const effect = selected();
             updateLegend();
             if (!effect) {
@@ -242,7 +258,7 @@
             module.style.borderColor = safeColor(effect.color);
             trackSelect.value = String(track);
             if (state) {
-                enabledBox.checked = !!state.enabled;
+                if (!inFlight && !current()?.afxPendingValue) enabledBox.checked = !!state.enabled;
                 enabledBox.disabled = !current()?.audioReady;
                 // While a scheduled edit is awaiting its audio receipt the
                 // committed value is still the old one; never snap the control

@@ -3,6 +3,10 @@ const path=require('node:path');
 const output=path.resolve(__dirname,'../build');
 fs.mkdirSync(output,{recursive:true});
 const assert=require('node:assert/strict');
+// Presentation fixtures intercept the wire before the bridge decoder. Decode
+// the versioned envelope before applying the existing fixture mutations; all
+// original receipt/state/assertion coverage is retained.
+const nativeFixtureEnvelope = `((message)=>{if(typeof message.result==='string'&&message.result.startsWith('aion-json-v1:'))message.result=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(message.result.slice(13)),c=>c.charCodeAt(0))));return message;})(JSON.parse(payload))`;
 let debugSocket;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{
@@ -179,7 +183,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const cancelled=await evaluate(`AionNative.request({operation:'snapshot'})`);assert.equal(cancelled.lastRequestId,before.lastRequestId,'DEL ALL cancellation must not send a command');
  }
  // Presentation-only saving fixture: no microphone capture or test PCM enters the app.
- await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=JSON.parse(payload);if(message.result?.tracks)message.result.tracks[0].state='finalizing';payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
+ await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks)message.result.tracks[0].state='finalizing';payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
  for(let n=0;n<40;++n){if(await evaluate(`document.getElementById('loop-action-0').textContent==='SAVING'`))break;await delay(50);}
  const saving=await evaluate(`({caption:document.getElementById('loop-action-0').textContent,disabled:document.getElementById('loop-action-0').disabled,undefined:document.getElementById('loopContainer').textContent.includes('undefined'),fixture:window.fixtureInstalled})`);
  assert(saving.caption==='SAVING'&&saving.disabled&&!saving.undefined,JSON.stringify(saving));
@@ -188,7 +192,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert(await evaluate(`[...document.querySelectorAll('#loop-0 button')].find(b=>b.textContent==='NORM').disabled`),'Empty loop normalization stays disabled');
  if(snapshot.audioReady){
    // Present a clip only in snapshots to verify binding/IPC; the real core remains empty.
-   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=JSON.parse(payload);if(message.result?.tracks){message.result.tracks[0].state='playing';message.result.tracks[0].length=512;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
+   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks){message.result.tracks[0].state='playing';message.result.tracks[0].length=512;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
    for(let n=0;n<40;++n){if(await evaluate(`![...document.querySelectorAll('#loop-0 button')].find(b=>b.textContent==='NORM').disabled`))break;await delay(50);}
    const beforeNorm=await evaluate(`AionNative.request({operation:'snapshot'})`);
    await evaluate(`[...document.querySelectorAll('#loop-0 button')].find(b=>b.textContent==='NORM').click()`);
@@ -202,7 +206,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
      for(let n=0;n<40;++n){ack=await evaluate(`AionNative.request({operation:'snapshot'})`);if(ack.lastRequestId>before.lastRequestId)break;await delay(50);}
      assert(ack.lastRequestId>before.lastRequestId&&ack.rejected,'MULT button/shortcut reaches audio owner, which rejects a snapshot-only clip');
    }
-   await evaluate(`__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=JSON.parse(payload);if(message.result?.tracks){message.result.tracks[0].state='multiplying';message.result.tracks[0].length=512;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
+   await evaluate(`__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks){message.result.tracks[0].state='multiplying';message.result.tracks[0].length=512;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
    for(let n=0;n<40;++n){if(await evaluate(`document.getElementById('loop-action-0').textContent==='FINISH'&&document.body.classList.contains('is-multiplying')`))break;await delay(50);}
    assert(await evaluate(`document.getElementById('loop-action-0').textContent==='FINISH'&&!document.getElementById('loop-action-0').disabled&&document.getElementById('loop-state-symbol-0').textContent==='(M)'&&document.getElementById('loop-speed-slider-0').disabled&&[...document.querySelectorAll('#loop-0 button')].find(b=>b.textContent==='RTRG').disabled&&![...document.querySelectorAll('#loop-0 button')].find(b=>b.textContent==='MULT').disabled`),'Original Multiply state/FINISH/speed presentation');
 
@@ -210,7 +214,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  }
  if(snapshot.audioReady){
    // These snapshots verify presentation/routing only; no microphone recording.
-   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;window.transportFixture='armed';__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=JSON.parse(payload);if(message.result?.tracks){Object.assign(message.result.tracks[0],{state:window.transportFixture,length:window.transportFixture==='armed'?0:512,scheduledFrame:message.result.syncFrame+message.result.sampleRate});}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
+   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;window.transportFixture='armed';__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks){Object.assign(message.result.tracks[0],{state:window.transportFixture,length:window.transportFixture==='armed'?0:512,scheduledFrame:message.result.syncFrame+message.result.sampleRate});}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
    for(const state of ['armed','queued','stopping']){
      await evaluate(`window.transportFixture='${state}'`);
      const caption=state==='stopping'?'STOP NOW':'CANCEL';
@@ -248,7 +252,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert(await evaluate(`!window.pointerTrace.some(e=>e.type==='error')`),'Native press/release/hold produces no browser exceptions');
    // Inject only a generation notification, not an audio reset or fake PCM.
    const epochBefore=await evaluate(`window.testController.epoch`);
-   await evaluate(`window.generationAction=window.testController.actions.action;window.testController.actions.action=()=>{};window.testController.press(0,'generation-check');window.generationHoldValid=window.testController.presses.get('generation-check').valid;window.testController.actions.action=window.generationAction;delete window.generationAction;window.generationEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=JSON.parse(payload);if(message.result?.tracks)message.result.generation++;payload=JSON.stringify(message);}return window.generationEmit.call(this,event,payload);}`);
+   await evaluate(`window.generationAction=window.testController.actions.action;window.testController.actions.action=()=>{};window.testController.press(0,'generation-check');window.generationHoldValid=window.testController.presses.get('generation-check').valid;window.testController.actions.action=window.generationAction;delete window.generationAction;window.generationEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks)message.result.generation++;payload=JSON.stringify(message);}return window.generationEmit.call(this,event,payload);}`);
    for(let n=0;n<60;++n){if(await evaluate(`window.testController.presses.size===0&&!window.generationHoldValid()`))break;await delay(50);}
    assert(await evaluate(`window.testController.epoch>${epochBefore}&&window.testController.presses.size===0&&!window.generationHoldValid()`),'Audio-generation notification cancels held timers and invalidates their queued token');
    await evaluate(`__JUCE__.backend.emitByBackend=window.generationEmit;delete window.generationEmit;delete window.generationHoldValid`);
@@ -264,7 +268,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const afterEmptyHistory=await evaluate(`AionNative.request({operation:'snapshot'})`);
    assert.equal(afterEmptyHistory.lastRequestId,beforeEmptyHistory.lastRequestId,'Empty Ctrl+Z/Ctrl+Shift+Z are silent no-ops like the original JS');
    // History presentation/routing only: no PCM is inserted or microphone captured.
-   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=JSON.parse(payload);if(message.result?.tracks){Object.assign(message.result.tracks[0],{state:'playing',length:512,undoCount:1,redoCount:1});message.result.nextUndo=0;message.result.nextRedo=0;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
+   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks){Object.assign(message.result.tracks[0],{state:'playing',length:512,undoCount:1,redoCount:1});message.result.nextUndo=0;message.result.nextRedo=0;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
    for(let n=0;n<40;++n){if(await evaluate(`!document.getElementById('btnGlobalUndo').disabled&&document.getElementById('btnGlobalUndo').textContent==='UNDO L1'`))break;await delay(50);}
    assert(await evaluate(`!document.getElementById('btnGlobalUndo').disabled&&!document.getElementById('btnGlobalRedo').disabled&&document.getElementById('btnGlobalRedo').textContent==='REDO L1'`),'Original global history labels and availability');
    const gestures=[`[...document.querySelectorAll('#loop-0 button')].find(b=>b.textContent==='UNDO').click()`,`[...document.querySelectorAll('#loop-0 button')].find(b=>b.textContent==='REDO').click()`,`document.getElementById('btnGlobalUndo').click()`,`document.getElementById('btnGlobalRedo').click()`,`document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyZ',key:'z',ctrlKey:true,bubbles:true}))`,`document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyZ',key:'Z',metaKey:true,shiftKey:true,bubbles:true}))`];
@@ -273,7 +277,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    for(let n=0;n<40;++n){if(await evaluate(`document.getElementById('btnGlobalUndo').disabled&&document.getElementById('btnGlobalRedo').disabled`))break;await delay(50);}
    assert(await evaluate(`document.getElementById('btnGlobalUndo').disabled&&document.getElementById('btnGlobalRedo').disabled`),'History fixture restores empty native state');
    const beforeRepeat=await evaluate(`AionNative.request({operation:'snapshot'})`);
-   await evaluate(`window.historyFixtureBase=${beforeRepeat.lastRequestId};window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=JSON.parse(payload);if(message.result?.tracks){const done=message.result.lastRequestId>window.historyFixtureBase;Object.assign(message.result.tracks[0],{state:'playing',length:512,undoCount:done?0:1,redoCount:done?1:0});message.result.nextUndo=done?-1:0;message.result.nextRedo=done?0:-1;if(done)message.result.rejected=false;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
+   await evaluate(`window.historyFixtureBase=${beforeRepeat.lastRequestId};window.savedBackendEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks){const done=message.result.lastRequestId>window.historyFixtureBase;Object.assign(message.result.tracks[0],{state:'playing',length:512,undoCount:done?0:1,redoCount:done?1:0});message.result.nextUndo=done?-1:0;message.result.nextRedo=done?0:-1;if(done)message.result.rejected=false;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
    for(let n=0;n<40;++n){if(await evaluate(`!document.getElementById('btnGlobalUndo').disabled`))break;await delay(50);}
    await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyZ',key:'z',ctrlKey:true,bubbles:true}));document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyZ',key:'z',ctrlKey:true,bubbles:true}));`);
    for(let n=0;n<40;++n){if((await evaluate(`AionNative.request({operation:'snapshot'})`)).lastRequestId>beforeRepeat.lastRequestId)break;await delay(50);}

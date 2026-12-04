@@ -39,7 +39,10 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
     await click('#loop-0-eq');await until(s=>s.tracks[0].equalizer.enabled,'Q enabled');
     const catalog=(await snapshot()).chainPresets;assert.equal(catalog.length,27,'native catalog exposed to UI');
     for(const order of ['CQ','QC','A','CQ']){
-        await enter(field,order);const s=await until(s=>s.tracks[0].signalChain===order,'live chain '+order);
+        // A fast reply can acknowledge a new delay route before its first
+        // audible block. Wait for the same nonzero PCM assertion instead of
+        // relying on the old bridge's multi-second transport delay.
+        await enter(field,order);const s=await until(s=>s.tracks[0].signalChain===order&&s.outputPeak>0,'live audible chain '+order);
         assert.equal(s.tracks[0].state,'playing');assert.equal(s.tracks[0].length,before.tracks[0].length);assert.equal(s.tracks[0].waveformId,before.tracks[0].waveformId);assert.equal(s.tracks[0].undoCount,before.tracks[0].undoCount);assert(s.outputPeak>0);
         await wait(120);const vis=await evaluate(`[...document.querySelector('#loop-fx-container-0').children].map(span=>span.querySelector('input').id.split('-').at(-1))`);assert.deepEqual(vis,['reverse',...order].map(c=>({Q:'eq',C:'compressor',A:'arpDelay',reverse:'reverse'})[c]),'visible original effect controls follow the chain, including omission '+JSON.stringify(vis));
     }
