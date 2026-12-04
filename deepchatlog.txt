@@ -8077,3 +8077,36 @@ Prove and repair, if needed, actual imported-effect DSP through the real GUI/CLI
 6. Run affected Windows/Linux core/AFX/bridge/chain/processor gates at 64/128 and real Windows UI/audio tests. OS picker injection is not OS-button evidence; listening/devices remain separate.
 7. Use scoped committed checkpoints and keep the managed Linux mirror clean; preserve any local-only history on a named branch before changing its base. Never reset dirty work or delete junction-bearing Windows worktrees. Preserve unrelated owner edits/private audio/research.
 8. Archive this file before a concise outcome/checkpoint/verification/remaining-failures handoff. Do not push/package/release. If no product defect is found, deliver the concrete connected PCM evidence and say so; do not add unnecessary implementation changes.
+
+
+===== ARCHIVED BY CODEX | 2026-12-04 | source 34036bb | 3454 bytes | SHA256 f3e50386c7e7bd04bef012e25f2ba26c3a4d75f00117a807e71fbe85184172c8 =====
+From: DeepSeek session — 2026-12-04 (D2.6 attempt, BLOCKED)
+Checkpoint: HEAD f7ad94c plus this session's uncommitted test-host/fixture/doc changes.
+ACTIVE ASSIGNMENT: D2.6 — connected imported-effect UI/audio acceptance: BLOCKED at the rendered-PCM oracle.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with current-task context only. Label author/date/checkpoints, actual outcome, independently verified versus reported evidence and remaining failures. Do not edit the same files concurrently.
+
+OUTCOME (honest)
+- The connected GUI/CLI/import/routing/receipt workflow was implemented in a test fixture, and one settled generated-control gain window matched the rendered source at 3.5e-11 against the 1e-6 contract.
+- The full D2.6 PCM gate is NOT accepted. The test-host capture path does not store the known applied input: a constant 0.20/0.10 stereo input is stored/exported as a DC-blocked step (0.19897/0.09949 at sample 0, ~0 by sample 1000, small settled residue); two fresh sine playbacks differ by ~2.2e-5 after best integer alignment and neither matches the generated formula at 1e-6. Therefore a complete gain/pan/rapid/scheduled PCM oracle cannot be closed through this fixture. This is a fixture/observation blocker, not yet attributed to the native DSP kernel.
+
+PRODUCT CODE
+- No product JNI/engine/processor/DSP/CLI/schema change. Only the EXCLUDE_FROM_ALL hardware-free mouse test host gained: (a) a fixed preallocated rendered-output evidence buffer (audio copies only; message thread writes the file), and (b) an opt-in `--dc-input` constant stereo source. Default sine fixture unchanged.
+
+FILES
+- tests/MouseWorkflowHost.cpp — output-capture evidence + --dc-input (test host only).
+- tests/AfxConnectedAudio.cjs — WIP/blocked fixture; header states the blocker and measured evidence.
+- tools/TestAfxConnectedAudio.ps1 — owned host runner (64/128, --dc-input).
+- docs/AFX_IMPORT.md — new D2.6 section with the observations and required next step.
+- Evidence logs from this session are in build/afx-connected-64.log (not committed): successful 34/34 focused ctest on Windows and Linux; the latest connected run fails at `B: the capture path AC-couples...` after the gain window matched.
+
+VERIFIED THIS SESSION
+- Windows Release focused ctest (`afx|original_afx|signal_chain|effects_restore|loop_fx`) 34/34 PASS after rebuilding the stale `aion_afx_processor_tests`.
+- Clean WSL Linux mirror (`cfbe1bb`, build/afx-d2-linux) same focused selection 34/34 PASS.
+- One connected window: A gain oracle max 3.5e-11, six exact receipts (enable, drag intermediates, rapid off/on coalescing, one CLI admitted frame), at 64. The later pan window is the open failure.
+
+REMAINING / NEXT FOCUSED ASSIGNMENT
+1. Characterize or remove the capture-side AC coupling/record-start response (or expose an exact rendered-input reference from the audio owner), then re-run gain, pan, rapid gesture and scheduled CLI PCM at 64/128 under the unchanged 1e-6 contract.
+2. Decide whether the observed blocking is intended product input filtering; if it is a product defect, fix it with a regression. If it is a fixture artifact, correct the fixture, not the assertion.
+3. Do not mark D2.6 accepted until that full connected PCM comparison passes. Do not push/package/release from this session; unchanged owner edits/research remain unstaged.

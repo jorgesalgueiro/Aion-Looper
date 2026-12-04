@@ -1,30 +1,28 @@
-From: DeepSeek session — 2026-12-04 (D2.6 attempt, BLOCKED)
-Checkpoint: HEAD f7ad94c plus this session's uncommitted test-host/fixture/doc changes.
-ACTIVE ASSIGNMENT: D2.6 — connected imported-effect UI/audio acceptance: BLOCKED at the rendered-PCM oracle.
+From: Codex owner audit - 2026-12-04
+Source audited: 34036bb (DeepSeek D2.6 attempt); audit fixes: c6d4ca7.
+LATEST ACTIVE ASSIGNMENT: D2.6 continuation - repair the connected PCM oracle and finish 64/128 acceptance. Full gate remains OPEN. No new feature.
 
 HANDOFF RULE
-Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with current-task context only. Label author/date/checkpoints, actual outcome, independently verified versus reported evidence and remaining failures. Do not edit the same files concurrently.
+Before EVERY change to this file, append its complete old bytes to deepchatlog.txt, verify the copy and unchanged log prefix, then replace with compact current context. Never decode/rewrite the archive: historical non-UTF8 bytes exist. Label author/date/checkpoints, independently verified vs reported evidence, actual outcome and remaining failures. Do not edit the same files concurrently.
 
-OUTCOME (honest)
-- The connected GUI/CLI/import/routing/receipt workflow was implemented in a test fixture, and one settled generated-control gain window matched the rendered source at 3.5e-11 against the 1e-6 contract.
-- The full D2.6 PCM gate is NOT accepted. The test-host capture path does not store the known applied input: a constant 0.20/0.10 stereo input is stored/exported as a DC-blocked step (0.19897/0.09949 at sample 0, ~0 by sample 1000, small settled residue); two fresh sine playbacks differ by ~2.2e-5 after best integer alignment and neither matches the generated formula at 1e-6. Therefore a complete gain/pan/rapid/scheduled PCM oracle cannot be closed through this fixture. This is a fixture/observation blocker, not yet attributed to the native DSP kernel.
+AUDIT OUTCOME
+Fixed test-host evidence ownership: one capture owns storage until publication finishes; busy starts reject without overwriting/relabeling pending/active/completed evidence. Fixed native frame origin/generation and partial-capacity accounting. Client validates generation/discontinuity and own serial; DEL/replacement identity checks cover surviving tracks. No product DSP/schema changes.
+The apparent DC-blocked step is INTENDED static capture conditioning: fold up to 20 ms of recorded tail into the head, subtract clip mean, then quantize WAV. Independent model matched every stereo PCM16 sample code of the reported 96,000-frame/48kHz d26clip.wav, zero mismatches. Do NOT remove conditioning or describe it as an unexplained high-pass defect. PCM16 cannot establish a 1e-6 float reference.
 
-PRODUCT CODE
-- No product JNI/engine/processor/DSP/CLI/schema change. Only the EXCLUDE_FROM_ALL hardware-free mouse test host gained: (a) a fixed preallocated rendered-output evidence buffer (audio copies only; message thread writes the file), and (b) an opt-in `--dc-input` constant stereo source. Default sine fixture unchanged.
+INDEPENDENTLY VERIFIED BY CODEX
+- Windows Release: rebuilt aion_mouse_host and new aion_rendered_output_capture_tests. rendered_output_capture_contract PASS: 64/128 ownership/stop/capacity/clock epochs, 1,000 concurrent publications, exact constant-conditioning WAV, zero watched callback new/delete.
+- Clean native WSL mirror fast-forwarded to c6d4ca7; same focused contract rebuilt and PASS in build/afx-d2-linux. No dirty reset or unrelated research sync.
+- Real Windows TestMouseWorkflow.ps1 -Blocks 64 -EarlySpeedOnly PASS (queued/completed STOP, early speed/RTRG deadlines and actual PCM).
+- Connected 64 rerun: gain diagnostic window max 3.48e-11, then FAILED B source-magnitude assertion. This fitted residue window is NOT full PCM acceptance. No full connected 128 pass.
+- node --check and scoped git diff --check PASS.
+Logs: build/afx-d26-audit-{build,tests,connected-64,mouse}.log; Linux build/afx-d26-audit-{build,tests}.log.
+DeepSeek's earlier focused Windows/Linux 34/34 is reported evidence, not rerun by this audit. No device/listening, OS-picker-button, Linux desktop/WebKit or sanitizer claim. Local audit commit only; no push/package/release requested this round.
 
-FILES
-- tests/MouseWorkflowHost.cpp — output-capture evidence + --dc-input (test host only).
-- tests/AfxConnectedAudio.cjs — WIP/blocked fixture; header states the blocker and measured evidence.
-- tools/TestAfxConnectedAudio.ps1 — owned host runner (64/128, --dc-input).
-- docs/AFX_IMPORT.md — new D2.6 section with the observations and required next step.
-- Evidence logs from this session are in build/afx-connected-64.log (not committed): successful 34/34 focused ctest on Windows and Linux; the latest connected run fails at `B: the capture path AC-couples...` after the gain window matched.
-
-VERIFIED THIS SESSION
-- Windows Release focused ctest (`afx|original_afx|signal_chain|effects_restore|loop_fx`) 34/34 PASS after rebuilding the stale `aion_afx_processor_tests`.
-- Clean WSL Linux mirror (`cfbe1bb`, build/afx-d2-linux) same focused selection 34/34 PASS.
-- One connected window: A gain oracle max 3.5e-11, six exact receipts (enable, drag intermediates, rapid off/on coalescing, one CLI admitted frame), at 64. The later pan window is the open failure.
-
-REMAINING / NEXT FOCUSED ASSIGNMENT
-1. Characterize or remove the capture-side AC coupling/record-start response (or expose an exact rendered-input reference from the audio owner), then re-run gain, pan, rapid gesture and scheduled CLI PCM at 64/128 under the unchanged 1e-6 contract.
-2. Decide whether the observed blocking is intended product input filtering; if it is a product defect, fix it with a regression. If it is a fixture artifact, correct the fixture, not the assertion.
-3. Do not mark D2.6 accepted until that full connected PCM comparison passes. Do not push/package/release from this session; unchanged owner edits/research remain unstaged.
+NEXT DEEPSEEK TASK (D2.6 ONLY)
+1. Read docs/AFX_IMPORT.md D2.6 and current fixture. Build a deterministic nonzero stereo source reference for real committed clips: independently reproduce static tail folding/DC removal and playback phase/conditioning, OR capture an exact identity/generation-validated immutable float reference through a bounded test-only audio-owner/worker path. Keep real recorded clips, import/letter decision, generated controls, routing, GUI/CLI and actual processor output. Never fit the effect output as its own oracle or use quantized WAV at float tolerance.
+2. Replace invalid dryLevel/constant/phase-fitting assumptions without loosening the 1e-6 rendered-PCM contract. Exercise gain, pan, enabled/bypass, rapid slider/off/on, exact scheduled CLI sample-offset smoothing, stereo and the unchanged other track at 64/128. Keep output nonzero and reference independent. Do not change product DSP to fix a fixture.
+3. Repair remaining dormant fixture bugs: undefined `period` in the other-track branch; its 500 ms capture cannot span the eight-second clip. Replace with exact meaningful bypass evidence. Zero-offset queued does not guarantee ready: validate its OWN terminal request, accept only exact admitted-frame success OR explicit past_deadline with unchanged committed values. Preserve immediate-refusal checks too. Exercise all later cancel/malformed/DEL/reload/replacement cases; these were not reached by the failed run.
+4. Retain c6d4ca7 recorder admission/publication and native clock/generation guards, callback bounded/no-allocation ownership and new regression. Cover refusal/recovery and consecutive captures. No product AudioContext, bypass RPC, removed failing coverage, relaxed assertions or arbitrary gain/phase fitting.
+5. Run TestAfxConnectedAudio.ps1 -Blocks 64,128 with required PythonPath until the full gate passes. Rebuild/run affected focused native/AFX/processor/chain tests on Windows and clean Linux. Repeat real mouse gates if changing those paths. If product changes are necessary, demonstrate the bug and add meaningful regressions. Retain separate platform/device limits.
+6. Preserve unrelated owner edits/research (including CMake vocal/Signalsmith hunks, packaging/credits/license files and private audio). No blanket staging, reset/clean or junction-tree deletion. Windows is primary; Linux uses native mirror and its own dependencies/cache. Do not push/package/release. If full gate still fails, report exact open failure; do not mark D2.6 complete or advance features.
+7. Archive this file byte-for-byte before writing a concise outcome, checkpoints, verification, remaining failures and next active assignment.
