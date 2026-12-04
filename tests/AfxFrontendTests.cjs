@@ -79,6 +79,26 @@ return {root,bundle,button,inputEl,find,walk,effect,state,document,calls,errors,
   feedback,decision,decisionBox,decisionSelect,decisionConfirm,decisionCancel,chooseDecision,receipt,close:()=>pagehide.forEach(listener=>listener())};
 };
 module.exports=async()=>{
+ // A successful reply retires controls even if polling still holds the old
+ // active snapshot. It must not resurrect the gesture before telemetry catches up.
+ for(const action of ['confirm','cancel']) {
+  const h=harness();
+  h.feedback({serial:40,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:14,generation:3,token:20,effect:'A',requested:'E',suggested:'J',letters:'JL'});
+  h.ui.update();
+  const button=action==='confirm'?h.decisionConfirm():h.decisionCancel();
+  button.events.get('click')();await h.tick();
+  assert.equal(h.decisionBox().hidden,true,'accepted '+action+' retires rendered controls');
+  h.ui.update(); // Deliberately replay the last active native snapshot.
+  assert.equal(h.decisionBox().hidden,true,'old snapshot cannot revive accepted '+action);
+  assert.equal(h.importLine().textContent,'','old snapshot cannot revive the accepted decision prompt');
+  button.events.get('click')();await h.tick();
+  assert.equal(h.calls.length,1,'accepted '+action+' cannot be sent again from stale controls');
+  h.feedback({serial:41,stage:'needs_decision',generation:3});
+  h.decision({active:true,serial:15,generation:3,token:21,effect:'B',requested:'E',suggested:'J',letters:'JL'});
+  h.ui.update();
+  assert.equal(h.decisionBox().hidden,false,'a fresh decision still renders after accepted '+action);
+ }
  {
   const h=harness();
   h.feedback({serial:21,stage:'needs_decision',generation:3});

@@ -1485,6 +1485,14 @@ int main(int argc, char** argv) {
                   state["afxDecisionEffect"].toString() == "DelayB",
               "A's delayed cancel never retires B");
         // Malformed scoped cancels never fall back to the global operation.
+        auto missingDecision = juce::JSON::parse(R"({"operation":"afx","action":"cancel"})");
+        missingDecision.getDynamicObject()->setProperty("token", tokenB);
+        missingDecision.getDynamicObject()->setProperty("generation", static_cast<int>(generationNow()));
+        check(!static_cast<bool>(p->request({missingDecision})["ok"]),
+              "a token-only scoped cancel is refused rather than becoming global");
+        state = snapshot();
+        check(static_cast<bool>(state["afxDecisionActive"]) && decisionSerial() == serialB,
+              "a token-only malformed cancel preserves B");
         auto missingToken = juce::JSON::parse(R"({"operation":"afx","action":"cancel"})");
         missingToken.getDynamicObject()->setProperty("decision", serialB);
         missingToken.getDynamicObject()->setProperty("generation", static_cast<int>(generationNow()));

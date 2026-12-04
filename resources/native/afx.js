@@ -28,6 +28,7 @@
         let decisionBox = null, decisionText = null, decisionSelect = null;
         let decisionConfirm = null, decisionCancel = null;
         let decisionKey = '', decisionRendered = null;
+        let decisionAccepted = ''; // One bounded retired owner, until projection catches up.
         const decisionPending = new Set();
         const container = document.getElementById('fx-controls-container');
 
@@ -253,6 +254,8 @@
             if (stage === 'refused') return `IMPORT REFUSED${reason ? ': ' + reason : ''}`;
             if (stage === 'cancelled') return 'IMPORT CANCELLED';
             if (stage === 'needs_decision') {
+                const owner = `${Number(current()?.afxDecisionSerial)}|${Number(current()?.afxDecisionGeneration)}|${Number(current()?.afxDecisionToken)}`;
+                if (owner === decisionAccepted) return '';
                 const requested = importText(current()?.afxDecisionRequested);
                 return `LETTER IN USE${requested ? ': ' + requested : ''} - CHOOSE A FREE LETTER`;
             }
@@ -291,7 +294,14 @@
             const serial = Number(snapshot.afxDecisionSerial);
             const decisionGeneration = Number(snapshot.afxDecisionGeneration);
             const token = Number(snapshot.afxDecisionToken);
-            const key = `${serial}|${decisionGeneration}|${token}|${letters}|${suggested}|${effect}`;
+            const ownerKey = `${serial}|${decisionGeneration}|${token}`;
+            // RPC acknowledgement can precede the next polling snapshot. Do not
+            // resurrect a decision the native owner has already retired.
+            if (ownerKey === decisionAccepted) {
+                decisionBox.hidden = true; decisionBox.style.display = 'none';
+                decisionKey = ''; decisionRendered = null; return;
+            }
+            const key = `${ownerKey}|${letters}|${suggested}|${effect}`;
             if (key !== decisionKey) {
                 decisionKey = key;
                 decisionText.textContent = `FREE LETTER FOR ${effect} (REQUESTED ${requested || '?'}):`;
@@ -309,7 +319,7 @@
             // Bind the next gesture to this exact rendered decision, including
             // the stable chooser token. A newer snapshot may not be substituted
             // later at dispatch.
-            decisionRendered = { serial, generation: decisionGeneration, token, key };
+            decisionRendered = { serial, generation: decisionGeneration, token, key, ownerKey };
             decisionBox.hidden = false;
             decisionBox.style.display = 'flex';
             const busy = decisionPending.has(key);
@@ -341,6 +351,7 @@
                 decisionPending.delete(requestKey);
                 if (alive && decisionKey === requestKey) {
                     if (accepted) {
+                        decisionAccepted = owned.ownerKey;
                         decisionBox.hidden = true; decisionBox.style.display = 'none';
                         decisionKey = ''; decisionRendered = null;
                     } else {
@@ -372,6 +383,7 @@
                 decisionPending.delete(requestKey);
                 if (alive && decisionKey === requestKey) {
                     if (accepted) {
+                        decisionAccepted = owned.ownerKey;
                         decisionBox.hidden = true; decisionBox.style.display = 'none';
                         decisionKey = ''; decisionRendered = null;
                     } else {

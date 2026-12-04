@@ -555,7 +555,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     // serial/token/generation BEFORE ordinary service can consume a newer
     // selected path. A stale gesture can never touch a newer decision. The
     // legacy no-serial afx cancel stays global for CLI callers.
-    const bool scopedDecisionCancel = afxCancel && request.getDynamicObject()->hasProperty("decision");
+    const bool scopedDecisionCancel = afxCancel &&
+        (request.getDynamicObject()->hasProperty("decision") || request.getDynamicObject()->hasProperty("token"));
     if (afxCancel && !scopedDecisionCancel) cancelAfxChooser(true);
     if (scopedDecisionCancel) {
         cancelAfxDecisionScoped(request, *result);
