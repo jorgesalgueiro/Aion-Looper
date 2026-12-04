@@ -20,7 +20,7 @@ INDEPENDENT VERIFICATION at 8f4603c
 - Evidence: build/afx-d24-audit-red-ui.log and afx-d24-audit-red.log (before-fix failures), afx-d24-audit-{release-build,release-tests,release-ui,host-build,ui}.log. Linux mirror build/afx-d24-audit-release-{build,tests}.log.
 - DeepSeek's dirty Linux copies preserved on local codex/d24-linux-preserved (2017358), then clean main synced to audited commits. No reset/overwrite.
 - Remaining limits: actual OS-button clicking/file selection, Linux desktop/WebKit, physical devices/listening, chooser sanitizer/concurrency, DAW hosts and full original .afx backend compatibility. Sanitizers not rerun here. No final targeted failure.
-PUBLICATION: owner is preparing replacement preview packages; final verified outcome will replace this line.
+PUBLICATION VERIFIED: preview source 9753c6ccaf08; all four remote Windows/Linux asset hashes/sizes match the verified local packages, old assets removed, source and assignment pushed to main. Evidence: dist/afx-d24-release-20261204 and build/afx-d24-release-published.json. Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203 . Unrelated owner/research edits remain excluded.
 
 D2.5 TASK — ONE SCOPED LIFECYCLE SLICE
 Audit and harden actions/replies when decision A is replaced by B while A's request or reply is delayed. Establish a failing production/real-UI scenario before a repair; do not invent a defect if existing ownership proves safe.
