@@ -136,6 +136,15 @@ AfxImportOutcome AfxRegistryOwner::admit(const afx::Definition& definition, char
         outcome.status = AfxEditStatus::invalid;
         outcome.detail = "plan_rejected";
         for (const auto& reason : plan.reasons) outcome.detail += ";" + reason;
+        // Capacity, duplicate identity and reserved names are per-member
+        // rejections: name the exact cause instead of a bare plan verdict. This
+        // stays a stable machine-readable detail and never becomes presentation
+        // HTML at the caller.
+        for (std::size_t i = 0; i < plan.effects.size(); ++i) {
+            if (plan.effects[i].status != afx::MemberStatus::rejected) continue;
+            if (outcome.effectId.empty()) outcome.effectId = definition.effects[i].id;
+            for (const auto& reason : plan.effects[i].reasons) outcome.detail += ";" + reason;
+        }
         return outcome;
     }
     for (std::size_t i = 0; i < plan.effects.size(); ++i) {

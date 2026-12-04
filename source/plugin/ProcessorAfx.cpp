@@ -147,6 +147,11 @@ void AionProcessor::serviceAfx() {
         afxRestoreSubmitted = true;
         return;
     }
+    // A scheduled value/toggle edit can still own its exact audio receipt here
+    // (the audio callback has not retired it yet). That is a transient owner
+    // state, not a failed registry restore: keep the validated host intent and
+    // retry on the next service point instead of silently dropping the load.
+    if (outcome.status == aion::AfxEditStatus::busy) return;
     if (outcome.status == aion::AfxEditStatus::noChange) {
         afxRestorePending = false;
         afxRestoreFailed = false;

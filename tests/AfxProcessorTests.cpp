@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 // AFX D1 processor contract: the shared native RPC and host-state owner. The
 // same `afx` operation serves the GUI and the external CLI; no DSP is duplicated
 // here. State restore must reinstate the identical supported native DSP, and a
@@ -460,6 +460,167 @@ int main(int argc, char** argv) {
     state = process();
     check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].values[0][0] == 0.65f,
           "scheduled edits use a fresh audio anchor despite saturated telemetry");
+    // D2.1: lifecycle atomicity on the exact shared product operation. A refused
+    // replacement, a full registry and a cancelled install must leave the
+    // committed registry, its routing and the audio owner exactly as they were.
+    settle([&] { return state["tracks"][19]["signalChain"].toString() == "QE"; },
+           "restored routing is applied before the AFX lifecycle checks");
+    const auto audioBefore = p->inspectAfxAudioThread();
+    const auto revisionBefore = static_cast<juce::int64>(state["afxRevision"]);
+    const auto instanceBefore = static_cast<int>(state["afx"][0]["instance"]);
+    const auto gainBefore = static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]);
+    {
+        // Same identity, unusable schema: the previously working effect survives.
+        auto replacement = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        replacement.getDynamicObject()->setProperty(
+            "document", juce::String(document("Gain", "E", 0.8, -0.3, "WrongProcessor")));
+        const auto reply = send(replacement);
+        check(!static_cast<bool>(reply["ok"]) && reply["afxStatus"].toString() == "unsupported",
+              "a replacement with an unusable processor is refused before admission");
+        state = process();
+        check(static_cast<int>(state["afxCount"]) == 1 && state["afx"][0]["id"].toString() == "Gain" &&
+                  state["afx"][0]["letter"].toString() == "E" &&
+                  static_cast<int>(state["afx"][0]["instance"]) == instanceBefore &&
+                  static_cast<juce::int64>(state["afxRevision"]) == revisionBefore &&
+                  std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - gainBefore) < 1e-6,
+              "a failed replacement retains the previously working effect");
+        check(p->inspectAfxAudioThread().count == audioBefore.count &&
+                  p->inspectAfxAudioThread().effects[0].values == audioBefore.effects[0].values &&
+                  p->inspectAfxAudioThread().effects[0].instance == audioBefore.effects[0].instance,
+              "a failed replacement never reaches the audible registry");
+        check(state["tracks"][19]["signalChain"].toString() == "QE" &&
+                  p->inspectAudioThread(19).track.signalChain.text() == "QE",
+              "a failed replacement keeps the routed chain");
+    }
+    {
+        // A valid replacement cancelled before the audio callback is never
+        // installed, yet ownership must still settle its exact receipt.
+        auto replacement = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        replacement.getDynamicObject()->setProperty("document",
+                                                    juce::String(document("Gain", "E", 0.31, 0.44)));
+        const auto reply = send(replacement);
+        check(reply["ok"] && reply["afxStatus"].toString() == "queued",
+              "a valid replacement is queued before its cancellation");
+        check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "replacement cancellation accepted");
+        state = process();
+        check(!p->afxPending(), "the cancelled install drains its terminal receipt");
+        check(state["afxLastStatus"].toString() == "cancelled", "the cancelled install reports cancelled");
+        check(static_cast<int>(state["afxCount"]) == 1 &&
+                  static_cast<int>(state["afx"][0]["instance"]) == instanceBefore &&
+                  std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - gainBefore) < 1e-6,
+              "a cancelled replacement never changes the committed registry");
+        check(p->inspectAfxAudioThread().count == audioBefore.count &&
+                  p->inspectAfxAudioThread().effects[0].values == audioBefore.effects[0].values,
+              "a cancelled replacement never reaches audio");
+        check(state["tracks"][19]["signalChain"].toString() == "QE", "a cancelled replacement keeps routing");
+    }
+    {
+        // A host load can arrive while a scheduled edit still owns its receipt.
+        // That transient owner state must wait for the receipt, not fail the load.
+        auto futureEdit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        futureEdit.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        futureEdit.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.31,"pan":0.02})"));
+        futureEdit.getDynamicObject()->setProperty("offset", 30000);
+        check(send(futureEdit)["ok"], "a future edit owns its receipt before the host load");
+        check(p->afxValuesPending(), "the scheduled edit is pending when the host load arrives");
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        auto duringRestore = snapshot(); // First message service point; no callback ran in between.
+        check(!static_cast<bool>(duringRestore["afxRestoreFailed"]),
+              "a pending value receipt is not a failed registry restore");
+        check(static_cast<bool>(duringRestore["afxRestorePending"]),
+              "the host load stays pending until the exact receipt retires the edit");
+        settle([&] {
+            return !p->afxValuesPending() && !static_cast<bool>(state["afxRestorePending"]) &&
+                   !static_cast<bool>(state["afxRestoreFailed"]) &&
+                   std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 1.4) < 1e-6;
+        }, "a host load waits for a pending value receipt and then restores");
+        check(p->inspectAfxAudioThread().effects[0].values[0][0] == 1.4f,
+              "the waiting host load reaches every audible track after the receipt");
+    }
+    {
+        // The documented storage bound is a refusal, never a partial registry.
+        unsigned expectedCount = 1;
+        for (const char code : std::string_view("JLMNPRS")) {
+            auto fill = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+            fill.getDynamicObject()->setProperty(
+                "document", juce::String(document(std::string("Fill") + code, std::string(1, code), 1.0, 0.0)));
+            const auto reply = send(fill);
+            check(reply["ok"] && reply["afxStatus"].toString() == "queued", "a capacity fill effect is queued");
+            ++expectedCount;
+            settle([&] { return static_cast<int>(state["afxCount"]) == static_cast<int>(expectedCount); },
+                   "a capacity fill effect commits");
+        }
+        check(static_cast<int>(state["afxCount"]) == static_cast<int>(aion::afx::effectCapacity),
+              "the file-defined registry reaches its documented bound");
+        auto overflow = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        overflow.getDynamicObject()->setProperty("document",
+                                                 juce::String(document("OneTooMany", "W", 1.0, 0.0)));
+        const auto reply = send(overflow);
+        check(!static_cast<bool>(reply["ok"]) && reply["afxStatus"].toString() == "invalid",
+              "a ninth effect is refused");
+        state = process();
+        check(static_cast<int>(state["afxCount"]) == static_cast<int>(aion::afx::effectCapacity) &&
+                  std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 1.4) < 1e-6 &&
+                  static_cast<int>(state["afx"][0]["instance"]) == instanceBefore,
+              "a full registry keeps every committed effect");
+        check(p->inspectAfxAudioThread().count == static_cast<unsigned>(aion::afx::effectCapacity) &&
+                  p->inspectAfxAudioThread().effects[0].values[0][0] == 1.4f,
+              "a full registry keeps the audible set unchanged");
+        check(state["tracks"][19]["signalChain"].toString() == "QE" &&
+                  p->inspectAudioThread(19).track.signalChain.text() == "QE",
+              "a full registry keeps its routed chain");
+    }
+    {
+        // Ownership must still accept ordinary work after every refusal.
+        auto recovery = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        recovery.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        recovery.getDynamicObject()->setProperty("track", 0);
+        recovery.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.42,"pan":-0.1})"));
+        check(send(recovery)["ok"], "a normal edit is accepted after every refusal");
+        settle([&] {
+            return std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.42) < 1e-6;
+        }, "a normal edit commits after every refusal");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.42f) < 1e-6f,
+              "the recovered edit reaches its exact audible track");
+    }
+    {
+        // A host reconfigure retires an unserviced scheduled edit as
+        // stale_generation; it must never land on the new generation, and the
+        // new generation must still accept a fresh edit.
+        auto futureEdit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        futureEdit.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        futureEdit.getDynamicObject()->setProperty("track", 0);
+        futureEdit.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.22,"pan":0.05})"));
+        futureEdit.getDynamicObject()->setProperty("offset", 30000);
+        check(send(futureEdit)["ok"] && p->afxValuesPending(),
+              "a future edit owns its receipt before the reconfigure");
+        p->prepareToPlay(48000, block);
+        state = process();
+        check(!p->afxValuesPending(), "a reconfigure retires the unserviced edit");
+        check(state["afxValueStatus"].toString() == "stale_generation",
+              "the retired edit reports stale_generation");
+        check(std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.42) < 1e-6,
+              "a retired old-generation edit never revives its committed value");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.42f) < 1e-6f,
+              "a retired old-generation edit never reaches the new callback");
+        auto sendCurrent = [&](const juce::var& value) {
+            auto copy = value;
+            auto* object = copy.getDynamicObject();
+            object->setProperty("generation", static_cast<int>(state["generation"]));
+            object->setProperty("expiresAt", static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return p->request({copy});
+        };
+        auto freshEdit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        freshEdit.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        freshEdit.getDynamicObject()->setProperty("track", 0);
+        freshEdit.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.5,"pan":0.0})"));
+        check(sendCurrent(freshEdit)["ok"], "the new generation accepts a fresh edit");
+        settle([&] {
+            return std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]) - 0.5) < 1e-6;
+        }, "the fresh edit commits on the new generation");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.5f) < 1e-6f,
+              "the fresh edit reaches the new audio callback");
+    }
     for (unsigned n = 0; n < 8; ++n) (void)snapshot();
     const auto liveBefore = liveAllocations.load();
     for (unsigned n = 0; n < 200; ++n) (void)snapshot();

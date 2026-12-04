@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 // AFX D1 native contracts: file-defined descriptor -> compiled kernel -> audio,
 // plus the bounded Engine registry transaction and the message-thread owner.
 //
@@ -1295,6 +1295,91 @@ void mixedPreparationFailureContract(unsigned block) {
         difference = std::max({difference, std::abs(double(rig.left[i]) - baselineLeft[i]),
                                std::abs(double(rig.right[i]) - baselineRight[i])});
     check(difference == 0.0, "the previous audible output is unchanged after a rejected preparation");
+    // D2.1: a failed replacement must retain the previously working effect, its
+    // routing and its samples; so must a cancelled prepared replacement and a
+    // registry-full refusal. Every case captures a fresh phase baseline and
+    // compares the exact samples one full clip later.
+    const auto gainBefore = *owner.find("Gain");
+    const auto instanceBefore = gainBefore.instance;
+    const auto routingBefore = rig.latest.tracks[0].signalChain.text();
+    const auto audioBefore = rig.engine->inspectAfxAudioThread();
+    std::array<float, 128> caseLeft{}, caseRight{};
+    const auto beginCase = [&] {
+        rig.pump();
+        std::copy(rig.left.begin(), rig.left.begin() + block, caseLeft.begin());
+        std::copy(rig.right.begin(), rig.right.begin() + block, caseRight.begin());
+    };
+    const auto finishCase = [&](unsigned alreadyPumped, const char* why) {
+        for (unsigned n = alreadyPumped; n < 4096 / block; ++n) rig.pump();
+        double delta = 0;
+        for (unsigned i = 0; i < block; ++i)
+            delta = std::max({delta, std::abs(double(rig.left[i]) - caseLeft[i]),
+                              std::abs(double(rig.right[i]) - caseRight[i])});
+        check(delta == 0.0, why);
+    };
+    beginCase();
+    // Same identity, unusable declared range: preparation refuses the whole
+    // replacement and the working effect keeps its values, letter and instance.
+    const auto failedReplacement = owner.import(document("Gain", "Z",
+        {parameter("gain", 0.8, 0.0, 3.0), parameter("pan", -0.3, -1.0, 1.0)}));
+    check(failedReplacement.status == AfxEditStatus::unsupported,
+          "a failed replacement is refused during preparation");
+    owner.service();
+    check(!owner.pending() && owner.count() == 2, "a failed replacement never publishes");
+    check(owner.find("Gain")->tracks == gainBefore.tracks && owner.find("Gain")->instance == instanceBefore &&
+              owner.find("Gain")->letter == gainBefore.letter,
+          "a failed replacement retains the previously working effect");
+    check(rig.latest.tracks[0].signalChain.text() == routingBefore, "a failed replacement keeps its routing");
+    check(rig.engine->inspectAfxAudioThread().count == audioBefore.count &&
+              rig.engine->inspectAfxAudioThread().effects[0].values == audioBefore.effects[0].values &&
+              rig.engine->inspectAfxAudioThread().effects[0].instance == audioBefore.effects[0].instance,
+          "a failed replacement never reaches the audible registry");
+    finishCase(0, "the audible output is unchanged after a failed replacement");
+    beginCase();
+    // A prepared replacement cancelled before its callback is never installed.
+    const auto cancelledReplacement =
+        owner.import(stereoGainDocument("Gain", "E", 0.15, 0.0, 2.0, 0.5, -1.0, 1.0));
+    check(cancelledReplacement.status == AfxEditStatus::queued,
+          "a replacement is admitted before its cancellation");
+    check(rig.engine->inspectAfxAudioThread().effects[0].values[0][0] == gainBefore.tracks[0].values[0],
+          "admission alone never applies a replacement");
+    owner.cancel();
+    rig.pump(); // Delivers the cancelled terminal receipt.
+    owner.service();
+    check(owner.lastAudioStatus() == AfxInstallStatus::cancelled,
+          "a cancelled install reports its exact terminal status");
+    check(!owner.pending() && owner.count() == 2, "cancellation drains its receipt without publishing");
+    check(owner.find("Gain")->tracks == gainBefore.tracks && owner.find("Gain")->instance == instanceBefore,
+          "a cancelled replacement leaves the committed registry");
+    check(rig.engine->inspectAfxAudioThread().count == audioBefore.count &&
+              rig.engine->inspectAfxAudioThread().effects[0].values == audioBefore.effects[0].values,
+          "a cancelled replacement leaves the audible registry");
+    check(rig.latest.tracks[0].signalChain.text() == routingBefore, "a cancelled replacement keeps its routing");
+    finishCase(1, "the audible output is unchanged after a cancelled replacement");
+    // The documented storage bound is a refusal, never a partial registry.
+    unsigned expectedCount = 2;
+    for (const char code : std::string_view("JLMNPR")) {
+        const auto fill = owner.import(stereoGainDocument(std::string("Fill") + code, std::string(1, code)));
+        check(fill.status == AfxEditStatus::queued, "a capacity fill effect is queued");
+        ++expectedCount;
+        settleOwner();
+        check(owner.count() == expectedCount, "a capacity fill effect commits");
+    }
+    check(owner.count() == afx::effectCapacity, "the file-defined registry is full");
+    const auto fullAudio = rig.engine->inspectAfxAudioThread();
+    beginCase();
+    const auto overflow = owner.import(stereoGainDocument("OneTooMany", "W"));
+    check(overflow.status == AfxEditStatus::invalid && overflow.detail == "plan_rejected;capacity",
+          "a ninth effect is refused with the exact capacity reason: " + overflow.detail);
+    owner.service();
+    check(owner.count() == afx::effectCapacity && owner.find("Gain")->tracks == gainBefore.tracks &&
+              owner.find("Gain")->instance == instanceBefore,
+          "a full registry keeps every committed effect");
+    check(rig.engine->inspectAfxAudioThread().count == fullAudio.count &&
+              rig.engine->inspectAfxAudioThread().effects[0].values == fullAudio.effects[0].values,
+          "a full registry keeps the audible set unchanged");
+    check(rig.latest.tracks[0].signalChain.text() == routingBefore, "a full registry keeps its routing");
+    finishCase(0, "the audible output is unchanged after a capacity refusal");
 }
 
 void ownerContract() {

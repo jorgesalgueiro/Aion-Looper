@@ -1,52 +1,206 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Exercise the real control code across asynchronous admission/audio receipts.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-module.exports=async()=>{
- class Element {
-  constructor(){this.children=[];this.style={};this.dataset={};this.events=new Map();}
-  append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}}
-  add(node){this.append(node);}
-  remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
-  setAttribute(){}
-  addEventListener(type,listener){this.events.set(type,listener);}
-  get options(){return this.children;}
-  replaceChildren(){this.children=[];}
- }
- const root=new Element(),find=(id,node=root)=>node.id===id?node:node.children.map(n=>find(id,n)).find(Boolean);
- const document={getElementById:id=>id==='fx-controls-container'?root:find(id),querySelector:()=>null,
-  createElement:()=>new Element(),createTextNode:()=>new Element(),activeElement:null};
- const effect={id:'gain',name:'Gain',letter:'E',instance:1,color:'#fff',parameterList:[
-  {name:'gain',min:0,max:2,default:1,step:.01},{name:'pan',min:-1,max:1,default:0,step:.01}],
-  tracks:Array.from({length:20},()=>({enabled:true,values:{gain:1,pan:0}}))};
- const state={generation:3,audioReady:true,frame:128,hostTransport:{callbackFrame:64},afx:[effect],afxPendingValue:false,afxLastValueRequest:0};
- const calls=[],errors=[],scope={window:{addEventListener(){}},document,setTimeout,clearTimeout,
-  Option:class extends Element {constructor(text,value){super();this.text=text;this.value=value;}}};
- vm.runInNewContext(fs.readFileSync(require.resolve('../resources/native/afx.js'),'utf8'),scope);
- const ui=scope.window.AionAfxUI({current:()=>state,generation:()=>state.generation,notify:e=>errors.push(e),
-  rpc:async request=>{calls.push(request);state.afxPendingValue=true;return {ok:true,afxStatus:'queued',requestId:calls.length};}});
+const source=fs.readFileSync(require.resolve('../resources/native/afx.js'),'utf8');
+class Element {
+ constructor(){this.children=[];this.style={};this.dataset={};this.events=new Map();}
+ append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}}
+ add(node){this.append(node);}
+ remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
+ setAttribute(){}
+ addEventListener(type,listener){this.events.set(type,listener);}
+ get options(){return this.children;}
+ replaceChildren(){this.children=[];}
+}
+const walk=(node,out=[])=>{out.push(node);for(const child of node.children)walk(child,out);return out;};
+// One isolated document/owner per scenario: the real module captures its
+// container document at construction, so each lifecycle case needs its own.
+const harness=(overrides={},sharedState=null)=>{
+ const root=new Element();
+ const find=(id,node=root)=>node.id===id?node:node.children.map(n=>find(id,n)).find(Boolean);
+ const document={getElementById:id=>id==='fx-controls-container'?root:find(id),
+  querySelector:()=>null,createElement:()=>new Element(),createTextNode:()=>new Element(),activeElement:null};
+ const effect={id:'gain',name:'Gain',letter:'E',instance:1,color:'#fff',
+  parameterList:[{name:'gain',label:'Gain',min:0,max:2,default:1,step:.01},
+                 {name:'pan',label:'Pan',min:-1,max:1,default:0,step:.01}],
+  tracks:Array.from({length:20},()=>({enabled:true,values:{gain:1,pan:0}})),...overrides};
+ const state=sharedState||{generation:3,audioReady:true,frame:128,hostTransport:{callbackFrame:64},afx:[effect],
+  afxPendingValue:false,afxLastValueRequest:0,afxValueStatus:''};
+ const calls=[],errors=[],pagehide=[];
+ const scope={window:{addEventListener:(type,listener)=>{if(type==='pagehide')pagehide.push(listener);}},
+  document,setTimeout,clearTimeout,
+  Option:class extends Element{constructor(text,value){super();this.text=text;this.value=value;}}};
+ vm.runInNewContext(source,scope);
+ const ui=scope.window.AionAfxUI({current:()=>state,generation:()=>state.generation,
+  notify:message=>errors.push(message),
+  rpc:async request=>{calls.push(request);state.afxPendingValue=true;
+   return {ok:true,afxStatus:'queued',requestId:calls.length};}});
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
- ui.update();
- const gain=find('native-afx-gain');document.activeElement=gain;
- const edit=value=>{gain.value=value;gain.events.get('input')();};
- const receipt=(id,status)=>{state.afxPendingValue=false;state.afxLastValueRequest=id;state.afxValueStatus=status;ui.update();};
- edit(1.2);await tick();
- assert.equal(calls.length,1);
- assert.equal(calls[0].offset,128,'UI leaves two callbacks of scheduling lead');
- ui.update();assert.equal(calls.length,1,'queued admission is not treated as an audio receipt');
- receipt(1,'past_deadline');await tick();
- assert.equal(calls.length,2,'a later explicit past-deadline receipt triggers a bounded retry');
- assert.equal(calls[1].values.gain,1.2);
- edit(1.6);edit(1.8);await tick();
- assert.equal(calls.length,2,'rapid edits coalesce while the exact prior receipt is outstanding');
- effect.tracks[0].values.gain=1.2;receipt(2,'ready');await tick();
- assert.equal(calls.length,3);assert.equal(calls[2].values.gain,1.8,'latest intended value follows acknowledgement');
- assert.equal(calls[2].track,0);
- effect.tracks[0].values.gain=1.8;receipt(3,'ready');await tick();
- for(let n=0;n<10;++n)ui.update();
- assert.equal(calls.length,3,'ready receipts do not resend an already applied edit');
- edit(.5);await tick();
- receipt(4,'past_deadline');await tick();receipt(5,'past_deadline');await tick();receipt(6,'past_deadline');await tick();
- assert.equal(calls.length,6,'retry budget is bounded, including asynchronous rejections');
- assert.equal(errors.length,1,'a terminal rejection remains visible instead of reporting success');
+ const gain=()=>find('native-afx-gain');
+ const status=()=>find('native-afx-status').textContent;
+ const edit=value=>{gain().value=value;gain().events.get('input')();};
+ const selectTrack=value=>{const select=find('native-afx-track');select.value=String(value);
+  select.events.get('change')();};
+ const receipt=(id,result)=>{state.afxPendingValue=false;state.afxLastValueRequest=id;
+  state.afxValueStatus=result;ui.update();};
+ return {root,find,walk,effect,state,document,calls,errors,pagehide,ui,tick,gain,status,edit,selectTrack,
+  receipt,close:()=>pagehide.forEach(listener=>listener())};
+};
+module.exports=async()=>{
+ // Admission is not completion: one exact outstanding edit, coalesced drags,
+ // two callbacks of scheduling lead and a bounded retry budget.
+ {
+  const h=harness();
+  h.ui.update();
+  h.document.activeElement=h.gain();
+  const edit=value=>{h.gain().value=value;h.gain().events.get('input')();};
+  edit(1.2);await h.tick();
+  assert.equal(h.calls.length,1);
+  assert.equal(h.calls[0].offset,128,'UI leaves two callbacks of scheduling lead');
+  h.ui.update();assert.equal(h.calls.length,1,'queued admission is not treated as an audio receipt');
+  h.receipt(1,'past_deadline');await h.tick();
+  assert.equal(h.calls.length,2,'a later explicit past-deadline receipt triggers a bounded retry');
+  assert.equal(h.calls[1].values.gain,1.2);
+  edit(1.6);edit(1.8);await h.tick();
+  assert.equal(h.calls.length,2,'rapid edits coalesce while the exact prior receipt is outstanding');
+  h.effect.tracks[0].values.gain=1.2;h.receipt(2,'ready');await h.tick();
+  assert.equal(h.calls.length,3);assert.equal(h.calls[2].values.gain,1.8,'latest intended value follows acknowledgement');
+  assert.equal(h.calls[2].track,0);
+  h.effect.tracks[0].values.gain=1.8;h.receipt(3,'ready');await h.tick();
+  for(let n=0;n<10;++n)h.ui.update();
+  assert.equal(h.calls.length,3,'ready receipts do not resend an already applied edit');
+  edit(.5);await h.tick();
+  h.receipt(4,'past_deadline');await h.tick();h.receipt(5,'past_deadline');await h.tick();h.receipt(6,'past_deadline');await h.tick();
+  assert.equal(h.calls.length,6,'retry budget is bounded, including asynchronous rejections');
+  assert.equal(h.errors.length,1,'a terminal rejection remains visible instead of reporting success');
+ }
+ // A host reconfigure retires the outstanding edit without an RPC; the old
+ // generation is never revived and the next edit targets the new generation.
+ {
+  const h=harness();
+  h.ui.update();
+  h.edit(0.5);await h.tick();
+  assert.equal(h.calls.length,1);
+  h.state.generation=4;
+  h.state.afxPendingValue=false; // The owner retires the old-generation edit.
+  h.ui.update();
+  assert.equal(h.calls.length,1,'a generation change retires the edit without an RPC');
+  assert.match(h.status(),/AUDIO GENERATION CHANGED/);
+  assert.equal(h.errors.length,1,'the generation change is surfaced once');
+  for(let n=0;n<6;++n)h.ui.update();
+  assert.equal(h.calls.length,1,'an old-generation edit is never revived');
+  h.edit(0.6);await h.tick();
+  assert.equal(h.calls.length,2);
+  assert.equal(h.calls[1].generation,4,'the next edit targets the new generation');
+ }
+ // DEL/re-record retires a queued per-track value with stale_track; the control
+ // never keeps a rejected value and no retry is attempted.
+ {
+  const h=harness();
+  h.ui.update();
+  h.edit(0.9);await h.tick();
+  h.receipt(1,'stale_track');
+  assert.equal(h.calls.length,1,'a stale take never triggers an RPC retry');
+  assert.equal(h.errors.length,1);
+  assert.match(h.errors[0],/stale_track/);
+  assert.match(h.status(),/STALE_TRACK/);
+  assert.equal(h.gain().value,1,'a rejected per-track value returns to the committed value');
+ }
+ // A later external receipt supersedes an unread pending id without replaying
+ // the retired edit.
+ {
+  const h=harness();
+  h.ui.update();
+  h.edit(0.7);await h.tick();
+  h.state.afxPendingValue=false;h.state.afxLastValueRequest=2;h.state.afxValueStatus='ready';
+  h.ui.update();
+  assert.equal(h.calls.length,1,'external supersession does not replay the retired edit');
+  assert.equal(h.errors.length,1);
+  assert.match(h.errors[0],/superseded/);
+ }
+ // Closing the editor (pagehide) stops any coalesced edit and ignores late
+ // receipts instead of reporting them on a dead page.
+ {
+  const h=harness();
+  h.ui.update();
+  h.edit(0.7);await h.tick();
+  h.edit(0.75); // coalesced behind the admitted edit
+  h.close();
+  h.state.afxPendingValue=false;h.state.afxLastValueRequest=1;h.state.afxValueStatus='ready';
+  h.ui.update();
+  assert.equal(h.calls.length,1,'a closed editor sends no coalesced edit');
+  assert.equal(h.errors.length,0,'a closed editor reports no late failure');
+ }
+ // A reloaded editor renders the committed native value and never replays an
+ // edit the abandoned page had already settled.
+ {
+  const h=harness();
+  h.ui.update();
+  h.edit(0.7);await h.tick();
+  h.close();
+  h.state.afxPendingValue=false;h.state.afxLastValueRequest=1;h.state.afxValueStatus='ready';
+  h.effect.tracks[0].values.gain=0.7; // The audio owner applied it before the reload.
+  const reloaded=harness({},h.state);
+  reloaded.ui.update();
+  assert.equal(reloaded.calls.length,0,'a reloaded editor sends no abandoned edit');
+  assert.equal(reloaded.gain().value,0.7,'a reloaded editor renders the committed value');
+ }
+ // A focused/live control is never overwritten by a snapshot refresh; a blurred
+ // one follows the committed value again.
+ {
+  const h=harness();
+  h.ui.update();
+  h.gain().value=0.66;h.document.activeElement=h.gain();
+  h.ui.update();
+  assert.equal(h.gain().value,0.66,'a focused control keeps the user value across refreshes');
+  h.document.activeElement=null;
+  h.ui.update();
+  assert.equal(h.gain().value,1,'a blurred control follows the committed value');
+ }
+ // A coalesced edit keeps its own loop target when the user moves the selector
+ // while an earlier target still owns the receipt.
+ {
+  const h=harness();
+  h.ui.update();
+  h.selectTrack(0);
+  h.edit(0.2);await h.tick();
+  h.selectTrack(19);h.edit(0.3);
+  h.effect.tracks[0].values.gain=0.2;
+  h.receipt(1,'ready');await h.tick();
+  assert.equal(h.calls.length,2);
+  assert.equal(h.calls[1].track,19,'a coalesced edit keeps its own loop target');
+  assert.equal(h.calls[1].values.gain,0.3);
+ }
+ // A newer coalesced value is sent instead of retrying an older edit that the
+ // audio owner already rejected; the rejection is still visible.
+ {
+  const h=harness();
+  h.ui.update();
+  h.edit(0.4);await h.tick();
+  h.edit(0.45);
+  h.receipt(1,'past_deadline');
+  await h.tick();
+  assert.equal(h.calls.length,2,'a newer coalesced value replaces the rejected retry');
+  assert.equal(h.calls[1].values.gain,0.45);
+  assert.equal(h.errors.length,1,'the superseded rejection is still surfaced');
+ }
+ // File text is presentation only: hostile names/labels/colors reach the DOM as
+ // text and an unvalidated colour is never applied as CSS.
+ {
+  const name='<img src=x onerror=alert(1)>';
+  const label='Ganho ▲ 音 </span><script>alert(2)</script>';
+  const h=harness({name,color:'#12ab34; background:url(x)'});
+  h.effect.parameterList[1].label=label;
+  h.ui.update();
+  assert.equal(h.find('native-afx-title').textContent,`${name} (E)`,
+   'the file name is assigned as text, never HTML');
+  assert.equal(h.find('native-afx-module').style.borderColor,'#4fd',
+   'an unvalidated colour is never applied as CSS');
+  const nodes=h.walk(h.root);
+  assert.ok(nodes.some(node=>node.textContent===label),'a hostile file label is preserved as text');
+  assert.ok(nodes.some(node=>typeof node.textContent==='string'&&node.textContent.includes(name)),
+   'the legend shows the hostile name as text');
+ }
  console.log('PASS imported control receipt ownership, coalescing, scheduling lead and bounded retries');
+ console.log('PASS imported control lifecycle: generation, stale take, supersession, close, track and escaping');
 };
