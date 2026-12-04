@@ -65,6 +65,7 @@ public:
     // acceptance fixture. Message thread only; bounded worker copy through the
     // same pinned-export ownership as the product WAV route. No RPC/UI surface.
     bool exportClipFloatForTest(unsigned track);
+    // true = consumed terminal result; an empty payload is a stale/failed export.
     bool takeClipFloatForTest(unsigned track,aion::WavExport& out);
     void cancelMidiLearn(); // MIDI performance continues without an editor.
     void programInputOverflow() noexcept override {vst3ProgramOverflow.store(true,std::memory_order_release);}

@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// D2.6 WIP: the connected PCM gate is NOT accepted.
-// The production static recorder folds a 20 ms tail into the head and removes
-// DC before publishing an immutable clip. Its PCM16 export therefore cannot be
-// compared directly with a transparent constant input, nor can a quantized WAV
-// establish a 1e-6 float reference. Codex reproduced all 96,000 stereo PCM16
-// frames of the reported DC-step artifact exactly from that intended pipeline.
-// Keep the full gain/pan/rapid/scheduled gate under repair: replace the invalid
-// constant/fitted source assumption with an independently conditioned or exact
-// immutable float reference, without loosening the existing PCM assertions.
+// D2.6: exact immutable float clips, fixed post-mixer gain, integer sync-off
+// playback alignment and both rendered output channels. No wet amplitude fit.
 const assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -40,15 +33,7 @@ const effectDoc = (overrides = {}) => ({
     ],
     ...overrides
 });
-// The hardware-free host feeds this exact input into the production capture path.
 const f32 = Math.fround;
-const FREQ_L = f32(0.057595865), FREQ_R = f32(0.079848813);
-const inputL = new Float32Array(48000), inputR = new Float32Array(48000);
-for (let k = 0; k < 48000; ++k) {
-    inputL[k] = f32(0.25 * f32(Math.sin(f32(f32(k) * FREQ_L))));
-    inputR[k] = f32(0.17 * f32(Math.sin(f32(f32(k) * FREQ_R))));
-}
-const monoAt = i => f32(f32(inputL[i % 48000] + inputR[i % 48000]) * 0.5);
 // Kernel contract (source/core/AfxKernel.h): one linear 20 ms ramp, first sample
 // after the edit already carries one step, exact snap at the end, mid-ramp
 // retarget continues from the value in force.
@@ -65,154 +50,6 @@ function applyEdit(edit, state) {
     const count = f32(rampLength);
     state.gainStep = f32(f32(state.gainTarget - state.gainCurrent) / count);
     state.panStep = f32(f32(state.panTarget - state.panCurrent) / count);
-}
-const lerpAt = (samples, index, fraction) => {
-    const a = samples[index % 48000], b = samples[(index + 1) % 48000];
-    return f32(a + f32(f32(b - a) * fraction));
-};
-function oracleSample(n, context) {
-    const { startFrame, U, K, fraction, edits, state, editIndex } = context;
-    const frame = startFrame + n;
-    while (editIndex.next < edits.length && edits[editIndex.next].frame <= frame) {
-        const edit = edits[editIndex.next++];
-        assert.equal(edit.frame, frame, 'an edit receipt frame is inside the rendered capture');
-        applyEdit(edit, state);
-    }
-    const L = lerpAt(inputL, U + n, fraction), R = lerpAt(inputR, U + n, fraction);
-    let outL = L, outR = R;
-    if (state.enabled) {
-        if (state.remaining) {
-            state.gainCurrent = f32(state.gainCurrent + state.gainStep);
-            state.panCurrent = f32(state.panCurrent + state.panStep);
-            if (--state.remaining === 0) { state.gainCurrent = state.gainTarget; state.panCurrent = state.panTarget; }
-        }
-        const balL = state.panCurrent <= 0 ? 1 : f32(1 - state.panCurrent);
-        const balR = state.panCurrent >= 0 ? 1 : f32(1 + state.panCurrent);
-        outL = f32(f32(L * state.gainCurrent) * balL);
-        outR = f32(f32(R * state.gainCurrent) * balR);
-    }
-    return K * 0.5 * (outL + outR);
-}
-// Find the absolute input frame and the fixed post-pan/master scale from the dry
-// rendered prefix. The search domain is bounded by the capture start (recording
-// and playback both happened before it) plus one clip length.
-// The clip is played at rate 1, but a fresh source may start at a fractional
-// phase (the recorded grid offset), so the engine linearly interpolates between
-// neighbouring stored samples. Solve the integer input frame, the constant
-// fraction and the fixed post-pan/master scale together from the dry prefix.
-function fitDry(samples, startFrame, clipLength) {
-    const limit = Math.min(4000000, startFrame + clipLength + 512);
-    const shape = new Float64Array(48);
-    let best = null, bestScore = Infinity, bestU = -1;
-    for (let U = 0; U <= limit; ++U) {
-        for (let i = 0; i < 48; ++i) shape[i] = monoAt(U + i);
-        let Saa = 0, Sbb = 0, Sab = 0, Say = 0, Sby = 0;
-        for (let i = 0; i < 24; ++i) {
-            const a = shape[i], b = shape[i + 1] - a, y = samples[i * 2];
-            Saa += a * a; Sbb += b * b; Sab += a * b; Say += a * y; Sby += b * y;
-        }
-        const det = Saa * Sbb - Sab * Sab;
-        if (Math.abs(det) < 1e-12) continue;
-        const K = (Say * Sbb - Sby * Sab) / det;
-        const c1 = (Sby * Saa - Say * Sab) / det;
-        if (!(K > 0.3 && K < 1.2)) continue;
-        const fraction = c1 / K;
-        if (!(fraction > -0.05 && fraction < 1.05)) continue;
-        let max = 0;
-        for (let i = 0; i < 24; ++i) max = Math.max(max, Math.abs(samples[i * 2] - K * (shape[i] + fraction * (shape[i + 1] - shape[i]))));
-        if (max < bestScore) { bestScore = max; bestU = U; }
-        if (max > 1e-5) continue;
-        best = { U, K, fraction };
-        break;
-    }
-    if (!best) {
-        console.error('dry fit failed', { startFrame, limit, bestScore, bestU, first: Array.from(samples.slice(0, 8)), min: Math.min(...samples.slice(0, 2048)), max: Math.max(...samples.slice(0, 2048)) });
-    }
-    assert(best, 'the dry rendered prefix matches the known synthetic clip');
-    let maximum = 0;
-    for (let n = 0; n < Math.min(Math.floor(samples.length / 2), 4096); ++n) {
-        const a = monoAt(best.U + n), b = monoAt(best.U + n + 1);
-        maximum = Math.max(maximum, Math.abs(samples[n * 2] - best.K * (a + best.fraction * (b - a))));
-    }
-    if (maximum > 1e-6) {
-        const interp = phase => { const i = Math.floor(phase), f = phase - i; return monoAt(i) + f * (monoAt(i + 1) - monoAt(i)); };
-        let bestRate = 1, bestResidual = Infinity;
-        for (let k = -40; k <= 40; ++k) {
-            const r = 1 + k * 1e-7;
-            let max = 0;
-            for (let n = 0; n < Math.min(Math.floor(samples.length / 2), 4096); n += 1)
-                max = Math.max(max, Math.abs(samples[n * 2] - best.K * interp(best.U + best.fraction + n * r)));
-            if (max < bestResidual) { bestResidual = max; bestRate = r; }
-        }
-        console.error('dry rate scan', { fraction: best.fraction, bestRate, bestResidual });
-        const interp2 = phase => { const i = Math.floor(phase), f = phase - i; return monoAt(i) + f * (monoAt(i + 1) - monoAt(i)); };
-        let maxN = 0, maxV = 0; const probe = {};
-        for (let n = 0; n < Math.min(Math.floor(samples.length / 2), 4096); ++n) {
-            const e = samples[n * 2] - best.K * interp2(best.U + best.fraction + n);
-            if (n < 8 || n === 10 || n === 100 || n === 1000 || n === 4000) probe[n] = e;
-            if (Math.abs(e) > maxV) { maxV = Math.abs(e); maxN = n; }
-        }
-        console.error('dry residual', { K: best.K, U: best.U, fraction: best.fraction, maxN, maxV, probe });
-        const localPhase = (n0, count) => {
-            let bestPhase = 0, bestErr = Infinity;
-            for (let d = -4; d <= 4; d += 0.01) {
-                const phase = best.U + best.fraction + n0 + d;
-                const i0 = Math.floor(phase), f = phase - i0;
-                let max = 0;
-                for (let i = 0; i < count; ++i) {
-                    const a = monoAt(i0 + i), b = monoAt(i0 + i + 1);
-                    max = Math.max(max, Math.abs(samples[(n0 + i) * 2] - best.K * (a + f * (b - a))));
-                }
-                if (max < bestErr) { bestErr = max; bestPhase = phase; }
-            }
-            return { n0, drift: bestPhase - (best.U + best.fraction + n0), bestErr };
-        };
-        console.error('phase drift', [0, 500, 1000, 2000, 3000, 3800].map(n0 => localPhase(n0, 16)));
-    }
-    assert(maximum <= 1e-6, `dry bypass must be the unaltered clip at 1e-6: ${maximum}`);
-    assert(Math.abs(best.K - 0.7071067811865476) < 0.005, 'unity loop volume/centre pan/master yields the fixed dry scale');
-    return best;
-}
-// Constant-target wet fit (no ramp in the window) for the other-track, reload
-// and replacement persistence checks; same fractional-phase model.
-function fitWet(samples, startFrame, clipLength, gain, pan) {
-    const g = f32(gain), p = f32(pan);
-    const balL = p <= 0 ? 1 : f32(1 - p), balR = p >= 0 ? 1 : f32(1 + p);
-    const shape = new Float64Array(48);
-    const frameShape = (U, i) => {
-        const L = inputL[(U + i) % 48000], R = inputR[(U + i) % 48000];
-        return 0.5 * (f32(f32(L * g) * balL) + f32(f32(R * g) * balR));
-    };
-    let best = null;
-    const limit = Math.min(4000000, startFrame + clipLength + 512);
-    for (let U = 0; U <= limit; ++U) {
-        for (let i = 0; i < 48; ++i) shape[i] = frameShape(U, i);
-        let Saa = 0, Sbb = 0, Sab = 0, Say = 0, Sby = 0;
-        for (let i = 0; i < 24; ++i) {
-            const a = shape[i], b = shape[i + 1] - a, y = samples[i * 2];
-            Saa += a * a; Sbb += b * b; Sab += a * b; Say += a * y; Sby += b * y;
-        }
-        const det = Saa * Sbb - Sab * Sab;
-        if (Math.abs(det) < 1e-12) continue;
-        const K = (Say * Sbb - Sby * Sab) / det;
-        const c1 = (Sby * Saa - Say * Sab) / det;
-        if (!(K > 0.3 && K < 1.2)) continue;
-        const fraction = c1 / K;
-        if (!(fraction > -0.05 && fraction < 1.05)) continue;
-        let max = 0;
-        for (let i = 0; i < 24; ++i) max = Math.max(max, Math.abs(samples[i * 2] - K * (shape[i] + fraction * (shape[i + 1] - shape[i]))));
-        if (max > 1e-5) continue;
-        best = { U, K, fraction };
-        break;
-    }
-    assert(best, 'the settled wet output matches the effective imported values');
-    let maximum = 0;
-    for (let n = 0; n < Math.min(Math.floor(samples.length / 2), 4096); ++n) {
-        const a = frameShape(best.U, n), b = frameShape(best.U, n + 1);
-        maximum = Math.max(maximum, Math.abs(samples[n * 2] - best.K * (a + best.fraction * (b - a))));
-    }
-    assert(maximum <= 1e-6, `settled imported DSP must match its contract at 1e-6: ${maximum}`);
-    return best;
 }
 function readCapture() {
     const meta = JSON.parse(fs.readFileSync(captureFile, 'utf8'));
@@ -569,44 +406,37 @@ function readCapture() {
     // WAV, or an assumed capture conditioning.
     const clipMonoAt = (clip, index) => f32(0.5 * f32(clip.left[index] + clip.right[index]));
     const clipLerp = (samples, index, fraction) => f32(samples[index] + f32(f32(samples[index + 1] - samples[index]) * fraction));
-    const fitPlayback = (label, data, clip, frameLimit) => {
-        const length = clip.length;
-        const probe = 64;
+    // Sync-off playback advances by exactly one sample. Only locate the clip
+    // offset; never estimate gain or phase from the effected output. The fixed
+    // centre loop pan is cos(pi/4), stored as float by the production mixer.
+    const outputScale = f32(Math.SQRT1_2);
+    const alignShape = (label, data, clip, shapeAt, frameLimit) => {
         const prefix = Math.min(frameLimit, data.meta.frames, 4096);
-        assert(prefix > probe * 2, label + ': enough dry prefix for a playback fit');
+        assert(prefix >= 128, label + ': enough source samples for alignment');
         let best = null, bestScore = Infinity;
-        const shape = new Float64Array(probe + 1);
-        for (let o = 0; o + prefix + 1 < length; ++o) {
-            for (let i = 0; i <= probe; ++i) shape[i] = clipMonoAt(clip, o + i);
-            let Saa = 0, Sbb = 0, Sab = 0, Say = 0, Sby = 0;
-            for (let i = 0; i < probe; ++i) {
-                const a = shape[i], b = shape[i + 1] - a, y = data.samples[i * 2];
-                Saa += a * a; Sbb += b * b; Sab += a * b; Say += a * y; Sby += b * y;
+        for (let o = 0; o + data.meta.frames + 1 < clip.length; ++o) {
+            let maximum = 0;
+            for (let n = 0; n < 128; ++n) {
+                const expected = f32(outputScale * shapeAt(o + n, 0));
+                maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected),
+                    Math.abs(data.samples[n * 2 + 1] - expected));
+                if (maximum > 1e-6) break;
             }
-            const det = Saa * Sbb - Sab * Sab;
-            if (Math.abs(det) < 1e-12) continue;
-            const scale = (Say * Sbb - Sby * Sab) / det;
-            const c1 = (Sby * Saa - Say * Sab) / det;
-            if (!(scale > 0.3 && scale < 1.2)) continue;
-            const fraction = c1 / scale;
-            if (!(fraction > -0.1 && fraction < 1.1)) continue;
-            let max = 0;
-            for (let i = 0; i < probe; ++i) max = Math.max(max, Math.abs(data.samples[i * 2] - scale * (shape[i] + fraction * (shape[i + 1] - shape[i]))));
-            if (max < bestScore) { bestScore = max; best = { o, fraction, scale }; }
-            if (max <= 1e-8) break;
+            if (maximum < bestScore) { bestScore = maximum; best = { o, fraction: 0, scale: outputScale }; }
+            if (maximum <= 1e-7) break;
         }
-        assert(best && bestScore <= 1e-7, label + ': dry rendered prefix matches the exact committed float clip (best ' + bestScore + ')');
+        assert(best && bestScore <= 1e-6, label + ': fixed-gain integer source alignment: ' + bestScore);
         let maximum = 0;
         for (let n = 0; n < prefix; ++n) {
-            const index = best.o + n;
-            assert(index + 1 < length, label + ': capture stays inside one clip pass');
-            const expected = best.scale * clipLerpFloat(clip, index, best.fraction);
-            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected));
+            const expected = f32(outputScale * shapeAt(best.o + n, 0));
+            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected), Math.abs(data.samples[n * 2 + 1] - expected));
         }
-        assert(maximum <= 1e-6, `${label} dry playback must match the exact float clip at 1e-6: ${maximum}`);
-        stage(label + ' playback fit o=' + best.o + ' fraction=' + best.fraction + ' scale=' + best.scale + ' max=' + maximum);
-        return { ...best, max: maximum };
+        assert(maximum <= 1e-6, label + ': fixed-gain stereo source prefix: ' + maximum);
+        stage(label + ' source offset=' + best.o + ' fixed scale=' + outputScale + ' max=' + maximum);
+        return best;
     };
+    const fitPlayback = (label, data, clip, frameLimit) =>
+        alignShape(label, data, clip, (index, fraction) => clipLerpFloat(clip, index, fraction), frameLimit);
     const clipLerpFloat = (clip, index, fraction) =>
         f32(0.5 * (clipLerp(clip.left, index, fraction) + clipLerp(clip.right, index, fraction)));
     const clipSource = (clip, index, fraction) => ({
@@ -651,7 +481,7 @@ function readCapture() {
             const expected = fit.scale * f32(0.5 * f32(outL + outR));
             const dryExpected = fit.scale * f32(0.5 * f32(source.left + source.right));
             const actual = data.samples[n * 2];
-            maximum = Math.max(maximum, Math.abs(actual - expected));
+            maximum = Math.max(maximum, Math.abs(actual - expected), Math.abs(data.samples[n * 2 + 1] - expected));
             changed = Math.max(changed, Math.abs(actual - dryExpected));
         }
         assert.equal(next, edits.length, label + ': every exact receipt frame was reached');
@@ -733,53 +563,7 @@ function readCapture() {
     // generated control while stopped, then played and compared against the exact
     // float clip. The gain window above already covers ramps, rapid gestures and
     // the scheduled CLI edit.
-    const fitShape = (label, data, clip, shapeAt, frameLimit) => {
-        const probe = 64;
-        const prefix = Math.min(frameLimit, data.meta.frames, 4096);
-        assert(prefix > probe * 2, label + ': enough prefix for a shape fit');
-        const shape = new Float64Array(probe + 1);
-        let best = null, bestScore = Infinity;
-        for (let o = 0; o + prefix + 1 < clip.length; ++o) {
-            for (let i = 0; i <= probe; ++i) shape[i] = shapeAt(o + i, 0);
-            // Integer-phase playback is the normal sync-off case; try it first so
-            // a fractional basis cannot choose an ill-conditioned local optimum.
-            let num = 0, den = 0;
-            for (let i = 0; i < probe; ++i) { num += data.samples[i * 2] * shape[i]; den += shape[i] * shape[i]; }
-            if (den > 1e-12) {
-                const scale0 = num / den;
-                if (scale0 > 0.3 && scale0 < 1.2) {
-                    let max0 = 0;
-                    for (let i = 0; i < probe; ++i) max0 = Math.max(max0, Math.abs(data.samples[i * 2] - scale0 * shape[i]));
-                    if (max0 <= 1e-7) { best = { o, fraction: 0, scale: scale0 }; break; }
-                }
-            }
-            let Saa = 0, Sbb = 0, Sab = 0, Say = 0, Sby = 0;
-            for (let i = 0; i < probe; ++i) {
-                const a = shape[i], b = shape[i + 1] - a, y = data.samples[i * 2];
-                Saa += a * a; Sbb += b * b; Sab += a * b; Say += a * y; Sby += b * y;
-            }
-            const det = Saa * Sbb - Sab * Sab;
-            if (Math.abs(det) < 1e-12) continue;
-            const scale = (Say * Sbb - Sby * Sab) / det;
-            const c1 = (Sby * Saa - Say * Sab) / det;
-            if (!(scale > 0.3 && scale < 1.2)) continue;
-            const fraction = c1 / scale;
-            if (!(fraction > -0.1 && fraction < 1.1)) continue;
-            let max = 0;
-            for (let i = 0; i < probe; ++i) max = Math.max(max, Math.abs(data.samples[i * 2] - scale * (shape[i] + fraction * (shape[i + 1] - shape[i]))));
-            if (max < bestScore) { bestScore = max; best = { o, fraction, scale }; }
-            if (max <= 1e-8) break;
-        }
-        assert(best && bestScore <= 1e-7, label + ': rendered prefix matches the exact clip shape (best ' + bestScore + ')');
-        let maximum = 0;
-        for (let n = 0; n < prefix; ++n) {
-            const index = best.o + n;
-            assert(index + 1 < clip.length, label + ': capture stays inside one clip pass');
-            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - best.scale * shapeAt(index, best.fraction)));
-        }
-        assert(maximum <= 1e-6, `${label} prefix must match the exact clip shape at 1e-6: ${maximum}`);
-        return best;
-    };
+    const fitShape = alignShape;
     const panRuns = [];
     let panFrames = 0;
     for (const [label, fraction] of [['P+', 0.78], ['P-', 0.22]]) {
@@ -813,13 +597,17 @@ function readCapture() {
             return f32(0.5 * f32(f32(f32(L * g) * balL) + f32(f32(R * g) * balR)));
         };
         const fit = fitShape(label, data, clip0, shape, Math.min(data.meta.frames, 4096));
-        let maximum = 0;
+        let maximum = 0, bypassError = 0;
         for (let n = 0; n < data.meta.frames; ++n) {
             const index = fit.o + n;
             assert(index + 1 < clip0.length, label + ': capture stays inside one clip pass');
-            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - fit.scale * shape(index, fit.fraction)));
+            const dry = f32(fit.scale * f32(f32(clip0.left[index] * g) + f32(clip0.right[index] * g)) * 0.5);
+            bypassError = Math.max(bypassError, Math.abs(data.samples[n * 2] - dry));
+            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - fit.scale * shape(index, fit.fraction)),
+                Math.abs(data.samples[n * 2 + 1] - fit.scale * shape(index, fit.fraction)));
         }
         assert(maximum <= 1e-6, `${label} pan PCM must match the exact float-clip kernel contract at 1e-6: ${maximum}`);
+        assert(bypassError > 0.001, label + ' rejects a broken/bypassed pan at the same fixed scale: ' + bypassError);
         stage(label + ' pan oracle max=' + maximum + ' pan=' + panTarget + ' gain=' + panGain);
         panRuns.push({ maximum, panTarget });
     }
@@ -851,7 +639,7 @@ function readCapture() {
         const source = clipSource(clip1, index, otherFit.fraction);
         const expected = otherFit.scale * f32(0.5 * f32(source.left + source.right));
         const actual = otherData.samples[n * 2];
-        otherMaximum = Math.max(otherMaximum, Math.abs(actual - expected));
+        otherMaximum = Math.max(otherMaximum, Math.abs(actual - expected), Math.abs(otherData.samples[n * 2 + 1] - expected));
         otherPeak = Math.max(otherPeak, Math.abs(actual));
     }
     assert(otherPeak > 0.01, 'the routed-but-disabled other track renders its nonzero clip');

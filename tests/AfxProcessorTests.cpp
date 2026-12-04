@@ -47,6 +47,55 @@ std::string document(std::string_view name, std::string_view code, double gain, 
            ",\"min\":-1,\"max\":1}]}";
 }
 }
+// Message-owned float evidence must release the shared export slot even when
+// prepare invalidates the queued request. A later real WAV export must recover.
+static void floatExportRegression(int block) {
+    auto p=std::make_unique<AionProcessor>();
+    p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
+    juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(1024);
+    auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto tick=[&]{
+        for(int i=0;i<block;++i){audio.setSample(0,i,.2f*std::sin(i*.11f));audio.setSample(1,i,.3f*std::cos(i*.09f));}
+        const auto before=operations;watching=true;p->processBlock(audio,midi);watching=false;
+        check(operations==before,"float export regression zero callback allocation/free");
+        return snapshot();
+    };
+    auto send=[&](const char* json){auto request=juce::JSON::parse(json);auto now=snapshot();
+        request.getDynamicObject()->setProperty("generation",now["generation"]);
+        request.getDynamicObject()->setProperty("expiresAt",double(juce::Time::currentTimeMillis()+4000));
+        return p->request({request});};
+    auto record=[&]{
+        check(send(R"({"operation":"setParameter","id":"syncMode","value":0})")["ok"],"float export sync-off");
+        check(send(R"({"operation":"loop","action":"record","track":0})")["ok"],"float export record");
+        for(int n=0;n<12;++n)tick();
+        check(send(R"({"operation":"loop","action":"finish","track":0})")["ok"],"float export finish");
+        for(unsigned n=0;n<1000;++n){const auto state=tick();if(state["tracks"][0]["state"].toString()=="playing")return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        check(false,"float export clip commits");
+    };
+    auto take=[&](aion::WavExport& out){for(unsigned n=0;n<1000;++n){tick();
+        if(p->takeClipFloatForTest(0,out))return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        check(false,"float export terminates even when stale/failed");};
+    tick();record();
+    check(p->exportClipFloatForTest(0),"float request admitted before prepare");
+    check(!p->exportClipFloatForTest(0),"float request is single-owner");
+    p->prepareToPlay(48000,block);
+    aion::WavExport stale;take(stale);
+    check(stale.floatLeft.empty()&&stale.bytes.empty(),"stale float result is terminal and empty");
+    record();
+    check(p->exportClipFloatForTest(0),"fresh float request recovers after stale generation");
+    aion::WavExport fresh;take(fresh);
+    check(!fresh.floatLeft.empty()&&fresh.floatLeft.size()==fresh.floatRight.size(),"fresh exact stereo float result");
+    check(fresh.generation==static_cast<unsigned>(static_cast<int>(snapshot()["generation"])),"fresh float generation");
+    auto state=snapshot();auto wav=juce::JSON::parse(R"({"operation":"exportLoop","track":0,"filename":"float_recovery.wav"})");
+    wav.getDynamicObject()->setProperty("generation",state["generation"]);
+    wav.getDynamicObject()->setProperty("waveformId",state["tracks"][0]["waveformId"]);
+    check(p->request({wav})["ok"],"product WAV admission recovers after stale and successful float exports");
+    check(!p->exportClipFloatForTest(0),"float evidence cannot take an active product WAV owner");
+    p->cancelExport();
+    std::cout<<"PASS float evidence stale-generation drain, fresh stereo export and product WAV recovery at "<<block<<'\n';
+}
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     const int block = argc == 2 ? juce::String(argv[1]).getIntValue() : 64;
@@ -1611,6 +1660,7 @@ int main(int argc, char** argv) {
     const auto growth = liveAllocations.load() - liveBefore;
     std::cout << "AFX repeated snapshot live-allocation growth=" << growth << '\n';
     check(growth == 0, "repeated AFX snapshots retain no allocations after their replies are released");
+    floatExportRegression(block);
     std::cout << "PASS AFX D1 processor RPC/state/legacy/CLI at " << block << " samples\n";
     return 0;
 }

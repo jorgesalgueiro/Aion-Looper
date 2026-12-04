@@ -134,22 +134,29 @@ void AionProcessor::serviceMidi(){
    #endif
 }
 bool AionProcessor::exportClipFloatForTest(unsigned track){
-    if(track>=aion::LoopBank::trackCount||clipFloatBusy)return false;
-    const auto view=engine.inspectAudioThread(track);
-    if(!view.track.waveformId||!view.track.length)return false;
+    // The audio-only inspection API reads mutable clip storage. Use the same
+    // coherent message-owner snapshot as the GUI; audio validates its identity.
+    std::lock_guard guard(midiSettingsMutex);
+    if(track>=aion::LoopBank::trackCount||clipFloatBusy||exportBusy)return false;
+    for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+    const auto& view=latest.tracks[track];
     const auto generation=engine.generation();
-    if(!generation)return false;
-    if(!engine.enqueueExport({track,generation,view.track.waveformId,true}))return false;
-    clipFloatBusy=true;clipFloatTrack=track;clipFloatWaveform=view.track.waveformId;clipFloatGeneration=generation;
+    if(!view.waveformId||!view.length||!generation||latest.generation!=generation)return false;
+    if(!engine.enqueueExport({track,generation,view.waveformId,true}))return false;
+    clipFloatBusy=true;clipFloatTrack=track;clipFloatWaveform=view.waveformId;clipFloatGeneration=generation;
     return true;
 }
 bool AionProcessor::takeClipFloatForTest(unsigned track,aion::WavExport& out){
+    std::lock_guard guard(midiSettingsMutex);
     if(!clipFloatBusy||track!=clipFloatTrack)return false;
-    if(engine.generation()!=clipFloatGeneration){clipFloatBusy=false;return false;}
+    // Even stale/failed work must be consumed to release the single export
+    // owner. true means terminal (possibly empty), never success-only polling.
     if(!engine.popExport(out))return false;
     clipFloatBusy=false;
-    return out.waveformId==clipFloatWaveform&&!out.floatLeft.empty()&&
-        out.floatLeft.size()==out.floatRight.size()&&out.sampleRate>0;
+    if(engine.generation()!=clipFloatGeneration||out.generation!=clipFloatGeneration||
+       out.waveformId!=clipFloatWaveform||out.floatLeft.empty()||
+       out.floatLeft.size()!=out.floatRight.size()||!(out.sampleRate>0))out={};
+    return true;
 }
 void AionProcessor::cancelExport(){
     if(exportBusy&&exportWriteResult->load()==0){

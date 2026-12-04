@@ -294,6 +294,7 @@ private:
                 data->setProperty("generation",static_cast<juce::int64>(out.generation));
                 data->setProperty("bytes",static_cast<juce::int64>(block.getSize()));
                 data->setProperty("wrote",wrote);
+                if(!frames)data->setProperty("rejected","stale_or_failed");
                 (void)pcmDirectory.getChildFile("clip-float.json").replaceWithText(juce::JSON::toString(report));
                 pendingClipFloatTrack=-1;
             }
