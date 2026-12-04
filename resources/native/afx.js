@@ -119,13 +119,23 @@
             enabledBox.addEventListener('change', queueEdit);
             trackSelect.addEventListener('change', () => {
                 track = Number(trackSelect.value) || 0;
-                renderValues(selected());
+                const effect = selected();
+                renderValues(effect);
+                // This target can differ from the one awaiting a receipt.
+                // Never capture the previous loop's ON state in its next edit.
+                const state = stateFor(effect);
+                if (state) enabledBox.checked = !!state.enabled;
             });
             module.addEventListener('keydown', event => event.stopPropagation());
             module.addEventListener('click', event => event.stopPropagation());
             // Custom MIDI learn is not part of this slice: an AFX control must
             // never reach the mapping context-menu handler.
             module.addEventListener('contextmenu', event => event.stopPropagation());
+            // A new panel must show its own state even while a different
+            // effect has an outstanding edit and ordinary refresh is fenced.
+            renderValues(effect);
+            const state = stateFor(effect);
+            if (state) enabledBox.checked = !!state.enabled;
         }
 
         function renderValues(effect) {
@@ -162,6 +172,16 @@
         function settleEdit(request, reason = '') {
             pendingEdit = null;
             inFlight = false;
+            // Unsent coalesced work still belongs to the gesture's original
+            // owner. A terminal lifecycle rejection must not retarget it to a
+            // new take/registry just because the next RPC captures fresh native
+            // ownership. Independent targets and newer generations may proceed.
+            if (desired && (desired.generation !== generation() ||
+                reason === 'cancelled' ||
+                (reason === 'stale_track' && desired.track === request.track) ||
+                (reason === 'stale_identity' && desired.id === request.id) ||
+                (reason === 'AFX edit superseded; inspect native state' &&
+                    desired.id === request.id && desired.track === request.track))) desired = null;
             if (reason) {
                 if ((reason === 'past_deadline' || reason === 'transaction_pending') && retries < 2 && !desired) {
                     ++retries;

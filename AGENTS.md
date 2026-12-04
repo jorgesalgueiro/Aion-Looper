@@ -1,3 +1,15 @@
+# Owner agent handoff protocol — 4 December 2026
+
+Read `deepchat.txt` at the beginning of each work session before editing or
+assigning work. Before EVERY update to `deepchat.txt`, append its complete old
+contents to `deepchatlog.txt` without losing historical bytes; preserve any
+existing log. Then replace `deepchat.txt` with only the context DeepSeek needs
+for the current task: actual outcome, verification, remaining failures and the
+next focused assignment. All DeepSeek task instructions belong there, even when
+a supporting document holds the detailed specification. Label author/date and
+source checkpoint, distinguish reported from independently verified evidence,
+and identify the active assignment. Do not edit the same files concurrently.
+
 # Owner file-defined effects requirement — 30 November 2026
 
 The program must support loading `.afx` effect files that define an effect's

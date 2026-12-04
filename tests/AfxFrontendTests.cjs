@@ -47,6 +47,68 @@ const harness=(overrides={},sharedState=null)=>{
   receipt,close:()=>pagehide.forEach(listener=>listener())};
 };
 module.exports=async()=>{
+ // Changing the target while another loop owns a receipt must render the new
+ // loop's enable flag before an immediate edit can capture the old checkbox.
+ {
+  const h=harness();
+  h.effect.tracks[19].enabled=false;
+  h.ui.update();h.edit(0.2);await h.tick();
+  h.selectTrack(19);
+  assert.equal(h.find('native-afx-enabled').checked,false,'target selection renders its own ON state immediately');
+  h.edit(0.3);h.receipt(1,'ready');await h.tick();
+  assert.equal(h.calls[1].track,19);
+  assert.equal(h.calls[1].enabled,false,'a slider edit cannot copy another loop ON state');
+ }
+ // A coalesced gesture belongs to the same take as the admitted edit. DEL
+ // must retire both instead of submitting the unsent value against a new take.
+ {
+  const h=harness();
+  h.ui.update();h.edit(0.2);await h.tick();h.edit(0.3);
+  h.receipt(1,'stale_track');await h.tick();
+  assert.equal(h.calls.length,1,'stale take retires its coalesced edit too');
+ }
+ // Reconfiguration also retires unsent old-generation values before RPC.
+ {
+  const h=harness();
+  h.ui.update();h.edit(0.2);await h.tick();h.edit(0.3);
+  h.state.generation=4;h.state.afxPendingValue=false;h.ui.update();await h.tick();
+  assert.equal(h.calls.length,1,'generation change retires coalesced old-generation work');
+ }
+ // Independent targets survive a stale take on another loop.
+ {
+  const h=harness();
+  h.ui.update();h.edit(0.2);await h.tick();h.selectTrack(19);h.edit(0.3);
+  h.receipt(1,'stale_track');await h.tick();
+  assert.equal(h.calls.length,2,'stale take preserves another loop coalesced edit');
+  assert.equal(h.calls[1].track,19);
+ }
+ // Registry replacement, global cancellation and a newer external same-target
+ // result also retire coalesced work whose ownership is no longer valid.
+ for(const result of ['stale_identity','cancelled','superseded']) {
+  const h=harness();
+  h.ui.update();h.edit(0.2);await h.tick();h.edit(0.3);
+  if(result==='superseded') {
+   h.state.afxPendingValue=false;h.state.afxLastValueRequest=2;h.ui.update();
+  } else h.receipt(1,result);
+  await h.tick();
+  assert.equal(h.calls.length,1,result+' retires coalesced same-owner work');
+  h.edit(0.4);await h.tick();
+  assert.equal(h.calls.length,2,'fresh gesture recovers after '+result);
+ }
+ // Selecting a different effect while an edit is pending must display that
+ // effect's committed values, not newly created backend defaults.
+ {
+  const h=harness();
+  h.state.afx.push({...h.effect,id:'other',letter:'J',instance:2,
+   tracks:Array.from({length:20},()=>({enabled:false,values:{gain:0.4,pan:0.25}}))});
+  h.ui.update();h.edit(0.2);await h.tick();h.ui.select('other');h.ui.update();
+  assert.equal(h.gain().value,0.4,'new panel renders its own value during another effect edit');
+  assert.equal(h.find('native-afx-enabled').checked,false);
+  h.edit(0.6);h.receipt(1,'ready');await h.tick();
+  assert.equal(h.calls[1].id,'other');
+  assert.equal(h.calls[1].values.pan,0.25,'untouched parameter retains selected effect state');
+  assert.equal(h.calls[1].enabled,false);
+ }
  // Admission is not completion: one exact outstanding edit, coalesced drags,
  // two callbacks of scheduling lead and a bounded retry budget.
  {
