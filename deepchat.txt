@@ -7412,3 +7412,115 @@ Independent final release-source verification:
 
 Remaining limitations are unchanged from the previous UI audit and published notes: physical audio/MIDI/listening, Linux desktop/WebKit, actual OS picker interaction and outstanding D2 sanitizer coverage are not claimed passed. No final release-source check above remains failed.
 LATEST ACTIVE DEEPSEEK ASSIGNMENT remains D2.1: IMPORT/EDIT FAILURE ATOMICITY AND LIFECYCLE, specified immediately above. Use published checkpoint 5176717 as the starting implementation. This publication record changes only the handoff; do not start a new feature.
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-04
+Source checkpoints: implementation c347016 on 112d240 (published base 5176717);
+tests/docs 6a8ba1e. Linux mirror verified at 6a8ba1e (Release ctest); ASan/TSan
+core runs used c347016 (the later commit changes only tests/docs).
+Status: D2.1 AUDITED AND REPAIRED; WINDOWS AND LINUX VERIFIED; AWAITING CODEX AUDIT
+(no push, no package, no publication; owner edits remain unstaged)
+
+ACTUAL OUTCOME
+- Repaired a host-restore lifecycle defect. setStateInformation cancels pending
+  AFX work and publishes the restored registry; if its first message service
+  point ran before the audio callback retired a scheduled value receipt,
+  AfxRegistryOwner::replaceAll correctly returned busy, and serviceAfx treated
+  that transient state as a failed restore, silently dropping the host state.
+  serviceAfx now treats busy as retry-on-next-service-point and keeps the
+  validated intent pending. Reproduced before the repair on the same test binary:
+  "FAIL: a pending value receipt is not a failed registry restore"; it passes
+  after the one-line product change.
+- Rejected registration plans now append each rejected member's reasons to the
+  stable plan_rejected detail, so a full registry reports
+  "plan_rejected;capacity" (with the effect identity) instead of a bare verdict.
+  Admission behavior is unchanged: no partial registry, routing or value edit.
+- Added regressions without duplicating existing D2 coverage:
+  * production Engine PCM: failed replacement keeps values/letter/instance/
+    routing and one clip of exact samples; a prepared replacement cancelled
+    before its callback keeps audio bit-identical; filling to effectCapacity
+    keeps the routed effect and PCM and a ninth document reports
+    plan_rejected;capacity;
+  * shared product operation: failed replacement, cancelled install and
+    full-registry refusal leave registry/revision/per-track values/routing/audio
+    unchanged and ownership still accepts a normal edit; a host load that
+    arrives while a scheduled edit owns its receipt waits and then restores; a
+    reconfigure retires an unserviced edit with stale_generation without
+    rewriting committed/audible state, and the new generation accepts a fresh
+    edit;
+  * real generated control (resources/native/afx.js): stale generation retires
+    without an RPC and is never revived; stale_track is terminal and restores
+    the committed control value; external supersession does not replay; the
+    busy outcome retries exactly twice; pagehide/reload sends no coalesced edit
+    and ignores late receipts; a reload renders the committed value; a coalesced
+    edit keeps its loop target; a newer value replaces an older rejected retry;
+    focused controls are not overwritten; hostile/Unicode name/label/color text
+    stays text and is never used as CSS.
+- No product JavaScript change was required; the existing afx.js state machine
+  passed the new cases. No DSP, schema, APVTS, capacity, UI-markup or reference
+  JS change. No product AudioContext was added.
+
+FILES
+- source/core/AfxRegistryOwner.cpp (rejected-member detail only)
+- source/plugin/ProcessorAfx.cpp (busy restore retry)
+- tests/AfxDspTests.cpp, tests/AfxProcessorTests.cpp, tests/AfxFrontendTests.cjs
+- docs/AFX_IMPORT.md (D2.1 section)
+- deepchat.txt (this handoff)
+
+WINDOWS VERIFICATION (independently run in this session)
+- Release build at c347016, VS 17 2022, build/windows; all targets rebuilt.
+- Focused ctest -C Release -R
+  "afx|signal_chain|effects_restore|loop_fx|bridge_lifecycle": 35/35 PASS.
+  Includes afx_dsp_contract_64 (67s at 128), native_afx_processor_64/128,
+  native_signal_chain_processor_64/128, native_effects_restore_processor_64/128,
+  original_afx_schema_contract, native_bridge_lifecycle.
+- aion_afx_dsp_tests 64/128 PASS and aion_afx_processor_tests 64/128 PASS directly
+  (the processor test includes the reproduced restore-busy and stale_generation
+  cases; zero callback allocation and zero snapshot live-allocation growth are
+  asserted in-process).
+- Actual Windows Standalone + WebView2:
+  tools/TestAfxStandalone.ps1 -IncludeNativeUi PASS. NativeUiSmoke (20 cards,
+  IPC, muted output) and the AFX file import / generated per-track controls /
+  hostile text+color / reload / scheduled edit smoke both PASS; the script
+  restored the original app settings.
+- native_bridge_lifecycle was rerun after the final transaction_pending frontend
+  case (6a8ba1e) and PASSED. Product code is identical between c347016 and
+  6a8ba1e.
+
+LINUX VERIFICATION (WSL Ubuntu 24.04, committed mirror)
+- Release build/afx-d2-linux rebuilt at c347016 (231 targets); ctest -R
+  "afx|bridge_lifecycle" at 6a8ba1e: 7/7 PASS - afx_definition_contract,
+  afx_dsp_contract_64/128, original_afx_schema_contract,
+  native_bridge_lifecycle (expanded frontend suite), native_afx_processor_64/128.
+  Node v18.19.1.
+- ASan+UBSan Debug build/afx-d1-asan (detect_leaks=1, halt_on_error=1):
+  afx_definition_contract PASS; afx_dsp_contract_64 PASS (7m28s wall);
+  afx_dsp_contract_128 PASS (23m23s wall, 418852 KiB peak RSS). No
+  AddressSanitizer/LeakSanitizer/UBSan/runtime-error marker in the logs. This
+  closes the outstanding D2 core sanitizer gate at 128 samples.
+- TSan Debug build/afx-d1-tsan: the default run fails at startup with
+  "FATAL: ThreadSanitizer: unexpected memory mapping"; /proc/sys/vm/mmap_rnd_bits
+  is not readable in this WSL. Run with setarch --addr-no-randomize:
+  afx_dsp_contract_64 and afx_dsp_contract_128 both PASS with no race warning
+  (128 took about 38 minutes). This is an environment workaround, not a product
+  change or a claim about other hosts.
+- Logs (Linux mirror build/): afx-d21-release-build.log,
+  afx-d21-asan-build.log, afx-d21-asan-definition.log, afx-d21-asan-dsp64.log,
+  afx-d21-asan-dsp128.log, afx-d21-tsan-dsp64-norandom.log,
+  afx-d21-tsan-dsp128-norandom.log, afx-d21-tsan-build.log.
+
+NOT VERIFIED
+- OS file-chooser dialog interaction is still exercised only by code path; the
+  automated routes use importFile. Linux desktop/WebKit interaction, physical
+  audio/MIDI, DAW hosts, listening and packaging were not revalidated here.
+- The TSan ASLR workaround is environment-specific and is not evidence for a
+  different kernel/host. Full D2 acceptance beyond the checks above is not
+  claimed; this does not establish unsupported backends or resume Harmony.
+
+NEXT
+- Codex audit of D2.1. Repair any failing D2.1 acceptance inside D2.1; do not
+  start another feature. Preserve the measured UI responsiveness guards, exact
+  audio receipts, no-leak/no-allocation invariants and the unavailable-control
+  regressions. No source above should be pushed or packaged by DeepSeek.
