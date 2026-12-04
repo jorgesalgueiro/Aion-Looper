@@ -20,6 +20,7 @@ public:
         if(nativePicker)_putenv_s("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS","--remote-debugging-address=127.0.0.1 --remote-debugging-port=9235 --disable-background-timer-throttling --disable-renderer-backgrounding");
        #endif
         blockSize = args.contains("128") ? 128 : 64;
+        dcInput = args.contains("--dc-input");
         // Deterministic picker for the hardware-free integration fixture only.
         // All encoding, ownership, file writing and IPC remain production code.
         const auto exportDirectory=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("wav-export-"+juce::String(blockSize));
@@ -35,6 +36,14 @@ public:
         (void)pcmDirectory.getChildFile("early-source-start").deleteFile();
         for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused"})(void)pcmDirectory.getChildFile(name).deleteFile();
         (void)pcmDirectory.getChildFile("input-channels").deleteFile();(void)pcmDirectory.getChildFile("input-channels-ack").deleteFile();
+        // Connected imported-effect acceptance: the rendered output of the real
+        // production processor is copied by the audio thread into this fixed,
+        // preallocated buffer. Nothing is allocated, freed or locked on audio;
+        // the message thread turns a completed capture into a binary evidence
+        // file afterwards. The product processor/DSP path is unchanged.
+        outputCapture.assign(outputCaptureCapacity,0.0f);
+        for(const auto* name:{"output-capture-start","output-capture-stop","output-capture-started","output-capture.json","output-capture.bin"})
+            (void)pcmDirectory.getChildFile(name).deleteFile();
         processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker));
         processor->setPlayConfigDetails(2, 2, 48000, blockSize);
         processor->prepareToPlay(48000, blockSize);
@@ -76,13 +85,39 @@ public:
                     audioPaused.store(false,std::memory_order_release);deadline=std::chrono::steady_clock::now();
                     if(!running.load())break;
                 }
+                if(outputCaptureStartRequested.load(std::memory_order_acquire)&&!outputCaptureActive.load(std::memory_order_relaxed)){
+                    outputCaptureFrames=0;outputCaptureStartFrame=frame;outputCaptureTruncated=false;
+                    outputCaptureComplete.store(false,std::memory_order_release);
+                    outputCaptureActive.store(true,std::memory_order_release);
+                    outputCaptureStartRequested.store(false,std::memory_order_release);
+                }
                 for (int i = 0; i < blockSize; ++i, ++frame) {
-                    buffer.setSample(0, i, 0.25f * std::sin(float(frame % 48000) * 0.057595865f));
-                    buffer.setSample(1, i, 0.17f * std::sin(float(frame % 48000) * 0.079848813f));
+                    // The connected imported-effect gate needs a phase-free known
+                    // stereo source: two distinct constant channels. Existing
+                    // sine-based fixtures keep their signal unless this opt-in
+                    // test-host flag is present.
+                    buffer.setSample(0, i, dcInput ? 0.20f : 0.25f * std::sin(float(frame % 48000) * 0.057595865f));
+                    buffer.setSample(1, i, dcInput ? 0.10f : 0.17f * std::sin(float(frame % 48000) * 0.079848813f));
                 }
                 midi.clear();MidiPacket packet{};std::uint32_t midiSequence=0;
                 for(unsigned n=0;n<256&&midiPackets.pop(packet);++n){midi.addEvent(packet.bytes.data(),packet.size,packet.offset);midiSequence=packet.sequence;}
                 processor->processBlock(buffer, midi);
+                if(outputCaptureActive.load(std::memory_order_relaxed)){
+                    const auto capacityFrames=outputCaptureCapacity/2;
+                    bool truncated=outputCaptureTruncated;
+                    for(int i=0;i<blockSize;++i){
+                        if(outputCaptureFrames+static_cast<std::size_t>(i)>=capacityFrames){truncated=true;break;}
+                        outputCapture[(outputCaptureFrames+static_cast<std::size_t>(i))*2]=buffer.getSample(0,i);
+                        outputCapture[(outputCaptureFrames+static_cast<std::size_t>(i))*2+1]=buffer.getSample(1,i);
+                    }
+                    if(truncated)outputCaptureTruncated=true;
+                    else outputCaptureFrames+=static_cast<std::size_t>(blockSize);
+                    if(truncated||outputCaptureStopRequested.load(std::memory_order_acquire)){
+                        outputCaptureStopRequested.store(false,std::memory_order_release);
+                        outputCaptureActive.store(false,std::memory_order_release);
+                        outputCaptureComplete.store(true,std::memory_order_release);
+                    }
+                }
                 if(pauseAfterFinalizing.load(std::memory_order_acquire)&&processor->inspectAudioThread().track.state==aion::LoopState::finalizing){
                     pauseAfterFinalizing.store(false,std::memory_order_release);audioPauseRequested.store(true,std::memory_order_release);
                 }
@@ -137,6 +172,17 @@ private:
     std::atomic<std::uint64_t> pcmClock{0},pcmLastAudible{0};
     std::uint64_t reportedLastAudible=0;
     juce::File pcmDirectory;
+    // Fixed rendered-output evidence storage. Eight seconds of stereo float32 is
+    // allocated before the audio thread starts; capture never grows it.
+    static constexpr std::size_t outputCaptureCapacity=48000*2*8;
+    std::vector<float> outputCapture;
+    std::atomic<bool> outputCaptureStartRequested{false},outputCaptureStopRequested{false},
+        outputCaptureActive{false},outputCaptureComplete{false};
+    bool outputCaptureTruncated=false; // Audio thread writes, published by `complete`.
+    std::uint64_t outputCaptureStartFrame=0;
+    std::size_t outputCaptureFrames=0;
+    std::uint32_t outputCaptureSerial=0;
+    bool outputCaptureReported=false,outputCaptureStartReported=false;
     void writePcmEvidence(){
         auto* data=new juce::DynamicObject();juce::var report(data);
         data->setProperty("epoch",static_cast<juce::int64>(latestPcm.epoch));data->setProperty("heard",latestPcm.heard);
@@ -238,6 +284,47 @@ private:
                 (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("1");}
             else (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("0");
         }
+        // Rendered-output capture control and publication. Only the audio thread
+        // fills the fixed buffer; file I/O and JSON construction stay here.
+        const auto captureStart=pcmDirectory.getChildFile("output-capture-start");
+        if(captureStart.existsAsFile()){
+            const auto text=captureStart.loadFileAsString().trim();(void)captureStart.deleteFile();
+            const auto serial=static_cast<std::uint32_t>(text.getLargeIntValue());
+            if(serial>0){
+                outputCaptureSerial=serial;outputCaptureReported=false;outputCaptureStartReported=false;
+                (void)pcmDirectory.getChildFile("output-capture-started").deleteFile();
+                (void)pcmDirectory.getChildFile("output-capture.json").deleteFile();
+                (void)pcmDirectory.getChildFile("output-capture.bin").deleteFile();
+                outputCaptureStopRequested.store(false,std::memory_order_release);
+                outputCaptureComplete.store(false,std::memory_order_release);
+                outputCaptureStartRequested.store(true,std::memory_order_release);
+            }
+        }
+        const auto captureStop=pcmDirectory.getChildFile("output-capture-stop");
+        if(captureStop.existsAsFile()){(void)captureStop.deleteFile();outputCaptureStopRequested.store(true,std::memory_order_release);}
+        if(outputCaptureActive.load(std::memory_order_acquire)&&!outputCaptureStartReported){
+            outputCaptureStartReported=true;
+            (void)pcmDirectory.getChildFile("output-capture-started").replaceWithText(
+                juce::String(static_cast<juce::int64>(outputCaptureStartFrame))+"\n"+juce::String(static_cast<juce::int64>(outputCaptureSerial)));
+        }
+        if(outputCaptureComplete.load(std::memory_order_acquire)&&!outputCaptureReported){
+            outputCaptureReported=true;
+            const auto frames=outputCaptureFrames;
+            const auto bytes=frames*2*sizeof(float);
+            const bool wrote=bytes>0&&pcmDirectory.getChildFile("output-capture.bin").replaceWithData(outputCapture.data(),bytes);
+            auto* data=new juce::DynamicObject();juce::var report(data);
+            data->setProperty("serial",static_cast<juce::int64>(outputCaptureSerial));
+            data->setProperty("testRun",juce::SystemStats::getEnvironmentVariable("AION_MOUSE_TEST_RUN",{}));
+            data->setProperty("startFrame",static_cast<juce::int64>(outputCaptureStartFrame));
+            data->setProperty("frames",static_cast<juce::int64>(frames));
+            data->setProperty("blockSize",blockSize);
+            data->setProperty("sampleRate",48000);
+            data->setProperty("channels",2);
+            data->setProperty("bytes",static_cast<juce::int64>(bytes));
+            data->setProperty("truncated",outputCaptureTruncated);
+            data->setProperty("wrote",wrote);
+            (void)pcmDirectory.getChildFile("output-capture.json").replaceWithText(juce::JSON::toString(report));
+        }
         const auto acknowledged=midiAcknowledged.load(std::memory_order_acquire);
         if(acknowledged!=reportedMidi){reportedMidi=acknowledged;(void)pcmDirectory.getChildFile("midi-ack").replaceWithText(juce::String(acknowledged));}
         // Test-host-only state round trip for GUI restore acceptance. It calls the
@@ -280,6 +367,7 @@ private:
     };
     int blockSize = 64;
     bool afxDecisionMode = false;
+    bool dcInput = false;
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
     bool hostPauseHeld=false;
     int pendingInputChannels=-1;
