@@ -79,6 +79,18 @@ return {root,bundle,button,inputEl,find,walk,effect,state,document,calls,errors,
   feedback,decision,decisionBox,decisionSelect,decisionConfirm,decisionCancel,chooseDecision,receipt,close:()=>pagehide.forEach(listener=>listener())};
 };
 module.exports=async()=>{
+ // A checkbox gesture coalesced behind an admitted slider edit must preserve
+ // both controls, and remain off after the exact audio acknowledgement.
+ {
+  const h=harness();h.ui.update();h.edit(1.3);await h.tick();
+  h.find('native-afx-enabled').checked=false;h.find('native-afx-enabled').events.get('change')();
+  assert.equal(h.calls.length,1,'enable change waits behind the outstanding slider edit');
+  h.effect.tracks[0].values.gain=1.3;h.receipt(1,'ready');await h.tick();
+  assert.equal(h.calls[1].enabled,false,'coalesced checkbox retains the requested off state');
+  assert.equal(h.calls[1].values.gain,1.3,'coalesced checkbox retains the new slider value');
+  h.effect.tracks[0].enabled=false;h.receipt(2,'ready');
+  assert.equal(h.find('native-afx-enabled').checked,false,'off state follows its exact receipt');
+ }
  // A successful reply retires controls even if polling still holds the old
  // active snapshot. It must not resurrect the gesture before telemetry catches up.
  for(const action of ['confirm','cancel']) {

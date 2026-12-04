@@ -1314,7 +1314,7 @@ including a confirm captured before reload and released after it. All
 choice/confirm/cancel input is real CDP pointer/keyboard; no product bypass RPC
 exists.
 
-### D2.5 verification (this session)
+### D2.5 reported verification (DeepSeek, before Codex audit)
 
 Windows Release, Visual Studio 17 2022 (`build/windows`, incremental):
 
@@ -1350,3 +1350,33 @@ invoke, not an OS button. Linux desktop/WebKit, physical devices/listening, choo
 sanitizer/concurrency, DAW hosts and packaging were not revalidated here.
 Sanitizers were not rerun for this slice. No product `AudioContext`, new backend,
 MIDI target or bundle-resolution broadening was added.
+
+### Codex D2.5 audit, 4 December 2026
+
+The audit reproduced accepted confirm/cancel controls reappearing when polling
+replayed the last active decision snapshot after the RPC succeeded. A single
+bounded accepted-owner record now suppresses that stale row and prompt until
+the native projection catches up. A fresh decision remains usable, and late
+replies for another owner do not replace the record.
+
+A production processor regression also reproduced a malformed token-only
+cancel falling back to global cancellation and retiring a newer decision. Any
+cancel carrying either decision or token metadata now enters scoped validation;
+missing fields are refused before service. Legacy cancels without either field
+retain their global CLI behavior.
+
+The audit also encountered a Standalone checkbox assertion failure and an
+explicit zero-offset CLI `past_deadline` refusal. The stronger pointer fixture
+observed the checkbox moving offscreen after scrolling, before input dispatch.
+It now measures a visible, stable rendered target before sending one ordered
+move/press/release sequence. Passive wire/DOM diagnostics remain available for
+failures. The final real-app smoke and six rapid gain/checkbox cycles pass.
+The CLI smoke retries at most twice, solely for an explicit unapplied terminal
+deadline rejection; unknown outcomes are never retried. Original state/PCM
+assertions and native zero-offset deadline-rejection coverage remain unchanged.
+
+Independent clean Windows/Linux Standalone builds and targeted bridge/AFX/chain/
+coordinated restore processor tests pass 7/7 per platform at 64/128. Actual
+WebView held-action decision ownership flows pass at both block sizes. The audit
+does not add OS-button clicking/file selection, Linux desktop, physical device
+or sanitizer evidence. Product checkpoint: `87562be`.

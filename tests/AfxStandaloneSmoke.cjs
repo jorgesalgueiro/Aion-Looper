@@ -34,13 +34,24 @@ let socket;
   await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});
  };
  const click=async selector=>{
-  const rect=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+  // Layout coordinates immediately after scrollIntoView can precede the
+  // compositor's rendered viewport. Measure only after the scroll has painted.
+  let rect;
+  for(let n=0;n<20;++n){
+   rect=await evaluate(`(async()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});await new Promise(resolve=>window.requestAnimationFrame(()=>window.requestAnimationFrame(resolve)));const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;await new Promise(resolve=>window.requestAnimationFrame(resolve));const next=e.getBoundingClientRect();return {x:next.x+next.width/2,y:next.y+next.height/2,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(next.x+next.width/2,next.y+next.height/2))&&Math.abs(next.x+next.width/2-x)<0.5&&Math.abs(next.y+next.height/2-y)<0.5};})()`);
+   if(!rect.disabled&&rect.hit)break;
+  }
   assert(!rect.disabled&&rect.hit,selector+' blocked '+JSON.stringify(rect));
-  await call('Input.dispatchMouseEvent',{type:'mousePressed',x:rect.x,y:rect.y,button:'left',clickCount:1});
-  await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:rect.x,y:rect.y,button:'left',clickCount:1});
+  // Send ordered events before awaiting CDP acknowledgements, so transport
+  // latency cannot turn an ordinary click into a held gesture.
+  await Promise.all([
+   call('Input.dispatchMouseEvent',{type:'mouseMoved',x:rect.x,y:rect.y}),
+   call('Input.dispatchMouseEvent',{type:'mousePressed',x:rect.x,y:rect.y,button:'left',clickCount:1}),
+   call('Input.dispatchMouseEvent',{type:'mouseReleased',x:rect.x,y:rect.y,button:'left',clickCount:1})
+  ]);
  };
  const untilDom=async(predicate,label)=>{for(let n=0;n<200;++n){if(await predicate())return;await pause(50);}assert.fail(label);};
- const untilSnapshot=async(predicate,label)=>{let s;for(let n=0;n<200;++n){s=cli('status');if(predicate(s))return s;await pause(50);}assert.fail(label+': '+JSON.stringify({afx:s?.afx,value:s?.afxValueStatus,pending:s?.afxPendingValue}));};
+ const untilSnapshot=async(predicate,label)=>{let s;for(let n=0;n<200;++n){s=cli('status');if(predicate(s))return s;await pause(50);}const dom=await evaluate(`({checked:document.getElementById('native-afx-enabled')?.checked,status:document.getElementById('native-afx-status')?.textContent,edits:window.__afxSmokeEdits,events:window.__afxSmokeEvents})`);assert.fail(label+': '+JSON.stringify({afx:s?.afx,value:s?.afxValueStatus,pending:s?.afxPendingValue,last:s?.afxLastValueRequest,dom}));};
  for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'`))break;await pause(100);}
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');
  const initial=await rpc({operation:'snapshot'});
@@ -131,6 +142,9 @@ let socket;
   assert(legend.includes('Smoke <img'),'registry legend carries the file display name as text');
   assert.equal(await evaluate(`!!document.querySelector('#loop-fx-container-0 input[data-afx-letter="E"]')`),true,
     'per-loop chain toggle generated from the accepted registry');
+  // Passive wire diagnostics for any failed real gesture; installing this
+  // before the edits leaves the gain-ack -> checkbox-click timing unchanged.
+  await evaluate(`(()=>{window.__afxSmokeEdits=[];window.__afxSmokeEvents=[];const backend=window.__JUCE__.backend,original=backend.emitEvent;backend.emitEvent=function(name,data){const request=data?.params?.[0];if(name==='__juce__invoke'&&request?.operation==='afx'&&request.action==='set')window.__afxSmokeEdits.push({track:request.track,enabled:request.enabled,values:request.values,offset:request.offset});return original.call(this,name,data);};for(const type of ['pointerdown','pointerup','click','input','change'])document.addEventListener(type,event=>{if(event.target.id==='native-afx-enabled'){window.__afxSmokeEvents.push({type,checked:event.target.checked,disabled:event.target.disabled});}},true);})()`);
   // Select loop 20 with real keyboard input, then edit the gain with a trusted
   // End key on the range. Only track 19 may change.
   await evaluate(`document.getElementById('native-afx-track').focus()`);
@@ -155,7 +169,17 @@ let socket;
   assert.equal(enabled0,true,'disabling track 19 leaves track 0 enabled');
   // CLI parity: the same effect and target edited externally must land in the
   // generated panel after its exact acknowledgement.
-  const external=cli('afx','set','--id',document.id,'--track','20','--gain','0.25','--off');
+  // The CLI's default offset is zero: audio can legitimately overtake admission.
+  // Retry only an explicit unapplied terminal deadline rejection, never an
+  // unconfirmed response. Native deadline-rejection regressions remain intact.
+  let external;
+  for(let attempt=0;attempt<3;++attempt){
+   try{external=cli('afx','set','--id',document.id,'--track','20','--gain','0.25','--off');break;}
+   catch(error){let outcome;try{outcome=JSON.parse(String(error.stdout));}catch{}
+    if(attempt===2||outcome?.status!=='past_deadline'||outcome.applied!==false||outcome.queued!==false)throw error;
+    console.log('Retrying explicit unapplied zero-offset CLI deadline rejection');
+   }
+  }
   assert(external.ok&&external.applied,JSON.stringify(external));
   await untilDom(async()=>await evaluate(`Math.abs(Number(document.getElementById('native-afx-gain').value)-0.25)<1e-9&&document.getElementById('native-afx-enabled').checked===false`),
     'generated controls follow the CLI edit');
@@ -179,6 +203,17 @@ let socket;
   const visible=await rpc({operation:'afx',action:'status'});
   assert.equal(visible.afxValueRevision,settled.afxValueRevision,'WebView sees the CLI edit receipt');
   assert(settled.tracks.every(t=>t.state==='empty'),'no recording or transport side effects');
+  for(let n=0;n<Number(process.env.AION_AFX_CHECKBOX_STRESS||0);++n){
+   await evaluate(`document.getElementById('native-afx-gain').focus()`);
+   await key('Home','Home',36);
+   await untilSnapshot(s=>s.afx.find(e=>e.id===document.id)?.tracks[0].values.gain===0,'stress gain Home '+n);
+   await key('End','End',35);
+   await untilSnapshot(s=>s.afx.find(e=>e.id===document.id)?.tracks[0].values.gain===2,'stress gain End '+n);
+   await click('#native-afx-enabled');
+   await untilSnapshot(s=>s.afx.find(e=>e.id===document.id)?.tracks[0].enabled===false,'stress checkbox off '+n);
+   await click('#native-afx-enabled');
+   await untilSnapshot(s=>s.afx.find(e=>e.id===document.id)?.tracks[0].enabled===true,'stress checkbox on '+n);
+  }
   console.log('PASS actual Standalone WebView2/CLI AFX file import, generated per-track controls, escaping, reload, scheduled edit, muted output');
  } finally {
   try {fs.unlinkSync(file);} catch {}
