@@ -31,13 +31,16 @@ juce::WebBrowserComponent::Options AionWebEditor::options(AionProcessor& process
         .withNativeIntegrationEnabled()
         .withNativeFunction("aionRequest", [&processor](const juce::Array<juce::var>& args, juce::WebBrowserComponent::NativeFunctionCompletion done) {
             auto result=processor.request(args);
-            // JUCE's generic completion serialization defaults to 15 digits.
-            // Keep the reply/transport envelope unchanged; tagged Arp fields
-            // travel as round-trip JSON and AionNative restores their objects.
-            // Untagged legacy direct calls keep their original representation.
+            // JUCE escapes each backslash with String::replace, repeatedly
+            // copying the entire completion. Large nested/quoted snapshots make
+            // that path quadratic. An ASCII base64 envelope has no backslashes
+            // or apostrophes, so the framework's escaping stays linear. Encode
+            // once at round-trip precision; the bridge restores UTF-8/JSON.
+            // Untagged direct calls retain their historical object reply.
             if(result["_aionSession"].isString()){
-                const auto encode=[](juce::var& object){for(const auto* effect:{"arp","delay","reverb","dusk","zigZ","griz"})if(object[effect].isObject())object.getDynamicObject()->setProperty(effect,juce::JSON::toString(object[effect],true,17));};
-                encode(result);if(auto* tracks=result["tracks"].getArray())for(auto& track:*tracks)encode(track);
+                const auto json=juce::JSON::toString(result,true,17);
+                done("aion-json-v1:"+juce::Base64::toBase64(json.toRawUTF8(),static_cast<size_t>(json.getNumBytesAsUTF8())));
+                return;
             }
             done(result);
         })

@@ -117,19 +117,24 @@
      // Keep detached nodes in the map: an omitted built-in must be re-addable
      // when the chain names it again, exactly like the original toggle grid.
      for(const span of [...group.container.children]){const key=nodeKey(span.querySelector('input'));if(key)group.nodes.set(key,span);}
-     const order=snapshot.tracks[group.track].signalChain;const wanted=['reverse',...[...order].map(code=>keys[code])];
-     // Registry toggles stay visible even when the effect is not yet routed, so
-     // the user can add a file-defined effect from the loop card. They sort after
-     // the built-in chain members and are never treated as omitted built-ins.
-     const current=[...group.container.children].map(span=>nodeKey(span.querySelector('input'))).filter(key=>wanted.includes(key));
-     if(!(order===group.order&&current.length===wanted.length&&current.every((key,i)=>key===wanted[i]))){
-      for(const [key,node] of group.nodes)if(!wanted.includes(key)&&!key.startsWith('afx-'))node.remove();
-      for(const key of wanted){const node=group.nodes.get(key);if(node)group.container.append(node);}
-      group.order=order;
-     }
+     const order=snapshot.tracks[group.track].signalChain;const wanted=['reverse',...[...order].map(code=>keys[code]).filter(Boolean)];
+     // Routed controls retain chain order. Unrouted registry toggles remain
+     // visible afterwards so the user can add them from the loop card. Compare
+     // the complete order once; never append them again on an unchanged poll.
      for(const effect of Array.isArray(snapshot.afx)?snapshot.afx:[]){
-      if(!effect||typeof effect.letter!=='string')continue;
-      const node=group.nodes.get('afx-'+effect.letter.toLowerCase());if(node)group.container.append(node);
+      const key=keys[effect?.letter];if(key&&!wanted.includes(key))wanted.push(key);
+     }
+     const current=[...group.container.children].map(span=>nodeKey(span.querySelector('input'))).filter(Boolean);
+     if(!(order===group.order&&current.length===wanted.length&&current.every((key,i)=>key===wanted[i]))){
+      for(const [key,node] of group.nodes)if(!wanted.includes(key)&&node.parentElement===group.container)node.remove();
+      let previous=null;
+      for(const key of wanted){
+       const node=group.nodes.get(key);if(!node)continue;
+       const next=previous?previous.nextElementSibling:group.container.firstElementChild;
+       if(next!==node)group.container.insertBefore(node,next);
+       previous=node;
+      }
+      group.order=order;
      }
     }
     for(let i=fields.length-1;i>=0;--i){

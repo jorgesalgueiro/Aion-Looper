@@ -240,7 +240,7 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
         // One ordered descriptor list is the presentation authority. The UI reads
         // this array (never object key order) so a file name/label can never
         // become a JavaScript prototype key or an implicit control.
-        auto* parameterList = new juce::Array<juce::var>();
+        juce::Array<juce::var> parameterList;
         auto* values = new juce::DynamicObject;
         auto* parameterMap = new juce::DynamicObject;
         std::array<juce::String, aion::afx::parameterCapacity> names{};
@@ -258,7 +258,7 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
             detail->setProperty("step", parameter.step);
             detail->setProperty("fileLabel", parameter.fileLabel);
             detail->setProperty("fileStep", parameter.fileStep);
-            parameterList->add(juce::var(detail));
+            parameterList.add(juce::var(detail));
             auto* stored = new juce::DynamicObject;
             stored->setProperty("label", afxText(parameter.label));
             stored->setProperty("min", parameter.minimum);
@@ -271,25 +271,25 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
         }
         // Per-track state: ordered values in the same descriptor order plus the
         // track's own enable flag. No file text is used as a key.
-        auto* trackList = new juce::Array<juce::var>();
+        juce::Array<juce::var> trackList;
         for (unsigned track = 0; track < aion::afx::trackCapacity; ++track) {
             auto* state = new juce::DynamicObject;
             auto* byName = new juce::DynamicObject;
-            auto* ordered = new juce::Array<juce::var>();
+            juce::Array<juce::var> ordered;
             for (unsigned p = 0; p < spec->parameterCount; ++p) {
                 byName->setProperty(names[p], spec->tracks[track].values[p]);
-                ordered->add(juce::var(static_cast<double>(spec->tracks[track].values[p])));
+                ordered.add(juce::var(static_cast<double>(spec->tracks[track].values[p])));
             }
             state->setProperty("values", juce::var(byName));
-            state->setProperty("ordered", juce::var(*ordered));
+            state->setProperty("ordered", juce::var(ordered));
             state->setProperty("enabled", spec->tracks[track].enabled);
-            trackList->add(juce::var(state));
+            trackList.add(juce::var(state));
         }
         item->setProperty("values", juce::var(values));
         item->setProperty("enabled", spec->tracks[0].enabled);
-        item->setProperty("parameterList", juce::var(*parameterList));
+        item->setProperty("parameterList", juce::var(parameterList));
         item->setProperty("parameters", juce::var(parameterMap));
-        item->setProperty("tracks", juce::var(*trackList));
+        item->setProperty("tracks", juce::var(trackList));
         effects.add(juce::var(item));
     }
     object.setProperty("afx", juce::var(effects));

@@ -5,11 +5,25 @@ const watchdog=setTimeout(()=>{console.error('Bridge lifecycle test did not fini
 const document=(session,crypto={randomUUID:()=>session})=>{
  const outgoing=[],events=new Map(),timers=new Map(),page=new Map();let serial=0;
  const backend={addEventListener:(type,fn)=>events.set(type,fn),emitEvent:(type,value)=>outgoing.push(value)};
- const context={window:{__JUCE__:{backend},crypto,addEventListener:(type,fn)=>page.set(type,fn)},document:{addEventListener(){},querySelectorAll:()=>[]},setTimeout:(fn,ms)=>{assert.equal(ms,5000);const id=++serial;timers.set(id,()=>{timers.delete(id);fn();});return id;},clearTimeout:id=>timers.delete(id)};
+ const context={atob,TextDecoder,Uint8Array,window:{__JUCE__:{backend},crypto,addEventListener:(type,fn)=>page.set(type,fn)},document:{addEventListener(){},querySelectorAll:()=>[]},setTimeout:(fn,ms)=>{assert.equal(ms,5000);const id=++serial;timers.set(id,()=>{timers.delete(id);fn();});return id;},clearTimeout:id=>timers.delete(id)};
  vm.runInNewContext(source,context);
  return {api:context.window.AionNative,backend,outgoing,timers,close:()=>page.get('pagehide')(),complete:message=>events.get('__juce__complete')(message)};
 };
 (async()=>{
+ const packed=document('packed-session');
+ const pendingPacked=packed.api.request({operation:'snapshot'});
+ const packedId=packed.outgoing[0].resultId;
+ const encode=value=>'aion-json-v1:'+Buffer.from(JSON.stringify(value),'utf8').toString('base64');
+ for(const result of ['aion-json-v1:not base64','aion-json-v1:'+Buffer.from([0xff]).toString('base64'),encode(null),encode({_aionSession:'obsolete-document',ok:true})])
+  packed.complete({promiseId:packedId,result});
+ assert.equal(packed.timers.size,1,'malformed/foreign packed replies cannot consume a live document request');
+ const packedNumber=0.12345678901234567;
+ packed.complete({promiseId:packedId,result:encode({_aionSession:'packed-session',ok:true,name:'Á 😀 " \\ <tag>',tracks:[{arp:{position:packedNumber},afx:[{label:'色'}]}]})});
+ const decoded=await pendingPacked;
+ assert.equal(decoded.name,'Á 😀 " \\ <tag>');
+ assert.equal(decoded.tracks[0].arp.position,packedNumber,'packed replies preserve round-trip precision');
+ assert.equal(decoded.tracks[0].afx[0].label,'色','packed metadata decodes UTF-8 without byte corruption');
+ assert.equal(packed.timers.size,0);
  const failed=document('transport-failure'),send=failed.backend.emitEvent;
  failed.backend.emitEvent=()=>{throw Error('transport unavailable');};
  const noDispatch=await failed.api.request({operation:'snapshot'}).catch(error=>error);

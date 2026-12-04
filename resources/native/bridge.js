@@ -21,8 +21,21 @@
     const pending = new Map();
     backend.addEventListener('__juce__complete', message => {
         const entry = pending.get(message.promiseId);
-        if (!entry || message.result?._aionSession !== session) return;
-        const {_aionSession, ...result} = message.result;
+        if (!entry) return;
+        let payload = message.result;
+        if (typeof payload === 'string') {
+            if (!payload.startsWith('aion-json-v1:')) return;
+            try {
+                const bytes = Uint8Array.from(atob(payload.slice(13)), byte => byte.charCodeAt(0));
+                payload = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes));
+            } catch {
+                // Without a decoded session this completion cannot be assigned
+                // to this document. Keep the pending request and its deadline.
+                return;
+            }
+        }
+        if (payload?._aionSession !== session) return;
+        const {_aionSession, ...result} = payload;
         try {
             const decode=object=>{for(const effect of ['arp','delay','reverb','dusk','zigZ','griz'])if(typeof object?.[effect]==='string')object[effect]=JSON.parse(object[effect]);};
             decode(result);if(Array.isArray(result.tracks))for(const track of result.tracks)decode(track);

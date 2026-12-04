@@ -7,6 +7,7 @@
 #include "plugin/LocalCommandServer.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <chrono>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -16,13 +17,14 @@
 #include <thread>
 static thread_local bool watching = false;
 static unsigned operations = 0;
+static std::atomic<long long> liveAllocations{0};
 void* operator new(std::size_t n) {
     if (watching) ++operations;
-    if (auto* p = std::malloc(n ? n : 1)) return p;
+    if (auto* p = std::malloc(n ? n : 1)) { ++liveAllocations; return p; }
     throw std::bad_alloc();
 }
 void* operator new[](std::size_t n) { return ::operator new(n); }
-void operator delete(void* p) noexcept { if (watching) ++operations; std::free(p); }
+void operator delete(void* p) noexcept { if (watching) ++operations; if (p) --liveAllocations; std::free(p); }
 void operator delete[](void* p) noexcept { ::operator delete(p); }
 void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
 void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
@@ -458,6 +460,12 @@ int main(int argc, char** argv) {
     state = process();
     check(!p->afxValuesPending() && p->inspectAfxAudioThread().effects[0].values[0][0] == 0.65f,
           "scheduled edits use a fresh audio anchor despite saturated telemetry");
+    for (unsigned n = 0; n < 8; ++n) (void)snapshot();
+    const auto liveBefore = liveAllocations.load();
+    for (unsigned n = 0; n < 200; ++n) (void)snapshot();
+    const auto growth = liveAllocations.load() - liveBefore;
+    std::cout << "AFX repeated snapshot live-allocation growth=" << growth << '\n';
+    check(growth == 0, "repeated AFX snapshots retain no allocations after their replies are released");
     std::cout << "PASS AFX D1 processor RPC/state/legacy/CLI at " << block << " samples\n";
     return 0;
 }
