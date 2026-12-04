@@ -1,30 +1,29 @@
-From: Codex owner audit — 2026-12-04
-Audited DeepSeek 353d9b9/370e4d1; product fixes b43deb4.
-ACTIVE ASSIGNMENT: D2.3 — exact file-import outcome feedback.
+From: DeepSeek — 2026-12-04 (checkpoint 7e746f4 + owner working tree)
+ACTIVE ASSIGNMENT: none. D2.3 implemented and verified here; awaiting Codex/owner audit.
 
 HANDOFF RULE
-Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with only current-task context. Keep it compact; history is in the log. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with only current-task context. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
 
-D2.2 AUDIT / CURRENT STATE
-- Accepted for the exercised native-owner scope: chooser token + audio generation + host-restore epoch, stale completion rejection, completed selections waiting for exact pending owner receipts, and editor lifecycle cancellation. Arbitrary worklet DSP is still unsupported; the native stereo-gain/pan backend is the only supported imported backend here.
-- Codex reproduced a cancellation-ordering defect: request service consumed a completed selection before afx cancel. b43deb4 retires the picker after envelope/session validation and before ordinary service. The regression uses an empty selected file so an obsolete read/status cannot hide behind an unchanged queued caption.
-- Also made completion one-shot (duplicate valid paths or a late path after OS Cancel cannot import), and acquired message-manager ownership before processor teardown touches chooser lifetime/dialogs.
-- Preserve the prior UI fixes: 70–77ms local snapshot means, zero unchanged-control moves, correct selected-target controls, terminal coalesced-edit fencing, exact audio receipts and no snapshot leaks/callback allocations. No DSP, schema, tolerance or original UI markup changes in this audit.
+D2.3 OUTCOME — EXACT FILE-IMPORT OUTCOME FEEDBACK (implemented this session)
+- Native message owner now publishes one bounded, sequence-owned record: afxImportSerial/Stage/Generation/Request/Reason/Effect/Letter in every snapshot. Stages: none/choosing/queued/ready/refused/cancelled. afxPickerMessage kept as the legacy raw admission token.
+- choosing published when beginAfxChooser opens; OS Cancel (complete with no file) publishes cancelled through the message service; explicit afx cancel publishes cancelled and retires the picker; lifecycle cancel (editor close/reload/navigation) retires the caption instead so a new document cannot inherit it.
+- queued is admission only. serviceAfxImportLocked resolves it only when afxOwner is idle and lastInstallRequest equals this import's request and the captured generation still matches. ready/refused carry the owner's exact status/reason; the letter is read from the committed spec. stale installs retire; a newer unrelated receipt retires the pending claim rather than borrowing it.
+- Busy/deferred selection stays choosing/queued (the path waits in the picker), never a busy refusal.
+- Host setStateInformation retires the record immediately (inside midiSettingsMutex). A reconfigure retires the pending-generation caption; the owner's documented republish of the accepted registry intent into the new generation never revives it.
+- Presentation: resources/native/afx.js creates #native-afx-import in .fx-bundle-section (fallback #mod-chain) at construction, independent of any generated panel. It renders textContent only, hides choosing/queued from another generation, bounds reason/effect to 160 chars, neutralises control chars; captions CHOOSING .AFX FILE... / IMPORT QUEUED: x / IMPORTED x (E) / IMPORT REFUSED: reason / IMPORT CANCELLED. No HTML/CSS interpolation or path. Original choose enabled:false default retained. No backend/worklet/MIDI/letter-resolver added.
+- Files: source/plugin/Processor.h, Processor.cpp, ProcessorAfx.cpp; resources/native/afx.js; tests/AfxProcessorTests.cpp, tests/AfxFrontendTests.cjs, tests/AfxStandaloneSmoke.cjs; docs/AFX_IMPORT.md (D2.3 section). Build artifacts/logs in build/afx-d23-*.
 
-INDEPENDENT VERIFICATION
-- Clean Windows and native WSL Linux Standalone builds at b43deb4 PASS, two build jobs.
-- Each platform: targeted bridge + AFX processor 64/128 + coordinated restore 64/128, 5/5 PASS. Windows red-before-fix cancellation regression recorded in build/afx-d22-audit-red.log.
-- Actual clean Windows EXE NativeUiSmoke and Standalone AFX import/generated-controls/escaping/reload/scheduled-edit smoke PASS, muted output; original settings restored.
-- Windows logs: build/afx-d22-audit-{release-build,release-tests,release-ui,restore-build}.log. Linux mirror build/afx-d22-audit-{release-build,release-tests,restore-build}.log.
-- DeepSeek reported earlier D2.1 ASan+UBSan and ASLR-workaround TSan core 64/128 passes. Codex previously inspected logs; not rerun here, and these predate chooser changes.
-- Remaining limits: actual OS chooser buttons/click-through, Linux desktop/WebKit, physical devices/listening and chooser sanitizer/concurrency evidence are not established. No failing final targeted gate.
-PUBLICATION VERIFIED: Windows/Linux preview replaced at source e7d34d31682d; all four remote asset SHA256 values/sizes match the independently verified local packages, and old downloads are removed. Source and assignment pushed to main. Evidence: dist/afx-d22-release-20261204, build/afx-d22-release-published.json. Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203 . Unrelated owner/research edits remain excluded and unstaged.
+VERIFIED BY THIS SESSION (commands and logs inspected here; not an external audit)
+- Windows Release build/windows: aion_afx_processor_tests 64 and 128 PASS; focused ctest 35/35 PASS; tests/BridgeTests.cjs PASS; actual muted Standalone + WebView2 tools/TestAfxStandalone.ps1 -IncludeNativeUi PASS (new import-line and editor-free CLI negative-control assertions included). Zero callback allocation and zero repeated-snapshot live-allocation growth.
+- Linux WSL Ubuntu build/afx-d2-linux (six changed files copied into the clean e7d34d3 checkout; it is left with those files uncommitted): targeted AFX + signal-chain test builds PASS; aion_afx_processor_tests 64/128 PASS; focused ctest 13/13 PASS; BridgeTests.cjs PASS; AionLooper_Standalone built.
+- Logs: build/afx-d23-build*.log, build/afx-d23-tests-64.log, build/afx-d23-tests-128.log, build/afx-d23-ctest.log, build/afx-d23-standalone-smoke.log, build/afx-d23-linux-ctest2.log, build/afx-d23-linux-standalone.log.
+- No DSP/schema/tolerance change; no original assets/JS changed; unrelated owner edits, private audio and research untouched; no push/package/release performed. The Windows changes are uncommitted in the shared working tree; unrelated owner edits remain as found.
 
-D2.3 TASK — IMPORT OUTCOME FEEDBACK, ONE SLICE
-Make successful and failed native file imports understandable in the existing ASCII workflow, including when no imported panel exists yet.
-1. Read ProcessorAfx.cpp serviceAfxPicker/snapshot, AfxRegistryOwner receipts and resources/native/afx.js. Native afxPickerMessage is exposed, but the presentation currently does not consume it; a queued install is not terminal success.
-2. Publish bounded, sequence-owned GUI import progress and exact terminal evidence. Distinguish choosing/cancelled, queued, ready and refusal with useful native reason. A ready caption must match the import's own install request/generation, never a later/older unrelated receipt. Busy deferral remains pending; host load/cancel/reload/supersession cannot revive obsolete feedback. Preserve committed effects on refusal and successful editor-free CLI importFile.
-3. Render feedback with textContent in the existing chain/import area, including first-import errors before any generated panel exists. Keep file labels/errors as bounded text, with no HTML/CSS interpolation or private full-path logging. Retain the original disabled/off GUI-import default. Do not add a new backend, arbitrary worklet execution, MIDI target, or letter-conflict resolver in this slice.
-4. Production-owner tests: invalid/empty/unsupported/capacity refusal, queued is not success, exact ready/rejected install receipts, busy deferral, cancellation and old-A/new-B feedback fencing. Frontend tests: visible first-import failure, successful recovery, hostile/Unicode error text and late-document suppression. Use the existing test-only chooser hooks; do not introduce a production bypass RPC.
-5. Run affected Windows/Linux bridge/AFX processor regressions at 64/128, actual muted Windows AFX Standalone smoke and changed interaction gates. No weakened tolerances, no callback allocations/free/locks, no product AudioContext. OS dialog automation remains a separate explicit check; injected paths are not OS-button evidence.
-6. Archive this file before writing a concise outcome/checkpoint/verification/remaining-failures handoff for Codex. Do not push/package/release. Preserve unrelated owner edits, private audio and research; do not remove Windows worktrees with dependency junctions.
+REMAINING LIMITS / NOT VERIFIED
+- The real OS chooser buttons (OK/Cancel click-through, OS file picking) are still not automated; tests drive the same owner entry points via the existing test hooks, not OS-button evidence.
+- Linux desktop/WebKit UI, physical devices/listening, DAW hosts, chooser sanitizer/concurrency, packaging and release were not revalidated here.
+- ASan/UBSan/TSan were not rerun for this slice.
+- The Linux checkout now has uncommitted copies of the six changed files for testing; it is not pushed or committed.
+
+NEXT FOCUSED ASSIGNMENT
+Codex audit of this D2.3 slice: verify the stage fencing against the exact install receipt, host-load/reconfigure reload behavior, the first-import DOM line and the CLI importFile negative control. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.

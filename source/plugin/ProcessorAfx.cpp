@@ -125,12 +125,27 @@ bool afxReadParameter(const juce::ValueTree& tree, unsigned index, aion::afx::Pa
     return true;
 }
 }
+const char* AionProcessor::afxImportStageText(AfxImportStage stage) noexcept {
+    switch (stage) {
+    case AfxImportStage::none: return "none";
+    case AfxImportStage::choosing: return "choosing";
+    case AfxImportStage::queued: return "queued";
+    case AfxImportStage::ready: return "ready";
+    case AfxImportStage::refused: return "refused";
+    case AfxImportStage::cancelled: return "cancelled";
+    }
+    return "none";
+}
 void AionProcessor::serviceAfx() {
     std::lock_guard guard(midiSettingsMutex);
     // A completed native picker is an import intent like any other: it is read
     // and validated here, off audio, and submitted through the same owner.
     serviceAfxPicker();
     afxOwner.service();
+    // Resolve this import's own caption only from the owner's exact receipt.
+    // Admission (`queued`) is never terminal and a busy/deferred transaction
+    // keeps the pending stage instead of being reported as a refusal.
+    serviceAfxImportLocked();
     // Publish the committed routing mask for chain admission. Audio still
     // validates every chain against its own installed registry.
     engine.admitAfxLetters(afxOwner.letterMask());
@@ -160,12 +175,87 @@ void AionProcessor::serviceAfx() {
     afxRestorePending = false;
     afxRestoreFailed = true;
 }
+juce::String AionProcessor::afxBoundedText(const juce::String& text, int maxBytes) {
+    if (maxBytes <= 0 || text.getNumBytesAsUTF8() <= maxBytes) return text;
+    juce::String bounded(text);
+    while (bounded.isNotEmpty() && bounded.getNumBytesAsUTF8() > maxBytes)
+        bounded = bounded.dropLastCharacters(1);
+    return bounded;
+}
+void AionProcessor::publishAfxImportLocked(AfxImportStage stage, std::uint64_t generation,
+                                           std::uint32_t request, const juce::String& reason,
+                                           const juce::String& effect, char letter) {
+    afxImport.stage = stage;
+    afxImport.generation = generation;
+    afxImport.request = request;
+    afxImport.reason = afxBoundedText(reason, 96);
+    afxImport.effect = afxBoundedText(effect, 64);
+    afxImport.letter = letter;
+    if (++afxImport.serial == 0) afxImport.serial = 1;
+}
+void AionProcessor::retireAfxImportFeedbackLocked() {
+    if (afxImport.stage == AfxImportStage::none) return;
+    afxImport.stage = AfxImportStage::none;
+    afxImport.generation = 0;
+    afxImport.request = 0;
+    afxImport.reason.clear();
+    afxImport.effect.clear();
+    afxImport.letter = 0;
+    if (++afxImport.serial == 0) afxImport.serial = 1;
+}
+void AionProcessor::serviceAfxImportLocked() {
+    if (afxImport.stage == AfxImportStage::none) return;
+    const auto generation = engine.generation();
+    if (afxImport.stage == AfxImportStage::choosing) {
+        // The chooser intent itself is fenced by serviceAfxPicker. A reconfigure
+        // retires it without inventing a terminal claim for the abandoned choice.
+        if (afxImport.generation != generation) retireAfxImportFeedbackLocked();
+        return;
+    }
+    if (afxImport.stage != AfxImportStage::queued) return;
+    if (afxImport.generation != generation) {
+        // The generation that would have installed this document is gone; its
+        // pending caption must not survive as a ready claim.
+        retireAfxImportFeedbackLocked();
+        return;
+    }
+    // Busy deferral remains pending. Only the exact terminal receipt for this
+    // import's own install request may resolve it.
+    if (afxOwner.pending()) return;
+    if (!afxImport.request || afxOwner.lastInstallRequest() != afxImport.request) {
+        // A newer unrelated install (external CLI, host restore or a superseding
+        // chooser) owns the owner's latest receipt. This claim can never become
+        // ready and must not borrow that receipt.
+        retireAfxImportFeedbackLocked();
+        return;
+    }
+    const auto request = afxImport.request;
+    const auto effect = afxImport.effect;
+    char letter = afxImport.letter;
+    if (const auto* spec = afxOwner.find(effect.toStdString())) letter = spec->letter;
+    switch (afxOwner.lastAudioStatus()) {
+    case aion::AfxInstallStatus::ready:
+        publishAfxImportLocked(AfxImportStage::ready, generation, request, "ready", effect, letter);
+        break;
+    case aion::AfxInstallStatus::cancelled:
+        publishAfxImportLocked(AfxImportStage::cancelled, generation, request, "cancelled", effect, letter);
+        break;
+    case aion::AfxInstallStatus::stale:
+        retireAfxImportFeedbackLocked();
+        break;
+    case aion::AfxInstallStatus::busy:
+    case aion::AfxInstallStatus::failed:
+        publishAfxImportLocked(AfxImportStage::refused, generation, request,
+                               juce::String::fromUTF8(afxOwner.lastFailure().c_str()), effect, letter);
+        break;
+    }
+}
 void AionProcessor::serviceAfxPicker() {
     // serviceAfx holds midiSettingsMutex, so the host-load epoch read here is
     // coherent with setStateInformation. It can also be entered from a host
     // prepare thread: only the message thread may destroy the dialog object.
     juce::String path;
-    bool enabled = false;
+    bool enabled = false, cancelled = false, retired = false;
     {
         std::lock_guard picker(afxPickerMutex);
         if (afxChooserNeedsClose && juce::MessageManager::existsAndIsCurrentThread()) {
@@ -181,25 +271,60 @@ void AionProcessor::serviceAfxPicker() {
             retireAfxChooserLocked();
             closeAfxChooserLocked();
             afxPickerSeen = afxPickerSerial;
-            return;
+            retired = true;
+        } else if (afxPickerCancelled) {
+            // The native dialog completed with no file (OS Cancel). That is a
+            // terminal stage, but a superseded authority still publishes nothing.
+            afxPickerCancelled = false;
+            afxPickerSeen = afxPickerSerial;
+            if (afxChooserGeneration != engine.generation() ||
+                afxChooserRestoreEpoch != afxPickerRestoreEpoch)
+                retired = true;
+            else
+                cancelled = true;
+        } else {
+            if (afxPickerSeen == afxPickerSerial) return;
+            // Keep a completed selection queued until the committed owner is idle:
+            // an install/value receipt or a host restore still owns the transaction,
+            // and consuming the path early would drop it as a transient busy refusal.
+            if (afxRestorePending || afxOwner.pending() || afxOwner.pendingValues()) return;
+            afxPickerSeen = afxPickerSerial;
+            path = afxPickerPath;
+            enabled = afxPickerEnabled;
+            afxPickerPath.clear();
         }
-        if (afxPickerSeen == afxPickerSerial) return;
-        // Keep a completed selection queued until the committed owner is idle:
-        // an install/value receipt or a host restore still owns the transaction,
-        // and consuming the path early would drop it as a transient busy refusal.
-        if (afxRestorePending || afxOwner.pending() || afxOwner.pendingValues()) return;
-        afxPickerSeen = afxPickerSerial;
-        path = afxPickerPath;
-        enabled = afxPickerEnabled;
-        afxPickerPath.clear();
+    }
+    if (retired) {
+        retireAfxImportFeedbackLocked();
+        return;
+    }
+    if (cancelled) {
+        // Only this chooser's own pending import becomes cancelled; a terminal
+        // caption from an earlier import is left untouched as history.
+        if (afxImport.stage == AfxImportStage::choosing || afxImport.stage == AfxImportStage::queued)
+            publishAfxImportLocked(AfxImportStage::cancelled, afxImport.generation,
+                                   afxImport.request, "cancelled", afxImport.effect, afxImport.letter);
+        return;
     }
     if (path.isEmpty()) return;
     aion::AfxImportOutcome outcome;
-    if (!afxImportFile(path, 0, enabled, outcome))
+    if (!afxImportFile(path, 0, enabled, outcome)) {
         afxPickerMessage = juce::String::fromUTF8(outcome.detail.c_str());
-    else
-        afxPickerMessage = juce::String(aion::toString(outcome.status).data(),
-                                        static_cast<int>(aion::toString(outcome.status).size()));
+        publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0,
+                               juce::String::fromUTF8(outcome.detail.c_str()));
+        return;
+    }
+    afxPickerMessage = juce::String(aion::toString(outcome.status).data(),
+                                    static_cast<int>(aion::toString(outcome.status).size()));
+    const auto effect = juce::String::fromUTF8(outcome.effectId.c_str());
+    if (outcome.status == aion::AfxEditStatus::queued) {
+        // Admission only. The exact install receipt settles ready/refused later.
+        publishAfxImportLocked(AfxImportStage::queued, engine.generation(), outcome.request,
+                               "queued", effect);
+    } else {
+        publishAfxImportLocked(AfxImportStage::refused, engine.generation(), 0,
+                               juce::String::fromUTF8(outcome.detail.c_str()), effect);
+    }
 }
 void AionProcessor::retireAfxChooserLocked() noexcept {
     // A new token makes every queued completion stale before the dialog is
@@ -208,6 +333,7 @@ void AionProcessor::retireAfxChooserLocked() noexcept {
     afxPickerOpen = false;
     afxPickerPath.clear();
     afxPickerEnabled = false;
+    afxPickerCancelled = false; // An unserviced OS Cancel cannot outlive its intent.
     ++afxPickerSerial; // Retire an unconsumed completed selection as well.
 }
 void AionProcessor::closeAfxChooserLocked() noexcept {
@@ -226,6 +352,9 @@ void AionProcessor::closeAfxChooserLocked() noexcept {
     }
 }
 unsigned AionProcessor::beginAfxChooser(bool enabled) {
+    // The recursive settings mutex keeps the published feedback serial coherent
+    // with the snapshot; a chooser never opens without a visible chooser stage.
+    std::lock_guard guard(midiSettingsMutex);
     std::lock_guard picker(afxPickerMutex);
     if (afxPickerOpen) return 0;
     // Message-thread caller: a completion that was retired for a host thread can
@@ -235,12 +364,14 @@ unsigned AionProcessor::beginAfxChooser(bool enabled) {
         afxChooserNeedsClose = false;
     }
     afxPickerPath.clear();
+    afxPickerCancelled = false;
     ++afxPickerSerial;
     if (!++afxChooserToken) ++afxChooserToken;
     afxPickerOpen = true;
     afxPickerEnabled = enabled;
     afxChooserGeneration = engine.generation();
     afxChooserRestoreEpoch = afxPickerRestoreEpoch;
+    publishAfxImportLocked(AfxImportStage::choosing, afxChooserGeneration);
     return afxChooserToken;
 }
 void AionProcessor::launchAfxChooser(unsigned token) {
@@ -259,15 +390,43 @@ void AionProcessor::completeAfxChooser(unsigned token, const juce::File& selecte
     // newer chooser's open state.
     if (!token || token != afxChooserToken || !afxPickerOpen) return;
     afxPickerOpen = false;
-    if (selected.getFullPathName().isEmpty() || !selected.existsAsFile()) return;
-    afxPickerPath = selected.getFullPathName();
+    const auto path = selected.getFullPathName();
+    if (path.isEmpty() || !selected.existsAsFile()) {
+        // OS Cancel (or an unusable selection) is terminal, not an import. The
+        // message service publishes the cancelled stage under its own lock.
+        afxPickerCancelled = true;
+        ++afxPickerSerial;
+        return;
+    }
+    afxPickerPath = path;
     ++afxPickerSerial;
 }
-void AionProcessor::cancelAfxChooser() {
+void AionProcessor::cancelAfxChooser(bool userCancel) {
+    std::lock_guard guard(midiSettingsMutex);
     std::lock_guard picker(afxPickerMutex);
-    if (!afxPickerOpen && afxPickerPath.isEmpty() && !afxChooser && !afxChooserNeedsClose) return;
+    // A pending import stage belongs to this authority even after the dialog
+    // completed (and after the message thread destroyed it): an explicit cancel
+    // must be able to retire it and publish the cancelled caption.
+    const bool live = afxPickerOpen || !afxPickerPath.isEmpty() || afxChooser || afxChooserNeedsClose ||
+                      afxImport.stage == AfxImportStage::choosing || afxImport.stage == AfxImportStage::queued;
+    if (!live) {
+        // Lifecycle cancellation (reload/editor close) must not revive an old
+        // caption for the next document. An explicit cancel with nothing pending
+        // leaves the last terminal caption as history.
+        if (!userCancel) retireAfxImportFeedbackLocked();
+        return;
+    }
     retireAfxChooserLocked();
     closeAfxChooserLocked();
+    if (userCancel) {
+        // A pending chooser/import becomes cancelled; an already terminal caption
+        // belongs to a completed import and is not rewritten by this gesture.
+        if (afxImport.stage == AfxImportStage::choosing || afxImport.stage == AfxImportStage::queued)
+            publishAfxImportLocked(AfxImportStage::cancelled, afxImport.generation,
+                                   afxImport.request, "cancelled", afxImport.effect, afxImport.letter);
+    } else {
+        retireAfxImportFeedbackLocked();
+    }
 }
 unsigned AionProcessor::beginAfxChooserForTest(bool enabled) { return beginAfxChooser(enabled); }
 void AionProcessor::completeAfxChooserForTest(unsigned token, const juce::String& path) {
@@ -412,6 +571,16 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
     object.setProperty("afxLastRequest", static_cast<juce::int64>(afxOwner.lastInstallRequest()));
     object.setProperty("afxLastFailure", juce::String::fromUTF8(afxOwner.lastFailure().c_str()));
     object.setProperty("afxPickerMessage", afxPickerMessage);
+    // D2.3 sequence-owned import feedback. The presenter renders these bounded
+    // fields with textContent; `serial` changes exactly when a native stage does,
+    // and ready/refused always name the import's own request and generation.
+    object.setProperty("afxImportSerial", static_cast<juce::int64>(afxImport.serial));
+    object.setProperty("afxImportStage", juce::String(afxImportStageText(afxImport.stage)));
+    object.setProperty("afxImportGeneration", static_cast<juce::int64>(afxImport.generation));
+    object.setProperty("afxImportRequest", static_cast<juce::int64>(afxImport.request));
+    object.setProperty("afxImportReason", afxImport.reason);
+    object.setProperty("afxImportEffect", afxImport.effect);
+    object.setProperty("afxImportLetter", afxImport.letter ? juce::String::charToString(afxImport.letter) : juce::String());
 }
 bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& result) {
     const auto fail = [&](const char* why) { result.setProperty("error", why); return false; };
@@ -427,9 +596,9 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
         return true;
     }
     if (action == "cancel") {
-        // The UI cancel retires the picker with the registry transaction: an
-        // abandoned dialog may not import later or leave its busy state behind.
-        cancelAfxChooser();
+        // The request boundary already retired the picker as an explicit user
+        // cancellation (and published that stage); cancel the owned transactions
+        // without overwriting a completed import's terminal caption.
         afxOwner.cancel();
         afxRestorePending = false;
         afxRestoreSubmitted = false;

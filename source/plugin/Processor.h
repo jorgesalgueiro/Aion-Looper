@@ -94,8 +94,11 @@ public:
     std::uint32_t afxLetterMask() const noexcept {return afxOwner.letterMask();}
     // AFX D2.2 native picker ownership. Message thread only: cancellation retires
     // the open dialog and any unconsumed selection without touching committed
-    // effects. The test hooks drive the same owner path without an OS dialog.
-    void cancelAfxChooser();
+    // effects. `userCancel` names an explicit GUI/CLI cancellation, which reports
+    // the cancelled import stage; lifecycle cancellation (reload/editor close)
+    // retires any caption instead so a new document never inherits it. The test
+    // hooks drive the same owner path without an OS dialog.
+    void cancelAfxChooser(bool userCancel=false);
     unsigned beginAfxChooserForTest(bool enabled);
     void completeAfxChooserForTest(unsigned token, const juce::String& path);
     bool afxChooserOpenForTest();
@@ -398,6 +401,33 @@ private:
     // and the host setter both run under it).
     unsigned afxPickerRestoreEpoch=0;
     juce::String afxPickerMessage; // Last native picker/file-route outcome, never HTML.
+    // D2.3 bounded, sequence-owned import feedback for the generated GUI. This is
+    // the single presentation authority for one picker import intent: it advances
+    // choosing -> queued -> ready/refused (or cancelled) only from native owner
+    // evidence, and a terminal stage must name its own install request and audio
+    // generation. `serial` makes every transition observable; a presenter never
+    // infers success from admission. All fields stay bounded machine text: never
+    // a path, HTML or a file-provided label/CSS value. Guarded by
+    // midiSettingsMutex (the snapshot and every publisher hold it).
+    enum class AfxImportStage : std::uint8_t {none,choosing,queued,ready,refused,cancelled};
+    struct AfxImportFeedback {
+        std::uint64_t serial=1;
+        std::uint64_t generation=0;
+        std::uint32_t request=0;
+        AfxImportStage stage=AfxImportStage::none;
+        juce::String reason,effect;
+        char letter=0;
+    } afxImport;
+    void publishAfxImportLocked(AfxImportStage,std::uint64_t generation,
+                                std::uint32_t request=0,const juce::String& reason={},
+                                const juce::String& effect={},char letter=0);
+    void serviceAfxImportLocked();
+    void retireAfxImportFeedbackLocked();
+    static const char* afxImportStageText(AfxImportStage) noexcept;
+    static juce::String afxBoundedText(const juce::String&,int maxBytes);
+    // Set by an OS Cancel completion (picker mutex) and consumed by the message
+    // service under midiSettingsMutex; a completion with no file is a real stage.
+    bool afxPickerCancelled=false;
     std::shared_ptr<std::atomic<bool>> afxPickerAlive=std::make_shared<std::atomic<bool>>(true);
     void afxSnapshot(juce::DynamicObject&);
     bool afxRequest(const juce::var&,juce::DynamicObject&);

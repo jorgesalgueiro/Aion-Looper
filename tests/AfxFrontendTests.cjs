@@ -3,11 +3,22 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(require.resolve('../resources/native/afx.js'),'utf8');
 class Element {
- constructor(){this.children=[];this.style={};this.dataset={};this.events=new Map();}
+ constructor(){this.children=[];this.style={};this.dataset={};this.events=new Map();this.attributes=new Map();
+  this.className='';this.id='';this.textContent='';this.hidden=false;this.disabled=false;}
  append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}}
  add(node){this.append(node);}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
- setAttribute(){}
+ setAttribute(name,value){this.attributes.set(name,String(value));}
+ removeAttribute(name){this.attributes.delete(name);}
+ closest(selector){
+  const matches=node=>{
+   if(selector.startsWith('.')&&node.className.split(/\s+/).includes(selector.slice(1)))return true;
+   if(selector.startsWith('#')&&node.id===selector.slice(1))return true;
+   return false;
+  };
+  for(let node=this;node;node=node.parent)if(matches(node))return node;
+  return null;
+ }
  addEventListener(type,listener){this.events.set(type,listener);}
  get options(){return this.children;}
  replaceChildren(){this.children=[];}
@@ -17,9 +28,17 @@ const walk=(node,out=[])=>{out.push(node);for(const child of node.children)walk(
 // container document at construction, so each lifecycle case needs its own.
 const harness=(overrides={},sharedState=null)=>{
  const root=new Element();
+ const chain=new Element();chain.id='mod-chain';
+ const bundle=new Element();bundle.className='preset-section fx-bundle-section';
+ const button=new Element();button.className='std-btn';
+ const inputEl=new Element();inputEl.id='loadFxFile';
+ bundle.append(button,inputEl);chain.append(bundle);
  const find=(id,node=root)=>node.id===id?node:node.children.map(n=>find(id,n)).find(Boolean);
- const document={getElementById:id=>id==='fx-controls-container'?root:find(id),
-  querySelector:()=>null,createElement:()=>new Element(),createTextNode:()=>new Element(),activeElement:null};
+ const findIn=(node,id)=>node.id===id?node:node.children.map(n=>findIn(n,id)).find(Boolean);
+ const document={getElementById:id=>id==='fx-controls-container'?root:id==='loadFxFile'?inputEl:find(id),
+  querySelector:selector=>String(selector).includes('loadFxFile')?button:
+   selector==='.fx-bundle-section'?bundle:selector==='#mod-chain'?chain:null,
+  createElement:()=>new Element(),createTextNode:()=>new Element(),activeElement:null};
  const effect={id:'gain',name:'Gain',letter:'E',instance:1,color:'#fff',
   parameterList:[{name:'gain',label:'Gain',min:0,max:2,default:1,step:.01},
                  {name:'pan',label:'Pan',min:-1,max:1,default:0,step:.01}],
@@ -38,12 +57,13 @@ const harness=(overrides={},sharedState=null)=>{
  const tick=()=>new Promise(resolve=>setImmediate(resolve));
  const gain=()=>find('native-afx-gain');
  const status=()=>find('native-afx-status').textContent;
+ const importLine=()=>findIn(bundle,'native-afx-import');
  const edit=value=>{gain().value=value;gain().events.get('input')();};
  const selectTrack=value=>{const select=find('native-afx-track');select.value=String(value);
   select.events.get('change')();};
  const receipt=(id,result)=>{state.afxPendingValue=false;state.afxLastValueRequest=id;
   state.afxValueStatus=result;ui.update();};
- return {root,find,walk,effect,state,document,calls,errors,pagehide,ui,tick,gain,status,edit,selectTrack,
+ return {root,bundle,button,inputEl,find,walk,effect,state,document,calls,errors,pagehide,ui,tick,gain,status,importLine,edit,selectTrack,
   receipt,close:()=>pagehide.forEach(listener=>listener())};
 };
 module.exports=async()=>{
@@ -278,6 +298,98 @@ module.exports=async()=>{
   assert.ok(nodes.some(node=>typeof node.textContent==='string'&&node.textContent.includes(name)),
    'the legend shows the hostile name as text');
  }
+ // D2.3: the import feedback line lives in the FX-bundle area and must show a
+ // first-import refusal while no generated panel exists.
+ {
+  const h=harness();
+  h.state.afx=[]; // No accepted registry yet: there is no generated module.
+  h.state.afxImport={serial:2,stage:'refused',generation:3,request:0,
+   reason:'plan_rejected;capacity',effect:'',letter:''};
+  h.ui.update();
+  const line=h.importLine();
+  assert.ok(line,'the import status line exists in the existing FX-bundle area');
+  assert.equal(h.find('native-afx-module'),undefined,'a first-import failure needs no generated panel');
+  assert.equal(line.textContent,'IMPORT REFUSED: plan_rejected;capacity');
+  assert.equal(line.hidden,false);
+ }
+ // Queued admission is not success; the exact ready caption names its effect.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.state.afxImport={serial:3,stage:'queued',generation:3,request:12,
+   reason:'queued',effect:'Gain',letter:''};
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain',
+   'admission renders as pending, never as an applied import');
+  h.state.afx=[h.effect];
+  h.state.afxImport={serial:4,stage:'ready',generation:3,request:12,
+   reason:'ready',effect:'Gain',letter:'E'};
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'IMPORTED Gain (E)');
+  assert.ok(h.find('native-afx-module'),'the ready caption coexists with the generated panel');
+ }
+ // Choosing and cancelled are distinct, visible stages.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.state.afxImport={serial:5,stage:'choosing',generation:3,request:0,reason:'',effect:'',letter:''};
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'CHOOSING .AFX FILE...');
+  h.state.afxImport={serial:6,stage:'cancelled',generation:3,request:0,
+   reason:'cancelled',effect:'',letter:''};
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'IMPORT CANCELLED');
+ }
+ // A pending caption from another audio generation is never revived by the DOM.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.state.afxImport={serial:7,stage:'queued',generation:3,request:9,
+   reason:'queued',effect:'Gain',letter:''};
+  h.state.generation=4;
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'','an old-generation pending import is hidden');
+  assert.equal(h.importLine().hidden,true);
+ }
+ // Hostile, Unicode and oversized error text stays bounded plain text: no
+ // markup and no CSS interpolation, with control characters neutralised.
+ {
+  const h=harness();
+  h.state.afx=[];
+  const hostile='<img src=x onerror=alert(1)> ▲ 音 \u0000\u001f '+ 'A'.repeat(400);
+  h.state.afxImport={serial:8,stage:'refused',generation:3,request:0,
+   reason:hostile,effect:'<script>alert(2)</script>',letter:'<b>'};
+  h.ui.update();
+  const line=h.importLine(),text=line.textContent;
+  assert.ok(text.startsWith('IMPORT REFUSED: <img src=x onerror=alert(1)>'));
+  assert.ok(text.includes('▲ 音'),'Unicode error text is preserved');
+  assert.ok(!/[\u0000-\u001f]/.test(text),'control characters are neutralised');
+  assert.ok(text.length<=('IMPORT REFUSED: '.length+160),'error text is bounded');
+  assert.equal(line.children.length,0,'nothing is parsed into elements');
+  assert.equal(text.includes('<script>alert(2)</script>'),false,
+   'a hostile effect identity is not shown as markup');
+  assert.ok(!String(line.style.cssText||'').includes('script'),
+   'no file text is interpolated into CSS');
+ }
+ // A closed document never renders a late import result.
+ {
+  const h=harness();
+  h.state.afx=[];
+  h.state.afxImport={serial:9,stage:'queued',generation:3,request:4,
+   reason:'queued',effect:'Gain',letter:''};
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain');
+  h.close();
+  h.state.afxImport={serial:10,stage:'ready',generation:3,request:4,
+   reason:'ready',effect:'Gain',letter:'E'};
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain',
+   'a late result cannot revive a closed document');
+  h.state.afxImport={serial:11,stage:'none',generation:0,request:0,reason:'',effect:'',letter:''};
+  h.ui.update();
+  assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain','a closed document ignores retirement too');
+ }
  console.log('PASS imported control receipt ownership, coalescing, scheduling lead and bounded retries');
  console.log('PASS imported control lifecycle: generation, stale take, supersession, close, track and escaping');
+ console.log('PASS native import feedback: first-import refusal, queued/ready, cancelled, hostile text and late-document suppression');
 };

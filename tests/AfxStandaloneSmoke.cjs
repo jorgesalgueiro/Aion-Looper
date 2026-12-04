@@ -45,6 +45,12 @@ let socket;
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');
  const initial=await rpc({operation:'snapshot'});
  assert(initial.ok&&initial.audioReady,'active native Standalone callback');
+ // D2.3: the import outcome line exists in the existing FX-bundle area before
+ // any imported panel, and no fabricated caption precedes a picker import.
+ await untilDom(async()=>await evaluate(`!!document.getElementById('native-afx-import')`),'AFX import outcome line');
+ assert.equal(initial.afxImportStage,'none','no fabricated GUI import feedback before a picker import');
+ assert.equal(await evaluate(`document.getElementById('native-afx-import').textContent`),'',
+  'the import outcome line starts empty');
  assert((await rpc({operation:'setParameter',id:'masterGain',value:0})).ok);
  assert((await rpc({operation:'setParameter',id:'metronomeEnabled',value:0})).ok);
  assert((await rpc({operation:'setParameter',id:'metronomeVolume',value:0})).ok);
@@ -63,6 +69,12 @@ let socket;
  try {
   const imported=cli('afx','import',file);
   assert(imported.ok&&imported.applied&&imported.status==='ready',JSON.stringify(imported));
+  // The editor-free CLI importFile route must keep working and must not fabricate
+  // GUI picker feedback: only the native chooser owns this caption.
+  const afterCli=await rpc({operation:'snapshot'});
+  assert.equal(afterCli.afxImportStage,'none','an editor-free CLI import opens no GUI picker caption');
+  assert.equal(await evaluate(`document.getElementById('native-afx-import').textContent`),'',
+   'the CLI file route leaves the GUI import outcome line empty');
   const state=await untilSnapshot(s=>Array.isArray(s.afx)&&s.afx.some(e=>e.id===document.id),'imported effect visible');
   const effect=state.afx.find(e=>e.id===document.id);
   assert.equal(effect.letter,'E');

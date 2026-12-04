@@ -889,3 +889,141 @@ ownership before changing chooser lifetime state or destroying the dialog.
 Clean Windows and Linux Standalone builds and targeted bridge/AFX/coordinated
 restore tests (5/5 per platform, including processor 64/128) pass. This does not
 add OS dialog interaction, physical device, or chooser sanitizer evidence.
+
+## D2.3: exact file-import outcome feedback — 4 December 2026
+
+D2.3 makes the native `.afx` file route understandable in the existing ASCII
+workflow, including the first import before any generated panel exists. It adds
+no backend, DSP, schema, MIDI target or letter-conflict resolver. The published
+effect and the editor-free CLI `importFile` route are unchanged.
+
+### One sequence-owned feedback record
+
+The message owner now keeps one bounded import record next to the picker. It is
+the single presentation authority for a picker import and is published in every
+snapshot as:
+
+| Key | Meaning |
+|---|---|
+| `afxImportSerial` | Monotonic serial; changes exactly when a stage changes. |
+| `afxImportStage` | `none`, `choosing`, `queued`, `ready`, `refused` or `cancelled`. |
+| `afxImportGeneration` | Audio generation the intent was opened/admitted under. |
+| `afxImportRequest` | The install request this import owns (0 before admission). |
+| `afxImportReason` | Bounded machine reason (`empty_document`, `no_effects`, `plan_rejected;capacity`, `member_unsupported;no_executable_payload`, ...). |
+| `afxImportEffect` | Bounded accepted effect identity (never a path or file text). |
+| `afxImportLetter` | Accepted chain letter once the effect is committed. |
+
+`afxPickerMessage` remains the raw last picker/file-route admission token for
+compatibility; a presenter uses the sequence-owned record above. No path, file
+label, CSS or HTML ever enters the record.
+
+### Fencing rules
+
+- `choose` publishes `choosing` with the generation captured for the intent.
+- A selection is admitted as `queued` only; admission is not success. The exact
+  install receipt for `afxImportRequest` resolves it to `ready`, or to `refused`
+  with the owner's native failure reason. `afxImportLetter` is filled from the
+  committed spec at that point.
+- A busy/deferred owner (a value/install receipt or host restore) leaves the
+  completed selection pending: the stage stays `choosing`/`queued` and no busy
+  refusal is published.
+- `busy`/`failed` install receipts publish `refused` with their reason; `stale`
+  installs retire the record instead of claiming failure for an effect that is
+  no longer owned by that request.
+- A newer unrelated receipt (external CLI import, host restore, superseding
+  chooser) retires the pending claim instead of borrowing the receipt.
+- OS Cancel (`completeAfxChooser` with no file) publishes `cancelled`; an
+  explicit `afx cancel` retires the picker and publishes `cancelled` for the
+  pending import only. A terminal `ready`/`refused` caption is never rewritten
+  by a later cancel gesture.
+- Host state load retires the record immediately. A reconfigure retires the
+  pending-generation record; the owner's documented republish of an accepted
+  registry intent into the new generation never revives that retired caption.
+- Editor close/reload/navigation uses the lifecycle cancellation, which retires
+  any caption (including a terminal one) so a new document cannot inherit it.
+- A closed document renders nothing: the pagehide listener stops the module and
+  a late snapshot cannot update the DOM.
+
+### Presentation
+
+`resources/native/afx.js` creates one `#native-afx-import` line in the existing
+`.fx-bundle-section` (falling back to `#mod-chain`) at construction, independent
+of any generated effect panel. It renders the native stage with `textContent`
+only, bounds file-provided reason/identity text to 160 characters, neutralises
+control characters and never interpolates file data into CSS. `choosing` and
+`queued` from a different audio generation are hidden. Messages are:
+
+- `CHOOSING .AFX FILE...`
+- `IMPORT QUEUED: <identity>` / `IMPORTED <identity> (<letter>)`
+- `IMPORT REFUSED: <reason>`
+- `IMPORT CANCELLED`
+
+The original imported effects still start disabled/off (`choose` sends
+`enabled:false`), and the generated panel remains the only control surface.
+
+### Regressions added
+
+`AfxProcessorTests` (production owner path through the existing test chooser
+hooks; no production bypass RPC):
+
+- choosing + OS Cancel publish their stages and import nothing;
+- empty, unsupported and malformed documents publish exact native reasons and
+  leave the committed registry and audible owner unchanged;
+- a valid import publishes `queued` (not ready) and only its own install receipt
+  turns it `ready`, with matching request, identity and letter;
+- a value receipt defers the completed selection as `choosing`, never as a busy
+  refusal, and the import settles after its exact receipt;
+- A's pending caption is replaced by B, and A's own receipt never turns B's
+  caption ready; B settles under its own request;
+- host load and reconfigure retire pending captions, and a late or republished
+  install cannot revive them;
+- lifecycle cancellation retires a queued caption; explicit cancel publishes
+  `cancelled` with the cancelled request and leaves the committed effect;
+- an import at the documented capacity bound is refused with the native
+  `capacity` reason and publishes no partial registry.
+
+`AfxFrontendTests.cjs` exercises the real `afx.js` against a DOM shim:
+
+- a first-import refusal is visible while no generated panel exists;
+- queued is rendered as pending and the exact ready caption follows;
+- choosing/cancelled and the old-generation pending suppression are visible;
+- hostile/Unicode/oversized reason text stays bounded plain text with no markup
+  or CSS interpolation;
+- a closed document ignores a late result and a later retirement.
+
+`AfxStandaloneSmoke.cjs` checks the real Standalone WebView2 page: the import
+line exists empty before any import, and an editor-free CLI `importFile` neither
+fabricates picker feedback nor fills the line. The OS dialog itself is still not
+automated; injected paths are not OS-button evidence.
+
+### D2.3 verification (this session)
+
+Windows Release, Visual Studio 17 2022 (`build/windows`, incremental):
+
+| Check | Result |
+|---|---|
+| `aion_afx_processor_tests 64` / `128` (all D2.1/D2.2 plus the new D2.3 cases) | PASS |
+| focused ctest (`afx*`, `native_bridge_lifecycle`, `native_effects_restore*`, `signal_chain*`, `loop_fx_*`) | 35/35 PASS |
+| `tests/BridgeTests.cjs` (real `afx.js` + bridge frontend contracts) | PASS |
+| actual muted Standalone + WebView2 `TestAfxStandalone.ps1 -IncludeNativeUi` (import line, CLI negative control, panel, escaping, reload, scheduled edit) | PASS |
+| zero processor callback allocation and zero repeated-snapshot live-allocation growth | PASS |
+
+Linux WSL Ubuntu (`build/afx-d2-linux`, Ninja):
+
+| Check | Result |
+|---|---|
+| targeted build `aion_afx_processor_tests` and `aion_signal_chain_processor_tests` | PASS |
+| `aion_afx_processor_tests 64` / `128` | PASS |
+| focused ctest (`afx*`, `native_bridge_lifecycle`, `native_effects_restore*`, `signal_chain*`) | 13/13 PASS |
+| `tests/BridgeTests.cjs` | PASS |
+| Standalone target (`AionLooper_Standalone`) link/build | PASS |
+
+No tolerance was changed and the original JS/assets were not modified.
+
+### D2.3 explicit limits
+
+The real OS chooser buttons are still not driven by automation. This slice adds
+no Linux desktop/WebKit interaction, physical device/listening, chooser
+sanitizer/concurrency, DAW or packaging evidence. No product `AudioContext` or
+arbitrary worklet execution was added; the native stereo-gain/pan backend
+remains the only supported imported backend.

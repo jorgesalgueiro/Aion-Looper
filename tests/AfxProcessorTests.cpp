@@ -802,6 +802,250 @@ int main(int argc, char** argv) {
         for (const auto& file : {lateFile, firstFile, secondFile, thirdFile, emptyFile, malformedFile})
             check(file.deleteFile(), "D2.2 fixture removed");
     }
+    // D2.3: bounded, sequence-owned GUI import feedback for the native file
+    // route. Every case uses the same production ownership path as the real
+    // FileChooser callback and the message service; no production bypass RPC.
+    {
+        const auto tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory);
+        juce::Array<juce::File> fixtures;
+        const auto writeDoc = [&](const juce::String& tag, std::string_view name,
+                                  std::string_view code, double gain) {
+            auto file = tempRoot.getNonexistentChildFile("aion-afx-d23-" + tag + "-" + juce::Uuid().toString(), ".afx");
+            check(file.replaceWithText(juce::String(document(std::string(name), std::string(code), gain, 0.0))),
+                  "D2.3 fixture document written");
+            fixtures.add(file);
+            return file;
+        };
+        const auto stage = [&] { return state["afxImportStage"].toString(); };
+        const auto serial = [&] { return static_cast<juce::int64>(state["afxImportSerial"]); };
+        const auto requestNow = [&] { return static_cast<juce::int64>(state["afxImportRequest"]); };
+        const auto reason = [&] { return state["afxImportReason"].toString(); };
+        const auto gainNow = [&] { return static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]); };
+        // Earlier reconfigure cases changed the audio generation; re-read the
+        // current one for every D2.3 request instead of using the startup value.
+        const auto sendNow = [&](const juce::var& value) {
+            auto copy = value;
+            auto* object = copy.getDynamicObject();
+            object->setProperty("generation", static_cast<int>(state["generation"]));
+            object->setProperty("expiresAt", static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return p->request({copy});
+        };
+        state = process();
+        const auto countBefore = static_cast<int>(state["afxCount"]);
+        const auto baselineGain = gainNow();
+        const auto baselineAudio = p->inspectAfxAudioThread();
+        const auto unchanged = [&] {
+            return static_cast<int>(state["afxCount"]) == countBefore &&
+                   std::abs(gainNow() - baselineGain) < 1e-6 &&
+                   p->inspectAfxAudioThread().effects[0].values == baselineAudio.effects[0].values;
+        };
+        // Opening the chooser publishes its own stage; an OS Cancel is terminal
+        // and imports nothing, never a queued or ready claim.
+        const auto tokenChoosing = p->beginAfxChooserForTest(false);
+        state = snapshot();
+        const auto serialChoosing = serial();
+        check(stage() == "choosing" && reason().isEmpty(), "the open chooser publishes the choosing stage");
+        check(static_cast<int>(state["afxImportGeneration"]) == static_cast<int>(state["generation"]),
+              "the choosing stage names the audio generation it was opened under");
+        p->completeAfxChooserForTest(tokenChoosing, juce::String());
+        state = snapshot();
+        check(stage() == "cancelled" && serial() > serialChoosing, "an OS Cancel publishes the cancelled stage");
+        check(unchanged(), "an OS Cancel imports nothing");
+        // Read/parse/owner refusals publish their exact native reason and leave
+        // the committed registry and audible owner untouched.
+        const auto emptyFile = tempRoot.getNonexistentChildFile(
+            "aion-afx-d23-empty-" + juce::Uuid().toString(), ".afx");
+        check(emptyFile.create(), "D2.3 empty fixture created");
+        fixtures.add(emptyFile);
+        const auto tokenEmpty = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenEmpty, emptyFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "refused" && reason() == "empty_document",
+              "an empty file publishes its exact refusal");
+        check(unchanged(), "an empty-file refusal leaves the committed effect");
+        const auto legacyFile = tempRoot.getNonexistentChildFile(
+            "aion-afx-d23-legacy-" + juce::Uuid().toString(), ".afx");
+        check(legacyFile.replaceWithText(juce::String(
+                  "{\"name\":\"Legacy\",\"code\":\"J\",\"processorName\":\"LegacyProcessor\",\"parameters\":"
+                  "[{\"name\":\"gain\",\"min\":0,\"max\":2,\"defaultValue\":0.5},"
+                  "{\"name\":\"pan\",\"min\":-1,\"max\":1,\"defaultValue\":0}]}")),
+              "D2.3 unsupported fixture written");
+        fixtures.add(legacyFile);
+        const auto tokenLegacy = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenLegacy, legacyFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "refused" && reason().contains("no_executable_payload"),
+              "an unsupported native payload publishes its exact refusal");
+        check(unchanged(), "an unsupported refusal leaves the committed effect");
+        const auto malformedFile = tempRoot.getNonexistentChildFile(
+            "aion-afx-d23-malformed-" + juce::Uuid().toString(), ".afx");
+        check(malformedFile.replaceWithText("{}"), "D2.3 malformed fixture written");
+        fixtures.add(malformedFile);
+        const auto tokenMalformed = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenMalformed, malformedFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "refused" && reason().isNotEmpty(),
+              "a malformed document publishes its native reason");
+        check(unchanged(), "a malformed document leaves the committed effect");
+        // Admission is not success: the exact install receipt is what publishes
+        // ready, and it must name this import's own request and identity.
+        const auto goodFile = writeDoc("good", "Gain", "E", 0.62);
+        const auto tokenGood = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenGood, goodFile.getFullPathName());
+        state = snapshot();
+        const auto serialQueued = serial();
+        const auto goodRequest = requestNow();
+        check(stage() == "queued" && reason() == "queued", "a selected file is queued, not applied");
+        check(state["afxImportEffect"].toString() == "Gain", "the queued caption names the import identity");
+        check(goodRequest > 0 && static_cast<juce::int64>(state["afxLastRequest"]) != goodRequest,
+              "the queued caption owns a new install request");
+        check(std::abs(gainNow() - baselineGain) < 1e-6, "admission does not claim the audio value");
+        state = process();
+        check(stage() == "ready" && serial() > serialQueued, "the exact audio receipt publishes ready");
+        check(requestNow() == static_cast<juce::int64>(state["afxLastRequest"]),
+              "the ready caption names its own install request");
+        check(reason() == "ready" && state["afxImportEffect"].toString() == "Gain" &&
+                  state["afxImportLetter"].toString() == "E",
+              "the ready caption carries the accepted identity and letter");
+        check(std::abs(gainNow() - 0.62) < 1e-6, "the ready import is the committed effect");
+        // A busy/deferred owner keeps the selection pending. It is not a refusal
+        // and it never borrows the value receipt that currently owns the owner.
+        auto deferredEdit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        deferredEdit.getDynamicObject()->setProperty("id", juce::String("Gain"));
+        deferredEdit.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"gain":0.33,"pan":0.0})"));
+        deferredEdit.getDynamicObject()->setProperty("offset", 30000);
+        check(sendNow(deferredEdit)["ok"] && p->afxValuesPending(), "a value receipt owns the owner before the picker");
+        const auto deferredFile = writeDoc("deferred", "Gain", "E", 0.67);
+        const auto tokenDeferred = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenDeferred, deferredFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "choosing" && p->afxValuesPending() && reason().isEmpty(),
+              "a busy owner keeps the import pending rather than refused");
+        bool deferredReady = false;
+        for (unsigned n = 0; n < 1200 && !deferredReady; ++n) {
+            state = process();
+            deferredReady = stage() == "ready";
+        }
+        check(deferredReady, "the deferred picker import settles after its owned receipt");
+        check(requestNow() == static_cast<juce::int64>(state["afxLastRequest"]) &&
+                  std::abs(gainNow() - 0.67) < 1e-6,
+              "the deferred import reports its own exact receipt and value");
+        // A newer chooser replaces A's pending caption. A's own receipt can never
+        // turn B's caption ready, and B reports only its own request.
+        const auto fileA = writeDoc("a", "Gain", "E", 0.71);
+        const auto fileB = writeDoc("b", "Gain", "E", 0.78);
+        const auto tokenA = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenA, fileA.getFullPathName());
+        state = snapshot();
+        check(stage() == "queued", "import A is queued");
+        const auto requestA = requestNow();
+        const auto serialA = serial();
+        const auto tokenB = p->beginAfxChooserForTest(true);
+        state = snapshot();
+        check(stage() == "choosing" && serial() > serialA && requestNow() == 0,
+              "a newer chooser supersedes A's pending caption");
+        state = process();
+        check(stage() == "choosing" && requestNow() == 0,
+              "A's exact receipt never revives B's caption as ready");
+        p->completeAfxChooserForTest(tokenB, fileB.getFullPathName());
+        state = snapshot();
+        check(stage() == "queued" && requestNow() > 0 && requestNow() != requestA,
+              "B is queued under its own install request");
+        const auto requestB = requestNow();
+        state = process();
+        check(stage() == "ready" && requestNow() == requestB &&
+                  static_cast<juce::int64>(state["afxLastRequest"]) == requestB,
+              "B's ready caption matches B's exact install receipt");
+        check(std::abs(gainNow() - 0.78) < 1e-6, "B's accepted import is the committed effect");
+        // A host state load is the new authority: the old caption is retired and
+        // a late receipt cannot revive it over the restored registry.
+        const auto hostFile = writeDoc("host", "Gain", "E", 0.83);
+        const auto tokenHost = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenHost, hostFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "queued", "the pre-load import is queued");
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        state = snapshot();
+        check(stage() == "none", "a host load retires the import caption immediately");
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   !static_cast<bool>(state["afxRestorePending"]) &&
+                   std::abs(gainNow() - 1.4) < 1e-6;
+        }, "the host restore settles after the retired caption");
+        check(stage() == "none", "a late import receipt never revives a host-retired caption");
+        // A reconfigure retires the pending generation's caption. The accepted
+        // registry intent is still republished into the new generation by the
+        // owner's documented reconfigure contract, but that new install owns a
+        // different request and must never revive the retired caption.
+        const auto genFile = writeDoc("gen", "Gain", "E", 0.91);
+        const auto tokenGen = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenGen, genFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "queued", "the pre-reconfigure import is queued");
+        p->prepareToPlay(48000, block);
+        state = snapshot();
+        check(stage() == "none", "a reconfigure retires its pending import caption");
+        settle([&] { return !p->afxPending() && std::abs(gainNow() - 0.91) < 1e-6; },
+               "the republished post-reconfigure intent settles");
+        check(stage() == "none", "the republished install never revives the retired caption");
+        // Editor close/reload uses the lifecycle cancellation: any caption is
+        // retired so the next document cannot inherit it.
+        const auto reloadFile = writeDoc("reload", "Gain", "E", 0.95);
+        const auto tokenReload = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenReload, reloadFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "queued", "the pre-reload import is queued");
+        p->cancelAfxChooser();
+        state = snapshot();
+        check(stage() == "none", "a lifecycle cancellation retires the import caption");
+        state = process();
+        check(stage() == "none", "a closed document's import never revives its caption");
+        // An explicit user cancel names the cancelled import request and leaves
+        // the previously committed effect untouched.
+        const auto committedBeforeCancel = gainNow();
+        const auto cancelFile = writeDoc("cancel", "Gain", "E", 0.98);
+        const auto tokenUser = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenUser, cancelFile.getFullPathName());
+        state = snapshot();
+        const auto userRequest = requestNow();
+        check(stage() == "queued", "the pre-cancel import is queued");
+        check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "explicit AFX cancel accepted");
+        state = snapshot();
+        check(stage() == "cancelled" && requestNow() == userRequest,
+              "an explicit cancel names the cancelled import request");
+        const auto serialCancelled = serial();
+        state = process();
+        check(stage() == "cancelled" && serial() == serialCancelled,
+              "the cancelled receipt leaves the terminal caption unchanged");
+        check(std::abs(gainNow() - committedBeforeCancel) < 1e-6,
+              "a cancelled import leaves the committed effect");
+        // The documented storage bound is a refusal with its native reason, not a
+        // partial registry or a ready claim.
+        int expectedCount = static_cast<int>(state["afxCount"]);
+        for (const char code : std::string_view("JLMNPRS")) {
+            auto fill = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+            fill.getDynamicObject()->setProperty(
+                "document", juce::String(document(std::string("Fill") + code, std::string(1, code), 1.0, 0.0)));
+            check(sendNow(fill)["ok"], "a D2.3 capacity fill is queued");
+            ++expectedCount;
+            settle([&] { return static_cast<int>(state["afxCount"]) == expectedCount; },
+                   "a D2.3 capacity fill commits");
+        }
+        check(static_cast<int>(state["afxCount"]) == static_cast<int>(aion::afx::effectCapacity),
+              "the registry reaches its documented bound");
+        const auto fullCount = static_cast<int>(state["afxCount"]);
+        const auto fullAudio = p->inspectAfxAudioThread();
+        const auto overflowFile = writeDoc("overflow", "OneTooMany", "W", 1.0);
+        const auto tokenOverflow = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenOverflow, overflowFile.getFullPathName());
+        state = snapshot();
+        check(stage() == "refused" && reason().contains("capacity"),
+              "a picker import at capacity publishes the exact refusal");
+        check(static_cast<int>(state["afxCount"]) == fullCount &&
+                  p->inspectAfxAudioThread().count == fullAudio.count,
+              "a capacity refusal never publishes a partial registry");
+        for (int i = 0; i < fixtures.size(); ++i) check(fixtures[i].deleteFile(), "D2.3 fixture removed");
+    }
     for (unsigned n = 0; n < 8; ++n) (void)snapshot();
     const auto liveBefore = liveAllocations.load();
     for (unsigned n = 0; n < 200; ++n) (void)snapshot();

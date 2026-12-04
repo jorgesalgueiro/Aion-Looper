@@ -24,6 +24,7 @@
         const inputs = new Map();
         let inFlight = false, desired = null, pendingEdit = null, lastError = '';
         let retries = 0;
+        let importLine = null, importCaption = null;
         const container = document.getElementById('fx-controls-container');
 
         const effects = () => Array.isArray(current()?.afx) ? current().afx : [];
@@ -217,6 +218,39 @@
             }
         }
 
+        // D2.3 import feedback. The native message owner is the only authority:
+        // this renders its bounded, sequence-owned stage as plain text in the
+        // existing FX-bundle area, so a first-import refusal is visible before
+        // any generated panel exists. File text never becomes markup or CSS.
+        const importText = value => typeof value === 'string'
+            ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 160) : '';
+        function importFeedbackCaption() {
+            const feedback = current()?.afxImport;
+            if (!feedback || !Number.isSafeInteger(feedback.serial)) return '';
+            const stage = String(feedback.stage || '');
+            // A pending stage from another audio generation is obsolete: the
+            // native owner retires it, and the page must not claim it either.
+            if ((stage === 'choosing' || stage === 'queued') &&
+                Number(feedback.generation) !== Number(generation())) return '';
+            const effect = importText(feedback.effect);
+            const reason = importText(feedback.reason);
+            const letter = importText(feedback.letter);
+            if (stage === 'choosing') return 'CHOOSING .AFX FILE...';
+            if (stage === 'queued') return effect ? `IMPORT QUEUED: ${effect}` : 'IMPORT QUEUED...';
+            if (stage === 'ready') return `IMPORTED${effect ? ' ' + effect : ''}${letter ? ' (' + letter + ')' : ''}`;
+            if (stage === 'refused') return `IMPORT REFUSED${reason ? ': ' + reason : ''}`;
+            if (stage === 'cancelled') return 'IMPORT CANCELLED';
+            return '';
+        }
+        function renderImportFeedback() {
+            if (!importLine) return;
+            const caption = importFeedbackCaption();
+            if (caption === importCaption) return;
+            importCaption = caption;
+            importLine.textContent = caption;
+            importLine.hidden = !caption;
+        }
+
         function updateLegend() {
             const legend = document.getElementById('fxChainLegend');
             if (!legend) return;
@@ -238,6 +272,9 @@
 
         function update() {
             if (!alive) return;
+            // Import progress is independent of a generated panel: the first
+            // refusal must be visible while the registry is still empty.
+            renderImportFeedback();
             if (pendingEdit) {
                 const state = current(), pending = pendingEdit;
                 if (state?.generation !== pending.request.generation)
@@ -291,10 +328,29 @@
             else if (current()?.afxLastStatus) setStatus(`NATIVE ${String(current().afxLastStatus).toUpperCase()}`);
         }
 
+        function ensureImportLine() {
+            if (importLine) return importLine;
+            // One bounded text line in the existing .AFX import area (not the
+            // generated panel, which may not exist yet).
+            const section = document.querySelector('.fx-bundle-section') ||
+                document.querySelector('#mod-chain');
+            if (!section) return null;
+            importLine = document.createElement('div');
+            importLine.id = 'native-afx-import';
+            importLine.className = 'native-afx-import-status';
+            importLine.setAttribute('role', 'status');
+            importLine.setAttribute('aria-live', 'polite');
+            importLine.style.cssText = 'font-size:10px;color:#4fd;margin-top:6px;overflow-wrap:anywhere';
+            importLine.hidden = true;
+            section.append(importLine);
+            return importLine;
+        }
+
         function bindImport() {
             // The original ASCII import button posts a native chooser; the hidden
             // browser file input is disabled so no second, unbounded file path
             // (CSP-blocked inline handler) can be reached.
+            ensureImportLine();
             const button = document.querySelector('#mod-chain button[onclick*="loadFxFile"]');
             if (button) {
                 button.removeAttribute('onclick');

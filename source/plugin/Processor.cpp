@@ -498,6 +498,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             // Retire any in-flight registry work before publishing the restored
             // intent; the joint chain restore waits for its audio acknowledgement.
             afxOwner.cancel();
+            // A host load is the new presentation authority: an older import
+            // caption (and any late receipt) must not revive into this session.
+            retireAfxImportFeedbackLocked();
             // A host state load supersedes a picker intent opened before it; the
             // message service retires the actual dialog and discards its path.
             ++afxPickerRestoreEpoch;
@@ -542,8 +545,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     const auto operation = request.getProperty("operation", {}).toString();
     // Cancel owns the boundary before ordinary service can read/import a
     // completed picker selection. Validate the envelope/session first so an
-    // invalid request cannot retire a live dialog.
-    if(operation=="afx"&&request.getProperty("action",{}).toString()=="cancel")cancelAfxChooser();
+    // invalid request cannot retire a live dialog. This is an explicit user
+    // cancellation, so it publishes the cancelled import stage.
+    if(operation=="afx"&&request.getProperty("action",{}).toString()=="cancel")cancelAfxChooser(true);
     // Other requests consume ready file-defined receipts before answering.
     serviceAfx();
     // Consume acknowledged clears before reading/editing labels. Only fixed-size
