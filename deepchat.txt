@@ -19,7 +19,7 @@ INDEPENDENT VERIFICATION
 - Evidence: Windows build/afx-d23-audit-red.log (late-cancel failure), afx-d23-audit-chooser-ui.log (stall), afx-d23-audit-final-ui.log (fixed), afx-d23-audit-final-tests.log, afx-d23-chooser-close-build.log. Linux build/afx-d23-audit-final-{build,tests}.log.
 - DeepSeek left six uncommitted Linux copies. Preserved them in local branch codex/d23-linux-preserved (ac4a873), then synced clean main to audited commits without reset/overwrite.
 - Sanitizers not rerun for this slice. Actual OS-button clicking/file selection, Linux desktop/WebKit, physical devices/listening and chooser concurrency sanitizer coverage remain unverified. No final targeted failure remains.
-PUBLICATION: owner is preparing replacement preview packages; final verified outcome will replace this line.
+PUBLICATION VERIFIED: replacement preview source 00906e1fe9dd; all four Windows/Linux remote asset hashes/sizes match the verified local packages, old assets removed, source and assignment pushed to main. Evidence: dist/afx-d23-release-20261204 and build/afx-d23-release-published.json. Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203 . Unrelated owner/research edits remain excluded.
 
 D2.4 TASK — ONE CONFLICT-RESOLUTION SLICE
 Allow a user importing ONE supported effect whose requested letter is occupied to explicitly select a free custom letter and confirm, using the existing native owner. No new backend, schema expansion or arbitrary worklet execution.

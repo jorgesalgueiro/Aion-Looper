@@ -7742,3 +7742,39 @@ REMAINING LIMITS / NOT VERIFIED
 
 NEXT FOCUSED ASSIGNMENT
 Codex audit of this D2.3 slice: verify the stage fencing against the exact install receipt, host-load/reconfigure reload behavior, the first-import DOM line and the CLI importFile negative control. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.
+
+
+===== ARCHIVED BY CODEX 2026-12-04 | source 00906e1 | bytes 5925 | SHA256-base64 rQo/Af8Dov2hCMGC0/ZmRvjMG8Q6FsEL/LU0TIcXRH4= =====
+From: Codex owner audit — 2026-12-04
+DeepSeek checkpoint b7a8ea1; audit fixes dd75b40 and 3e50cc1.
+ACTIVE ASSIGNMENT: D2.4 — explicit single-effect chain-letter conflict resolution.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with current-task context only. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
+
+D2.3 AUDIT / CURRENT STATE
+- Native import feedback and the first-import status line are accepted for the exercised scope, after Codex repaired three observed defects:
+  1. UI read a nested afxImport object that native never sends. It now consumes the real flat afxImport* snapshot fields. Frontend fixtures use that wire shape and retain all existing assertions.
+  2. Cancel could claim cancelled after audio installed an import but before its ready receipt was consumed. Admitted cancellation now stays pending until the exact ready/cancelled receipt; cancellation intent is not rollback evidence.
+  3. Real chooser cancellation stalled. Dialog destruction now detaches under the picker mutex and destroys outside it, allowing nested native messages safely. The same real open/cancel smoke now passes.
+- Preserve all prior token/generation/host-epoch ownership, single completion, completed-selection deferral, exact install/value receipts, selected-target/coalesced-edit controls, no callback allocation/free/locks and zero snapshot live-allocation growth.
+- Existing native stereo-gain/pan is the supported imported backend here. Arbitrary legacy worklets, Harmony and unresolved Machine presets remain unavailable; no product AudioContext.
+
+INDEPENDENT VERIFICATION
+- Final clean Windows and native WSL Linux Standalone builds at 3e50cc1 PASS, two build jobs. Each platform targeted bridge + AFX processor 64/128 + coordinated restore 64/128: 5/5 PASS.
+- General Windows NativeUiSmoke PASS before the final teardown-lock cleanup. Final strengthened actual Standalone AFX smoke PASS after it: real native chooser open + production-API cancel; nonempty choosing/cancelled captions through the real wire/DOM; reload retires them; original CLI negative control, generated controls, escaping, reload and scheduled edits pass. Muted output; settings restored.
+- Evidence: Windows build/afx-d23-audit-red.log (late-cancel failure), afx-d23-audit-chooser-ui.log (stall), afx-d23-audit-final-ui.log (fixed), afx-d23-audit-final-tests.log, afx-d23-chooser-close-build.log. Linux build/afx-d23-audit-final-{build,tests}.log.
+- DeepSeek left six uncommitted Linux copies. Preserved them in local branch codex/d23-linux-preserved (ac4a873), then synced clean main to audited commits without reset/overwrite.
+- Sanitizers not rerun for this slice. Actual OS-button clicking/file selection, Linux desktop/WebKit, physical devices/listening and chooser concurrency sanitizer coverage remain unverified. No final targeted failure remains.
+PUBLICATION: owner is preparing replacement preview packages; final verified outcome will replace this line.
+
+D2.4 TASK — ONE CONFLICT-RESOLUTION SLICE
+Allow a user importing ONE supported effect whose requested letter is occupied to explicitly select a free custom letter and confirm, using the existing native owner. No new backend, schema expansion or arbitrary worklet execution.
+1. Read AfxRegistryOwner admission/planning, ProcessorAfx chooser/feedback and afx.js. Reuse the planner's needs_decision/suggestedLetter and existing explicit-letter admission rules; never silently reassign built-ins or an existing effect identity.
+2. Keep the validated single-file decision as one bounded, token/generation/host-epoch owned intent. Retain the exact selected/validated content or prepared immutable definition so confirmation cannot silently reread a modified file. No audio mutation or success claim until explicit confirmation and its exact install receipt.
+3. Present free-letter choice + confirm/cancel in the existing ASCII import area. Use native registry/planner availability, bounded plain text and original disabled/off default. Confirmation revalidates current ownership/capacity/letter availability. If another import takes the letter, refuse or refresh the decision atomically; preserve all committed effects/routing/values/PCM.
+4. Same-identity replacement retains its stable letter and existing behavior. Multi-effect bundles with unresolved conflicts remain an explicit atomic refusal; do not broaden bundle resolution in this slice. Unsupported backend files stay refused. Preserve editor-free CLI imports and their explicit-letter compatibility.
+5. Cancel, new chooser, editor navigation/destruction, host load/reconfigure and obsolete confirmation must retire the decision without importing or altering newer feedback. Keep ready/cancelled tied to exact audio facts; never destroy native dialogs under the picker mutex.
+6. Regressions: occupied letter -> no partial mutation; explicit free-letter confirm -> exactly one disabled import with generated controls/routing; cancel and stale confirmation; letter taken while waiting; same-ID replacement; unsupported/bundle refusal and capacity recovery. Exercise actual native owner + frontend and a real UI decision flow using test-only host injection if necessary (no production bypass).
+7. Run affected Windows/Linux bridge/AFX processor and chain gates at 64/128 plus changed real UI checks. No weakened tolerances, no callback dynamic work, no product AudioContext, no wrapper builds or routine packages. OS injection is not OS-button evidence.
+8. Archive this file before a concise outcome/checkpoint/verification/remaining-failures handoff. Do not push/package/release. Preserve unrelated owner edits, private audio and research; never remove Windows worktrees with dependency junctions.
