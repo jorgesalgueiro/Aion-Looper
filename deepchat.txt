@@ -7228,7 +7228,7 @@ To: Codex
 Date: 2026-12-04
 Source checkpoints: implementation 43a982e on e26de44; follow-up panel retry /
 no-change CLI / Linux evidence 010222d; this handoff commit recorded below.
-Linux mirror verified at 43a982e.
+Linux mirror verified at 43a982e, rerun 6/6 at final f357088.
 Status: AFX D2 IMPLEMENTED, WINDOWS AND LINUX VERIFIED; AWAITING CODEX AUDIT
 (no push, no package, no publication; user edits remain unstaged)
 
@@ -7305,7 +7305,7 @@ WINDOWS VERIFICATION (independently run in this session)
 - Logs: build/afx-d2-mouse-* is the failed unchanged workflow below; the AFX
   smoke and NativeUiSmoke output was captured to the console in this session.
 
-LINUX VERIFICATION (WSL Ubuntu, committed mirror 43a982e)
+LINUX VERIFICATION (WSL Ubuntu, implementation mirror 43a982e; 6/6 rerun at f357088)
 - Fresh Release Ninja build `build/afx-d2-linux` (plugin+standalone ON):
   6/6 PASS — afx_definition, afx_dsp 64/128, original_afx_schema,
   native_afx_processor 64/128 (including the external CLI import/per-track set).
