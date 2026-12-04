@@ -74,6 +74,7 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
 AionProcessor::~AionProcessor(){
     // A late picker callback must observe a dead owner and touch nothing.
     afxPickerAlive->store(false,std::memory_order_release);
+    cancelAfxChooser(); // Retire the token/path and close any native dialog.
     afxChooser.reset();
     retainMessageOwnershipForDestruction();
     preparedGeneration.store(0,std::memory_order_release);
@@ -495,6 +496,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             // Retire any in-flight registry work before publishing the restored
             // intent; the joint chain restore waits for its audio acknowledgement.
             afxOwner.cancel();
+            // A host state load supersedes a picker intent opened before it; the
+            // message service retires the actual dialog and discards its path.
+            ++afxPickerRestoreEpoch;
             afxSettings=restoredAfx;
             afxRestorePending=true;afxRestoreSubmitted=false;afxRestoreFailed=false;
             arpSettings=restoredArps;arpRestorePending=true;

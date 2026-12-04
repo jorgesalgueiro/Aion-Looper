@@ -161,11 +161,33 @@ void AionProcessor::serviceAfx() {
     afxRestoreFailed = true;
 }
 void AionProcessor::serviceAfxPicker() {
+    // serviceAfx holds midiSettingsMutex, so the host-load epoch read here is
+    // coherent with setStateInformation. It can also be entered from a host
+    // prepare thread: only the message thread may destroy the dialog object.
     juce::String path;
     bool enabled = false;
     {
         std::lock_guard picker(afxPickerMutex);
+        if (afxChooserNeedsClose && juce::MessageManager::existsAndIsCurrentThread()) {
+            afxChooser.reset();
+            afxChooserNeedsClose = false;
+        }
+        // A host state load or a reconfigure supersedes an intent captured under
+        // the old authority. Retire it before consuming a selection, and never
+        // publish that abandoned selection's status.
+        const bool live = afxPickerOpen || !afxPickerPath.isEmpty();
+        if (live && (afxChooserGeneration != engine.generation() ||
+                     afxChooserRestoreEpoch != afxPickerRestoreEpoch)) {
+            retireAfxChooserLocked();
+            closeAfxChooserLocked();
+            afxPickerSeen = afxPickerSerial;
+            return;
+        }
         if (afxPickerSeen == afxPickerSerial) return;
+        // Keep a completed selection queued until the committed owner is idle:
+        // an install/value receipt or a host restore still owns the transaction,
+        // and consuming the path early would drop it as a transient busy refusal.
+        if (afxRestorePending || afxOwner.pending() || afxOwner.pendingValues()) return;
         afxPickerSeen = afxPickerSerial;
         path = afxPickerPath;
         enabled = afxPickerEnabled;
@@ -178,6 +200,82 @@ void AionProcessor::serviceAfxPicker() {
     else
         afxPickerMessage = juce::String(aion::toString(outcome.status).data(),
                                         static_cast<int>(aion::toString(outcome.status).size()));
+}
+void AionProcessor::retireAfxChooserLocked() noexcept {
+    // A new token makes every queued completion stale before the dialog is
+    // destroyed, so a late callback can never release a newer chooser's state.
+    if (!++afxChooserToken) ++afxChooserToken;
+    afxPickerOpen = false;
+    afxPickerPath.clear();
+    afxPickerEnabled = false;
+    ++afxPickerSerial; // Retire an unconsumed completed selection as well.
+}
+void AionProcessor::closeAfxChooserLocked() noexcept {
+    // Deleting the FileChooser aborts the native selection. The dialog is a UI
+    // object: a host prepare thread retires the intent and lets the message
+    // service close it on its next tick.
+    if (!afxChooser) {
+        afxChooserNeedsClose = false;
+        return;
+    }
+    if (juce::MessageManager::existsAndIsCurrentThread()) {
+        afxChooser.reset();
+        afxChooserNeedsClose = false;
+    } else {
+        afxChooserNeedsClose = true;
+    }
+}
+unsigned AionProcessor::beginAfxChooser(bool enabled) {
+    std::lock_guard picker(afxPickerMutex);
+    if (afxPickerOpen) return 0;
+    // Message-thread caller: a completion that was retired for a host thread can
+    // be closed here, and the new intent supersedes any unserviced selection.
+    if (afxChooserNeedsClose) {
+        afxChooser.reset();
+        afxChooserNeedsClose = false;
+    }
+    afxPickerPath.clear();
+    ++afxPickerSerial;
+    if (!++afxChooserToken) ++afxChooserToken;
+    afxPickerOpen = true;
+    afxPickerEnabled = enabled;
+    afxChooserGeneration = engine.generation();
+    afxChooserRestoreEpoch = afxPickerRestoreEpoch;
+    return afxChooserToken;
+}
+void AionProcessor::launchAfxChooser(unsigned token) {
+    const auto alive = afxPickerAlive;
+    afxChooser = std::make_unique<juce::FileChooser>(
+        "Import .afx effect", juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.afx;*.json");
+    afxChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                            [this, alive, token](const juce::FileChooser& chooser) {
+        if (!alive->load(std::memory_order_acquire)) return;
+        completeAfxChooser(token, chooser.getResult());
+    });
+}
+void AionProcessor::completeAfxChooser(unsigned token, const juce::File& selected) {
+    std::lock_guard picker(afxPickerMutex);
+    // An abandoned/superseded intent touches neither the committed registry nor a
+    // newer chooser's open state.
+    if (!token || token != afxChooserToken) return;
+    afxPickerOpen = false;
+    if (selected.getFullPathName().isEmpty() || !selected.existsAsFile()) return;
+    afxPickerPath = selected.getFullPathName();
+    ++afxPickerSerial;
+}
+void AionProcessor::cancelAfxChooser() {
+    std::lock_guard picker(afxPickerMutex);
+    if (!afxPickerOpen && afxPickerPath.isEmpty() && !afxChooser && !afxChooserNeedsClose) return;
+    retireAfxChooserLocked();
+    closeAfxChooserLocked();
+}
+unsigned AionProcessor::beginAfxChooserForTest(bool enabled) { return beginAfxChooser(enabled); }
+void AionProcessor::completeAfxChooserForTest(unsigned token, const juce::String& path) {
+    completeAfxChooser(token, juce::File(path));
+}
+bool AionProcessor::afxChooserOpenForTest() {
+    std::lock_guard picker(afxPickerMutex);
+    return afxPickerOpen;
 }
 bool AionProcessor::afxImportFile(const juce::String& path, char letter, bool enabled,
                                   aion::AfxImportOutcome& outcome) {
@@ -329,6 +427,9 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
         return true;
     }
     if (action == "cancel") {
+        // The UI cancel retires the picker with the registry transaction: an
+        // abandoned dialog may not import later or leave its busy state behind.
+        cancelAfxChooser();
         afxOwner.cancel();
         afxRestorePending = false;
         afxRestoreSubmitted = false;
@@ -397,34 +498,20 @@ bool AionProcessor::afxRequest(const juce::var& request, juce::DynamicObject& re
     if (action == "choose") {
         // Native ASCII-style chooser. Only the path crosses back to the message
         // service; no file text, parsing or allocation happens on audio.
-        {
-            std::lock_guard picker(afxPickerMutex);
-            if (afxPickerOpen) return fail("A .afx chooser is already open");
-            afxPickerOpen = true;
-            afxPickerPath.clear();
-            afxPickerEnabled = false; // Original imported effects start disabled/off.
-            if (object->hasProperty("enabled")) {
-                const auto value = request.getProperty("enabled", {});
-                if (!value.isBool()) {
-                    afxPickerOpen = false;
-                    return fail("Expected a boolean enabled flag");
-                }
-                afxPickerEnabled = static_cast<bool>(value);
-            }
+        bool enabled = false; // Original imported effects start disabled/off.
+        if (object->hasProperty("enabled")) {
+            const auto value = request.getProperty("enabled", {});
+            if (!value.isBool()) return fail("Expected a boolean enabled flag");
+            enabled = static_cast<bool>(value);
         }
-        const auto alive = afxPickerAlive;
-        afxChooser = std::make_unique<juce::FileChooser>(
-            "Import .afx effect", juce::File::getSpecialLocation(juce::File::userHomeDirectory), "*.afx;*.json");
-        afxChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                [this, alive](const juce::FileChooser& chooser) {
-            if (!alive->load(std::memory_order_acquire)) return;
-            const auto selected = chooser.getResult();
-            std::lock_guard picker(afxPickerMutex);
-            afxPickerOpen = false;
-            if (selected.getFullPathName().isEmpty() || !selected.existsAsFile()) return;
-            afxPickerPath = selected.getFullPathName();
-            ++afxPickerSerial;
-        });
+        const auto token = beginAfxChooser(enabled);
+        if (!token) return fail("A .afx chooser is already open");
+        try {
+            launchAfxChooser(token);
+        } catch (...) {
+            cancelAfxChooser(); // Never leave a half-owned open intent.
+            return fail("Could not open the .afx file chooser");
+        }
         result.setProperty("picker", true);
         return true;
     }

@@ -621,6 +621,177 @@ int main(int argc, char** argv) {
         check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.5f) < 1e-6f,
               "the fresh edit reaches the new audio callback");
     }
+    // D2.2: one asynchronous native picker intent. Its completion is valid only
+    // for the exact token captured when it opened; cancel, a newer chooser, a
+    // host state load and a reconfigure retire it without touching committed
+    // effects, routing, values or the audible owner.
+    {
+        const auto tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory);
+        const auto writeEffect = [&](const juce::String& tag, double gain) {
+            const auto file = tempRoot.getNonexistentChildFile(
+                "aion-afx-d22-" + tag + "-" + juce::Uuid().toString(), ".afx");
+            check(file.replaceWithText(juce::String(document("Gain", "E", gain, 0.0))),
+                  "D2.2 fixture document written");
+            return file;
+        };
+        const auto lateFile = writeEffect("late", 0.91);
+        const auto firstFile = writeEffect("first", 0.23);
+        const auto secondFile = writeEffect("second", 0.41);
+        const auto thirdFile = writeEffect("third", 0.52);
+        const auto gainNow = [&] {
+            return static_cast<double>(state["afx"][0]["tracks"][0]["values"]["gain"]);
+        };
+        const auto baselineCount = static_cast<int>(state["afxCount"]);
+        const auto baselineGain = gainNow();
+        const auto baselineMessage = state["afxPickerMessage"].toString();
+        const auto baselineAudio = p->inspectAfxAudioThread();
+        // A is cancelled, B owns the pending import, then A's valid completion
+        // arrives while B waits. A must change nothing; B must import once.
+        const auto tokenA = p->beginAfxChooserForTest(false);
+        check(tokenA != 0 && p->afxChooserOpenForTest(), "chooser A owns a pending import");
+        check(p->beginAfxChooserForTest(false) == 0, "a second chooser is refused while A is open");
+        check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "AFX cancel accepted");
+        check(!p->afxChooserOpenForTest(), "AFX cancel retires the open chooser");
+        const auto tokenB = p->beginAfxChooserForTest(false);
+        check(tokenB != 0 && tokenB != tokenA && p->afxChooserOpenForTest(),
+              "chooser B opens after A is cancelled");
+        p->completeAfxChooserForTest(tokenA, lateFile.getFullPathName());
+        check(p->afxChooserOpenForTest(), "A's late completion cannot release B's ownership");
+        check(p->beginAfxChooserForTest(false) == 0, "B still owns the pending import");
+        state = process();
+        check(static_cast<int>(state["afxCount"]) == baselineCount &&
+                  std::abs(gainNow() - baselineGain) < 1e-6,
+              "A's late valid file never imports or rewrites a value");
+        check(state["afxPickerMessage"].toString() == baselineMessage,
+              "A's late completion publishes no status");
+        check(p->inspectAfxAudioThread().effects[0].values == baselineAudio.effects[0].values,
+              "A's late completion leaves the audible owner unchanged");
+        p->completeAfxChooserForTest(tokenB, firstFile.getFullPathName());
+        check(!p->afxChooserOpenForTest(), "B's completion releases its own ownership");
+        settle([&] { return std::abs(gainNow() - 0.23) < 1e-6; }, "B imports exactly one effect");
+        check(state["afxPickerMessage"].toString() == "queued", "B publishes its accepted status");
+        check(!static_cast<bool>(state["afx"][0]["tracks"][0]["enabled"]),
+              "the chooser's original disabled default is honored");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.23f) < 1e-6f,
+              "B reaches the audible registry exactly once");
+        const auto* descriptors = state["afx"][0]["parameterList"].getArray();
+        check(descriptors != nullptr && descriptors->size() == 2 &&
+                  (*descriptors)[0]["name"].toString() == "gain" &&
+                  std::abs(static_cast<double>((*descriptors)[0]["max"]) - 2.0) < 1e-6,
+              "B's accepted descriptors drive the generated controls");
+        // OS Cancel completes with no file: ownership is released, nothing imports.
+        const auto tokenCancel = p->beginAfxChooserForTest(false);
+        p->completeAfxChooserForTest(tokenCancel, juce::String());
+        check(!p->afxChooserOpenForTest(), "an OS cancel releases the chooser");
+        state = process();
+        check(std::abs(gainNow() - 0.23) < 1e-6 && state["afxPickerMessage"].toString() == "queued",
+              "an OS cancel imports and publishes nothing");
+        // A completed-but-unserviced selection is superseded by the next chooser.
+        const auto tokenD = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenD, lateFile.getFullPathName());
+        const auto tokenE = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenE, secondFile.getFullPathName());
+        settle([&] { return std::abs(gainNow() - 0.41) < 1e-6; },
+               "a superseding chooser owns the only import");
+        check(!p->afxChooserOpenForTest(), "the superseding chooser completed");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.41f) < 1e-6f,
+              "a completed-but-unserviced earlier selection never imports");
+        // Cancelling a completed-but-unserviced selection retires it as well.
+        const auto tokenPark = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenPark, lateFile.getFullPathName());
+        check(request(R"({"operation":"afx","action":"cancel"})")["ok"],
+              "cancel of a completed selection accepted");
+        state = process();
+        check(std::abs(gainNow() - 0.41) < 1e-6 && state["afxPickerMessage"].toString() == "queued",
+              "a cancelled completed selection never imports or publishes status");
+        check(!p->afxChooserOpenForTest(), "a cancelled completed selection releases its ownership");
+        // A completed selection waits for an outstanding value receipt instead of
+        // being dropped as a transient busy refusal.
+        auto sendNow = [&](const juce::var& value) {
+            auto copy = value;
+            auto* object = copy.getDynamicObject();
+            object->setProperty("generation", static_cast<int>(state["generation"]));
+            object->setProperty("expiresAt", static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return p->request({copy});
+        };
+        const auto tokenWait = p->beginAfxChooserForTest(true);
+        auto waitingEdit = juce::JSON::parse(
+            R"({"operation":"afx","action":"set","id":"Gain","track":0,"values":{"gain":0.77,"pan":0.0}})");
+        check(sendNow(waitingEdit)["ok"] && p->afxValuesPending(),
+              "a value receipt owns the owner before the picker completion");
+        p->completeAfxChooserForTest(tokenWait, thirdFile.getFullPathName());
+        state = process();
+        check(state["afxPickerMessage"].toString() != "busy",
+              "a completed picker selection is not dropped as a transient busy refusal");
+        settle([&] { return std::abs(gainNow() - 0.52) < 1e-6; },
+               "the picker import follows the retired value receipt");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.52f) < 1e-6f,
+              "the deferred picker import reaches audio once the owner is idle");
+        // Read and parse refusals publish their exact reason without a mutation,
+        // and a fresh chooser recovers afterwards.
+        const auto emptyFile = tempRoot.getNonexistentChildFile(
+            "aion-afx-d22-empty-" + juce::Uuid().toString(), ".afx");
+        check(emptyFile.create(), "empty picker fixture created");
+        const auto tokenEmpty = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenEmpty, emptyFile.getFullPathName());
+        state = process();
+        check(state["afxPickerMessage"].toString() == "empty_document",
+              "a picker read refusal publishes its exact reason");
+        check(std::abs(gainNow() - 0.52) < 1e-6, "a picker read refusal leaves the committed effect");
+        const auto malformedFile = tempRoot.getNonexistentChildFile(
+            "aion-afx-d22-malformed-" + juce::Uuid().toString(), ".afx");
+        check(malformedFile.replaceWithText("{}"), "malformed picker fixture written");
+        const auto tokenMalformed = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenMalformed, malformedFile.getFullPathName());
+        state = process();
+        check(state["afxPickerMessage"].toString() == "invalid",
+              "a picker parse refusal publishes the shared admission status");
+        check(std::abs(gainNow() - 0.52) < 1e-6 &&
+                  std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.52f) < 1e-6f,
+              "a picker parse refusal leaves the committed and audible effect");
+        const auto tokenFresh = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenFresh, firstFile.getFullPathName());
+        settle([&] { return std::abs(gainNow() - 0.23) < 1e-6; },
+               "a fresh chooser recovers after a refusal");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.23f) < 1e-6f,
+              "the recovered chooser import reaches audio");
+        // A host state load retires an open chooser; its later completion cannot
+        // overwrite the restored registry or publish a stale status.
+        const auto tokenHost = p->beginAfxChooserForTest(true);
+        p->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        state = process();
+        check(!p->afxChooserOpenForTest(), "a host load retires the open chooser");
+        p->completeAfxChooserForTest(tokenHost, lateFile.getFullPathName());
+        settle([&] {
+            return static_cast<int>(state["afxCount"]) == 1 &&
+                   std::abs(gainNow() - 1.4) < 1e-6 &&
+                   !static_cast<bool>(state["afxRestorePending"]);
+        }, "a late selection cannot overwrite a restored host state");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 1.4f) < 1e-6f,
+              "the restored host state keeps the audible value");
+        check(state["afxPickerMessage"].toString() == "queued",
+              "the host-retired selection publishes no status");
+        // A reconfigure retires a completed-but-unserviced selection and its
+        // generation; a chooser opened afterwards imports normally.
+        const auto tokenGen = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenGen, lateFile.getFullPathName());
+        p->prepareToPlay(48000, block);
+        state = process();
+        check(!p->afxChooserOpenForTest(), "a reconfigure retires the pending chooser");
+        check(std::abs(gainNow() - 1.4) < 1e-6 &&
+                  std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 1.4f) < 1e-6f,
+              "a late picker selection cannot cross a reconfigure");
+        check(state["afxPickerMessage"].toString() == "queued",
+              "the reconfigure-retired selection publishes no status");
+        const auto tokenAfter = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenAfter, secondFile.getFullPathName());
+        settle([&] { return std::abs(gainNow() - 0.41) < 1e-6; },
+               "a chooser opened after a reconfigure imports");
+        check(std::abs(p->inspectAfxAudioThread().effects[0].values[0][0] - 0.41f) < 1e-6f,
+              "the post-reconfigure import reaches the new generation");
+        for (const auto& file : {lateFile, firstFile, secondFile, thirdFile, emptyFile, malformedFile})
+            check(file.deleteFile(), "D2.2 fixture removed");
+    }
     for (unsigned n = 0; n < 8; ++n) (void)snapshot();
     const auto liveBefore = liveAllocations.load();
     for (unsigned n = 0; n < 200; ++n) (void)snapshot();

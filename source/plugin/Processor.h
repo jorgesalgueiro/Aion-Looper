@@ -92,6 +92,13 @@ public:
     bool afxPending() const noexcept {return afxRestorePending||afxOwner.pending();}
     bool afxValuesPending() const noexcept {return afxOwner.pendingValues();}
     std::uint32_t afxLetterMask() const noexcept {return afxOwner.letterMask();}
+    // AFX D2.2 native picker ownership. Message thread only: cancellation retires
+    // the open dialog and any unconsumed selection without touching committed
+    // effects. The test hooks drive the same owner path without an OS dialog.
+    void cancelAfxChooser();
+    unsigned beginAfxChooserForTest(bool enabled);
+    void completeAfxChooserForTest(unsigned token, const juce::String& path);
+    bool afxChooserOpenForTest();
     juce::AudioProcessorValueTreeState parameters;
 private:
     friend struct AionDelayProcessorTestAccess; // Native test access only; no RPC or product control.
@@ -370,11 +377,26 @@ private:
     // `afxOwner.import`, so there is exactly one parse/prepare/admit/receipt path.
     void serviceAfxPicker();
     bool afxImportFile(const juce::String& path, char letter, bool enabled, aion::AfxImportOutcome& outcome);
+    // One asynchronous picker intent. `token` fences a late completion; the audio
+    // generation and host-restore epoch captured when it opened fence a selection
+    // that outlived a reconfigure or a host state load.
+    unsigned beginAfxChooser(bool enabled);
+    void launchAfxChooser(unsigned token);
+    void completeAfxChooser(unsigned token, const juce::File& selected);
+    void retireAfxChooserLocked() noexcept; // caller holds afxPickerMutex
+    void closeAfxChooserLocked() noexcept;  // dialog destruction, message thread only
     std::unique_ptr<juce::FileChooser> afxChooser;
     std::mutex afxPickerMutex;
     juce::String afxPickerPath;
     bool afxPickerEnabled=false,afxPickerOpen=false;
+    bool afxChooserNeedsClose=false;
     unsigned afxPickerSerial=0,afxPickerSeen=0;
+    unsigned afxChooserToken=0;
+    std::uint64_t afxChooserGeneration=0;
+    unsigned afxChooserRestoreEpoch=0;
+    // Host state load authority, guarded by midiSettingsMutex (the picker service
+    // and the host setter both run under it).
+    unsigned afxPickerRestoreEpoch=0;
     juce::String afxPickerMessage; // Last native picker/file-route outcome, never HTML.
     std::shared_ptr<std::atomic<bool>> afxPickerAlive=std::make_shared<std::atomic<bool>>(true);
     void afxSnapshot(juce::DynamicObject&);

@@ -23,6 +23,7 @@ private:
             owner.releaseStutter(); // Navigation must not depend on unload RPC/new-page bootstrap.
             owner.cancelExport();
             owner.cancelMidiLearn();
+            owner.cancelAfxChooser();
             const bool allowed=url.startsWith(getResourceProviderRoot()) || url == "about:blank";
            #if JUCE_WINDOWS
             if(allowed&&isShowing()&&!restoring)visibleDocument=url;
@@ -44,7 +45,7 @@ private:
                 if(wasHidden){restoring=true;if(blankLoaded)restoreDocument();}
             }else{
                 wasHidden=true;restoring=true;blankPending=true;blankLoaded=false;
-                owner.releaseStutter();owner.cancelExport();owner.cancelMidiLearn();
+                owner.releaseStutter();owner.cancelExport();owner.cancelMidiLearn();owner.cancelAfxChooser();
                 goToURL("about:blank");
             }
         }

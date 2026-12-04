@@ -75,5 +75,5 @@ AionWebEditor::AionWebEditor(AionProcessor& owner)
     addAndMakeVisible(browser); setResizable(true, true); setSize(1200, 800);
     browser.goToURL(juce::WebBrowserComponent::getResourceProviderRoot());
 }
-AionWebEditor::~AionWebEditor() {owner.releaseStutter();owner.cancelExport();owner.cancelMidiLearn();}
+AionWebEditor::~AionWebEditor() {owner.releaseStutter();owner.cancelExport();owner.cancelMidiLearn();owner.cancelAfxChooser();}
 void AionWebEditor::resized() { browser.setBounds(getLocalBounds()); }
