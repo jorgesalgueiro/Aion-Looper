@@ -19,6 +19,9 @@ let ws;
  const doc={name:'UI responsiveness fixture',code:'E',nativeBackend:'aion.afx.stereo-gain.v1',processorName:'AfxStereoGainProcessor',parameters:[{name:'gain',defaultValue:1,min:0,max:2,step:.01},{name:'pan',defaultValue:0,min:-1,max:1,step:.01}]};
  assert((await rpc({operation:'afx',action:'import',document:JSON.stringify(doc),generation:s.generation,expiresAt:Date.now()+4000})).ok);
  for(let n=0;n<100;++n){if((await rpc({operation:'snapshot'})).afxCount===1)break;await delay(50);}
+ assert((await rpc({operation:'signalChain',action:'set',track:0,order:'QCATFODBVKZGH',generation:s.generation,expiresAt:Date.now()+4000})).ok);
+ for(let n=0;n<100;++n){if(await evaluate(`!!document.getElementById('live-loop-0-harmony')`))break;await delay(50);}
+ assert(await evaluate(`document.getElementById('live-loop-0-harmony')?.disabled===true`),'unported Harmony stays disabled when retained in a chain');
  assert((await rpc({operation:'signalChain',action:'set',track:0,order:'QEC',generation:s.generation,expiresAt:Date.now()+4000})).ok);
  for(let n=0;n<100;++n){if(await evaluate(`document.querySelector('#loop-0 [aria-label="Loop FX Chain"]')?.value==='QEC'`))break;await delay(100);}
  await delay(200);

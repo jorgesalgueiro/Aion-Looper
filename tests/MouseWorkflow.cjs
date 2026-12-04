@@ -1069,9 +1069,21 @@ let socket;
     const mixerScreenshot=await call('Page.captureScreenshot',{format:'png'});require('node:fs').writeFileSync(require('node:path').resolve(__dirname,`../build/native-live-mixer-${process.argv[2]}.png`),Buffer.from(mixerScreenshot.data,'base64'));
     console.log('PASS: LIVE original loop strips, focused gain zero/max, mute/unmute, solo transfer/release, shared main state, real silence/recovery PCM and unchanged clip/history at '+process.argv[2]);
     const liveEffects=await evaluate(`Array.from(document.querySelectorAll('#live-loop-0 input')).map(e=>({id:e.id,disabled:e.disabled}))`);
-    for(const effect of ['reverse','eq','compressor','arpDelay'])assert.equal(liveEffects.find(e=>e.id==='live-loop-0-'+effect)?.disabled,false,'Connected LIVE '+effect+' control enabled');
-    const unported=liveEffects.filter(e=>!['reverse','eq','compressor','arpDelay'].some(name=>e.id==='live-loop-0-'+name));
-    assert(unported.length>0&&unported.every(e=>e.disabled),'All remaining unported effects stay disabled');
+    const connectedEffects=['reverse','eq','compressor','arpDelay','distortion','overdrive','fuzz','delay','reverb','dusk','zigZ','griz'];
+    for(const effect of connectedEffects)assert.equal(liveEffects.find(e=>e.id==='live-loop-0-'+effect)?.disabled,false,'Connected LIVE '+effect+' control enabled');
+    const unported=liveEffects.filter(e=>!connectedEffects.some(name=>e.id==='live-loop-0-'+name));
+    assert(unported.every(e=>e.disabled),'All remaining unported effects stay disabled');
+    // The old four-effect whitelist predates the native ports. Keep the
+    // disabled-effect guard non-vacuous by explicitly retaining unported H in
+    // this chain, then restore its original routing without editing the clip.
+    const beforeHarmonyGuard=await snapshot(),guardOrder=beforeHarmonyGuard.tracks[0].signalChain;
+    const guardRoute=order=>evaluate(`AionNative.request(${JSON.stringify({operation:'signalChain',action:'set',track:0,order,generation:beforeHarmonyGuard.generation,expiresAt:Date.now()+4000})})`);
+    assert((await guardRoute(guardOrder+'H')).ok);
+    await wait(s=>s.tracks[0].signalChain.includes('H'),'unported H retained in native routing');
+    for(let n=0;n<80&&!await evaluate(`!!document.getElementById('live-loop-0-harmony')`);++n)await delay(25);
+    assert(await evaluate(`document.getElementById('live-loop-0-harmony')?.disabled===true`),'Unported LIVE Harmony remains visibly disabled');
+    assert((await guardRoute(guardOrder)).ok);
+    await wait(s=>s.tracks[0].signalChain===guardOrder,'restore route after unavailable-control guard');
     const beforeLiveLabel=await snapshot();await click('#live-loop-0 .loop-controls span span');await delay(180);assert.equal((await snapshot()).lastRequestId,beforeLiveLabel.lastRequestId,'Nested effect label never toggles transport');
     await exactlyOne(()=>click('#live-loop-0 .loop-header'),'LIVE header stops');const liveStop=await state('stopped');assert.equal(liveStop.tracks[0].waveformId,liveTake.tracks[0].waveformId);assert.equal(liveStop.tracks[0].undoCount,liveTake.tracks[0].undoCount);
     await keyOne('keyDown');await keyOne('keyUp');await wait(s=>s.tracks[0].state==='playing'&&s.outputPeak>0.02,'Existing keyboard plays from LIVE');
