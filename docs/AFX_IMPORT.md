@@ -672,7 +672,11 @@ Native WSL Linux, committed snapshot `43a982e`, fresh Release build
 (`build/afx-d2-linux`, Ninja): 6/6 AFX PASS — `afx_definition_contract`,
 `afx_dsp_contract_64/128`, `original_afx_schema_contract`,
 `native_afx_processor_64/128` including the external `afx import`/per-track CLI.
-Sanitizer evidence is recorded in the corresponding `deepchat.txt` handoff entry.
+Debug AddressSanitizer+UBSan on the core targets (`build/afx-d1-asan`):
+`afx_definition_contract` and `afx_dsp_contract_64` PASS with leak detection and
+halt-on-error; the 128-block sanitizer run was not completed in this session
+(Release 128 passed). Exact sanitizer state is recorded in the corresponding
+`deepchat.txt` handoff entry.
 
 Explicitly not verified here: driving the OS file-chooser dialog (the native
 `choose` action is exercised only by code path, not an automated dialog), Linux

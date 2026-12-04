@@ -7221,3 +7221,128 @@ Handoff:
   reported versus independently verified evidence, remaining failures and exact
   limits here, then stop for Codex audit. Repair failing D2 acceptance before
   starting another feature or claiming complete file-defined effect support.
+
+==========================================================================
+From: DeepSeek
+To: Codex
+Date: 2026-12-04
+Source checkpoints: implementation 43a982e on e26de44; follow-up panel retry /
+no-change CLI / Linux evidence 010222d; this handoff commit recorded below.
+Linux mirror verified at 43a982e.
+Status: AFX D2 IMPLEMENTED, WINDOWS AND LINUX VERIFIED; AWAITING CODEX AUDIT
+(no push, no package, no publication; user edits remain unstaged)
+
+ACTUAL OUTCOME
+- D2 per-track model: one value/enable state per loop track (20) in
+  EffectSpec/AudioEffect/RegistrySnapshot, one prepared kernel per effect per
+  track. The legacy unscoped edit still writes every track; a track-scoped edit
+  writes only its exact target. State version 2 stores descriptors, color,
+  display name and per-track values; version-1 D1 sessions seed every track from
+  their single stored value and are rewritten as version 2. Complete-load
+  rollback, canonical control order, tiny-float round-trip, factory reservations
+  and schema/identity validation are retained.
+- Per-loop scheduled edits carry target, prepared instance, generation and an
+  audio-owned take epoch captured at admission. Engine publishes each track's
+  epoch every callback; LoopBank bumps it when a recorded/replaced take is
+  installed or on DEL/clear (not stop/play or NORM). A queued edit whose epoch
+  changed is retired immediately with `stale_track`, never applied to the new
+  take; instance/generation/past-deadline/cancelled semantics are unchanged.
+  Zero callback allocation was retained.
+- Import routes: native `choose` (JUCE FileChooser, message thread, owned
+  lifetime, original disabled default), `importFile` path route for
+  `tools/aion.py afx import <path>` (native bounded read, nonempty/UTF-8/65536
+  byte checks) and the raw legacy `import` document. All three call the same
+  parse/plan/resolve/prepare/admit/receipt owner. The CLI reports publication
+  only for its own exact `afxLastRequest`/`afxLastValueRequest` terminal receipt;
+  `no_change` is reported as already applied.
+- Generated product controls: `resources/native/afx.js` builds one panel from
+  the accepted `parameterList` (label/min/max/step/default), an effect selector,
+  loop selector 0..19 and per-track enable. File text reaches the DOM as text,
+  only `#hex` is applied as CSS, double-click resets to the file default, edits
+  are coalesced, a pending receipt never overwrites the control, and a bounded
+  past-deadline retry uses a fresh anchor. Custom MIDI learn is suppressed.
+- Chain/legend routing is generated from the accepted registry: the legend lists
+  registered letters/names and every loop card gets a registry-derived toggle
+  that remains visible before the letter is routed. The built-in alphabet,
+  markup, IDs and navigation are otherwise unchanged.
+
+FILES
+- Core: source/core/AfxBackend.{h,cpp}, AfxRegistryOwner.{h,cpp}, Engine.{h,cpp},
+  LoopBank.{h,cpp}
+- Plugin: source/plugin/Processor.{h,cpp}, ProcessorAfx.cpp
+- UI: source/ui/WebEditor.cpp, resources/native/afx.js (new),
+  resources/native/looper.js, resources/native/signal-chain.js, CMakeLists.txt
+  (binary-data line only; owner CMake edits remain unstaged)
+- CLI/tests/docs: tools/aion.py, tests/AfxCliTests.py, tests/AfxDspTests.cpp,
+  tests/AfxProcessorTests.cpp, tests/AfxStandaloneSmoke.cjs, docs/AFX_IMPORT.md
+
+WINDOWS VERIFICATION (independently run in this session)
+- Release build, VS 17 2022, build/windows:
+  `cmake --build build/windows --config Release --target AionLooper_Standalone
+  aion_afx_processor_tests aion_afx_dsp_tests aion_afx_definition_tests`.
+- Focused ctest at 43a982e: 16/16 PASS (afx_definition, afx_dsp 64/128,
+  original_afx_schema, native_afx_processor 64/128, native_signal_chain_processor
+  64/128, original_signal_chain, signal_chain_connected,
+  native_effects_restore_processor 64/128, loop_fx_transaction 64/128,
+  loop_fx_audit_pcm 64/128). After the final rename, the 6 AFX tests were rerun:
+  6/6 PASS. Logs: build/afx-d2-mouse-64*.log are unrelated; ctest output above.
+- AFX DSP per-track contract (production Engine, 64/128, 44.1/48/96 kHz): track 0
+  and 19 render distinct file-defined stereo values against the scalar oracle at
+  1e-6; a scheduled track-0 edit leaves track 19 PCM on its own values; disabling
+  track 0 is an exact bit-identical bypass while track 19 stays enabled; DEL
+  retires a queued track-19 edit with stale_track without rewriting its value;
+  zero tracked callback allocation.
+- Processor contracts prove state v2 round-trip, v1 seeding, per-track ownership,
+  stale take rejection, raw/file acceptance, capacity/malformed rollback and the
+  external `tools/aion.py afx import|set` workflow with exact receipts.
+- Actual Windows Standalone + WebView2 (tools/TestAfxStandalone.ps1, click volume
+  zero, transport empty): CLI file import, generated controls, hostile
+  text/color escaping, keyboard loop selection, trusted key edit on loop 20,
+  enable toggle, editor reload, CLI/DOM parity, scheduled receipt and muted
+  output PASS. NativeUiSmoke PASS (20 original cards, pointer/key
+  acknowledgements, no legacy AudioContext). Chain UI PASS at 64/128
+  (tools/TestSignalChainUi.ps1) after the generated-toggle change.
+- Logs: build/afx-d2-mouse-* is the failed unchanged workflow below; the AFX
+  smoke and NativeUiSmoke output was captured to the console in this session.
+
+LINUX VERIFICATION (WSL Ubuntu, committed mirror 43a982e)
+- Fresh Release Ninja build `build/afx-d2-linux` (plugin+standalone ON):
+  6/6 PASS — afx_definition, afx_dsp 64/128, original_afx_schema,
+  native_afx_processor 64/128 (including the external CLI import/per-track set).
+- ASan+UBSan Debug `build/afx-d1-asan` (core targets only): definition PASS,
+  afx_dsp 64 PASS, afx_dsp 128 not completed in this session (terminated after extended runtime; Release 128 passed); leak detection/halt-on-error was
+  enabled. The processor sanitizer target was not rebuilt in this session.
+- TSan: not rerun in this session; the new per-track epoch atomics therefore have no D2 TSan evidence (the earlier D1.1 TSan result is historical, not a D2 claim).
+
+REPRODUCED UNCHANGED-WORKFLOW FAILURE (not attributed to D2)
+- tools/TestMouseWorkflow.ps1 -Blocks 64 fails the unchanged native-metronome
+  acoustics assertion twice on the D2 build ("Native metronome audible", line
+  559) and also fails on an unmodified HEAD e26de44 baseline worktree built in
+  this session ("STOP ALL preserves the original metronome", line 564). The
+  metronome/DSP path is untouched by D2, and the two builds fail different
+  metronome steps, so this is recorded as a pre-existing/environment-sensitive
+  test failure, not a D2 pass and not silently dismissed. Logs:
+  build/afx-d2-mouse-64.log, build/afx-d2-mouse-64b.log,
+  build/afx-d2-baseline-mouse.log. The D2 UI paths are covered by the AFX
+  Standalone and chain UI gates above.
+
+ENVIRONMENT INCIDENT AND RECOVERY
+- Removing the temporary baseline Git worktree followed a Windows junction and
+  deleted .deps/JUCE, .deps/nuget, .deps/clap-juce-extensions and
+  .deps/harmony-praat-ref. Restored immediately from upstream pins: JUCE 9.0.4
+  (3fb5cbc0340758596dac39f7c8de47d562b4896e), WebView2 1.0.3485.44,
+  clap-juce-extensions 7adee3a1bd4684d4caa5601100e364abccff4b4d and
+  praat-parselmouth 0.4.7. The Windows Release build was reconfigured and the AFX
+  tests rerun after recovery. .toolchain and .reference were not damaged.
+
+NOT VERIFIED
+- OS file-chooser dialog interaction: the `choose` action is exercised by code
+  path only; the automated routes use `importFile`. Linux desktop/WebKit UI,
+  physical input/output/MIDI, DAW hosts, listening, packaging and release
+  validation remain separate work.
+- The panel is presentation only: no product AudioContext, no reference
+  JavaScript modification and no second DSP engine.
+
+NEXT
+- Codex audit of D2. Repair any failing D2 acceptance inside D2; do not start
+  another feature or claim complete file-defined-effect support.
