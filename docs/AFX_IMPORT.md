@@ -785,3 +785,92 @@ an automated dialog. Linux desktop/WebKit interaction, physical audio/MIDI,
 DAW hosts, listening and packaging were not revalidated here. The panel remains
 presentation only; no product `AudioContext` and no reference JavaScript was
 modified. The TSan ASLR workaround does not change the shipped binaries.
+
+## D2.2: native picker cancellation and lifetime ownership — 4 December 2026
+
+The `.afx` chooser is now one owned asynchronous intent instead of an open/closed
+flag plus a path. It adds no backend, DSP, schema or UI-markup change.
+
+### Ownership model
+
+`beginAfxChooser(enabled)` captures three authorities in the intent:
+
+- a non-zero **token**, bumped whenever an intent opens or retires;
+- the current **audio generation**;
+- the current **host-restore epoch**, incremented by an accepted
+  `setStateInformation`.
+
+The completion callback carries its token into `completeAfxChooser`. A completion
+whose token no longer matches returns before touching any state. The service
+consumes a published path only after re-checking the token-era generation and
+restore epoch, and only while the committed owner is idle. Cancellation and
+supersession bump the token and retire the path, so neither a queued completion
+nor an unconsumed selection can import later.
+
+### Boundaries
+
+- `afx cancel` retires the chooser with the registry transaction; an abandoned
+  dialog cannot import, publish status or leave its busy state behind.
+- Editor destruction, `pageAboutToLoad` and the Windows hide-to-`about:blank`
+  path call `cancelAfxChooser`, matching the WAV-export navigation lifetime.
+- A newer chooser supersedes a completed-but-unserviced earlier selection.
+- A host state load retires an open chooser and any unconsumed selection during
+  its next message service point; its late completion cannot overwrite the
+  restored registry.
+- An audio reconfigure retires the intent through its captured generation; a
+  chooser opened afterwards imports into the new generation normally.
+- Processor destruction sets the existing lifetime flag, retires the token/path
+  and then destroys the dialog.
+- A completed selection that arrives while an install/value receipt or a host
+  restore still owns the transaction now waits for that exact receipt instead of
+  being consumed and dropped as a transient `busy` refusal. The regression suite
+  exposed that ordering: the picker was serviced before the owner receipt and
+  the selected file was lost after a reconfigure or host load.
+- The native dialog is destroyed only on the message thread. A host prepare
+  thread retires the intent and leaves the dialog for the next message service
+  point; no chooser/filesystem work runs on the audio callback.
+
+### Regressions added
+
+`AfxProcessorTests` drives the production owner path through
+`beginAfxChooserForTest`/`completeAfxChooserForTest` (the same functions the real
+`FileChooser` callback uses; only the OS dialog is skipped):
+
+- open A, cancel, open B, deliver A's valid path while B waits: A never imports,
+  publishes no status, cannot release B, and B imports exactly once with its
+  descriptors, disabled default and audible values;
+- OS Cancel completes with no file and releases ownership without a mutation;
+- a completed-but-unserviced selection is superseded by the next chooser and by
+  `afx cancel`;
+- a completed selection waits for an outstanding value receipt and then imports;
+- empty-document and malformed-document refusals publish their exact status and
+  leave the committed and audible effect unchanged, followed by fresh recovery;
+- a host load and a reconfigure each retire an open/completed intent; a late
+  selection cannot overwrite the restored/previous effect or publish status;
+- after every refusal, ownership returns to zero and a new chooser imports.
+
+### D2.2 verification (this session)
+
+Windows Release, Visual Studio 17 2022 (`build/windows`):
+
+| Check | Result |
+|---|---|
+| focused ctest (`afx*`, `original_afx*`, `signal_chain*`, `effects_restore*`, `loop_fx_*`, `native_bridge_lifecycle`) | 35/35 PASS |
+| `aion_afx_processor_tests 64` / `128` (including every D2.2 chooser case) | PASS |
+| actual Windows Standalone + WebView2 `TestAfxStandalone.ps1 -IncludeNativeUi` (reload, generated controls, muted output) | PASS |
+| zero callback allocation, zero repeated-snapshot live-allocation growth | PASS |
+
+Linux WSL Ubuntu, committed mirror `353d9b9` (Release,
+`build/afx-d2-linux`): 7/7 PASS — `afx_definition_contract`,
+`afx_dsp_contract_64/128`, `original_afx_schema_contract`,
+`native_bridge_lifecycle`, `native_afx_processor_64/128`.
+
+### D2.2 explicit limits
+
+The real OS file dialog is not driven by automation; the injection exercises the
+same owner entry points the dialog callback uses, not the operating system's
+Cancel/OK buttons. Editor close/reload/navigation are wired to the same tested
+native cancellation method, but the dialog itself was not clicked in this
+session. Physical audio/MIDI, listening, packaging and non-Windows desktop UI
+remain separate checks. No product `AudioContext` was added and the committed
+registry/routing/value semantics are unchanged.

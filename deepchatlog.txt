@@ -7527,3 +7527,36 @@ NEXT
   start another feature. Preserve the measured UI responsiveness guards, exact
   audio receipts, no-leak/no-allocation invariants and the unavailable-control
   regressions. No source above should be pushed or packaged by DeepSeek.
+From: Codex owner audit
+Date: 2026-12-04
+Implementation checkpoint: d7411a1, auditing DeepSeek c347016/6a8ba1e/e16668d.
+ACTIVE ASSIGNMENT: D2.2 — native .afx chooser cancellation and lifetime ownership.
+
+HANDOFF RULE (owner instruction, 4 December 2026)
+Before EVERY update to this file, append its complete old contents to deepchatlog.txt, preserving all old bytes and any existing log. Then replace this file with only the context needed for the current task. Keep historical detail in the log; do not grow this file into a transcript. Label source/checkpoints, actual outcome, independently run versus reported checks, remaining failures and the active task. Do not edit the same files concurrently.
+
+CURRENT STATE / OWNER AUDIT
+- D2 imports the existing native stereo-gain/pan backend from .afx files and generates per-track controls/custom chain toggles. Arbitrary legacy worklets remain unsupported. Shared GUI/CLI/Engine ownership and stable built-in IDs remain mandatory; no product AudioContext.
+- DeepSeek repaired transient busy during host-state AFX restore and improved rejected-member diagnostics. Source review and current native regressions accept these changes.
+- Codex reproduced and fixed additional generated-control defects in d7411a1:
+  1. Selecting another loop/effect while an edit is pending could retain the previous ON state or newly created default values and copy them into the next edit. Selection/new panels now render their own committed controls immediately.
+  2. A stale_take/stale_track rejection could send a same-track coalesced gesture against a new take. Terminal lifecycle outcomes now retire invalid coalesced work (stale track/identity, cancellation, generation or same-target external supersession); independent-target edits still proceed and fresh gestures recover.
+- Regression source: tests/AfxFrontendTests.cjs, invoked by tests/BridgeTests.cjs. Product change: resources/native/afx.js. No DSP, schema or acceptance-tolerance changes.
+
+INDEPENDENT CODEX VERIFICATION at d7411a1
+- Windows Release Standalone/AFX targets built; focused CTest 5/5 PASS: afx_dsp_contract_64/128, native_afx_processor_64/128, native_bridge_lifecycle. Includes restore-busy, zero callback allocations and zero snapshot live-allocation growth.
+- Actual Windows NativeUiSmoke + Standalone AFX import/generated-controls/escaping/reload/scheduled-edit smoke PASS, output muted; settings restored.
+- Linux clean mirror: Standalone + AFX processor build PASS; bridge + native AFX processor 64/128 CTest 3/3 PASS.
+- Existing real UI responsiveness guard PASS at 64/128: snapshots 77.44/70.30ms mean; unchanged-chain moves 0.
+- Evidence: build/afx-d21-owner-{build,tests,ui}.log, build/afx-d21-owner-perf-{64,128}.json; Linux build/afx-d21-owner-{build,tests}.log.
+- DeepSeek REPORTED ASan+UBSan 128 and TSan 64/128 PASS (TSan needs setarch --addr-no-randomize in this WSL). Codex inspected the passing log tails/error markers; these long sanitizer runs were NOT independently rerun. Historical logs/checkpoint details are archived.
+- Physical audio/MIDI/listening, actual OS picker interaction and Linux desktop/WebKit remain unverified. No push/package/release in this audit. Preserve unrelated owner edits and private/research files.
+
+D2.2 TASK — ONE SLICE, NO NEW BACKEND
+Audit and harden the native chooser as an asynchronous owned intent, using the production import path.
+1. Read source/plugin/ProcessorAfx.cpp serviceAfxPicker/choose/cancel, Processor.{h,cpp}, native WebEditor destruction/navigation and the existing WAV-picker lifetime pattern. Current AFX chooser guards processor lifetime; verify document, cancellation, replacement and generation ownership explicitly.
+2. An abandoned chooser must not later import a valid file, publish stale status, release a newer chooser's busy state or overwrite a host load. Cover afx cancel, editor close/reload/navigation, superseding chooser, host restore/reconfigure and processor destruction. Preserve successful GUI import and editor-free CLI importFile. Define each cancellation boundary before implementation; do not cancel already committed native effects.
+3. Add deterministic production-owner regressions with test-only completion injection if needed: open A, invalidate it, open B, deliver A's valid path while B waits. Assert no obsolete registry/routing/value/PCM/status mutation and B remains owned. Deliver B, verify exactly one correct import and generated controls. Also cover OS Cancel, completed-but-unserviced selections, read/validation refusal and fresh recovery. Do not replace real import/Engine code with mocks.
+4. Keep chooser/filesystem work and destruction off audio; bounded native publication, stable IDs, exact install/value receipts and current UI latency/session fencing must remain. No callback allocations/free/locks, new AudioContext, schema expansion, Harmony or Machine-preset work.
+5. Run affected Windows/Linux bridge/AFX processor tests at 64/128 and actual muted Windows AFX Standalone smoke. Run only newly affected additional gates; no routine wrapper builds or packages, no weakening tests. Exercise real OS picker interaction if available and report its precise scope; injection is not OS-dialog evidence.
+6. Deliver actual fixes and tests or explicit evidence that a suspected path is already safe. Archive this file before replacing it with a concise outcome/checkpoint/verification/remaining-failures handoff for Codex. Do not push or publish; owner handles release. Never remove Windows worktrees with dependency junctions.
