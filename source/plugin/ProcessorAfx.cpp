@@ -421,7 +421,9 @@ void AionProcessor::cancelAfxChooser(bool userCancel) {
     if (userCancel) {
         // A pending chooser/import becomes cancelled; an already terminal caption
         // belongs to a completed import and is not rewritten by this gesture.
-        if (afxImport.stage == AfxImportStage::choosing || afxImport.stage == AfxImportStage::queued)
+        // A queued install may already be audible with an unread ready receipt.
+        // Its exact terminal fact, rather than cancellation intent, owns feedback.
+        if (afxImport.stage == AfxImportStage::choosing)
             publishAfxImportLocked(AfxImportStage::cancelled, afxImport.generation,
                                    afxImport.request, "cancelled", afxImport.effect, afxImport.letter);
     } else {

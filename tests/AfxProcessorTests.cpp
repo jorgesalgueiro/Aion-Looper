@@ -1011,14 +1011,35 @@ int main(int argc, char** argv) {
         check(stage() == "queued", "the pre-cancel import is queued");
         check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "explicit AFX cancel accepted");
         state = snapshot();
-        check(stage() == "cancelled" && requestNow() == userRequest,
-              "an explicit cancel names the cancelled import request");
+        check(stage() == "queued" && requestNow() == userRequest,
+              "cancellation intent waits for its own exact terminal receipt");
         const auto serialCancelled = serial();
         state = process();
-        check(stage() == "cancelled" && serial() == serialCancelled,
-              "the cancelled receipt leaves the terminal caption unchanged");
+        check(stage() == "cancelled" && serial() > serialCancelled && requestNow() == userRequest,
+              "the exact cancelled receipt publishes the terminal caption");
         check(std::abs(gainNow() - committedBeforeCancel) < 1e-6,
               "a cancelled import leaves the committed effect");
+        // Audio can install before the message owner consumes its receipt. A
+        // later cancel must report that audible fact, not fabricate cancellation.
+        const auto appliedFile = writeDoc("applied", "Gain", "E", 0.68);
+        const auto tokenApplied = p->beginAfxChooserForTest(true);
+        p->completeAfxChooserForTest(tokenApplied, appliedFile.getFullPathName());
+        state = snapshot();
+        const auto appliedRequest = requestNow();
+        check(stage() == "queued", "applied-before-cancel fixture is admitted");
+        audio.clear();
+        const unsigned beforeApplied = operations;
+        watching = true;
+        p->processBlock(audio, midi); // Deliberately leave its receipt unread.
+        watching = false;
+        check(operations == beforeApplied, "zero callback allocation in unread import fixture");
+        check(p->inspectAfxAudioThread().effects[0].values[0][0] == 0.68f,
+              "the import is audible before cancel reaches the message owner");
+        check(request(R"({"operation":"afx","action":"cancel"})")["ok"], "late cancel accepted");
+        state = snapshot();
+        check(stage() == "ready" && requestNow() == appliedRequest &&
+                  std::abs(gainNow() - 0.68) < 1e-6,
+              "late cancel reports the exact ready receipt for an already installed import");
         // The documented storage bound is a refusal with its native reason, not a
         // partial registry or a ready claim.
         int expectedCount = static_cast<int>(state["afxCount"]);

@@ -225,7 +225,15 @@
         const importText = value => typeof value === 'string'
             ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 160) : '';
         function importFeedbackCaption() {
-            const feedback = current()?.afxImport;
+            // These are the native snapshot's public wire fields. Do not rely
+            // on a fixture-only nested object that the bridge never publishes.
+            const snapshot = current();
+            const feedback = snapshot && {
+                serial: snapshot.afxImportSerial, stage: snapshot.afxImportStage,
+                generation: snapshot.afxImportGeneration, request: snapshot.afxImportRequest,
+                reason: snapshot.afxImportReason, effect: snapshot.afxImportEffect,
+                letter: snapshot.afxImportLetter
+            };
             if (!feedback || !Number.isSafeInteger(feedback.serial)) return '';
             const stage = String(feedback.stage || '');
             // A pending stage from another audio generation is obsolete: the

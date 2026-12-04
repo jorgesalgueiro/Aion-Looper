@@ -55,6 +55,20 @@ let socket;
  assert((await rpc({operation:'setParameter',id:'metronomeEnabled',value:0})).ok);
  assert((await rpc({operation:'setParameter',id:'metronomeVolume',value:0})).ok);
  assert.equal(cli('status').generation,initial.generation,'WebView and external CLI share the production processor');
+ // Exercise a NONEMPTY feedback stage through the real native snapshot and
+ // polling bridge. A fixture-only object or an always-empty line cannot pass.
+ const choose=await rpc({operation:'afx',action:'choose',enabled:false,generation:initial.generation});
+ assert(choose.ok&&choose.picker,'native chooser opens');
+ try {
+  await untilDom(async()=>await evaluate(`document.getElementById('native-afx-import').textContent==='CHOOSING .AFX FILE...'`),
+   'real native choosing stage reaches the import line');
+ } finally { assert((await rpc({operation:'afx',action:'cancel'})).ok); }
+ await untilDom(async()=>await evaluate(`document.getElementById('native-afx-import').textContent==='IMPORT CANCELLED'`),
+  'real native cancellation reaches the import line');
+ // Navigation retires feedback before the independent CLI negative control.
+ await call('Page.reload');
+ await untilDom(async()=>await evaluate(`!!document.getElementById('native-afx-import')&&document.getElementById('native-afx-import').textContent===''`),
+  'reload retires native import feedback');
  // File route through the CLI: the path is the only payload, the native message
  // thread performs the bounded read and validation. Hostile presentation text is
  // data: it must appear as text and never as markup or executable CSS.

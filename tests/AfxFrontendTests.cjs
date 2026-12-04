@@ -63,8 +63,10 @@ const harness=(overrides={},sharedState=null)=>{
   select.events.get('change')();};
  const receipt=(id,result)=>{state.afxPendingValue=false;state.afxLastValueRequest=id;
   state.afxValueStatus=result;ui.update();};
+ const feedback=value=>{for(const [key,entry] of Object.entries(value))
+  state['afxImport'+key[0].toUpperCase()+key.slice(1)]=entry;};
  return {root,bundle,button,inputEl,find,walk,effect,state,document,calls,errors,pagehide,ui,tick,gain,status,importLine,edit,selectTrack,
-  receipt,close:()=>pagehide.forEach(listener=>listener())};
+  feedback,receipt,close:()=>pagehide.forEach(listener=>listener())};
 };
 module.exports=async()=>{
  // Changing the target while another loop owns a receipt must render the new
@@ -303,8 +305,8 @@ module.exports=async()=>{
  {
   const h=harness();
   h.state.afx=[]; // No accepted registry yet: there is no generated module.
-  h.state.afxImport={serial:2,stage:'refused',generation:3,request:0,
-   reason:'plan_rejected;capacity',effect:'',letter:''};
+  h.feedback({serial:2,stage:'refused',generation:3,request:0,
+   reason:'plan_rejected;capacity',effect:'',letter:''});
   h.ui.update();
   const line=h.importLine();
   assert.ok(line,'the import status line exists in the existing FX-bundle area');
@@ -316,14 +318,14 @@ module.exports=async()=>{
  {
   const h=harness();
   h.state.afx=[];
-  h.state.afxImport={serial:3,stage:'queued',generation:3,request:12,
-   reason:'queued',effect:'Gain',letter:''};
+  h.feedback({serial:3,stage:'queued',generation:3,request:12,
+   reason:'queued',effect:'Gain',letter:''});
   h.ui.update();
   assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain',
    'admission renders as pending, never as an applied import');
   h.state.afx=[h.effect];
-  h.state.afxImport={serial:4,stage:'ready',generation:3,request:12,
-   reason:'ready',effect:'Gain',letter:'E'};
+  h.feedback({serial:4,stage:'ready',generation:3,request:12,
+   reason:'ready',effect:'Gain',letter:'E'});
   h.ui.update();
   assert.equal(h.importLine().textContent,'IMPORTED Gain (E)');
   assert.ok(h.find('native-afx-module'),'the ready caption coexists with the generated panel');
@@ -332,11 +334,11 @@ module.exports=async()=>{
  {
   const h=harness();
   h.state.afx=[];
-  h.state.afxImport={serial:5,stage:'choosing',generation:3,request:0,reason:'',effect:'',letter:''};
+  h.feedback({serial:5,stage:'choosing',generation:3,request:0,reason:'',effect:'',letter:''});
   h.ui.update();
   assert.equal(h.importLine().textContent,'CHOOSING .AFX FILE...');
-  h.state.afxImport={serial:6,stage:'cancelled',generation:3,request:0,
-   reason:'cancelled',effect:'',letter:''};
+  h.feedback({serial:6,stage:'cancelled',generation:3,request:0,
+   reason:'cancelled',effect:'',letter:''});
   h.ui.update();
   assert.equal(h.importLine().textContent,'IMPORT CANCELLED');
  }
@@ -344,8 +346,8 @@ module.exports=async()=>{
  {
   const h=harness();
   h.state.afx=[];
-  h.state.afxImport={serial:7,stage:'queued',generation:3,request:9,
-   reason:'queued',effect:'Gain',letter:''};
+  h.feedback({serial:7,stage:'queued',generation:3,request:9,
+   reason:'queued',effect:'Gain',letter:''});
   h.state.generation=4;
   h.ui.update();
   assert.equal(h.importLine().textContent,'','an old-generation pending import is hidden');
@@ -357,8 +359,8 @@ module.exports=async()=>{
   const h=harness();
   h.state.afx=[];
   const hostile='<img src=x onerror=alert(1)> ▲ 音 \u0000\u001f '+ 'A'.repeat(400);
-  h.state.afxImport={serial:8,stage:'refused',generation:3,request:0,
-   reason:hostile,effect:'<script>alert(2)</script>',letter:'<b>'};
+  h.feedback({serial:8,stage:'refused',generation:3,request:0,
+   reason:hostile,effect:'<script>alert(2)</script>',letter:'<b>'});
   h.ui.update();
   const line=h.importLine(),text=line.textContent;
   assert.ok(text.startsWith('IMPORT REFUSED: <img src=x onerror=alert(1)>'));
@@ -375,17 +377,17 @@ module.exports=async()=>{
  {
   const h=harness();
   h.state.afx=[];
-  h.state.afxImport={serial:9,stage:'queued',generation:3,request:4,
-   reason:'queued',effect:'Gain',letter:''};
+  h.feedback({serial:9,stage:'queued',generation:3,request:4,
+   reason:'queued',effect:'Gain',letter:''});
   h.ui.update();
   assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain');
   h.close();
-  h.state.afxImport={serial:10,stage:'ready',generation:3,request:4,
-   reason:'ready',effect:'Gain',letter:'E'};
+  h.feedback({serial:10,stage:'ready',generation:3,request:4,
+   reason:'ready',effect:'Gain',letter:'E'});
   h.ui.update();
   assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain',
    'a late result cannot revive a closed document');
-  h.state.afxImport={serial:11,stage:'none',generation:0,request:0,reason:'',effect:'',letter:''};
+  h.feedback({serial:11,stage:'none',generation:0,request:0,reason:'',effect:'',letter:''});
   h.ui.update();
   assert.equal(h.importLine().textContent,'IMPORT QUEUED: Gain','a closed document ignores retirement too');
  }
