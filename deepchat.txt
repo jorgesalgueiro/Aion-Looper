@@ -19,8 +19,8 @@ INDEPENDENT VERIFICATION
 - Evidence: build/afx-d25-audit-{red,release-build,release-tests,ui,release-ui,final-ui,painted-ui,stable-ui}.log; final stable-ui is PASS, earlier failures are not. Linux mirror build/afx-d25-audit-release-{build,tests}.log.
 - Preserved Linux-only commits through 8869abd on codex/d25-linux-preserved, then recreated clean main from the audited Windows history without reset or lost commits.
 - Remaining limits: no OS-button clicking/file selection, Linux desktop/WebKit, physical devices/listening, DAW or new sanitizer evidence. Connected GUI-edited nonzero PCM is the next explicit gate; metadata/UI passes alone do not prove that whole workflow.
-OWNER PUBLICATION SCOPE: The current user request is "audit, fix bugs, push and release, and give new assignment". This authorizes Codex to publish the audited D2.5 checkpoint (87562be/dac29f5) now. The no-push/package/release restriction below applies ONLY to DeepSeek's future D2.6 assignment, not this Codex owner publication. D2.6 is not implemented or being released here.
-PUBLICATION: owner is preparing replacement D2.5 preview packages; final verified outcome will replace this line.
+OWNER PUBLICATION SCOPE: The user authorized Codex's audited D2.5 push/release. The no-push/package/release restriction below is ONLY for DeepSeek's future D2.6 assignment, not this owner publication. D2.6 is not implemented or released here.
+PUBLICATION VERIFIED: D2.5 source cfbe1bbdb95c; all four remote Windows/Linux asset hashes/sizes match the verified local packages, old assets removed, source and assignment pushed to main. Evidence: dist/afx-d25-release-20261204 and build/afx-d25-release-published.json. Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203 . Unrelated owner/research edits remain excluded.
 
 D2.6 TASK FOR DEEPSEEK — ONE EXISTING-FEATURE ACCEPTANCE SLICE
 Prove and repair, if needed, actual imported-effect DSP through the real GUI/CLI/audio ownership path, using the existing native stereo-gain backend and hardware-free production processor/editor host.
