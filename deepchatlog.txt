@@ -7619,3 +7619,35 @@ NEXT
   completed-selection deferral and message-thread dialog destruction, plus the
   previously measured UI responsiveness, exact audio receipts and no-leak/
   no-allocation guards.
+
+===== ARCHIVED BY CODEX 2026-12-04 | source e7d34d3 | bytes 5191 | SHA256-base64 j/P2IgDmfNgtEQMCzSfMeQRyT173srSTuH0nwl60BII= =====
+From: Codex owner audit — 2026-12-04
+Audited DeepSeek 353d9b9/370e4d1; product fixes b43deb4.
+ACTIVE ASSIGNMENT: D2.3 — exact file-import outcome feedback.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with only current-task context. Keep it compact; history is in the log. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
+
+D2.2 AUDIT / CURRENT STATE
+- Accepted for the exercised native-owner scope: chooser token + audio generation + host-restore epoch, stale completion rejection, completed selections waiting for exact pending owner receipts, and editor lifecycle cancellation. Arbitrary worklet DSP is still unsupported; the native stereo-gain/pan backend is the only supported imported backend here.
+- Codex reproduced a cancellation-ordering defect: request service consumed a completed selection before afx cancel. b43deb4 retires the picker after envelope/session validation and before ordinary service. The regression uses an empty selected file so an obsolete read/status cannot hide behind an unchanged queued caption.
+- Also made completion one-shot (duplicate valid paths or a late path after OS Cancel cannot import), and acquired message-manager ownership before processor teardown touches chooser lifetime/dialogs.
+- Preserve the prior UI fixes: 70–77ms local snapshot means, zero unchanged-control moves, correct selected-target controls, terminal coalesced-edit fencing, exact audio receipts and no snapshot leaks/callback allocations. No DSP, schema, tolerance or original UI markup changes in this audit.
+
+INDEPENDENT VERIFICATION
+- Clean Windows and native WSL Linux Standalone builds at b43deb4 PASS, two build jobs.
+- Each platform: targeted bridge + AFX processor 64/128 + coordinated restore 64/128, 5/5 PASS. Windows red-before-fix cancellation regression recorded in build/afx-d22-audit-red.log.
+- Actual clean Windows EXE NativeUiSmoke and Standalone AFX import/generated-controls/escaping/reload/scheduled-edit smoke PASS, muted output; original settings restored.
+- Windows logs: build/afx-d22-audit-{release-build,release-tests,release-ui,restore-build}.log. Linux mirror build/afx-d22-audit-{release-build,release-tests,restore-build}.log.
+- DeepSeek reported earlier D2.1 ASan+UBSan and ASLR-workaround TSan core 64/128 passes. Codex previously inspected logs; not rerun here, and these predate chooser changes.
+- Remaining limits: actual OS chooser buttons/click-through, Linux desktop/WebKit, physical devices/listening and chooser sanitizer/concurrency evidence are not established. No failing final targeted gate.
+PUBLICATION: owner is preparing replacement Windows/Linux preview packages; final verified outcome will replace this line.
+
+D2.3 TASK — IMPORT OUTCOME FEEDBACK, ONE SLICE
+Make successful and failed native file imports understandable in the existing ASCII workflow, including when no imported panel exists yet.
+1. Read ProcessorAfx.cpp serviceAfxPicker/snapshot, AfxRegistryOwner receipts and resources/native/afx.js. Native afxPickerMessage is exposed, but the presentation currently does not consume it; a queued install is not terminal success.
+2. Publish bounded, sequence-owned GUI import progress and exact terminal evidence. Distinguish choosing/cancelled, queued, ready and refusal with useful native reason. A ready caption must match the import's own install request/generation, never a later/older unrelated receipt. Busy deferral remains pending; host load/cancel/reload/supersession cannot revive obsolete feedback. Preserve committed effects on refusal and successful editor-free CLI importFile.
+3. Render feedback with textContent in the existing chain/import area, including first-import errors before any generated panel exists. Keep file labels/errors as bounded text, with no HTML/CSS interpolation or private full-path logging. Retain the original disabled/off GUI-import default. Do not add a new backend, arbitrary worklet execution, MIDI target, or letter-conflict resolver in this slice.
+4. Production-owner tests: invalid/empty/unsupported/capacity refusal, queued is not success, exact ready/rejected install receipts, busy deferral, cancellation and old-A/new-B feedback fencing. Frontend tests: visible first-import failure, successful recovery, hostile/Unicode error text and late-document suppression. Use the existing test-only chooser hooks; do not introduce a production bypass RPC.
+5. Run affected Windows/Linux bridge/AFX processor regressions at 64/128, actual muted Windows AFX Standalone smoke and changed interaction gates. No weakened tolerances, no callback allocations/free/locks, no product AudioContext. OS dialog automation remains a separate explicit check; injected paths are not OS-button evidence.
+6. Archive this file before writing a concise outcome/checkpoint/verification/remaining-failures handoff for Codex. Do not push/package/release. Preserve unrelated owner edits, private audio and research; do not remove Windows worktrees with dependency junctions.

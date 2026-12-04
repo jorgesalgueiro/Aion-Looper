@@ -18,7 +18,7 @@ INDEPENDENT VERIFICATION
 - Windows logs: build/afx-d22-audit-{release-build,release-tests,release-ui,restore-build}.log. Linux mirror build/afx-d22-audit-{release-build,release-tests,restore-build}.log.
 - DeepSeek reported earlier D2.1 ASan+UBSan and ASLR-workaround TSan core 64/128 passes. Codex previously inspected logs; not rerun here, and these predate chooser changes.
 - Remaining limits: actual OS chooser buttons/click-through, Linux desktop/WebKit, physical devices/listening and chooser sanitizer/concurrency evidence are not established. No failing final targeted gate.
-PUBLICATION: owner is preparing replacement Windows/Linux preview packages; final verified outcome will replace this line.
+PUBLICATION VERIFIED: Windows/Linux preview replaced at source e7d34d31682d; all four remote asset SHA256 values/sizes match the independently verified local packages, and old downloads are removed. Source and assignment pushed to main. Evidence: dist/afx-d22-release-20261204, build/afx-d22-release-published.json. Release: https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261203 . Unrelated owner/research edits remain excluded and unstaged.
 
 D2.3 TASK — IMPORT OUTCOME FEEDBACK, ONE SLICE
 Make successful and failed native file imports understandable in the existing ASCII workflow, including when no imported panel exists yet.
