@@ -69,7 +69,8 @@ static void floatExportRegression(int block) {
         check(send(R"({"operation":"loop","action":"record","track":0})")["ok"],"float export record");
         for(int n=0;n<12;++n)tick();
         check(send(R"({"operation":"loop","action":"finish","track":0})")["ok"],"float export finish");
-        for(unsigned n=0;n<1000;++n){const auto state=tick();if(state["tracks"][0]["state"].toString()=="playing")return;
+        for(unsigned n=0;n<1000;++n){const auto state=tick();if(static_cast<int>(state["tracks"][0]["length"])>0&&
+            (state["tracks"][0]["state"].toString()=="playing"||state["tracks"][0]["state"].toString()=="stopped"))return;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));}
         check(false,"float export clip commits");
     };
