@@ -683,3 +683,105 @@ Explicitly not verified here: driving the OS file-chooser dialog (the native
 desktop UI/WebKit, physical devices, DAW hosts, listening and packaging. The
 panel is presentation only; no product `AudioContext` and no reference
 JavaScript was modified.
+
+## D2.1: import/edit failure atomicity and lifecycle — 4 December 2026
+
+D2.1 audits the existing D2 workflow; it adds no backend, feature, preset merge,
+MIDI learn or Harmony work. The starting checkpoint was published source
+`5176717`. Two product defects were found and repaired, and the remaining
+covered behavior is now pinned by regressions that did not exist before.
+
+### Host load vs a pending value receipt (fixed)
+
+A scheduled value/toggle edit owns its exact audio receipt until the callback
+retires it. `setStateInformation` cancels in-flight work and publishes the
+restored registry, but its first service point can run before that callback.
+`AfxRegistryOwner::replaceAll` then correctly reported `busy`, and the processor
+treated that transient owner state as a failed restore and silently dropped the
+host state. The new regression reproduced it exactly before the repair
+(`FAIL: a pending value receipt is not a failed registry restore`). `serviceAfx`
+now treats `busy` as "retry on the next service point" and keeps the validated
+intent pending; `queued` still marks the submission, `noChange` completes, and
+`invalid`/`unsupported` remain terminal failures. Registry, routing, per-track
+values and audio stay consistent while it waits.
+
+### Exact capacity refusal
+
+A rejected registration plan now appends each rejected member's reasons to the
+stable `plan_rejected` machine detail. A full registry therefore reports
+`plan_rejected;capacity` (with the effect identity) instead of a bare verdict.
+The outcome is unchanged: nothing is admitted and no partial registry is
+published.
+
+### Regressions added
+
+Production `Engine` PCM (`AfxDspTests`, 64/128 blocks):
+- a failed replacement of the working identity (out-of-domain declared schema)
+  leaves its values, letter, instance, routing and one clip of exact rendered
+  samples unchanged;
+- a prepared replacement cancelled before its callback reports `cancelled`,
+  never enters the audible registry, and leaves one clip bit-identical;
+- filling the registry to `effectCapacity` leaves the routed effect and its PCM
+  untouched; a ninth document is refused with `plan_rejected;capacity`.
+
+Shared product operation (`AfxProcessorTests`, 64/128 samples):
+- failed replacement, cancelled install and full-registry refusal leave the
+  committed registry, revision, per-track values, routing mask and audio owner
+  unchanged; a later normal edit still commits;
+- a host load that arrives while a scheduled edit still owns its receipt stays
+  pending, then restores (the reproduced defect above);
+- a reconfigure retires an unserviced scheduled edit with `stale_generation`
+  without rewriting the committed or audible value, and the new generation
+  accepts a fresh edit.
+
+Generated control (real `resources/native/afx.js`, no product change needed):
+- a generation change settles the pending edit without an RPC and is never
+  revived; the next edit targets the new generation;
+- `stale_track` is terminal (no retry), returns the control to the committed
+  value and stays visible;
+- a later external receipt supersedes an unread id without replaying it;
+- pagehide/reload sends no coalesced edit and ignores late receipts; a reload
+  renders the committed value and sends nothing;
+- a busy owner retries at most twice and remains visible without being reported
+  as a transport failure;
+- a coalesced edit keeps its own loop target; a newer value replaces an older
+  rejected retry; focused controls are not overwritten; hostile/Unicode
+  name/label/color text stays text and is never applied as CSS.
+
+### D2.1 verification (this session)
+
+Windows Release, Visual Studio 17 2022 (`build/windows`):
+
+| Check | Result |
+|---|---|
+| focused ctest (`afx*`, `original_afx*`, `original_signal_chain`, `loop_fx_*`, `native_afx_processor_*`, `native_signal_chain_processor_*`, `native_effects_restore_processor_*`, `native_bridge_lifecycle`) | 35/35 PASS |
+| `aion_afx_dsp_tests 64` / `128` (including the new replacement/cancel/capacity PCM cases) | PASS |
+| `aion_afx_processor_tests 64` / `128` (including the restore-busy and `stale_generation` cases) | PASS |
+| actual Windows Standalone + WebView2 `TestAfxStandalone.ps1 -IncludeNativeUi` (muted output) | PASS |
+| zero callback allocation, zero repeated-snapshot live-allocation growth | PASS |
+
+Linux WSL Ubuntu, committed mirror `c347016` (Release, `build/afx-d2-linux`):
+7/7 PASS — `afx_definition_contract`, `afx_dsp_contract_64/128`,
+`original_afx_schema_contract`, `native_bridge_lifecycle` (the expanded frontend
+suite), `native_afx_processor_64/128`.
+
+Linux ASan+UBSan Debug (`build/afx-d1-asan`, `detect_leaks=1`,
+`halt_on_error=1`): `afx_definition_contract` PASS; `afx_dsp_contract_64` PASS
+(7m28s wall); `afx_dsp_contract_128` PASS (23m23s wall, 418,852 KiB peak RSS).
+No AddressSanitizer, LeakSanitizer, UBSan or runtime-error marker appears in
+these logs. This closes the outstanding D2 core sanitizer gate at 128 samples.
+
+Linux TSan Debug (`build/afx-d1-tsan`): the default run refuses to start in this
+WSL environment with `FATAL: ThreadSanitizer: unexpected memory mapping` (the
+ASLR entropy parameter is not readable here), so the gate was run with
+`setarch --addr-no-randomize`. `afx_dsp_contract_64` and `afx_dsp_contract_128`
+both PASS with no race warning (the 128-block run took about 38 minutes under
+TSan). This is an environment workaround, not a product change.
+
+### D2.1 explicit limits
+
+Driving the OS file-chooser dialog is still exercised only by code path, not by
+an automated dialog. Linux desktop/WebKit interaction, physical audio/MIDI,
+DAW hosts, listening and packaging were not revalidated here. The panel remains
+presentation only; no product `AudioContext` and no reference JavaScript was
+modified. The TSan ASLR workaround does not change the shipped binaries.

@@ -74,6 +74,21 @@ module.exports=async()=>{
   assert.equal(h.calls.length,6,'retry budget is bounded, including asynchronous rejections');
   assert.equal(h.errors.length,1,'a terminal rejection remains visible instead of reporting success');
  }
+ // An explicit asynchronous busy outcome retries exactly twice, then remains
+ // visible without being reported as a terminal transport failure.
+ {
+  const h=harness();
+  h.ui.update();
+  h.edit(0.5);await h.tick();
+  h.receipt(1,'transaction_pending');await h.tick();
+  assert.equal(h.calls.length,2,'a busy owner retries the same edit');
+  h.receipt(2,'transaction_pending');await h.tick();
+  assert.equal(h.calls.length,3,'the busy retry budget is two retries');
+  h.receipt(3,'transaction_pending');await h.tick();
+  assert.equal(h.calls.length,3,'the busy retry budget is bounded');
+  assert.equal(h.errors.length,0,'an explicit busy outcome is not a transport failure');
+  assert.match(h.status(),/TRANSACTION_PENDING/);
+ }
  // A host reconfigure retires the outstanding edit without an RPC; the old
  // generation is never revived and the next edit targets the new generation.
  {
