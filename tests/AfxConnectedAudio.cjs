@@ -1,27 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// D2.6 WIP / BLOCKED connected imported-effect acceptance fixture.
-//
-// This fixture drives the real production AionProcessor/editor: two clips are
-// captured through the real record path, a supported .afx is imported through
-// the real picker hook, an occupied built-in letter is resolved with real
-// pointer/key input, the file-defined letter is routed with the generated
-// per-loop checkboxes, and the generated enable/gain/pan controls plus one
-// scheduled CLI edit are exercised with exact request/generation/applied-frame
-// receipts. The host copies the actual rendered stereo output into a fixed
-// preallocated buffer (off-audio file work only).
-//
-// BLOCKED at the rendered-source oracle: this test host's capture path does not
-// preserve the known applied input. A constant 0.20/0.10 stereo input is stored
-// in the clip as a DC-blocked step (0.199/0.0995 decaying to ~0 within about
-// 1000 samples; see the WAV export evidence in the D2.6 handoff). Sine playback
-// is likewise not sample-repeatable between fresh playbacks (~2e-5 difference)
-// and does not match the generated source exactly. Therefore a 1e-6 per-sample
-// connected oracle cannot be established through this fixture until that
-// capture/AC-coupling path is characterized (or an exact rendered-input
-// reference is provided). The gain-window residual test did match at ~3.5e-11
-// for one settled window, but a full gain/pan/rapid/scheduled PCM gate is not
-// claimed. Native AFX DSP/processor/chain/restore gates remain the accepted
-// product evidence for the same backend; see docs/AFX_IMPORT.md (D2.6).
+// D2.6 WIP: the connected PCM gate is NOT accepted.
+// The production static recorder folds a 20 ms tail into the head and removes
+// DC before publishing an immutable clip. Its PCM16 export therefore cannot be
+// compared directly with a transparent constant input, nor can a quantized WAV
+// establish a 1e-6 float reference. Codex reproduced all 96,000 stereo PCM16
+// frames of the reported DC-step artifact exactly from that intended pipeline.
+// Keep the full gain/pan/rapid/scheduled gate under repair: replace the invalid
+// constant/fitted source assumption with an independently conditioned or exact
+// immutable float reference, without loosening the existing PCM assertions.
 const assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -234,6 +220,10 @@ function readCapture() {
     assert.equal(meta.serial, readCapture.serial, 'rendered-output evidence belongs to this capture');
     assert.equal(meta.blockSize, block, 'capture used the requested block size');
     assert.equal(meta.truncated, false, 'capture was not truncated');
+    assert.equal(meta.discontinuous, false, 'capture uses one continuous native clock generation');
+    assert.equal(meta.generation, readCapture.generation, 'capture and receipts use the same native generation');
+    assert.equal(meta.sampleRate, sampleRate);
+    assert.equal(meta.channels, 2);
     assert(meta.wrote && meta.frames > 0, 'capture file written');
     const buffer = fs.readFileSync(captureBin);
     assert.equal(buffer.length, meta.frames * 2 * 4, 'exact stereo float32 capture size');
@@ -415,8 +405,8 @@ function readCapture() {
     const routed = await snapshot();
     assert(routed.tracks[0].signalChain.includes(letter) && routed.tracks[1].signalChain.includes(letter), 'both chains name the file-defined letter');
     assert.equal(routed.afx.find(e => e.id === 'ConnectedGain').tracks[1].enabled, false, 'routing did not enable the second track');
-    const unchangedIdentity = s => {
-        for (const id of [0, 1]) {
+    const unchangedIdentity = (s, ids = [0, 1]) => {
+        for (const id of ids) {
             assert.equal(s.tracks[id].length, 384000, 'clip length unchanged by effect controls');
             assert.equal(s.tracks[id].waveformId, beforeControls.tracks[id].waveformId, 'clip identity unchanged by effect controls');
             assert.equal(s.tracks[id].undoCount, beforeControls.tracks[id].undoCount, 'history unchanged by effect controls');
@@ -486,18 +476,23 @@ function readCapture() {
     };
     const startCapture = async label => {
         const captureSerial = ++captureCounter;
-        for (const name of ['output-capture.json', 'output-capture.bin', 'output-capture-started', 'output-capture-stop']) {
-            try { fs.unlinkSync(path.join(runDir, name)); } catch {}
-        }
         readCapture.serial = captureSerial;
-        seenRequest = (await snapshot()).afxLastValueRequest;
+        const owner = await snapshot();
+        readCapture.generation = owner.generation;
+        seenRequest = owner.afxLastValueRequest;
         activeCapture = label;
         receiptsByCapture[label] = [];
         await evaluate(`window.__afxWireCapture=${JSON.stringify(label)}`);
         fs.writeFileSync(path.join(runDir, 'output-capture-start'), String(captureSerial), 'utf8');
         let started;
         for (let n = 0; n < 300 && !started; ++n) {
-            try { started = fs.readFileSync(path.join(runDir, 'output-capture-started'), 'utf8').trim().split(/\s+/).map(Number); } catch {}
+            let rejected;
+            try { rejected = JSON.parse(fs.readFileSync(path.join(runDir, 'output-capture-rejected.json'), 'utf8')); } catch {}
+            assert(rejected?.serial !== captureSerial, 'capture request refused: ' + JSON.stringify(rejected));
+            try {
+                const candidate = fs.readFileSync(path.join(runDir, 'output-capture-started'), 'utf8').trim().split(/\s+/).map(Number);
+                if (candidate[1] === captureSerial) started = candidate;
+            } catch {}
             if (!started) await wait(20);
         }
         assert(started && started[1] === captureSerial, 'the audio thread started the ' + label + ' rendered-output capture');
@@ -544,7 +539,7 @@ function readCapture() {
         let deviation = 0;
         for (let n = 0; n < 4096 && n < data.meta.frames; ++n) deviation = Math.max(deviation, Math.abs(data.samples[n * 2] - level));
         assert(deviation <= 1e-6, label + ': the known stereo source renders a stable constant: ' + deviation);
-        assert(Math.abs(level) > 1e-4, label + ': the capture path AC-couples the known constant source; its settled residue is too small to serve as a rendered reference');
+        assert(Math.abs(level) > 1e-4, label + ': the conditioned clip residue is too small for this invalid constant-source oracle; see the D2.6 continuation');
         return level;
     };
     const kernelState = (enabled, gain, pan) => ({
@@ -781,7 +776,7 @@ function readCapture() {
     const afterClear = await snapshot();
     assert.equal(afterClear.afxCount, countBefore, 'clearing an unrelated loop keeps the registry');
     assert(afterClear.afx.find(e => e.id === 'ConnectedGain').tracks[0].enabled, 'the enabled track keeps its effect after DEL');
-    unchangedIdentity(afterClear);
+    unchangedIdentity(afterClear, [0]);
     const savedState = afterClear;
     await call('Page.reload');
     await wait(500);
@@ -804,8 +799,8 @@ function readCapture() {
     const replacementEffect = replaced.afx.find(e => e.id === 'ConnectedGain');
     assert.equal(replacementEffect.letter, letter, 'same-identity replacement keeps its stable letter');
     assert.equal(replacementEffect.tracks[0].enabled, false, 'replacement starts disabled');
-    assert.equal(replacementEffect.tracks[0].values.gain, 1.2, 'replacement file default committed');
-    unchangedIdentity(replaced);
+    assert.equal(replacementEffect.tracks[0].values.gain, f32(1.2), 'replacement file default committed at native float precision');
+    unchangedIdentity(replaced, [0]);
     assert.deepEqual(pageErrors, [], 'no page exceptions during the connected flow');
     console.log(`PASS connected imported-effect DSP at ${block}: two real clips, picker decision, generated controls, routed ${letter}, ` +
         `${editsA.length} exact receipts (${wireA.length} GUI + 1 CLI), ${captureFrames} stereo frames, rendered-source error ${maximum}, ` +

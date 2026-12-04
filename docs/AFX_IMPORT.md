@@ -1381,75 +1381,55 @@ WebView held-action decision ownership flows pass at both block sizes. The audit
 does not add OS-button clicking/file selection, Linux desktop, physical device
 or sanitizer evidence. Product checkpoint: `87562be`.
 
-## D2.6: connected imported-effect PCM acceptance (Windows test-host investigation) — 4 December 2026
+## D2.6: connected imported-effect PCM gate remains open - 4 December 2026
 
-Scope: prove actual imported-effect DSP through the real GUI/CLI/audio ownership
-path, using the existing native stereo-gain backend and the hardware-free
-production processor/editor host, with real recorded clips, the real picker
-hook, a real generated panel, per-loop routing, exact request/generation/
-applied-frame receipts and a 1e-6 rendered-PCM oracle.
+Codex audit of source checkpoint `34036bb`. This slice is test infrastructure,
+not accepted product DSP or a completed connected PCM gate.
 
-### What was exercised
+The reported constant-input artifact is explained by the production static
+recorder: it folds up to 20 ms of recorded tail into the clip head, then subtracts
+the clip mean. WAV export subsequently quantizes to PCM16. An independent model
+of those operations matches EVERY sample code in both channels of the reported
+96,000-frame, 48 kHz `d26clip.wav` (zero differing codes). This is intended capture
+conditioning, not evidence of an AC-coupling/high-pass defect. Keep it unchanged.
+A raw generator formula, fitted settled residue or PCM16 export cannot establish
+the required 1e-6 immutable-float rendered-output reference.
 
-	ests/MouseWorkflowHost.cpp gained a test-host-only, preallocated rendered-
-output evidence facility: the audio thread copies the real stereo output into a
-fixed buffer (no allocation/free/lock on audio) and the message thread writes a
-float32 evidence file. It also gained an opt-in --dc-input source (two distinct
-constant stereo channels) for a phase-free known input; the default sine
-fixture is unchanged. This is test-host code only; no product source, timing,
-schema or DSP change was made.
+### Audit fixes and independent verification
 
-	ests/AfxConnectedAudio.cjs + 	ools/TestAfxConnectedAudio.ps1 drive the real
-production processor/editor: record two clips, import a supported single-effect
-file through the existing picker hook, resolve the occupied built-in Q letter
-with real key/pointer input, route the accepted file letter with the generated
-per-loop registry checkboxes, use the generated enable/gain/pan controls, hold a
-rapid slider invoke while the checkbox off/on gestures run, send one scheduled
-CLI edit through the real mailbox, and check cancel/refusal/DEL/reload/replacement
-lifecycle. Requests are observed passively at the bridge; no product bypass RPC
-was added.
+- The test-host recorder now retains one capture owner from admission until file
+  publication finishes. Busy starts cannot reset flags, relabel or overwrite
+  pending/active/unpublished evidence. Admission rejects malformed serials.
+- Evidence uses the processor callback's beginFrame and generation, rather than
+  the host synthetic-input counter. Clock/generation discontinuities are explicit;
+  partial capacity correctly accounts for copied frames. Audio storage is fixed
+  before callbacks and performs bounded copies without allocation/free/locks.
+- `rendered_output_capture_contract` exercises busy/reuse/stop/capacity, native
+  clock epochs/gaps, 1,000 concurrent publications and an independent exact-byte
+  static-conditioning WAV comparison at 64/128, with callback allocation checks.
+  Windows Release passed. Platform follow-up is recorded in `deepchat.txt`.
+- Windows host rebuilt. The connected 64 run reached gain edits and matched its
+  narrow residue window at 3.48e-11, then FAILED the pan source-magnitude assertion.
+  This narrow fitted window is diagnostic only; the full gate remains failed.
+- The client now rejects discontinuous/wrong-generation capture, waits for its own
+  serial, and checks only surviving track identities after DEL/replacement.
 
-### Verified observations (this session)
+DeepSeek previously reported focused Windows/Linux 34/34 passes; this audit does
+not re-label that report as independently repeated evidence. Logs for this audit
+are `build/afx-d26-audit-{build,tests,connected-64,mouse}.log`.
 
-- Windows Release, Visual Studio 17 2022: the host builds; the focused AFX/
-  chain/effects-restore/loop-FX ctest selection passes **34/34**. Native WSL
-  Linux (clean mirror, uild/afx-d2-linux): the same focused selection passes
-  **34/34**. Rebuilding ion_afx_processor_tests from current HEAD was required;
-  the stale pre-rebuild binary failed the D2.5 token-only-cancel case.
-- The generated-control gain path was compared against the rendered source in
-  one settled window and matched at **3.5e-11** (limit 1e-6), with six exact
-  receipts (enable, two gain-drag requests, rapid off/on coalescing, one CLI
-  admitted frame). This is connected-path evidence for that window, not the
-  full gate.
+### Latest continuation (full instructions in deepchat.txt)
 
-### Blocking observation (fixture, not yet attributed to product DSP)
+Replace the invalid constant/fitted source assumption with an independently
+conditioned or exact immutable float reference, retaining 1e-6 stereo output
+checks, exact native receipts and real GUI/CLI paths at 64/128. No production
+AudioContext, product filtering change, tolerance relaxation or fitted-output
+substitute. The existing 500 ms other-track check references an undefined
+`period` and cannot span the eight-second clip; replace it with meaningful
+nonzero exact bypass evidence. A queued zero-offset edit may terminate with
+`past_deadline`; check its own terminal receipt and unchanged committed values
+instead of assuming queued means applied. Preserve all lifecycle cases.
 
-The test-host capture path does not store the known applied input:
-
-- a constant 0.20 / 0.10 stereo input is exported from the committed clip as a
-  DC-blocked step: 0.19897 / 0.09949 at sample 0, decaying through
-  0.178/0.089 at sample 100 to about zero by sample 1000, then a small settled
-  residue (WAV export evidence, 96,000 stereo frames);
-- sine playback is not sample-repeatable between fresh playbacks: two dry
-  captures best-align at an integer offset with a remaining ~2.2e-5 maximum
-  difference, and neither equals the generated sine formula at 1e-6;
-- consequently the period/fractional-phase rendered-source oracle cannot be
-  closed for a full gain/pan/rapid/CLI window. The DC-residual gain window above
-  was measurable, but its settled residue is too small to be a robust source
-  (the pan window dropped below the reliable threshold).
-
-The instrumented VU/storage code was not changed. This is an explicit open
-failure of the connected PCM gate, not a claimed pass and not evidence against
-the native kernel contract.
-
-### Required next step
-
-Characterize (or remove) the capture-side AC coupling/record-start response, or
-provide an exact rendered-input reference from the audio owner, then re-run the
-same fixture for gain, pan, rapid gesture and scheduled CLI PCM at 64/128 with
-the unchanged 1e-6 contract. The existing native fx_dsp_contract_*,
-
-ative_afx_processor_*, chain and restore gates remain the accepted product
-evidence for this backend. No OS-button clicking/file selection, Linux desktop/
-WebKit, physical device/listening, DAW or sanitizer evidence is added. No push,
-package or release was performed for this assignment.
+No full 128 connected pass, OS picker button, Linux desktop/WebKit, physical
+listening/device or sanitizer result is claimed. No push/package/release in this
+audit. Native AFX kernel/processor/chain evidence remains separately scoped.

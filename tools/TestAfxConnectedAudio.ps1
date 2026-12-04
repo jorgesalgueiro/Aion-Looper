@@ -28,7 +28,7 @@ try{
             $env:AION_MOUSE_TEST_RUN=[guid]::NewGuid().ToString('N')
             $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $repo "build/afx-connected-audio-profile-$block-$($env:AION_MOUSE_TEST_RUN)"
             $runDir=Join-Path $repo "build/windows/Release/wav-export-$block"
-            foreach($name in 'afx-decision-command.json','afx-decision-ack','output-capture-start','output-capture-stop','output-capture-started','output-capture.json','output-capture.bin','pause-audio','resume-audio','audio-paused','reconfigure','reconfigure-ack','pause-after-finalizing'){
+            foreach($name in 'afx-decision-command.json','afx-decision-ack','output-capture-start','output-capture-stop','output-capture-started','output-capture-rejected.json','output-capture.json','output-capture.bin','pause-audio','resume-audio','audio-paused','reconfigure','reconfigure-ack','pause-after-finalizing'){
                 Remove-Item (Join-Path $runDir $name) -Force -ErrorAction SilentlyContinue
             }
             $preview=Start-Process -FilePath $hostPath -ArgumentList "$block --afx-decision --dc-input --steady-start" -WindowStyle Hidden -PassThru

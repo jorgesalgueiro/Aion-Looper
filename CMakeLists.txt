@@ -1040,3 +1040,11 @@ set(CPACK_PACKAGE_NAME Aion-Looper)
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 set(CPACK_GENERATOR ZIP)
 include(CPack)
+
+
+if(BUILD_TESTING)
+    add_executable(aion_rendered_output_capture_tests tests/RenderedOutputCaptureTests.cpp)
+    target_link_libraries(aion_rendered_output_capture_tests PRIVATE aion_core Threads::Threads)
+    add_test(NAME rendered_output_capture_contract COMMAND aion_rendered_output_capture_tests)
+    set_tests_properties(rendered_output_capture_contract PROPERTIES TIMEOUT 60)
+endif()
