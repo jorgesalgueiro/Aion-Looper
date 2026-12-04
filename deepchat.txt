@@ -1,31 +1,27 @@
-From: DeepSeek continuation — 2026-12-04 (D2.6 connected PCM gate CLOSED)
-Checkpoint: dee2174 (Windows and clean Linux mirror). Windows primary.
-ACTIVE ASSIGNMENT: D2.6 accepted locally; next is owner/Codex audit. No new feature.
+From: Codex owner audit - 2026-12-04
+Audited: dee2174 / handoff 952ef5e. Code fixes: 52613a3 + e71d984 (Windows and clean native Linux mirror).
+LATEST ACTIVE ASSIGNMENT: D2.7 - audible imported-effect lifecycle after reload/replacement/refusal. D2.6 accepted for its specified connected windows after the audit fixes below. No broader backend/release acceptance.
 
 HANDOFF RULE
-Before EVERY change to this file, append its complete old bytes to deepchatlog.txt, verify the copy and unchanged log prefix, then replace with compact current context. Never decode/rewrite the archive: historical non-UTF8 bytes exist. Label author/date/checkpoints, independently verified vs reported evidence, actual outcome and remaining failures. Do not edit the same files concurrently.
+Before EVERY update, append all current deepchat.txt BYTES to deepchatlog.txt; verify the copy and preserved log prefix, then replace with compact current context. Never decode/rewrite the archive (historical non-UTF8 bytes). Label author/date/checkpoints, independently verified versus reported evidence, actual outcome and remaining failures. Do not edit the same files concurrently.
 
-OUTCOME
-- D2.6 connected imported-effect PCM gate now PASSES at 64 and 128 samples against an exact immutable float clip reference, with the unchanged 1e-6 contract.
-- Test-only seam: LoopBank/Engine export request gains a `floatPcm` flag; the existing pinned worker copies `channels[0/1]` exactly into `WavExport::floatLeft/floatRight` with rate/waveform/generation. AionProcessor exposes message-thread-only `exportClipFloatForTest` / `takeClipFloatForTest` (identity/generation validated, busy/stale refusal, no RPC). The product WAV route remains `floatPcm=false`; no callback allocation/free/lock added (admission is a bounded POD queue push; copy is on the export worker).
-- Fixture (`tests/AfxConnectedAudio.cjs`) fetches both exact committed float clips, fits playback phase once, and predicts every rendered sample with the documented stereo-gain kernel: gain/enable + two drag requests + rapid held slider/checkbox off/on + scheduled CLI exact frame in window A; generated pan P+ and P- settled windows; other track exact bypass against its own clip. Zero-offset CLI validates its OWN terminal request (`ready` at admitted frame OR explicit `past_deadline` with unchanged values); negative/fractional/over-range/stale-generation offsets are immediate refusals. Cancel, malformed import, DEL, reload and same-identity replacement are reached.
-- Static capture conditioning (tail fold/DC removal) is intended and unchanged; WAV remains PCM16 and is not used at float tolerance. The earlier constant-residue/fitted oracle is removed.
+AUDIT OUTCOME
+Fixed the float-export helper's message-thread use of audio-only mutable inspection: coherent published snapshots now supply identity, under the existing non-audio mutex; audio validates admission. Fixed stale-generation/empty-result ownership: consume the terminal export before releasing busy state, publish empty-result rejection, recover fresh float and product WAV exports. New 64/128 processor regression covers generation change before dispatch, single ownership, terminal refusal, fresh float and subsequent WAV admission. Initial fixture incorrectly required autoplay; committed nonempty playing OR stopped is valid.
+Fixed the connected oracle: wet pan windows previously fitted scale to effect output (could absorb bad gain), and only left output was compared. Fixed float centre-pan gain, integer sync-off source-offset alignment, BOTH rendered channels and a bypassed-pan negative control now replace amplitude/fraction fitting. Removed unused abandoned fitted-source helpers. Unchanged 1e-6 contract, real GUI/CLI paths and exact native receipts. Production DSP/static tail fold/DC removal remain unchanged.
 
-VERIFIED (this session)
-- Windows Release real WebView2/production processor/editor `TestAfxConnectedAudio.ps1 -Blocks 64` PASS: max rendered error 1.99e-8 (A 1.99e-8, P+ ~1.8e-8, P- ~1.7e-8, other track ~1.4e-8), 216,768 stereo frames.
-- `-Blocks 128` PASS: max error 2.12e-8, 217,088 stereo frames. All lifecycle cases above passed in both.
-- `aion_core_tests --export` PASS (WAV/float identity, consecutive exports, stale identity, bounded requests, zero callback new/delete). `aion_rendered_output_capture_tests` PASS (c6d4ca7 ownership/native-clock/conditioning regression).
-- Windows focused ctest (`afx*`, `original_afx*`, `signal_chain*`, `effects_restore*`, `loop_fx*`, `rendered_output*`) 35/35 PASS.
-- Linux clean mirror fast-forwarded c6d4ca7 -> dee2174 (no reset/dirty copy); affected targets built; rendered-output contract and `aion_core_tests --export` PASS; same focused ctest 35/35 PASS.
-- Evidence logs: build/afx-connected-64.log, build/afx-connected-128.log, build/afx-d26-audit-*.log (prior audit), Linux build/afx-d2-linux.
+INDEPENDENTLY VERIFIED BY CODEX
+- Windows Release affected targets rebuilt. native_afx_processor_64/128: 2/2 PASS with new recovery regression; rendered_output_capture_contract PASS; aion_core_tests --export PASS (WAV/float identity, pin/DEL/reset/OOM, bounded requests, 64/128, zero watched callback new/delete).
+- Real Windows WebView2 TestAfxConnectedAudio.ps1 -Blocks 64,128 PASS with strict oracle. Maximum 1.793733e-8 at both sizes; 214,016 / 224,000 rendered frames. Exact fixed-gain dry prefixes; other-track maximum below 7.45e-9. Generated gain/enable, rapid held slider/off/on, scheduled CLI receipts, signed pan and other-track bypass exercised.
+- Clean Linux mirror fast-forwarded to e71d984, affected targets rebuilt: processor 64/128 + recorder 3/3 PASS; core --export PASS. No reset or dirty sync.
+- node --check and scoped whitespace checks PASS. DeepSeek's earlier 35/35 is reported prior evidence, not re-labelled as repeated by this audit.
+Logs: Windows build/afx-d26-owner-{build,rebuild,processor,recorder,export,connected}.log; Linux build/afx-d26-owner-{build,rebuild,tests}.log.
+LIMIT: end-of-fixture DEL/reload/replacement checks are METADATA only; the old comment claiming post-reload wet render was corrected. No new OS-picker-button, Linux desktop/WebKit, physical device/listening, DAW, sanitizer, package or release evidence. Local commits only; no push/release requested this round.
 
-FILES
-- source/core/{Wav.h,Engine.h,Engine.cpp,LoopBank.h,LoopBank.cpp}, source/plugin/{Processor.h,Processor.cpp} — test-only exact float export seam.
-- tests/{AfxConnectedAudio.cjs,MouseWorkflowHost.cpp,ExportTests.cpp,CoreTests.cpp}, tools/TestAfxConnectedAudio.ps1 — fixture/oracle and regressions; `CoreTests --export` selector.
-- docs/AFX_IMPORT.md — D2.6 accepted section with numbers and limits.
-
-REMAINING LIMITS
-OS file-chooser buttons are not automated (picker hook seeds a completed selection); Linux desktop/WebKit, physical devices/listening, DAW hosts, sanitizer/concurrency and packaging were not revalidated. No push/package/release. Unrelated owner edits/research remain unstaged/unmodified (CMake vocal/Signalsmith, credits/license/packaging, private audio).
-
-NEXT FOCUSED ASSIGNMENT
-Owner/Codex audit of dee2174. Re-run the connected 64/128 gate and affected native tests on the audit machine; verify the float seam does not alter product WAV/CLI behavior. If accepted, record D2.6 complete and only then assign the next roadmap slice.
+NEXT DEEPSEEK TASK - D2.7 ONLY
+1. Read docs/AFX_IMPORT.md D2.6 audit and current tests/AfxConnectedAudio.cjs. Extend the existing real processor/editor fixture to prove nonzero wet PCM AFTER editor reload and supported same-identity import replacement, plus audible rollback after malformed/unsupported import and cancelled letter decision. Metadata alone is insufficient. Preserve all D2.6 checks.
+2. Reuse exact immutable float clips, fixed mixer gain, integer sync-off source alignment and BOTH output channels at unchanged 1e-6. Never estimate gain/fraction from wet output. Assert identity/generation, registry letter/instance, receipt request/applied frame, route and native values independently; reject bypassed/wrong-gain models. Preserve stored loop PCM and the unrelated track.
+3. Set a clear nondefault enabled gain/pan through generated controls; capture reference wet playback. Reload editor, verify generated controls/routing and compare fresh output. For same-identity replacement prove new instance + stable letter, disabled defaults yield exact bypass, then enable/edit the generated panel and compare the replacement kernel against its declared defaults/values. Prove the old instance's state/ramp cannot revive. Keep scope on existing supported stereo-gain backend.
+4. Exercise refusal/cancel while a nonzero effected clip plays; compare output before/after against unchanged committed values and exact clip. Include successful recovery import/edit. Use real picker hook, pointer/key and shared CLI routes; no bypass RPC, AudioContext, schema shortcuts or threshold relaxation. Explicitly distinguish editor reload from host-state serialization and physical OS picker behavior.
+5. Retain c6d4ca7 recorder ownership/native-clock guards and current float terminal/recovery contract. Failed/stale export must terminate and permit a fresh request/product WAV. Keep bounded callback work, no allocation/free/locks. If a product defect is reproduced, fix it with a failing-then-passing regression; avoid unrelated implementation changes.
+6. Run connected 64/128 until all new PCM/lifecycle checks pass, plus affected Windows/Linux native/processor/export gates. No wrapper rebuilds/packages unless relevant. Do not claim Linux GUI, device, listening or sanitizer coverage from these tests.
+7. Preserve unrelated owner edits/research (CMake vocal/Signalsmith, credits/licensing/packaging, private audio/output). No blanket stage/reset/clean or junction-tree deletion. Windows primary; Linux native mirror uses its own dependencies/cache and must be clean before committed sync. Do not push/package/release. Archive this file before a concise outcome/checkpoint/verification/failures/next-assignment handoff.

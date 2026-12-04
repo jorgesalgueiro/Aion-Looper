@@ -710,8 +710,8 @@ function readCapture() {
     await untilDom(async () => (await evaluate(`document.getElementById('native-afx-import').textContent`)).startsWith('IMPORT REFUSED'), 'malformed refusal caption');
     assert.equal((await snapshot()).afxCount, countBefore, 'a malformed document imported nothing');
     unchangedIdentity(await snapshot());
-    // 9. DEL of the other loop and editor reload keep the imported effect and its
-    //    audible control state; recovery after reload is a real wet render.
+    // 9. Metadata-only lifecycle checks. Audible post-reload/replacement
+    //    comparisons are the next D2.7 assignment, not established here.
     assert(cli('loop', 'clear', '2').ok, 'clear loop 2 through the production CLI');
     await untilSnapshot(s => s.tracks[1].state === 'empty' && s.tracks[1].length === 0, 'loop 2 cleared');
     const afterClear = await snapshot();
@@ -745,7 +745,7 @@ function readCapture() {
     assert.deepEqual(pageErrors, [], 'no page exceptions during the connected flow');
     console.log(`PASS connected imported-effect DSP at ${block}: two real clips, picker decision, generated controls, routed ${letter}, ` +
         `${editsA.length} exact receipts (${wireA.length} GUI + 1 CLI), ${captureFrames} stereo frames, rendered-source error ${maximum}, ` +
-        `ramp ${rampLength}, other track unchanged, cancel/refusal/DEL/reload/replacement preserved`);
+        `ramp ${rampLength}, other track unchanged, cancel/refusal/DEL/reload/replacement metadata retained`);
 })().catch(error => { polling = false; console.error(error); process.exitCode = 1; }).finally(() => {
     polling = false;
     for (const file of fixtures) { try { fs.unlinkSync(file); } catch {} }

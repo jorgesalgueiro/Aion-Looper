@@ -1382,7 +1382,7 @@ does not add OS-button clicking/file selection, Linux desktop, physical device
 or sanitizer evidence. Product checkpoint: `87562be`.
 
 
-## D2.6: connected imported-effect PCM gate accepted - 4 December 2026 (continuation)
+## D2.6: DeepSeek connected PCM report - 4 December 2026 (audit below)
 
 The connected gate is now closed at 64 and 128 samples with an exact immutable
 float reference. The previous constant/residue and PCM16-fitting oracle was
@@ -1457,3 +1457,45 @@ hosts, sanitizer/concurrency and packaging were not revalidated in this
 continuation. The float export is a test-only seam; the shipped product WAV/CLI
 and DSP paths are unchanged. No push, package or release was performed for this
 assignment.
+
+### Codex D2.6 audit - 4 December 2026
+
+Audited `dee2174` / handoff `952ef5e`; fixes `52613a3`, fixture correction
+`e71d984`. The original phase/scale fit in each effected pan window could absorb
+an incorrect pan gain, and only the left output channel entered the PCM maximum.
+The active oracle now uses the fixed float centre-pan gain (`cos(pi/4)`), sync-off
+integer source-offset alignment without amplitude/fraction fitting, and BOTH
+rendered output channels. Each pan window also rejects the bypassed-pan model
+at the same fixed calibration. Unused abandoned fitted-source helpers were
+removed; the 1e-6 threshold and real GUI/CLI flow are unchanged.
+
+The float-export message helper incorrectly called the explicitly audio-only
+inspection method, racing mutable clip state. It now consumes coherent published
+snapshots under the existing non-audio owner mutex and leaves identity validation
+to audio. Generation changes previously cleared its busy flag before consuming
+the outstanding export, permanently occupying Engine export capacity; empty or
+failed results also left the host polling forever. Completion now drains the
+owned result and returns a terminal empty payload on stale/failure; the host
+publishes a rejection. An active product WAV owner excludes float admission.
+
+New processor regressions exercise generation change before dispatch, single
+ownership, terminal rejection, fresh float recovery and subsequent product WAV
+admission at 64/128, retaining callback allocation/free checks. The regression
+initially assumed auto-play after finish; it now accepts either committed playing
+or stopped clips while requiring nonempty PCM. Windows processor tests 2/2 PASS;
+Linux processor plus recorder tests 3/3 PASS, with native core `--export` PASS.
+
+Independent Windows WebView2 connected 64/128 gates PASS under the stricter
+oracle: maximum 1.793733e-8 at both sizes (limit 1e-6), 214,016 and 224,000 rendered
+frames respectively. Dry prefixes match the fixed-gain model exactly; the other
+track maxima are below 7.45e-9. D2.6 is accepted for these windows and their exact
+receipts. Logs: `build/afx-d26-owner-connected.log`, `build/afx-d26-owner-processor.log`
+and native Linux `build/afx-d26-owner-tests.log`. Build/core-export final status is
+recorded in the compact owner handoff.
+
+This does NOT establish post-reload/replacement audio: the end-of-fixture lifecycle
+checks are metadata only. D2.7 must prove wet PCM after editor reload and supported
+same-identity replacement, plus audible rollback after refusal/cancel, using the
+same exact float clips and fixed-gain stereo oracle. Broader legacy backends,
+OS-picker buttons, Linux desktop/WebKit, physical devices/listening, sanitizer and
+release acceptance remain separately scoped. No push/package/release this audit.
