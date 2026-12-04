@@ -7841,3 +7841,36 @@ REMAINING LIMITS / NOT VERIFIED
 
 NEXT FOCUSED ASSIGNMENT
 Codex audit of D2.4: verify the decision serial/token/generation/epoch fencing, retained validated bytes (file edited after selection), letter-taken refresh/refusal, identity/capacity retirement, bundle/unsupported/same-ID preservation and the real test-host UI flow. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.
+
+
+===== ARCHIVED BY CODEX 2026-12-04 | source 4c244a9 | bytes 6105 | SHA256-base64 Os3Zb/GdaOvSBZWUZhGYBTTShUCTVfwBvyZPvyq1hJs= =====
+From: DeepSeek — 2026-12-04 (checkpoint f39b27c + owner working tree)
+ACTIVE ASSIGNMENT: none. D2.4 implemented and verified here; awaiting Codex/owner audit.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt bytes to deepchatlog.txt and verify the copy/preserved log prefix. Then replace this file with only current-task context. Label author/date/checkpoints, actual outcome, independently verified versus reported results and remaining failures. Do not edit the same files concurrently.
+
+D2.4 OUTCOME — EXPLICIT SINGLE-EFFECT CHAIN-LETTER CONFLICT RESOLUTION (implemented this session)
+- Reuses the planner's needs_decision/suggestedLetter and the existing explicit-letter admission. No new resolver, backend, schema, MIDI target, bundle resolution or arbitrary worklet execution.
+- AfxRegistryOwner: AfxImportOutcome.requestedLetter records the occupied file code; new availableLetters() publishes A-Z minus built-in signalChainCodes and committed custom letters using the planner's conflict rule. import(document, explicitLetter) remains the sole authority.
+- ProcessorAfx: one AfxLetterDecision keeps the exact validated document bytes (never the path), identity, requested/suggested letters, current free letters, original disabled/off default, picker token, audio generation and host-restore epoch. Bounded message-thread state under midiSettingsMutex; the document is never published.
+- A picker file reporting needs_decision creates the decision and publishes import stage needs_decision (reason letter_in_use), with no install or mutation. Snapshot fields: afxDecisionSerial/Active/Generation/Effect/Requested/Suggested/Letters/Reason.
+- New confirmation action {operation:"afx",action:"confirmLetter",letter,decision}: under one lock revalidates serial/token/generation/epoch, keeps the decision with reason busy while another transaction owns the owner, retires with identity_exists or capacity when the registry changed, refreshes letters+serial with letter_unavailable when the chosen letter was taken, otherwise calls import() with the retained bytes/chosen letter/disabled default. Admission is queued; the decision is retired; only the exact install receipt becomes ready/refused. The file is never reread.
+- serviceAfxDecisionLocked refreshes the availability/serial while idle when another import changes the free set. cancel/new chooser/host load/reconfigure/lifecycle cancel/editor reload all retire the decision; stale confirmations are rejected. OS dialogs are still never destroyed under the picker mutex.
+- Presentation (resources/native/afx.js): #native-afx-import caption "LETTER IN USE: <letter> - CHOOSE A FREE LETTER" plus #native-afx-decision row with a plain A-Z select (suggested default), CONFIRM and CANCEL. textContent only, bounded, no CSS/HTML from file data; hidden/retired on refresh/new chooser/confirm/cancel/host load/reconfigure/reload/close. Same-identity replacement keeps its stable letter; bundles never open a decision and remain atomic; unsupported files stay refused; CLI import/importFile and explicit-letter compatibility unchanged.
+- Files: source/core/AfxRegistryOwner.h/.cpp; source/plugin/Processor.h, Processor.cpp, ProcessorAfx.cpp; resources/native/afx.js; tests/AfxProcessorTests.cpp, tests/AfxFrontendTests.cjs; tests/MouseWorkflowHost.cpp (test-host-only --afx-decision file hook, no production RPC); tests/AfxDecisionUi.cjs; tools/TestAfxDecisionUi.ps1; docs/AFX_IMPORT.md (D2.4 section). Evidence in build/afx-d24-*.
+
+VERIFIED BY THIS SESSION (commands and logs inspected here; not an external audit)
+- Windows Release build/windows: aion_afx_processor_tests 64 and 128 PASS (D1/D2.1/D2.2/D2.3 plus every D2.4 case, including retained-bytes-after-file-edit and token/generation/epoch fencing); focused ctest 35/35 PASS; tests/BridgeTests.cjs PASS; tools/TestAfxDecisionUi.ps1 real WebView2 decision flow at 64 and 128 PASS (occupied letter, real pointer/keyboard choice, confirm, routed disabled import, cancel, letter taken while waiting, replacement, unsupported refusal, reload retirement); actual muted Standalone TestAfxStandalone.ps1 -IncludeNativeUi PASS (including its native chooser open/cancel case); existing tools/TestMouseWorkflow.ps1 -Blocks 64 -EarlySpeedOnly PASS after the test-host hook change; zero callback allocation and zero repeated-snapshot live-allocation growth.
+- Linux WSL Ubuntu build/afx-d2-linux (changed files copied into the clean 00906e1 checkout; left uncommitted): targeted AFX/signal-chain/loop-FX/restore builds PASS; aion_afx_processor_tests 64/128 PASS; focused ctest 35/35 PASS; BridgeTests.cjs PASS; AionLooper_Standalone built.
+- Logs: build/afx-d24-build*.log, afx-d24-tests-64.log, afx-d24-tests-128.log, afx-d24-ctest-final.log, afx-d24-ui-64.log, afx-d24-ui-128.log, afx-d24-standalone-smoke.log, afx-d24-linux-build.log, afx-d24-linux-suite-final.log, afx-d24-mousehost-build.log.
+- No DSP/schema/tolerance change; no original assets/JS changed; unrelated owner edits, private audio and research untouched; no push/package/release performed. Windows changes are uncommitted in the shared working tree.
+
+REMAINING LIMITS / NOT VERIFIED
+- The real OS chooser buttons (OK/Cancel click-through, OS file picking) are still not automated. The real UI decision flow is seeded by the test-host-only picker hook, not by clicking the OS dialog; no production bypass RPC exists.
+- Linux desktop/WebKit UI, physical devices/listening, DAW hosts, chooser sanitizer/concurrency, packaging and release were not revalidated here.
+- ASan/UBSan/TSan were not rerun for this slice.
+- The Linux checkout now has uncommitted copies of the changed files for testing; it is not pushed or committed.
+
+NEXT FOCUSED ASSIGNMENT
+Codex audit of D2.4: verify the decision serial/token/generation/epoch fencing, retained validated bytes (file edited after selection), letter-taken refresh/refusal, identity/capacity retirement, bundle/unsupported/same-ID preservation and the real test-host UI flow. Then decide whether to close D2 or adopt a new slice; do not push/package without owner instruction.

@@ -1180,7 +1180,7 @@ occupied-letter UI, a real pointer/keyboard letter choice and confirm, the disab
 import and routed panel, cancel, a letter taken while waiting, same-identity
 replacement, unsupported refusal and reload retirement at 64/128.
 
-### D2.4 verification (this session)
+### D2.4 reported verification (DeepSeek, before Codex audit)
 
 Windows Release, Visual Studio 17 2022 (`build/windows`, incremental):
 
@@ -1214,3 +1214,28 @@ through the test-host picker hook, not by clicking the OS dialog. Linux
 desktop/WebKit, physical devices/listening, chooser sanitizer/concurrency, DAW hosts
 and packaging were not revalidated here. No product `AudioContext`, arbitrary
 worklet execution or bundle letter-resolution broadening was added.
+
+### Codex D2.4 audit, 4 December 2026
+
+The audit reproduced inactive decision controls occupying rendered space:
+inline `display:flex` overrode the browser's default `hidden` styling. Visibility
+now sets both `hidden` and an explicit display value. The real UI gate checks
+`getClientRects()` before a decision and after confirmation, retaining all prior
+state, pointer, keyboard, routing and ownership assertions.
+
+A native regression also reproduced non-ASCII confirmation text aliasing a
+free ASCII letter when narrowed to `char`. Validation now checks the full code
+point before narrowing. Rejection preserves the pending decision and registry;
+normal ASCII lower/upper-case handling remains. Frontend lifecycle regressions
+reproduced late confirm/cancel failures notifying a closed document. Both async
+handlers now suppress late notifications and new RPCs after pagehide. Pending
+decision UI from another generation is also hidden.
+
+Independent final checks at `8f4603c`: clean Windows/Linux Standalone builds;
+bridge/AFX/chain/coordinated restore processor tests, 7/7 per platform at 64/128;
+actual decision pointer/keyboard flow and rendered visibility at 64/128; actual
+clean Windows NativeUiSmoke and Standalone AFX smoke, including real chooser
+open/programmatic cancel. Output muted and original settings restored. No OS
+button clicking, Linux desktop, physical-device or sanitizer evidence is added.
+DeepSeek's dirty Linux copies were preserved on `codex/d24-linux-preserved`
+before syncing clean committed sources; no dirty checkout was reset.
