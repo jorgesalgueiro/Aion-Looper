@@ -18,7 +18,7 @@ let socket;
  let next=0;const waiting=new Map();
  socket.addEventListener('message',event=>{const reply=JSON.parse(event.data);waiting.get(reply.id)?.(reply);});
  const call=(method,params={})=>new Promise((resolve,reject)=>{
-  const id=++next,timer=setTimeout(()=>{waiting.delete(id);reject(Error('CDP timeout'));},15000);
+  const id=++next,timer=setTimeout(()=>{waiting.delete(id);reject(Error('CDP timeout: '+method+' '+String(params.expression||'').slice(0,160)));},15000);
   waiting.set(id,result=>{clearTimeout(timer);waiting.delete(id);result.error?reject(Error(JSON.stringify(result.error))):resolve(result.result);});
   socket.send(JSON.stringify({id,method,params}));
  });
@@ -57,12 +57,13 @@ let socket;
  assert.equal(cli('status').generation,initial.generation,'WebView and external CLI share the production processor');
  // Exercise a NONEMPTY feedback stage through the real native snapshot and
  // polling bridge. A fixture-only object or an always-empty line cannot pass.
+ console.log('AFX native chooser smoke: opening');
  const choose=await rpc({operation:'afx',action:'choose',enabled:false,generation:initial.generation});
  assert(choose.ok&&choose.picker,'native chooser opens');
  try {
   await untilDom(async()=>await evaluate(`document.getElementById('native-afx-import').textContent==='CHOOSING .AFX FILE...'`),
    'real native choosing stage reaches the import line');
- } finally { assert((await rpc({operation:'afx',action:'cancel'})).ok); }
+ } finally { console.log('AFX native chooser smoke: cancelling');assert((await rpc({operation:'afx',action:'cancel'})).ok); }
  await untilDom(async()=>await evaluate(`document.getElementById('native-afx-import').textContent==='IMPORT CANCELLED'`),
   'real native cancellation reaches the import line');
  // Navigation retires feedback before the independent CLI negative control.

@@ -387,7 +387,8 @@ private:
     void launchAfxChooser(unsigned token);
     void completeAfxChooser(unsigned token, const juce::File& selected);
     void retireAfxChooserLocked() noexcept; // caller holds afxPickerMutex
-    void closeAfxChooserLocked() noexcept;  // dialog destruction, message thread only
+    void closeAfxChooserLocked() noexcept;  // mark dialog for message-thread cleanup
+    void closeAfxChooser(); // detach under the picker lock; destroy outside it
     std::unique_ptr<juce::FileChooser> afxChooser;
     std::mutex afxPickerMutex;
     juce::String afxPickerPath;

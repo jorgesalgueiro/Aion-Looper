@@ -141,6 +141,7 @@ void AionProcessor::serviceAfx() {
     // A completed native picker is an import intent like any other: it is read
     // and validated here, off audio, and submitted through the same owner.
     serviceAfxPicker();
+    closeAfxChooser();
     afxOwner.service();
     // Resolve this import's own caption only from the owner's exact receipt.
     // Admission (`queued`) is never terminal and a busy/deferred transaction
@@ -258,10 +259,6 @@ void AionProcessor::serviceAfxPicker() {
     bool enabled = false, cancelled = false, retired = false;
     {
         std::lock_guard picker(afxPickerMutex);
-        if (afxChooserNeedsClose && juce::MessageManager::existsAndIsCurrentThread()) {
-            afxChooser.reset();
-            afxChooserNeedsClose = false;
-        }
         // A host state load or a reconfigure supersedes an intent captured under
         // the old authority. Retire it before consuming a selection, and never
         // publish that abandoned selection's status.
@@ -340,18 +337,23 @@ void AionProcessor::closeAfxChooserLocked() noexcept {
     // Deleting the FileChooser aborts the native selection. The dialog is a UI
     // object: a host prepare thread retires the intent and lets the message
     // service close it on its next tick.
-    if (!afxChooser) {
+    afxChooserNeedsClose = afxChooser != nullptr;
+}
+void AionProcessor::closeAfxChooser() {
+    if (!juce::MessageManager::existsAndIsCurrentThread()) return;
+    std::unique_ptr<juce::FileChooser> closing;
+    {
+        std::lock_guard picker(afxPickerMutex);
+        if (!afxChooserNeedsClose) return;
         afxChooserNeedsClose = false;
-        return;
+        closing = std::move(afxChooser);
     }
-    if (juce::MessageManager::existsAndIsCurrentThread()) {
-        afxChooser.reset();
-        afxChooserNeedsClose = false;
-    } else {
-        afxChooserNeedsClose = true;
-    }
+    // Native dialog teardown can dispatch nested messages/completions. Never
+    // hold the non-recursive picker mutex across that reentrant boundary.
+    closing.reset();
 }
 unsigned AionProcessor::beginAfxChooser(bool enabled) {
+    closeAfxChooser();
     // The recursive settings mutex keeps the published feedback serial coherent
     // with the snapshot; a chooser never opens without a visible chooser stage.
     std::lock_guard guard(midiSettingsMutex);
@@ -359,10 +361,6 @@ unsigned AionProcessor::beginAfxChooser(bool enabled) {
     if (afxPickerOpen) return 0;
     // Message-thread caller: a completion that was retired for a host thread can
     // be closed here, and the new intent supersedes any unserviced selection.
-    if (afxChooserNeedsClose) {
-        afxChooser.reset();
-        afxChooserNeedsClose = false;
-    }
     afxPickerPath.clear();
     afxPickerCancelled = false;
     ++afxPickerSerial;
@@ -402,6 +400,7 @@ void AionProcessor::completeAfxChooser(unsigned token, const juce::File& selecte
     ++afxPickerSerial;
 }
 void AionProcessor::cancelAfxChooser(bool userCancel) {
+  {
     std::lock_guard guard(midiSettingsMutex);
     std::lock_guard picker(afxPickerMutex);
     // A pending import stage belongs to this authority even after the dialog
@@ -429,6 +428,8 @@ void AionProcessor::cancelAfxChooser(bool userCancel) {
     } else {
         retireAfxImportFeedbackLocked();
     }
+  }
+    closeAfxChooser();
 }
 unsigned AionProcessor::beginAfxChooserForTest(bool enabled) { return beginAfxChooser(enabled); }
 void AionProcessor::completeAfxChooserForTest(unsigned token, const juce::String& path) {
