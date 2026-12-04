@@ -668,8 +668,14 @@ leaves track 19's samples unchanged; disabling track 0 is an exact bypass while
 track 19 stays enabled; DEL retires a queued take-scoped edit without rewriting
 the value. Callback allocation watching remains at zero.
 
+Native WSL Linux, committed snapshot `43a982e`, fresh Release build
+(`build/afx-d2-linux`, Ninja): 6/6 AFX PASS — `afx_definition_contract`,
+`afx_dsp_contract_64/128`, `original_afx_schema_contract`,
+`native_afx_processor_64/128` including the external `afx import`/per-track CLI.
+Sanitizer evidence is recorded in the corresponding `deepchat.txt` handoff entry.
+
 Explicitly not verified here: driving the OS file-chooser dialog (the native
 `choose` action is exercised only by code path, not an automated dialog), Linux
-WSL build/regressions and sanitizers in this entry, physical devices, DAW hosts,
-listening and packaging. The panel is presentation only; no product
-`AudioContext` and no reference JavaScript was modified.
+desktop UI/WebKit, physical devices, DAW hosts, listening and packaging. The
+panel is presentation only; no product `AudioContext` and no reference
+JavaScript was modified.

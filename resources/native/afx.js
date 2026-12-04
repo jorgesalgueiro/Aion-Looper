@@ -123,6 +123,9 @@
             });
             module.addEventListener('keydown', event => event.stopPropagation());
             module.addEventListener('click', event => event.stopPropagation());
+            // Custom MIDI learn is not part of this slice: an AFX control must
+            // never reach the mapping context-menu handler.
+            module.addEventListener('contextmenu', event => event.stopPropagation());
         }
 
         function renderValues(effect) {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+﻿// SPDX-License-Identifier: AGPL-3.0-only
 // AFX D1 processor contract: the shared native RPC and host-state owner. The
 // same `afx` operation serves the GUI and the external CLI; no DSP is duplicated
 // here. State restore must reinstate the identical supported native DSP, and a
@@ -286,12 +286,12 @@ int main(int argc, char** argv) {
     check(std::abs(static_cast<double>(state["afx"][0]["tracks"][0]["values"]["pan"]) + 0.5) < 1e-6,
           "track 0 keeps its own pan");
     {
-        const auto audio = p->inspectAfxAudioThread();
-        check(audio.effects[0].values[0][0] == 0.2f && audio.effects[0].values[0][1] == -0.5f,
+        const auto audioState = p->inspectAfxAudioThread();
+        check(audioState.effects[0].values[0][0] == 0.2f && audioState.effects[0].values[0][1] == -0.5f,
               "audio holds track 0's accepted values");
-        check(audio.effects[0].values[19][0] == 1.7f && !audio.effects[0].enabled[19],
+        check(audioState.effects[0].values[19][0] == 1.7f && !audioState.effects[0].enabled[19],
               "audio holds track 19's accepted value and disabled state");
-        check(audio.effects[0].values[5][0] == 1.4f && audio.effects[0].enabled[5],
+        check(audioState.effects[0].values[5][0] == 1.4f && audioState.effects[0].enabled[5],
               "audio leaves unrelated tracks on the previous state");
     }
     // Per-track edits are owned by the take they were prepared against. A clear

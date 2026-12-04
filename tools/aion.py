@@ -391,6 +391,10 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
+    if args.command == 'afx' and reply.get('ok') and reply.get('afxStatus') == 'no_change':
+        # Already the accepted registry: no audio transaction is required and the
+        # requested publication is the current state.
+        return dict(reply, queued=False, applied=True, status='no_change')
     if args.command == 'afx' and reply.get('ok') and reply.get('afxStatus') == 'queued':
         # Admission is not publication. Report success only for this exact
         # request's own audio acknowledgement; never borrow an older ready
