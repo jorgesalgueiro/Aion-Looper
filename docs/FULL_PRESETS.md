@@ -2643,3 +2643,99 @@ additional sound defect is asserted without that evidence.
 D2b5.1 software acceptance is retained for the tested pair after the finite-state
 repair. Broad phase/chain-insertion robustness, physical/listening, Linux GUI,
 DAW, OS-picker, sanitizer and release checks remain unverified. No push/release.
+
+## D2b5.2 real phase diversity and direct/bank compressor onset - 5 December 2026
+
+### Real phase fixture
+
+The previous four-phase sweep was replaced deliberately. The direct Engine probe
+now uses explicit sample offsets {0,16,32,48,64,80,96,112} of the 375 Hz /
+128-sample period, with a partial pre-roll block, at 48 kHz 64/128. It logs the
+actual pre-compressor phase, source magnitude, last pre-enable sample and the
+recent-history peak/RMS at the enable; the offsets cover both zero crossings,
+positive/negative peaks and intermediate amplitudes. The pure-kernel matrix uses
+the same offsets with mono, opposite-phase and quadrature stereo inputs, and
+compares a live primed compressor against a continuously running compressor at
+the same sample. This separates the compressor from the loop mixer's clamp/pan.
+
+### Reproduced defect
+
+The priming used only the single latest pre-compressor sample. At a zero-crossing
+enable with energetic recent history, the detector started at unity gain while
+the continuous compressor was already reducing:
+
+| Pure-kernel mode | Offset 0 startup/steady | Offset 32 | Offset 64 | Offset 96 |
+|---|---:|---:|---:|---:|
+| mono | 2.052 | 1.129 | 2.036 | 1.120 |
+| opposite | 2.052 | 1.129 | 2.036 | 1.120 |
+| quadrature | 1.101 | 1.097 | 1.094 | 1.090 |
+
+A 2.05x startup peak over the continuous steady level is a real makeup/level
+transient, not a waveform-phase verdict. The fixed attenuation-domain boundary
+from `ca72bbf` remains in place (252 threshold/knee/ratio finite cases).
+
+### Fix
+
+`Compressor::primeDelay` now primes the detector/gain from the **recent-window
+peak** of the lookahead history, not the single latest sample, while keeping the
+fixed 6 ms lookahead, steady-state controls and latency unchanged. After the fix
+the pure-kernel startup ratios are 1.136/1.128/1.128/1.119 (mono and opposite)
+and 1.104/1.100/1.096/1.092 (quadrature), settled ratio 0.9999, and both stereo
+channels receive the same gain (3.80647/3.80647 and 3.71003/3.71003).
+
+### Paths kept distinct
+
+- **Direct compressor command**: the component gap regression is retained; its
+  240-sample post window is an analysis window, not a bank bridge. At the real
+  sample-offset matrix and 64/128 it has `quietAfter240 0` and the direct
+  makeup/level step bounded.
+- **Production effects-bank restore while playing** (`enqueueEffectsBank`, batch):
+  quiet 0, startup/settled 0.894026/0.899119 at 64 and 0.894996/0.903517 at 128,
+  startup ratio 0.994/0.991, exact compressor settings and request identity 97.
+  This path has no Arp-bank bridge.
+- **Actual connected full preset GUI/CLI** (Arp bank + production 5 ms bridge +
+  own request/target/generation/callback): connected 64/128 PASS. Clean->Voice
+  startup peaks/steps: 64 GUI 0.735669/0.051097, CLI 0.758481/0.050247; 128 GUI
+  0.749697/0.048781, CLI 0.741616/0.051734; `postBridgeQuietRun 0`,
+  `maxMuteRun 1`; all negative controls rejected.
+
+### Actual excerpts
+
+| Block / path | Before quiet | Before step | After quiet | After step |
+|---|---:|---:|---:|---:|
+| 64 GUI | 48 frames | 0.200439 | 0 frames | 0.051086 |
+| 64 CLI | 48 frames | 0.163239 | 0 frames | 0.050262 |
+| 128 GUI | 48 frames | 0.106720 | 0 frames | 0.048767 |
+| 128 CLI | 48 frames | 0.0434 native onset | 0 frames | 0.051727 |
+
+Before baselines remain `build/d2b5-owner-1b55591-baseline-*`; the previous
+lookahead-fill after is `build/d2b5-d2b51-after-*`; this fix's after is
+`build/d2b5-d2b52-after-*`. The 128 CLI whole-excerpt PCM16 maximum before was
+0.044769 at a later 622 ms event, so whole-excerpt maxima are not a monotonic
+comparison; the fixed defect is the 48-frame onset gap.
+
+### Verification
+
+- `aion_compressor_connected_tests` PASS: 252 finite boundary cases, pure-kernel
+  phase/stereo matrix (startup <=1.25, settled <=5%, linked stereo), direct
+  8-offset onset at 64/128, production effects-bank onset at 64/128, all
+  ownership/mute/solo/volume/STOP/panic/DEL/restart/prepare checks, exact compressed
+  PCM comparisons 1.19e-7/1.79e-7.
+- Windows stopped native 48 kHz 64/128 PASS (1.19209e-7 / 0); full 8000 matrix
+  PASS including transition-counterfactual cases; effects-restore, joint-effects,
+  full-preset-processor, full-preset-owner, rendered-output-capture and
+  FullPresetControllerTests.cjs PASS.
+- Clean Linux dcb4f01: compressor suite PASS; full preset 64/128 direct 48000
+  PASS (5.96046e-08 / 0).
+
+### Limits
+
+Listening/device validation was not performed. The direct command and the native
+effects bank have no Arp-bridge; the connected full preset is the only bridged
+case. The fix keeps the 6 ms lookahead and only changes its live-enable fill and
+detector initial state; no latency/control/schema/UI change. Scope remains the
+measured Voice/Clean pair; brand-new C chain insertion with no prior pre-compressor
+history, other presets/rates, original-browser PCM, DAW/Linux GUI, OS-picker,
+sanitizer, packaging and release checks are not claimed. Machine presets remain
+unavailable, Harmony deferred and the bounded `.afx` registry/runtime subsequent
+work. The preserved before/after WAV and JSON artifacts are the review evidence.
