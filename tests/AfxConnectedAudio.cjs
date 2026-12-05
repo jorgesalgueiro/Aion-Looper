@@ -237,7 +237,20 @@ function readCapture() {
 
     // 2. Import through the real picker hook; resolve the occupied built-in Q
     //    letter with a real keyboard choice and a real pointer confirmation.
-    const seedDecision = async file => fs.writeFileSync(path.join(runDir, 'afx-decision-command.json'), JSON.stringify({ path: file }), 'utf8');
+    const seedDecision = async file => {
+        const previous = (await snapshot()).afxImportSerial;
+        const ack = path.join(runDir, 'afx-decision-ack');
+        fs.rmSync(ack, { force: true });
+        fs.writeFileSync(path.join(runDir, 'afx-decision-command.json'), JSON.stringify({ path: file }), 'utf8');
+        let acknowledged;
+        for (let n = 0; n < 300 && acknowledged === undefined; ++n) {
+            try { acknowledged = fs.readFileSync(ack, 'utf8').trim(); } catch {}
+            if (acknowledged === undefined) await wait(20);
+        }
+        assert.equal(acknowledged, '1', 'this picker selection was admitted by the owned host');
+        return untilSnapshot(s => s.afxImportSerial > previous && s.afxImportStage !== 'choosing',
+            'this picker selection has its own native import outcome', 15000);
+    };
     await seedDecision(writeFixture('connected', effectDoc()));
     await untilDom(async () => await evaluate(`(()=>{const b=document.getElementById('native-afx-decision');return !!b&&!b.hidden&&b.textContent.includes('ConnectedGain');})()`), 'letter decision rendered');
     assert((await evaluate(`document.getElementById('native-afx-import').textContent`)).includes('LETTER IN USE: Q'), 'the built-in letter conflict is explicit');
@@ -564,8 +577,11 @@ function readCapture() {
                 while (applied < edits.length && edits[applied].frame === frame) applyReceiptEdit(stale, edits[applied++], frame);
                 advanceKernel(stale);
                 const expected = fit.scale * wetShape(clip, fit.o + n, fit.fraction, stale);
-                staleDifference = Math.max(staleDifference, Math.abs(data.samples[n * 2] - expected),
-                    Math.abs(data.samples[n * 2 + 1] - expected));
+                // Reject the stale model during the new edit ramp itself;
+                // its already-wrong pre-edit prefix is insufficient evidence.
+                if (frame >= edits[0].frame && frame < edits[0].frame + rampLength)
+                    staleDifference = Math.max(staleDifference, Math.abs(data.samples[n * 2] - expected),
+                        Math.abs(data.samples[n * 2 + 1] - expected));
             }
             assert.equal(applied, edits.length, label + ': stale model consumed every edit');
             assert(staleDifference > 0.001, label + " rejects the replaced instance's old state/ramp: " + staleDifference);
@@ -915,38 +931,56 @@ function readCapture() {
     const beforeRefusal = await snapshot();
     const refusalValues = { ...fx(beforeRefusal).tracks[0].values };
     const refusalInstance = fx(beforeRefusal).instance;
-    await startCapture('F');
-    await wait(150);
-    const wetBadFile = writeFixture('wet-malformed', '{not json');
-    await seedDecision(wetBadFile);
-    await untilDom(async () => (await evaluate(`document.getElementById('native-afx-import').textContent`)).startsWith('IMPORT REFUSED'), 'malformed refusal caption while wet');
-    await wait(150);
-    const dataF = await stopCapture('F');
-    const refusedWet = steadyWet('refusal', dataF, clip0,
-        { enabled: true, gain: refusalValues.gain, pan: refusalValues.pan },
-        [['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
-    d27Frames += dataF.meta.frames;
-    const afterRefusal = await snapshot();
-    assert.equal(afterRefusal.afxCount, countBefore, 'a malformed import added nothing');
-    assert.equal(fx(afterRefusal).instance, refusalInstance, 'a malformed import did not replace the instance');
-    assert(Math.abs(fx(afterRefusal).tracks[0].values.gain - refusalValues.gain) < 1e-6 &&
-        Math.abs(fx(afterRefusal).tracks[0].values.pan - refusalValues.pan) < 1e-6,
-        'a refused import leaves the committed values audible');
-    unchangedIdentity(afterRefusal, [0]);
+    const refusedWindows = [];
+    for (const [label, name, document] of [
+        ['F', 'malformed', '{not json'],
+        ['U', 'unsupported', effectDoc({ code: letter, nativeBackend: 'aion.afx.unavailable.v1', processorName: 'UnavailableProcessor' })]
+    ]) {
+        await startCapture(label);
+        await wait(150);
+        const beforeAttempt = await snapshot();
+        const outcome = await seedDecision(writeFixture('wet-' + name, document));
+        assert.equal(outcome.afxImportStage, 'refused', name + ': own native refusal');
+        if (name === 'unsupported') assert.match(outcome.afxImportReason, /unsupported|backend/i, 'unsupported backend has an explicit reason');
+        await untilDom(async () => (await evaluate(`document.getElementById('native-afx-import').textContent`)).startsWith('IMPORT REFUSED'), name + ' refusal caption while wet');
+        const afterAttempt = await snapshot();
+        await wait(150);
+        const data = await stopCapture(label);
+        assert(data.meta.startFrame < beforeAttempt.frame &&
+            data.meta.startFrame + data.meta.frames > afterAttempt.frame,
+            name + ': actual rendered window spans the acknowledged attempt');
+        const result = steadyWet(name, data, clip0,
+            { enabled: true, gain: refusalValues.gain, pan: refusalValues.pan },
+            [['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
+        refusedWindows.push(result); d27Frames += data.meta.frames;
+        const after = await snapshot();
+        assert.equal(after.afxCount, countBefore, name + ': no registry addition');
+        assert.equal(fx(after).instance, refusalInstance, name + ': same instance');
+        assert.deepEqual(fx(after).tracks[0], fx(beforeRefusal).tracks[0], name + ': complete native control state unchanged');
+        assert.equal(after.generation, beforeRefusal.generation, name + ': native generation unchanged');
+        assert.equal(after.tracks[0].signalChain, beforeRefusal.tracks[0].signalChain, name + ': complete route unchanged');
+        unchangedIdentity(after, [0]);
+    }
     await startCapture('K');
     await wait(150);
+    const beforeCancel = await snapshot();
     const wetCancelFile = writeFixture('wet-cancel', effectDoc({ name: 'WetCancelledGain', code: 'Q' }));
     await seedDecision(wetCancelFile);
     await untilDom(async () => await evaluate(`(()=>{const b=document.getElementById('native-afx-decision');return !!b&&!b.hidden&&b.textContent.includes('WetCancelledGain');})()`), 'cancelled letter decision rendered while wet');
     await click('#native-afx-cancel-letter');
     await untilDom(async () => (await evaluate(`document.getElementById('native-afx-import').textContent`)).includes('IMPORT CANCELLED'), 'cancel caption while wet');
     await wait(150);
+    const afterCancel = await snapshot();
     const dataK = await stopCapture('K');
-    steadyWet('cancel', dataK, clip0,
+    assert(dataK.meta.startFrame < beforeCancel.frame && dataK.meta.startFrame + dataK.meta.frames > afterCancel.frame, 'cancel window spans the acknowledged decision and cancellation');
+    const cancelledWet = steadyWet('cancel', dataK, clip0,
         { enabled: true, gain: refusalValues.gain, pan: refusalValues.pan },
         [['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
     d27Frames += dataK.meta.frames;
-    assert.equal((await snapshot()).afxCount, countBefore, 'a cancelled letter decision imported nothing');
+    assert.equal(afterCancel.afxCount, countBefore, 'a cancelled letter decision imported nothing');
+    assert.equal(fx(afterCancel).instance, refusalInstance, 'cancel keeps the instance');
+    assert.deepEqual(fx(afterCancel).tracks[0], fx(beforeRefusal).tracks[0], 'cancel keeps the complete native control state');
+    assert.equal(afterCancel.tracks[0].signalChain, beforeRefusal.tracks[0].signalChain, 'cancel keeps the route');
     unchangedIdentity(await snapshot(), [0]);
 
     // 13. Same-identity replacement is the successful recovery import after the
@@ -1034,7 +1068,7 @@ function readCapture() {
     const finalClip = await fetchClip(0, 'loop1 final');
     sameClipPcm(clip0, finalClip, 'final');
     assert.deepEqual(pageErrors, [], 'no page exceptions during the connected flow');
-    const d27Maximum = Math.max(referenceWet.maximum, reloadWet.maximum, refusedWet.maximum,
+    const d27Maximum = Math.max(referenceWet.maximum, reloadWet.maximum, ...refusedWindows.map(result => result.maximum), cancelledWet.maximum,
         replacementBypass.maximum, replacementDefault.maximum, replacementWet.maximum);
     console.log(`PASS connected imported-effect DSP at ${block}: two real clips, picker decision, generated controls, routed ${letter}, ` +
         `${editsA.length} exact receipts (${wireA.length} GUI + 1 CLI), ${captureFrames + d27Frames} stereo frames, rendered-source error ${maximum}, ` +
