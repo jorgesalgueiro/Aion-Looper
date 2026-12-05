@@ -1583,3 +1583,43 @@ Linux desktop/WebKit, physical devices/listening, DAW hosts, sanitizers and
 packaging were not revalidated. These windows prove the supported stereo-gain
 backend only, at 48 kHz and 64/128-sample blocks; no broader backend, timing,
 hardware or release acceptance follows.
+### Codex D2.7 audit - 5 December 2026
+
+Audited `06bd885` / handoff `74e7e5e`; fixture fixes `b32936d`. No product defect
+was reproduced, and no product source/DSP/schema/backend was changed.
+
+The reported unsupported-import coverage originally exercised only malformed
+JSON. A new well-formed file with an unavailable native backend is now refused
+while wet playback continues, and its own native reason, complete control state,
+instance, route, generation, clip/history and rendered PCM are checked. Picker
+injection now waits for a freshly cleared acknowledgement plus a newer native
+import serial/outcome, so an earlier refusal caption cannot stand in for the
+current selection. Frame bounds explicitly prove that refusal and cancel captures
+span their acknowledged attempts.
+
+The cancel window was asserted but omitted from the final lifecycle maximum;
+it is now included with all refusal windows. The stale-instance negative control
+previously measured the already-wrong pre-edit prefix. It now must disagree during
+the replacement edit's first 960-sample ramp, independently of that prefix. This
+rejects retention of the old settled state into the new ramp; it does not simulate
+an old in-flight command completing after replacement.
+
+Independent Windows WebView2 runs before and after the fixes PASS at 64/128.
+The strengthened run compares 510,912 / 529,792 rendered stereo frames; lifecycle
+maximum is 1.795670546e-8 at both sizes (unchanged 1e-6 limit). Stale-model ramp
+errors are 0.03427 / 0.03616. All original D2.6 checks remain. D2.7 is accepted
+for these specified lifecycle windows.
+
+Unchanged Windows processor 64/128 plus recorder contracts pass 3/3; core
+`--export` passes. Independent native Linux mirror `e71d984` (clean) passes the
+same 3/3 and core export gate; its product sources and native gate files are
+identical to this checkpoint, so no rebuild was needed. Windows logs:
+`build/afx-d27-owner-{baseline,fixed,native,export}.log`. Linux results were
+observed directly in this audit, not inferred from DeepSeek's report.
+
+The oracle deliberately requires a single clip pass: native loop-boundary fades
+are not modeled. It must fail explicitly on a crossing, not silently wrap or
+relax tolerance. Editor reload remains distinct from host-state serialization.
+No Linux GUI, OS-picker buttons, physical devices/listening, DAW, sanitizer or
+release evidence is added. The next assigned slice returns to FULL PRESET's
+connected GUI/CLI rendered-audio gate; see the compact `deepchat.txt` handoff.

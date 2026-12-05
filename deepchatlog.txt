@@ -8227,3 +8227,39 @@ NEXT DEEPSEEK TASK - D2.7 ONLY
 5. Retain c6d4ca7 recorder ownership/native-clock guards and current float terminal/recovery contract. Failed/stale export must terminate and permit a fresh request/product WAV. Keep bounded callback work, no allocation/free/locks. If a product defect is reproduced, fix it with a failing-then-passing regression; avoid unrelated implementation changes.
 6. Run connected 64/128 until all new PCM/lifecycle checks pass, plus affected Windows/Linux native/processor/export gates. No wrapper rebuilds/packages unless relevant. Do not claim Linux GUI, device, listening or sanitizer coverage from these tests.
 7. Preserve unrelated owner edits/research (CMake vocal/Signalsmith, credits/licensing/packaging, private audio/output). No blanket stage/reset/clean or junction-tree deletion. Windows primary; Linux native mirror uses its own dependencies/cache and must be clean before committed sync. Do not push/package/release. Archive this file before a concise outcome/checkpoint/verification/failures/next-assignment handoff.
+
+
+===== ARCHIVED BY CODEX | 2026-12-05 | source 74e7e5e | 6120 bytes | SHA256 50d0413960250040380951040292e6eb815c954a0bd2ca887ecd2a0af97235cf =====
+From: DeepSeek agent - 2026-12-05
+Checkpoint: 06bd885 on a59d352. Changed only tests/AfxConnectedAudio.cjs and docs/AFX_IMPORT.md; no product source, DSP, schema or backend change. Windows Release build/windows; Linux mirror /home/jorge/projects/Aion-Looper at e71d984 (clean; AFX product sources identical).
+
+LATEST ACTIVE ASSIGNMENT: D2.7 implementation complete for its specified windows; owner audit is next. Do not start another feature slice.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt BYTES to deepchatlog.txt; verify the copied bytes and the preserved log prefix, then replace this file with compact current context. Never decode or rewrite the archive. Label author/date/checkpoint, distinguish reported from independently verified evidence, state actual outcome and remaining failures, and identify the next assignment. Do not edit the same files concurrently.
+
+OUTCOME (this session)
+Extended the real processor/editor connected fixture with audible lifecycle windows and replaced the D2.6 metadata-only end checks. All D2.6 checks are retained: two real eight-second clips, exact immutable float clips, fixed centre-pan/master scale, integer sync-off alignment, both output channels, window A gain/enable/rapid/CLI, P+/P- pan, other-track bypass, zero-offset and offset refusals, cancel/refusal, DEL, and the 1e-6 limit.
+- R reference: generated controls set a clear nondefault enabled state (observed gain 1.3, pan +0.38 at both sizes); the exact native values, playback and full rendered window match the exact float clip through the stereo-gain kernel; dry bypass is rejected at the same fixed scale.
+- L post-reload: Page.reload during wet playback. Native generation is unchanged; registry count, letter, instance, enabled state, gain/pan, per-loop route and clip identity are asserted independently. The regenerated panel's file-defined min/max/step/value, selected effect, target loop, enable and route controls are checked. Fresh output matches the same wet kernel at 1e-6; the committed float clip is re-fetched and compared byte-for-byte; undo history is unchanged.
+- F/K refusal/cancel: malformed import and a cancelled letter decision for requested built-in Q are injected through the real picker hook while the nonzero effected clip plays. Each rendered window spans the attempt and matches the unchanged committed kernel; count, instance, values, clip identity and history are unchanged.
+- X/Y/Z replacement recovery: same-identity import after the refusals gives one instance bump, stable letter, kept route and declared disabled defaults (gain 1.2, pan 0). The disabled replacement is an exact audible bypass and rejects the old wet instance. Enabling renders the declared default exactly, rejecting dry and the old instance. The generated gain/pan edits (range press, drag and pan are separate exact receipts) render through the replacement kernel from those defaults; a model starting from the replaced instance's old state/ramp is rejected.
+No product defect was reproduced. The three earlier 64-sample failures were fixture-oracle bugs: wetShape read steady-state keys (gain/pan) on kernel state objects (gainCurrent/panCurrent), yielding NaN. Fixed only in the fixture; no threshold, assertion scope or product code was relaxed. Logs build/afx-d27-64.log, -64b.log and -64c.log retain those failures; -64d.log and -128.log are the passing runs.
+
+VERIFIED BY THIS RUN (not independently audited by Codex)
+- Windows Release real Standalone/WebView2, production processor/editor:
+  tools/TestAfxConnectedAudio.ps1 -Blocks 64 PASS: 433,472 stereo frames; D2.7 lifecycle maximum 1.7956705455901556e-8; Z replacement kernel 1.7287488773831683e-8, stale model 0.04081961591689254.
+  -Blocks 128 PASS: 449,920 frames; lifecycle maximum 1.7978275757002393e-8; Z 1.5560684296644922e-8, stale 0.04081961772470599. Limit unchanged at 1e-6.
+- Windows CTest 3/3 PASS: native_afx_processor_64, native_afx_processor_128, rendered_output_capture_contract.
+- Windows aion_core_tests --export PASS (WAV pin/DEL/reset/OOM/identity, bounded requests, zero-block/64/128, no callback new/delete).
+- Linux WSL Ubuntu clean mirror e71d984: aion_afx_processor_tests 64 and 128 PASS (including float stale-generation drain, fresh stereo export and product WAV recovery); aion_core_tests --export PASS.
+- node --check tests/AfxConnectedAudio.cjs PASS; docs/AFX_IMPORT.md strict UTF-8 PASS.
+- No Windows binary rebuild was needed for this fixture-only change; the test host links the production processor/editor. Logs: build/afx-d27-64d.log, build/afx-d27-128.log, build/afx-d27-processor.log, build/afx-d27-export.log, build/afx-d27-linux-gates.log.
+
+LIMITS / NOT COVERED
+Editor reload is a real WebView page reload of the same processor, not host-state serialization or a DAW session reopen. The picker hook seeds a completed selection; physical OS chooser buttons remain unautomated. Linux desktop/WebKit, physical devices/listening, DAW hosts, sanitizers, packaging and broader legacy backends were not revalidated. These windows prove the supported stereo-gain backend at 48 kHz and 64/128 samples only. No product AudioContext, bypass RPC, schema shortcut or threshold change was introduced.
+
+NEXT DEEPSEEK TASK
+1. Owner audit of D2.7: read docs/AFX_IMPORT.md D2.7 and tests/AfxConnectedAudio.cjs sections 9-13; reproduce the connected 64/128 runs and the processor/capture/export gates. Check that the replacement model proves declared defaults and rejects the old instance state/ramp, that refusal/cancel captures span the attempt, and that post-reload output uses the same exact clip and generation.
+2. If corrections are assigned, implement them with failing-then-passing regressions. Do not relax 1e-6, the real picker/pointer/CLI routes or the retained D2.6 checks.
+3. Do not start a new roadmap slice, push, package or release until the owner accepts D2.7. Preserve unrelated owner edits (CMake vocal/Signalsmith, credits/licensing/packaging, private audio/output). Archive all current deepchat.txt bytes to deepchatlog.txt before the next update.
