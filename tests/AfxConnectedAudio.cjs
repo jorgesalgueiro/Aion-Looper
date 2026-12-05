@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// D2.6: exact immutable float clips, fixed post-mixer gain, integer sync-off
-// playback alignment and both rendered output channels. No wet amplitude fit.
+// D2.7: D2.6's exact immutable float clips, fixed post-mixer gain, integer
+// sync-off playback alignment and both rendered output channels, extended to
+// audible editor-reload, same-identity replacement and refusal/cancel rollback.
+// No wet amplitude or phase fit is ever used.
 const assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -490,6 +492,87 @@ function readCapture() {
         stage(label + ' gain oracle max=' + maximum + ' edits=' + edits.length + ' frames=' + data.meta.frames);
         return { maximum, edits: edits.length, frames: data.meta.frames, scale: fit.scale };
     };
+    // D2.7: exact steady/clip-kernel oracle at a known committed per-track
+    // state. The fixed centre-pan/master scale is never fitted from wet output;
+    // only the integer source offset is located, exactly as in D2.6.
+    const wetShape = (clip, index, fraction, state) => {
+        const source = clipSource(clip, index, fraction);
+        if (!state.enabled) return f32(0.5 * f32(source.left + source.right));
+        const gain = f32(state.gainCurrent !== undefined ? state.gainCurrent : state.gain);
+        const pan = f32(state.panCurrent !== undefined ? state.panCurrent : state.pan);
+        const balL = pan <= 0 ? 1 : f32(1 - pan);
+        const balR = pan >= 0 ? 1 : f32(1 + pan);
+        return f32(0.5 * f32(f32(f32(source.left * gain) * balL) + f32(f32(source.right * gain) * balR)));
+    };
+    const steadyWet = (label, data, clip, state, rejects = []) => {
+        const shape = (index, fraction) => wetShape(clip, index, fraction, state);
+        const fit = alignShape(label, data, clip, shape, Math.min(data.meta.frames, 4096));
+        let maximum = 0, peak = 0;
+        for (let n = 0; n < data.meta.frames; ++n) {
+            const index = fit.o + n;
+            assert(index + 1 < clip.length, label + ': capture stays inside one clip pass');
+            const expected = fit.scale * shape(index, fit.fraction);
+            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected),
+                Math.abs(data.samples[n * 2 + 1] - expected));
+            peak = Math.max(peak, Math.abs(data.samples[n * 2]), Math.abs(data.samples[n * 2 + 1]));
+        }
+        assert(maximum <= 1e-6, `${label} rendered PCM must match the exact float-clip kernel contract at 1e-6: ${maximum}`);
+        for (const [name, rejectShape] of rejects) {
+            let difference = 0;
+            for (let n = 0; n < data.meta.frames; ++n) {
+                const index = fit.o + n;
+                const expected = fit.scale * rejectShape(index, fit.fraction);
+                difference = Math.max(difference, Math.abs(data.samples[n * 2] - expected),
+                    Math.abs(data.samples[n * 2 + 1] - expected));
+            }
+            assert(difference > 0.001, label + ' rejects ' + name + ' at the fixed scale: ' + difference);
+        }
+        stage(`${label} steady max=${maximum} peak=${peak} offset=${fit.o} gain=${state.gain} pan=${state.pan} enabled=${state.enabled}`);
+        return { maximum, fit, frames: data.meta.frames, peak };
+    };
+    // D2.7: a rendered window that spans scheduled generated-control receipts.
+    // The kernel starts from the committed state and every oracle step follows
+    // the same 20 ms ramp contract as the production StereoGainKernel.
+    const wetEditsOracle = (label, data, clip, edits, initial, staleInitial = null) => {
+        const firstEdit = edits.length ? edits[0].frame - data.meta.startFrame : data.meta.frames;
+        assert(firstEdit > 0, label + ': the first edit is inside the capture');
+        const fit = alignShape(label, data, clip,
+            (index, fraction) => wetShape(clip, index, fraction, initial), Math.min(firstEdit, 4096));
+        const state = kernelState(initial.enabled, initial.gain, initial.pan);
+        let next = 0, maximum = 0, changed = 0;
+        for (let n = 0; n < data.meta.frames; ++n) {
+            const frame = data.meta.startFrame + n;
+            while (next < edits.length && edits[next].frame === frame) applyReceiptEdit(state, edits[next++], frame);
+            advanceKernel(state);
+            const index = fit.o + n;
+            assert(index + 1 < clip.length, label + ': capture stays inside one clip pass');
+            const expected = fit.scale * wetShape(clip, index, fit.fraction, state);
+            const dry = fit.scale * wetShape(clip, index, fit.fraction, { enabled: false, gain: 0, pan: 0 });
+            const actual = data.samples[n * 2];
+            maximum = Math.max(maximum, Math.abs(actual - expected), Math.abs(data.samples[n * 2 + 1] - expected));
+            changed = Math.max(changed, Math.abs(actual - dry));
+        }
+        assert.equal(next, edits.length, label + ': every exact receipt frame was reached');
+        assert(changed > 0.001, label + ': the replacement effect is audible');
+        assert(maximum <= 1e-6, `${label} replacement-kernel PCM must match its declared values at 1e-6: ${maximum}`);
+        let staleDifference = 0;
+        if (staleInitial) {
+            const stale = kernelState(staleInitial.enabled, staleInitial.gain, staleInitial.pan);
+            let applied = 0;
+            for (let n = 0; n < data.meta.frames; ++n) {
+                const frame = data.meta.startFrame + n;
+                while (applied < edits.length && edits[applied].frame === frame) applyReceiptEdit(stale, edits[applied++], frame);
+                advanceKernel(stale);
+                const expected = fit.scale * wetShape(clip, fit.o + n, fit.fraction, stale);
+                staleDifference = Math.max(staleDifference, Math.abs(data.samples[n * 2] - expected),
+                    Math.abs(data.samples[n * 2 + 1] - expected));
+            }
+            assert.equal(applied, edits.length, label + ': stale model consumed every edit');
+            assert(staleDifference > 0.001, label + " rejects the replaced instance's old state/ramp: " + staleDifference);
+        }
+        stage(`${label} replacement kernel max=${maximum} stale=${staleDifference} edits=${edits.length} frames=${data.meta.frames}`);
+        return { maximum, staleDifference, edits: edits.length, frames: data.meta.frames };
+    };
     // Window A: enable then gain through the generated controls, a rapid slider
     // -> checkbox off/on while the slider request is unacknowledged, and one
     // scheduled CLI edit with its own exact admitted frame.
@@ -710,42 +793,253 @@ function readCapture() {
     await untilDom(async () => (await evaluate(`document.getElementById('native-afx-import').textContent`)).startsWith('IMPORT REFUSED'), 'malformed refusal caption');
     assert.equal((await snapshot()).afxCount, countBefore, 'a malformed document imported nothing');
     unchangedIdentity(await snapshot());
-    // 9. Metadata-only lifecycle checks. Audible post-reload/replacement
-    //    comparisons are the next D2.7 assignment, not established here.
+    // 9. Clearing an unrelated loop keeps the registry, the routed letter and
+    //    loop 1's exact committed clip/history.
     assert(cli('loop', 'clear', '2').ok, 'clear loop 2 through the production CLI');
     await untilSnapshot(s => s.tracks[1].state === 'empty' && s.tracks[1].length === 0, 'loop 2 cleared');
     const afterClear = await snapshot();
     assert.equal(afterClear.afxCount, countBefore, 'clearing an unrelated loop keeps the registry');
     assert(afterClear.afx.find(e => e.id === 'ConnectedGain').tracks[0].enabled, 'the enabled track keeps its effect after DEL');
     unchangedIdentity(afterClear, [0]);
-    const savedState = afterClear;
+    const sameClipPcm = (a, b, label) => {
+        assert.equal(b.waveformId, a.waveformId, label + ': committed identity');
+        assert.equal(b.length, a.length, label + ': committed length');
+        const bytes = value => Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+        assert(Buffer.compare(bytes(a.left), bytes(b.left)) === 0 && Buffer.compare(bytes(a.right), bytes(b.right)) === 0,
+            label + ': committed float PCM is unchanged');
+    };
+
+    // 10. A clear, settled, nondefault enabled gain/pan set through the real
+    //     generated controls, then the exact wet reference rendering.
+    await click('#native-stop-all');
+    await untilSnapshot(s => s.tracks[0].state === 'stopped', 'stop for the reference wet playback');
+    const beforeReference = await snapshot();
+    assert(fx(beforeReference).tracks[0].enabled, 'the reference effect is enabled before the reference set');
+    const referenceGain = await dragRange('#native-afx-gain', 0.78);
+    assert(Math.abs(referenceGain - 0.75) > 0.05, 'the reference gain is a clear nondefault value: ' + referenceGain);
+    await waitReceiptAfter(beforeReference.afxLastValueRequest, 'reference gain receipt');
+    const afterReferenceGain = await untilSnapshot(s => !s.afxPendingValue &&
+        Math.abs(fx(s).tracks[0].values.gain - referenceGain) < 1e-6, 'reference gain settled', 15000);
+    const referencePan = await dragRange('#native-afx-pan', 0.72);
+    assert(referencePan > 0.1, 'the reference pan is a clear nondefault positive value: ' + referencePan);
+    await waitReceiptAfter(afterReferenceGain.afxLastValueRequest, 'reference pan receipt');
+    const referenceState = await untilSnapshot(s => !s.afxPendingValue &&
+        Math.abs(fx(s).tracks[0].values.pan - referencePan) < 1e-6 &&
+        Math.abs(fx(s).tracks[0].values.gain - referenceGain) < 1e-6 &&
+        fx(s).tracks[0].enabled, 'reference gain/pan settled', 15000);
+    assert.equal(fx(referenceState).tracks[0].enabled, true, 'the reference effect is enabled');
+    assert.equal(fx(referenceState).letter, letter, 'the reference effect keeps its routed letter');
+    const referenceClipId = referenceState.tracks[0].waveformId;
+    const referenceGeneration = referenceState.generation;
+    stage('reference state gain=' + referenceGain + ' pan=' + referencePan);
+    await click('#loop-action-0');
+    await untilSnapshot(s => s.tracks[0].state === 'playing' && s.outputPeak > 0.00005, 'reference wet playback', 20000);
+    await wait(350);
+    await startCapture('R');
+    await wait(500);
+    const dataR = await stopCapture('R');
+    const referenceWet = steadyWet('R', dataR, clip0,
+        { enabled: true, gain: f32(referenceGain), pan: f32(referencePan) },
+        [['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
+    assert(referenceWet.peak > 0.01, 'the reference wet rendering is nonzero');
+    let d27Frames = dataR.meta.frames;
+
+    // 11. Reload the real editor while that wet playback continues. The native
+    //     registry, route, committed values and exact clip must survive, the
+    //     regenerated panel must show them, and fresh output must still be the
+    //     same exact wet kernel. This is an editor reload, not host state
+    //     serialization and not a physical OS-picker interaction.
     await call('Page.reload');
     await wait(500);
-    for (let n = 0; n < 150; ++n) { if (await evaluate(`typeof window.AionNative?.request==='function' && !!document.getElementById('native-afx-import')`)) break; await wait(100); }
-    const reloaded = await untilSnapshot(s => s.audioReady, 'reloaded editor ready');
-    assert.equal(reloaded.afxCount, countBefore, 'registry survives an editor reload');
+    for (let n = 0; n < 150; ++n) {
+        if (await evaluate(`typeof window.AionNative?.request==='function' && !!document.getElementById('native-afx-import')`)) break;
+        await wait(100);
+    }
+    const reloaded = await untilSnapshot(s => s.audioReady && s.afxCount === countBefore &&
+        s.afx.some(e => e.id === 'ConnectedGain'), 'reloaded editor ready');
     const reloadedEffect = reloaded.afx.find(e => e.id === 'ConnectedGain');
-    assert.equal(reloadedEffect.instance, savedState.afx.find(e => e.id === 'ConnectedGain').instance, 'reload keeps the accepted instance');
+    assert.equal(reloaded.generation, referenceGeneration, 'an editor reload does not reconfigure the native clock');
+    assert.equal(reloadedEffect.instance, fx(referenceState).instance, 'reload keeps the accepted instance');
+    assert.equal(reloadedEffect.letter, letter, 'reload keeps the routed letter');
     assert.equal(reloadedEffect.tracks[0].enabled, true, 'reload keeps the per-track enable state');
-    stage('reload preserved the imported effect');
-    assert(Math.abs(reloadedEffect.tracks[0].values.gain - 1.05) < 1e-6 || Math.abs(reloadedEffect.tracks[0].values.gain - 1.28) < 1e-6,
-        'reload keeps the committed control value');
-    // 10. Same-identity replacement bumps the instance, resets the kernel and
-    //     keeps the stable letter; fresh recovery renders the new defaults.
+    assert(Math.abs(reloadedEffect.tracks[0].values.gain - referenceGain) < 1e-6 &&
+        Math.abs(reloadedEffect.tracks[0].values.pan - referencePan) < 1e-6,
+        'reload keeps the committed control values: ' + JSON.stringify(reloadedEffect.tracks[0].values));
+    assert(reloaded.tracks[0].signalChain.includes(letter), 'reload keeps the per-loop route');
+    assert.equal(reloaded.tracks[0].waveformId, referenceClipId, 'reload keeps the committed clip identity');
+    await untilDom(async () => await evaluate(`!!document.getElementById('native-afx-module')`), 'generated panel after reload');
+    await untilDom(async () => await evaluate(`(()=>{const r=document.getElementById(${JSON.stringify('loop-0-afx-' + letter)});return !!r&&r.checked;})()`), 'regenerated route control after reload');
+    const reloadedPanel = await evaluate(`(()=>{const g=document.getElementById('native-afx-gain'),p=document.getElementById('native-afx-pan');
+        const route=document.getElementById(${JSON.stringify('loop-0-afx-' + letter)});
+        return {gain:{min:Number(g.min),max:Number(g.max),step:Number(g.step),value:Number(g.value)},
+                pan:{min:Number(p.min),max:Number(p.max),step:Number(p.step),value:Number(p.value)},
+                selected:document.getElementById('native-afx-track').value,
+                effect:document.getElementById('native-afx-effect').value,
+                enabled:document.getElementById('native-afx-enabled').checked,
+                route:!!route&&route.checked};})()`);
+    assert.deepEqual(reloadedPanel.gain,
+        { min: 0.1, max: 1.6, step: 0.01, value: Number(f32(referenceGain).toPrecision(7)) },
+        'reload regenerates the file-defined gain control and value');
+    assert.deepEqual(reloadedPanel.pan,
+        { min: -0.8, max: 0.8, step: 0.01, value: Number(f32(referencePan).toPrecision(7)) },
+        'reload regenerates the file-defined pan control and value');
+    assert.equal(reloadedPanel.selected, '0', 'the regenerated panel targets loop 1');
+    assert.equal(reloadedPanel.effect, 'ConnectedGain', 'the regenerated panel selects the imported effect');
+    assert.equal(reloadedPanel.enabled, true, 'the regenerated enable control shows the native state');
+    assert.equal(reloadedPanel.route, true, 'the regenerated route control shows the committed letter');
+    await untilSnapshot(s => s.tracks[0].state === 'playing', 'wet playback continues through the editor reload', 10000);
+    await wait(250);
+    await installEvidence();
+    await startCapture('L');
+    await wait(500);
+    const dataL = await stopCapture('L');
+    const reloadWet = steadyWet('post-reload', dataL, clip0,
+        { enabled: true, gain: f32(referenceGain), pan: f32(referencePan) },
+        [['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
+    assert(reloadWet.peak > 0.01, 'the post-reload wet rendering is nonzero');
+    d27Frames += dataL.meta.frames;
+    const clipAfterReload = await fetchClip(0, 'loop1 after reload');
+    assert.equal(clipAfterReload.generation, referenceGeneration, 'post-reload float clip uses the same native generation');
+    sameClipPcm(clip0, clipAfterReload, 'post-reload');
+    assert.equal((await snapshot()).tracks[0].undoCount, beforeControls.tracks[0].undoCount,
+        'editor reload does not add history');
+
+    // 12. Refusal and cancelled letter decision while a nonzero effected clip
+    //     plays: the committed values, instance, clip/history and rendered
+    //     kernel must stay exactly as they were.
+    await click('#native-stop-all');
+    await untilSnapshot(s => s.tracks[0].state === 'stopped', 'stop for the refusal playback');
+    await click('#loop-action-0');
+    await untilSnapshot(s => s.tracks[0].state === 'playing' && s.outputPeak > 0.00005, 'refusal playback', 20000);
+    await wait(350);
+    const beforeRefusal = await snapshot();
+    const refusalValues = { ...fx(beforeRefusal).tracks[0].values };
+    const refusalInstance = fx(beforeRefusal).instance;
+    await startCapture('F');
+    await wait(150);
+    const wetBadFile = writeFixture('wet-malformed', '{not json');
+    await seedDecision(wetBadFile);
+    await untilDom(async () => (await evaluate(`document.getElementById('native-afx-import').textContent`)).startsWith('IMPORT REFUSED'), 'malformed refusal caption while wet');
+    await wait(150);
+    const dataF = await stopCapture('F');
+    const refusedWet = steadyWet('refusal', dataF, clip0,
+        { enabled: true, gain: refusalValues.gain, pan: refusalValues.pan },
+        [['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
+    d27Frames += dataF.meta.frames;
+    const afterRefusal = await snapshot();
+    assert.equal(afterRefusal.afxCount, countBefore, 'a malformed import added nothing');
+    assert.equal(fx(afterRefusal).instance, refusalInstance, 'a malformed import did not replace the instance');
+    assert(Math.abs(fx(afterRefusal).tracks[0].values.gain - refusalValues.gain) < 1e-6 &&
+        Math.abs(fx(afterRefusal).tracks[0].values.pan - refusalValues.pan) < 1e-6,
+        'a refused import leaves the committed values audible');
+    unchangedIdentity(afterRefusal, [0]);
+    await startCapture('K');
+    await wait(150);
+    const wetCancelFile = writeFixture('wet-cancel', effectDoc({ name: 'WetCancelledGain', code: 'Q' }));
+    await seedDecision(wetCancelFile);
+    await untilDom(async () => await evaluate(`(()=>{const b=document.getElementById('native-afx-decision');return !!b&&!b.hidden&&b.textContent.includes('WetCancelledGain');})()`), 'cancelled letter decision rendered while wet');
+    await click('#native-afx-cancel-letter');
+    await untilDom(async () => (await evaluate(`document.getElementById('native-afx-import').textContent`)).includes('IMPORT CANCELLED'), 'cancel caption while wet');
+    await wait(150);
+    const dataK = await stopCapture('K');
+    steadyWet('cancel', dataK, clip0,
+        { enabled: true, gain: refusalValues.gain, pan: refusalValues.pan },
+        [['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
+    d27Frames += dataK.meta.frames;
+    assert.equal((await snapshot()).afxCount, countBefore, 'a cancelled letter decision imported nothing');
+    unchangedIdentity(await snapshot(), [0]);
+
+    // 13. Same-identity replacement is the successful recovery import after the
+    //     refusal/cancel. It must bump the instance, keep the stable letter,
+    //     make the declared disabled defaults an exact audible bypass, then let
+    //     the regenerated panel drive the replacement kernel from those declared
+    //     defaults. The old instance's state and ramp must never revive.
+    await click('#native-stop-all');
+    await untilSnapshot(s => s.tracks[0].state === 'stopped', 'stop for the replacement');
+    const oldInstance = fx(await snapshot()).instance;
     const replacement = writeFixture('replacement', effectDoc({ code: letter, parameters: [
         { name: 'gain', label: 'Level', defaultValue: 1.2, min: 0.10, max: 1.60, step: 0.01 },
         { name: 'pan', label: 'Balance', defaultValue: 0.0, min: -0.80, max: 0.80, step: 0.01 }] }));
     await seedDecision(replacement);
-    const replaced = await untilSnapshot(s => s.afx.some(e => e.id === 'ConnectedGain' && e.instance > reloadedEffect.instance), 'replacement committed');
+    const replaced = await untilSnapshot(s => s.afx.some(e => e.id === 'ConnectedGain' && e.instance > oldInstance), 'replacement committed');
     const replacementEffect = replaced.afx.find(e => e.id === 'ConnectedGain');
     assert.equal(replacementEffect.letter, letter, 'same-identity replacement keeps its stable letter');
+    assert.equal(replacementEffect.instance, oldInstance + 1, 'replacement bumps the instance exactly once');
     assert.equal(replacementEffect.tracks[0].enabled, false, 'replacement starts disabled');
     assert.equal(replacementEffect.tracks[0].values.gain, f32(1.2), 'replacement file default committed at native float precision');
+    assert.equal(replacementEffect.tracks[0].values.pan, 0, 'replacement pan default committed');
+    assert(replaced.tracks[0].signalChain.includes(letter), 'replacement keeps the per-loop route');
     unchangedIdentity(replaced, [0]);
+    await untilDom(async () => await evaluate(`(()=>{const g=document.getElementById('native-afx-gain'),
+        e=document.getElementById('native-afx-enabled');return !!g&&Number(g.value)===1.2&&!e.checked;})()`), 'replacement regenerated panel');
+    const clipAfterReplacement = await fetchClip(0, 'loop1 after replacement');
+    sameClipPcm(clip0, clipAfterReplacement, 'replacement');
+    await click('#loop-action-0');
+    await untilSnapshot(s => s.tracks[0].state === 'playing' && s.outputPeak > 0.00005, 'replacement bypass playback', 20000);
+    await wait(350);
+    await startCapture('X');
+    await wait(450);
+    const dataX = await stopCapture('X');
+    const replacementBypass = steadyWet('replacement bypass', dataX, clip0,
+        { enabled: false, gain: 1.2, pan: 0 },
+        [['old wet instance', (index, fraction) => wetShape(clip0, index, fraction,
+            { enabled: true, gain: f32(referenceGain), pan: f32(referencePan) })]]);
+    assert(replacementBypass.peak > 0.01, 'the replacement bypass rendering is nonzero');
+    d27Frames += dataX.meta.frames;
+    const beforeEnable = await snapshot();
+    await click('#native-afx-enabled');
+    const enabledReceipt = await waitReceiptAfter(beforeEnable.afxLastValueRequest, 'replacement enable receipt');
+    assert.equal(fx(enabledReceipt).tracks[0].enabled, true, 'the regenerated checkbox enabled the replacement on loop 1');
+    await untilSnapshot(s => !s.afxPendingValue && fx(s).tracks[0].enabled, 'replacement enable settled', 15000);
+    await wait(300);
+    await startCapture('Y');
+    await wait(450);
+    const dataY = await stopCapture('Y');
+    const replacementDefault = steadyWet('replacement default', dataY, clip0,
+        { enabled: true, gain: f32(1.2), pan: 0 },
+        [['old wet instance', (index, fraction) => wetShape(clip0, index, fraction,
+            { enabled: true, gain: f32(referenceGain), pan: f32(referencePan) })],
+         ['dry bypass', (index, fraction) => wetShape(clip0, index, fraction, { enabled: false, gain: 0, pan: 0 })]]);
+    assert(replacementDefault.peak > 0.01, 'the replacement declared-default rendering is nonzero');
+    d27Frames += dataY.meta.frames;
+    await startCapture('Z');
+    await wait(120);
+    let beforeEdit = (await snapshot()).afxLastValueRequest;
+    const replacementGain = await dragRange('#native-afx-gain', 0.62);
+    assert(Math.abs(replacementGain - 1.2) > 0.05, 'the replacement gain edit is nondefault: ' + replacementGain);
+    await waitReceiptAfter(beforeEdit, 'replacement gain receipt');
+    await wait(60);
+    beforeEdit = (await snapshot()).afxLastValueRequest;
+    const replacementPan = await dragRange('#native-afx-pan', 0.18);
+    assert(replacementPan < -0.05, 'the replacement pan edit is a clear negative value: ' + replacementPan);
+    const panReceipt = await waitReceiptAfter(beforeEdit, 'replacement pan receipt');
+    assert.equal(panReceipt.afxValueStatus, 'ready', 'the replacement pan edit applied');
+    await wait(150);
+    const dataZ = await stopCapture('Z');
+    const wireZ = await wireFor('Z');
+    const editsZ = await editsFor('Z', wireZ);
+    assert(editsZ.length >= 2, 'both replacement generated edits reached the native owner');
+    stage('Z edits ' + JSON.stringify(editsZ) + ' wire ' + JSON.stringify(wireZ.map(w => ({ track: w.track, values: w.values, enabled: w.enabled }))));
+    const replacementWet = wetEditsOracle('Z', dataZ, clip0, editsZ,
+        { enabled: true, gain: f32(1.2), pan: 0 },
+        { enabled: true, gain: f32(referenceGain), pan: f32(referencePan) });
+    d27Frames += dataZ.meta.frames;
+    const finalState = await snapshot();
+    assert(Math.abs(fx(finalState).tracks[0].values.gain - replacementGain) < 1e-6 &&
+        Math.abs(fx(finalState).tracks[0].values.pan - replacementPan) < 1e-6,
+        'the replacement committed the generated values at native float precision');
+    assert.equal(fx(finalState).tracks[0].enabled, true, 'the replacement stays enabled after its edits');
+    unchangedIdentity(finalState, [0]);
+    assert.equal(finalState.tracks[1].state, 'empty', 'the unrelated loop stays cleared');
+    const finalClip = await fetchClip(0, 'loop1 final');
+    sameClipPcm(clip0, finalClip, 'final');
     assert.deepEqual(pageErrors, [], 'no page exceptions during the connected flow');
+    const d27Maximum = Math.max(referenceWet.maximum, reloadWet.maximum, refusedWet.maximum,
+        replacementBypass.maximum, replacementDefault.maximum, replacementWet.maximum);
     console.log(`PASS connected imported-effect DSP at ${block}: two real clips, picker decision, generated controls, routed ${letter}, ` +
-        `${editsA.length} exact receipts (${wireA.length} GUI + 1 CLI), ${captureFrames} stereo frames, rendered-source error ${maximum}, ` +
-        `ramp ${rampLength}, other track unchanged, cancel/refusal/DEL/reload/replacement metadata retained`);
+        `${editsA.length} exact receipts (${wireA.length} GUI + 1 CLI), ${captureFrames + d27Frames} stereo frames, rendered-source error ${maximum}, ` +
+        `ramp ${rampLength}, other track unchanged, D2.7 post-reload/replacement/refusal maximum ${d27Maximum}, ` +
+        `replacement edits ${editsZ.length}`);
 })().catch(error => { polling = false; console.error(error); process.exitCode = 1; }).finally(() => {
     polling = false;
     for (const file of fixtures) { try { fs.unlinkSync(file); } catch {} }

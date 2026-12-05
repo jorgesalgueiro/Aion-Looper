@@ -1499,3 +1499,87 @@ same-identity replacement, plus audible rollback after refusal/cancel, using the
 same exact float clips and fixed-gain stereo oracle. Broader legacy backends,
 OS-picker buttons, Linux desktop/WebKit, physical devices/listening, sanitizer and
 release acceptance remain separately scoped. No push/package/release this audit.
+## D2.7: audible imported-effect lifecycle after reload/replacement/refusal - 5 December 2026
+
+D2.7 closes the D2.6 gap that only checked lifecycle metadata after an editor
+reload and same-identity replacement. The connected tests/AfxConnectedAudio.cjs
+fixture now proves, with the same exact immutable float clips and fixed-gain
+stereo oracle, that the imported effect remains audibly active after an editor
+reload, that a replacement's declared disabled defaults are an exact bypass, that
+enabling and editing the replacement runs its own kernel from its declared
+defaults, and that malformed/unsupported imports and a cancelled letter decision
+leave the playing effected clip unchanged. No product source, DSP, schema or
+backend was changed: no defect was reproduced in these windows.
+
+### Added rendered windows
+
+- **R - reference wet set.** With loop 1 stopped, the generated gain and pan
+  controls are used to set a clear nondefault enabled state (observed 1.3 and
+  +0.38), the exact values are asserted against the native snapshot, playback
+  starts on the sync-off integer phase and the full rendered window matches the
+  exact float clip through the stereo-gain kernel. The dry-bypass model is
+  rejected at the same fixed scale.
+- **L - after a real editor reload.** Page.reload rebuilds the WebView while
+  playback continues; the native generation is unchanged. The fixture asserts
+  the registry count, stable letter, accepted instance, per-track enabled state,
+  committed gain/pan, per-loop route and clip identity independently of the DOM,
+  then the regenerated panel's file-defined min/max/step/value, selected effect,
+  target loop, enable checkbox and route checkbox. Fresh output matches the same
+  wet kernel at 1e-6; the committed float clip is re-fetched and compared
+  byte-for-byte; history is unchanged.
+- **F / K - refusal and cancelled decision while wet.** A malformed document and
+  a cancelled letter decision (requested built-in Q) are injected through the
+  real picker hook while the nonzero effected clip plays. Each rendered window
+  spans the attempt and matches the unchanged committed kernel; count, instance,
+  values, clip identity and history are unchanged.
+- **X / Y / Z - same-identity replacement recovery.** The replacement is imported
+  after the refusals. It proves one instance bump, the stable letter, the kept
+  route and the declared disabled defaults (gain 1.2, pan 0) in the native
+  snapshot and the regenerated panel; the disabled replacement is an exact
+  audible bypass and rejects the old wet instance. Enabling it renders the
+  declared default exactly (rejecting both dry and the old instance). The
+  generated replacement gain/pan edits (the range press and its drag are separate
+  receipts) then render through the replacement kernel from those declared
+  defaults at their exact receipt frames; a model that starts from the replaced
+  instance's old state/ramp is rejected.
+
+The test still records two real eight-second clips, uses the real picker hook,
+generated controls, P+/P-, shared CLI routes, the exact float-clip export, and
+keeps the D2.6 window A, pan, other-track bypass, zero-offset and offset refusal
+checks. Bounded callback work, recorder ownership and the float terminal/recovery
+contract are untouched; their processor/export regressions still pass.
+
+### Reported verification (DeepSeek, this session)
+
+Windows Release, Visual Studio 17 2022 (build/windows, incremental; only the test
+fixture and documentation changed):
+
+| Check | Result |
+|---|---|
+| tools/TestAfxConnectedAudio.ps1 -Blocks 64 | PASS |
+| tools/TestAfxConnectedAudio.ps1 -Blocks 128 | PASS |
+| native_afx_processor_64 / native_afx_processor_128 | PASS |
+| rendered_output_capture_contract | PASS |
+| aion_core_tests --export | PASS |
+
+Rendered maxima (limit 1e-6): 64 samples 1.7956705455901556e-8 over 433,472
+stereo frames; 128 samples 1.7978275757002393e-8 over 449,920 frames. The
+replacement-kernel windows include three real generated-edit receipts (the range
+press and its drag each produce one) and maximum errors of 1.7287488773831683e-8
+(64) and 1.5560684296644922e-8 (128); the replaced instance's old state/ramp model
+differs by 0.0408.
+
+Linux WSL Ubuntu, existing clean mirror at e71d984 (product sources identical to
+this checkout for AFX; the new fixture/docs are not part of the Linux build):
+aion_afx_processor_tests 64 and 128 PASS (including the float terminal/fresh
+stereo/product WAV recovery cases) and aion_core_tests --export PASS.
+
+### D2.7 explicit limits
+
+The editor reload is a real WebView page reload of the same processor, not host
+state serialization, DAW session reopen or a physical OS file-picker button. The
+picker hook seeds a completed selection; OS chooser buttons remain unautomated.
+Linux desktop/WebKit, physical devices/listening, DAW hosts, sanitizers and
+packaging were not revalidated. These windows prove the supported stereo-gain
+backend only, at 48 kHz and 64/128-sample blocks; no broader backend, timing,
+hardware or release acceptance follows.
