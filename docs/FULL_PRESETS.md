@@ -2595,3 +2595,51 @@ sanitizer, packaging and release checks are not claimed. Machine
 presets remain unavailable, Harmony deferred and the bounded `.afx`
 registry/runtime subsequent work. The preserved baseline and after WAV/JSON
 artifacts are the review evidence.
+### Codex D2b5.1 audit and priming-domain repair - 5 December 2026
+
+Audited `3a9b07e` / handoff `fc1f10c`; independent fix `ca72bbf`. The recent
+input/lookahead storage is fixed and heap-owned at construction; live priming
+adds bounded work and preserves the 6 ms latency. The assigned preset pair's
+post-bridge gap is independently absent. Listening was not performed.
+
+A native boundary probe found a real new stability defect: valid threshold -60,
+knee 0, ratio 1 and input approximately 0.0010004 can round shaped/input slightly
+above 1. The priming path passed it to asin without the running detector's bound,
+creating nonfinite reduction/gain state. The priming path now applies the same
+finite attenuation domain before asin. Before probe FAIL is preserved in
+`build/d2b51-owner-prime-probe.log`; after repair the standalone 38,496-case
+boundary sweep PASS (`build/d2b51-owner-prime-after.log`). A 252-case threshold/
+knee/ratio finite-state regression is retained in CompressorConnectedTests.cpp,
+with callback allocation watching and both-channel output checks.
+
+After rebuilding, independent Windows connected 64/128 PASS (four live changes
+per size, onset gap 0, negative controls rejected): worst steps
+0.052092811 / 0.052571204, peaks 0.781569481 / 0.791886151. Windows compressor
+suite PASS including the new domain cases; stopped direct 48kHz 64/128 plus
+recorder PASS 3/3. Clean Linux mirror fast-forwarded to `ca72bbf`, affected targets
+rebuilt in `build/linux-d2b5`: compressor suite PASS and direct 48kHz 64/128 PASS
+2/2 (45.54 / 50.73s). Controller and node syntax PASS. Logs:
+`build/d2b51-owner-{build,compressor-fixed,native-fixed,connected-fixed}.log`;
+Linux equivalent build/compressor-fixed/native-fixed logs under its own build/.
+Initial audit runs against `3a9b07e` are retained separately.
+
+Actual audited audition WAV/JSON files are copied to
+`build/d2b51-owner-ca72bbf-<64|128>-<gui|cli>-<direction>.{wav,json}`; WAVs verified
+48kHz stereo PCM16, 96,000 frames. They remain unlistened software evidence.
+Historical numerical diagnostics are not waveform-fidelity acceptance gates.
+
+The reported source-phase coverage needs correction: compressorOnset uses a
+375 Hz tone, whose period is 128 samples at 48kHz. Requested whole-block shifts
+repeat phase at block 128 or alternate polarity at block 64; they do not ensure
+distinct detector input magnitudes or zero-crossing/peak coverage. Incidental
+worker timing is not a designed phase sweep. Also this native probe sends a
+DIRECT compressor command, not a bank install; its 240-frame bridge variable
+only selects the measurement window. Actual bank behavior is exercised by the
+connected fixture. D2b5.2 must retain the direct regression and add explicit
+measured phase coverage plus the real bank path. Detector priming from one latest
+sample especially warrants true zero-crossing and unequal-stereo cases; no
+additional sound defect is asserted without that evidence.
+
+D2b5.1 software acceptance is retained for the tested pair after the finite-state
+repair. Broad phase/chain-insertion robustness, physical/listening, Linux GUI,
+DAW, OS-picker, sanitizer and release checks remain unverified. No push/release.

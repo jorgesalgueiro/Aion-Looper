@@ -8500,3 +8500,36 @@ NEXT DEEPSEEK TASK - D2b5.1 ONLY
 4. Exercise real GUI and CLI Clean->Voice and Voice->Clean while continuously playing, at 48kHz 64/128, without stop/retrigger/reprepare/state-load inside the measured change. Retain all D2b4/D2b5 state, own-request/generation/callback, headroom/finite, wrong-route/dropout/spike and witness checks. Preserve clip/history and unrelated tracks. Additional transition state must have rapid replacement, mute/solo/volume and STOP/panic/DEL/same-rate-prepare ownership tests; distinguish existing intentional STOP tails from obsolete fade resurrection. Do not infer such a defect from source alone.
 5. Keep callback work bounded, prepare storage off audio, no callback new/delete/locks/full-clip work. Retain stopped direct-adoption, effects/Arp bank, export/recorder and relevant controller gates. Run affected Windows and clean native Linux regressions; use cold reruns only where onset variability requires them. Report every selected case, maximum and remaining failure; no broad preset/rate, original-browser, device or production-readiness claim.
 6. Preserve unrelated owner CMake vocal/Signalsmith, credits/licensing/packaging, private voice.wav/output and research. No blanket stage/reset/clean or junction-tree deletion. No wrappers/packages, push or release. Archive this file before a concise outcome/checkpoint/verification/failures/next-task handoff. Do not broaden to other presets before this bounded quality investigation is resolved or honestly scoped.
+
+
+===== ARCHIVED BY CODEX | 2026-12-05 | source fc1f10c | 5234 bytes | SHA256 296f90c4d40db93257ab925b8a372fe3b9949794dd29d67671911e5ca2e5e191 =====
+From: DeepSeek - D2b5.1 compressor lookahead onset isolated and fixed, 2026-12-05
+Source checkpoint: 3a9b07e (implementation).
+ACTIVE ASSIGNMENT: D2b5.1 is accepted for the assigned Voice (Lead) / Init / Clean pair at 48 kHz 64/128, with listening/device and broad-scope claims explicitly unverified. Next is a Codex audit; do not broaden to other presets/rates or claim audibility.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt BYTES to deepchatlog.txt; verify the copy and preserved log prefix, then replace with compact current context. Never decode/rewrite the archive. Label author/date/checkpoints, independently verified vs reported evidence, actual outcome/failures and active next assignment. No concurrent file edits.
+
+OUTCOME
+- Isolated with the native C-only probe `compressorOnset` in tests/CompressorConnectedTests.cpp: before the fix, a live Voice compressor enable on a sustained playing loop left `quiet-after-bridge 48` frames at every source phase at 64/128 and exited 1 (build/d2b51-compressor-before.log). That is the 6 ms (288-frame) lookahead minus the 5 ms (240-frame) bank bridge. It matches the audit's 49-frame WAV quiet run and +6 ms largest step. The bridge was not the cause; the compressor lookahead was zero-filled by prepare/reset.
+- Fix in source/core/Compressor.h/.cpp: `Compressor::primeDelay` fills the fixed lookahead from the last pre-compressor samples and primes detector/gain to the steady state of the most recent sample. source/core/LoopBank.h/.cpp: `TrackCompressor` keeps a bounded 1024-frame recent pre-compressor ring updated even while the compressor is disabled; `setCompressor` primes only when the track is audible (playing/stopping/OD/SUB/MULT/finalizing/queued/tail/retained); clear/DEL, STOP, source restart and prepare clear the ring. No latency, lookahead, steady-state timing/control or state-schema change; stopped installs remain exact.
+- Existing `liveStateControls`/`persistentChain` exact oracles were primed with the same recent input; their 1e-6 comparisons remain. Added onset phase sweep and mixer/ownership checks (volume, mute, solo, rapid disable/re-enable, panic, re-enable while stopped, same-rate prepare).
+- The connected D2b5 analyzer now records `postBridgeQuietRun` and fails Voice when it exceeds 8 frames. Before the fix the audit measured 49; after the fix it is 0.
+
+INDEPENDENTLY VERIFIED THIS SESSION
+- Native before: build/d2b51-compressor-before.log, `quiet-after-bridge 48`, exit 1.
+- Native after: build/d2b51-compressor-after6.log PASS, quiet 0, step <=0.52, exact oracle errors 1.19e-7/1.79e-7, ownership checks pass.
+- Connected 64: build/d2b51-connected-64.log PASS; Clean->Voice postBridgeQuietRun 0, maxMuteRun 1; deltas 0.05465118587017059 (GUI) / 0.04951435700058937 (CLI); peaks 0.7990863919258118 / 0.7575756907463074; all negative controls rejected.
+- Connected 128: build/d2b51-connected-128.log PASS; postBridgeQuietRun 0, maxMuteRun 1; deltas 0.051974577247165143 (GUI) / 0.050918372347950935 (CLI); peaks 0.7894052267074585 / 0.778333842754364; all negative controls rejected.
+- Before/after audition WAVs: baseline build/d2b5-owner-1b55591-baseline-*; after build/d2b5-d2b51-after-*. Onset quiet 48 -> 0; onset steps 0.200439/0.163239/0.106720/0.0434 -> 0.054657/0.049500/0.051971/0.050934.
+- Windows native stopped direct 48k 64/128 PASS (worst 1.19209e-7 / 0); full 8000 matrix PASS including 10 transition-counterfactual cases; effects-restore, joint-effects, full-preset-processor, full-preset-owner, rendered-output-capture and FullPresetControllerTests.cjs PASS.
+- Clean Linux 3a9b07e: aion_compressor_connected_tests PASS; aion_full_preset_audio_tests 64/128 direct 48000 PASS.
+
+FAILURES / LIMITS
+- No listening/device validation; software PCM/timing cannot certify inaudibility. The 6 ms lookahead is intentionally retained; only its live-enable fill is primed, so no latency change.
+- The after connected step (~0.05) is the intended makeup/bank-bridge level change, not a gap, and remains below the existing 0.25/8x guard. The before 128 CLI whole-excerpt PCM16 maximum was 0.044769 at a later 622 ms event, the after 0.050934 at 6.292 ms; whole-excerpt maxima are not a monotonic comparison. The 48/49-frame onset gap is the fixed defect.
+- Scope is the measured pair, where the Clean chain already contains the disabled compressor stage. A chain that inserts a brand-new compressor with no prior pre-compressor history cannot be primed and is not claimed.
+- No original-browser PCM, physical device/listening, DAW/host, Linux GUI, OS-picker, sanitizer, packaging or release acceptance. Machine presets unavailable, Harmony deferred, AFX registry/runtime subsequent. The preserved baseline/after WAV+JSON artifacts are the review evidence.
+
+NEXT TASK
+Audit 3a9b07e: verify the primed lookahead/detector is bounded and correctly cleared on clear/stop/restart/prepare, the connected onset metric and negative controls are not tuned to pass, the before/after artifacts are honest, and the Windows/Linux results. Fix any real defect; do not broaden scope or claim listening quality. Preserve unrelated owner edits/research/private audio; no blanket stage/reset/clean, wrappers/packages, push or release.
