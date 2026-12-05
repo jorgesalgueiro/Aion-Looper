@@ -117,7 +117,10 @@ void Compressor::primeDelay(const float* left,const float* right,unsigned write,
         const float lastRight=right?right[(write+1023u)&1023u]:0;
         const float input=std::max(std::abs(lastLeft),std::abs(lastRight));
         const float shaped=saturate(input,knee);
-        const float attenuation=input<=.0001f?1.f:shaped/input;
+        // Knee arithmetic can round shaped/input slightly above unity (notably
+        // ratio 1 near threshold). Match the running detector's finite bound
+        // before asin; valid settings must never seed a NaN gain envelope.
+        const float attenuation=std::clamp(finite(input<=.0001f?1.f:shaped/input,1.f),0.f,1.f);
         detectorAverage=attenuation;
         const float desired=static_cast<float>(std::asin(double(attenuation)))/piOverTwo;
         compressorGain=desired;

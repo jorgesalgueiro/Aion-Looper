@@ -199,6 +199,26 @@ static void persistentChain(unsigned block){
  action(LoopAction::clear);render(false);for(unsigned n=0;n<1024/block;++n)render(false);
  for(unsigned i=0;i<block;++i)check(wl[i]==0&&wr[i]==0,"DEL clears lookahead without stale output");
 }
+// Priming must obey the same finite attenuation domain as running DSP.
+// A ratio-one signal just above -60 dBFS previously rounded above unity and
+// seeded asin(>1), NaN reduction and an invalid startup envelope.
+static void primingDomain(){
+ using namespace aion;
+ std::array<float,1024> l{},r{};std::array<float,32> outL{},outR{};
+ unsigned cases=0;
+ for(float threshold:{-60.f,-18.f,0.f})for(float knee:{0.f,10.f,40.f})
+  for(float ratio:{1.f,1.1f,3.5f,20.f})for(int offset:{-8,-4,-1,0,1,4,8}){
+   const float input=std::pow(10.f,threshold/20)*(1+offset*.0001f);
+   l.fill(input);r.fill(-input);
+   Compressor c;check(c.prepare(48000,{threshold,ratio,knee,.008f,.12f,1.f,1.f}),"prime-domain settings");
+   watch=true;c.primeDelay(l.data(),r.data(),0,1024);watch=false;
+   check(std::isfinite(c.reductionDb()),"primed detector remains finite at threshold/knee boundaries");
+   watch=true;c.process(l.data(),r.data(),2,outL.data(),outR.data(),outL.size());watch=false;
+   for(unsigned i=0;i<outL.size();++i)check(std::isfinite(outL[i])&&std::isfinite(outR[i]),"primed output remains finite");
+   ++cases;
+  }
+ std::cout<<"PASS priming attenuation domain: "<<cases<<" threshold/knee/ratio boundary cases\n";
+}
 static void compressorOnset(unsigned block){
  using namespace aion;
  const CompressorValues voice{-18,3.5f,10,0.008f,0.12f,3.5f,1};
@@ -283,6 +303,7 @@ static void compressorOnset(unsigned block){
 }
 int main(){
  using namespace aion;
+ primingDomain();
  for(unsigned block:{64u,128u})compressorOnset(block);
  for(unsigned block:{64u,128u})for(auto action:{LoopAction::overdub,LoopAction::substitute,LoopAction::multiply,LoopAction::stop})liveStateControls(block,action);
  for(unsigned block:{64u,128u}){for(unsigned p=0;p<7;++p)midiCompressorControls(block,p);persistentChain(block);}
