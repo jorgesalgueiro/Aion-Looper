@@ -1,8 +1,11 @@
 ﻿// SPDX-License-Identifier: AGPL-3.0-only
-// D2b4: first connected FULL PRESET rendered-PCM gate. Real CDP selector and
-// shared tools/aion.py fullpreset path drive the hardware-free production host;
-// the expected render is an independent manual recipe from unchanged original
-// factory data, applied only through public per-effect requests.
+// D2b4: connected FULL PRESET quality/correctness gate (owner policy 2026-12-05).
+// Real CDP selector and shared tools/aion.py fullpreset path drive the hardware-free
+// production host; the expected render is an independent manual recipe from
+// unchanged original factory data, applied only through public per-effect requests.
+// Exact reference PCM is retained as a diagnostic, not the acceptance gate; the
+// gate requires exact settings/dry/clean/witness evidence, nonzero finite stereo,
+// wrong-settings sensitivity and bounded gross-divergence checks.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -319,12 +322,23 @@ function manualRecipe(record) {
     // A real playback + capture on one track. Caller has already reset the
     // relevant effect state; the source position is derived from the coherent
     // published track position at the snapshot frame plus the elapsed samples.
-    const playAndCapture = async (track, label, clip, seconds) => {
+    const playAndCapture = async (track, label, clip, seconds, resetSource = false) => {
         await click('#native-stop-all');
         await untilSnapshot(s => s.tracks.every(t => t.state !== 'playing' && t.state !== 'recording'), 'all stopped for ' + label, 15000);
         await click(`#loop-action-${track}`);
         await untilSnapshot(s => s.tracks[track].state === 'playing' && s.outputPeak > 0.00005,
             label + ': target playing', 20000);
+        // Optional production retrigger gives the clean case a fresh source pass so
+        // the bounded late window stays inside one clip revolution. It never edits
+        // PCM, settings or effect state.
+        if (resetSource) {
+            const live = await snapshot();
+            const reset = raw({ operation: 'loop', action: 'retrigger', track, value: 0,
+                generation: live.generation, expiresAt: Date.now() + 3000 });
+            assert(reset.ok, label + ': source retrigger accepted ' + JSON.stringify(reset));
+            await untilSnapshot(s => s.tracks[track].state === 'playing' && s.tracks[track].position < 48000,
+                label + ': source reset to the clip start', 15000);
+        }
         await wait(250);
         const owner = await snapshot();
         // The snapshot is coherent at owner.frame; capture begins later.
@@ -370,6 +384,12 @@ function manualRecipe(record) {
     // bypassed). This proves the source-position clock model before wet compares
     // without first installing a preset into the measured GUI target's history.
     const select = track => `#loop-${track} select[aria-label="Load Complete Loop FX Preset"]`;
+    const guiPresetStatus = async track => {
+        try {
+            return await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(select(track))});` +
+                `return s&&s.nextElementSibling?s.nextElementSibling.textContent.trim():'';})()`);
+        } catch { return ''; }
+    };
     const choosePreset = async (track, name) => {
         const selector = select(track);
         const presses = await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(selector)});const index=[...s.options].findIndex(o=>o.value===${JSON.stringify(name)});if(index<0||s.options[index].disabled)return -1;let count=0;for(let i=1;i<=index;++i)if(!s.options[i].disabled)++count;return count;})()`);
@@ -479,26 +499,9 @@ function manualRecipe(record) {
         await issueEffect({ operation: 'reverb', action: 'enable', track, enabled: true }, 'manual reverb enable');
         await settlePresetTarget(track, 'manual recipe settled');
     };
-    // D2b3's stateful-effect alignment for this recipe: reverb is the prepared/tail
-    // stage; EQ and compressor envelopes/filters are restarted too.
-    const alignStateful = async track => {
-        const stages = [
-            { name: 'equalizer', request: { operation: 'equalizer' } },
-            { name: 'compressor', request: { operation: 'compressor' } },
-            { name: 'reverb', request: { operation: 'reverb' } }
-        ];
-        for (const stage of stages) {
-            await issueEffect({ ...stage.request, action: 'enable', track, enabled: false }, stage.name + ' align off');
-            await wait(40);
-            await settlePresetTarget(track, stage.name + ' alignment off settled');
-            await issueEffect({ ...stage.request, action: 'enable', track, enabled: true }, stage.name + ' align on');
-            await wait(40);
-            await settlePresetTarget(track, stage.name + ' alignment on settled');
-        }
-        // Let any bounded enable/parameter transition finish while the track is
-        // stopped; the rendered source still starts at phase 0 afterwards.
-        await wait(1500);
-    };
+    // No post-adoption state alignment is used on any measured branch. The old
+    // D2b3 disable/enable reset pairs were reset-aligned diagnostics, not untouched
+    // direct-adoption evidence; the owner quality gate measures the actual install.
     // D2b3 direct-adoption discipline for the independent manual side: serialize
     // the manually configured state and restore it through the production
     // host-state path so the prepared reverb bank is installed atomically.
@@ -506,24 +509,47 @@ function manualRecipe(record) {
         const id = Date.now() % 900000 + 1000;
         for (const name of ['state-save-ack', 'state-load-ack']) { try { fs.unlinkSync(path.join(runDir, name)); } catch {} }
         fs.writeFileSync(path.join(runDir, 'state-save'), String(id), 'utf8');
+        let saved = false;
         for (let n = 0; n < 500; ++n) {
-            try { if (fs.readFileSync(path.join(runDir, 'state-save-ack'), 'utf8').trim() === String(id)) break; } catch {}
+            try { if (fs.readFileSync(path.join(runDir, 'state-save-ack'), 'utf8').trim() === String(id)) { saved = true; break; } } catch {}
             await wait(10);
         }
+        assert(saved, label + ': exact state save acknowledgement');
         assert(fs.existsSync(path.join(runDir, `state-saved-${id}.bin`)), label + ': reference state serialized');
         fs.writeFileSync(path.join(runDir, 'state-load'), String(id), 'utf8');
+        let loaded = false;
         for (let n = 0; n < 500; ++n) {
-            try { if (fs.readFileSync(path.join(runDir, 'state-load-ack'), 'utf8').trim() === String(id)) break; } catch {}
+            try { if (fs.readFileSync(path.join(runDir, 'state-load-ack'), 'utf8').trim() === String(id)) { loaded = true; break; } } catch {}
             await wait(10);
         }
+        assert(loaded, label + ': exact state load acknowledgement');
         await untilSnapshot(s => s.audioReady, label + ': state restored');
         await settlePresetTarget(track, label + ': restored settings settled');
     };
+    // Build the independent manual reference FIRST, from the unchanged original
+    // rawJson through public per-effect requests, then serialize/restore only that
+    // reference. The measured tracks are still dry here; their later preset
+    // adoption and capture cannot be reset by this state load.
+    await applyManual(2, recipe);
+    const manualState = await snapshot();
+    assertRecipeSettings(manualState.tracks[2], recipe, 'manual reconstructed recipe');
+    await roundTripState(2, 'manual reference state');
+    const restoredManual = await snapshot();
+    assertRecipeSettings(restoredManual.tracks[2], recipe, 'restored manual recipe');
+    assert.equal(restoredManual.tracks[2].length, clip2.length, 'manual restore keeps the cloned clip length');
+
     // GUI preset on the source track.
     await untilSnapshot(s => s.tracks[0].state === 'stopped', 'source stopped before GUI preset');
-    const beforeGui = (await snapshot()).fullPresetTerminal?.request ?? 0;
     const guiNameBefore = (await snapshot()).tracks[0].name;
+    const guiSelectBefore = await evaluate(`document.querySelector(${JSON.stringify(select(0))}).value`);
+    const beforeGui = (await snapshot()).fullPresetTerminal?.request ?? 0;
     await choosePreset(0, 'Voice (Lead)');
+    // The UI status span shows "ready" only when its own admitted reply request,
+    // target and generation match the native terminal and the terminal's adopted
+    // settings match current state (signal-chain model.classify/label). Waiting for
+    // that status is therefore the observable own-ID correlation; an unrelated
+    // newer terminal cannot produce it.
+    await untilDom(async () => (await guiPresetStatus(0)) === 'ready', 'GUI own-ID status ready');
     const guiTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
         s.fullPresetTerminal.request > beforeGui &&
         s.fullPresetTerminal.target === 0 && s.fullPresetTerminal.status === 'ready' &&
@@ -533,12 +559,13 @@ function manualRecipe(record) {
     assert.equal(guiTerminal.fullPresetTerminal.generation, guiTerminal.generation, 'GUI terminal generation');
     assert.equal(guiTerminal.sampleRate, sampleRate, 'GUI render rate');
     assert.equal(guiTerminal.syncBpm, 97.5, 'GUI BPM pin');
+    assert.equal(await guiPresetStatus(0), 'ready', 'GUI Voice UI status names this request');
     await untilDom(async () => await evaluate(`document.querySelector(${JSON.stringify(select(0))}).value==='Voice (Lead)'`),
         'GUI selector adopts the factory label');
+    assert.notEqual(guiSelectBefore, 'Voice (Lead)', 'GUI label changed because of this selection');
     assert.equal(guiTerminal.tracks[0].name, guiNameBefore || 'Voice (Lead)', 'GUI preset preserves a name and names an empty target');
     await settlePresetTarget(0, 'GUI preset settings owners settled');
-    await reconfigure('GUI preset reset');
-    await alignStateful(0);
+    // No prepare, effect re-enable or state load between this adoption and capture.
     const guiWet = await playAndCapture(0, 'GUI wet', clip0, 2.5);
 
     // CLI preset on the end track through the real tools/aion.py fullpreset path.
@@ -572,25 +599,78 @@ function manualRecipe(record) {
     assertRecipeSettings(cliTerminal.tracks[19], recipe, 'CLI committed recipe');
     assertSameSettings(guiTerminal.tracks[0], cliTerminal.tracks[19], 'GUI and CLI settings');
     await settlePresetTarget(19, 'CLI preset settings owners settled');
-    await reconfigure('CLI preset reset');
-    await alignStateful(19);
+    // No prepare, effect re-enable or state load between this adoption and capture.
     const cliWet = await playAndCapture(19, 'CLI wet', clip0, 2.5);
 
-    // The independent manual rendering lives on its own fresh cloned track, so it
-    // is the first wet playback of that track (no earlier delay/reverb tail). The
-    // values are the original rawJson recipe through public per-effect requests.
-    await applyManual(2, recipe);
-    const manualState = await snapshot();
-    assertRecipeSettings(manualState.tracks[2], recipe, 'manual reconstructed recipe');
-    assertSameSettings(manualState.tracks[2], cliTerminal.tracks[19], 'manual and CLI settings');
-    await roundTripState(2, 'manual reference state');
-    const restoredManual = await snapshot();
-    assertRecipeSettings(restoredManual.tracks[2], recipe, 'restored manual recipe');
-    assert.equal(restoredManual.tracks[2].length, clip2.length, 'manual restore keeps the cloned clip length');
-    await reconfigure('manual reset');
-    await alignStateful(2);
+    // The independent manual reference was built and state-restored before either
+    // measured adoption, so no state load or effect reset touches the measured
+    // tracks after their preset installation.
+    assertSameSettings(restoredManual.tracks[2], cliTerminal.tracks[19], 'manual and CLI settings');
     const manualWet = await playAndCapture(2, 'manual wet', clip0, 2.5);
 
+    // Owner policy 2026-12-05: exact reference PCM is a diagnostic, not the
+    // acceptance gate. These bounds reject a grossly wrong render (wrong settings,
+    // timing, stereo, unstable DSP) while allowing the documented separate effect-
+    // state history difference of the independent manual reference.
+    const quality = { maximum: 0.01, rms: 0.002, earlyMaximum: 0.005, earlyFrames: 12000 };
+    // Compare renders at the same source positions and report exact, RMS, early
+    // and best-integer-source-alignment statistics. The source clock model is
+    // validated separately by the exact dry calibration; no gain is fitted.
+    const sourceStats = (label, a, b, clip, earlyFrames = quality.earlyFrames) => {
+        const start = Math.max(a.sourceAtStart, b.sourceAtStart);
+        const end = Math.min(a.sourceAtStart + a.left.length, b.sourceAtStart + b.left.length, clip.length);
+        assert(end - start > 48000, label + ': at least one second of overlap');
+        let maximum = 0, sumSquares = 0, peak = 0, earlyMaximum = 0, finite = true, count = 0;
+        let first = null;
+        for (let p = start; p < end; ++p) {
+            const ia = p - a.sourceAtStart, ib = p - b.sourceAtStart;
+            const dl = a.left[ia] - b.left[ib], dr = a.right[ia] - b.right[ib];
+            const difference = Math.max(Math.abs(dl), Math.abs(dr));
+            if (!Number.isFinite(difference) || !Number.isFinite(a.left[ia]) || !Number.isFinite(a.right[ia]) ||
+                !Number.isFinite(b.left[ib]) || !Number.isFinite(b.right[ib])) finite = false;
+            if (difference > maximum) {
+                maximum = difference;
+                if (!first) first = { source: p, seconds: (p - start) / sampleRate,
+                    left: a.left[ia], right: a.right[ia], otherLeft: b.left[ib], otherRight: b.right[ib] };
+            }
+            if (p - start < earlyFrames) earlyMaximum = Math.max(earlyMaximum, difference);
+            peak = Math.max(peak, Math.abs(a.left[ia]), Math.abs(a.right[ia]), Math.abs(b.left[ib]), Math.abs(b.right[ib]));
+            sumSquares += dl * dl + dr * dr; count += 2;
+        }
+        // Best integer source alignment distinguishes a capture/source-phase offset
+        // from a real rendered difference. Diagnostic only; never used to hide a
+        // mismatch.
+        let best = { offset: 0, maximum, rms: Math.sqrt(sumSquares / count) };
+        for (let offset = -64; offset <= 64; ++offset) {
+            if (!offset) continue;
+            let localMax = 0, localSum = 0, localCount = 0;
+            for (let p = start; p < end; ++p) {
+                const ia = p - a.sourceAtStart, ib = p + offset - b.sourceAtStart;
+                if (ib < 0 || ib >= b.left.length) continue;
+                const dl = a.left[ia] - b.left[ib], dr = a.right[ia] - b.right[ib];
+                localMax = Math.max(localMax, Math.abs(dl), Math.abs(dr));
+                localSum += dl * dl + dr * dr; localCount += 2;
+            }
+            if (localCount < count / 2) continue;
+            const rms = Math.sqrt(localSum / localCount);
+            if (localMax < best.maximum) best = { offset, maximum: localMax, rms };
+        }
+        const stats = { label, maximum, rms: Math.sqrt(sumSquares / count), peak, earlyMaximum, finite,
+            frames: end - start, start, end, first, best };
+        stage(`${label} max=${maximum} rms=${stats.rms} peak=${peak} early=${earlyMaximum} ` +
+            `first=${JSON.stringify(first)} bestOffset=${best.offset} bestMax=${best.maximum} bestRms=${best.rms}`);
+        return stats;
+    };
+    const requireQuality = (label, stats) => {
+        assert(stats.finite, label + ': finite PCM on both sides');
+        assert(stats.peak > 0.01, label + ': nonzero rendered output');
+        assert(stats.maximum <= quality.maximum,
+            label + ': gross rendered divergence ' + stats.maximum + ' exceeds ' + quality.maximum);
+        assert(stats.rms <= quality.rms,
+            label + ': gross RMS divergence ' + stats.rms + ' exceeds ' + quality.rms);
+        assert(stats.earlyMaximum <= quality.earlyMaximum,
+            label + ': gross early-window divergence ' + stats.earlyMaximum + ' exceeds ' + quality.earlyMaximum);
+    };
     // Compare renders at the same source positions. The source clock model was
     // validated by the exact dry calibration; no gain or fractional phase is fit.
     const compareAtSource = (label, a, b, clip, minimumFrames = 48000) => {
@@ -625,9 +705,20 @@ function manualRecipe(record) {
         return { maximum, delayed, frames: end - start };
     };
 
-    const guiCli = compareAtSource('GUI vs CLI', guiWet, cliWet, clip0);
-    const guiManual = compareAtSource('GUI vs manual', guiWet, manualWet, clip0);
-    const cliManual = compareAtSource('CLI vs manual', cliWet, manualWet, clip0);
+    // The connected fixture renders the three paths in separate real-time passes,
+    // so even two product-path runs can carry a small effect-state/source-phase
+    // difference. Exact product determinism is proven separately by the native
+    // direct-adoption gate, which holds both branches to matched commit epochs.
+    // Here all pairwise comparisons are retained as diagnostics; the quality
+    // bounds and every exact settings/dry/clean/witness check are the gate.
+    const guiCli = sourceStats('GUI vs CLI (diagnostic)', guiWet, cliWet, clip0);
+    const guiManual = sourceStats('GUI vs manual (diagnostic)', guiWet, manualWet, clip0);
+    const cliManual = sourceStats('CLI vs manual (diagnostic)', cliWet, manualWet, clip0);
+    requireQuality('GUI vs CLI', guiCli);
+    requireQuality('GUI vs manual', guiManual);
+    requireQuality('CLI vs manual', cliManual);
+    if (guiManual.best.maximum <= 1e-6 && guiManual.best.offset === 0)
+        stage('reference difference is within the exact numeric diagnostic bound at zero source offset');
     const dryDifference = compareDifference('dry vs GUI', dry, guiWet, clip0);
     const regionMax = (a, b, fromFrame, toFrame) => {
         const start = Math.max(a.sourceAtStart, b.sourceAtStart) + fromFrame;
@@ -641,8 +732,8 @@ function manualRecipe(record) {
     };
     const earlyMaximum = regionMax(guiWet, manualWet, 0, 12000);
     const delayedMaximum = regionMax(guiWet, manualWet, 12000, guiManual.end - Math.max(guiWet.sourceAtStart, manualWet.sourceAtStart));
-    assert(earlyMaximum <= 1e-6 && delayedMaximum <= 1e-6,
-        'early and delayed windows match the manual recipe: ' + JSON.stringify({ earlyMaximum, delayedMaximum }));
+    assert(earlyMaximum <= quality.earlyMaximum && delayedMaximum <= quality.maximum,
+        'early and delayed windows stay within the quality bounds: ' + JSON.stringify({ earlyMaximum, delayedMaximum }));
     const delayTailFrames = Math.ceil((recipe.reverb.predelay + recipe.reverb.duration) * sampleRate);
     assert(captureFrames >= delayTailFrames + sampleRate,
         'rendered window covers the reverb tail with a one-second margin');
@@ -656,10 +747,79 @@ function manualRecipe(record) {
     await settlePresetTarget(2, 'wrong reverb settled');
     const wrongState = await snapshot();
     assert(closeNumber(wrongState.tracks[2].reverb.values.predelay, 0.25), 'wrong reverb predelay installed');
-    await reconfigure('wrong reverb reset');
-    await alignStateful(2);
     const wrongWet = await playAndCapture(2, 'wrong reverb', clip0, 1.5);
     const wrongDifference = compareDifference('manual vs wrong reverb', manualWet, wrongWet, clip0, 4800);
+
+    // Init / Clean through BOTH command paths, including wet-to-clean (the target
+    // already carries Voice (Lead) at this point). The factory record enables no
+    // effect, so each measured track must return the committed clip's exact dry
+    // signal. The previous wet tail is excluded from the compared late window and
+    // its onset difference is logged as a diagnostic.
+    const assertCleanSettings = (track, label) => {
+        for (const key of ['equalizer', 'compressor', 'delay', 'reverb', 'dusk', 'zigZ', 'griz', 'arp'])
+            assert.equal(track[key].enabled, false, label + ': ' + key + ' bypassed');
+        for (const effect of ['distortion', 'overdrive', 'fuzz'])
+            assert.equal(track.drives[effect].enabled, false, label + ': ' + effect + ' bypassed');
+    };
+    const cleanOnsetFrames = 24000; // 0.5 s at 48 kHz; any disabled tail is outside.
+    const dryWindow = (label, data, clip) => {
+        let lateMaximum = 0, onsetMaximum = 0, peak = 0, finite = true;
+        for (let n = 0; n < data.left.length; ++n) {
+            const p = data.sourceAtStart + n;
+            const expected = Math.fround(scale * Math.fround(0.5 * (clip.left[p] + clip.right[p])));
+            const difference = Math.max(Math.abs(data.left[n] - expected), Math.abs(data.right[n] - expected));
+            if (!Number.isFinite(difference) || !Number.isFinite(data.left[n]) || !Number.isFinite(data.right[n]))
+                finite = false;
+            if (n < cleanOnsetFrames) onsetMaximum = Math.max(onsetMaximum, difference);
+            else lateMaximum = Math.max(lateMaximum, difference);
+            peak = Math.max(peak, Math.abs(data.left[n]), Math.abs(data.right[n]));
+        }
+        stage(`${label} dry late=${lateMaximum} onset=${onsetMaximum} peak=${peak} frames=${data.left.length}`);
+        return { lateMaximum, onsetMaximum, peak, finite };
+    };
+    await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[19].state === 'stopped',
+        'targets stopped before Init/Clean');
+    const guiCleanBefore = (await snapshot()).fullPresetTerminal?.request ?? 0;
+    await choosePreset(0, 'Init / Clean');
+    await untilDom(async () => (await guiPresetStatus(0)) === 'ready', 'GUI Init/Clean own-ID status ready');
+    const guiCleanTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+        s.fullPresetTerminal.request > guiCleanBefore &&
+        s.fullPresetTerminal.target === 0 &&
+        s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady && s.fullPresetTerminal.settingsMatch,
+        'GUI Init/Clean ready', 30000);
+    assert(guiCleanTerminal.fullPresetTerminal.accepted, 'GUI Init/Clean accepted');
+    assert.equal(guiCleanTerminal.fullPresetTerminal.generation, guiCleanTerminal.generation, 'GUI Init/Clean generation');
+    assert.equal(await guiPresetStatus(0), 'ready', 'GUI Init/Clean UI status names this request');
+    assertCleanSettings(guiCleanTerminal.tracks[0], 'GUI Init/Clean settings');
+    await untilDom(async () => await evaluate(`document.querySelector(${JSON.stringify(select(0))}).value==='Init / Clean'`),
+        'GUI selector adopts Init/Clean');
+    const cliCleanApply = cliOutcome('fullpreset', '20', 'apply', '--name', 'Init / Clean');
+    assert.equal(cliCleanApply.applied, true, 'CLI Init/Clean applied: ' + JSON.stringify(cliCleanApply));
+    assert.equal(cliCleanApply.target, 19);
+    assert.equal(cliCleanApply.audioReady, true);
+    assert(Number.isSafeInteger(cliCleanApply.requestId) && cliCleanApply.requestId > 0, 'CLI Init/Clean request id');
+    const cliCleanTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.request === cliCleanApply.requestId &&
+        s.fullPresetTerminal.target === 19 && s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
+        s.fullPresetTerminal.settingsMatch, 'CLI Init/Clean terminal', 30000);
+    assertCleanSettings(cliCleanTerminal.tracks[19], 'CLI Init/Clean settings');
+    assert.equal(cliCleanTerminal.tracks[19].length, clip0.length, 'CLI Init/Clean keeps the exact clip length');
+    await settlePresetTarget(0, 'GUI Init/Clean settled');
+    await settlePresetTarget(19, 'CLI Init/Clean settled');
+    await wait(500);
+    const guiClean = await playAndCapture(0, 'GUI Init/Clean', clip0, 2.5, true);
+    const guiCleanQuality = dryWindow('GUI Init/Clean', guiClean, clip0);
+    assert(guiCleanQuality.finite, 'GUI Init/Clean finite PCM');
+    assert(guiCleanQuality.peak > 0.01, 'GUI Init/Clean nonzero dry output');
+    assert(guiCleanQuality.lateMaximum <= 1e-6,
+        'wet-to-clean GUI returns the exact dry clip after the tail window: ' + guiCleanQuality.lateMaximum);
+    const cliClean = await playAndCapture(19, 'CLI Init/Clean', clip0, 2.5, true);
+    const cliCleanQuality = dryWindow('CLI Init/Clean', cliClean, clip0);
+    assert(cliCleanQuality.finite, 'CLI Init/Clean finite PCM');
+    assert(cliCleanQuality.peak > 0.01, 'CLI Init/Clean nonzero dry output');
+    assert(cliCleanQuality.lateMaximum <= 1e-6,
+        'wet-to-clean CLI returns the exact dry clip after the tail window: ' + cliCleanQuality.lateMaximum);
+    const cleanProduct = compareAtSource('GUI vs CLI Init/Clean', guiClean, cliClean, clip0);
+    stage(`Init/Clean product paths match exactly; worst clean late=${Math.max(guiCleanQuality.lateMaximum, cliCleanQuality.lateMaximum)}`);
 
     // Non-target witness: exact stored PCM and history are unchanged, and its
     // own dry playback still equals its exact committed clip.
@@ -681,11 +841,16 @@ function manualRecipe(record) {
 
     assert.equal(cliTerminal.tracks[0].state, 'stopped', 'source track untouched by the CLI target');
     assert.deepEqual(pageErrors, [], 'no page exceptions');
-    const worst = Math.max(guiCli.maximum, guiManual.maximum, cliManual.maximum);
-    console.log(`PASS connected FULL PRESET sound ${block}: GUI request ${guiTerminal.fullPresetTerminal.request}, ` +
-        `CLI request ${cliApply.requestId} and independent manual recipe ${recipe.chain} rendered the same nonzero stereo PCM ` +
-        `(${guiCli.frames} frames, worst ${worst}); dry difference ${dryDifference.maximum}; wrong-delay delayed difference ` +
-        `${wrongDifference.delayed}; dry clock model ${dryMaximum}; witness ${witnessMaximum}; clips ${clip0.length}/${clip19.length}`);
+    const referenceWorst = Math.max(guiCli.maximum, guiManual.maximum, cliManual.maximum);
+    console.log(`PASS connected FULL PRESET quality/correctness ${block}: GUI request ${guiTerminal.fullPresetTerminal.request}, ` +
+        `CLI request ${cliApply.requestId} and the independent manual recipe ${recipe.chain} produced nonzero finite stereo PCM ` +
+        `(${guiCli.frames} aligned frames; diagnostic maxima GUI/CLI ${guiCli.maximum}, GUI/manual ${guiManual.maximum}, ` +
+        `CLI/manual ${cliManual.maximum}; worst ${referenceWorst} within ${quality.maximum} max/${quality.rms} rms/` +
+        `${quality.earlyMaximum} early; best offsets ${guiCli.best.offset}/${guiManual.best.offset}/${cliManual.best.offset}); ` +
+        `dry difference ${dryDifference.maximum}; wrong-delay delayed difference ${wrongDifference.delayed}; ` +
+        `dry clock model ${dryMaximum}; Init/Clean GUI/CLI dry late ${guiCleanQuality.lateMaximum}/${cliCleanQuality.lateMaximum}; ` +
+        `witness ${witnessMaximum}; clips ${clip0.length}/${clip19.length}. Owner policy 2026-12-05: exact reference PCM is ` +
+        `retained as a diagnostic, not the acceptance gate.`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
     socket?.close();
     for (const name of ['reconfigure', 'reconfigure-ack', 'output-capture-start', 'output-capture-stop', 'output-capture-started',

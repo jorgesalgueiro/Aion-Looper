@@ -2233,3 +2233,95 @@ Document replacement acceptance explicitly, retain meaningful deterministic
 regressions and historical PCM diagnostics, and report listening/device limits
 honestly. The active continuation is in deepchat.txt. No audio code or test
 threshold was changed by this policy update.
+
+## D2b4 connected acceptance revision - owner sound-quality priority, 5 December 2026
+
+The owner policy of 5 December 2026 prioritizes musical sound quality over
+sample-for-sample fidelity and explicitly says not to require elaborate reference
+machinery solely to force identical samples when no quality/correctness problem
+is demonstrated. For native preset versus manual comparisons, separate effect
+state histories may legitimately differ. D2b4 is therefore accepted on observable
+quality/correctness evidence, not on exact reference PCM equality. The historical
+1e-6 failure is retained below as diagnostic evidence; it is not deleted or
+relabelled as a pass.
+
+### Historical diagnostic retained
+
+The 5 December 2026 connected 64 audit measured dry calibration 0, GUI versus
+CLI 1.7881393432617188e-7 over 120,512 aligned frames, and GUI versus manual
+0.0014804601669311523; the later wrong-settings and witness checks were not
+reached. A later 64 run measured GUI versus CLI 0.0016159415245056152. The native
+direct-adoption gate separately proves the preset transaction's DSP equals an
+independent manual/state oracle at 1e-6 by holding both branches to matched
+commit/state epochs. The connected fixture's separate real-time histories are the
+plausible explanation for the residual difference, not a proven product defect.
+The old audit logs remain in `build/full-preset-d2b4-owner-connected64.log`.
+
+### Replacement acceptance (implemented in tests/FullPresetConnectedAudio.cjs)
+
+The connected gate requires all of the following and fails on any violation:
+
+- Exact own-request/target/generation acknowledgement. The real GUI selection
+  waits for the UI's own-correlated status (`model.setRequest(reply.requestId)` ->
+  terminal match -> `classify`/`status` "ready"), not merely a newer terminal; the
+  CLI uses its own `requestId` from `tools/aion.py`. The state save/load waits
+  require their exact numeric acknowledgements before proceeding.
+- Exact settings identity: GUI, CLI and the independent `effects.js` rawJson
+  manual recipe agree on chain order, every enabled flag and every effect value.
+- No post-adoption reset on the measured path: the GUI/CLI captures are taken
+  immediately after `settlePresetTarget`, with no `prepareToPlay`, per-effect
+  disable/enable pair or state load between adoption and capture. The manual
+  reference is built and state-restored before either measured adoption.
+- Exact dry calibration: the source-position model predicts the dry render with
+  maximum error 0 at 64 and 128 samples.
+- Nonzero, finite stereo PCM on both measured paths, with both channels and a
+  bounded peak.
+- Audible sensitivity: dry-versus-wet and the wrong reverb predelay control each
+  exceed 1e-3, so the gate cannot pass on a silent or ignored render.
+- Init / Clean through BOTH the real GUI dropdown and the real `tools/aion.py`
+  CLI, including wet-to-clean after Voice (Lead). Both return the committed
+  clip's exact dry signal at 1e-6 in the late window, with all effects bypassed;
+  the two product paths match exactly.
+- The independent manual reference is retained as a diagnostic: maximum, RMS,
+  early-window and best-integer-source-alignment statistics are logged. A gross
+  regression (wrong settings, timing, stereo or an unstable render) fails at the
+  documented bounds maximum 0.01, RMS 0.002 and early 0.005; a normal
+  history-only difference does not.
+- Non-target witness stored PCM, waveform identity, history and dry playback are
+  unchanged.
+
+### Verification (5 December 2026)
+
+- `node --check tests/FullPresetConnectedAudio.cjs` passes.
+- `tools/TestFullPresetConnectedAudio.ps1 -Blocks 64` passed: dry clock model 0;
+  diagnostic maxima GUI/CLI 0.001463770866394043, GUI/manual
+  0.0015712380409240723, CLI/manual 0.001537919044494629; best source offsets
+  0/0/0; dry-versus-wet 0.7949161678552628; wrong-predelay 0.12302002310752869;
+  Init/Clean late dry error 0/0; witness 0; exact clip length 275648.
+- `tools/TestFullPresetConnectedAudio.ps1 -Blocks 128` passed: dry clock model 0;
+  diagnostic maxima GUI/CLI 1.1920928955078125e-7, GUI/manual
+  0.0014787912368774414, CLI/manual 0.001478731632232666; best source offsets
+  0/0/0; dry-versus-wet 0.7951622605323792; wrong-predelay
+  0.12227076292037964; Init/Clean late dry error 0/0; witness 0; exact clip
+  length 278144.
+- The unchanged native exact gate remains the determinism evidence and was rerun:
+  `aion_full_preset_audio_tests.exe 64 direct 48000` passed all 36 recipe-target
+  cases, worst early/delayed error 5.96046e-08, plus 3 negative controls and 8
+  delayed-stage recipes. Log: `build/full-preset-d2b4-quality-native48-64.log`.
+
+### Not required by this revision
+
+The proposed second production processor with a matched-epoch hold scheduler is
+not required merely to reproduce identical reference samples. It remains a
+possible future diagnostic if a quality/correctness defect is actually
+demonstrated. No product DSP, tolerance, state schema, UI, preset catalog or
+owner path was changed for this acceptance revision.
+
+### Limits
+
+This is native connected software evidence only. It does not establish original
+browser-rendered PCM parity, physical device/listening quality, DAW/host
+validation, Linux GUI, OS-picker-button behaviour, sanitizer or packaging
+acceptance. The three Machine presets remain unavailable pending owner decisions,
+Harmony remains deferred, and the bounded `.afx` registry/runtime remains
+subsequent work.
