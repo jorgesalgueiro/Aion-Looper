@@ -36,7 +36,7 @@ try{
             while($true){
                 $attempt++
                 $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $repo "build/full-preset-connected-profile-$block-$($env:AION_MOUSE_TEST_RUN)-a$attempt"
-                $preview=Start-Process -FilePath $hostPath -ArgumentList "$block --steady-start" -PassThru
+                $preview=Start-Process -FilePath $hostPath -ArgumentList "$block --steady-start" -WindowStyle Hidden -PassThru
                 Start-Sleep -Seconds 5
                 $preview.Refresh()
                 $hostState="attempt=$attempt pid=$($preview.Id) exited=$($preview.HasExited)"

@@ -2449,3 +2449,51 @@ a harness limitation, never as a D2B5 pass. No original-browser PCM, physical
 device/listening, DAW/host, Linux GUI, OS-picker, sanitizer or release acceptance
 is implied. Machine presets remain unavailable, Harmony deferred and the bounded
 `.afx` registry/runtime subsequent work.
+### Codex D2b5 audit - 5 December 2026
+
+Audited `1b55591` / handoff `dc20578`. The audio-owned output bridge is bounded
+by prepare-time `fadeLength` (5 ms at 48 kHz), uses fixed scalar state and adds
+no allocation/lock/PCM scan. It interpolates from a HELD previous output sample,
+not a concurrently rendered old effect chain. Stopped installs do not start a
+new bridge; the strict stopped-adoption gates remain intact.
+
+Independent Windows connected 64/128 runs PASS all four live transitions and
+negative spike/dropout/wrong-route controls. Worst deltas: 0.200450510 / 0.106711112;
+worst peaks: 0.689438999 / 0.684450507. These satisfy the existing software guards,
+not a listening or inaudibility criterion. Windows native direct 48kHz 64/128
+plus recorder contract PASS 3/3. Controller regression and node syntax PASS.
+Clean Linux mirror `1b55591`, `build/linux-d2b5`: native direct 48kHz 64/128 PASS
+2/2 (44.79 / 49.72 s). An initial attempt in the older `build/afx-d2-linux` cache
+had two missing-executable Not Run results; it was corrected to the active cache,
+not counted as a product failure or a pass. Logs:
+`build/full-preset-d2b5-owner-{connected,native,linux-active}.log`.
+
+The onset deserves a focused quality follow-up rather than numerical-fidelity
+work. Actual Clean->Voice excerpt measurements are:
+
+| Block / path | Native maximum step | Largest PCM16 step after commit | Quiet run |
+|---|---:|---:|---:|
+| 64 GUI | 0.200450510 | 6.021 ms | 49 frames |
+| 64 CLI | 0.163262993 | 6.021 ms | 49 frames |
+| 128 GUI | 0.106711112 | 6.021 ms | 49 frames |
+| 128 CLI | 0.043387868 | 6.000 ms | 49 frames |
+
+WAVs independently verified as 48kHz stereo PCM16, 96,000 frames. Timing comes
+from the saved waveform plus callback/commit sidecar; native metrics remain the
+float measurements. Baselines preserved under
+`build/d2b5-owner-1b55591-baseline-<64|128>-<gui|cli>-Init_Clean-to-Voice_Lead.{wav,json}`.
+Listening was not performed. The large step at ~6 ms is after the 5 ms bridge.
+Compressor::prepare uses a 6 ms lookahead and clears that delay on reset. A
+lookahead-fill/bridge mismatch is therefore a source-backed hypothesis, not a
+completed compressor-only isolation or an audibility claim. In particular, the
+smaller final run in DeepSeek's report is not a bound on repeat behavior.
+
+D2b5's stated software checks are independently verified; broad smoothness or
+musical-quality signoff remains open. Next assignment D2b5.1 isolates this onset
+and addresses a demonstrated quality defect with the smallest safe change.
+Preserve the coarse guards and historical evidence, use source/phase-informed
+onset and listening evidence, and keep quality ahead of Ascii PCM fidelity.
+Any new transition state also needs clear/stop/prepare ownership regressions;
+source review alone is not proof of an audible lifecycle defect. The test runner
+now launches its owned background host with WindowStyle Hidden. No product code
+was changed by this audit. No device, DAW, Linux GUI, sanitizer or release claim.
