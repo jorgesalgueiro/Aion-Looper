@@ -1,3 +1,31 @@
+# Owner sound-quality priority - 5 December 2026
+
+Prioritize musical sound quality over sample-for-sample fidelity to Ascii-Looper
+across the project, extending the earlier Delay-only clarification. This overrides
+older original-sound/PCM-parity acceptance requirements where they conflict.
+Preserve the ASCII interface, useful controls/workflows, stable IDs, saved-state
+compatibility and shared native GUI/CLI/audio ownership.
+
+Judge acceptance by musical sound, accurate timing, stable feedback/damping,
+smooth edits, stereo correctness, reliable presets and bounded real-time work.
+Exact Ascii-Looper waveforms, browser rounding or internal topology are not
+completion requirements. Listening/device validation must be reported honestly;
+software tests alone cannot certify musical quality.
+
+PCM comparisons remain useful diagnostics. A numerical mismatch alone is not
+a sound-quality failure or an automatic reason to block feature progress. For
+native preset versus manual comparisons, investigate differences that suggest
+wrong settings, inconsistent controls, timing errors, unstable DSP, bad stereo
+or other observable defects; separate effect-state histories can legitimately
+differ. Do not require elaborate reference machinery solely to force identical
+samples when no quality/correctness problem is demonstrated.
+
+Keep meaningful deterministic native regressions, exact WAV/state encoding,
+command/receipt identity, timing and ownership/safety contracts. Preserve failed
+comparison evidence; do not erase it, raise tolerances to claim it passed, or
+relabel untested behavior. Explicitly document any replacement quality/correctness
+acceptance and retain historical sample comparisons as diagnostics where useful.
+
 # Owner agent handoff protocol — 4 December 2026
 
 Read `deepchat.txt` at the beginning of each work session before editing or

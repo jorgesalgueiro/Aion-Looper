@@ -2219,3 +2219,17 @@ causality or changing product code. Preserve <=1e-6 and all failing diagnostics;
 no product bypass, DSP reset to hide divergence or relaxed tolerance. Full focused
 instructions are in `deepchat.txt`. No push/package/release or new hardware,
 Linux GUI, OS-picker, sanitizer or original-browser acceptance is added.
+
+
+### Owner quality priority supersedes the PCM-only blocker - 5 December 2026
+
+The owner now prioritizes musical quality over exact Ascii-Looper fidelity across
+the project; see the top of AGENTS.md. The recorded D2b4 comparison still failed
+its historical 1e-6 criterion and is not relabeled a pass. That numerical mismatch
+alone no longer blocks progress or mandates a paired reference implementation.
+Assess effective settings, timing, stable/smooth DSP, stereo, preset/GUI/CLI
+reliability and ownership; investigate an observable defect when demonstrated.
+Document replacement acceptance explicitly, retain meaningful deterministic
+regressions and historical PCM diagnostics, and report listening/device limits
+honestly. The active continuation is in deepchat.txt. No audio code or test
+threshold was changed by this policy update.
