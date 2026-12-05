@@ -2174,3 +2174,48 @@ limit for the accepted gate; the current sequential fixture is diagnostic only.
 No OS-picker-button, physical device/listening, DAW, Linux GUI, sanitizer,
 packaging or original-browser PCM acceptance is implied. The connected fixture
 is unregistered and must not be counted as a passing gate.
+### Codex D2b4 audit - 5 December 2026
+
+Audited `990910e` / handoff `d9de8d8`. No product or fixture implementation
+was changed during this audit. D2b4 remains NOT accepted.
+
+Independent Windows connected 64 run reproduced the failure: dry calibration
+maximum 0; GUI versus CLI 1.788139344e-7 over 120,512 aligned frames; GUI versus
+manual 0.001480460167 (required <=1e-6). The assertion stops the run before the
+subsequent wrong-settings and final witness checks; their presence in the source
+is not independent execution evidence. Connected 128 was not repeated after
+this blocker. Log: `build/full-preset-d2b4-owner-connected64.log`.
+
+Existing native `full_preset_audio_48000_64` and `_128` were independently rerun
+and PASS 2/2 (58.27 / 65.90 seconds). Log:
+`build/full-preset-d2b4-owner-native48.log`. Native sources and that gate's source
+are unchanged; Linux was not rerun for these fixture/documentation-only changes.
+`node --check tests/FullPresetConnectedAudio.cjs` passes.
+
+Audit findings for the continuation:
+
+- The proposed effect-history explanation is plausible, not established. Exact
+  dry alignment does not identify a wet DSP divergence or rule out a product
+  defect. Record first divergent sample and actual preparation/state epochs.
+- Running two processors in one callback is insufficient by itself: independent
+  workers may commit in different callbacks. Match each branch's samples since
+  its OWN verified commit and playback origin using a bounded test-only scheduler,
+  as the existing D2b3 direct-adoption harness does. Preserve both stereo channels
+  with separate production processors rather than a panned mixed-output shortcut.
+- Current measured GUI/CLI paths call `prepareToPlay` and disable/enable effects
+  after preset adoption. Those are reset-aligned diagnostics, not untouched
+  direct-adoption evidence. The new measured path must retain its actual commit;
+  manual donor serialization belongs only to the independent reference.
+- The assigned `Init / Clean` command case is absent; the initial bypassed dry
+  calibration is not a GUI/CLI application of that preset.
+- `roundTripState` does not require the exact load acknowledgement after its
+  bounded wait, and an existing `audioReady` can satisfy the following check.
+  GUI correlation is also only `request > previous`; capture its own reply ID.
+
+Proceed with a test-only paired-production-processor reference in the connected
+host. Reuse original rawJson manual data, exact PCM, dry/wrong controls and
+witness. Diagnose matched epoch/seed/IR/partition/filter history before attributing
+causality or changing product code. Preserve <=1e-6 and all failing diagnostics;
+no product bypass, DSP reset to hide divergence or relaxed tolerance. Full focused
+instructions are in `deepchat.txt`. No push/package/release or new hardware,
+Linux GUI, OS-picker, sanitizer or original-browser acceptance is added.

@@ -8316,3 +8316,38 @@ NEXT DEEPSEEK TASK
 1. Owner audit of the D2b4 blocker and the proposed lockstep/simultaneous reference design.
 2. If authorized, implement that reference in the connected host and retain the exact rawJson manual oracle, dry/wrong controls, witness, 64/128, both channels, 1e-6, no fitting, no product bypass and no threshold relaxation.
 3. Do not push/package/release. Preserve unrelated owner CMake vocal/Signalsmith, credits/licensing/packaging, private audio/output and other research. Archive all current deepchat.txt bytes before the next update.
+
+===== ARCHIVED BY CODEX | 2026-12-05 | source d9de8d8 | 4608 bytes | SHA256 e9cbcaf3051c138d97d6b39b72e8c61b6b79e1dd4e209e664682e38c17a3324c =====
+From: DeepSeek agent - 2026-12-05
+Checkpoint: 990910e (D2b4 fixture/tool/docs); handoff commit follows. No product source, DSP, schema or preset catalog change.
+
+LATEST ACTIVE ASSIGNMENT: D2b4 is NOT complete. The connected GUI/CLI rendered-PCM gate does not yet meet the required 1e-6 sample equality. Do not claim acceptance and do not start a new roadmap slice before the owner decides the next design.
+
+HANDOFF RULE
+Before EVERY update, append all current deepchat.txt BYTES to deepchatlog.txt, verify the copy and preserved log prefix, then replace this file with compact current context. Never decode or rewrite the archive. Label author/date/checkpoint, distinguish reported from independently verified evidence, actual outcome and remaining failures, and identify the active next assignment. No concurrent file edits.
+
+OUTCOME
+Implemented a test-only connected full-preset audio fixture and harness:
+- tests/FullPresetConnectedAudio.cjs
+- tools/TestFullPresetConnectedAudio.ps1
+It records real nonzero stereo clips through the GUI, exports exact immutable float PCM through the existing pinned worker seam, rebuilds loop 1 and clones an end/manual track through the production MERGE route (byte-identical PCM re-verified), drives the real original FULL PRESET selector with CDP pointer/key on loop 1, drives the actual tools/aion.py fullpreset apply/get path on the end track, applies the independent manual recipe from unchanged effects.js rawJson through public per-effect requests, runs production prepareToPlay plus EQ/compressor/reverb or delay disable/enable alignment, and captures the production host output with source-position alignment.
+Controls implemented: exact dry clock model (max 0 at 64/128), GUI/CLI terminal request-target-generation-callback and settingsMatch, exact committed settings equality, dry-vs-wet difference > 1e-3, wrong reverb predelay or wrong delay time delayed-region difference > 1e-3, and a non-target witness with exact stored PCM/history.
+
+VERIFIED BY THIS RUN
+- Native D2b3 production-processor direct-adoption gates: full_preset_audio_48000_64 PASS (57.72 s) and full_preset_audio_48000_128 PASS (67.93 s). These remain the 1e-6 preset-vs-independent-manual evidence because they pump two production processors in lockstep.
+- The connected dry calibration was exact in every run: predicted source offset equals the fitted integer offset and maximum error is 0 at both block sizes. Exact float clips and MERGE clones were byte-identical.
+- node --check passes for the new fixture.
+
+BLOCKER
+Sequential real-time rendered windows of the stateful factory effect path are not sample-deterministic across separate playbacks. Repeated identical connected runs produced worst GUI/CLI/manual maxima from 0 to about 6.5e-3 at the same block size; some runs matched bit-exactly and others exceeded 1e-6. The dry model was always exact, so clip PCM, source clock, master/pan and capture are correct. The variance is effect prepared/state history created by separate real-time renders and separate preset/manual installation timing. No product defect was reproduced and no product source was changed. Do not relax the 1e-6 acceptance limit; the current fixture is diagnostic only and is not registered as a passing gate.
+
+REQUIRED NEXT DESIGN
+Replace the sequential comparison with one lockstep or simultaneous reference in the connected host: drive a second production processor, or two panned tracks, in the same audio callbacks with the same exact clip, and compare the real GUI/CLI render against that reference over one capture. Reuse the existing fixture scaffolding, rawJson manual oracle, dry/wrong controls and witness. The owner must decide whether this is the next D2b4 continuation.
+
+LIMITS
+No OS-picker-button, physical device/listening, DAW, Linux GUI, sanitizer, packaging or original-browser PCM acceptance is implied. The connected fixture is test-only and unverified for 1e-6 across reruns. Logs: build/full-preset-connected-*.log, build/full-preset-d2b4-native48.log.
+
+NEXT DEEPSEEK TASK
+1. Owner audit of the D2b4 blocker and the proposed lockstep/simultaneous reference design.
+2. If authorized, implement that reference in the connected host and retain the exact rawJson manual oracle, dry/wrong controls, witness, 64/128, both channels, 1e-6, no fitting, no product bypass and no threshold relaxation.
+3. Do not push/package/release. Preserve unrelated owner CMake vocal/Signalsmith, credits/licensing/packaging, private audio/output and other research. Archive all current deepchat.txt bytes before the next update.
