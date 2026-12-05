@@ -2497,3 +2497,101 @@ Any new transition state also needs clear/stop/prepare ownership regressions;
 source review alone is not proof of an audible lifecycle defect. The test runner
 now launches its owned background host with WindowStyle Hidden. No product code
 was changed by this audit. No device, DAW, Linux GUI, sanitizer or release claim.
+
+## D2b5.1 compressor lookahead onset - isolated and fixed, 5 December 2026
+
+### Isolation
+
+A focused native C-only probe was added to `tests/CompressorConnectedTests.cpp`
+(`compressorOnset`). It records a sustained 375 Hz loop, plays it at 48 kHz 64/128,
+keeps the compressor disabled during a pre-roll, then enables the Voice (Lead)
+compressor from the audio-owned command path at four source-phase/commit offsets.
+It measures the quiet run after the existing 5 ms bank-bridge window and the
+transition step on the actual Engine PCM.
+
+Before the fix the probe measured `quiet-after-bridge 48` at every phase at both
+block sizes and exited 1 (`build/d2b51-compressor-before.log`). That is exactly
+the 6 ms (288-frame) compressor lookahead minus the 5 ms (240-frame) bank bridge:
+`Compressor::prepare/reset` zero-filled the lookahead on a live enable. The step
+varied with the source phase. This matches the audit's independently measured
+49-frame quiet run and the +6 ms largest WAV step. The bank bridge was not the
+cause; the compressor's zero-filled lookahead was.
+
+### Fix
+
+- `Compressor::primeDelay` fills the fixed 6 ms lookahead with the last
+  pre-compressor samples and primes the detector/gain to the steady state of the
+  most recent sample. The lookahead latency and steady-state controls are
+  unchanged; the first wet output is the recent 6 ms-delayed signal instead of
+  silence, without the unity-gain makeup jump.
+- `LoopBank::TrackCompressor` keeps a bounded 1024-frame recent pre-compressor
+  ring, updated in `tickCompressor` even while the compressor is disabled.
+  `setCompressor` primes only when the track is audible
+  (`playing/stopping/OD/SUB/MULT/finalizing/queued/tail/retained`), so stopped
+  installs remain exact. The ring is cleared on clear/DEL, STOP, source restart
+  and prepare; no obsolete audio is revived.
+- The existing `liveStateControls` and `persistentChain` exact oracles were
+  extended to prime the same recent input; their 1e-6 comparisons remain.
+
+### Before and after
+
+Native C-only onset probe (the direct compressor command has no 5 ms bank
+bridge, so its remaining step is the intended makeup/level change):
+
+| Block | Before quiet-after-bridge | After quiet-after-bridge | After step bound |
+|---:|---:|---:|---:|
+| 64 | 48 frames, exit 1 | 0 frames | <=0.52 |
+| 128 | 48 frames, exit 1 | 0 frames | <=0.52 |
+
+Actual connected Clean->Voice excerpts (`build/d2b5-owner-1b55591-baseline-*`
+before, `build/d2b5-d2b51-after-*` after; 48 kHz stereo PCM16, 96,000 frames):
+
+| Block / path | Before quiet run | Before onset step | After quiet run | After max step |
+|---|---:|---:|---:|---:|
+| 64 GUI | 48 frames | 0.200439 | 0 frames | 0.054657 |
+| 64 CLI | 48 frames | 0.163239 | 0 frames | 0.049500 |
+| 128 GUI | 48 frames | 0.106720 | 0 frames | 0.051971 |
+| 128 CLI | 48 frames | 0.0434 native onset | 0 frames | 0.050934 |
+
+The before 128 CLI whole-excerpt PCM16 maximum is 0.044769 at a later 622 ms
+event, so whole-excerpt maxima are not a monotonic before/after comparison; the
+defect being fixed is the 48-frame onset gap. The after maxima are the intended
+makeup/bridge level change, below the existing 0.25/8x connected guard.
+
+### Verification
+
+- Native failing-then-passing regression: `aion_compressor_connected_tests`
+  fails before the fix at `quiet-after-bridge 48`; after the fix it passes with
+  zero post-bridge quiet at 64/128 and the mixer/ownership checks (volume,
+  mute, solo, rapid disable/re-enable, panic, re-enable while stopped,
+  same-rate prepare) pass. Existing compressed PCM comparisons remain exact
+  (worst 1.19e-7 and 1.79e-7), and STOP/DEL still show no delayed revival.
+- Connected D2b5 64 (`build/d2b51-connected-64.log`): Clean->Voice
+  `postBridgeQuietRun 0`, `maxMuteRun 1` (was 49), transition deltas
+  0.05465118587017059 (GUI) / 0.04951435700058937 (CLI), peaks
+  0.7990863919258118 / 0.7575756907463074; all negative controls still fail as
+  required; D2b4 state/settings/witness checks pass.
+- Connected D2b5 128 (`build/d2b51-connected-128.log`): `postBridgeQuietRun 0`,
+  `maxMuteRun 1`, deltas 0.051974577247165143 (GUI) / 0.050918372347950935
+  (CLI), peaks 0.7894052267074585 / 0.778333842754364; negative controls pass.
+- Windows native stopped direct 48 kHz 64/128 PASS (worst 1.19209e-07 / 0);
+  full 8000 Hz matrix PASS including 10 transition-counterfactual cases;
+  effects-restore, joint-effects, full-preset-processor, full-preset-owner and
+  rendered-output-capture tests PASS; `FullPresetControllerTests.cjs` PASS.
+- Clean Linux 3a9b07e: `aion_compressor_connected_tests` PASS and
+  `aion_full_preset_audio_tests` 64/128 direct 48000 PASS.
+
+### Limits
+
+Listening/device validation was not performed; software timing and PCM evidence
+cannot certify inaudibility. The 6 ms lookahead is intentionally retained; only
+its live-enable fill is primed, so there is no latency change. The connected
+step is the intended makeup/level change smoothed by the existing 5 ms bank
+bridge, not a new click. Scope is the measured pair, where the Clean chain already
+contains the disabled compressor stage. A chain that inserts a brand-new
+compressor with no prior pre-compressor history cannot be primed and is not
+claimed. Other presets, rates, original-browser PCM, DAW/Linux GUI, OS-picker,
+sanitizer, packaging and release checks are not claimed. Machine
+presets remain unavailable, Harmony deferred and the bounded `.afx`
+registry/runtime subsequent work. The preserved baseline and after WAV/JSON
+artifacts are the review evidence.
