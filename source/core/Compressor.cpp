@@ -101,21 +101,21 @@ void Compressor::primeDelay(const float* left,const float* right,unsigned write,
     for(unsigned i=0;i<delayFrames;++i){delay[0][i]=0;delay[1][i]=0;}
     // Keep the recent samples at the newest end of the lookahead: the read side
     // starts at the oldest available sample and reaches the primed input exactly
-    // as the new samples are written into the ring.
+    // as the new samples are written into the ring. Prime the detector/gain from
+    // the recent-window peak, not the single latest sample: a zero-crossing enable
+    // with energetic history must not start at unity gain and overshoot the
+    // continuous steady level by the makeup amount.
+    float peak=0;
     for(unsigned i=0;i<n;++i){
         const unsigned source=(write+1024u-n+i)&1023u;
         const unsigned target=delayFrames-n+i;
-        delay[0][target]=left?left[source]:0;
-        delay[1][target]=right?right[source]:0;
+        const float l=left?left[source]:0.f,r=right?right[source]:0.f;
+        delay[0][target]=l;delay[1][target]=r;
+        peak=std::max({peak,std::abs(l),std::abs(r)});
     }
     readIndex=0;writeIndex=delayFrames;
     if(n){
-        // The lookahead alone would still apply the full makeup to a unity-gain
-        // detector, creating a level transient. Prime the detector/gain to the
-        // steady state of the most recent pre-compressor sample as well.
-        const float lastLeft=left?left[(write+1023u)&1023u]:0;
-        const float lastRight=right?right[(write+1023u)&1023u]:0;
-        const float input=std::max(std::abs(lastLeft),std::abs(lastRight));
+        const float input=peak;
         const float shaped=saturate(input,knee);
         // Knee arithmetic can round shaped/input slightly above unity (notably
         // ratio 1 near threshold). Match the running detector's finite bound

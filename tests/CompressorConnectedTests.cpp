@@ -219,18 +219,124 @@ static void primingDomain(){
   }
  std::cout<<"PASS priming attenuation domain: "<<cases<<" threshold/knee/ratio boundary cases\n";
 }
+// Pure-kernel phase/ stereo matrix: the live enable is compared with a
+// continuously running compressor at the same sample, independent of the loop
+// mixer's clamp/pan path. This exposes a detector priming that is phase-sensitive.
+static void primingPhaseMatrix(){
+ using namespace aion;
+ const CompressorValues voice{-18,3.5f,10,0.008f,0.12f,3.5f,1};
+ constexpr double pi=3.141592653589793;
+ const unsigned pre=2048,post=4096;
+ const std::array<unsigned,4> offsets{0,32,64,96};
+ const std::array<const char*,3> modes{"mono","opposite","quadrature"};
+ double worstStartup=0,worstSettled=0,worstStereo=0;
+ for(unsigned mode=0;mode<modes.size();++mode)for(unsigned offset:offsets){
+  const unsigned enable=pre+offset;
+  std::vector<float> left(enable+post),right(enable+post);
+  for(unsigned n=0;n<enable+post;++n){
+   const double phase=2*pi*375.0*n/48000.0;
+   left[n]=static_cast<float>(.5*std::sin(phase));
+   right[n]=mode==0?left[n]:(mode==1?-left[n]:static_cast<float>(.5*std::sin(phase+0.5*pi)));
+  }
+  Compressor steady;check(steady.prepare(48000,voice,0),"phase steady prepare");
+  std::vector<float> steadyL(enable+post),steadyR(enable+post);
+  steady.process(left.data(),right.data(),2,steadyL.data(),steadyR.data(),enable+post);
+  std::array<float,1024> ringL{},ringR{};unsigned ringWrite=0;
+  for(unsigned n=0;n<enable;++n){ringL[ringWrite]=left[n];ringR[ringWrite]=right[n];ringWrite=(ringWrite+1)&1023u;}
+  Compressor live;check(live.prepare(48000,voice,enable),"phase live prepare");
+  live.primeDelay(ringL.data(),ringR.data(),ringWrite,std::min(enable,1024u));
+  std::vector<float> liveL(post),liveR(post);
+  live.process(left.data()+enable,right.data()+enable,2,liveL.data(),liveR.data(),post);
+  float liveStart=0,steadyStart=0,liveSettled=0,steadySettled=0;
+  for(unsigned n=0;n<240;++n){liveStart=std::max({liveStart,std::abs(liveL[n]),std::abs(liveR[n])});steadyStart=std::max({steadyStart,std::abs(steadyL[enable+n]),std::abs(steadyR[enable+n])});}
+  for(unsigned n=post-960;n<post;++n){liveSettled=std::max({liveSettled,std::abs(liveL[n]),std::abs(liveR[n])});steadySettled=std::max({steadySettled,std::abs(steadyL[enable+n]),std::abs(steadyR[enable+n])});}
+  const double startupRatio=double(liveStart)/std::max(1e-6f,steadyStart);
+  const double settledRatio=double(liveSettled)/std::max(1e-6f,steadySettled);
+  const unsigned delay=live.latencyFrames();
+  double ratioL=0,ratioR=0;
+  for(unsigned n=post-960;n<post;++n){
+   const unsigned source=enable+n-delay;
+   if(std::abs(left[source])>0.05)ratioL=std::max(ratioL,std::abs(double(liveL[n])/double(left[source])));
+   if(std::abs(right[source])>0.05)ratioR=std::max(ratioR,std::abs(double(liveR[n])/double(right[source])));
+  }
+  const double stereoDiff=std::abs(ratioL-ratioR)/std::max({1.0,ratioL,ratioR});
+  worstStartup=std::max(worstStartup,startupRatio);
+  worstSettled=std::max(worstSettled,std::abs(1-settledRatio));
+  worstStereo=std::max(worstStereo,stereoDiff);
+  std::cout<<"phase matrix "<<modes[mode]<<" offset "<<offset
+           <<": liveStart "<<liveStart<<" steadyStart "<<steadyStart<<" startupRatio "<<startupRatio
+           <<" settledRatio "<<settledRatio<<" stereoGainL "<<ratioL<<" stereoGainR "<<ratioR<<'\n';
+ }
+ check(worstStartup<=1.25,"live priming must not exceed the continuous steady startup level by more than 25%");
+ check(worstSettled<=0.05,"live primed compressor must settle to the continuous steady level");
+ check(worstStereo<=0.02,"compressor detector/gain must remain stereo-linked");
+ std::cout<<"PASS priming phase/stereo matrix: startup ratio <=1.25, settled <=5%, linked stereo\n";
+}
+static void liveEffectsBank(unsigned block){
+ using namespace aion;
+ const CompressorValues voice{-18,3.5f,10,0.008f,0.12f,3.5f,1};
+ auto e=std::make_unique<Engine>();e->prepare(48000,65536);e->setMonitoring(false);
+ std::array<float,128> l{},r{};float* audio[]{l.data(),r.data()};std::uint64_t frame=0;
+ auto render=[&](bool input){
+  for(unsigned i=0;i<block;++i)l[i]=r[i]=input?static_cast<float>(.2*std::sin(2*3.141592653589793*375.0*(frame+i)/48000.0)):0;
+  watch=true;e->process(audio,2,block,{},true);watch=false;frame+=block;
+ };
+ check(e->enqueue({0,1}),"live bank master gain");
+ check(e->enqueueLoop({LoopAction::record,0,1,e->generation()}),"live bank record");
+ for(unsigned n=0;n<4096/block;++n)render(true);
+ check(e->enqueueLoop({LoopAction::finish,0,2,e->generation()}),"live bank finish");
+ render(false);
+ for(unsigned n=0;n<20000&&e->inspectAudioThread(0).track.state!=LoopState::stopped;++n)render(false);
+ check(e->enqueueLoop({LoopAction::play,0,3,e->generation()}),"live bank play");
+ for(unsigned n=0;n<2048/block;++n)render(false);
+ std::array<EqSettings,20> eq{};std::array<CompressorSettings,20> comp{};
+ comp[0]={voice,true,0};
+ // Production coordinated effects-bank restore while the loop is playing. This
+ // path uses the same setCompressor/prime machinery as the full preset but has
+ // no Arp-bank 5 ms bridge; the connected GUI/CLI fixture owns the bridged case.
+ check(e->enqueueEffectsBank(eq,comp,77),"live effects bank accepted");
+ std::vector<float> outL,outR;
+ for(unsigned n=0;n<4096/block;++n){
+  render(false);
+  for(unsigned i=0;i<block;++i){outL.push_back(l[i]);outR.push_back(r[i]);}
+ }
+ const auto committed=e->inspectAudioThread(0).track;
+ check(committed.compressor==comp[0],"live effects bank commits the exact compressor settings");
+ check(committed.compressorRequest==77+20,"live effects bank commits its own compressor request identity");
+ unsigned quiet=0;
+ for(std::size_t i=0;i<outL.size();++i){if(std::max(std::abs(outL[i]),std::abs(outR[i]))<1e-4f)++quiet;else break;}
+ float startupPeak=0,settledPeak=0;
+ for(unsigned i=0;i<240;++i)startupPeak=std::max({startupPeak,std::abs(outL[i]),std::abs(outR[i])});
+ const unsigned settledStart=outL.size()>960?static_cast<unsigned>(outL.size())-960:0;
+ for(unsigned i=settledStart;i<outL.size();++i)settledPeak=std::max({settledPeak,std::abs(outL[i]),std::abs(outR[i])});
+ const double startupRatio=double(startupPeak)/std::max(1e-4f,settledPeak);
+ std::cout<<"live effects bank "<<block<<": quiet "<<quiet<<" startupPeak "<<startupPeak
+          <<" settledPeak "<<settledPeak<<" startupRatio "<<startupRatio<<" request "
+          <<committed.compressorRequest<<'\n';
+ check(quiet<=8,"live effects bank activation leaves no startup quiet gap");
+ check(startupRatio<=1.25,"live effects bank activation starts near the settled wet level");
+}
 static void compressorOnset(unsigned block){
  using namespace aion;
  const CompressorValues voice{-18,3.5f,10,0.008f,0.12f,3.5f,1};
  check(validCompressorSettings({voice,true,0}),"voice compressor values valid");
- unsigned worstQuiet=0;double worstStep=0;
- for(unsigned phase=0;phase<4;++phase){
+ // 375 Hz at 48 kHz has a 128-sample period. These sample offsets deliberately
+ // cover both zero crossings, positive/negative peaks and intermediate magnitudes;
+ // whole-block shifts only revisited phase 0/pi or aliased to the same phase.
+ const std::array<unsigned,8> offsets{0,16,32,48,64,80,96,112};
+ unsigned worstQuiet=0;double worstStep=0,worstStartupRatio=0;
+ constexpr float centre=.7071067811865475f;
+ for(unsigned phaseIndex=0;phaseIndex<offsets.size();++phaseIndex){
+  const unsigned offset=offsets[phaseIndex];
   auto e=std::make_unique<Engine>();e->prepare(48000,65536);e->setMonitoring(false);
   std::array<float,128> l{},r{};float* audio[]{l.data(),r.data()};std::uint64_t frame=0;
-  auto render=[&](bool input){
-   for(unsigned i=0;i<block;++i)l[i]=r[i]=input?static_cast<float>(.1*std::sin(2*3.141592653589793*375.0*(frame+i)/48000.0)):0;
-   watch=true;e->process(audio,2,block,{},true);watch=false;frame+=block;
+  std::array<std::array<float,1024>,2> recent{};unsigned recentWrite=0,recentCount=0;
+  auto renderFrames=[&](unsigned frames,bool input){
+   for(unsigned i=0;i<frames;++i)l[i]=r[i]=input?static_cast<float>(.1*std::sin(2*3.141592653589793*375.0*(frame+i)/48000.0)):0;
+   watch=true;e->process(audio,2,frames,{},true);watch=false;frame+=frames;
+   for(unsigned i=0;i<frames;++i){const float v=l[i]/centre;recent[0][recentWrite]=v;recent[1][recentWrite]=v;recentWrite=(recentWrite+1)&1023u;if(recentCount<1024u)++recentCount;}
   };
+  auto render=[&](bool input){renderFrames(block,input);};
   check(e->enqueue({0,1}),"onset master gain");
   check(e->enqueueLoop({LoopAction::record,0,1,e->generation()}),"onset record");
   for(unsigned n=0;n<4096/block;++n)render(true);
@@ -238,21 +344,30 @@ static void compressorOnset(unsigned block){
   render(false);
   for(unsigned n=0;n<20000&&e->inspectAudioThread(0).track.state!=LoopState::stopped;++n)render(false);
   check(e->enqueueLoop({LoopAction::play,0,3,e->generation()}),"onset play");
-  // Sustained 375 Hz loop; the compressor stays disabled for the pre-roll so its
-  // recent-input history is full when the live enable arrives.
+  // Sustained 375 Hz loop; 2048 is a whole number of 128-sample periods, then the
+  // explicit partial render selects the exact sample phase at the enable.
   for(unsigned n=0;n<2048/block;++n)render(false);
-  for(unsigned n=0;n<phase;++n)render(false);
-  const float preLastL=l[block-1],preLastR=r[block-1];
+  renderFrames(offset,false);
+  const double phaseRad=std::fmod(2*3.141592653589793*375.0*(2048+offset)/48000.0,2*3.141592653589793);
+  const float enableSource=static_cast<float>(.1*std::sin(phaseRad));
+  const unsigned historyN=std::min(recentCount,288u);
+  float historyPeak=0;double historySum=0;
+  for(unsigned i=0;i<historyN;++i){
+   const unsigned src=(recentWrite+1024u-historyN+i)&1023u;
+   const float v=recent[0][src];historyPeak=std::max(historyPeak,std::abs(v));historySum+=double(v)*v;
+  }
+  const double historyRms=historyN?std::sqrt(historySum/historyN):0;
+  const float preLast=recent[0][(recentWrite+1023u)&1023u];
   CompressorSettings settings{voice,true,0};
   LoopCommand command{LoopAction::compressor,0,4,e->generation()};
   command.compressor=settings;command.compressorMask=compressorAllParameters;
   check(e->enqueueLoop(command),"onset live compressor enable");
   std::vector<float> outL,outR;
-  for(unsigned n=0;n<1024/block;++n){
+  for(unsigned n=0;n<4096/block;++n){
    render(false);
    for(unsigned i=0;i<block;++i){outL.push_back(l[i]);outR.push_back(r[i]);}
   }
-  if(phase==0){
+  if(phaseIndex==0){
    // Mixer/ownership checks for the new prime state: the ring must never bypass
    // gain/mute/solo, and a stopped/re-prepared engine must not revive old audio.
    auto renderPeak=[&](){render(false);float peak=0;for(unsigned i=0;i<block;++i)peak=std::max({peak,std::abs(l[i]),std::abs(r[i])});return peak;};
@@ -281,30 +396,46 @@ static void compressorOnset(unsigned block){
    e->prepare(48000,65536);render(false);
    for(unsigned i=0;i<block;++i)check(l[i]==0&&r[i]==0,"same-rate prepare leaves the stopped target silent");
   }
-  // Measure after the 5 ms bank-bridge window. The defect is the extra lookahead
-  // silence: 48 frames at 64/128 after the bridge before this fix.
-  const unsigned bridge=240;
+  // Direct-command analysis window: 240 samples is not a bank bridge, just the
+  // same window used by the connected gate. The direct command's lookahead gap
+  // was 48 frames (288-240) before priming.
+  const unsigned analysisWindow=240;
   unsigned quiet=0;
-  for(unsigned i=bridge;i<outL.size();++i){
+  for(unsigned i=analysisWindow;i<outL.size();++i){
    if(std::max(std::abs(outL[i]),std::abs(outR[i]))<1e-4f)++quiet;else break;
   }
-  double step=std::abs(double(outL[0])-double(preLastL));
+  double step=std::abs(double(outL[0])-double(preLast));
   for(std::size_t i=1;i<outL.size();++i)step=std::max(step,std::abs(double(outL[i])-double(outL[i-1])));
+  const unsigned startupN=std::min<unsigned>(240,static_cast<unsigned>(outL.size()));
+  const unsigned settledStart=outL.size()>960?static_cast<unsigned>(outL.size())-960:0;
+  float startupPeak=0,settledPeak=0;
+  for(unsigned i=0;i<startupN;++i)startupPeak=std::max({startupPeak,std::abs(outL[i]),std::abs(outR[i])});
+  for(unsigned i=settledStart;i<outL.size();++i)settledPeak=std::max({settledPeak,std::abs(outL[i]),std::abs(outR[i])});
+  const double startupRatio=double(startupPeak)/std::max(1e-4f,settledPeak);
   worstQuiet=std::max(worstQuiet,quiet);worstStep=std::max(worstStep,step);
-  std::cout<<"compressor onset "<<block<<" phase "<<phase<<": quiet-after-bridge "<<quiet
-           <<" step "<<step<<" first "<<outL[0]<<'\n';
+  worstStartupRatio=std::max(worstStartupRatio,startupRatio);
+  std::cout<<"compressor onset "<<block<<" phase "<<phaseIndex<<" offset "<<offset
+           <<" phaseDeg "<<(phaseRad*180/3.141592653589793)<<" enableSource "<<enableSource
+           <<" preLast "<<preLast<<" historyPeak "<<historyPeak<<" historyRms "<<historyRms
+           <<" quietAfter240 "<<quiet<<" step "<<step<<" startupPeak "<<startupPeak
+           <<" settledPeak "<<settledPeak<<" startupRatio "<<startupRatio<<'\n';
  }
- check(worstQuiet<=8,"live compressor enable leaves no lookahead gap after the bank bridge");
+ check(worstQuiet<=8,"live compressor enable leaves no lookahead gap in the direct-command analysis window");
  // The direct compressor command has no 5 ms bank bridge: the remaining step is
  // the intended makeup/level change, so this probe bounds it rather than pretending
  // it is a discontinuity. The connected D2b5 gate owns the bridged 0.25/8x step.
  check(worstStep<=0.6,"live compressor enable transition step stays bounded");
- std::cout<<"PASS compressor live-enable onset: no post-bridge lookahead gap at 64/128\n";
+ // The detector must not be primed from one latest sample: a zero-crossing enable
+ // with energetic history must not produce a startup peak well above the settled
+ // wet level. This is a phase-diversity quality criterion, not a sample-identity one.
+ check(worstStartupRatio<=1.5,"live compressor enable startup peak stays near the settled wet level");
+ std::cout<<"PASS compressor live-enable onset: real phase matrix, no post-window lookahead gap at 64/128\n";
 }
 int main(){
  using namespace aion;
  primingDomain();
- for(unsigned block:{64u,128u})compressorOnset(block);
+ primingPhaseMatrix();
+ for(unsigned block:{64u,128u}){compressorOnset(block);liveEffectsBank(block);}
  for(unsigned block:{64u,128u})for(auto action:{LoopAction::overdub,LoopAction::substitute,LoopAction::multiply,LoopAction::stop})liveStateControls(block,action);
  for(unsigned block:{64u,128u}){for(unsigned p=0;p<7;++p)midiCompressorControls(block,p);persistentChain(block);}
  for(unsigned block:{64u,128u}){
