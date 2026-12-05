@@ -418,6 +418,12 @@ private:
         Stereo panGain{0.7071067811865475f, 0.7071067811865475f};
         Stereo panTarget = panGain, panIncrement{};
         float zigZRoute = 0; // Audio-owned smoothed crossfade from manual-pan to Z stereo route.
+        // Full-preset/effects-bank install crossfade. A live bank swap otherwise
+        // steps from the old chain to the new chain at one sample; the audio owner
+        // fills these from the last audible output and tick() ramps into the new
+        // chain over a bounded fade. Stopped installs never start it.
+        Stereo lastOutput{}, presetFadeFrom{};
+        std::uint32_t presetFadeRemaining = 0, presetFadeLength = 0;
     };
     struct Job {
         std::array<std::uint16_t,maxBlocks> blocks{};

@@ -11,7 +11,7 @@
 namespace aion::test {
 class RenderedOutputCapture {
 public:
-    struct Start {std::uint32_t serial=0,generation=0;std::uint64_t frame=0;};
+    struct Start {std::uint32_t serial=0,generation=0;std::uint64_t frame=0;std::uint64_t callbackSerial=0;};
     struct Result {Start start{};std::size_t frames=0;bool truncated=false,discontinuous=false;};
     explicit RenderedOutputCapture(std::size_t capacityFrames):samples(capacityFrames*2) {}
     bool requestStart(std::uint32_t serial) noexcept {
@@ -22,13 +22,16 @@ public:
         state.store(State::pending,std::memory_order_release);return true;
     }
     void requestStop() noexcept {stop.store(true,std::memory_order_release);}
-    // Called after the real processor callback, using its own clock stamp.
+    // Called after the real processor callback, using its own clock stamp. The
+    // optional audio callback serial lets a test map an engine callback receipt to
+    // this capture's frame timeline without reading mutable audio state.
     void append(const float* left,const float* right,std::size_t count,
-                std::uint64_t frame,std::uint32_t generation) noexcept {
+                std::uint64_t frame,std::uint32_t generation,
+                std::uint64_t callbackSerial=0) noexcept {
         if(!count)return;
         auto current=state.load(std::memory_order_acquire);
         if(current==State::pending){
-            result={{pendingSerial,generation,frame},0,false,false};
+            result={{pendingSerial,generation,frame,callbackSerial},0,false,false};
             state.store(State::capturing,std::memory_order_release);current=State::capturing;
         }
         if(current!=State::capturing)return;

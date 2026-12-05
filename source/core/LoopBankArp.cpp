@@ -115,6 +115,23 @@ void LoopBank::pollArps() noexcept {
   }else if(ready){arpStorage->commitBank();if(coordinatedDelay)delayStorage->commitBank();if(coordinatedReverb)reverbStorage->commitBank();completion.bankInstalled=true;}
  }
  if(pendingArpBank.active&&(completion.bankInstalled||completion.bankFailed)){
+  if(completion.bankInstalled){
+   // A live effects/Arp bank swap changes the whole chain at one sample. Start a
+   // bounded audio-owned crossfade from the last audible output before applying
+   // any new setting, so the switch cannot step/click. Stopped installs skip it,
+   // preserving the exact stopped-adoption gates.
+   const auto startPresetFade=[&](unsigned id){
+    auto& track=tracks[id];
+    const auto state=track.info.state;
+    const bool audible=track.clip&&(state==LoopState::playing||state==LoopState::stopping
+     ||state==LoopState::overdubbing||state==LoopState::substituting||state==LoopState::multiplying
+     ||(state==LoopState::finalizing&&track.playWhileFinalizing));
+    if(!audible||!fadeLength)return;
+    track.presetFadeFrom=track.lastOutput;
+    track.presetFadeLength=track.presetFadeRemaining=fadeLength;
+   };
+   for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id))startPresetFade(id);
+  }
   if(completion.bankInstalled)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){
    auto& info=tracks[id].info;info.arp=pendingArpBank.settings[id];info.arpRequest=pendingArpBank.request;++info.arpSettingsRevision;
   }

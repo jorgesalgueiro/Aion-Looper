@@ -32,7 +32,25 @@ try{
                 Remove-Item (Join-Path $runDir $name) -Force -ErrorAction SilentlyContinue
             }
             Get-ChildItem (Join-Path $runDir 'state-saved-*.bin') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-            $preview=Start-Process -FilePath $hostPath -ArgumentList "$block --steady-start" -WindowStyle Hidden -PassThru
+            $attempt=0
+            while($true){
+                $attempt++
+                $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $repo "build/full-preset-connected-profile-$block-$($env:AION_MOUSE_TEST_RUN)-a$attempt"
+                $preview=Start-Process -FilePath $hostPath -ArgumentList "$block --steady-start" -PassThru
+                Start-Sleep -Seconds 5
+                $preview.Refresh()
+                $hostState="attempt=$attempt pid=$($preview.Id) exited=$($preview.HasExited)"
+                if($preview.HasExited){$hostState+=" code=$($preview.ExitCode)"}
+                else{
+                    try{$json=(Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9235/json' -TimeoutSec 3).StatusCode;$hostState+=" cdp=$json"}
+                    catch{$hostState+=" cdp=ERR:$($_.Exception.Message)"}
+                }
+                Write-Output $hostState
+                if(-not $preview.HasExited -and $hostState -match 'cdp=200'){break}
+                if($attempt -ge 3){throw "owned host did not start after $attempt attempts: $hostState"}
+                if(-not $preview.HasExited){$preview.CloseMainWindow() | Out-Null;if(-not $preview.WaitForExit(8000)){$preview.Kill()}}
+                Start-Sleep -Seconds 2
+            }
             $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$savedArguments
             $env:WEBVIEW2_USER_DATA_FOLDER=$savedProfile
             & node (Join-Path $repo 'tests/FullPresetConnectedAudio.cjs') $block

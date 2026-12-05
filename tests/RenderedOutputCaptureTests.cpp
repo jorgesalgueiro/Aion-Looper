@@ -23,8 +23,9 @@ void ownership(unsigned block){
     left.fill(.25f);right.fill(-.125f);
     check(!capture.requestStart(0)&&capture.requestStart(1),"valid capture admission");
     check(!capture.requestStart(2),"pending capture cannot be replaced");
-    watching=true;capture.append(left.data(),right.data(),block,9000,7);watching=false;
-    check(capture.started()->frame==9000&&capture.started()->generation==7,"native clock/generation header");
+    watching=true;capture.append(left.data(),right.data(),block,9000,7,42);watching=false;
+    check(capture.started()->frame==9000&&capture.started()->generation==7&&capture.started()->callbackSerial==42,
+        "native clock/generation/callback header");
     check(capture.data().empty()&&!capture.requestStart(2),"active storage cannot be read or replaced");
     capture.requestStop();
     watching=true;capture.append(left.data(),right.data(),block,9000+block,7);watching=false;

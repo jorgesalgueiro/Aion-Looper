@@ -2364,3 +2364,87 @@ and actual transition captures, justified level/stability/dropout/discontinuity
 criteria, negative controls and audition artifacts. Keep quality ahead of Ascii
 fidelity, with no mandatory paired-reference machinery. Listening/device, Linux
 GUI, DAW, OS-picker, sanitizer and release checks remain separately scoped.
+
+## D2b5 live preset-switch smoothness/stability - 5 December 2026
+
+D2b5 adds the first while-playing preset-switch gate for the one assigned pair,
+Voice (Lead) <-> Init / Clean. It measures the actual native rendered output
+before admission, through the effects-bank commit, into the settled output/tail,
+while a real nonzero recorded loop keeps playing. The GUI path uses the original
+selector and the CLI path uses the actual `tools/aion.py fullpreset` command.
+
+### Reproduced defect and product fix
+
+The first live capture measured GUI Voice->Clean `transitionMaxDelta`
+0.36760615557432175 while the unchanged pre window was 0.04399247537367046 and
+the settled dry window was 0.009897756755890441. The effects bank swapped at one
+sample with no transition, producing a real click/discontinuity.
+
+Fixed in `source/core/LoopBank.h`, `source/core/LoopBank.cpp` and
+`source/core/LoopBankArp.cpp`: a live effects/Arp bank install now starts a
+bounded 5 ms audio-owned crossfade from the track's last audible output and
+`tick()` ramps into the new chain. The first sample continues from the previous
+output, so the bank boundary cannot step. Stopped installs skip the crossfade,
+preserving the exact stopped-adoption gates. No limiter, tolerance, UI, catalog
+or state-schema change was made.
+
+### Gate and criteria (tests/FullPresetConnectedAudio.cjs)
+
+- Four live changes: GUI Voice->Clean, GUI Clean->Voice, CLI Voice->Clean and CLI
+  Clean->Voice, at 48 kHz 64 and 128 samples, with continuous playback through
+  the change. No STOP ALL, stop/play, retrigger, prepare, state load or per-effect
+  reset occurs after capture start.
+- The capture starts before the command and continues through the settled tail.
+  The engine callback receipt is mapped to the capture frame timeline with the
+  bounded audio-owned callback serial added to tests/RenderedOutputCapture.h; the
+  fixture does not read mutable audio state from the message thread.
+- Predeclared transition criteria, all enforced: finite stereo; absolute peak
+  <= 1.0; nonzero program; no both-channel mute run above 5 ms; transition
+  sample-to-sample delta <= 0.25 and <= max(0.05, 8x the unchanged/settled max);
+  settled late/early RMS <= 1.5x + 0.005; Voice settled differs from dry by
+  > 0.01; Clean settled equals the exact dry clip at 1e-6. Exact
+  request/target/generation/callback identity, final settings, chain, labels,
+  clip/PCM/history and the non-target witness are retained.
+- Test-only negative controls on the captured transition: +1.5 spike must fail
+  headroom/discontinuity; 50 ms dropout must fail muteGap; wrong route must fail
+  the clean-dry or wet-dry/content check. All fail as required.
+
+### Verification
+
+- 64 gate PASS (`build/full-preset-d2b5-64.log`, final code): four transition
+  deltas 0.04396389704197645 / 0.04040365549735725 / 0.04395703598856926 /
+  0.06973231583833694; peaks <= 0.6847651600837708; mute runs 1/50/1/49; Clean
+  dryMax 0; Voice dryMax 0.7856/0.7859; spike/dropout/wrong-route controls
+  rejected with headroom+discontinuity / muteGap / wetNotWet.
+- 128 gate PASS (`build/full-preset-d2b5-128.log`): deltas
+  0.04394495952874422 / 0.10317418724298477 / 0.04395916126668453 /
+  0.03970492770895362; peaks <= 0.6845743656158447; mute runs 1/49/1/50; Clean
+  dryMax 0; Voice dryMax 0.7856; spike/dropout/wrong-route controls rejected with
+  headroom+discontinuity / muteGap / wetNotWet.
+- `node --check tests/FullPresetConnectedAudio.cjs` PASS.
+- `FullPresetControllerTests.cjs` PASS.
+- Native exact gates after the fix: `aion_full_preset_audio_tests.exe 64 direct
+  48000` PASS (36 recipe-target cases, worst early/delayed 1.19209e-07, 3
+  negative controls, 8 delayed-stage recipes); `aion_effects_restore_processor_tests`,
+  `aion_joint_effects_processor_tests`, `aion_full_preset_processor_tests`,
+  `aion_full_preset_owner_tests` and `aion_rendered_output_capture_tests` PASS.
+- Audition excerpts from the actual captures:
+  `build/d2b5-audition-<64|128>-<gui|cli>-<from>-to-<to>.wav` with JSON sidecars
+  (direction, rate/block, input, timestamps, request/generation/callback,
+  metrics). Listening was not performed; these are not an approval of sound.
+
+### Remaining limits
+
+An earlier 64 run measured a fast 0.1883 effect-onset transient on CLI
+Clean->Voice (retained in `build/d2b5-connected64-pass-transcript.log`); the final
+64 run measured 0.0697 worst. Both are below the predeclared 0.25/8x bounds and
+are not bank-boundary steps (the boundary crossfade is 0.044-class), but they are
+not certified inaudible and the audition excerpts are the review artifacts. The
+5 ms crossfade masks the bank-install discontinuity, not every internal
+effect-state onset. The owned WebView2 host is intermittently slow or exits before
+the fixture; the PowerShell harness retries host startup and the fixture
+re-navigates a blank owned document over CDP, so a startup failure is reported as
+a harness limitation, never as a D2B5 pass. No original-browser PCM, physical
+device/listening, DAW/host, Linux GUI, OS-picker, sanitizer or release acceptance
+is implied. Machine presets remain unavailable, Harmony deferred and the bounded
+`.afx` registry/runtime subsequent work.

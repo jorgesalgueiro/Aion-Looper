@@ -1289,6 +1289,12 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         const Stereo manual{mono*t.panGain.left*t.gain,mono*t.panGain.right*t.gain};
         const Stereo stereo{out.left*t.gain,out.right*t.gain};
         out={manual.left+(stereo.left-manual.left)*t.zigZRoute,manual.right+(stereo.right-manual.right)*t.zigZRoute};
+        if(t.presetFadeRemaining){
+            const float progress=1.f-static_cast<float>(--t.presetFadeRemaining)/static_cast<float>(std::max(1u,t.presetFadeLength));
+            out.left=t.presetFadeFrom.left+(out.left-t.presetFadeFrom.left)*progress;
+            out.right=t.presetFadeFrom.right+(out.right-t.presetFadeFrom.right)*progress;
+        }
+        t.lastOutput=out;
         // Observe each loop after gain/pan, before MASTER/monitor/click mixing.
         (*meterWindows)[static_cast<unsigned>(&t-tracks.data())].pushStereo(out.left,out.right);
         v.peak=std::max(v.peak,std::max(std::abs(out.left),std::abs(out.right)));mix.left+=out.left;mix.right+=out.right;

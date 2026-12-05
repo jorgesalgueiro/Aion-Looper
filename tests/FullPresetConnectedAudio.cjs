@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 // D2b4: connected FULL PRESET quality/correctness gate (owner policy 2026-12-05).
 // Real CDP selector and shared tools/aion.py fullpreset path drive the hardware-free
 // production host; the expected render is an independent manual recipe from
@@ -66,8 +66,14 @@ function manualRecipe(record) {
 
 (async () => {
     let target;
-    for (let n = 0; n < 100 && !target; ++n) {
-        try { target = (await (await fetch('http://127.0.0.1:9235/json')).json()).find(t => t.url.includes('juce.backend')); } catch {}
+    for (let n = 0; n < 300 && !target; ++n) {
+        try {
+            const list = await (await fetch('http://127.0.0.1:9235/json')).json();
+            // The owned host may still be on JUCE's initial about:blank page while
+            // WebView2 finishes registering its resource handler. Prefer the loaded
+            // document, otherwise recover the owned blank target below.
+            target = list.find(t => t.url.includes('juce.backend')) || list.find(t => t.url === 'about:blank');
+        } catch {}
         if (!target) await wait(100);
     }
     assert(target, 'owned editor WebView');
@@ -75,7 +81,7 @@ function manualRecipe(record) {
     await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
     let serial = 0; const replies = new Map(), pageErrors = [];
     const call = (method, params = {}) => new Promise((resolve, reject) => {
-        const id = ++serial, timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timeout')); }, 20000);
+        const id = ++serial, timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timeout')); }, 40000);
         replies.set(id, result => { clearTimeout(timer); replies.delete(id); result.error ? reject(Error(JSON.stringify(result.error))) : resolve(result.result); });
         socket.send(JSON.stringify({ id, method, params }));
     });
@@ -92,12 +98,12 @@ function manualRecipe(record) {
     };
     const rpc = request => evaluate(`AionNative.request(${JSON.stringify(request)})`);
     const snapshot = async () => { try { return await rpc({ operation: 'snapshot' }); } catch { return null; } };
-    const untilSnapshot = async (predicate, label, timeout = 25000) => {
+    const untilSnapshot = async (predicate, label, timeout = 60000) => {
         const end = Date.now() + timeout; let state;
         while (Date.now() < end) { state = await snapshot(); if (state && predicate(state)) return state; await wait(20); }
         assert.fail(label + ': ' + JSON.stringify({ frame: state?.frame, stage: state?.fullPresetStatus, pending: state?.fullPresetPending }));
     };
-    const untilDom = async (predicate, label, timeout = 20000) => {
+    const untilDom = async (predicate, label, timeout = 40000) => {
         const end = Date.now() + timeout;
         while (Date.now() < end) { try { if (await predicate()) return; } catch {} await wait(30); }
         assert.fail(label);
@@ -120,6 +126,24 @@ function manualRecipe(record) {
         await call('Input.dispatchKeyEvent', { type: 'keyUp', key: keyName, code, windowsVirtualKeyCode: vk });
     };
     await call('Runtime.enable'); await call('Page.enable'); await call('Emulation.setFocusEmulationEnabled', { enabled: true }); await call('Page.bringToFront');
+    // Test-host WebView2 startup recovery. JUCE's constructor-time resource
+    // navigation can lose the WebResourceRequested registration race and leave the
+    // owned target on about:blank. Re-navigate the same resource root until the
+    // editor document and its native bridge are live; this is test harness only.
+    let documentReady = false;
+    for (let n = 0; n < 160 && !documentReady; ++n) {
+        let state;
+        try { state = await evaluate(`({href:location.href,native:typeof window.AionNative?.request})`); } catch {}
+        if (state && String(state.href).startsWith('https://juce.backend') && state.native === 'function') {
+            documentReady = true;
+            break;
+        }
+        if (!state || !String(state.href).startsWith('https://juce.backend')) {
+            try { await call('Page.navigate', { url: 'https://juce.backend/' }); } catch {}
+        }
+        await wait(250);
+    }
+    assert(documentReady, 'owned editor document reached the native resource root');
 
     // Owned CLI endpoint for the actual tools/aion.py path.
     let endpoint;
@@ -147,7 +171,7 @@ function manualRecipe(record) {
         }
     };
 
-    for (let n = 0; n < 150; ++n) {
+    for (let n = 0; n < 300; ++n) {
         try { if (await evaluate(`typeof window.AionNative?.request==='function'`)) break; } catch {}
         await wait(100);
     }
@@ -305,8 +329,10 @@ function manualRecipe(record) {
             } catch {}
             if (!started) await wait(20);
         }
-        assert(started && started[1] === captureSerial, label + ': audio thread started capture');
-        return { ...request, startFrame: started[0], sourcePosition: owner.tracks[0].position, owner };
+        assert(started && started[1] === captureSerial && Number.isSafeInteger(started[2]) && started[2] > 0,
+            label + ': audio thread started capture with its callback serial');
+        return { ...request, startFrame: started[0], startCallbackSerial: started[2],
+            sourcePosition: owner.tracks[0].position, owner };
     };
     const stopCapture = async (label, expected) => {
         fs.writeFileSync(path.join(runDir, 'output-capture-stop'), '1', 'utf8');
@@ -821,6 +847,300 @@ function manualRecipe(record) {
     const cleanProduct = compareAtSource('GUI vs CLI Init/Clean', guiClean, cliClean, clip0);
     stage(`Init/Clean product paths match exactly; worst clean late=${Math.max(guiCleanQuality.lateMaximum, cliCleanQuality.lateMaximum)}`);
 
+    // ================= D2b5 live preset-switch smoothness/stability =================
+    // Voice (Lead) <-> Init / Clean while the recorded loop keeps playing. The only
+    // measured change is the while-playing preset command; the starting preset,
+    // playback start and source reset happen before the capture. Criteria are
+    // predeclared here and calibrated by the unchanged-playback baseline plus
+    // test-only injected spike/dropout/wrong-route analysis inputs.
+    const liveBounds = {
+        preMilliseconds: 750,
+        postMilliseconds: 2500,
+        preFrames: Math.round(0.75 * sampleRate),
+        transitionFrames: Math.round(0.10 * sampleRate),
+        settleStartFrames: Math.round(1.50 * sampleRate),
+        settledFrames: Math.round(0.80 * sampleRate),
+        auditionPreFrames: Math.round(0.50 * sampleRate),
+        auditionFrames: Math.round(2.00 * sampleRate),
+        headroomPeak: 1.0,                // no sample above 0 dBFS
+        minPeak: 0.02,                    // nonzero program
+        muteFloor: 1e-4,                  // both channels below this for too long = gap
+        maxMuteRunFrames: Math.round(0.005 * sampleRate),
+        maxDelta: 0.25,                   // absolute sample-to-sample discontinuity
+        maxDeltaFloor: 0.05,              // relative discontinuity floor
+        maxDeltaRatio: 8,                 // vs unchanged playback/settled maximum
+        settledStabilityRatio: 1.5,
+        settledStabilityFloor: 0.005,
+    };
+    const sanitize = value => String(value).replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const cloneCapture = capture => ({ meta: { ...capture.meta }, left: capture.left.slice(), right: capture.right.slice() });
+    const writeAuditionWav = (file, capture, start, frames) => {
+        const channels = 2, sampleBytes = 2, dataBytes = frames * channels * sampleBytes;
+        const buffer = Buffer.alloc(44 + dataBytes);
+        buffer.write('RIFF', 0); buffer.writeUInt32LE(36 + dataBytes, 4); buffer.write('WAVE', 8);
+        buffer.write('fmt ', 12); buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20);
+        buffer.writeUInt16LE(channels, 22); buffer.writeUInt32LE(sampleRate, 24);
+        buffer.writeUInt32LE(sampleRate * channels * sampleBytes, 28);
+        buffer.writeUInt16LE(channels * sampleBytes, 32); buffer.writeUInt16LE(16, 34);
+        buffer.write('data', 36); buffer.writeUInt32LE(dataBytes, 40);
+        let offset = 44;
+        for (let n = 0; n < frames; ++n) {
+            for (const channel of [capture.left, capture.right]) {
+                const value = Math.max(-1, Math.min(1, channel[start + n]));
+                buffer.writeInt16LE(Math.round(value * 32767), offset); offset += 2;
+            }
+        }
+        fs.writeFileSync(file, buffer);
+    };
+    const analyzeLiveTransition = (label, capture, commitLocal, toName, sourceAtStart) => {
+        const b = liveBounds, frames = capture.meta.frames;
+        const preStart = Math.max(0, commitLocal - b.preFrames);
+        const transitionStart = Math.max(0, commitLocal - b.transitionFrames);
+        const transitionEnd = Math.min(frames, commitLocal + b.transitionFrames);
+        const settleStart = Math.min(frames, commitLocal + b.settleStartFrames);
+        const settleEnd = Math.min(frames, settleStart + b.settledFrames);
+        const settledMid = settleStart + Math.floor((settleEnd - settleStart) / 2);
+        const failures = [];
+        let finite = true, peak = 0;
+        let prePeak = 0, preSum = 0, preCount = 0, preMaxDelta = 0, preRun = 0, preMaxMuteRun = 0;
+        let transitionPeak = 0, transitionMaxDelta = 0;
+        let settledPeak = 0, settledSum = 0, settledCount = 0, settledMaxDelta = 0;
+        let earlySum = 0, earlyCount = 0, lateSum = 0, lateCount = 0;
+        let dryMax = 0, run = 0, maxMuteRun = 0;
+        for (let n = 0; n < frames; ++n) {
+            const left = capture.left[n], right = capture.right[n];
+            if (!Number.isFinite(left) || !Number.isFinite(right)) finite = false;
+            peak = Math.max(peak, Math.abs(left), Math.abs(right));
+            const quiet = Math.min(Math.abs(left), Math.abs(right)) < b.muteFloor;
+            if (n >= transitionStart && n < settleEnd) {
+                run = quiet ? run + 1 : 0;
+                maxMuteRun = Math.max(maxMuteRun, run);
+            }
+            if (n >= preStart && n < commitLocal) {
+                preRun = quiet ? preRun + 1 : 0;
+                preMaxMuteRun = Math.max(preMaxMuteRun, preRun);
+                prePeak = Math.max(prePeak, Math.abs(left), Math.abs(right));
+                preSum += left * left + right * right; preCount += 2;
+                if (n > preStart) preMaxDelta = Math.max(preMaxDelta,
+                    Math.abs(left - capture.left[n - 1]), Math.abs(right - capture.right[n - 1]));
+            }
+            if (n >= transitionStart && n < transitionEnd) {
+                transitionPeak = Math.max(transitionPeak, Math.abs(left), Math.abs(right));
+                if (n > transitionStart) transitionMaxDelta = Math.max(transitionMaxDelta,
+                    Math.abs(left - capture.left[n - 1]), Math.abs(right - capture.right[n - 1]));
+            }
+            if (n >= settleStart && n < settleEnd) {
+                settledPeak = Math.max(settledPeak, Math.abs(left), Math.abs(right));
+                settledSum += left * left + right * right; settledCount += 2;
+                if (n > settleStart) settledMaxDelta = Math.max(settledMaxDelta,
+                    Math.abs(left - capture.left[n - 1]), Math.abs(right - capture.right[n - 1]));
+                const source = (sourceAtStart + n) % clip0.length;
+                const expected = Math.fround(scale * Math.fround(0.5 * (clip0.left[source] + clip0.right[source])));
+                dryMax = Math.max(dryMax, Math.abs(left - expected), Math.abs(right - expected));
+                if (n < settledMid) { earlySum += left * left + right * right; earlyCount += 2; }
+                else { lateSum += left * left + right * right; lateCount += 2; }
+            }
+        }
+        const preRms = preCount ? Math.sqrt(preSum / preCount) : 0;
+        const settledRms = settledCount ? Math.sqrt(settledSum / settledCount) : 0;
+        const earlyRms = earlyCount ? Math.sqrt(earlySum / earlyCount) : 0;
+        const lateRms = lateCount ? Math.sqrt(lateSum / lateCount) : 0;
+        const relativeDeltaLimit = Math.max(b.maxDeltaFloor, Math.max(preMaxDelta, settledMaxDelta) * b.maxDeltaRatio);
+        if (!finite) failures.push('nonfinite');
+        if (peak > b.headroomPeak) failures.push('headroom');
+        if (peak < b.minPeak) failures.push('silent');
+        if (maxMuteRun > b.maxMuteRunFrames) failures.push('muteGap');
+        if (transitionMaxDelta > b.maxDelta) failures.push('discontinuity');
+        if (transitionMaxDelta > relativeDeltaLimit) failures.push('discontinuityRelative');
+        if (lateRms > earlyRms * b.settledStabilityRatio + b.settledStabilityFloor) failures.push('runaway');
+        if (toName === 'Init / Clean') {
+            if (dryMax > 1e-6) failures.push('cleanNotDry');
+        } else {
+            if (dryMax < 0.01) failures.push('wetNotWet');
+            if (settledPeak < 0.02) failures.push('wetSilent');
+        }
+        const metrics = { peak, prePeak, preRms, preMaxDelta, preMaxMuteRun, transitionPeak, transitionMaxDelta,
+            settledPeak, settledRms, earlyRms, lateRms, settledMaxDelta, maxMuteRun, dryMax,
+            relativeDeltaLimit, frames, commitLocal, failures };
+        stage(`${label} transition metrics ${JSON.stringify(metrics)}`);
+        return { ok: failures.length === 0, failures, metrics };
+    };
+    const auditionFiles = [];
+    const writeAudition = (label, capture, commitLocal, info) => {
+        const start = Math.max(0, commitLocal - liveBounds.auditionPreFrames);
+        const frames = Math.min(liveBounds.auditionFrames, capture.meta.frames - start);
+        assert(frames > sampleRate, label + ': audition excerpt covers at least one second');
+        const name = `d2b5-audition-${block}-${sanitize(info.path)}-${sanitize(info.fromName)}-to-${sanitize(info.toName)}`;
+        const file = path.join(repo, 'build', name + '.wav');
+        writeAuditionWav(file, capture, start, frames);
+        const meta = { block, path: info.path, from: info.fromName, to: info.toName, track: info.track,
+            sampleRate, input: 'recorded sustained synthetic 220/330/660/880 Hz stereo clip',
+            generatedAt: new Date().toISOString(), captureSerial: info.request.serial,
+            fromRequest: info.fromRequest, toRequest: info.toRequest, generation: capture.meta.generation,
+            captureStartFrame: capture.meta.startFrame,
+            callbackSerial: info.toTerminal.fullPresetTerminal.callbackSerial,
+            commitFrame: capture.meta.startFrame + commitLocal,
+            excerptStartFrame: capture.meta.startFrame + start, excerptFrames: frames,
+            listening: 'not performed', metrics: info.analysis.metrics, failures: info.analysis.failures };
+        fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify(meta, null, 2));
+        auditionFiles.push(file);
+        stage(`audition ${path.basename(file)} ${frames} frames (${(frames / sampleRate).toFixed(2)} s), listening not performed`);
+    };
+    const settingsMatchName = (trackState, name) => {
+        try {
+            if (name === 'Init / Clean') assertCleanSettings(trackState, 'settings probe');
+            else assertRecipeSettings(trackState, recipe, 'settings probe');
+            return true;
+        } catch { return false; }
+    };
+    const applyPresetStopped = async (track, name, mode, label) => {
+        await click('#native-stop-all');
+        await untilSnapshot(s => s.tracks[track].state === 'stopped', label + ': target stopped');
+        const current = await snapshot();
+        // Re-applying the already-current preset is a no-op in the real UI (the
+        // selector does not fire change for the same value). Reuse its coherent
+        // terminal instead of waiting for a request that will never exist.
+        if (current.fullPresetTerminal?.present && current.fullPresetTerminal.target === track &&
+            current.fullPresetTerminal.status === 'ready' && settingsMatchName(current.tracks[track], name)) {
+            return current;
+        }
+        let terminal;
+        if (mode === 'gui') {
+            const before = current.fullPresetTerminal?.request ?? 0;
+            await choosePreset(track, name);
+            await untilDom(async () => (await guiPresetStatus(track)) === 'ready', label + ': GUI status ready');
+            terminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+                s.fullPresetTerminal.request > before && s.fullPresetTerminal.target === track &&
+                s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
+                s.fullPresetTerminal.settingsMatch, label + ': GUI terminal', 30000);
+            await untilDom(async () => (await guiPresetStatus(track)) === 'ready', label + ': GUI status after terminal');
+        } else {
+            const apply = cliOutcome('fullpreset', String(track + 1), 'apply', '--name', name);
+            assert.equal(apply.applied, true, label + ': CLI applied ' + JSON.stringify(apply));
+            assert.equal(apply.target, track);
+            terminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.request === apply.requestId &&
+                s.fullPresetTerminal.target === track && s.fullPresetTerminal.status === 'ready' &&
+                s.fullPresetTerminal.audioReady && s.fullPresetTerminal.settingsMatch, label + ': CLI terminal', 30000);
+        }
+        await settlePresetTarget(track, label + ': settings settled');
+        if (name === 'Init / Clean') assertCleanSettings(terminal.tracks[track], label);
+        else assertRecipeSettings(terminal.tracks[track], recipe, label);
+        return terminal;
+    };
+    const liveTransition = async ({ track, mode, fromName, toName, label }) => {
+        const fromTerminal = await applyPresetStopped(track, fromName, mode, label + ' from');
+        const fromRequest = fromTerminal.fullPresetTerminal.request;
+        // Continuous playback starts here; only the preset command below is the
+        // measured change. The production retrigger is source setup before capture.
+        await click(`#loop-action-${track}`);
+        await untilSnapshot(s => s.tracks[track].state === 'playing' && s.outputPeak > 0.00005,
+            label + ': playing', 20000);
+        const resetLive = await snapshot();
+        const reset = raw({ operation: 'loop', action: 'retrigger', track, value: 0,
+            generation: resetLive.generation, expiresAt: Date.now() + 3000 });
+        assert(reset.ok, label + ': retrigger accepted ' + JSON.stringify(reset));
+        await untilSnapshot(s => s.tracks[track].state === 'playing' && s.tracks[track].position < 48000,
+            label + ': source restarted', 15000);
+        await wait(250);
+        const sourceOwner = await snapshot();
+        const request = await startCapture(label);
+        assert(request.startFrame >= sourceOwner.frame, label + ': capture begins after the source snapshot');
+        const sourceAtStart = ((sourceOwner.tracks[track].position + (request.startFrame - sourceOwner.frame)) %
+            clip0.length + clip0.length) % clip0.length;
+        await wait(liveBounds.preMilliseconds);
+        const beforeLive = (await snapshot()).fullPresetTerminal?.request ?? 0;
+        let toTerminal, toRequest;
+        if (mode === 'gui') {
+            await choosePreset(track, toName);
+            await untilDom(async () => (await guiPresetStatus(track)) === 'ready', label + ': to GUI own-ID status');
+            toTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+                s.fullPresetTerminal.request > beforeLive && s.fullPresetTerminal.target === track &&
+                s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
+                s.fullPresetTerminal.settingsMatch, label + ': to GUI terminal', 30000);
+            toRequest = toTerminal.fullPresetTerminal.request;
+            await untilDom(async () => (await guiPresetStatus(track)) === 'ready', label + ': to GUI status after terminal');
+        } else {
+            const apply = cliOutcome('fullpreset', String(track + 1), 'apply', '--name', toName);
+            assert.equal(apply.applied, true, label + ': to CLI applied ' + JSON.stringify(apply));
+            toTerminal = await untilSnapshot(s => !s.fullPresetPending &&
+                s.fullPresetTerminal?.request === apply.requestId && s.fullPresetTerminal.target === track &&
+                s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
+                s.fullPresetTerminal.settingsMatch, label + ': to CLI terminal', 30000);
+            toRequest = apply.requestId;
+        }
+        assert.equal(toTerminal.fullPresetTerminal.target, track, label + ': transition target');
+        assert(toTerminal.fullPresetTerminal.callbackSerial > 0, label + ': transition callback serial');
+        assert.equal(toTerminal.fullPresetTerminal.generation, request.generation, label + ': transition generation');
+        assert.equal(toTerminal.generation, request.generation, label + ': transition snapshot generation');
+        if (toName === 'Init / Clean') assertCleanSettings(toTerminal.tracks[track], label + ' final');
+        else assertRecipeSettings(toTerminal.tracks[track], recipe, label + ' final');
+        assert.equal(toTerminal.tracks[track].name, fromTerminal.tracks[track].name, label + ': switch preserves the name');
+        await wait(liveBounds.postMilliseconds);
+        const capture = await stopCapture(label, request);
+        await click('#native-stop-all');
+        await untilSnapshot(s => s.tracks[track].state === 'stopped', label + ': stopped after capture', 15000);
+        assert(sourceAtStart + capture.meta.frames < clip0.length, label + ': capture stays inside one clip pass');
+        const commitLocal = (toTerminal.fullPresetTerminal.callbackSerial - request.startCallbackSerial) * block;
+        assert(commitLocal >= liveBounds.preFrames, label + ': commit arrived after the pre window: ' + commitLocal);
+        const required = liveBounds.settleStartFrames + liveBounds.settledFrames + liveBounds.transitionFrames;
+        assert(commitLocal + required <= capture.meta.frames, label + ': capture covers the commit and settled tail: ' +
+            JSON.stringify({ commitLocal, frames: capture.meta.frames, required }));
+        const analysis = analyzeLiveTransition(label, capture, commitLocal, toName, sourceAtStart);
+        assert(analysis.ok, label + ': live transition failures ' + JSON.stringify(analysis.failures));
+        writeAudition(label, capture, commitLocal, { path: mode, fromName, toName, track, request, fromRequest,
+            toRequest, toTerminal, analysis });
+        return { capture, commitLocal, analysis, sourceAtStart, fromRequest, toRequest, toTerminal };
+    };
+    const negativeLiveControls = (base, commitLocal, toName, sourceAtStart) => {
+        const spike = cloneCapture(base);
+        const spikeIndex = Math.min(spike.left.length - 1, commitLocal + Math.round(0.05 * sampleRate));
+        spike.left[spikeIndex] += 1.5; spike.right[spikeIndex] += 1.5;
+        const spikeResult = analyzeLiveTransition('negative spike', spike, commitLocal, toName, sourceAtStart);
+        assert(!spikeResult.ok && spikeResult.failures.some(f => f === 'headroom' || f === 'discontinuity'),
+            'injected spike must fail the transition gate: ' + JSON.stringify(spikeResult.failures));
+        const dropout = cloneCapture(base);
+        const dropStart = Math.min(dropout.left.length, commitLocal + Math.round(0.10 * sampleRate));
+        const dropEnd = Math.min(dropout.left.length, dropStart + Math.round(0.05 * sampleRate));
+        for (let n = dropStart; n < dropEnd; ++n) { dropout.left[n] = 0; dropout.right[n] = 0; }
+        const dropResult = analyzeLiveTransition('negative dropout', dropout, commitLocal, toName, sourceAtStart);
+        assert(!dropResult.ok && dropResult.failures.includes('muteGap'),
+            'injected dropout must fail the mute-gap gate: ' + JSON.stringify(dropResult.failures));
+        const wrong = cloneCapture(base);
+        const wrongPre = Math.max(1, Math.min(commitLocal, base.left.length));
+        for (let n = Math.max(0, commitLocal); n < wrong.left.length; ++n) {
+            if (toName === 'Voice (Lead)') {
+                // Wrong route for a wet target: the exact dry program at the same
+                // source phase. The settled window must not look dry.
+                const source = (sourceAtStart + n) % clip0.length;
+                const expected = Math.fround(scale * Math.fround(0.5 * (clip0.left[source] + clip0.right[source])));
+                wrong.left[n] = expected; wrong.right[n] = expected;
+            } else {
+                // Wrong route for a clean target: repeat the wet pre window.
+                const source = (n - commitLocal) % wrongPre;
+                wrong.left[n] = base.left[source]; wrong.right[n] = base.right[source];
+            }
+        }
+        const wrongResult = analyzeLiveTransition('negative wrong route', wrong, commitLocal, toName, sourceAtStart);
+        assert(!wrongResult.ok, 'injected wrong route must fail the transition gate: ' + JSON.stringify(wrongResult.failures));
+        stage('negative transition controls rejected: spike, dropout, wrong route');
+    };
+
+    const liveResults = [];
+    liveResults.push(await liveTransition({ track: 0, mode: 'gui', fromName: 'Voice (Lead)', toName: 'Init / Clean',
+        label: 'live GUI Voice->Clean' }));
+    liveResults.push(await liveTransition({ track: 0, mode: 'gui', fromName: 'Init / Clean', toName: 'Voice (Lead)',
+        label: 'live GUI Clean->Voice' }));
+    liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Voice (Lead)', toName: 'Init / Clean',
+        label: 'live CLI Voice->Clean' }));
+    liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Init / Clean', toName: 'Voice (Lead)',
+        label: 'live CLI Clean->Voice' }));
+    negativeLiveControls(liveResults[liveResults.length - 1].capture, liveResults[liveResults.length - 1].commitLocal,
+        'Voice (Lead)', liveResults[liveResults.length - 1].sourceAtStart);
+    const liveWorstDelta = Math.max(...liveResults.map(result => result.analysis.metrics.transitionMaxDelta));
+    const liveWorstPeak = Math.max(...liveResults.map(result => result.analysis.metrics.peak));
+    stage(`D2b5 live transitions: ${liveResults.length} measured changes, worst delta ${liveWorstDelta}, worst peak ${liveWorstPeak}, ` +
+        `${auditionFiles.length} audition excerpts`);
+
     // Non-target witness: exact stored PCM and history are unchanged, and its
     // own dry playback still equals its exact committed clip.
     await click('#native-stop-all');
@@ -851,6 +1171,10 @@ function manualRecipe(record) {
         `dry clock model ${dryMaximum}; Init/Clean GUI/CLI dry late ${guiCleanQuality.lateMaximum}/${cliCleanQuality.lateMaximum}; ` +
         `witness ${witnessMaximum}; clips ${clip0.length}/${clip19.length}. Owner policy 2026-12-05: exact reference PCM is ` +
         `retained as a diagnostic, not the acceptance gate.`);
+    console.log(`PASS D2b5 live preset-switch smoothness ${block}: ${liveResults.length} Voice/Clean transitions ` +
+        `(GUI and CLI, both directions) while the recorded loop kept playing; worst transition delta ${liveWorstDelta}, ` +
+        `worst absolute peak ${liveWorstPeak} <= ${liveBounds.headroomPeak}; negative spike/dropout/wrong-route controls ` +
+        `rejected; audition excerpts ${auditionFiles.map(file => path.basename(file)).join(', ')} (listening not performed).`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
     socket?.close();
     for (const name of ['reconfigure', 'reconfigure-ack', 'output-capture-start', 'output-capture-stop', 'output-capture-started',

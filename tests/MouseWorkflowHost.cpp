@@ -94,7 +94,8 @@ public:
                 processor->processBlock(buffer, midi);
                 const auto renderedClock=processor->inspectCallbackClockAudioThread();
                 outputCapture.append(buffer.getReadPointer(0),buffer.getReadPointer(1),
-                                     static_cast<std::size_t>(blockSize),renderedClock.beginFrame,renderedClock.generation);
+                                     static_cast<std::size_t>(blockSize),renderedClock.beginFrame,renderedClock.generation,
+                                     renderedClock.serial);
                 if(pauseAfterFinalizing.load(std::memory_order_acquire)&&processor->inspectAudioThread().track.state==aion::LoopState::finalizing){
                     pauseAfterFinalizing.store(false,std::memory_order_release);audioPauseRequested.store(true,std::memory_order_release);
                 }
@@ -323,7 +324,9 @@ private:
         if(const auto started=outputCapture.started();started&&!outputCaptureStartReported){
             outputCaptureStartReported=true;
             (void)pcmDirectory.getChildFile("output-capture-started").replaceWithText(
-                juce::String(static_cast<juce::int64>(started->frame))+"\n"+juce::String(static_cast<juce::int64>(started->serial)));
+                juce::String(static_cast<juce::int64>(started->frame))+"\n"+
+                juce::String(static_cast<juce::int64>(started->serial))+"\n"+
+                juce::String(static_cast<juce::int64>(started->callbackSerial)));
         }
         if(const auto completed=outputCapture.completed()){
             const auto samples=outputCapture.data();
