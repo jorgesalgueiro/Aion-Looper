@@ -44,6 +44,12 @@ public:
     bool setTargets(const CompressorValues&) noexcept;
     bool setTarget(std::size_t parameter,float value) noexcept;
     void reset(std::uint64_t firstFrame=0) noexcept; // Fresh graph at stored targets; clears delay/envelope.
+    // Live effects-bank enable: fill the fixed lookahead from the last `count`
+    // pre-compressor samples (ring order, `write` is the next slot) and prime the
+    // detector/gain to the steady state of the most recent sample. The caller
+    // prepares/resets first; steady-state timing and controls are unchanged while
+    // the first output remains continuous and carries no unity-gain makeup jump.
+    void primeDelay(const float* left,const float* right,unsigned write,unsigned count) noexcept;
     void process(const float* left,const float* right,unsigned channels,
                  float* outLeft,float* outRight,std::size_t frames) noexcept;
     unsigned latencyFrames() const noexcept { return delayFrames; }

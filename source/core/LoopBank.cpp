@@ -318,6 +318,8 @@ bool LoopBank::clearMergedSource(std::uint32_t id,double serial) noexcept {
     ++source.clearEpoch;clear(source);return true;
 }
 void LoopBank::restartSource(Track& track,bool preparedQueue) noexcept {
+    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentCount=0;
+    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentWrite=0;
     if(hasPlaybackSource(track))++track.sourceRevision;
     // Activating an already constructed source at its grid must not cancel a
     // Start replacement scheduled while that source was still inaudible.
@@ -419,6 +421,10 @@ bool LoopBank::restore(Track& track,std::uint32_t id,bool redo) noexcept {
 }
 void LoopBank::stop(Track& track) noexcept {
     clearRetained(track);
+    // STOP keeps its intentional output tail, but a later live enable must not
+    // prime from obsolete pre-stop input.
+    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentCount=0;
+    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentWrite=0;
     if(hasPlaybackSource(track))++track.sourceRevision;
     track.info.mergeSerial=0;
     if(track.info.state==LoopState::finalizing&&job.merge&&job.track==static_cast<std::uint32_t>(&track-tracks.data()))job.mergeNotify=false;
@@ -1143,8 +1149,12 @@ bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings
     auto& t=tracks[id];auto& comp=(*compressors)[id];
     for(unsigned p=0;p<7;++p)if(!(mask&(1u<<p))&&settings.values[p]!=t.info.compressor.values[p])return false;
     cancelEffectsRestore(id);
+    const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
     if(!comp.prepared||(!t.info.compressor.enabled&&settings.enabled)){
         (void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;
+        // A live enable keeps lookahead continuity; stopped installs stay exact.
+        if(active&&comp.recentCount)
+            comp.filter.primeDelay(comp.recent[0].data(),comp.recent[1].data(),comp.recentWrite,comp.recentCount);
     }else if(settings.enabled){
         for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
     }
@@ -1152,6 +1162,10 @@ bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings
 }
 Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noexcept {
     auto& comp=(*compressors)[id];const auto& settings=tracks[id].info.compressor;
+    // Capture the pre-compressor signal even while disabled, so a live enable can
+    // prime its fixed lookahead from the actual recent chain input.
+    comp.recent[0][comp.recentWrite]=input.left;comp.recent[1][comp.recentWrite]=input.right;
+    comp.recentWrite=(comp.recentWrite+1)&1023u;if(comp.recentCount<1024u)++comp.recentCount;
     if(settings.enabled){
         if(!comp.prepared){(void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;}
         comp.filter.process(&input.left,&input.right,2,&input.left,&input.right,1);

@@ -593,7 +593,13 @@ private:
     // Construction-time heap, not extra large audio stack frames/telemetry scans.
     std::unique_ptr<std::array<TrackEq,trackCount>> equalizers=std::make_unique<std::array<TrackEq,trackCount>>();
     Stereo tickEqualizer(unsigned,Stereo,bool sourceActive) noexcept;
-    struct TrackCompressor { Compressor filter{}; bool prepared=false; };
+    struct TrackCompressor { Compressor filter{}; bool prepared=false;
+        // Bounded pre-compressor history for a live enable. It is updated every
+        // chain tick even while the compressor is disabled, cleared on clear/stop/
+        // source restart/prepare, and used only to prime the fixed lookahead.
+        std::array<std::array<float,1024>,2> recent{};
+        unsigned recentWrite=0,recentCount=0;
+    };
     std::unique_ptr<std::array<TrackCompressor,trackCount>> compressors=std::make_unique<std::array<TrackCompressor,trackCount>>();
     Stereo tickCompressor(unsigned,Stereo,bool sourceActive) noexcept;
     struct TrackDrives {std::array<Drive,3> filters{};bool prepared=false;};

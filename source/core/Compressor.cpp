@@ -95,6 +95,36 @@ void Compressor::reset(std::uint64_t firstFrame) noexcept {
     readIndex=0;writeIndex=delayFrames;threshold=kneeDb=ratio=-1;
     if(prepared)configure(target);
 }
+void Compressor::primeDelay(const float* left,const float* right,unsigned write,unsigned count) noexcept {
+    if(!prepared)return;
+    const unsigned n=std::min({count,delayFrames,1024u});
+    for(unsigned i=0;i<delayFrames;++i){delay[0][i]=0;delay[1][i]=0;}
+    // Keep the recent samples at the newest end of the lookahead: the read side
+    // starts at the oldest available sample and reaches the primed input exactly
+    // as the new samples are written into the ring.
+    for(unsigned i=0;i<n;++i){
+        const unsigned source=(write+1024u-n+i)&1023u;
+        const unsigned target=delayFrames-n+i;
+        delay[0][target]=left?left[source]:0;
+        delay[1][target]=right?right[source]:0;
+    }
+    readIndex=0;writeIndex=delayFrames;
+    if(n){
+        // The lookahead alone would still apply the full makeup to a unity-gain
+        // detector, creating a level transient. Prime the detector/gain to the
+        // steady state of the most recent pre-compressor sample as well.
+        const float lastLeft=left?left[(write+1023u)&1023u]:0;
+        const float lastRight=right?right[(write+1023u)&1023u]:0;
+        const float input=std::max(std::abs(lastLeft),std::abs(lastRight));
+        const float shaped=saturate(input,knee);
+        const float attenuation=input<=.0001f?1.f:shaped/input;
+        detectorAverage=attenuation;
+        const float desired=static_cast<float>(std::asin(double(attenuation)))/piOverTwo;
+        compressorGain=desired;
+        meteringGain=db(static_cast<float>(std::sin(double(piOverTwo*desired))));
+        maxAttackDiff=-1;firstProcess=false;
+    }
+}
 float Compressor::audioRate(std::size_t p) noexcept {
     const float dest=automationTarget(p);
     auto& state=audioRates[p-5];

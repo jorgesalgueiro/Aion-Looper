@@ -856,6 +856,7 @@ function manualRecipe(record) {
     const liveBounds = {
         preMilliseconds: 750,
         postMilliseconds: 2500,
+        bridgeFrames: Math.round(0.005 * sampleRate),
         preFrames: Math.round(0.75 * sampleRate),
         transitionFrames: Math.round(0.10 * sampleRate),
         settleStartFrames: Math.round(1.50 * sampleRate),
@@ -945,6 +946,15 @@ function manualRecipe(record) {
         const settledRms = settledCount ? Math.sqrt(settledSum / settledCount) : 0;
         const earlyRms = earlyCount ? Math.sqrt(earlySum / earlyCount) : 0;
         const lateRms = lateCount ? Math.sqrt(lateSum / lateCount) : 0;
+        // Post-bridge lookahead silence: the reproduced ~6 ms compressor onset.
+        // The 5 ms bank bridge is excluded; a live enable must not add a new gap.
+        let postBridgeQuietRun = 0;
+        const postBridgeStart = Math.min(frames, commitLocal + b.bridgeFrames);
+        const postBridgeEnd = Math.min(settleEnd, postBridgeStart + Math.round(0.02 * sampleRate));
+        for (let n = postBridgeStart; n < postBridgeEnd; ++n) {
+            if (Math.min(Math.abs(capture.left[n]), Math.abs(capture.right[n])) < b.muteFloor) ++postBridgeQuietRun;
+            else break;
+        }
         const relativeDeltaLimit = Math.max(b.maxDeltaFloor, Math.max(preMaxDelta, settledMaxDelta) * b.maxDeltaRatio);
         if (!finite) failures.push('nonfinite');
         if (peak > b.headroomPeak) failures.push('headroom');
@@ -953,6 +963,7 @@ function manualRecipe(record) {
         if (transitionMaxDelta > b.maxDelta) failures.push('discontinuity');
         if (transitionMaxDelta > relativeDeltaLimit) failures.push('discontinuityRelative');
         if (lateRms > earlyRms * b.settledStabilityRatio + b.settledStabilityFloor) failures.push('runaway');
+        if (toName === 'Voice (Lead)' && postBridgeQuietRun > 8) failures.push('onsetGap');
         if (toName === 'Init / Clean') {
             if (dryMax > 1e-6) failures.push('cleanNotDry');
         } else {
@@ -961,7 +972,7 @@ function manualRecipe(record) {
         }
         const metrics = { peak, prePeak, preRms, preMaxDelta, preMaxMuteRun, transitionPeak, transitionMaxDelta,
             settledPeak, settledRms, earlyRms, lateRms, settledMaxDelta, maxMuteRun, dryMax,
-            relativeDeltaLimit, frames, commitLocal, failures };
+            postBridgeQuietRun, postBridgeStart, relativeDeltaLimit, frames, commitLocal, failures };
         stage(`${label} transition metrics ${JSON.stringify(metrics)}`);
         return { ok: failures.length === 0, failures, metrics };
     };
@@ -1138,8 +1149,9 @@ function manualRecipe(record) {
         'Voice (Lead)', liveResults[liveResults.length - 1].sourceAtStart);
     const liveWorstDelta = Math.max(...liveResults.map(result => result.analysis.metrics.transitionMaxDelta));
     const liveWorstPeak = Math.max(...liveResults.map(result => result.analysis.metrics.peak));
+    const liveWorstOnset = Math.max(...liveResults.map(result => result.analysis.metrics.postBridgeQuietRun));
     stage(`D2b5 live transitions: ${liveResults.length} measured changes, worst delta ${liveWorstDelta}, worst peak ${liveWorstPeak}, ` +
-        `${auditionFiles.length} audition excerpts`);
+        `worst post-bridge onset ${liveWorstOnset} frames, ${auditionFiles.length} audition excerpts`);
 
     // Non-target witness: exact stored PCM and history are unchanged, and its
     // own dry playback still equals its exact committed clip.
@@ -1173,6 +1185,7 @@ function manualRecipe(record) {
         `retained as a diagnostic, not the acceptance gate.`);
     console.log(`PASS D2b5 live preset-switch smoothness ${block}: ${liveResults.length} Voice/Clean transitions ` +
         `(GUI and CLI, both directions) while the recorded loop kept playing; worst transition delta ${liveWorstDelta}, ` +
+        `worst post-bridge onset ${liveWorstOnset} frames, ` +
         `worst absolute peak ${liveWorstPeak} <= ${liveBounds.headroomPeak}; negative spike/dropout/wrong-route controls ` +
         `rejected; audition excerpts ${auditionFiles.map(file => path.basename(file)).join(', ')} (listening not performed).`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {

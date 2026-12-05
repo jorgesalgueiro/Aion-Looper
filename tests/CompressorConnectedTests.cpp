@@ -30,9 +30,13 @@ static void liveStateControls(unsigned block,aion::LoopAction action){
     }
     std::array<float,128> dl{},dr{},wl{},wr{};float* d[]{dl.data(),dr.data()},* w[]{wl.data(),wr.data()};
     std::uint64_t frame=0;
+    std::array<std::array<float,1024>,2> recent{};unsigned recentWrite=0,recentCount=0;
+    auto primeOracle=[&](Compressor& c){if(recentCount)c.primeDelay(recent[0].data(),recent[1].data(),recentWrite,recentCount);};
     auto render=[&](bool input){
         for(unsigned i=0;i<block;++i){dl[i]=wl[i]=input?static_cast<float>(.13*std::sin((frame+i)*.073)):0;dr[i]=wr[i]=input?static_cast<float>(.13*std::sin((frame+i)*.073)):0;}
         watch=true;dry->process(d,2,block,{},true);wet->process(w,2,block,{},true);watch=false;frame+=block;
+        constexpr float centre=.7071067811865475f;
+        for(unsigned i=0;i<block;++i){const float v=dl[i]/centre;recent[0][recentWrite]=v;recent[1][recentWrite]=v;recentWrite=(recentWrite+1)&1023u;if(recentCount<1024u)++recentCount;}
         const auto a=dry->inspectAudioThread().track,b=wet->inspectAudioThread().track;
         check(a.state==b.state&&a.position==b.position&&a.length==b.length&&a.undoCount==b.undoCount&&a.redoCount==b.redoCount&&a.scheduledFrame==b.scheduledFrame&&a.sourceRevision==b.sourceRevision,
               "live compressor must not alter transport, history, capture length, source or STOP timing");
@@ -51,11 +55,12 @@ static void liveStateControls(unsigned block,aion::LoopAction action){
     check(wet->enqueueLoop(eq),"live compressor enabled in special state");
     const auto origin=frame;Compressor oracle,frozen;
     check(oracle.prepare(48000,settings.values,origin)&&frozen.prepare(48000,settings.values,origin),"live compressor independent render oracles");
+    primeOracle(oracle);primeOracle(frozen);
     const auto expected=action==LoopAction::overdub?LoopState::overdubbing:action==LoopAction::substitute?LoopState::substituting:action==LoopAction::multiply?LoopState::multiplying:LoopState::stopping;
     double error=0,changed=0;std::uint64_t deadline=0;
     for(unsigned offset=0;offset<2304;offset+=block){
         if(offset==256){settings.preset=0;settings.values[0]=-36;settings.values[5]=6;eq.compressor=settings;eq.compressorMask=(1u<<0)|(1u<<5);eq.requestId=6;check(wet->enqueueLoop(eq)&&oracle.setTarget(0,-36)&&oracle.setTarget(5,6),"live XY controls");}
-        if(offset==1024||offset==1280){settings.enabled=offset==1280;eq.compressor=settings;eq.compressorMask=0;eq.requestId=offset;check(wet->enqueueLoop(eq),"live bypass/re-enable");if(settings.enabled)check(oracle.prepare(48000,settings.values,frame),"live re-enable uses current global clock");}
+        if(offset==1024||offset==1280){settings.enabled=offset==1280;eq.compressor=settings;eq.compressorMask=0;eq.requestId=offset;check(wet->enqueueLoop(eq),"live bypass/re-enable");if(settings.enabled){check(oracle.prepare(48000,settings.values,frame),"live re-enable uses current global clock");primeOracle(oracle);}}
         if(offset==1536){settings.values=compressorPresetValues(10);settings.preset=10;eq.compressor=settings;eq.compressorMask=compressorAllParameters;eq.requestId=1536;check(wet->enqueueLoop(eq)&&oracle.setTargets(settings.values),"live original preset");}
         render(action!=LoopAction::stop);
         const auto actual=wet->inspectAudioThread().track;
@@ -157,13 +162,19 @@ static void persistentChain(unsigned block){
  auto dry=std::make_unique<Engine>(),wet=std::make_unique<Engine>();
  for(auto* e:{dry.get(),wet.get()}){e->prepare(48000,65536);e->setMonitoring(false);check(e->enqueue({0,1})&&e->enqueueLoop({LoopAction::record,0,1,e->generation()}),"persistent chain seed");}
  std::array<float,128> dl{},dr{},wl{},wr{};float* d[]{dl.data(),dr.data()},*w[]{wl.data(),wr.data()};std::uint64_t frame=0;
- auto render=[&](bool input){for(unsigned i=0;i<block;++i)dl[i]=dr[i]=wl[i]=wr[i]=input?static_cast<float>(.1*std::sin((frame+i)*.073)):0;watch=true;dry->process(d,2,block,{},true);wet->process(w,2,block,{},true);watch=false;frame+=block;};
+ constexpr float centre=.7071067811865475f;
+ std::array<std::array<float,1024>,2> recent{};unsigned recentWrite=0,recentCount=0;
+ auto render=[&](bool input){
+  for(unsigned i=0;i<block;++i)dl[i]=dr[i]=wl[i]=wr[i]=input?static_cast<float>(.1*std::sin((frame+i)*.073)):0;
+  watch=true;dry->process(d,2,block,{},true);wet->process(w,2,block,{},true);watch=false;frame+=block;
+  for(unsigned i=0;i<block;++i){const float v=dl[i]/centre;recent[0][recentWrite]=v;recent[1][recentWrite]=v;recentWrite=(recentWrite+1)&1023u;if(recentCount<1024u)++recentCount;}
+ };
  auto action=[&](LoopAction action,float value=1){for(auto*e:{dry.get(),wet.get()}){LoopCommand c{action,0,2,e->generation()};c.value=value;check(e->enqueueLoop(c),"paired restart/history control");}};
  for(unsigned n=0;n<4096/block;++n)render(true);action(LoopAction::finish);render(false);action(LoopAction::play);
  for(auto*e:{dry.get(),wet.get()}){LoopCommand c{LoopAction::equalizer,0,3,e->generation()};c.equalizer={eqPresetValues(8),true,8};check(e->enqueueLoop(c),"EQ before compressor");}
  for(unsigned n=0;n<1024/block;++n)render(false);
  CompressorSettings settings{compressorPresetValues(3),true,3};LoopCommand c{LoopAction::compressor,0,4,wet->generation()};c.compressor=settings;check(wet->enqueueLoop(c),"connect after EQ");
- Compressor oracle;check(oracle.prepare(48000,settings.values,frame),"persistent oracle global clock");double error=0;float peak=0;
+ Compressor oracle;check(oracle.prepare(48000,settings.values,frame),"persistent oracle global clock");if(recentCount)oracle.primeDelay(recent[0].data(),recent[1].data(),recentWrite,recentCount);double error=0;float peak=0;
  for(unsigned offset=0;offset<8192;offset+=block){
   if(offset==512)action(LoopAction::retrigger);
   if(offset==1024)action(LoopAction::reverse);
@@ -188,8 +199,91 @@ static void persistentChain(unsigned block){
  action(LoopAction::clear);render(false);for(unsigned n=0;n<1024/block;++n)render(false);
  for(unsigned i=0;i<block;++i)check(wl[i]==0&&wr[i]==0,"DEL clears lookahead without stale output");
 }
+static void compressorOnset(unsigned block){
+ using namespace aion;
+ const CompressorValues voice{-18,3.5f,10,0.008f,0.12f,3.5f,1};
+ check(validCompressorSettings({voice,true,0}),"voice compressor values valid");
+ unsigned worstQuiet=0;double worstStep=0;
+ for(unsigned phase=0;phase<4;++phase){
+  auto e=std::make_unique<Engine>();e->prepare(48000,65536);e->setMonitoring(false);
+  std::array<float,128> l{},r{};float* audio[]{l.data(),r.data()};std::uint64_t frame=0;
+  auto render=[&](bool input){
+   for(unsigned i=0;i<block;++i)l[i]=r[i]=input?static_cast<float>(.1*std::sin(2*3.141592653589793*375.0*(frame+i)/48000.0)):0;
+   watch=true;e->process(audio,2,block,{},true);watch=false;frame+=block;
+  };
+  check(e->enqueue({0,1}),"onset master gain");
+  check(e->enqueueLoop({LoopAction::record,0,1,e->generation()}),"onset record");
+  for(unsigned n=0;n<4096/block;++n)render(true);
+  check(e->enqueueLoop({LoopAction::finish,0,2,e->generation()}),"onset finish");
+  render(false);
+  for(unsigned n=0;n<20000&&e->inspectAudioThread(0).track.state!=LoopState::stopped;++n)render(false);
+  check(e->enqueueLoop({LoopAction::play,0,3,e->generation()}),"onset play");
+  // Sustained 375 Hz loop; the compressor stays disabled for the pre-roll so its
+  // recent-input history is full when the live enable arrives.
+  for(unsigned n=0;n<2048/block;++n)render(false);
+  for(unsigned n=0;n<phase;++n)render(false);
+  const float preLastL=l[block-1],preLastR=r[block-1];
+  CompressorSettings settings{voice,true,0};
+  LoopCommand command{LoopAction::compressor,0,4,e->generation()};
+  command.compressor=settings;command.compressorMask=compressorAllParameters;
+  check(e->enqueueLoop(command),"onset live compressor enable");
+  std::vector<float> outL,outR;
+  for(unsigned n=0;n<1024/block;++n){
+   render(false);
+   for(unsigned i=0;i<block;++i){outL.push_back(l[i]);outR.push_back(r[i]);}
+  }
+  if(phase==0){
+   // Mixer/ownership checks for the new prime state: the ring must never bypass
+   // gain/mute/solo, and a stopped/re-prepared engine must not revive old audio.
+   auto renderPeak=[&](){render(false);float peak=0;for(unsigned i=0;i<block;++i)peak=std::max({peak,std::abs(l[i]),std::abs(r[i])});return peak;};
+   auto settledPeak=[&](){float peak=0;for(unsigned n=0;n<2048/block;++n){render(false);peak=0;for(unsigned i=0;i<block;++i)peak=std::max({peak,std::abs(l[i]),std::abs(r[i])});}return peak;};
+   auto command=[&](LoopAction action,unsigned track,float value,unsigned request){
+    LoopCommand c{action,track,request,e->generation()};c.value=value;check(e->enqueueLoop(c),"onset ownership command");
+   };
+   auto setComp=[&](bool enabled,unsigned request){
+    LoopCommand c{LoopAction::compressor,0,request,e->generation()};
+    c.compressor={voice,enabled,0};c.compressorMask=0;check(e->enqueueLoop(c),"onset rapid compressor toggle");
+   };
+   check(renderPeak()>0.01f,"live compressor target is audible before ownership checks");
+   command(LoopAction::volume,0,0,10);check(settledPeak()==0,"volume zero after live compressor enable");
+   command(LoopAction::volume,0,1,11);check(settledPeak()>0.01f,"volume unity restores live compressor output");
+   command(LoopAction::mute,0,1,12);check(settledPeak()==0,"mute after live compressor enable");
+   command(LoopAction::mute,0,0,13);check(settledPeak()>0.01f,"unmute restores live compressor output");
+   command(LoopAction::solo,1,1,14);check(settledPeak()==0,"solo of an empty track excludes the compressor target");
+   command(LoopAction::solo,1,0,15);check(settledPeak()>0.01f,"solo off restores live compressor output");
+   setComp(false,16);check(renderPeak()>0.01f,"rapid disable keeps the dry target audible");
+   setComp(true,17);check(renderPeak()>0.01f,"rapid re-enable keeps the target audible");
+   command(LoopAction::stopAll,0,1,18);
+   for(unsigned n=0;n<8;++n)render(false);
+   for(unsigned i=0;i<block;++i)check(l[i]==0&&r[i]==0,"panic drains the primed compressor without revival");
+   setComp(true,19);render(false);
+   for(unsigned i=0;i<block;++i)check(l[i]==0&&r[i]==0,"re-enable while stopped cannot prime obsolete audio");
+   e->prepare(48000,65536);render(false);
+   for(unsigned i=0;i<block;++i)check(l[i]==0&&r[i]==0,"same-rate prepare leaves the stopped target silent");
+  }
+  // Measure after the 5 ms bank-bridge window. The defect is the extra lookahead
+  // silence: 48 frames at 64/128 after the bridge before this fix.
+  const unsigned bridge=240;
+  unsigned quiet=0;
+  for(unsigned i=bridge;i<outL.size();++i){
+   if(std::max(std::abs(outL[i]),std::abs(outR[i]))<1e-4f)++quiet;else break;
+  }
+  double step=std::abs(double(outL[0])-double(preLastL));
+  for(std::size_t i=1;i<outL.size();++i)step=std::max(step,std::abs(double(outL[i])-double(outL[i-1])));
+  worstQuiet=std::max(worstQuiet,quiet);worstStep=std::max(worstStep,step);
+  std::cout<<"compressor onset "<<block<<" phase "<<phase<<": quiet-after-bridge "<<quiet
+           <<" step "<<step<<" first "<<outL[0]<<'\n';
+ }
+ check(worstQuiet<=8,"live compressor enable leaves no lookahead gap after the bank bridge");
+ // The direct compressor command has no 5 ms bank bridge: the remaining step is
+ // the intended makeup/level change, so this probe bounds it rather than pretending
+ // it is a discontinuity. The connected D2b5 gate owns the bridged 0.25/8x step.
+ check(worstStep<=0.6,"live compressor enable transition step stays bounded");
+ std::cout<<"PASS compressor live-enable onset: no post-bridge lookahead gap at 64/128\n";
+}
 int main(){
  using namespace aion;
+ for(unsigned block:{64u,128u})compressorOnset(block);
  for(unsigned block:{64u,128u})for(auto action:{LoopAction::overdub,LoopAction::substitute,LoopAction::multiply,LoopAction::stop})liveStateControls(block,action);
  for(unsigned block:{64u,128u}){for(unsigned p=0;p<7;++p)midiCompressorControls(block,p);persistentChain(block);}
  for(unsigned block:{64u,128u}){
