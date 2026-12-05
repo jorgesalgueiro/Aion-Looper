@@ -2739,3 +2739,51 @@ history, other presets/rates, original-browser PCM, DAW/Linux GUI, OS-picker,
 sanitizer, packaging and release checks are not claimed. Machine presets remain
 unavailable, Harmony deferred and the bounded `.afx` registry/runtime subsequent
 work. The preserved before/after WAV and JSON artifacts are the review evidence.
+
+## Codex audit and published preview - 5 December 2026
+
+Audited DeepSeek `dcb4f01` / handoff `9fe188b`. No further DSP defect was
+established in the assigned Voice (Lead) / Init / Clean scope. Fixed a test
+false-pass risk in `68bb3c1`: assert every phase-matrix reference/live sample is
+finite before peak reductions, because std::max can conceal NaN. Retained the
+attenuation bound and phase/stereo checks. `9dd0d6e` includes full-preset and
+compressor guides in preview packages.
+
+Independently verified from the clean release source:
+
+- Windows compressor suite PASS, including 252 finite boundaries, genuine
+  phase/stereo cases, direct/bank onset and callback ownership. Native integration
+  8/8 and full-preset processor lifecycle 2/2 PASS.
+- Actual Windows Standalone full-preset CLI/apply/get and AFX native-UI smoke
+  PASS, using muted settings; original settings restored byte-for-byte.
+- Connected GUI/CLI release host 48 kHz 64/128 PASS: worst steps
+  0.04992893/0.05034067, peaks 0.76550323/0.77294105, post-bridge gap zero,
+  negative controls rejected and witness unchanged. Initial overlapping UI run
+  FAILED during selection timeout; root cause not established. The unchanged
+  exclusive-focus rerun passed. Both logs retained:
+  build/release-d2b52-connected.log and build/release-d2b52-connected-serial.log.
+- Linux native Standalone build/compressor PASS; direct native 48 kHz 64/128
+  plus recorder 3/3 PASS. Corrected stale Windows JUCE cache reference to native
+  .deps/JUCE, same pinned JUCE 9.0.4; conflicting generated tools cache preserved
+  before rebuilding. ELF dependencies resolve. Final Linux evidence is in the
+  mirror's build/release-d2b52-linux-native-*.log files.
+- Focused ASan/UBSan/leak priming probe PASS for 60 ring-wrap/partial-history/
+  stereo configurations; component evidence, not whole-app sanitizer coverage.
+  Other release logs: build/release-d2b52-*.
+
+Published [v0.4.3-preview.20261205](https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261205),
+Windows/Linux Standalone, tag/source 9dd0d6edd0b48775ae252fdac9915ea06c6428b6.
+Verified manifests, all payload hashes, exact committed source contents, x64
+executable formats and Linux executable permissions. All four server digests
+match local files. Private owner research/audio excluded.
+
+| Archive | SHA-256 |
+| --- | --- |
+| Windows x64 ZIP | `12c7b88385b0f910b7cc6cbcb137047031bc093d7c40ef9f8429ed7ea6c9bb1e` |
+| Linux x86_64 tar.gz | `8e157b351408c9bfc57eeafc2c17c61973d4ba9b1bacbadd041f215d91ecc8fc` |
+
+This supersedes earlier packaging/release/sanitizer omissions only for this
+scope. Listening, physical devices, Linux GUI, hosts and broad presets/rates
+remain unverified. Software checks do not certify musical quality. Brand-new
+compressor insertion/history provenance remains follow-up work, not an
+established defect or completed acceptance. Active instructions: deepchat.txt.
