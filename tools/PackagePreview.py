@@ -35,7 +35,8 @@ def main():
              f"source/Aion-Looper-{commit[:12]}-source.zip": git("archive", "--format=zip", "HEAD"),
              "tools/aion.py": (root / "tools/aion.py").read_bytes()}
     for doc in ("BUILDING", "PARITY", "VALIDATION", "LICENSING", "CLI", "AFX_IMPORT",
-                "DEVELOPMENT_WORKFLOW", "MIGRATION_CURRENT", "REFERENCE_AUDIT"):
+                "DEVELOPMENT_WORKFLOW", "MIGRATION_CURRENT", "REFERENCE_AUDIT",
+                "FULL_PRESETS", "COMPRESSOR_MIGRATION"):
         files[f"docs/{doc}.md"] = (root / f"docs/{doc}.md").read_bytes()
     notices = {
         "resources/ui/LICENSE": "Ascii-Looper-GPL-2.0.txt",
@@ -58,6 +59,9 @@ def main():
         "Start with MASTER at zero. Python 3.8+ is needed only for tools/aion.py.\n"
         "AFX stereo gain/pan supports file import, generated per-track controls and native scheduling\n"
         "through the shared GUI/CLI request path. Arbitrary legacy worklets are not supported.\n"
+        "Includes factory full-preset controls and smoother live compressor startup.\n"
+        "The three Machine presets remain unavailable; Harmony remains deferred.\n"
+        "Musical quality takes priority over exact Ascii-Looper PCM fidelity.\n"
         "Includes the WebView reply/DOM responsiveness and snapshot allocation fixes.\n"
         "Hardware, listening and full application parity remain separate acceptance work.\n"
         "This is a prerelease, not a production-readiness or asset-rights clearance claim.\n"
