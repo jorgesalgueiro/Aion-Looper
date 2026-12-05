@@ -2274,8 +2274,8 @@ The connected gate requires all of the following and fails on any violation:
   reference is built and state-restored before either measured adoption.
 - Exact dry calibration: the source-position model predicts the dry render with
   maximum error 0 at 64 and 128 samples.
-- Nonzero, finite stereo PCM on both measured paths, with both channels and a
-  bounded peak.
+- Nonzero, finite stereo PCM on both measured paths, with both channels
+  checked. These checks do not certify absolute output headroom or listening quality.
 - Audible sensitivity: dry-versus-wet and the wrong reverb predelay control each
   exceed 1e-3, so the gate cannot pass on a silent or ignored render.
 - Init / Clean through BOTH the real GUI dropdown and the real `tools/aion.py`
@@ -2325,3 +2325,42 @@ validation, Linux GUI, OS-picker-button behaviour, sanitizer or packaging
 acceptance. The three Machine presets remain unavailable pending owner decisions,
 Harmony remains deferred, and the bounded `.afx` registry/runtime remains
 subsequent work.
+
+### Codex quality-first D2b4 audit - 5 December 2026
+
+Audited `aa91522` / handoff `e7ab6cd`. Independent real Windows connected
+64/128 runs PASS under the revised, explicitly documented correctness criteria.
+Log: `build/full-preset-d2b4-quality-owner.log`. Observed worst pairwise PCM
+DIAGNOSTICS were 0.0017856359481811523 / 0.0015734434127807617; these numbers are not listening
+quality verdicts or renewed sample-parity blockers. Dry calibration, both
+Init/Clean late windows and witness comparisons are exact. Wrong-predelay and
+dry/wet sensitivity checks execute and pass.
+
+`FullPresetControllerTests.cjs` independently PASS: the UI's ready/label state is
+derived from its exact admitted request/target/generation and current settings,
+with foreign/stale terminal and unknown-delivery regressions. Thus the connected
+UI status check uses an existing own-ID contract, rather than borrowing a generic
+newer completion. `node --check` passes. Native DSP/source and the strict native
+audio gate are unchanged; the prior independent 48kHz 64/128 passes are retained,
+not presented as rerun this audit. No rebuild or Linux rerun was needed.
+
+D2b4 is accepted for stopped-to-playing Voice (Lead), GUI/CLI adoption and
+settled Init/Clean correctness. No product defect was demonstrated in these
+paths. Its prior 1e-6 connected failure remains historical evidence and is not
+relabeled a pass. The numeric difference limits are fixture regression guards,
+not psychoacoustic thresholds; residual-history causality remains unproven.
+
+Audit limits requiring precise reporting:
+- Selection occurs while stopped; the 0.5-second Clean onset is excluded from
+  strict dry comparison. Live change smoothness, clicks/dropouts and tail quality
+  are not established by this gate.
+- The peak predicate checks a lower bound (nonzero), not an absolute upper bound.
+  The earlier bounded-peak wording above is corrected accordingly.
+- Settings checks fully cover the active EQ/compressor/reverb recipe and inactive
+  enable flags, not every retained inactive parameter value.
+
+Next: D2b5 live Voice/Clean changes while playback continues, using real GUI/CLI
+and actual transition captures, justified level/stability/dropout/discontinuity
+criteria, negative controls and audition artifacts. Keep quality ahead of Ascii
+fidelity, with no mandatory paired-reference machinery. Listening/device, Linux
+GUI, DAW, OS-picker, sanitizer and release checks remain separately scoped.
