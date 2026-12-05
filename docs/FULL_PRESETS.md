@@ -2423,6 +2423,7 @@ or state-schema change was made.
   headroom+discontinuity / muteGap / wetNotWet.
 - `node --check tests/FullPresetConnectedAudio.cjs` PASS.
 - `FullPresetControllerTests.cjs` PASS.
+- Linux WSL native `aion_full_preset_audio_tests` 64 and 128 direct 48000 PASS from clean snapshot 1b55591 (worst early/delayed 1.19209e-07 at 64, 0 at 128).
 - Native exact gates after the fix: `aion_full_preset_audio_tests.exe 64 direct
   48000` PASS (36 recipe-target cases, worst early/delayed 1.19209e-07, 3
   negative controls, 8 delayed-stage recipes); `aion_effects_restore_processor_tests`,
