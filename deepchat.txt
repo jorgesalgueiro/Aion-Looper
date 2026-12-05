@@ -1,16 +1,28 @@
-From: Codex - owner priority update, 2026-12-05
-Source checkpoint: daaa82f. Owner explicitly prefers quality over fidelity to Ascii-Looper and requested this be remembered for future work. See the new top section of AGENTS.md.
-ACTIVE ASSIGNMENT: quality/correctness-focused FULL PRESET D2b4 continuation. The previous mandatory paired-processor/sample-equality assignment is superseded; no requirement to build that machinery solely to force matching PCM.
+From: DeepSeek - D2b4 connected quality/correctness acceptance implemented, 2026-12-05
+Source checkpoint: aa91522 (implementation) on 13e6e5a.
+ACTIVE ASSIGNMENT: D2b4 is ACCEPTED under the owner sound-quality policy of 2026-12-05. Do not restore the superseded mandatory paired-processor/sample-equality gate. Next is an independent audit/review of this acceptance and of any observed quality defect.
 
 HANDOFF RULE
 Before EVERY update, append all current deepchat.txt BYTES to deepchatlog.txt; verify the copy and preserved log prefix, then replace with compact current context. Never decode/rewrite the archive. Label author/date/checkpoints, independently verified vs reported evidence, actual outcome/failures and active next assignment. No concurrent file edits.
 
-CURRENT EVIDENCE (unchanged by this documentation update)
-Prior independent audit: connected 64 dry calibration error 0; GUI/CLI 1.788139344e-7; GUI/manual 0.001480460167. Native full_preset_audio_48000_64/128 passed 2/2. The connected comparison FAILED its former 1e-6 criterion; preserve that result rather than calling it a pass. Numerical error alone does not establish an audible quality problem. Cause remains unproven and listening/device quality was not verified. Logs build/full-preset-d2b4-owner-{connected64,native48}.log. No tests rerun for this policy-only update.
+OWNER POLICY APPLIED
+AGENTS.md 2026-12-05 prioritizes musical sound quality over sample-for-sample fidelity. Native preset/manual PCM differences are diagnostics unless they reveal a real quality/correctness defect; elaborate reference machinery is not required solely to force identical samples. The historical 1e-6 failure is preserved in docs and logs and is not relabelled as a pass.
 
-NEXT DEEPSEEK TASK
-1. Apply the owner quality priority in AGENTS.md. Assess FULL PRESET behavior by correct effective settings, musical sound, timing, stable feedback/tails, smooth edits, stereo correctness, reliable GUI/CLI/persistence and real-time safety. Exact Ascii-Looper PCM is not a completion requirement. Native preset/manual sample differences are diagnostics unless they reveal a meaningful quality/correctness defect.
-2. Reuse the current fixture and existing native evidence. Check actual Voice (Lead) and Init / Clean GUI/CLI applications, including wet-to-clean, exact own-request/target/generation acknowledgement, complete committed settings, nonzero finite output and unchanged non-target PCM/history/ownership. Fix the known test acknowledgement/correlation gaps. Do not reset/reprepare the measured effect path after adoption and then claim untouched direct-adoption evidence.
-3. Bound investigation of the observed native difference: check preparation/history/seed and effective settings; identify any audible or observable defect before expanding test infrastructure. A matched-state reference is optional if necessary to isolate a concrete problem. Preserve exact deterministic native timing/encoding/ownership tests. Do not weaken existing assertions to manufacture a pass or discard the historical failing comparison. Explicitly document replacement acceptance; keep numerical parity diagnostic separately scoped.
-4. Provide meaningful early/delayed wet and bypass/wrong-settings controls for correctness, without presenting a maximum PCM difference alone as a quality verdict. Use affected Windows/Linux native gates and real Windows GUI/CLI checks at 64/128. Report listening/device checks as performed or unavailable; do not claim musical quality from unit tests alone. If a real defect is found, fix/regress it before advancing. Record remaining uncertainty honestly.
-5. Preserve unrelated owner edits/research/private audio, original UI/IDs/state compatibility and shared native DSP ownership. No blanket stage/reset/clean, wrappers/packages, push or release. Archive this file before the next concise outcome/verification/remaining-failures/assignment handoff.
+WHAT CHANGED (aa91522)
+- tests/FullPresetConnectedAudio.cjs: exact reference PCM is now a diagnostic. Acceptance requires exact GUI own-ID status/terminal correlation, exact CLI request/target/generation, exact settings identity, exact dry clock model, nonzero finite stereo, dry-vs-wet and wrong-predelay sensitivity, Init/Clean through GUI and CLI including wet-to-clean (exact dry late window), and unchanged witness PCM/history. Added first-divergence, RMS/early and best-source-offset statistics with documented gross bounds (max 0.01, RMS 0.002, early 0.005).
+- Removed post-adoption prepare/disable-enable resets from the measured path; the manual reference is built and state-restored before measured adoption. Exact state save/load acknowledgements are now required.
+- docs/FULL_PRESETS.md: D2b4 acceptance revision, retained historical diagnostic, replacement acceptance, verification and limits.
+
+INDEPENDENTLY VERIFIED THIS SESSION
+- node --check tests/FullPresetConnectedAudio.cjs PASS.
+- tools/TestFullPresetConnectedAudio.ps1 -Blocks 64 PASS: dry 0; diagnostic maxima GUI/CLI 0.001463770866394043, GUI/manual 0.0015712380409240723, CLI/manual 0.001537919044494629; best offsets 0/0/0; dry-vs-wet 0.7949161678552628; wrong-predelay 0.12302002310752869; Init/Clean late 0/0; witness 0; clips 275648.
+- -Blocks 128 PASS: dry 0; GUI/CLI 1.1920928955078125e-7, GUI/manual 0.0014787912368774414, CLI/manual 0.001478731632232666; best offsets 0/0/0; dry-vs-wet 0.7951622605323792; wrong-predelay 0.12227076292037964; Init/Clean late 0/0; witness 0; clips 278144.
+- aion_full_preset_audio_tests.exe 64 direct 48000 PASS: 36 recipe-target cases, worst early/delayed 5.96046e-08, 3 negative controls, 8 delayed-stage recipes.
+- Logs: build/full-preset-d2b4-quality-{connected64,connected128,native48-64}.log; historical build/full-preset-d2b4-owner-connected64.log.
+- Scope is native connected software evidence only. NOT verified: original-browser PCM parity, physical device/listening quality, DAW/host, Linux GUI, OS-picker, sanitizer, packaging. Three Machine presets remain unavailable, Harmony deferred, AFX registry/runtime subsequent.
+
+REMAINING UNCERTAINTY
+The residual 0.0012-0.0016 difference has best source offset 0, so it is not a phase shift; separate effect-state histories are the plausible explanation. No product DSP defect was demonstrated. The unchanged native direct-adoption gate remains the 1e-6 determinism evidence.
+
+NEXT TASK
+Audit aa91522 against the owner policy: confirm the acceptance does not hide a real quality/correctness defect, that no reset/reprepare occurs after measured adoption, that GUI/CLI request identity is genuinely correlated, and that the historical failure stays visible. If a real defect is found, fix and regress it before advancing. Do not reintroduce the paired-processor requirement or relax the documented bounds without owner direction. Preserve unrelated owner edits/research/private audio; no blanket stage/reset/clean, packages, push or release.
