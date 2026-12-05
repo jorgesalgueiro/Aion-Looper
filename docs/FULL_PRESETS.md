@@ -2115,3 +2115,62 @@ three Machine presets remain unavailable pending owner decisions, Harmony
 remains deferred, and the bounded `.afx` registry/runtime remains subsequent
 work. No product DSP, effect pool, state schema, UI, preset catalog or owner
 behavior changed.
+
+## D2b4 connected GUI/CLI rendered-PCM gate - blocked, 5 December 2026
+
+This slice implemented the connected fixture and oracle but did NOT meet its 1e-6
+rendered-PCM acceptance. Do not claim D2b4 complete.
+
+### Implemented (test-only)
+
+- tests/FullPresetConnectedAudio.cjs and tools/TestFullPresetConnectedAudio.ps1:
+  real production host/editor, real CDP pointer/key FULL PRESET selection on loop
+  1, the actual tools/aion.py fullpreset apply/get path on the end track, real
+  nonzero stereo recording, exact immutable float-clip exports, production MERGE
+  clones (byte-identical), production prepareToPlay and effect alignment, and a
+  fixed rendered-output capture.
+- Source-position alignment derived from the coherent snapshot position plus the
+  capture start frame. The dry calibration is exact: predicted source offset
+  equals the best fit and the maximum error is 0 at 64 and 128 samples.
+- Independent manual recipe built only from the unchanged original effects.js
+  rawJson (EQ/compressor/reverb or EQ/compressor/distortion/delay depending on
+  the chosen entry), installed through public per-effect requests. No fullPreset
+  candidate or get snapshot feeds the expected side.
+- Controls: dry-vs-wet difference > 1e-3, wrong reverb predelay / wrong delay
+  time delayed-region difference > 1e-3, non-target witness exact clipped PCM
+  and history unchanged, GUI/CLI terminal request-target-generation-callback,
+  settingsMatch, exact settings equality and factory-name policy.
+
+### Blocker
+
+Sequential real-time rendered windows are not sample-deterministic for the
+stateful factory effect path. Repeated identical runs of the same fixture
+produced worst GUI/CLI/manual maxima ranging from 0 to about 6.5e-3 at the same
+block size; some runs match bit-exactly and others do not. The dry model is
+always exact (0), so the clip PCM, source clock, master/pan and capture path are
+correct. The variance is in the effect prepared/state history created by
+separate real-time playbacks and separate preset/manual installation timing; it
+is not a reproducible product DSP defect and no product source was changed.
+
+### What is still independently verified
+
+The native D2b3 direct-adoption gates remain green and continue to prove the
+preset transaction's DSP equals the independent manual/state oracle at 1e-6:
+full_preset_audio_48000_64 and full_preset_audio_48000_128 both passed in this
+session (57.7 s and 67.9 s). Those gates pump two production processors in
+lockstep and do not share the connected fixture's separate-render timing.
+
+### Required next design
+
+D2b4 must adopt a lockstep or simultaneous reference in the connected host:
+drive a second production processor (or two panned tracks) in the same audio
+callbacks with the same exact clip, and compare the real GUI/CLI render against
+that reference over one capture. The existing fixture scaffolding, rawJson
+oracle, dry/wrong controls and witness can be reused. Do not relax the 1e-6
+limit for the accepted gate; the current sequential fixture is diagnostic only.
+
+### Limits
+
+No OS-picker-button, physical device/listening, DAW, Linux GUI, sanitizer,
+packaging or original-browser PCM acceptance is implied. The connected fixture
+is unregistered and must not be counted as a passing gate.
