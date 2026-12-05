@@ -247,6 +247,12 @@ static void primingPhaseMatrix(){
   live.primeDelay(ringL.data(),ringR.data(),ringWrite,std::min(enable,1024u));
   std::vector<float> liveL(post),liveR(post);
   live.process(left.data()+enable,right.data()+enable,2,liveL.data(),liveR.data(),post);
+  // std::max can ignore NaN, so validate the complete startup and settled
+  // signals before reducing them to peak/ratio metrics.
+  for(unsigned n=0;n<enable+post;++n)
+   check(std::isfinite(steadyL[n])&&std::isfinite(steadyR[n]),"phase reference output is finite");
+  for(unsigned n=0;n<post;++n)
+   check(std::isfinite(liveL[n])&&std::isfinite(liveR[n]),"phase primed output is finite");
   float liveStart=0,steadyStart=0,liveSettled=0,steadySettled=0;
   for(unsigned n=0;n<240;++n){liveStart=std::max({liveStart,std::abs(liveL[n]),std::abs(liveR[n])});steadyStart=std::max({steadyStart,std::abs(steadyL[enable+n]),std::abs(steadyR[enable+n])});}
   for(unsigned n=post-960;n<post;++n){liveSettled=std::max({liveSettled,std::abs(liveL[n]),std::abs(liveR[n])});steadySettled=std::max({steadySettled,std::abs(steadyL[enable+n]),std::abs(steadyR[enable+n])});}
