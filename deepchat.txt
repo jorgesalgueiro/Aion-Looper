@@ -16,7 +16,7 @@ D2b5.9 OUTCOME
 
 VERIFIED (DeepSeek-run, not yet independently audited)
 - Native full suite PASS build/d2b59-full-final.log: manual toggle settled 64 unity/voice worst steps .00718/.04643; 128 .00640/.03480; glide insertion/removal actual 53/427 frames (nominal 480); rapid reverse 480/360; request/direction/end receipts exact; zero callback new/delete.
-- Connected real GUI/CLI 64/128 PASS build/d2b59-connected{64,128}.log: manual disable steps .0524/.0505 and .0460/.0470; enable .0336/.0331 and .0331/.0333; dry levels .07558; disable-during-removal is a completed bounded manual glide with the interrupted removal in the previous receipt; negative controls rejected. Evidence build/d2b59-manual-{64,128}-{gui,cli}.{wav,json}.
+- Connected real GUI/CLI 64/128 PASS build/d2b59-connected64b.log / build/d2b59-connected128.log (the earlier build/d2b59-connected64.log request-identity failure is retained): manual disable steps .0524/.0505 and .0460/.0470; enable .0336/.0331 and .0331/.0333; dry levels .07558; disable-during-removal is a completed bounded manual glide with the interrupted removal in the previous receipt; negative controls rejected. Evidence build/d2b59-manual-{64,128}-{gui,cli}.{wav,json}.
 - Windows effects-restore/full-preset PASS build/d2b59-aion_*_processor_tests.log; Linux mirror compressor/effects/full-preset PASS build/d2b59-linux-*.log with bounded -j2.
 
 LIMITS
