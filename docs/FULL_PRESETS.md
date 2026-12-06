@@ -3827,3 +3827,28 @@ Earlier DeepSeek evidence was copied to `build/codex-d2b511-previous-evidence`
 before this run wrote fresh captures. Musical quality, Linux desktop interaction,
 physical devices and the historical whole-application heap failure remain
 separate unverified work.
+
+
+### Final independent release verification - 6 December 2026
+
+The Windows affected selection passes 13/13 (433.24 s). Clean committed source
+`f355ba3` builds both Standalones and passes the six selected compressor,
+full-preset 64/128 and restore 64/128 regressions on Windows (391.64 s) and
+native Linux (256.96 s), including the new mid-tail ownership regression.
+See `build/codex-d2b511-clean-{windows,linux}-{build,tests}.log`.
+
+The actual clean Windows Standalone UI/shared CLI/AFX and FULL PRESET-to-editor
+smokes pass; original settings are restored. Both preview manifests, corresponding
+source, PE/ELF identity, Linux executable mode and checksums pass verification;
+all four remote asset digests match local files. The Linux build used an exact
+committed TAR snapshot on the native filesystem, with pinned JUCE 9.0.4
+`3fb5cbc`; all 646 regular source files match the snapshot. The slow optional
+Git mirror clone was stopped and its partial directory preserved; the original
+dirty Linux checkout was not reset or overwritten.
+
+Published [Windows/Linux Standalone preview v0.4.3-preview.20261206](https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261206),
+pinned to `f355ba38ba087937f54ad3544ee0b72d9af809de`. This documentation is a
+successor checkpoint. Listening, physical devices, Linux desktop, wrappers and
+whole-app sanitizer/heap coverage remain unverified; this is a development
+prerelease. The next focused task is the second native file-defined AFX backend,
+with its complete assignment in the compact `deepchat.txt`.
