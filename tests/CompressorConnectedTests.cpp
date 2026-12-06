@@ -570,25 +570,25 @@ static void chainHistoryProvenance(unsigned block){
  {
   const auto w=removedThenInserted(f,true,false,false);
   check(w.finite&&w.quiet<=8,"reinsert-enabled leaves no lookahead silence gap");
-  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"reinsert-enabled publishes current 750 Hz program, never stale 375 Hz history");
+  check(w.first750>=.9*reference.first750&&w.first375<=.2*w.first750,"reinsert-enabled publishes current 750 Hz program, never stale 375 Hz history");
   check(w.rmsTail>=.9*reference.rmsTail&&w.rmsTail<=1.1*reference.rmsTail,"reinsert-enabled settles at the dry/steady program level");
   check(w.step<=reference.step*1.5+1e-6,"reinsert-enabled adds no discontinuity beyond the source's own step");
  }
  {
   const auto w=removedThenInserted(f,false,false,false);
   check(w.finite&&w.quiet<=8,"reinsert-disabled immediate enable leaves no gap");
-  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"immediate enable cannot prime from pre-removal history");
+  check(w.first750>=.9*reference.first750&&w.first375<=.2*w.first750,"immediate enable cannot prime from pre-removal history");
   check(w.step<=reference.step*1.5+1e-6,"immediate enable transition step stays bounded");
  }
  {
   const auto w=removedThenInserted(f,false,true,false);
   check(w.finite&&w.quiet<=8,"short-delayed enable leaves no gap");
-  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"short-delayed enable cannot mix stale history");
+  check(w.first750>=.9*reference.first750&&w.first375<=.2*w.first750,"short-delayed enable cannot mix stale history");
  }
  {
   const auto w=removedThenInserted(f,true,false,true);
   check(w.finite&&w.quiet<=8,"effects-bank insertion leaves no lookahead gap");
-  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"effects-bank insertion publishes current program, never stale history");
+  check(w.first750>=.9*reference.first750&&w.first375<=.2*w.first750,"effects-bank insertion publishes current program, never stale history");
   check(w.rmsTail>=.9*reference.rmsTail&&w.rmsTail<=1.1*reference.rmsTail,"effects-bank insertion settles at the program level");
  }
  // Brand-new insertion (C never present): same bounded warmup, direct command and
@@ -606,7 +606,7 @@ static void chainHistoryProvenance(unsigned block){
   f.render(2048,false);f.capture=false;const auto w=f.analyze();
   f.ownership("first insertion leaves source ownership unchanged");
   check(w.finite&&w.quiet<=8,bank?"effects-bank first insertion leaves no gap":"direct first insertion leaves no gap");
-  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"first insertion uses the current program only");
+  check(w.first750>=.9*reference.first750&&w.first375<=.2*w.first750,"first insertion uses the current program only");
   check(w.rmsTail>=.9*reference.rmsTail&&w.rmsTail<=1.1*reference.rmsTail,"first insertion settles at the program level");
  }
  // Real Voice (Lead) settings on the same removed/reinserted route: the bounded
@@ -624,12 +624,399 @@ static void chainHistoryProvenance(unsigned block){
  std::cout<<"PASS compressor chain history provenance "<<block
           <<": present-disabled prime, remove/reinsert, immediate/short enable, first insertion and effects bank\n";
 }
+// D2b5.4: the insertion transition must not cancel opposing dry/wet content.
+// The D2b5.3 dry-hold + 5 ms crossfade at unity compression and 750 Hz measured
+// a 32-frame RMS of 0.00665488 against 0.0900003 steady (ratio 0.0739, -22.6 dB)
+// in frames 392..423. This regression measures the COMPLETE transition envelope
+// with half-period windows (phase-independent for a steady tone) over real phase
+// offsets at the two frequencies whose 6 ms wet path is opposed (250/750 Hz).
+static void chainTransitionEnvelope(unsigned block){
+ using namespace aion;
+ const CompressorValues unity{-100,1,0,.01f,.15f,1,1};
+ constexpr unsigned clipFrames=32768,captureFrames=26000,preRoll=2048;
+ struct Rig {
+  std::unique_ptr<Engine> e=std::make_unique<Engine>();
+  std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
+  std::uint64_t frame=0;double freq=750;std::vector<float> cap;unsigned block;
+  Rig(unsigned size,double value,const CompressorValues& settings):freq(value),block(size){
+   e->prepare(48000,65536);e->setMonitoring(false);
+   check(e->enqueue({0,1}),"transition envelope master gain");
+   LoopCommand c{LoopAction::signalChain,0,1,e->generation()};c.signalChain=normalizedSignalChain("Q");c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"transition envelope initial Q chain");
+   LoopCommand k{LoopAction::compressor,0,2,e->generation()};k.compressor={settings,true,0};k.compressorMask=compressorAllParameters;k.compressorCheckEpoch=false;
+   check(e->enqueueLoop(k),"transition envelope enable compressor while absent");
+  }
+  void render(unsigned n,bool input){
+   for(unsigned done=0;done<n;){
+    const unsigned b=std::min(n-done,block);
+    for(unsigned i=0;i<b;++i)inL[i]=inR[i]=input?static_cast<float>(.18*std::sin(2*3.141592653589793*freq*static_cast<double>(frame+i)/48000.0)):0.0f;
+    watch=true;e->process(channels,2,static_cast<int>(b),{},true);watch=false;
+    frame+=b;done+=b;
+   }
+  }
+  void recordAndPlay(){
+   check(e->enqueueLoop({LoopAction::record,0,3,e->generation()}),"transition envelope record");
+   render(clipFrames,true);
+   check(e->enqueueLoop({LoopAction::finish,0,4,e->generation()}),"transition envelope finish");
+   render(block,false);
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::stopped&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   check(e->enqueueLoop({LoopAction::play,0,5,e->generation()}),"transition envelope play");
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   check(e->inspectAudioThread(0).track.state==LoopState::playing,"transition envelope clip playing");
+  }
+  void insertC(){
+   LoopCommand c{LoopAction::signalChain,0,6,e->generation()};c.signalChain=normalizedSignalChain("QC");c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"transition envelope insert C");
+  }
+ };
+ for(double freq:{250.0,750.0}){
+  const unsigned window=static_cast<unsigned>(std::lround(48000.0/(2.0*freq)));
+  for(unsigned offset:{0u,8u,16u,24u,32u,40u,48u,56u}){
+   Rig f(block,freq,unity);f.recordAndPlay();
+   f.render(preRoll+offset,false);
+   // Capture exactly from the insertion sample.
+   f.cap.reserve(captureFrames);
+   f.insertC();
+   for(unsigned done=0;done<captureFrames;){
+    const unsigned b=std::min(captureFrames-done,block);
+    f.render(b,false);
+    for(unsigned i=0;i<b;++i)f.cap.push_back(f.inL[i]);
+    done+=b;
+   }
+   for(float v:f.cap)check(std::isfinite(v),"transition envelope output is finite");
+   auto rms=[&](unsigned a,unsigned b){double s=0;for(unsigned i=a;i<b;++i)s+=double(f.cap[i])*f.cap[i];return b>a?std::sqrt(s/(b-a)):0.0;};
+   const unsigned steadyStart=captureFrames-960;
+   const double steady=rms(steadyStart,captureFrames);
+   double minimum=1e9;unsigned minimumAt=0;
+   for(unsigned first=0;first+window<=captureFrames;++first){
+    const double value=rms(first,first+window);
+    if(value<minimum){minimum=value;minimumAt=first;}
+   }
+   const double ratio=steady>1e-9?minimum/steady:0;
+   std::cout<<"transition envelope "<<block<<" Hz "<<freq<<" offset "<<offset
+            <<" window "<<minimumAt<<".."<<(minimumAt+window-1)<<" minRms "<<minimum
+            <<" steady "<<steady<<" ratio "<<ratio
+            <<" dB "<<(ratio>0?20*std::log10(ratio):-999)<<'\n';
+   check(steady>.02,"transition envelope steady tone is audible");
+   check(minimum>=.5*steady,("insertion transition must not cancel the program: ratio "+std::to_string(ratio)).c_str());
+  }
+ }
+ std::cout<<"PASS insertion transition envelope "<<block
+          <<": 250/750 Hz half-period windows over real phase offsets stay above half the steady level\n";
+}
+// Opposed multitone and transient insertion content: every component's 6 ms wet
+// path is an odd half-period away (250/750/1250/1750 Hz), so a dry/wet crossfade
+// cancels the whole sum at its midpoint. The latency glide must not.
+static float chainMultitoneSource(std::uint64_t f){
+ const double t=static_cast<double>(f)/48000.0;
+ return static_cast<float>(.05*(std::sin(2*3.141592653589793*250.0*t)
+     +std::sin(2*3.141592653589793*750.0*t+1.1)
+     +std::sin(2*3.141592653589793*1250.0*t+2.3)
+     +std::sin(2*3.141592653589793*1750.0*t+3.7)));
+}
+static float chainTransientSource(std::uint64_t f){
+ float value=chainMultitoneSource(f);
+ if(f%4096<4)value+=.4f;
+ return value;
+}
+static void chainTransitionContent(unsigned block){
+ using namespace aion;
+ const CompressorValues unity{-100,1,0,.01f,.15f,1,1};
+ constexpr unsigned clipFrames=32768,captureFrames=26000,preRoll=2048,window=32;
+ struct Rig {
+  std::unique_ptr<Engine> e=std::make_unique<Engine>();
+  std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
+  std::uint64_t frame=0;std::vector<float> cap;unsigned block;float(*source)(std::uint64_t);
+  Rig(unsigned size,float(*fn)(std::uint64_t),const CompressorValues& settings,bool enableCompressor):block(size),source(fn){
+   e->prepare(48000,65536);e->setMonitoring(false);
+   check(e->enqueue({0,1}),"transition content master gain");
+   LoopCommand c{LoopAction::signalChain,0,1,e->generation()};c.signalChain=normalizedSignalChain("Q");c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"transition content initial Q chain");
+   if(enableCompressor){
+    LoopCommand k{LoopAction::compressor,0,2,e->generation()};k.compressor={settings,true,0};k.compressorMask=compressorAllParameters;k.compressorCheckEpoch=false;
+    check(e->enqueueLoop(k),"transition content enable compressor while absent");
+   }
+  }
+  void render(unsigned n,bool input){
+   for(unsigned done=0;done<n;){
+    const unsigned b=std::min(n-done,block);
+    for(unsigned i=0;i<b;++i)inL[i]=inR[i]=input?source(frame+i):0.0f;
+    watch=true;e->process(channels,2,static_cast<int>(b),{},true);watch=false;
+    frame+=b;done+=b;
+   }
+  }
+  void recordAndPlay(){
+   check(e->enqueueLoop({LoopAction::record,0,3,e->generation()}),"transition content record");
+   render(clipFrames,true);
+   check(e->enqueueLoop({LoopAction::finish,0,4,e->generation()}),"transition content finish");
+   render(block,false);
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::stopped&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   check(e->enqueueLoop({LoopAction::play,0,5,e->generation()}),"transition content play");
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+  }
+  void insertC(){
+   LoopCommand c{LoopAction::signalChain,0,6,e->generation()};c.signalChain=normalizedSignalChain("QC");c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"transition content insert C");
+  }
+ };
+ for(float(*source)(std::uint64_t):{chainMultitoneSource,chainTransientSource}){
+  const bool transient=source==chainTransientSource;
+  // Dry control at the same source positions: the multitone's own short-window
+  // envelope varies with the 192-sample fundamental, so the floor is the dry
+  // minimum rather than the steady RMS. A dry/wet cancellation notch falls far
+  // below that floor; the transparent latency glide does not.
+  Rig dry(block,source,unity,false);dry.recordAndPlay();dry.render(preRoll,false);
+  std::vector<float> dryCap;dryCap.reserve(captureFrames);
+  for(unsigned done=0;done<captureFrames;){
+   const unsigned b=std::min(captureFrames-done,block);
+   dry.render(b,false);
+   for(unsigned i=0;i<b;++i)dryCap.push_back(dry.inL[i]);
+   done+=b;
+  }
+  auto dryRms=[&](unsigned a,unsigned b){double s=0;for(unsigned i=a;i<b;++i)s+=double(dryCap[i])*dryCap[i];return b>a?std::sqrt(s/(b-a)):0.0;};
+  double dryMinimum=1e9;
+  for(unsigned first=0;first+window<=captureFrames;++first)dryMinimum=std::min(dryMinimum,dryRms(first,first+window));
+  check(dryMinimum>.002,"transition content dry control is audible");
+  Rig f(block,source,unity,true);f.recordAndPlay();f.render(preRoll,false);
+  f.cap.reserve(captureFrames);f.insertC();
+  for(unsigned done=0;done<captureFrames;){
+   const unsigned b=std::min(captureFrames-done,block);
+   f.render(b,false);
+   for(unsigned i=0;i<b;++i)f.cap.push_back(f.inL[i]);
+   done+=b;
+  }
+  for(float v:f.cap)check(std::isfinite(v),"transition content output is finite");
+  auto rms=[&](unsigned a,unsigned b){double s=0;for(unsigned i=a;i<b;++i)s+=double(f.cap[i])*f.cap[i];return b>a?std::sqrt(s/(b-a)):0.0;};
+  const double steady=rms(captureFrames-960,captureFrames);
+  double minimum=1e9,peak=0;unsigned quietRun=0,maxQuietRun=0;
+  for(unsigned first=0;first+window<=captureFrames;++first){minimum=std::min(minimum,rms(first,first+window));}
+  for(float v:f.cap){peak=std::max(peak,std::abs((double)v));quietRun=std::abs((double)v)<1e-4?quietRun+1:0;maxQuietRun=std::max(maxQuietRun,quietRun);}
+  std::cout<<"transition content "<<block<<" "<<(transient?"transient":"multitone")
+           <<": steady "<<steady<<" dryMin32 "<<dryMinimum<<" min32 "<<minimum
+           <<" ratioToDry "<<(dryMinimum>1e-9?minimum/dryMinimum:0)
+           <<" peak "<<peak<<" maxQuietRun "<<maxQuietRun<<'\n';
+  check(steady>.01&&peak>.05,"transition content program is audible");
+  check(maxQuietRun<=8,"transition content must not mute or gap");
+  check(minimum>=.5*dryMinimum,("opposed content insertion must not cancel below the dry floor: ratio "+std::to_string(minimum/dryMinimum)).c_str());
+ }
+}
+// Pure-kernel unequal/opposite stereo insertion: the Engine mixer collapses the
+// loop to mono, so linked-gain and per-channel cancellation are checked directly.
+static void chainTransitionStereo(){
+ using namespace aion;
+ const CompressorValues unity{-100,1,0,.01f,.15f,1,1};
+ constexpr unsigned frames=26000;
+ for(double freq:{250.0,750.0}){
+  const unsigned window=static_cast<unsigned>(std::lround(48000.0/(2.0*freq)));
+  for(int mode:{0,1})for(unsigned offset:{0u,32u,64u,96u}){
+  std::vector<float> left(frames+offset),right(frames+offset),outL(frames),outR(frames);
+  for(unsigned n=0;n<left.size();++n){
+   const double phase=2*3.141592653589793*freq*double(n+offset)/48000.0;
+   left[n]=static_cast<float>(.4*std::sin(phase));
+   right[n]=mode==0?static_cast<float>(-.2*std::sin(phase)):static_cast<float>(.2*std::sin(phase+1.5707963267948966));
+  }
+  Compressor c;check(c.prepare(48000,unity),"stereo transition prepare");
+  c.beginTransitionIn();
+  c.process(left.data(),right.data(),2,outL.data(),outR.data(),frames);
+  for(unsigned n=0;n<frames;++n)check(std::isfinite(outL[n])&&std::isfinite(outR[n]),"stereo transition output is finite");
+  auto rms=[&](const std::vector<float>& x,unsigned a,unsigned b){double s=0;for(unsigned i=a;i<b;++i)s+=double(x[i])*x[i];return std::sqrt(s/(b-a));};
+  double minL=1e9,minR=1e9;
+  for(unsigned first=0;first+window<=frames;++first){
+   minL=std::min(minL,rms(outL,first,first+window));
+   minR=std::min(minR,rms(outR,first,first+window));
+  }
+  const double steadyL=rms(outL,frames-960,frames),steadyR=rms(outR,frames-960,frames);
+  std::cout<<"stereo transition "<<freq<<" mode "<<mode<<" offset "<<offset
+           <<": min "<<minL<<"/"<<minR<<" steady "<<steadyL<<"/"<<steadyR<<'\n';
+  check(minL>=.5*steadyL&&minR>=.5*steadyR,"stereo transition channels must not cancel");
+  check(std::abs(std::abs(steadyR/steadyL)-0.5)<0.02,"stereo transition keeps the linked gain and input ratio");
+  }
+ }
+ std::cout<<"PASS stereo insertion transition: unequal/opposite and quadrature channels stay linked, no cancellation\n";
+}
+// D2b5.4: removal must not jump latency instantly, and a fresh insertion after a
+// completed removal must still glide without cancellation. A 750 Hz clip whose
+// 6 ms wet path is opposed is captured through the whole half-second transition.
+static void chainRemovalTransition(unsigned block){
+ using namespace aion;
+ const CompressorValues unity{-100,1,0,.01f,.15f,1,1};
+ constexpr unsigned clipFrames=98304,transitionFrames=26000,window=32;
+ struct Rig {
+  std::unique_ptr<Engine> e=std::make_unique<Engine>();
+  std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
+  std::uint64_t frame=0;std::vector<float> cap;unsigned block;
+  Rig(unsigned size,const CompressorValues& settings):block(size){
+   e->prepare(48000,65536);e->setMonitoring(false);
+   check(e->enqueue({0,1}),"removal transition master gain");
+   LoopCommand c{LoopAction::signalChain,0,1,e->generation()};c.signalChain=normalizedSignalChain("QC");c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"removal transition initial QC chain");
+   LoopCommand k{LoopAction::compressor,0,2,e->generation()};k.compressor={settings,true,0};k.compressorMask=compressorAllParameters;k.compressorCheckEpoch=false;
+   check(e->enqueueLoop(k),"removal transition enable compressor");
+  }
+  void render(unsigned n,bool input){
+   for(unsigned done=0;done<n;){
+    const unsigned b=std::min(n-done,block);
+    for(unsigned i=0;i<b;++i)inL[i]=inR[i]=input?static_cast<float>(.18*std::sin(2*3.141592653589793*750.0*static_cast<double>(frame+i)/48000.0)):0.0f;
+    watch=true;e->process(channels,2,static_cast<int>(b),{},true);watch=false;
+    frame+=b;done+=b;
+   }
+  }
+  void recordAndPlay(){
+   check(e->enqueueLoop({LoopAction::record,0,3,e->generation()}),"removal transition record");
+   render(clipFrames,true);
+   check(e->enqueueLoop({LoopAction::finish,0,4,e->generation()}),"removal transition finish");
+   render(block,false);
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::stopped&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   check(e->enqueueLoop({LoopAction::play,0,5,e->generation()}),"removal transition play");
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+  }
+  void setChain(const char* order,std::uint32_t request){
+   LoopCommand c{LoopAction::signalChain,0,request,e->generation()};c.signalChain=normalizedSignalChain(order);c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"removal transition chain");
+  }
+  std::vector<float> capture(unsigned frames,float& before){
+   cap.clear();cap.reserve(frames);
+   before=cap.empty()?0:cap.back();
+   for(unsigned done=0;done<frames;){
+    const unsigned b=std::min(frames-done,block);
+    render(b,false);
+    for(unsigned i=0;i<b;++i)cap.push_back(inL[i]);
+    done+=b;
+   }
+   return cap;
+  }
+ };
+ Rig f(block,unity);f.recordAndPlay();
+ f.render(2048,false);
+ // Steady wet reference and the sample immediately before the removal edit.
+ std::vector<float> pre;float before=0;
+ pre=f.capture(2048,before);
+ auto rms=[&](const std::vector<float>& data,unsigned first,unsigned length){double s=0;for(unsigned i=0;i<length;++i)s+=double(data[first+i])*data[first+i];return std::sqrt(s/length);};
+ const double steady=rms(pre,pre.size()-960,960);
+ check(steady>.02,"removal transition steady wet reference");
+ // Full removal glide.
+ f.setChain("Q",10);
+ float beforeRemoval=pre.back();
+ std::vector<float> removed=f.capture(transitionFrames,beforeRemoval);
+ check(removed.size()==transitionFrames,"removal transition capture length");
+ double removalMin=1e9,removalStep=std::abs(double(removed[0])-double(pre.back()));
+ for(unsigned first=0;first+window<=removed.size();++first)removalMin=std::min(removalMin,rms(removed,first,window));
+ for(std::size_t i=1;i<removed.size();++i)removalStep=std::max(removalStep,std::abs(double(removed[i])-double(removed[i-1])));
+ // Wait past the tail, then insert the stage again as a fresh instance.
+ f.render(transitionFrames,false);
+ f.render(1,false);float beforeInsertion=f.inL[0];
+ f.setChain("QC",11);
+ std::vector<float> inserted=f.capture(transitionFrames,beforeInsertion);
+ double insertionMin=1e9,insertionStep=std::abs(double(inserted[0])-double(beforeInsertion));unsigned insertionStepAt=0;
+ for(unsigned first=0;first+window<=inserted.size();++first)insertionMin=std::min(insertionMin,rms(inserted,first,window));
+ for(std::size_t i=1;i<inserted.size();++i){const double d=std::abs(double(inserted[i])-double(inserted[i-1]));if(d>insertionStep){insertionStep=d;insertionStepAt=(unsigned)i;}}
+ const auto receipt=f.e->inspectAudioThread(0).track;
+ std::cout<<"removal transition "<<block<<": steady "<<steady
+          <<" removalMin "<<removalMin<<" removalStep "<<removalStep
+          <<" insertionMin "<<insertionMin<<" insertionStep "<<insertionStep<<" at "<<insertionStepAt<<'\n';
+ check(std::isfinite(removalMin)&&std::isfinite(insertionMin),"removal transition output is finite");
+ check(removalMin>=.5*steady,"removal glide must not cancel or mute the program");
+ check(insertionMin>=.5*steady,"fresh insertion after a completed removal must not cancel or mute");
+ check(removalStep<=.05,("removal glide must not jump latency: step "+std::to_string(removalStep)).c_str());
+ check(insertionStep<=.05,("fresh insertion must not jump latency: step "+std::to_string(insertionStep)).c_str());
+}
+// D2b5.4 lifecycle: every cancellation/replacement path must stay finite and
+// bounded while an insertion or removal glide is in flight, without reviving
+// stale output or disturbing source/history ownership.
+static void chainTransitionLifecycle(unsigned block){
+ using namespace aion;
+ const CompressorValues unity{-100,1,0,.01f,.15f,1,1};
+ constexpr unsigned clipFrames=32768;
+ struct Rig {
+  std::unique_ptr<Engine> e=std::make_unique<Engine>();
+  std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
+  std::uint64_t frame=0;unsigned block,request=1;
+  Rig(unsigned size,const CompressorValues& settings):block(size){
+   e->prepare(48000,65536);e->setMonitoring(false);
+   check(e->enqueue({0,1}),"lifecycle master gain");
+   LoopCommand c{LoopAction::signalChain,0,1,e->generation()};c.signalChain=normalizedSignalChain("Q");c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"lifecycle initial Q chain");
+   LoopCommand k{LoopAction::compressor,0,2,e->generation()};k.compressor={settings,true,0};k.compressorMask=compressorAllParameters;k.compressorCheckEpoch=false;
+   check(e->enqueueLoop(k),"lifecycle enable compressor while absent");
+  }
+  void render(unsigned n,bool input=true){
+   for(unsigned done=0;done<n;){
+    const unsigned b=std::min(n-done,block);
+    for(unsigned i=0;i<b;++i)inL[i]=inR[i]=input?static_cast<float>(.18*std::sin(2*3.141592653589793*750.0*static_cast<double>(frame+i)/48000.0)):0.0f;
+    watch=true;e->process(channels,2,static_cast<int>(b),{},true);watch=false;
+    frame+=b;done+=b;
+   }
+  }
+  void recordAndPlay(){
+   check(e->enqueueLoop({LoopAction::record,0,3,e->generation()}),"lifecycle record");
+   render(clipFrames,true);
+   check(e->enqueueLoop({LoopAction::finish,0,4,e->generation()}),"lifecycle finish");
+   render(block,false);
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::stopped&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   check(e->enqueueLoop({LoopAction::play,0,5,e->generation()}),"lifecycle play");
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+  }
+  void chain(const char* order){LoopCommand c{LoopAction::signalChain,0,request++,e->generation()};c.signalChain=normalizedSignalChain(order);c.chainCheckEpoch=false;check(e->enqueueLoop(c),"lifecycle chain");}
+  void comp(bool enabled){LoopCommand c{LoopAction::compressor,0,request++,e->generation()};c.compressor={CompressorValues{-100,1,0,.01f,.15f,1,1},enabled,0};c.compressorMask=compressorAllParameters;c.compressorCheckEpoch=false;check(e->enqueueLoop(c),"lifecycle compressor");}
+  void action(LoopAction op){check(e->enqueueLoop({op,0,request++,e->generation()}),"lifecycle action");}
+  float peak()const{float p=0;for(unsigned i=0;i<block;++i)p=std::max({p,std::abs(inL[i]),std::abs(inR[i])});return p;}
+  void finite(const char* label)const{for(unsigned i=0;i<block;++i)check(std::isfinite(inL[i])&&std::isfinite(inR[i]),label);}
+ };
+ // Disable and re-enable during the insertion glide.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(2000,false);
+  f.comp(false);f.render(512,false);f.finite("disable during insertion glide");check(f.peak()>0.001f,"disable keeps the dry program audible");
+  f.comp(true);f.render(2000,false);f.finite("re-enable during insertion glide");check(f.peak()>0.001f,"re-enable keeps the program audible");
+  const auto t=f.e->inspectAudioThread(0).track;check(t.state==LoopState::playing&&t.length==clipFrames,"disable/re-enable owns the same clip");
+ }
+ // Remove during the insertion glide, then reinsert while the removal glide runs.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
+  f.chain("Q");f.render(1200,false);f.chain("QC");f.render(4000,false);
+  f.finite("rapid remove/reinsert during transitions");check(f.peak()>0.001f,"rapid remove/reinsert keeps the program audible");
+  const auto t=f.e->inspectAudioThread(0).track;check(t.signalChain==normalizedSignalChain("QC")&&t.state==LoopState::playing,"rapid edit reaches audio and keeps playing");
+ }
+ // STOP ALL and panic during the insertion glide.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
+  f.action(LoopAction::stopAll);f.render(1024,false);
+  for(unsigned i=0;i<block;++i)check(f.inL[i]==0&&f.inR[i]==0,"STOP ALL during transition cannot revive output");
+  f.finite("STOP ALL transition output");check(f.e->inspectAudioThread(0).track.state==LoopState::stopped,"STOP ALL transition state");
+ }
+ // DEL during the insertion glide.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
+  f.action(LoopAction::clear);f.render(2048,false);
+  for(unsigned i=0;i<block;++i)check(f.inL[i]==0&&f.inR[i]==0,"DEL during transition leaves silence");
+  f.finite("DEL transition output");check(f.e->inspectAudioThread(0).track.state==LoopState::empty,"DEL transition state");
+ }
+ // Source restart/retrigger during the insertion glide: persist, finite, still playing.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
+  f.action(LoopAction::retrigger);f.render(3000,false);
+  f.finite("retrigger during insertion glide");const auto t=f.e->inspectAudioThread(0).track;
+  check(t.state==LoopState::playing&&t.length==clipFrames,"retrigger keeps the same playing source");
+  check(f.peak()>0.001f,"retrigger keeps the program audible through the glide");
+ }
+ // Production prepare during the insertion glide clears the transition and stops.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
+  f.e->prepare(48000,65536);f.render(block,false);
+  for(unsigned i=0;i<block;++i)check(f.inL[i]==0&&f.inR[i]==0,"prepare during transition leaves silence");
+  f.finite("prepare transition output");
+ }
+ std::cout<<"PASS compressor transition lifecycle "<<block<<": disable/re-enable, rapid remove/reinsert, STOP ALL, DEL, retrigger and prepare during a glide\n";
+}
 int main(){
  using namespace aion;
-
  primingDomain();
  primingPhaseMatrix();
  for(unsigned block:{64u,128u}){compressorOnset(block);liveEffectsBank(block);}
+ for(unsigned block:{64u,128u})chainTransitionEnvelope(block);
+ for(unsigned block:{64u,128u})chainRemovalTransition(block);
+ for(unsigned block:{64u,128u})chainTransitionContent(block);
+ for(unsigned block:{64u,128u})chainTransitionLifecycle(block);
+ chainTransitionStereo();
  for(unsigned block:{64u,128u})chainHistoryProvenance(block);
  for(unsigned block:{64u,128u})for(auto action:{LoopAction::overdub,LoopAction::substitute,LoopAction::multiply,LoopAction::stop})liveStateControls(block,action);
  for(unsigned block:{64u,128u}){for(unsigned p=0;p<7;++p)midiCompressorControls(block,p);persistentChain(block);}

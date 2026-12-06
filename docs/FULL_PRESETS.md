@@ -2926,3 +2926,199 @@ window never exceeds the program's own settled step. Listening was not performed
   no-gap/continuity part of the fix; stale-content provenance is proven by the
   native 375/750 Hz fixture. No Linux GUI, DAW/host, OS-picker, hardware,
   broad-rate/preset or sanitizer acceptance is added; no packaging/release.
+
+
+## Codex independent audit of D2b5.3 - 6 December 2026
+
+Checkpoint `3165337` is **not accepted as a completed compressor chain-transition
+slice**. The stale-history invalidation and no-initial-gap behavior are useful,
+but the insertion warmup linearly mixes current dry input with a 6 ms-delayed
+wet signal. This causes strong phase cancellation even at unity compression.
+This is a signal-level transition defect, not an Ascii-Looper PCM mismatch.
+
+An isolated diagnostic derived from the production Engine provenance fixture,
+linked against the current native Linux core, reproduced the same result at
+64 and 128 samples: the minimum 32-frame RMS over the 750 Hz insertion fade is
+**0.00665488**, versus **0.0900003** steady RMS (ratio **0.0739429**, **-22.6221 dB**).
+The minimum window is captured frames 392..423, inside the 288-frame warmup plus
+240-frame fade. A half-period 32-frame RMS window is phase-independent for the
+steady 750 Hz control. The original provenance checks still pass in this same
+run: they examine the initial dry interval and settled tail, plus sample steps,
+but never constrain the fade envelope. This does not establish subjective
+inaudibility/audibility; listening was not performed.
+
+Diagnostic source: `build/d2b53-codex-dip-probe.cpp`; failure evidence:
+`build/d2b53-codex-dip.log` (also in the Linux mirror). It uses the unchanged
+production core and adds a diagnostic to the existing fixture; it does not alter
+product code or weaken the retained test. The diagnostic flags a severe dip;
+normal regression suites pass, which demonstrates their coverage gap.
+
+Additional review findings:
+
+- Removal is still an instantaneous latency change. The independent real GUI/CLI
+  rerun measured a whole-capture removal-region step of 0.53310 at 64; DeepSeek's
+  retained 64 CLI WAV independently yields approximately 0.54305 after PCM16
+  encoding, consistent with the float report 0.543063. These are retained
+  transition issues, not completion evidence for smooth edits.
+- The connected test's reinsertion interval starts at a later snapshot's removal
+  marker plus 480 frames, rather than an audio-owned insertion receipt. It cannot
+  establish exact insertion timing/request ownership or isolate the short fade
+  reliably. Its stationary multitone silence/step checks do not reject the
+  reproduced sustained-tone cancellation. Add correlated transition evidence and
+  negative controls rather than merely widening bounds.
+- New native provenance fixtures use identical left/right signals. Unequal and
+  opposite stereo insertion coverage requested earlier is still missing. Existing
+  kernel phase/stereo tests protect another path and do not fill this gap.
+- The previously reported 0xC0000374 process-exit heap failure after the many-engine
+  fixture remains unexplained. It did not recur in this audit's retained suite;
+  changing the fixture lifetime and passing reruns alone do not prove safety.
+
+Independently run verification (existing assertions unchanged):
+
+- Windows affected targets rebuilt; compressor connected suite PASS including
+  provenance, phase/finite, ownership and zero callback new/delete checks.
+  Full-preset processor 64/128 and effects-restore processor 64/128: **4/4 PASS**.
+  Logs: `build/d2b53-codex-windows-{build,compressor,processor}.log`.
+- Real Windows GUI and external CLI chain removal/reinsertion **64/128 PASS**;
+  longest near-silence run 1 frame, clip length/identity/Undo unchanged. Log:
+  `build/d2b53-codex-connected.log`. DeepSeek's original WAV/JSON bytes were copied
+  to `build/d2b53-deepseek-evidence/` before this rerun wrote fresh evidence.
+  The four original WAV headers/frame counts and whole-capture steps/peaks were
+  independently checked against their JSON summaries within PCM16 rounding.
+- Linux native core rebuilt (no work needed) and compressor suite PASS. Core
+  source matches the checkpoint after line-ending normalization; test-source
+  differences are whitespace only. Native JUCE path remains correct.
+- Contrary to the earlier handoff, Linux processor targets **are configured**.
+  Built both successfully; full-preset lifecycle CTest **2/2 PASS**. Restore
+  tests lack CTest registrations in this cache, so ran the actual binary with
+  64 and 128 directly: both PASS. Logs in native mirror:
+  `build/d2b53-codex-linux-{build,tests,processor-build,processor,restore-64,restore-128}.log`.
+
+Next assignment is D2b5.4: repair and validate the same compressor insertion/
+removal transition slice, keeping current-input provenance and no-gap protection.
+No owner decision is needed merely to pursue the established quality priority.
+Do not advance to unrelated features or publish this checkpoint as accepted.
+The prior preview release remains unchanged. No new release, package or push was
+performed. Physical devices, listening, Linux GUI and broad-rate coverage remain
+unverified; no whole-application sanitizer claim is made.
+
+## D2b5.4 compressor insertion/removal latency transition - 6 December 2026
+
+### Reproduced blocking defect
+
+The D2b5.3 dry-hold + 5 ms crossfade mixed the current input with a 6 ms-delayed
+wet copy, so opposing content cancelled: at unity compression and 750 Hz the
+minimum 32-frame RMS over the fade was 0.00665488 against 0.0900003 steady
+(ratio 0.0739429, -22.6221 dB, frames 392..423, both 64/128). Removal was still
+an instantaneous latency change (0.53310 measured in the real GUI rerun).
+The new regression measures the COMPLETE transition envelope with half-period
+windows (32 frames at 750 Hz, 96 at 250 Hz, phase-independent for a steady tone)
+over eight real insertion phase offsets. It failed on the pre-fix code at 250 Hz
+with ratio 0.237504 (-12.4866 dB); the 750 Hz case reproduces the -22.6 dB dip.
+Before evidence: `build/d2b54-before-envelope.log` and
+`build/d2b53-codex-dip.log`.
+
+### Transition policy
+
+- A bounded **wet-latency glide** replaces the dry/wet crossfade. Over 0.5 s
+  (24000 frames at 48 kHz) the wet tap moves linearly from zero delay to the
+  fixed 6 ms lookahead on insertion, or back on removal, while the wet
+  coefficient moves between the dry-equivalent unity gain and the steady wet
+  gain. For mix=1 the output is one wet path, so two differently delayed copies
+  are never summed: opposing tones cannot cancel, there is no silent lookahead
+  fill, no abrupt latency jump and no makeup burst. Steady 6 ms lookahead,
+  settings/IDs/state and exact full-history priming are unchanged.
+- A fresh insertion also starts the detector at the no-attenuation state
+  (`detectorAverage=1`, gain=1), so the unprimed zero-detector makeup dip is
+  removed; the detector then settles from the current input. No history is
+  invented or primed from one sample.
+- Removal keeps the wet stage processing at its old chain position for the
+  bounded out-ramp after the chain text is removed (state/UI show the removal
+  immediately; the retained prefix is validated). Rapid reinsertion reverses the
+  same glide without resetting persistent wet state. Disable, STOP/panic, DEL,
+  source restart and prepare have explicit cancellation/persistence rules;
+  source restarts keep persistent DSP and only invalidate the priming ring.
+- The audio thread stamps a per-track transition receipt (start frame, request,
+  direction, total/remaining, active/removal) into the snapshot for exact
+  GUI/CLI capture correlation. It is transient evidence, never persisted.
+
+### Native verification (Windows Release, 48 kHz, 64/128)
+
+- Complete insertion envelope, 250/750 Hz x eight phase offsets: min32/steady
+  0.992793..0.993782 (-0.054..-0.063 dB), versus -12.5 dB (250 Hz) and -22.6 dB
+  (750 Hz) before. No window below half the steady level.
+- Removal and fresh insertion at 750 Hz: removalMin 0.0899908 / steady
+  0.0899987, removalStep 0.0124755 (was 0.53310); insertionMin 0.0893514,
+  insertionStep 0.0124755 at the end of the glide (the source's own step).
+- Opposed multitone (250+750+1250+1750 Hz, every component an odd half-period
+  away at 6 ms) and a periodic transient train: min32/dryMin 0.999999,
+  maxQuietRun 1. Unequal/opposite and quadrature stereo at 250/750 Hz x four
+  offsets: per-channel min/steady 0.9928..0.9938, linked R/L ratio 0.5, finite.
+- Retained `chainHistoryProvenance`: present-disabled exact prime, rapid
+  remove/reinsert reversal, immediate/short-delayed enable, first insertion and
+  effects bank; NaN, stale-375/current-750 discrimination (relative criterion
+  first375 <= 0.2 x first750; stale content was 21x the 750 program), settled
+  level, bounded step and clip identity/history.
+- Retained `chainTransitionLifecycle`: disable/re-enable, rapid remove/reinsert,
+  STOP ALL, DEL, retrigger and production prepare during a glide; finite,
+  bounded, silent after STOP/DEL/prepare, source/Undo ownership retained.
+- Full suite PASS (`build/d2b54-full-3.log`), zero callback new/delete.
+
+### Connected GUI/CLI acceptance
+
+`tools/TestCompressorChainConnected.ps1` + `tests/CompressorChainConnected.cjs`
+now poll the audio-owned receipt and analyse exactly `[startFrame,
+startFrame+total]` for both the removal and the reinsertion, not a later UI
+marker. They assert finite nonzero PCM, silence run <= 8 frames, step <= 0.25,
+an envelope floor and unchanged clip length/identity/Undo, and reject two
+synthetic analyzer controls: a 240-frame 5% cancellation dip and a +0.6 removal
+spike.
+
+| Block / route | removal mute/step | insertion mute/step | insertion envelope floor |
+|---|---:|---:|---:|
+| 64 GUI | 1 / 0.03326 | 1 / 0.03311 | 0.05057 |
+| 64 CLI | 1 / 0.03309 | 1 / 0.03311 | 0.06890 |
+| 128 GUI | 1 / 0.03281 | 1 / 0.03310 | 0.06280 |
+| 128 CLI | 1 / 0.03310 | 1 / 0.04416 | 0.06769 |
+
+Receipts carried request 7/8/9/10, generation 1 and the capture serial; the
+windows were located from the audio thread's exact start frames. Evidence:
+`build/d2b53-chain-<block>-<gui|cli>.{wav,json}` (JSON now contains both
+receipts, both window metrics and the negative-control outcomes);
+logs `build/d2b54-connected64b.log`, `build/d2b54-connected128.log`. The host's
+stationary two-tone content is not the opposed-tone cancellation gate; the
+native 250/750 Hz and multitone tests own that. Listening was not performed.
+
+### Other verification
+
+- Windows `aion_effects_restore_processor_tests` and
+  `aion_full_preset_processor_tests` PASS after relinking.
+- Linux native mirror `build/linux-d2b5` (same source): rebuild and
+  `aion_compressor_connected_tests` PASS (`build/d2b54-linux-compressor.log`;
+  mirror `build/d2b54-linux-build.log`). The native Linux JUCE
+  effects-restore/full-preset processor build stalled at Ninja's glob/compile
+  step under memory pressure and was interrupted; those Linux processor results
+  are not claimed for this slice (Codex had run them on the previous source).
+- Focused heap diagnostic: 5 x 64 production Engine lifetimes with the suite's
+  allocator overrides and `HeapValidate(GetProcessHeap())` after every
+  destruction; all PASS, zero callback allocator operations. The earlier
+  one-off `0xC0000374` process-exit heap check is NOT reproduced and remains
+  unexplained; the retained suite no longer creates the many simultaneous
+  engines. This is a bounded diagnostic, not a sanitizer certificate.
+
+### Limits
+
+- The 0.5 s glide is a 2.4% (about 41 cent) transient time-warp on insertion and
+  the inverse on removal. It is a declared latency policy; listening is required
+  to judge musical acceptability, and no inaudibility is claimed.
+- Removal keeps the wet effect audible for up to 0.5 s after the chain edit while
+  it returns to dry. A simultaneous chain edit that changes the retained prefix
+  falls back to a dry edit (bounded step).
+- mix<1 keeps the effect's inherent constant-dry/moving-wet combination; the
+  single-path cancellation gate is the reported mix=1 defect. C-position
+  reordering while C remains present is still out of scope.
+- The detector starts at no attenuation for a fresh insertion; actual
+  compression settles over the attack. Machine presets remain unavailable,
+  Harmony deferred and the bounded `.afx` registry/runtime subsequent work.
+- No Linux GUI, DAW/host, OS-picker, hardware, broad-rate/preset, whole-app
+  sanitizer, package or release acceptance is added. No push/release/package.

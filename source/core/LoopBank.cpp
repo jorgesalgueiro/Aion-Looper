@@ -318,7 +318,9 @@ bool LoopBank::clearMergedSource(std::uint32_t id,double serial) noexcept {
     ++source.clearEpoch;clear(source);return true;
 }
 void LoopBank::restartSource(Track& track,bool preparedQueue) noexcept {
-    resetCompressorHistory(static_cast<unsigned>(&track-tracks.data()));
+    // Source restarts keep intentional persistent DSP and any live transition
+    // state; only the priming ring is invalid.
+    resetCompressorPriming(static_cast<unsigned>(&track-tracks.data()));
     if(hasPlaybackSource(track))++track.sourceRevision;
     // Activating an already constructed source at its grid must not cancel a
     // Start replacement scheduled while that source was still inaudible.
@@ -421,8 +423,8 @@ bool LoopBank::restore(Track& track,std::uint32_t id,bool redo) noexcept {
 void LoopBank::stop(Track& track) noexcept {
     clearRetained(track);
     // STOP keeps its intentional output tail, but a later live enable must not
-    // prime from obsolete pre-stop input.
-    resetCompressorHistory(static_cast<unsigned>(&track-tracks.data()));
+    // prime from obsolete pre-stop input, and any live transition is cancelled.
+    resetCompressorState(static_cast<unsigned>(&track-tracks.data()));
     if(hasPlaybackSource(track))++track.sourceRevision;
     track.info.mergeSerial=0;
     if(track.info.state==LoopState::finalizing&&job.merge&&job.track==static_cast<std::uint32_t>(&track-tracks.data()))job.mergeNotify=false;
@@ -1133,16 +1135,29 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     // A removed compressor has no current pre-stage signal any more. Its captured
     // history belongs to a graph that no longer exists; a later reinsertion must
     // not publish that stale audio as the new stage's lookahead.
-    if(hadCompressor&&!hasCompressor)resetCompressorHistory(id);
+    if(hadCompressor&&!hasCompressor){
+        (*compressors)[id].recentWrite=(*compressors)[id].recentCount=0;
+        beginCompressorRemoval(id,request);
+    }
     // Reorder retains included filters. Reinserting an omitted effect starts a
     // new instance with current controls, like the original rebuilt graph.
     if(settings.contains('Q')&&!previous.contains('Q')&&t.info.equalizer.enabled){auto& eq=(*equalizers)[id];(void)eq.filter.prepare(rate,t.info.equalizer.values,frame);eq.prepared=true;}
     if(hasCompressor&&!hadCompressor&&t.info.compressor.enabled){
-        auto& comp=(*compressors)[id];(void)comp.filter.prepare(rate,t.info.compressor.values,frame);comp.prepared=true;
-        // Stopped installs keep their exact instantiation; only an audible stage
-        // needs the bounded live warmup instead of an unprimed lookahead gap.
+        auto& comp=(*compressors)[id];
         const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
-        if(active)beginCompressorLive(id);else comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+        if(comp.removal){
+            // Rapid reinsert while the removal glide is still running: reverse the
+            // same wet path from its current delay/gain instead of resetting it, so
+            // the output stays continuous across the edit.
+            comp.removal=false;
+            if(active){comp.filter.beginTransitionIn();comp.transitionRequest=request;comp.transitionFrame=frame;comp.transitionDirection=1;comp.transitionTotal=comp.filter.transitionTotalFrames();}
+        }else{
+            (void)comp.filter.prepare(rate,t.info.compressor.values,frame);comp.prepared=true;
+            // Stopped installs keep their exact instantiation; an audible stage
+            // glides its latency in rather than mixing two different delays.
+            if(active)beginCompressorLive(id,request);
+            else{comp.filter.cancelTransition();comp.transitionRequest=0;comp.transitionFrame=0;comp.transitionDirection=0;comp.transitionTotal=0;}
+        }
     }
     if(settings.contains('A')&&!previous.contains('A')&&t.info.arp.enabled){if(auto* graph=arpStorage->graph(id))(void)graph->reset(t.info.arp.seed,frame);}
     if(settings.contains('D')&&!previous.contains('D'))resetDelay(id,true);
@@ -1160,41 +1175,72 @@ bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings
     cancelEffectsRestore(id);
     const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
     if(!comp.prepared||(!t.info.compressor.enabled&&settings.enabled)){
-        (void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;
-        // A live enable keeps lookahead continuity; stopped installs stay exact.
-        // With a full lookahead of current pre-stage input this primes exactly;
-        // otherwise the bounded dry/wet warmup starts instead of a silent gap.
-        if(active)beginCompressorLive(id);
-        else comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+        if(comp.removal){
+            // A removal glide is still returning to dry; keep its persistent state
+            // and only retarget. Resetting here would reintroduce a latency jump.
+            if(settings.enabled)for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
+        }else{
+            (void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;
+            // A complete current lookahead keeps the accepted exact priming. With
+            // less history the wet latency glides in; no dry/wet cancellation.
+            if(active)beginCompressorLive(id,request);
+            else{comp.filter.cancelTransition();comp.transitionRequest=0;comp.transitionFrame=0;comp.transitionDirection=0;comp.transitionTotal=0;}
+        }
     }else if(settings.enabled){
         for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
-    }else{
+    }else if(!comp.removal){
         // A disabled stage is plain dry; never resume a transition it did not keep.
-        comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+        comp.filter.cancelTransition();comp.transitionRequest=0;comp.transitionFrame=0;comp.transitionDirection=0;comp.transitionTotal=0;
     }
     t.info.compressor=settings;t.info.compressorRequest=request;++fxSerials[id];return true;
 }
-void LoopBank::resetCompressorHistory(unsigned id) noexcept {
+void LoopBank::resetCompressorPriming(unsigned id) noexcept {
     auto& comp=(*compressors)[id];
     comp.recentWrite=comp.recentCount=0;
-    comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
 }
-void LoopBank::beginCompressorLive(unsigned id) noexcept {
+void LoopBank::resetCompressorState(unsigned id) noexcept {
+    auto& comp=(*compressors)[id];
+    comp.recentWrite=comp.recentCount=0;
+    comp.removal=false;
+    comp.filter.cancelTransition();
+    comp.transitionRequest=0;comp.transitionFrame=0;comp.transitionDirection=0;comp.transitionTotal=0;
+}
+void LoopBank::beginCompressorLive(unsigned id,std::uint32_t request) noexcept {
     auto& comp=(*compressors)[id];
     if(!comp.prepared)return;
     const unsigned latency=comp.filter.latencyFrames();
+    comp.transitionRequest=request;comp.transitionFrame=frame;comp.transitionDirection=1;
     if(latency&&comp.recentCount>=latency){
         // A complete current lookahead exists: preserve the accepted exact priming.
         comp.filter.primeDelay(comp.recent[0].data(),comp.recent[1].data(),comp.recentWrite,comp.recentCount);
-        comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+        comp.transitionTotal=0;
         return;
     }
     // No valid pre-stage history (new insertion, or fewer samples than one
-    // lookahead since it became available). Pass the current dry chain signal
-    // while the fixed delay fills, then prime the detector from THOSE current
-    // samples and crossfade to wet. Bounded and never fed by pre-removal audio.
-    comp.warmupHold=latency;
-    comp.warmupFade=comp.warmupFadeTotal=0;
+    // lookahead since it became available). Glide the wet latency in from zero;
+    // the wet coefficient starts at the dry-equivalent unity gain, so there is no
+    // silent fill, stale input or dry/wet cancellation.
+    comp.filter.beginTransitionIn();
+    comp.transitionTotal=comp.filter.transitionTotalFrames();
+}
+void LoopBank::beginCompressorRemoval(unsigned id,std::uint32_t request) noexcept {
+    auto& t=tracks[id];auto& comp=(*compressors)[id];
+    const auto& previous=t.info.signalChain;
+    const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
+    if(!previous.contains('C')||!comp.prepared||!t.info.compressor.enabled||!active||comp.filter.transitionPositionValue()<=0.0){
+        comp.removal=false;
+        comp.filter.cancelTransition();
+        comp.transitionRequest=0;comp.transitionFrame=0;comp.transitionDirection=0;comp.transitionTotal=0;
+        return;
+    }
+    const unsigned index=static_cast<unsigned>(previous.text().find('C'));
+    comp.removal=true;comp.removalIndex=index;comp.removalPrefixLength=index;
+    for(unsigned i=0;i<index&&i<comp.removalPrefix.size();++i)comp.removalPrefix[i]=previous.codes[i];
+    // The chain text is removed now, but the wet stage keeps running at its old
+    // position for one bounded out-ramp; its delay glides from 6 ms to zero.
+    comp.filter.beginTransitionOut();
+    comp.transitionRequest=request;comp.transitionFrame=frame;comp.transitionDirection=-1;
+    comp.transitionTotal=comp.filter.transitionTotalFrames();
 }
 Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noexcept {
     auto& comp=(*compressors)[id];const auto& settings=tracks[id].info.compressor;
@@ -1203,28 +1249,22 @@ Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noex
     comp.recent[0][comp.recentWrite]=input.left;comp.recent[1][comp.recentWrite]=input.right;
     comp.recentWrite=(comp.recentWrite+1)&1023u;if(comp.recentCount<1024u)++comp.recentCount;
     if(settings.enabled){
-        if(!comp.prepared){(void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;}
-        const Stereo dry=input;
+        if(!comp.prepared){(void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;comp.filter.beginTransitionIn();}
         comp.filter.process(&input.left,&input.right,2,&input.left,&input.right,1);
-        if(comp.warmupHold){
-            // One lookahead of dry continuity lets the new stage fill its delay
-            // with the actual current chain input.
-            if(--comp.warmupHold==0){
-                const unsigned latency=comp.filter.latencyFrames();
-                if(latency&&comp.recentCount<latency){comp.warmupHold=1;}
-                else{
-                    if(latency)comp.filter.primeDelay(comp.recent[0].data(),comp.recent[1].data(),comp.recentWrite,comp.recentCount);
-                    comp.warmupFadeTotal=std::max(1u,fadeLength);comp.warmupFade=comp.warmupFadeTotal;
-                }
-            }
-            input=dry;
-        }else if(comp.warmupFade){
-            const float progress=1.f-static_cast<float>(comp.warmupFade-1)/static_cast<float>(comp.warmupFadeTotal);
-            input={dry.left+(input.left-dry.left)*progress,dry.right+(input.right-dry.right)*progress};
-            if(!--comp.warmupFade)comp.warmupFadeTotal=0;
-        }
         if(!sourceActive)input={}; // Preserve the existing STOP/output ownership gate.
-    }else comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+    }else{
+        // A disabled stage is plain dry; never resume a transition it did not keep.
+        comp.filter.cancelTransition();
+        comp.transitionRequest=0;comp.transitionFrame=0;comp.transitionDirection=0;comp.transitionTotal=0;
+    }
+    return input;
+}
+Stereo LoopBank::tickCompressorRemoval(unsigned id,Stereo input,bool sourceActive) noexcept {
+    auto& comp=(*compressors)[id];
+    if(!comp.removal||!comp.filter.transitioning()){comp.removal=false;return input;}
+    comp.filter.process(&input.left,&input.right,2,&input.left,&input.right,1);
+    if(!sourceActive)input={};
+    if(!comp.filter.transitioning())comp.removal=false;
     return input;
 }
 bool LoopBank::setEqualizer(std::uint32_t id,const EqSettings& settings,std::uint32_t mask,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
@@ -1314,6 +1354,24 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         auto equalized=out;
         const auto id=static_cast<unsigned>(&t-tracks.data());
         const auto& driveBank=(*drives)[id];
+        // A removed C keeps its wet stage processing at the old chain position for
+        // one bounded out-ramp. Validate the retained prefix first: a simultaneous
+        // reorder that changes the signal at that point falls back to a dry edit.
+        auto& compressorState=(*compressors)[id];
+        bool compressorTail=compressorState.removal;
+        if(compressorTail){
+            bool valid=compressorState.removalPrefixLength<=v.signalChain.size;
+            for(unsigned i=0;i<compressorState.removalPrefixLength&&valid;++i)
+                if(v.signalChain.codes[i]!=compressorState.removalPrefix[i])valid=false;
+            if(!valid){compressorTail=false;compressorState.removal=false;compressorState.filter.cancelTransition();}
+        }
+        unsigned chainProcessed=0;
+        auto serviceCompressorRemoval=[&](){
+            if(!compressorTail)return;
+            equalized=tickCompressorRemoval(id,equalized,eqSource);
+            if(!compressorState.removal)compressorTail=false;
+        };
+        if(compressorTail&&compressorState.removalIndex==0)serviceCompressorRemoval();
         for(const auto code:v.signalChain.text()){
             if(code=='Q')equalized=tickEqualizer(id,equalized,eqSource);
             else if(code=='C')equalized=tickCompressor(id,equalized,eqSource);
@@ -1330,7 +1388,10 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             else if(code=='F'){if(!driveBank.prepared||!driveBank.filters[2].isBypassed())equalized=tickDrive(id,2,equalized,eqSource);}
             // Unported original codes retain their position as metadata.
             else {const int slot=afxSlot(code);if(slot>=0)equalized=tickAfx(id,static_cast<unsigned>(slot),equalized,eqSource);}
+            ++chainProcessed;
+            if(compressorTail&&chainProcessed==compressorState.removalIndex)serviceCompressorRemoval();
         }
+        if(compressorTail&&chainProcessed<compressorState.removalIndex)serviceCompressorRemoval();
         // A temporarily removed D must not strand a replacement's old owner.
         // Advance only its bounded transition with silence, then freeze it.
         if(!v.signalChain.contains('D')&&delayStorage->view(id).transitioning)(void)tickDelay(id,{},false);
@@ -1457,6 +1518,14 @@ std::array<LoopView,LoopBank::trackCount> LoopBank::view() const noexcept {
         const auto& t=tracks[i];auto& v=views[i];v.queuedSourceReady=hasPreparedQueuedSource(t);
         v.delayTransitioning=delayStorage->view(i).transitioning;
         v.reverbTransitioning=reverbStorage->view(i).transitioning;
+        const auto& compressor=(*compressors)[i];
+        v.compressorTransitioning=compressor.filter.transitioning()||compressor.removal;
+        v.compressorTransitionRemoval=compressor.removal||compressor.filter.transitionOut();
+        v.compressorTransitionDirection=compressor.transitionDirection;
+        v.compressorTransitionRequest=compressor.transitionRequest;
+        v.compressorTransitionTotal=compressor.transitionTotal;
+        v.compressorTransitionRemaining=compressor.filter.transitioning()?compressor.filter.transitionRemainingFrames():(compressor.removal?1u:0u);
+        v.compressorTransitionFrame=compressor.transitionFrame;
         v.stutterClock=(v.stutterClock||t.historyClock)&&t.clip&&(v.state==LoopState::playing||v.state==LoopState::stopping);
         if(v.stutterClock){
             const double duration=v.length/rate,now=static_cast<double>(frame)/rate;

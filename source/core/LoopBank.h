@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "core/CompressorSettings.h"
 #include "core/ArpDelayStorage.h"
 #include "core/DelayStorage.h"
@@ -73,6 +73,14 @@ struct LoopView {
     std::uint64_t reverbSettingsRevision=0;
     std::uint32_t reverbRequest=0;
     bool reverbTransitioning=false; // Audio-owned readiness only; never persisted.
+    // Live C insertion/removal receipt: the audio thread stamps the exact start
+    // frame, request, generation-owner target and direction. A completed
+    // transition keeps its last receipt so later snapshots can correlate the
+    // rendered capture; it is never persisted with the session.
+    bool compressorTransitioning=false,compressorTransitionRemoval=false;
+    int compressorTransitionDirection=0;
+    std::uint32_t compressorTransitionRequest=0,compressorTransitionTotal=0,compressorTransitionRemaining=0;
+    std::uint64_t compressorTransitionFrame=0;
     DuskSettings dusk{};
     std::uint64_t duskSettingsRevision=0;
     std::uint32_t duskRequest=0;
@@ -600,17 +608,27 @@ private:
         // prime the fixed lookahead.
         std::array<std::array<float,1024>,2> recent{};
         unsigned recentWrite=0,recentCount=0;
-        // A newly inserted stage has no valid pre-stage history. It holds the
-        // chain's dry signal for one lookahead while its own delay fills, primes
-        // the detector from that freshly captured current input, then crossfades
-        // to the wet output. Bounded (lookahead + fade), never primed from
-        // pre-removal audio.
-        unsigned warmupHold=0,warmupFade=0,warmupFadeTotal=0;
+        // Live removal: the chain text no longer contains C, but the wet stage keeps
+        // processing at its old position for a bounded out-ramp (its delay glides
+        // from 6 ms to 0) so the output returns to dry without an abrupt latency
+        // jump. The prefix is validated against the new chain before injection.
+        bool removal=false;
+        unsigned removalIndex=0;
+        std::array<char,16> removalPrefix{};
+        unsigned removalPrefixLength=0;
+        // Audio-owned transition receipt for GUI/CLI correlation. Kept after the
+        // transition ends so a later snapshot can locate its exact start frame.
+        std::uint32_t transitionRequest=0,transitionTotal=0;
+        std::uint64_t transitionFrame=0;
+        int transitionDirection=0;
     };
     std::unique_ptr<std::array<TrackCompressor,trackCount>> compressors=std::make_unique<std::array<TrackCompressor,trackCount>>();
-    void resetCompressorHistory(unsigned) noexcept;
-    void beginCompressorLive(unsigned) noexcept;
+    void resetCompressorPriming(unsigned) noexcept;
+    void resetCompressorState(unsigned) noexcept;
+    void beginCompressorLive(unsigned id,std::uint32_t request) noexcept;
+    void beginCompressorRemoval(unsigned id,std::uint32_t request) noexcept;
     Stereo tickCompressor(unsigned,Stereo,bool sourceActive) noexcept;
+    Stereo tickCompressorRemoval(unsigned,Stereo,bool sourceActive) noexcept;
     struct TrackDrives {std::array<Drive,3> filters{};bool prepared=false;};
     std::unique_ptr<std::array<TrackDrives,trackCount>> drives=std::make_unique<std::array<TrackDrives,trackCount>>();
     Stereo tickDrive(unsigned,unsigned,Stereo,bool sourceActive)noexcept;

@@ -51,6 +51,25 @@ public:
     // remains continuous and starts at the continuous steady level instead of a
     // unity-gain makeup overshoot at a zero crossing.
     void primeDelay(const float* left,const float* right,unsigned write,unsigned count) noexcept;
+    // Live chain insertion/removal. The wet read latency moves linearly between
+    // zero and the fixed lookahead over a bounded rate-scaled transition while the
+    // wet coefficient moves between the dry-equivalent unity gain and the steady
+    // wet gain. The dry path keeps its steady weight; for mix=1 the transition is
+    // a single wet path, so opposing content cannot cancel as in a blind dry/wet
+    // crossfade. Reversing during a transition keeps the current position, so a
+    // rapid remove/reinsert stays continuous. Fixed storage, no allocation.
+    void beginTransitionIn() noexcept;
+    void beginTransitionOut() noexcept;
+    void cancelTransition() noexcept;
+    bool transitioning() const noexcept { return transitionActive; }
+    bool transitionOut() const noexcept { return transitionActive && transitionDirection < 0; }
+    unsigned transitionTotalFrames() const noexcept { return transitionTotal; }
+    double transitionPositionValue() const noexcept { return transitionPosition; }
+    unsigned transitionRemainingFrames() const noexcept {
+        if(!transitionActive)return 0;
+        const double left=transitionDirection>0?1.0-transitionPosition:transitionPosition;
+        return static_cast<unsigned>(left*double(transitionTotal)+0.999);
+    }
     void process(const float* left,const float* right,unsigned channels,
                  float* outLeft,float* outRight,std::size_t frames) noexcept;
     unsigned latencyFrames() const noexcept { return delayFrames; }
@@ -83,6 +102,11 @@ private:
     float postGain=1,attackFrames=1,satReleaseFrames=1;
     std::array<float,5> releaseCurve{};
     unsigned readIndex=0,writeIndex=256,delayFrames=256;
+    // Bounded live insertion/removal transition (see the public methods).
+    unsigned transitionTotal=0;
+    double transitionPosition=0; // 0 = dry-equivalent wet tap, 1 = steady lookahead.
+    int transitionDirection=0;   // +1 insertion, -1 removal.
+    bool transitionActive=false;
     bool prepared=false,firstProcess=true;
 };
 }

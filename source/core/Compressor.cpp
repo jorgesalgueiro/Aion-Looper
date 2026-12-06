@@ -85,6 +85,10 @@ bool Compressor::prepare(double sampleRate,const CompressorValues& values,std::u
     controlStep=static_cast<float>(1-std::exp(-128/(double(rate)*.05f)));
     const float c=static_cast<float>(1-std::exp(-1/(double(rate)*.05f)));
     smoothingSteps={c,c*(2-c),c*((c-3)*c+3),c*(c*((4-c)*c-6)+4)};
+    // A half-second latency glide changes the effective delay by 6 ms over a
+    // musically slow time: at 48 kHz that is a 2.4% (41 cent) transient, bounded
+    // and far below the -22 dB cancellation of a blind dry/wet crossfade.
+    transitionTotal=std::max(1u,static_cast<unsigned>(rate*.5));
     reset(firstFrame);return true;
 }
 void Compressor::reset(std::uint64_t firstFrame) noexcept {
@@ -93,7 +97,31 @@ void Compressor::reset(std::uint64_t firstFrame) noexcept {
     for(std::size_t i=0;i<start.size();++i)last[i]=start[i]=automationTarget(i);
     detectorAverage=0;compressorGain=1;meteringGain=1;maxAttackDiff=-1;
     readIndex=0;writeIndex=delayFrames;threshold=kneeDb=ratio=-1;
+    // A freshly prepared stage processes at the steady lookahead; beginTransitionIn
+    // explicitly moves it to the zero-delay start for a live insertion.
+    transitionActive=false;transitionDirection=1;transitionPosition=1;
     if(prepared)configure(target);
+}
+void Compressor::beginTransitionIn() noexcept {
+    if(!prepared||!transitionTotal)return;
+    if(transitionActive&&transitionDirection>0)return;
+    if(transitionActive){transitionDirection=1;return;} // reverse an in-flight removal
+    // A fresh insertion has no valid pre-stage history. Start the detector at the
+    // no-attenuation state instead of the zeroed state: the wet path is unity at
+    // q=0, then the detector measures the current input and settles to its real
+    // reduction. This avoids the unprimed zero-detector gain dip (a makeup dip)
+    // without inventing history or priming from one phase-sensitive sample.
+    detectorAverage=1;compressorGain=1;meteringGain=1;maxAttackDiff=-1;
+    transitionPosition=0;transitionDirection=1;transitionActive=true;
+}
+void Compressor::beginTransitionOut() noexcept {
+    if(!prepared||!transitionTotal)return;
+    if(transitionActive&&transitionDirection<0)return;
+    if(transitionActive){transitionDirection=-1;return;} // reverse an in-flight insertion
+    transitionPosition=1;transitionDirection=-1;transitionActive=true;
+}
+void Compressor::cancelTransition() noexcept {
+    transitionActive=false;transitionDirection=0;transitionPosition=0;
 }
 void Compressor::primeDelay(const float* left,const float* right,unsigned write,unsigned count) noexcept {
     if(!prepared)return;
@@ -127,6 +155,9 @@ void Compressor::primeDelay(const float* left,const float* right,unsigned write,
         meteringGain=db(static_cast<float>(std::sin(double(piOverTwo*desired))));
         maxAttackDiff=-1;firstProcess=false;
     }
+    // An exact full-history prime starts at the steady lookahead; a later removal
+    // can therefore glide out from here without ever mixing two delays.
+    transitionActive=false;transitionDirection=1;transitionPosition=1;
 }
 float Compressor::audioRate(std::size_t p) noexcept {
     const float dest=automationTarget(p);
@@ -268,13 +299,37 @@ void Compressor::process(const float* left,const float* right,unsigned channels,
         if(realGain<meteringGain)meteringGain=realGain;
         else meteringGain+=(realGain-meteringGain)*meteringRelease;
         // Each original GainNode and summing junction rounds to Float32.
-        const float wetL=delay[0][readIndex]*gain,wetR=delay[1][readIndex]*gain;
-        const float makeupL=wetL*last[5],makeupR=wetR*last[5];
         const float dryL=l*last[7],dryR=r*last[7];
-        const float mixL=makeupL*last[6],mixR=makeupR*last[6];
+        float mixL,mixR;
+        if(transitionActive){
+            // Wet-only latency glide: no dry copy is crossfaded with a differently
+            // delayed wet copy, so opposing content cannot cancel. q=0 reads the
+            // just-written sample at zero delay and q=1 the steady lookahead.
+            const float q=static_cast<float>(transitionPosition);
+            double wrapped=double(writeIndex)-double(delayFrames)*double(q);
+            while(wrapped<0){wrapped+=1024;}while(wrapped>=1024){wrapped-=1024;}
+            const unsigned first=static_cast<unsigned>(wrapped),second=(first+1)&1023u;
+            const float fraction=static_cast<float>(wrapped-first);
+            const float tapL=delay[0][first]+(delay[0][second]-delay[0][first])*fraction;
+            const float tapR=delay[1][first]+(delay[1][second]-delay[1][first])*fraction;
+            const float wetL=tapL*gain,wetR=tapR*gain;
+            const float steadyL=wetL*last[5]*last[6],steadyR=wetR*last[5]*last[6];
+            const float unityL=tapL*last[6],unityR=tapR*last[6];
+            mixL=steadyL*q+unityL*(1.0f-q);
+            mixR=steadyR*q+unityR*(1.0f-q);
+        }else{
+            const float wetL=delay[0][readIndex]*gain,wetR=delay[1][readIndex]*gain;
+            const float makeupL=wetL*last[5],makeupR=wetR*last[5];
+            mixL=makeupL*last[6];mixR=makeupR*last[6];
+        }
         outLeft[i]=finite(dryL+mixL,0);outRight[i]=finite(dryR+mixR,0);
         readIndex=(readIndex+1)&1023;writeIndex=(writeIndex+1)&1023;
         ++frame;
+        if(transitionActive){
+            transitionPosition+=double(transitionDirection)/double(transitionTotal);
+            if(transitionDirection>0&&transitionPosition>=1.0){transitionPosition=1.0;transitionActive=false;}
+            else if(transitionDirection<0&&transitionPosition<=0.0){transitionPosition=0.0;transitionActive=false;}
+        }
         if(!(frame%32)){detectorAverage=flush(detectorAverage);compressorGain=flush(compressorGain);}
     }
 }

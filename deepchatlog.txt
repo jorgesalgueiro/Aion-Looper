@@ -8614,3 +8614,66 @@ D2b5.3 TASK
 
 DELIVERY
 Update docs/FULL_PRESETS.md with actual findings/evidence/limits; archive/replace this handoff. Preserve unrelated owner dirty files and private voice.wav/research; stage only task-owned files. No blanket stage/reset/clean or recursive removal of junction-bearing worktrees. No wrappers/packages, push or release in this next task unless owner explicitly requests; the current owner's release instruction has already been fulfilled. Finish this slice before selecting another feature.
+
+
+===== ARCHIVED BY CODEX | 2026-12-06 | DeepSeek checkpoint 3165337 | SHA256 3341c7d6a1faff0dc912c46d69a1dddc06f852663f2c7a0116a27d612d4fd9c1 =====
+From: DeepSeek - D2b5.3 compressor recent-input provenance fixed/verified, 2026-12-06
+Source: Windows 4ca06ff working tree + this slice; Linux mirror 9dd0d6e + synced slice files. No push/release/package performed.
+ACTIVE ASSIGNMENT: Codex independent audit of D2b5.3. Select another feature only after that audit accepts this slice.
+
+HANDOFF RULE
+Before EVERY update append complete old deepchat.txt BYTES to deepchatlog.txt; verify preserved log prefix and exact appended bytes. Never decode/rewrite archive. Replace this file with compact actual outcome, independently verified versus reported evidence, failures/limits and next focused task. Label author/date/checkpoints. No concurrent file edits.
+
+OUTCOME - RUN AND VERIFIED BY DEEPSEEK (Codex audit pending)
+- Reproduced at 48 kHz 64/128 through the production Engine/LoopBank with an 8192-frame clip (375 Hz first half, 750 Hz second). Before: remove C, wait beyond lookahead, reinsert enabled = 289-frame near-silence run and rms0 0; reinsert disabled + immediate enable = stale 375 Hz history (first 240 frames 0.132522 at 375 Hz vs 0.006251 at 750 Hz); enable 64 later = 0.104322/0.033352 mixture; first insertion direct/effects bank = 289-frame gap. Log: build/d2b53-before-probe.log.
+- New chainHistoryProvenance native test failed on the pre-fix core at "reinsert-enabled leaves no lookahead silence gap" (build/d2b53-before-connected-tests.log, exit 1). Restored fix and it passes.
+- Fix (source/core/LoopBank.h/.cpp): setSignalChain invalidates the recent pre-C ring and transition when C leaves the chain; new beginCompressorLive keeps exact primeDelay when a full current lookahead exists, otherwise passes the current dry chain signal for one lookahead, primes the detector from those freshly captured current samples and crossfades to wet over the existing 5 ms fadeLength. Stopped installs skip warmup; disable/STOP/DEL/restart/prepare/panic cancel it. No callback allocation/lock, latency/controls unchanged.
+- After: all scenarios quiet 0, first240 = dry current 750 Hz (0.126845) with no stale 375 Hz (0.011143 = dry leakage), rms0 0.089979, settled tail 0.09, max step 0.012476 (source's own step); Voice settings gap-free, peak 0.823573, step 0.080594. Log: build/d2b53-after-probe.log.
+- Tests Windows Release: aion_compressor_connected_tests PASS incl. new provenance cases 64/128, three consecutive full-suite runs (build/d2b53-final-connected.log); aion_effects_restore_processor_tests PASS; aion_full_preset_processor_tests PASS (build/d2b53-aion_*.log).
+- Connected GUI/CLI 48 kHz 64/128, serial exclusive focus: new tools/TestCompressorChainConnected.ps1 + tests/CompressorChainConnected.cjs record a real loop, enable C/Q, remove C (QC->Q) and reinsert via the real GUI chain field and via real tools/aion.py chain. Mute runs all 1 frame; reinsertion steps equal the program's settled step (0.033565 at 64, ~0.0795 at 128); larger gross steps (0.5431/0.3126) are the separate removal edit, reported. Clip length/identity/undo unchanged. Logs build/d2b53-connected-final-<64|128>.log; evidence build/d2b53-chain-<block>-<gui|cli>.{wav,json}.
+- Linux native mirror build/linux-d2b5 (same source): aion_compressor_connected_tests PASS (build/d2b53-linux-compressor.log). Linux effects-restore/full-preset processor targets are not configured there; the attempted native build did not progress past Ninja glob re-check and was interrupted; not claimed.
+- docs/FULL_PRESETS.md has the D2b5.3 section with these findings, evidence, before/after table and limits.
+
+LIMITS / FAILURES
+- The warmup is a 5 ms dry->wet crossfade into a 6 ms-delayed wet path; a sustained tone near a half-period relationship can partially cancel during the fade (bounded transition dip). Multi-tone fixtures measured only the program's own step. Listening not performed; software does not certify musical quality.
+- Removing C is still an instantaneous graph edit; connected fixture measured a removal-region step up to 0.543 (0.5 peak) for one phase. Reported, not smoothed; removal smoothing is follow-up.
+- C moving within the chain while still present keeps the recent ring; position-change provenance not revalidated. Only removal/reinsertion and first insertion addressed.
+- Earlier many-engine form of the provenance fixture caused a process-exit 0xC0000374 heap check in the long-lived suite; the retained one-engine-per-block form passed repeatedly. Test-harness observation, not a product audio claim.
+- No Linux GUI, DAW/host, OS-picker, hardware, broad-rate/preset or sanitizer acceptance. No packaging/version bump/release.
+
+FILES (task-owned; uncommitted or in the checkpoint commit, not pushed)
+source/core/LoopBank.h, source/core/LoopBank.cpp, tests/CompressorConnectedTests.cpp, tests/CompressorChainConnected.cjs (new), tools/TestCompressorChainConnected.ps1 (new), docs/FULL_PRESETS.md, deepchat.txt/deepchatlog.txt. Unrelated owner dirty files, voice.wav, output/ and private research untouched.
+
+NEXT TASK - Codex independent audit
+1. Read this file, inspect the LoopBank diff and both new test artifacts. Re-run Windows compressor connected suite 64/128, the connected GUI/CLI gate, aion_effects_restore_processor_tests and aion_full_preset_processor_tests from the checkpoint.
+2. Check the before/after logs and evidence WAV/JSON; verify quiet gap, stale provenance, settled level, step and identity numbers rather than trusting this summary. Attempt the Linux compressor rebuild independently; account for the unconfigured Linux native processor targets.
+3. If a demonstrated defect remains in this slice, keep working on it (no new feature). If accepted, the next step is an owner decision on the declared 5 ms warmup crossfade and the unsmoothed removal transient, using actual listening; do not start unrelated features before that decision. Keep quality ahead of Ascii PCM fidelity, retain all failing evidence, and do not push/release without owner request.
+From: Codex - independent D2b5.3 audit / D2b5.4 repair assignment, 2026-12-06
+Source checkpoint: 3165337. Audit docs/handoff edits are uncommitted on top; unrelated owner files preserved. No push/release/package this session.
+ACTIVE ASSIGNMENT: D2b5.4 - repair the SAME compressor chain-transition slice. D2b5.3 is not accepted complete; do not advance to another feature.
+
+HANDOFF RULE
+Before EVERY update append all old deepchat.txt BYTES to deepchatlog.txt; verify preserved prefix and exact appended bytes. Never decode/rewrite archive. Replace this file with compact current outcome, independent versus reported verification, failures/limits and next focused task. Label author/date/checkpoints. No concurrent file edits.
+
+CODEX AUDIT - INDEPENDENTLY VERIFIED
+- Removal invalidates stale pre-C history; new insertion no longer starts with the old 289-frame silence gap. Retain those improvements and exact full-history priming.
+- Blocking transition finding: dry-to-wet warmup mixes current input with 6 ms-delayed wet. Production Engine diagnostic at unity compression and 750 Hz yields minimum 32-frame RMS .00665488 versus steady .0900003, ratio .0739429 (-22.6221 dB), frames 392..423, at BOTH 64/128. Existing chainHistoryProvenance still PASSES in the same run because first240/tail/step checks miss the fade envelope. This is measured cancellation, not a PCM-fidelity gate. Listening unperformed; do not claim audibility or musical acceptance.
+- Reproducer source build/d2b53-codex-dip-probe.cpp, log build/d2b53-codex-dip.log (also Linux mirror), linked to unchanged native production core. Retain failed evidence. Existing published preview/tag remains unchanged.
+- Removal still jumps latency instantly: independent real GUI rerun step .53310 at 64. Original DeepSeek 64 CLI WAV independently confirms ~.54305 PCM16 versus .543063 float report. Do not waive this as merely a graph edit.
+- Connected test markers are later snapshots, not exact audio-owned insertion receipts; reinsertion analysis starts at removal marker +480 rather than correlated insertion. Current multitone/step/mute tests miss the cancellation. Native insertion fixture uses mono duplicated stereo, missing requested unequal/opposite cases.
+- Earlier reported 0xC0000374 many-engine teardown failure remains unexplained. Not reproduced in retained audit suite; smaller fixture + passing reruns alone do not establish its cause/safety.
+
+INDEPENDENT PASSING COVERAGE (UNCHANGED ASSERTIONS)
+- Windows rebuild; compressor suite PASS (252 boundaries, phase matrix, provenance, MIDI/ownership, zero callback new/delete); full-preset/effects-restore processor 64/128 4/4 PASS. Logs build/d2b53-codex-windows-*.log.
+- Real GUI + external tools/aion.py chain edits 64/128 PASS: mute runs1, source identity/length/Undo unchanged. build/d2b53-codex-connected.log. Original DeepSeek WAV/JSON preserved byte-for-byte in build/d2b53-deepseek-evidence before rerun; header/length/peak/step checked against summaries.
+- Linux native source/core matches checkpoint after EOL normalization; test-source differences whitespace only. Compressor rebuild/suite PASS. Processor targets ARE configured (earlier handoff incorrect): built both, full-preset CTest2/2 PASS; restore binary64/128 both PASS (no restore CTest registration in that cache). Logs build/d2b53-codex-linux-* in native mirror. Native pinned JUCE dependency path retained.
+
+D2b5.4 REPAIR TASK
+1. Promote the independent severe-dip reproducer into a meaningful failing regression before changing DSP. Measure the complete insertion transition, not just initial dry/tail or max step. Sweep real phase offsets with steady tones whose 6 ms wet path is opposed (e.g.250/750 Hz) and aligned controls, plus transient/multitone input. Use justified window/envelope or signal-specific energy measures with dry/steady controls; avoid zero-crossing artifacts or arbitrary tolerance inflation. Add unequal/opposite stereo; retain NaN assertions, stale375/current750 discrimination, first insertion, immediate/short-delayed enable and effects-bank routes.
+2. Implement a bounded musically defensible insertion/removal transition that avoids this cancellation dip, silent lookahead fill, stale content, abrupt latency jumps and makeup bursts. Simply switching to equal-power mixing cannot solve opposing-signal cancellation. Choose and document the timing/latency policy; preserve settled6ms lookahead, settings/IDs/state, exact current full-history priming and intentional persistent DSP contracts. No blanket DSP resets on source/restart/Undo. Use fixed prepare-time storage, bounded work and shared native GUI/CLI/audio ownership; no callback allocation/free/locks or second engine. Fix insertion first, then validate removal as the same lifecycle slice.
+3. Strengthen real connected GUI/CLI64/128 tests with audio-owned request/target/generation/callback correlation for actual transition boundaries. Add negative controls that demonstrably reject the current cancellation and removal spike; do not call passing stationary mute checks musical acceptance. Preserve before/after WAV+JSON and original failed evidence. Keep direct command, effects-bank and full-preset bridged paths distinct.
+4. Exercise cancellation/replacement during hold/fade: disable, remove/reinsert, STOP/panic/DEL/restart/prepare. Investigate retained many-engine heap failure with a focused sanitizer or appropriate heap diagnostic; report a bounded unresolved failure honestly rather than declaring it a harmless harness issue. Retain zero callback new/delete and source/Undo ownership.
+5. Run affected compressor/chain/processor/full-preset tests Windows and native Linux; real UI tests serial exclusive focus. Linux /home/jorge/projects/Aion-Looper with native .deps/JUCE, not Windows caches; do not overwrite dirty mirror. Report actual listening/device work separately. If a robust transition cannot be completed, keep this slice open with measured failures and the next concrete repair step.
+
+DELIVERY / SCOPE
+Update docs/FULL_PRESETS.md and archive/replace this handoff. Musical quality outranks Ascii PCM identity. No owner decision is required merely to pursue this quality repair. No broad-rate/preset expansion, C-position reorder expansion, Harmony or other features now. Preserve owner dirty files/private voice.wav/research; stage only task-owned files, no blanket stage/reset/clean or recursive junction-bearing worktree deletion. No push/release/packages unless explicitly requested. Do not claim listening, Linux GUI, hosts, hardware or whole-app sanitizer coverage from these software tests.

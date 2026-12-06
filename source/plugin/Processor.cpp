@@ -702,6 +702,15 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             object->setProperty("startDelay",t.startDelay);object->setProperty("phaseApplyFrame",static_cast<juce::int64>(t.phaseApplyFrame));
             object->setProperty("scheduledFrame",static_cast<juce::int64>(t.scheduledFrame));object->setProperty("stopPending",t.stopPending);object->setProperty("queuedSourceReady",t.queuedSourceReady);
             object->setProperty("effectiveRate",t.effectiveRate);object->setProperty("dynamicRecorded",t.dynamicRecorded);
+            // Audio-owned live C insertion/removal receipt for exact GUI/CLI
+            // transition capture correlation. It is transient evidence, never state.
+            object->setProperty("compressorTransitioning",t.compressorTransitioning);
+            object->setProperty("compressorTransitionRemoval",t.compressorTransitionRemoval);
+            object->setProperty("compressorTransitionDirection",t.compressorTransitionDirection);
+            object->setProperty("compressorTransitionRequest",static_cast<juce::int64>(t.compressorTransitionRequest));
+            object->setProperty("compressorTransitionTotal",static_cast<int>(t.compressorTransitionTotal));
+            object->setProperty("compressorTransitionRemaining",static_cast<int>(t.compressorTransitionRemaining));
+            object->setProperty("compressorTransitionFrame",static_cast<juce::int64>(t.compressorTransitionFrame));
             object->setProperty("pan", t.pan); object->setProperty("playbackRate", t.playbackRate);
             object->setProperty("volume", t.volume); object->setProperty("feedback", t.feedback);
             equalizerSnapshot(*object,static_cast<unsigned>(trackIndex));
