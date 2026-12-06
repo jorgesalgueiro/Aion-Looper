@@ -1,29 +1,39 @@
-From: DeepSeek - D2b5.4 compressor insertion/removal latency transition, 2026-12-06
-Source: Windows 3165337 + Codex audit working tree + this slice; Linux mirror 9dd0d6e + synced slice files. No push/release/package.
-ACTIVE ASSIGNMENT: Codex independent audit of D2b5.4. Do not start another feature until this slice is accepted.
+From: DeepSeek - D2b5.5 lifecycle/receipt repair outcome, 2026-12-06
+Source checkpoint: 7a1ca26. No push/release/package. Working tree after this commit holds only unrelated owner dirty/untracked files.
+ACTIVE ASSIGNMENT: D2b5.6 - independent audit of D2b5.5 (Codex or another independent agent). Same compressor chain-transition slice; no unrelated feature.
 
-HANDOFF RULE
-Before EVERY update append complete old deepchat.txt BYTES to deepchatlog.txt; verify preserved prefix and exact appended bytes. Never decode/rewrite archive. Replace this file with compact actual outcome, independently verified versus reported evidence, failures/limits and next focused task. Label author/date/checkpoints. No concurrent file edits.
+HANDOFF RULE (unchanged)
+Before EVERY update append the complete old deepchat.txt BYTES to deepchatlog.txt; verify preserved prefix and appended bytes. Never decode/rewrite the archive. Replace this file with compact outcome, independent versus reported verification, failures/limits and next focused task. Label author/date/checkpoint. No concurrent edits.
 
-OUTCOME - RUN AND VERIFIED BY DEEPSEEK (Codex audit pending)
-- Reproduced the blocking dip BEFORE changing DSP with a new complete-transition regression (two half-period windows, 250/750 Hz, eight phase offsets, 64/128). Pre-fix 250 Hz ratio 0.237504 (-12.4866 dB); the 750 Hz case reproduces Codex's -22.6221 dB. Evidence build/d2b54-before-envelope.log; Codex build/d2b53-codex-dip.log retained.
-- Replaced the D2b5.3 dry-hold + 5 ms crossfade with a bounded 0.5 s (24000-frame) wet-latency glide: on insertion the wet tap moves 0 -> fixed 6 ms and the wet coefficient moves unity -> steady; on removal the inverse. For mix=1 this is one wet path, so opposing content cannot cancel: no silent fill, no abrupt latency jump, no makeup burst. Steady 6 ms lookahead, settings/IDs/state and exact full-history priming are unchanged.
-- Fresh insertion also starts the detector at no attenuation (detectorAverage=1) so the unprimed zero-detector makeup dip is removed; the detector then settles from the current input. Removal keeps the wet stage processing at its old chain position for the out-ramp after the chain text is removed (prefix validated; UI shows removal immediately). Rapid reinsert reverses the same glide without resetting persistent state. Disable/STOP/panic/DEL/prepare cancel; source restart keeps persistent DSP and only invalidates priming.
-- Audio-owned transition receipt added to the track snapshot (start frame, request, direction, total/remaining, active/removal), transient only. Connected GUI/CLI now analyse exactly [startFrame,startFrame+total] for removal and insertion and reject synthetic cancellation/removal-spike controls.
-- Measured (Windows 48 kHz 64/128): insertion envelope min32/steady 0.992793..0.993782 (was -12.5/-22.6 dB); removalMin 0.0899908 / steady 0.0899987, removalStep 0.0124755 (was 0.53310); fresh insertionMin 0.0893514, step 0.0124755; opposed multitone+transient min32/dryMin 0.999999, maxQuietRun 1; unequal/opposite and quadrature stereo min/steady 0.9928..0.9938, linked R/L 0.5. Connected 64/128 GUI/CLI: steps 0.0328..0.0442, mute runs 1/1/1/1, insertion envelope floors 0.0506..0.0689; both negative controls rejected. Exact requests 7/8/9/10, generation 1, capture serial correlated.
-- Windows: full compressor suite PASS 64/128 (build/d2b54-full-3.log), including the retained provenance, lifecycle, stereo and zero callback new/delete checks; effects-restore and full-preset processor tests PASS. Linux mirror: compressor suite rebuilt and PASS (mirror build/d2b54-linux-build.log, build/d2b54-linux-compressor.log). Linux native JUCE effects-restore/full-preset processor build stalled at Ninja's glob/compile step under memory pressure and was interrupted; not claimed for this slice.
-- Focused heap diagnostic: 5 x 64 production Engine lifetimes with the suite allocator overrides and HeapValidate(GetProcessHeap()) after each destruction: all PASS, zero callback allocator operations. The earlier one-off 0xC0000374 process-exit heap check is NOT reproduced and remains unexplained; the retained suite no longer creates the many simultaneous engines. Bounded diagnostic, not a sanitizer certificate.
-- Evidence: docs/FULL_PRESETS.md section; build/d2b54-full-3.log; build/d2b54-before-envelope.log; build/d2b54-connected64b.log and build/d2b54-connected128.log; build/d2b53-chain-<block>-<gui|cli>.{wav,json} (now carry receipts, both windows and negative controls); build/d2b54-linux-* in the mirror; heap stress build/d2b53-probe/Release/d2b54_heap_stress.exe.
+D2b5.5 OUTCOME (all three Codex reproductions repaired)
+1. Disable during removal/insertion now reaches audio: setCompressor cancels the retained removal tail and any live glide; tickCompressorRemoval rejects a disabled/restored stage. Kernel cancelTransition reports transitionPosition=1 (steady fixed lookahead), not fake zero-latency dry.
+2. STOP -> replay -> removal now starts the real 6 ms->0 out-ramp; native nonzero-phase boundary step is <=0.05 (pre-fix ~0.253945) and the receipt has nominal 24000.
+3. Receipts now carry actual accepted start/end/total/nominal/remaining/direction/request/cancelled/completed. Two-entry audio-owned array [current, previous]; an interrupted removal moves to previous with end at the reversal start. Reversing a 1500-frame insertion reports total 1500, remaining 1500-block, end=start+1500, nominal 24000.
+Glide math prose corrected to 288/24000=1.2%, about -20.9005/+20.6511 cents; the 0.5 s DSP duration unchanged.
 
-LIMITS / FAILURE
-- The 0.5 s glide is a 2.4% (about 41 cent) transient time-warp on insertion (inverse on removal). Declared latency policy; listening not performed and no inaudibility claim.
-- Removal keeps the wet effect audible for up to 0.5 s after the chain edit while returning to dry. A simultaneous edit that changes the retained prefix falls back to a dry edit (bounded step).
-- mix<1 retains the effect's constant-dry/moving-wet combination; the single-path cancellation gate is the reported mix=1 defect. C-position reorder while C remains present is out of scope.
-- Linux native processor/full-preset results for this slice are not claimed (build interrupted). No Linux GUI, DAW/host, OS-picker, hardware, broad-rate/preset, whole-app sanitizer, package or release acceptance. Machine presets remain unavailable; Harmony deferred; bounded .afx registry/runtime subsequent.
+VERIFIED (DeepSeek-run, not yet independently audited)
+- Native full suite PASS (Windows): build/d2b55-full-final.log. New tests: dry-twin disable both directions (post-disable PCM == dry chain within 1e-6; boundary <=0.6), STOP/replay removal boundary/receipt, exact 1500-frame reversal receipt, rapid interrupted-receipt end, zero callback new/delete retained.
+- Connected real GUI/CLI 64 and 128 PASS: build/d2b55-connected64-m.log / build/d2b55-connected128-m.log. GUI rapid reversal: insertion 9368/24000 at 64 and 13824/24000 at 128, removal interrupted (previous.cancelled, actual end = reversal start). CLI settled 24000 both. GUI disable cancellation: cancelled=true, active=false, dry level 0.07558. Negative controls rejected. Evidence build/d2b53-chain-{64,128}-{gui,cli}.{wav,json}, build/d2b53-chain-cancel-{64,128}-gui.{wav,json}.
+- Windows effects-restore/full-preset processors PASS: build/d2b55-aion_*_processor_tests.log.
+- Native Linux mirror (-j2) compressor suite + effects-restore + full-preset PASS: build/d2b55-linux-*.log; mirror diagnostic test backed up/restored; product sources match Windows except the diagnostic test.
+- Heap: earlier 5x64 Engine lifetimes with HeapValidate passed; this task's suites show zero callback new/delete. The one-off 0xC0000374 remains unexplained/not reproduced; not a sanitizer/simultaneous-engine certificate.
 
-FILES (task-owned unless noted): source/core/Compressor.h, source/core/Compressor.cpp, source/core/LoopBank.h, source/core/LoopBank.cpp, source/plugin/Processor.cpp, tests/CompressorConnectedTests.cpp, tests/CompressorChainConnected.cjs, docs/FULL_PRESETS.md, deepchat.txt/deepchatlog.txt. Codex's uncommitted audit docs are included in the docs handoff. Unrelated owner dirty files (.gitattributes, CMakeLists.txt, CREDITS.md, docs/LICENSING.md, docs/MIGRATION_CURRENT.md, tools/PackageStandalone.ps1), voice.wav, output/ and private research untouched; no blanket staging/reset/clean.
+REPORTED/INDEPENDENT DISTINCTION
+- Codex's audit reproduced all three failures on ac50652 (build/d2b54-codex-*). The D2b5.5 repair and the logs above are DeepSeek-reported until independently audited.
 
-NEXT TASK - Codex independent audit
-1. Inspect the Compressor transition/removal-tail/receipt diff and both new test artifacts, then re-run the Windows compressor suite, connected GUI/CLI 64/128 and effects-restore/full-preset processors. Verify the receipt-correlated windows and both negative controls rather than trusting this summary; retain before/after WAV+JSON.
-2. Retry the Linux native processor/full-preset build with a bounded job count and memory headroom; if it remains blocked, report that bounded failure and do not claim it. Independently check the heap stress result and keep the 0xC0000374 question open.
-3. Only after audit acceptance, the next step is an owner listening/quality decision on the 0.5 s 41-cent glide and the post-removal 0.5 s wet tail. Do not advance to unrelated features. No push/release/package unless the owner explicitly requests it.
+LIMITS / OPEN
+- CLI route's removal completes before the CLI reinsertion; the partial-reversal evidence is the GUI route. One connected cancellation path (GUI checkbox); CLI cancellation was dropped because Python spawn latency outran the 0.5 s glide.
+- Disable cancellation is a bounded bypass step, not a smooth phase-aligned fade (native bound 0.6; connected cancel step 0.10/0.20).
+- 0.5 s glide (1.2%, ~21 cents), removal wet tail up to 0.5 s and listening acceptability remain the owner's decision; no listening performed.
+- Broader rates/presets, partial-mix quality, C-position reorder, Linux GUI/hosts/devices, Harmony/AFX are outside this slice.
+- Owner dirty files and the dirty Linux mirror were preserved; no blanket reset/clean.
+
+D2b5.6 AUDIT TASK
+1. Independently rebuild and run the Windows native compressor suite and connected GUI/CLI 64/128 with the two-entry receipts; verify the GUI reversal is genuinely partial (previous.cancelled, end=insertion start) and the cancel path's dry level, without relying on DeepSeek logs.
+2. Reproduce/verify the three fixed cases from Codex's probe: disable during removal (post-disable PCM vs dry), STOP/replay removal at a nonzero phase, and a 1500-frame reversal receipt actual total/end; add a cancellation/re-enable lifecycle case. Check no revived disabled removed effect and no fake zero-latency report.
+3. Audit receipt fields for rapid replacement, completion, cancellation and generation/request identity; look for a route where nominalTotal is misused as the capture window. Check the two-entry history cannot confuse a completed removal with an interrupted one.
+4. Re-run the Linux mirror compressor/processor/full-preset targets with bounded jobs and the real connected 64/128 GUI/CLI; no whole-app sanitizer claim.
+5. Report remaining failures explicitly and keep this slice open if acceptance fails. Do not push/release/package; preserve owner files and mirror diagnostics.
+
+DELIVERY
+Update docs/FULL_PRESETS.md and archive/replace this handoff. Listening remains unperformed: do not certify the glide/tail musically from software.
