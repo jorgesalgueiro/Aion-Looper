@@ -596,11 +596,20 @@ private:
     struct TrackCompressor { Compressor filter{}; bool prepared=false;
         // Bounded pre-compressor history for a live enable. It is updated every
         // chain tick even while the compressor is disabled, cleared on clear/stop/
-        // source restart/prepare, and used only to prime the fixed lookahead.
+        // source restart/prepare and whenever C leaves the chain, and used only to
+        // prime the fixed lookahead.
         std::array<std::array<float,1024>,2> recent{};
         unsigned recentWrite=0,recentCount=0;
+        // A newly inserted stage has no valid pre-stage history. It holds the
+        // chain's dry signal for one lookahead while its own delay fills, primes
+        // the detector from that freshly captured current input, then crossfades
+        // to the wet output. Bounded (lookahead + fade), never primed from
+        // pre-removal audio.
+        unsigned warmupHold=0,warmupFade=0,warmupFadeTotal=0;
     };
     std::unique_ptr<std::array<TrackCompressor,trackCount>> compressors=std::make_unique<std::array<TrackCompressor,trackCount>>();
+    void resetCompressorHistory(unsigned) noexcept;
+    void beginCompressorLive(unsigned) noexcept;
     Stereo tickCompressor(unsigned,Stereo,bool sourceActive) noexcept;
     struct TrackDrives {std::array<Drive,3> filters{};bool prepared=false;};
     std::unique_ptr<std::array<TrackDrives,trackCount>> drives=std::make_unique<std::array<TrackDrives,trackCount>>();

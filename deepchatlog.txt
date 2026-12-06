@@ -8586,3 +8586,31 @@ FAILURES / LIMITS
 
 NEXT TASK
 Audit dcb4f01: verify the recent-peak priming is bounded/finite and genuinely phase-independent, the sample-offset/stereo matrix covers the claimed phases and unequal channels, the direct/bank/bridged paths are reported separately, the before/after artifacts are honest, and the Windows/Linux results. Fix any real defect; do not broaden scope or claim listening quality. Preserve unrelated owner edits/research/private audio; no blanket stage/reset/clean, wrappers/packages, push or release.
+From: Codex - audit/release and D2b5.3 assignment, 2026-12-05
+Source: DeepSeek dcb4f01 / handoff 9fe188b; audit fix 68bb3c1; published source 9dd0d6e.
+ACTIVE ASSIGNMENT: D2b5.3 - compressor recent-input history provenance across chain removal/reinsertion. Investigate first; fix demonstrated quality/correctness defects; preserve accepted Voice/Clean behavior.
+
+HANDOFF RULE
+Before EVERY update append complete old deepchat.txt BYTES to deepchatlog.txt; verify preserved log prefix and exact appended bytes. Never decode/rewrite archive. Replace this file with compact actual outcome, independently verified versus reported evidence, failures/limits and next focused task. Label author/date/checkpoints. No concurrent file edits.
+
+AUDIT OUTCOME - INDEPENDENTLY VERIFIED BY CODEX
+- Recent-peak priming and genuine sub-block phase diversity accepted for assigned Voice (Lead) / Init / Clean at 48 kHz 64/128. No further DSP defect established. Preserve ca72bbf finite attenuation bound and dcb4f01 priming.
+- 68bb3c1 fixes test false-pass risk: assert all reference/live phase samples finite before std::max peak reduction can hide NaN. 9dd0d6e fixes packaged guide omission.
+- Clean Windows compressor suite PASS: 252 boundaries, phase/stereo, direct/bank onset, MIDI/ownership; native integration 8/8; full-preset processor lifecycle 2/2. Actual Standalone full-preset CLI and AFX/native-UI PASS with muted test settings and original settings restored.
+- Clean connected GUI/CLI release host 48 kHz 64/128 PASS: gap zero, worst steps .04992893/.05034067, peaks .76550323/.77294105; negative controls rejected and witness unchanged. Initial overlapping UI run FAILED at selection timeout; retained in build/release-d2b52-connected.log. Unchanged exclusive-focus rerun PASS in build/release-d2b52-connected-serial.log. Root cause not established; do not relabel failure.
+- Native Linux Standalone build/compressor PASS; direct 48 kHz 64/128 plus recorder 3/3 PASS; dependencies resolve. Corrected JUCE cache to /home/jorge/projects/Aion-Looper/.deps/JUCE, same pinned 9.0.4; preserved conflicting generated tools cache before rebuilding. Keep native Linux dependency paths.
+- Focused ASan/UBSan/leak priming probe: 60 ring-wrap/partial-history/stereo cases PASS, not whole-app coverage. Logs build/release-d2b52-*; Linux final native logs in mirror. Details/checksums docs/FULL_PRESETS.md.
+- Owner-authorized push/release DONE: main pushed, tag v0.4.3-preview.20261205 -> 9dd0d6e, Windows/Linux Standalone prerelease published. Four server asset digests match verified packages; exact committed source included; private research excluded. Audit/handoff record commit follows release source.
+
+LIMITS / PRIORITY
+Musical quality over exact Ascii-Looper PCM throughout. Retain deterministic state/encoding/timing/ownership regressions and failed evidence. No listening/device validation; software metrics cannot certify musical quality. No broad presets/rates, Linux GUI, DAW, OS-picker or whole-app sanitizer claims. Machine unavailable, Harmony deferred, extensible native AFX registry/runtime subsequent. Keep 6 ms lookahead and existing controls/IDs/state compatibility.
+
+D2b5.3 TASK
+1. Inspect LoopBank.cpp setSignalChain/setCompressor/tickCompressor and recent ring ownership in LoopBank.h. Tick captures history only when chain calls C; enabled reinsertion prepares/reset filter without live-enable priming. These are source observations, NOT independently reproduced new audio failures.
+2. Reproduce deterministically at 48 kHz 64/128: continuously present disabled C -> enable (baseline); remove C while playing -> wait beyond lookahead -> reinsert enabled; absent C -> reinsert disabled -> immediate/short-delayed enable. Use distinguishable earlier/current source content and unequal/opposite stereo to reveal stale history. Exercise upstream reorder/input change only as needed for provenance; distinguish recent priming input from intentionally persistent running envelope/delay state.
+3. Judge finite output, timing, stereo ownership, gaps/level bursts and stale-source leakage. A new stage without valid pre-stage history needs an explicit bounded musical warmup/transition policy, not invented history or identical-PCM acceptance. Never treat raw-loop history as current upstream chain output. Do not blindly reset persistent DSP on all source/restart/Undo operations; retain accepted persistent-state contracts.
+4. Fix only demonstrated defects through shared native GUI/CLI/audio ownership, fixed prepare-time storage, bounded work and explicit history validity/epoch rules. No callback allocation/free/locks, unbounded warmup or parallel audio engine. Keep direct command, effects-bank restore and bridged full preset measurements distinct, with exact request/target/generation evidence. Retain finite assertions, phase tests and negative controls; no relaxed assertions/deleted failures.
+5. Run affected compressor/native processor/chain/full-preset/ownership tests Windows and native Linux. Add real connected GUI/CLI 64/128 acceptance for the changed route, serially with exclusive UI focus. Preserve before/after WAV+JSON; listening remains unverified unless performed. If no defect reproduces, report honestly and document remaining insertion limits; do not manufacture a fix.
+
+DELIVERY
+Update docs/FULL_PRESETS.md with actual findings/evidence/limits; archive/replace this handoff. Preserve unrelated owner dirty files and private voice.wav/research; stage only task-owned files. No blanket stage/reset/clean or recursive removal of junction-bearing worktrees. No wrappers/packages, push or release in this next task unless owner explicitly requests; the current owner's release instruction has already been fulfilled. Finish this slice before selecting another feature.

@@ -2787,3 +2787,142 @@ scope. Listening, physical devices, Linux GUI, hosts and broad presets/rates
 remain unverified. Software checks do not certify musical quality. Brand-new
 compressor insertion/history provenance remains follow-up work, not an
 established defect or completed acceptance. Active instructions: deepchat.txt.
+
+## D2b5.3 compressor recent-input provenance - 6 December 2026
+
+### Reproduced defects
+
+A focused native fixture records 8192 frames: 375 Hz for the first half and
+750 Hz for the second, so removing the compressor during 375 Hz and reinserting
+during 750 Hz makes stale history unambiguous. It runs through the production
+`Engine`/`LoopBank` at 48 kHz, 64 and 128 samples. Before the fix
+(`build/d2b53-before-probe.log`):
+
+- Present-but-disabled C then enable: quiet 0, primed from its real 375 Hz
+  history. This is the accepted path and was already correct.
+- Remove C while playing, wait beyond the 288-frame lookahead, reinsert enabled:
+  a **289-frame near-silence run** at the insertion (`rms` 0 for the first
+  lookahead), then an unprimed detector undershoot (0.0357 vs the 0.09 dry RMS).
+- Remove C during 375 Hz, wait into 750 Hz, reinsert disabled and enable at the
+  same sample: the first 240 rendered samples measured 0.132522 at 375 Hz and
+  0.006251 at 750 Hz, i.e. it published the pre-removal history. Enabling 64
+  samples later still measured 0.104322/0.033352, a stale/current mixture.
+- Brand-new C insertion (never present) and the coordinated effects-bank
+  insertion both reproduced the same 289-frame silence gap.
+
+`LoopBank` captured the pre-C ring only while C was in the chain, never
+invalidated it when C was removed, and on insertion called `prepare()` without
+priming. The effects bank additionally calls `setCompressor` before
+`setSignalChain`, so its prime was discarded by the insertion prepare.
+
+The new `chainHistoryProvenance` native test failed against the pre-fix core at
+exactly `reinsert-enabled leaves no lookahead silence gap`
+(`build/d2b53-before-connected-tests.log`, exit 1).
+
+### Fix
+
+- `setSignalChain` invalidates the recent pre-stage ring and any transition when
+  C leaves the chain. A later reinsertion can never publish pre-removal audio.
+- `beginCompressorLive` keeps the accepted exact `primeDelay` when at least one
+  full lookahead of current pre-stage input exists. Otherwise (new insertion, or
+  fewer samples than one lookahead since the stage became available) it starts a
+  bounded warmup: the current **dry chain signal** is passed for one lookahead
+  while the fixed delay fills; at the end the detector is primed from those
+  freshly captured current samples and the output crossfades to wet over the
+  existing 5 ms `fadeLength`. No invented history, no stale input, no callback
+  allocation/lock, and steady-state controls/latency are unchanged.
+- Stopped installs skip the warmup and keep their exact instantiation. Disable,
+  STOP, DEL, source restart, engine prepare and full panic cancel the warmup.
+- The shared command, effects-bank and full-preset paths all reach the same
+  `LoopBank` state; no parallel DSP or per-path divergence was added.
+
+### Native before/after
+
+Unity-transparent compressor settings (threshold -100, ratio 1, knee 0, gain 1,
+mix 1) so delay/provenance is visible in the PCM. Dry reference at the same
+position: RMS 0.089979, 750 Hz amplitude 0.126845, 375 Hz leakage 0.011143,
+natural step 0.012476 (`build/d2b53-after-probe.log`).
+
+| Scenario | Before | After |
+|---|---|---|
+| Remove C, reinsert enabled | quiet 289, rms0 0 | quiet 0, rms0 0.089979 |
+| Reinsert disabled + immediate enable | first 375/750 Hz 0.132522/0.006251 | 0.011143/0.126845 |
+| Reinsert disabled + enable 64 later | 0.104322/0.033352 | 0.011143/0.126845 |
+| First insertion (direct) | quiet 289 | quiet 0 |
+| First insertion (effects bank) | quiet 289 | quiet 0 |
+
+After values equal the dry reference at the same window; the settled tail is
+0.09 RMS and the maximum single-sample step is 0.012476, i.e. the source's own
+step. Real Voice (Lead) settings on the same removed/reinserted route render
+finite, gap-free, peak 0.823573 (below full scale) with a 0.080594 transition
+step, under the existing 0.6 direct-command bound.
+
+The retained `chainHistoryProvenance` test covers the accepted present-disabled
+prime, remove/reinsert enabled, reinsert-disabled immediate and short-delayed
+enable, first insertion (direct and effects bank), and the Voice settings route,
+at 64/128. It asserts finite output, no lookahead gap, current-program rather
+than stale tone content, settled level, bounded step and unchanged clip
+length/identity/history. The fixture reuses one production engine per block; an
+earlier many-engine form of the same scenarios produced a process-exit
+`0xC0000374` heap check in the long-lived suite (the isolated scenarios passed).
+The retained form passed the full suite three consecutive times.
+
+### Connected GUI/CLI acceptance
+
+New `tools/TestCompressorChainConnected.ps1` plus
+`tests/CompressorChainConnected.cjs`, run serially with exclusive host focus at
+48 kHz 64/128. It records a real loop through the editor, enables C and Q, then
+removes C (`QC` -> `Q`) and reinserts it while playing, once through the actual
+GUI FX-chain field (`Input.dispatchKeyEvent`/`Input.insertText`) and once through
+the real external `tools/aion.py chain` command using the host's owned CLI
+endpoint. The production rendered-output capture is analysed for a lookahead
+silence gap, the reinsertion step relative to the settled program, gross step,
+finite/nonzero PCM and unchanged clip length/identity/history.
+
+| Block / route | mute run | reinsertion step | settled step | gross step |
+|---|---:|---:|---:|---:|
+| 64 GUI | 1 | 0.033565 | 0.033565 | 0.033565 |
+| 64 CLI | 1 | 0.033565 | 0.033565 | 0.543063 (removal edit) |
+| 128 GUI | 1 | 0.079482 | 0.079482 | 0.079482 |
+| 128 CLI | 1 | 0.079490 | 0.079490 | 0.312628 (removal edit) |
+
+Both routes end at `QC` with C enabled, the same clip length/waveform identity
+and undo count. Evidence: `build/d2b53-chain-<block>-<gui|cli>.{wav,json}` and
+`build/d2b53-connected-final-<block>.log`. The larger gross steps occur in the
+separate **removal** edit, before the confirmed removal marker; the reinsertion
+window never exceeds the program's own settled step. Listening was not performed.
+
+### Verification
+
+- Windows Release: `aion_compressor_connected_tests` PASS, including the new
+  provenance cases at 64/128 (`build/d2b53-final-connected.log`), three
+  consecutive full-suite runs.
+- Windows Release: `aion_effects_restore_processor_tests` and
+  `aion_full_preset_processor_tests` PASS after relinking.
+- Linux native mirror (`build/linux-d2b5`, same source): rebuild and
+  `aion_compressor_connected_tests` PASS
+  (`build/d2b53-linux-compressor.log`). The Linux native effects-restore and
+  full-preset processor targets are not configured in the active Linux build;
+  the attempted native build did not progress past Ninja's glob re-check and was
+  interrupted. Those Linux processor results are not claimed.
+- The 252 finite priming-boundary cases, pure-kernel phase/stereo matrix,
+  direct/bank onset, MIDI/learn, STOP/DEL/panic, exact compressed PCM and
+  callback new/delete checks are unchanged and still pass.
+
+### Limits
+
+- The warmup crossfades the dry chain signal into a fixed-6 ms-delayed wet path.
+  For a sustained tone whose 6 ms offset is near a half-period relationship the
+  5 ms fade can partially cancel (a bounded transition dip); real multi-tone
+  content measured only the program's own step. This is a declared transition
+  policy, not a claim of inaudibility. Listening is required to judge it.
+- Removing C is still an instantaneous graph edit: the connected fixture
+  measured a removal-region step up to 0.54 on a 0.5 peak for one phase. It is
+  reported, not smoothed; removal smoothing is follow-up work.
+- Moving C within the chain while it remains present keeps the recent ring;
+  position-change provenance is not revalidated. Only removal/reinsertion and
+  first insertion are addressed.
+- The connected fixture's clip is stationary (two tones), so it verifies the
+  no-gap/continuity part of the fix; stale-content provenance is proven by the
+  native 375/750 Hz fixture. No Linux GUI, DAW/host, OS-picker, hardware,
+  broad-rate/preset or sanitizer acceptance is added; no packaging/release.

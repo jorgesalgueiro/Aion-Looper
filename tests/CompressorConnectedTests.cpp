@@ -437,11 +437,200 @@ static void compressorOnset(unsigned block){
  check(worstStartupRatio<=1.5,"live compressor enable startup peak stays near the settled wet level");
  std::cout<<"PASS compressor live-enable onset: real phase matrix, no post-window lookahead gap at 64/128\n";
 }
+// D2b5.3: recent-input history provenance across compressor chain removal and
+// reinsertion. A stage without a valid pre-stage history must not stay silent for
+// its lookahead and must never publish pre-removal (stale) audio. The accepted
+// present-but-disabled live-enable priming path is retained unchanged.
+static constexpr unsigned chainClipFrames=8192,chainBoundary=4096,chainLookahead=288;
+// Source: 375 Hz for the first half, 750 Hz for the second. Removing the
+// compressor during 375 Hz and reinserting during 750 Hz makes stale history
+// unambiguous in the rendered output.
+static float chainSource(std::uint64_t f){
+ const double t=static_cast<double>(f%chainClipFrames),freq=t<chainBoundary?375.0:750.0;
+ return static_cast<float>(.18*std::sin(2*3.141592653589793*freq*static_cast<double>(f)/48000.0));
+}
+static double chainTone(const std::vector<float>& x,unsigned n,double freq){
+ double cr=0,ci=0;for(unsigned i=0;i<n&&i<x.size();++i){const double ph=2*3.141592653589793*freq*i/48000.0;cr+=x[i]*std::cos(ph);ci+=x[i]*std::sin(ph);}
+ return n?2*std::sqrt(cr*cr+ci*ci)/n:0.0;
+}
+static void chainHistoryProvenance(unsigned block){
+ using namespace aion;
+ constexpr unsigned clipFrames=chainClipFrames,boundary=chainBoundary,lookahead=chainLookahead;
+ const CompressorValues unity{-100,1,0,.01f,.15f,1,1};
+ const CompressorValues voice{-18,3.5f,10,.008f,.12f,3.5f,1};
+ struct Window {
+  unsigned quiet=0;double first375=0,first750=0,rms0=0,rms1=0,rmsTail=0,peak=0,step=0;bool finite=true;
+ };
+ struct Fixture {
+  std::unique_ptr<Engine> e=std::make_unique<Engine>();
+  std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
+  std::uint64_t frame=0;std::vector<float> capL,capR;bool capture=false;unsigned block;
+  std::uint64_t waveform=0,undo=0;LoopState state=LoopState::empty;
+  Fixture(unsigned size):block(size){e->prepare(48000,65536);e->setMonitoring(false);}
+  // One engine per block: production prepare clears the previous scenario's clip,
+  // effects and history before the next recording. Keeping the engine count small
+  // keeps this long-running suite's process teardown identical to its original size.
+  void reset(const char* chain,std::uint32_t request){
+   e->prepare(48000,65536);frame=0;capL.clear();capR.clear();capture=false;waveform=undo=0;state=LoopState::empty;
+   check(e->enqueue({0,1}),"chain provenance master gain");
+   check(setChain(chain,request),"chain provenance initial chain");
+   recordAndPlay();
+  }
+  void render(unsigned n,bool input){
+   for(unsigned done=0;done<n;){
+    const unsigned b=std::min(n-done,block);
+    for(unsigned i=0;i<b;++i)inL[i]=inR[i]=input?chainSource(frame+i):0.0f;
+    watch=true;e->process(channels,2,static_cast<int>(b),{},true);watch=false;
+    if(capture)for(unsigned i=0;i<b;++i){capL.push_back(inL[i]);capR.push_back(inR[i]);}
+    frame+=b;done+=b;
+   }
+  }
+  std::uint32_t position(){return e->inspectAudioThread(0).track.position;}
+  void recordAndPlay(){
+   check(e->enqueueLoop({LoopAction::record,0,1,e->generation()}),"chain provenance record");
+   render(clipFrames,true);
+   check(e->enqueueLoop({LoopAction::finish,0,2,e->generation()}),"chain provenance finish");
+   render(block,false);
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::stopped&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   check(e->enqueueLoop({LoopAction::play,0,3,e->generation()}),"chain provenance play");
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   const auto t=e->inspectAudioThread(0).track;
+   check(t.state==LoopState::playing&&t.length==clipFrames,"chain provenance clip playing");
+   waveform=t.waveformId;undo=t.undoCount;state=t.state;
+  }
+  bool setChain(const char* order,std::uint32_t request){
+   LoopCommand c{LoopAction::signalChain,0,request,e->generation()};c.signalChain=normalizedSignalChain(order);c.chainCheckEpoch=false;
+   return e->enqueueLoop(c);
+  }
+  bool setCompressor(const CompressorValues& values,bool enabled,std::uint32_t request){
+   LoopCommand c{LoopAction::compressor,0,request,e->generation()};c.compressor={values,enabled,0};c.compressorMask=compressorAllParameters;c.compressorCheckEpoch=false;
+   return e->enqueueLoop(c);
+  }
+  void moveTo(std::uint32_t target){while(position()<target&&frame<48000ull*8)render(block,false);}
+  Window analyze()const{
+   Window w;const unsigned n=static_cast<unsigned>(capL.size());
+   bool quiet=true;
+   for(unsigned i=0;i<n;++i){
+    if(!std::isfinite(capL[i])||!std::isfinite(capR[i]))w.finite=false;
+    w.peak=std::max({w.peak,std::abs((double)capL[i]),std::abs((double)capR[i])});
+    if(quiet){if(std::max(std::abs((double)capL[i]),std::abs((double)capR[i]))<1e-4)++w.quiet;else quiet=false;}
+    if(i)w.step=std::max({w.step,std::abs((double)capL[i]-capL[i-1]),std::abs((double)capR[i]-capR[i-1])});
+   }
+   auto rms=[&](unsigned a,unsigned b){if(b>n)b=n;double s=0;for(unsigned i=a;i<b;++i)s+=(double)capL[i]*capL[i]+(double)capR[i]*capR[i];return b>a?std::sqrt(s/(2.0*(b-a))):0.0;};
+   w.rms0=rms(0,lookahead);w.rms1=rms(lookahead,2*lookahead);w.rmsTail=rms(n>960?n-960:0,n);
+   w.first375=chainTone(capL,std::min(n,240u),375.0);w.first750=chainTone(capL,std::min(n,240u),750.0);
+   return w;
+  }
+  void ownership(const char* label)const{
+   const auto t=e->inspectAudioThread(0).track;
+   check(t.state==LoopState::playing&&t.length==clipFrames&&t.waveformId==waveform&&t.undoCount==undo,label);
+  }
+ };
+ // Dry reference at the insertion position: the current 750 Hz program and its
+ // natural per-sample step. All provenance/no-gap checks are relative to it.
+ Window reference;
+ Fixture f(block);
+ {
+  f.reset("QC",1);f.moveTo(5200);f.capture=true;f.render(2048,false);f.capture=false;
+  reference=f.analyze();
+  check(reference.finite&&reference.quiet<=8&&reference.first750>.05&&reference.first375<.02,"chain provenance dry reference");
+ }
+ // Accepted path: C is present but disabled, so one full lookahead of current
+ // pre-stage input exists and must keep priming exactly (no new transition).
+ {
+  f.reset("QC",1);f.moveTo(1500);f.capture=true;
+  check(f.setCompressor(unity,true,10),"present-disabled live enable");const auto w=[&]{f.render(2048,false);f.capture=false;return f.analyze();}();
+  check(w.finite&&w.quiet<=8&&w.peak>.02,"present-disabled live enable keeps accepted priming");
+  check(w.first375>.05,"present-disabled live enable is primed from its real 375 Hz history");
+  f.ownership("present-disabled enable leaves source ownership unchanged");
+ }
+ // Removed while playing, wait beyond the lookahead, reinsert enabled: the new
+ // stage has no valid history. It must pass dry for one lookahead (no gap) and
+ // settle at the current program, never pre-removal content.
+ auto removedThenInserted=[&](Fixture& f,bool insertEnabled,bool delayedEnable,bool bank){
+  f.reset("QC",1);f.moveTo(1200);
+  check(f.setCompressor(unity,true,10),"warm compressor before removal");f.render(2048,false);
+  f.moveTo(3800);check(f.setChain("Q",11),"remove compressor while playing");f.render(1024,false);
+  f.moveTo(5200);f.capture=true;
+  if(bank){
+   std::array<EqSettings,LoopBank::trackCount> eq{};std::array<CompressorSettings,LoopBank::trackCount> comp{};std::array<SignalChain,LoopBank::trackCount> chains{};
+   for(unsigned i=0;i<LoopBank::trackCount;++i)chains[i]=normalizedSignalChain("Q");
+   chains[0]=normalizedSignalChain("QC");comp[0]={unity,insertEnabled,0};
+   check(f.e->enqueueEffectsBank(eq,comp,chains,100),"effects bank inserts compressor while playing");
+  }else{
+   check(f.setChain("QC",12),"reinsert compressor while playing");
+   if(!insertEnabled)check(f.setCompressor(unity,false,13),"reinserted compressor disabled");
+  }
+  if(!bank&&!insertEnabled){if(delayedEnable)f.render(block,false);check(f.setCompressor(unity,true,14),"enable after reinsertion");}
+  const auto pos=f.position();check(pos>=5200&&pos<boundary+clipFrames/2,"reinsertion happens in the 750 Hz program");
+  f.render(2048,false);f.capture=false;const auto w=f.analyze();
+  f.ownership("compressor reinsertion leaves source ownership unchanged");
+  return w;
+ };
+ {
+  const auto w=removedThenInserted(f,true,false,false);
+  check(w.finite&&w.quiet<=8,"reinsert-enabled leaves no lookahead silence gap");
+  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"reinsert-enabled publishes current 750 Hz program, never stale 375 Hz history");
+  check(w.rmsTail>=.9*reference.rmsTail&&w.rmsTail<=1.1*reference.rmsTail,"reinsert-enabled settles at the dry/steady program level");
+  check(w.step<=reference.step*1.5+1e-6,"reinsert-enabled adds no discontinuity beyond the source's own step");
+ }
+ {
+  const auto w=removedThenInserted(f,false,false,false);
+  check(w.finite&&w.quiet<=8,"reinsert-disabled immediate enable leaves no gap");
+  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"immediate enable cannot prime from pre-removal history");
+  check(w.step<=reference.step*1.5+1e-6,"immediate enable transition step stays bounded");
+ }
+ {
+  const auto w=removedThenInserted(f,false,true,false);
+  check(w.finite&&w.quiet<=8,"short-delayed enable leaves no gap");
+  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"short-delayed enable cannot mix stale history");
+ }
+ {
+  const auto w=removedThenInserted(f,true,false,true);
+  check(w.finite&&w.quiet<=8,"effects-bank insertion leaves no lookahead gap");
+  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"effects-bank insertion publishes current program, never stale history");
+  check(w.rmsTail>=.9*reference.rmsTail&&w.rmsTail<=1.1*reference.rmsTail,"effects-bank insertion settles at the program level");
+ }
+ // Brand-new insertion (C never present): same bounded warmup, direct command and
+ // through the coordinated effects bank.
+ for(bool bank:{false,true}){
+  f.reset("Q",1);f.moveTo(1200);
+  check(f.setCompressor(unity,true,20),"enable compressor while absent");f.render(1024,false);
+  f.moveTo(5200);f.capture=true;
+  if(bank){
+   std::array<EqSettings,LoopBank::trackCount> eq{};std::array<CompressorSettings,LoopBank::trackCount> comp{};std::array<SignalChain,LoopBank::trackCount> chains{};
+   for(unsigned i=0;i<LoopBank::trackCount;++i)chains[i]=normalizedSignalChain("Q");
+   chains[0]=normalizedSignalChain("QC");comp[0]={unity,true,0};
+   check(f.e->enqueueEffectsBank(eq,comp,chains,200),"effects bank first insertion");
+  }else check(f.setChain("QC",21),"direct first insertion");
+  f.render(2048,false);f.capture=false;const auto w=f.analyze();
+  f.ownership("first insertion leaves source ownership unchanged");
+  check(w.finite&&w.quiet<=8,bank?"effects-bank first insertion leaves no gap":"direct first insertion leaves no gap");
+  check(w.first750>=.9*reference.first750&&w.first375<=1.25*reference.first375,"first insertion uses the current program only");
+  check(w.rmsTail>=.9*reference.rmsTail&&w.rmsTail<=1.1*reference.rmsTail,"first insertion settles at the program level");
+ }
+ // Real Voice (Lead) settings on the same removed/reinserted route: the bounded
+ // warmup must stay finite, audible and within the accepted direct-command step.
+ {
+  f.reset("QC",1);f.moveTo(1200);
+  check(f.setCompressor(voice,true,30),"voice compressor warmup");f.render(2048,false);
+  f.moveTo(3800);check(f.setChain("Q",31),"voice compressor removal");f.render(1024,false);
+  f.moveTo(5200);f.capture=true;check(f.setChain("QC",32),"voice compressor reinsertion");f.render(2048,false);f.capture=false;
+  const auto w=f.analyze();f.ownership("voice reinsertion leaves source ownership unchanged");
+  check(w.finite&&w.quiet<=8&&w.peak<=1.0,"voice reinsertion is finite, gap-free and below full scale");
+  check(w.rmsTail>.01,"voice reinsertion reaches a nonzero wet level");
+  check(w.step<=0.6,"voice reinsertion transition step stays bounded");
+ }
+ std::cout<<"PASS compressor chain history provenance "<<block
+          <<": present-disabled prime, remove/reinsert, immediate/short enable, first insertion and effects bank\n";
+}
 int main(){
  using namespace aion;
+
  primingDomain();
  primingPhaseMatrix();
  for(unsigned block:{64u,128u}){compressorOnset(block);liveEffectsBank(block);}
+ for(unsigned block:{64u,128u})chainHistoryProvenance(block);
  for(unsigned block:{64u,128u})for(auto action:{LoopAction::overdub,LoopAction::substitute,LoopAction::multiply,LoopAction::stop})liveStateControls(block,action);
  for(unsigned block:{64u,128u}){for(unsigned p=0;p<7;++p)midiCompressorControls(block,p);persistentChain(block);}
  for(unsigned block:{64u,128u}){

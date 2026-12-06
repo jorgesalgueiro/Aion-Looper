@@ -318,8 +318,7 @@ bool LoopBank::clearMergedSource(std::uint32_t id,double serial) noexcept {
     ++source.clearEpoch;clear(source);return true;
 }
 void LoopBank::restartSource(Track& track,bool preparedQueue) noexcept {
-    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentCount=0;
-    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentWrite=0;
+    resetCompressorHistory(static_cast<unsigned>(&track-tracks.data()));
     if(hasPlaybackSource(track))++track.sourceRevision;
     // Activating an already constructed source at its grid must not cancel a
     // Start replacement scheduled while that source was still inaudible.
@@ -423,8 +422,7 @@ void LoopBank::stop(Track& track) noexcept {
     clearRetained(track);
     // STOP keeps its intentional output tail, but a later live enable must not
     // prime from obsolete pre-stop input.
-    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentCount=0;
-    (*compressors)[static_cast<unsigned>(&track-tracks.data())].recentWrite=0;
+    resetCompressorHistory(static_cast<unsigned>(&track-tracks.data()));
     if(hasPlaybackSource(track))++track.sourceRevision;
     track.info.mergeSerial=0;
     if(track.info.state==LoopState::finalizing&&job.merge&&job.track==static_cast<std::uint32_t>(&track-tracks.data()))job.mergeNotify=false;
@@ -1131,10 +1129,21 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     if(id>=trackCount||!validSignalChain(settings,afxLetterMaskValue())||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;
     cancelEffectsRestore(id);
     auto& t=tracks[id];const auto previous=t.info.signalChain;
+    const bool hadCompressor=previous.contains('C'),hasCompressor=settings.contains('C');
+    // A removed compressor has no current pre-stage signal any more. Its captured
+    // history belongs to a graph that no longer exists; a later reinsertion must
+    // not publish that stale audio as the new stage's lookahead.
+    if(hadCompressor&&!hasCompressor)resetCompressorHistory(id);
     // Reorder retains included filters. Reinserting an omitted effect starts a
     // new instance with current controls, like the original rebuilt graph.
     if(settings.contains('Q')&&!previous.contains('Q')&&t.info.equalizer.enabled){auto& eq=(*equalizers)[id];(void)eq.filter.prepare(rate,t.info.equalizer.values,frame);eq.prepared=true;}
-    if(settings.contains('C')&&!previous.contains('C')&&t.info.compressor.enabled){auto& comp=(*compressors)[id];(void)comp.filter.prepare(rate,t.info.compressor.values,frame);comp.prepared=true;}
+    if(hasCompressor&&!hadCompressor&&t.info.compressor.enabled){
+        auto& comp=(*compressors)[id];(void)comp.filter.prepare(rate,t.info.compressor.values,frame);comp.prepared=true;
+        // Stopped installs keep their exact instantiation; only an audible stage
+        // needs the bounded live warmup instead of an unprimed lookahead gap.
+        const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
+        if(active)beginCompressorLive(id);else comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+    }
     if(settings.contains('A')&&!previous.contains('A')&&t.info.arp.enabled){if(auto* graph=arpStorage->graph(id))(void)graph->reset(t.info.arp.seed,frame);}
     if(settings.contains('D')&&!previous.contains('D'))resetDelay(id,true);
     if(settings.contains('B')&&!previous.contains('B'))resetReverb(id);
@@ -1153,12 +1162,39 @@ bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings
     if(!comp.prepared||(!t.info.compressor.enabled&&settings.enabled)){
         (void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;
         // A live enable keeps lookahead continuity; stopped installs stay exact.
-        if(active&&comp.recentCount)
-            comp.filter.primeDelay(comp.recent[0].data(),comp.recent[1].data(),comp.recentWrite,comp.recentCount);
+        // With a full lookahead of current pre-stage input this primes exactly;
+        // otherwise the bounded dry/wet warmup starts instead of a silent gap.
+        if(active)beginCompressorLive(id);
+        else comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
     }else if(settings.enabled){
         for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
+    }else{
+        // A disabled stage is plain dry; never resume a transition it did not keep.
+        comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
     }
     t.info.compressor=settings;t.info.compressorRequest=request;++fxSerials[id];return true;
+}
+void LoopBank::resetCompressorHistory(unsigned id) noexcept {
+    auto& comp=(*compressors)[id];
+    comp.recentWrite=comp.recentCount=0;
+    comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+}
+void LoopBank::beginCompressorLive(unsigned id) noexcept {
+    auto& comp=(*compressors)[id];
+    if(!comp.prepared)return;
+    const unsigned latency=comp.filter.latencyFrames();
+    if(latency&&comp.recentCount>=latency){
+        // A complete current lookahead exists: preserve the accepted exact priming.
+        comp.filter.primeDelay(comp.recent[0].data(),comp.recent[1].data(),comp.recentWrite,comp.recentCount);
+        comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
+        return;
+    }
+    // No valid pre-stage history (new insertion, or fewer samples than one
+    // lookahead since it became available). Pass the current dry chain signal
+    // while the fixed delay fills, then prime the detector from THOSE current
+    // samples and crossfade to wet. Bounded and never fed by pre-removal audio.
+    comp.warmupHold=latency;
+    comp.warmupFade=comp.warmupFadeTotal=0;
 }
 Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noexcept {
     auto& comp=(*compressors)[id];const auto& settings=tracks[id].info.compressor;
@@ -1168,9 +1204,27 @@ Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noex
     comp.recentWrite=(comp.recentWrite+1)&1023u;if(comp.recentCount<1024u)++comp.recentCount;
     if(settings.enabled){
         if(!comp.prepared){(void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;}
+        const Stereo dry=input;
         comp.filter.process(&input.left,&input.right,2,&input.left,&input.right,1);
+        if(comp.warmupHold){
+            // One lookahead of dry continuity lets the new stage fill its delay
+            // with the actual current chain input.
+            if(--comp.warmupHold==0){
+                const unsigned latency=comp.filter.latencyFrames();
+                if(latency&&comp.recentCount<latency){comp.warmupHold=1;}
+                else{
+                    if(latency)comp.filter.primeDelay(comp.recent[0].data(),comp.recent[1].data(),comp.recentWrite,comp.recentCount);
+                    comp.warmupFadeTotal=std::max(1u,fadeLength);comp.warmupFade=comp.warmupFadeTotal;
+                }
+            }
+            input=dry;
+        }else if(comp.warmupFade){
+            const float progress=1.f-static_cast<float>(comp.warmupFade-1)/static_cast<float>(comp.warmupFadeTotal);
+            input={dry.left+(input.left-dry.left)*progress,dry.right+(input.right-dry.right)*progress};
+            if(!--comp.warmupFade)comp.warmupFadeTotal=0;
+        }
         if(!sourceActive)input={}; // Preserve the existing STOP/output ownership gate.
-    }
+    }else comp.warmupHold=comp.warmupFade=comp.warmupFadeTotal=0;
     return input;
 }
 bool LoopBank::setEqualizer(std::uint32_t id,const EqSettings& settings,std::uint32_t mask,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
