@@ -107,14 +107,28 @@ void Compressor::reset(std::uint64_t firstFrame) noexcept {
     transitionActive=false;transitionDirection=1;transitionTotal=defaultTransitionTotal;transitionStep=transitionTotal;
     if(prepared)configure(target);
 }
+void Compressor::normalizeTransition() noexcept {
+    if(!transitionTotal){transitionActive=false;transitionDirection=0;transitionStep=0;return;}
+    if(transitionStep>transitionTotal)transitionStep=transitionTotal;
+    if(transitionDirection>0)transitionActive=transitionStep<transitionTotal;
+    else if(transitionDirection<0)transitionActive=transitionStep>0;
+    else transitionActive=false;
+    // An inactive transition sits exactly on the endpoint it reached, so a later
+    // reversal starts from a real position instead of an out-of-range step.
+    if(!transitionActive){
+        if(transitionDirection>0)transitionStep=transitionTotal;
+        else if(transitionDirection<0)transitionStep=0;
+    }
+}
 void Compressor::beginTransitionIn(unsigned totalFrames) noexcept {
     if(!prepared||!defaultTransitionTotal)return;
     const unsigned total=totalFrames?totalFrames:defaultTransitionTotal;
     if(transitionActive&&transitionDirection>0)return;
     if(transitionActive){
-        transitionDirection=1;
+        transitionDirection=1; // reverse an in-flight removal
         if(totalFrames&&totalFrames!=transitionTotal)retargetTransition(1,totalFrames);
-        return; // reverse an in-flight removal
+        else normalizeTransition(); // zero-distance reversal at the steady endpoint
+        return;
     }
     // A fresh insertion has no valid pre-stage history. Start the detector at the
     // no-attenuation state instead of the zeroed state: the wet path is unity at
@@ -124,19 +138,21 @@ void Compressor::beginTransitionIn(unsigned totalFrames) noexcept {
     transitionTotal=total;
     detectorAverage=1;compressorGain=1;meteringGain=1;maxAttackDiff=-1;
     transitionStep=0;transitionDirection=1;transitionActive=true;
+    normalizeTransition();
 }
 void Compressor::beginTransitionOut(unsigned totalFrames) noexcept {
     if(!prepared||!defaultTransitionTotal)return;
     const unsigned total=totalFrames?totalFrames:defaultTransitionTotal;
     if(transitionActive&&transitionDirection<0)return;
     if(transitionActive){
-        transitionDirection=-1;
+        transitionDirection=-1; // reverse an in-flight insertion
         if(totalFrames&&totalFrames!=transitionTotal)retargetTransition(-1,totalFrames);
-        transitionActive=transitionStep>0;
-        return; // reverse an in-flight insertion
+        else normalizeTransition(); // zero-distance reversal at the dry endpoint
+        return;
     }
     transitionTotal=total;
     transitionStep=transitionTotal;transitionDirection=-1;transitionActive=true;
+    normalizeTransition();
 }
 void Compressor::retargetTransition(int direction,unsigned totalFrames) noexcept {
     if(!prepared||!totalFrames)return;
@@ -145,7 +161,7 @@ void Compressor::retargetTransition(int direction,unsigned totalFrames) noexcept
     unsigned step=static_cast<unsigned>(q*double(totalFrames)+0.5);
     if(step>totalFrames)step=totalFrames;
     transitionStep=step;transitionDirection=direction;
-    transitionActive=direction>0?step<totalFrames:step>0;
+    normalizeTransition();
 }
 void Compressor::cancelTransition() noexcept {
     // Cancelling does not move the normal process to zero latency: the steady
@@ -360,8 +376,15 @@ void Compressor::process(const float* left,const float* right,unsigned channels,
         if(transitionActive){
             // Integer progress keeps the audio endpoint identical to its receipt,
             // including low rates, partial reversals and zero-length replacements.
-            if(transitionDirection>0){if(++transitionStep==transitionTotal)transitionActive=false;}
-            else{if(--transitionStep==0)transitionActive=false;}
+            // Steps are clamped to the valid interval so a corrupt caller-injected
+            // state can never underflow `remaining` or report progress above one.
+            if(transitionDirection>0){
+                if(transitionStep+1>=transitionTotal){transitionStep=transitionTotal;transitionActive=false;}
+                else ++transitionStep;
+            }else if(transitionDirection<0){
+                if(transitionStep<=1){transitionStep=0;transitionActive=false;}
+                else --transitionStep;
+            }else transitionActive=false;
         }
         if(!(frame%32)){detectorAverage=flush(detectorAverage);compressorGain=flush(compressorGain);}
     }

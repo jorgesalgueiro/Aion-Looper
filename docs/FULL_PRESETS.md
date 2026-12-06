@@ -3605,3 +3605,225 @@ continuous-envelope acceptance rather than silently changing it.
 - Broader rates/presets, partial-mix quality, Linux GUI/hosts/devices, wrappers,
   physical devices and whole-app sanitizers remain outside this slice; the
   historical 0xC0000374 remains unexplained.
+
+## Codex independent D2b5.10 audit - 6 December 2026
+
+Audited `4acbaa4` / handoff corrections through `4e4e579`. **D2b5.9 is not
+accepted complete.** No production source was changed by this audit. Three
+blocking gaps were independently reproduced against matching Windows/Linux
+native cores at48k64/128:
+
+1. **Already-disabled commands start audible wet processing.** From a playing,
+   disabled C, another explicit off command or a parameter edit that leaves
+   enabled=false enters the manualOut branch in setCompressor. Independent dry
+   twins match exactly before the command and have identical source positions;
+   afterward worst rendered difference is **0.280949** for both commands and
+   both block sizes. This is a disabled-state audio/ownership defect, not an
+   original-browser PCM mismatch. The same setter is used by continuous MIDI
+   compressor controls; disabled MIDI edits need dedicated production coverage.
+2. **Absent-C off strands a tail, then reinsertion leaks wet audio while off.**
+   Remove C while it is disabled, send off, advance48000 frames: receipt remains
+   active with remaining480. The absent chain never services that tail. Reinserting
+   still-disabled C renders an unintended wet burst (dry difference **0.287186**).
+   Public external tools/aion.py reproductions also fail at64/128: own request9,
+   enabled=false, chainQ, active remaining480 after65856/62976 audio frames.
+3. **Zero-progress out-to-in reversal underflows.** Kernel beginTransitionOut(480)
+   followed by beginTransitionIn(480) before processing leaves active=true at
+   position1/remaining0. One sample produces remaining4294967295 and position
+   1.00208. The production Engine also reproduces this by queuing chainQ thenQC
+   before a callback: after64/128 samples remaining4294967232/4294967168,
+   total0, nominal24000, still active. The beginTransitionIn refactor omitted
+   terminal normalization at the upper endpoint. Progress can leave [0,total],
+   violating bounded transition/work assumptions; do not treat this as telemetry
+   rounding or merely a kernel-only test artifact.
+
+Reproducer `build/d2b510-disabled-probe.cpp` uses actual Engine/LoopBank with
+aligned real recorded sources; the latest Linux run explicitly verifies zero
+pre-command dry error. Logs: `build/d2b510-windows-disabled.log` and
+`build/d2b510-disabled-probe.log` (also native mirror). The targeted diagnostic
+signals failure. Minimal kernel source/log: `build/d2b510-zero-reverse.cpp` /
+`build/d2b510-zero-reverse.log`. Public CLI driver is
+`build/d2b510-disabled-live.{cjs,ps1}`; evidence:
+`build/d2b510-public-absent-{64,128}.json`, logs
+`build/d2b510-public-64.log` / `build/d2b510-public-128-retry.log`.
+
+### Evidence and coverage assessment
+
+- Windows affected targets rebuilt. Full-preset/effects-restore Processor
+  64/128 **4/4 PASS**,146.65s (`build/d2b510-windows-processor.log`). Those checks
+  do not cover the three failures above. Linux core rebuilt/no source differences
+  in the reviewed LoopBank/Compressor implementation; native targeted failures
+  independently verified. Whole Linux processor/compressor suites were not rerun
+  in this audit; earlier D2b5.9 results remain DeepSeek-reported.
+- Existing connected live run passes structural GUI/CLI windows, GUI disable
+  during removal, and the64 GUI manual toggle audio windows (off step0.048314,
+  on0.033116). It then **FAILS capture truncation** in the64 CLI manual capture;
+  the whole64/128 gate is not independently passed. Log
+  `build/d2b510-connected.log`; exact failed capture copied to
+  `build/d2b510-truncated-64.{json,bin}`. Do not remove the truncation assertion,
+  raise product bounds or count earlier partial windows as a full pass.
+- A backup made during that run preserved three original DeepSeek manual
+  WAV/JSON pairs in `build/d2b59-deepseek-evidence/`. The64 GUI pair there is the
+  audit rerun, already overwritten before backup; its original waveform cannot
+  be reverified from that path. Original metrics remain in DeepSeek's
+  `build/d2b59-connected64b.log`. This evidence-handling limitation is explicit.
+- The retained pre-fix440Hz log demonstrates large discontinuities, but no old
+  source checkout was rerun here. Do not describe that baseline as a fresh
+  independent reproduction. No listening was performed; a480-frame single-tap
+  motion still changes read rate substantially, beyond what a step/RMS metric
+  alone can judge.
+- Source tracing found compressorImmediate only in the internal LoopCommand,
+  Engine dispatch and two explicit test callers. ProcessorCompressor builds
+  ordinary commands with the default false; no GUI/CLI/state mapping selects it.
+  It is not demonstrated to be a wire bypass. However liveStateControls and
+  persistentChain now explicitly select the diagnostic immediate path. Their
+  retained kernel/bank PCM evidence must be named as such; they no longer prove
+  the default manual production route in OD/SUB/MULT/scheduled STOP. Add real
+  default-path coverage and retain the component oracles honestly.
+- Four prior Codex task fixtures remain untracked despite the handoff's
+  preserved-work checkpoint claim: tests/FullPresetInsertion.cjs,
+  FullPresetLifecycle.cjs and tools/TestFullPresetInsertion.ps1,
+  TestFullPresetLifecycle.ps1. Include needed fixtures in the eventual scoped
+  checkpoint; a git archive of4acbaa4 cannot reproduce those linked gates alone.
+
+Next assignment D2b5.11 repairs disabled intent, actual tail ownership and all
+zero-distance transition endpoints before file-defined AFX migration. Preserve
+D2b5.6 exact timing/receipt and D2b5.8 STOP/DEL fade behavior. Listening, devices,
+Linux GUI, wrappers, broad rates/presets and whole-app sanitizer acceptance remain
+unverified. No commit/push/release/package was performed in this audit.
+
+## D2b5.11 disabled compressor intent, tail ownership and zero-distance endpoints - 6 December 2026
+
+Continued from `4e4e579` plus the uncommitted D2b5.6-D2b5.10 tree and this repair.
+No commit, push, release or package. The D2b5.6 exact receipt clock, D2b5.8
+post-effect STOP/DEL 5 ms fade and the D2b5.9 manual dezipper are retained.
+
+Reproductions promoted before the repair. The retained Codex audit logs show the
+pre-fix behavior; rebuilding the same probe against the pre-fix tree in this
+session printed identical values and exited 2 (that pre-fix transcript copy was
+not separately archived), then the same probe was rebuilt after the repair:
+1. Repeated off / disabled parameter edit with C present: both 64/128 dry twins
+   aligned exactly before the command, then the disabled engine invented a 10 ms
+   wet tail (dry error 0.280949). `build/d2b510-windows-disabled.log`.
+2. C absent + disabled + off: the omitted chain never serviced the dezipper, so
+   after 48000 frames the receipt stayed active with remaining 480; reinserting C
+   while still disabled rendered wet audio (dry error 0.287186). Public CLI
+   evidence `build/d2b510-public-{64,128}.json`.
+3. Zero-progress out->in reversal at the steady endpoint: remaining 0 while
+   active, then 4294967232/4294967168 and progress 1.00208 after one sample;
+   the Engine same-frame remove/reinsert batch reproduced it.
+   `build/d2b510-zero-reverse.{cpp,log}`.
+
+Repair:
+- `Compressor` has one endpoint normalizer shared by begin/retarget/reverse: a
+  transition is active only while a positive distance remains, its step parks on
+  the endpoint it reached, progress is clamped to [0,1] and the per-sample
+  increment clamps instead of relying on an exact equality.
+- `LoopBank` now has an explicit wet-owner predicate. A disable dezipper starts
+  only for a stage that actually ticks (enabled with C present, a live removal
+  tail, or a live manual tail). Repeated off or a parameter edit while the effect
+  is already off updates stored intent and the request only; it cannot invent,
+  extend or take over a tail. A repeated disable during a live manual tail keeps
+  its original length, start and owner receipt. Removing C during a manual tail
+  hands the tail to the retained-position service; reinserting C while disabled
+  hands it back to `tickCompressor`, so no stage is serviced twice and none is
+  stranded.
+- `compressorImmediate` remains the internal test-only bank/kernel oracle; no
+  GUI/CLI/state producer selects it. Its existing kernel/immediate fixtures are
+  retained and labelled, and the default smooth path in OD/SUB/MULT and with a
+  scheduled STOP is now covered by `productionManualStates`.
+
+Native regressions (`tests/CompressorConnectedTests.cpp`), 64/128:
+- `disabledCompressorIntent`: exact dry twins (error 0) for repeat off and a
+  masked edit, stored value/request identity, fresh enable = one 480-sample
+  dezipper, a second disable = one 480-sample tail then exact dry, and a repeated
+  disable during the live tail keeps request/start/end and finishes at the
+  original end. A preassigned continuous C CC (the path a learned binding uses) updates stored intent with
+  C present and absent while owning no transition and staying exact dry.
+- `absentChainDisabledIntent`: 48000-frame advancement with C absent leaves no
+  active/remaining transition; reinserting C while disabled is exact dry; the
+  enabled -> disabled -> omit route repeats dry; intent/chain preserved.
+- `zeroDistanceReversal`: the Engine same-frame out->in records an empty terminal
+  insertion (total 0, endFrame == startFrame, remaining 0) with the cancelled
+  removal at its start; a same-frame insertion->removal cancels at zero progress;
+  chain/clip/history are preserved. The kernel clock test now checks both
+  endpoints, retarget and mid-flight reversals at five rates and 1/64/128 chunks,
+  and asserts remaining <= total and progress in [0,1].
+- `productionManualStates`: the default smooth toggle in OD/SUB/MULT settles
+  exactly dry after a 480-sample tail (boundary step 0, dry error 0, nominal 480;
+  playback is genuinely wet before the toggle) and an armed scheduled STOP keeps
+  playing to the deadline, stops, and never revives wet PCM.
+
+Native results: `build/d2b511-native-connected.log` PASS at both sizes. The
+retained Codex probe rebuilt against the fix exits 0 with dry error 0 and no
+stranded/underflowed transition (`build/d2b511-fixed-probe.log`).
+
+Connected public GUI/CLI (real editor and external `tools/aion.py` host) 64/128:
+`build/d2b511-connected64-128.log` PASS. The manual route now captures disable
+and enable in separate bounded windows, which fixes the 64 CLI capture
+truncation without relaxing the truncation assertion or any audio threshold. A
+new disabled-intent route disables C, repeats off (CLI) / edits the threshold
+slider (GUI), omits C, repeats off with C absent, then reinserts C while disabled:
+the completed disable receipt (request 19 GUI / 24 CLI at 64) is never replaced,
+`remaining` stays 0 and `active` false, intent changes -16 -> -50 (GUI) and
+-50 -> -26 (CLI), settled levels 0.07552/0.07553 and absent-C levels
+0.07558/0.07558 match dry 0.07558. Evidence
+`build/d2b511-disabled-{64,128}-{gui,cli}.{json,wav}` and
+`build/d2b59-manual-{64,128}-{gui,cli}-{disable,enable}.wav`.
+
+Windows processor gates: 13/13 ctest PASS in 406.78 s
+(`build/d2b511-windows-processor.log`): full-preset owner, kernel, scalar,
+original JS oracle, connected compressor, full-preset processor 64/128, joint
+effects 64/128, effects restore 64/128 and compressor processor 64/128. The
+final connected binary (with the learned-CC regression) was rerun separately:
+PASS, 236.31 s (`build/d2b511-windows-connected-ctest.log`).
+
+Linux mirror: `build/linux-d2b5` rebuilt after syncing the identical task sources
+(`build/d2b511-linux-build.log`). Compressor kernel, connected compressor,
+effects restore (64/128) and full-preset processor (64/128) PASS
+(`build/d2b511-linux-*.log`). The connected binary was rebuilt and rerun after the
+final test edit (`build/d2b511-linux-rebuild-connected.log`,
+`build/d2b511-linux-compressor-connected.log`). Linux GUI, devices, wrappers and
+whole-app sanitizers remain unverified.
+
+Limits: listening/device validation was not performed. The 10 ms dezipper remains
+a fast single-tap ramp whose read-rate motion is not fully characterised by
+step/RMS metrics; partial-mix/fast-ramp musical quality, broad rates/presets,
+physical input, DAW/host workflows, macOS/iOS and the historical 0xC0000374
+whole-app sanitizer failure remain open. Connected WAV evidence is written but
+not auditioned.
+
+
+## Codex independent D2b5.11 audit - 6 December 2026
+
+Audited the pending repair on source checkpoint `4e4e579`. The retained original
+Engine probe now passes at 64/128: disabled repeat-off/edit and disabled
+reinsertion produce exact dry PCM; absent C has no active or remaining tail;
+same-frame removal/reinsertion records a terminal empty insertion without
+counter underflow (`build/codex-d2b511-probe.log`).
+
+Regression sensitivity was independently established using isolated executables,
+linking each old implementation from `4e4e579` against the current remaining core.
+The wet-owner, absent-chain and endpoint tests each exit 1 for their intended
+assertion: dry error 0.280949, stranded absent-C transition and invalid empty
+insertion respectively (`build/codex-d2b511-sensitive-{wet,absent,endpoint}.log`).
+The production sources were never reverted for these negative controls.
+
+Added `disabledTailOwnership` to the retained native connected suite. It issues
+masked disabled edits and moves C out of and back into the chain during one
+480-sample manual disable tail, with arbitrary 37/11/83/17/333-sample segments.
+Every rendered stereo sample matches the unchanged-tail twin exactly, the stored
+threshold remains -24, and completion keeps the original sample deadline at
+64/128 (`build/codex-d2b511-ownership.log`). No additional product defect was
+reproduced in this ownership permutation.
+
+Independent actual WebView2 GUI and external CLI runs pass at 64/128
+(`build/codex-d2b511-ui.log`). Separate disable/enable capture windows keep the
+truncation assertion and negative controls intact. Repeated disabled commands,
+slider edits, C omission/reinsertion retain the completed audio receipt and no
+remaining wet transition. These live level checks supplement the exact native
+sample comparisons; they do not establish listening or physical-device quality.
+Earlier DeepSeek evidence was copied to `build/codex-d2b511-previous-evidence`
+before this run wrote fresh captures. Musical quality, Linux desktop interaction,
+physical devices and the historical whole-application heap failure remain
+separate unverified work.

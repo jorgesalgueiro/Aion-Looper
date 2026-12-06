@@ -466,13 +466,15 @@ let socket;
     }
     // Selected actual GUI/CLI manual C checkbox: settled enable and disable use the
     // short dezipper, with their own compressor request receipts and a bounded
-    // boundary/envelope relative to the settled dry and wet levels.
+    // boundary/envelope relative to the settled dry and wet levels. D2b5.11: each
+    // measured window is captured separately, so slow CLI transport cannot overrun
+    // the bounded 8 s capture capacity; each window keeps its own request identity.
     const routeManual = async (kind, label, dryRms) => {
         const before = await snapshot();
         assert.equal(before.tracks[0].state, 'playing', label + ': source playing');
         assert.equal(before.tracks[0].compressor.enabled, true, label + ': compressor enabled');
         assert.equal(before.tracks[0].signalChain, 'QC', label + ': starting chain');
-        const request = await startCapture(label);
+        const offRequest = await startCapture(label + ' disable');
         await wait(300);
         if (kind === 'gui') {
             await waitSelector('#native-compressor-enabled', label + ': compressor enable');
@@ -485,6 +487,7 @@ let socket;
         }
         await until(s => s.tracks[0].compressor.enabled === false, label + ': compressor disabled');
         await wait(900);
+        const offCapture = await stopCapture(label + ' disable', offRequest);
         const offState = await snapshot();
         const offReceipt = offState.tracks[0].compressorTransitions?.[0];
         assert(offReceipt, label + ': manual disable receipt');
@@ -494,6 +497,12 @@ let socket;
         assert.equal(offReceipt.completed, true, label + ': manual disable completes');
         assert.equal(offReceipt.active, false, label + ': manual disable inactive');
         assert.equal(offReceipt.endFrame, offReceipt.startFrame + offReceipt.total, label + ': manual disable end');
+        const offRec = { ...offReceipt, captureSerial: offRequest.serial, captureGeneration: offRequest.generation, generation: offState.generation };
+        const offWindow = analyzeWindow(label + ' disable', offCapture, offRec);
+        assert(Math.abs(offWindow.metrics.after - dryRms) <= 0.25 * Math.max(dryRms, 1e-9),
+            label + ': manual disable settles at the dry level ' + offWindow.metrics.after + ' vs ' + dryRms);
+        const onRequest = await startCapture(label + ' enable');
+        await wait(100);
         if (kind === 'gui') {
             await waitSelector('#native-compressor-enabled', label + ': compressor re-enable');
             await click('#native-compressor-enabled');
@@ -502,8 +511,8 @@ let socket;
             assert.equal(on.ok, true, label + ': CLI re-enables C ' + JSON.stringify(on));
         }
         await until(s => s.tracks[0].compressor.enabled === true, label + ': compressor re-enabled');
-        await wait(900);
-        const capture = await stopCapture(label, request);
+        await wait(1200);
+        const onCapture = await stopCapture(label + ' enable', onRequest);
         const state = await snapshot();
         const onReceipt = state.tracks[0].compressorTransitions?.[0];
         const offPrior = state.tracks[0].compressorTransitions?.[1];
@@ -515,28 +524,159 @@ let socket;
         assert.equal(onReceipt.endFrame, onReceipt.startFrame + onReceipt.total, label + ': manual enable end');
         assert(offPrior && offPrior.direction === -1 && offPrior.request === offReceipt.request && offPrior.completed,
             label + ': completed manual disable retained as previous receipt');
-        const offRec = { ...offReceipt, captureSerial: request.serial, captureGeneration: request.generation, generation: offState.generation };
-        const onRec = { ...onReceipt, captureSerial: request.serial, captureGeneration: request.generation, generation: state.generation };
-        const offWindow = analyzeWindow(label + ' disable', capture, offRec);
-        const onWindow = analyzeWindow(label + ' enable', capture, onRec);
-        assert(Math.abs(offWindow.metrics.after - dryRms) <= 0.25 * Math.max(dryRms, 1e-9),
-            label + ': manual disable settles at the dry level ' + offWindow.metrics.after + ' vs ' + dryRms);
+        const onRec = { ...onReceipt, captureSerial: onRequest.serial, captureGeneration: onRequest.generation, generation: state.generation };
+        const onWindow = analyzeWindow(label + ' enable', onCapture, onRec);
         assert(onWindow.metrics.after > 0.15, label + ': manual enable returns to the wet level');
         const name = `d2b59-manual-${block}-${kind}`;
-        writeWav(path.join(repo, 'build', name + '.wav'), capture);
+        writeWav(path.join(repo, 'build', name + '-disable.wav'), offCapture);
+        writeWav(path.join(repo, 'build', name + '-enable.wav'), onCapture);
         fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
-            block, route: kind, identity, captureSerial: request.serial, captureStartFrame: capture.meta.startFrame,
+            block, route: kind, identity, disableCaptureSerial: offRequest.serial,
+            disableCaptureStartFrame: offCapture.meta.startFrame,
+            enableCaptureSerial: onRequest.serial, enableCaptureStartFrame: onCapture.meta.startFrame,
             disableReceipt: offReceipt, enableReceipt: onReceipt, previousDisable: offPrior,
             disable: offWindow, enable: onWindow, dryRms,
+            windows: 'disable and enable measured in separate bounded captures (D2b5.11)',
             generatedAt: new Date().toISOString(), listening: 'not performed'
         }, null, 2));
-        stage(`${label} evidence build/${name}.wav`);
+        stage(`${label} evidence build/${name}-{disable,enable}.wav`);
         return { off: offWindow, on: onWindow };
-    };    const guiMetrics = await route('gui', 'GUI live C removal/reinsertion');
+    };
+    // D2b5.11 public disabled-intent route: a real disable, then a repeated off
+    // (CLI) or a disabled parameter edit (GUI slider), then C omitted and the off
+    // command repeated while C is absent, then C reinserted while still disabled.
+    // Stored intent must change without any invented/resurrected wet audio.
+    const routeDisabledIntent = async (kind, label, dryRms) => {
+        const before = await snapshot();
+        assert.equal(before.tracks[0].state, 'playing', label + ': source playing');
+        assert.equal(before.tracks[0].compressor.enabled, true, label + ': compressor enabled');
+        assert.equal(before.tracks[0].signalChain, 'QC', label + ': starting chain');
+        const offRequest = await startCapture(label + ' off-intent');
+        await wait(300);
+        if (kind === 'gui') {
+            await waitSelector('#native-compressor-enabled', label + ': compressor enable');
+            await click('#native-compressor-enabled');
+        } else {
+            const off = cliOutcome('comp', '1', 'off');
+            assert.equal(off.ok, true, label + ': CLI disables C ' + JSON.stringify(off));
+        }
+        await until(s => s.tracks[0].compressor.enabled === false, label + ': compressor disabled');
+        await wait(700);
+        const offState = await snapshot();
+        const offReceipt = offState.tracks[0].compressorTransitions?.[0];
+        assert(offReceipt && offReceipt.direction === -1 && offReceipt.completed && offReceipt.active === false,
+            label + ': initial disable completed its bounded tail');
+        const intentBefore = offState.tracks[0].compressor;
+        // Repeated off intent while already disabled: CLI explicit off and, on both
+        // routes, a real parameter edit through the same setter a CC uses.
+        if (kind === 'cli') {
+            const repeat = cliOutcome('comp', '1', 'off');
+            assert.equal(repeat.ok, true, label + ': repeated CLI off accepted ' + JSON.stringify(repeat));
+        }
+        if (kind === 'gui') {
+            await waitSelector('#compressorThreshold', label + ': compressor threshold slider');
+            await click('#compressorThreshold');
+        } else {
+            const edit = cliOutcome('comp', '1', 'set', '--values', '{"threshold":-26}');
+            assert.equal(edit.ok, true, label + ': disabled CLI threshold edit ' + JSON.stringify(edit));
+        }
+        const editState = await until(s => s.tracks[0].compressor.values.threshold !== intentBefore.values.threshold,
+            label + ': disabled edit reached stored intent', 15000);
+        assert.equal(editState.tracks[0].compressor.enabled, false, label + ': disabled edit cannot enable C');
+        await wait(600);
+        const offCapture = await stopCapture(label + ' off-intent', offRequest);
+        const settledState = await snapshot();
+        const settledReceipt = settledState.tracks[0].compressorTransitions?.[0];
+        assert.equal(settledReceipt.request, offReceipt.request, label + ': disabled intent keeps the disable receipt identity');
+        assert.equal(settledReceipt.completed, true, label + ': disabled intent does not fabricate a transition');
+        assert.equal(settledReceipt.active, false, label + ': disabled intent reports no active transition');
+        assert.equal(settledReceipt.remaining, 0, label + ': disabled intent reports no remaining tail');
+        const tailEnd = Math.max(0, settledReceipt.endFrame - offCapture.meta.startFrame);
+        const frames = offCapture.left.length;
+        assert(frames > tailEnd + 4800, label + ': disabled intent capture covers the settled tail');
+        const settleStart = Math.min(frames, tailEnd + 240);
+        let intentRms = 0;
+        for (let n = settleStart; n < frames; ++n) intentRms += offCapture.left[n] * offCapture.left[n] + offCapture.right[n] * offCapture.right[n];
+        intentRms = Math.sqrt(intentRms / (2 * Math.max(1, frames - settleStart)));
+        assert(Math.abs(intentRms - dryRms) <= 0.25 * Math.max(dryRms, 1e-9),
+            label + ': disabled off/edit stays at the dry level ' + intentRms + ' vs ' + dryRms);
+        assert(tailEnd > 480, label + ': disabled-intent capture contains the pre-disable program');
+        // Same route order as the public absent-C failure: omit C, repeat off.
+        const absentRequest = await startCapture(label + ' absent-c');
+        await wait(200);
+        if (kind === 'gui') {
+            await enter(field, 'Q');
+        } else {
+            const removed = cliOutcome('chain', '1', 'set', 'Q');
+            assert.equal(removed.ok, true, label + ': CLI omits C ' + JSON.stringify(removed));
+        }
+        await chainIs('Q', label + ': C omitted');
+        await wait(400);
+        if (kind === 'cli') {
+            const repeat = cliOutcome('comp', '1', 'off');
+            assert.equal(repeat.ok, true, label + ': repeated CLI off with C absent ' + JSON.stringify(repeat));
+        } else {
+            await click('#compressorThreshold');
+        }
+        await wait(700);
+        const absentState = await snapshot();
+        const absentReceipt = absentState.tracks[0].compressorTransitions?.[0];
+        assert.equal(absentState.tracks[0].compressor.enabled, false, label + ': absent-C route stays disabled');
+        assert.equal(absentReceipt.active, false, label + ': disabled omitted C must not strand a transition');
+        assert.equal(absentReceipt.remaining, 0, label + ': disabled omitted C reports no remaining tail');
+        assert.equal(absentReceipt.request, settledReceipt.request, label + ': absent-C repeated off keeps its real owner receipt');
+        if (kind === 'gui') {
+            await enter(field, 'QC');
+        } else {
+            const restored = cliOutcome('chain', '1', 'set', 'QC');
+            assert.equal(restored.ok, true, label + ': CLI reinserts C ' + JSON.stringify(restored));
+        }
+        await chainIs('QC', label + ': C reinserted while disabled');
+        await wait(700);
+        const reinsert = await snapshot();
+        assert.equal(reinsert.tracks[0].compressor.enabled, false, label + ': reinsert while disabled stays disabled');
+        const reinsertReceipt = reinsert.tracks[0].compressorTransitions?.[0];
+        assert.equal(reinsertReceipt.active, false, label + ': reinsert while disabled invents no transition');
+        assert.equal(reinsertReceipt.remaining, 0, label + ': reinsert while disabled reports no tail');
+        const absentCapture = await stopCapture(label + ' absent-c', absentRequest);
+        const absentFrames = absentCapture.left.length;
+        const absentStart = Math.max(0, absentFrames - 4800);
+        let absentRms = 0;
+        for (let n = absentStart; n < absentFrames; ++n) absentRms += absentCapture.left[n] * absentCapture.left[n] + absentCapture.right[n] * absentCapture.right[n];
+        absentRms = Math.sqrt(absentRms / (2 * Math.max(1, absentFrames - absentStart)));
+        assert(Math.abs(absentRms - dryRms) <= 0.25 * Math.max(dryRms, 1e-9),
+            label + ': absent-C/reinsert stays at the dry level ' + absentRms + ' vs ' + dryRms);
+        const name = `d2b511-disabled-${block}-${kind}`;
+        writeWav(path.join(repo, 'build', name + '-off.wav'), offCapture);
+        writeWav(path.join(repo, 'build', name + '-absent.wav'), absentCapture);
+        fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
+            block, route: kind, identity, dryRms,
+            disableReceipt: offReceipt, settledReceipt, absentReceipt, reinsertReceipt,
+            intentBefore: intentBefore.values.threshold, intentAfter: settledState.tracks[0].compressor.values.threshold,
+            finalValues: reinsert.tracks[0].compressor.values, intentRms, absentRms,
+            offCaptureSerial: offRequest.serial, absentCaptureSerial: absentRequest.serial,
+            generatedAt: new Date().toISOString(), listening: 'not performed'
+        }, null, 2));
+        stage(`${label} evidence build/${name}-{off,absent}.wav`);
+        // Restore the settled enabled QC state for the next route.
+        if (kind === 'gui') {
+            await waitSelector('#native-compressor-enabled', label + ': compressor restore');
+            await click('#native-compressor-enabled');
+        } else {
+            const on = cliOutcome('comp', '1', 'on');
+            assert.equal(on.ok, true, label + ': CLI restores C ' + JSON.stringify(on));
+        }
+        await until(s => s.tracks[0].compressor.enabled === true, label + ': compressor restored');
+        await wait(800);
+        return { intentRms, absentRms, intentBefore: intentBefore.values.threshold, intentAfter: settledState.tracks[0].compressor.values.threshold };
+    };
+    const guiMetrics = await route('gui', 'GUI live C removal/reinsertion');
     const cliMetrics = await route('cli', 'CLI live C removal/reinsertion');
     const guiCancel = await routeCancel('gui', 'GUI live C disable cancellation', cliMetrics.dryRms);
     const guiManual = await routeManual('gui', 'GUI live C manual toggle', cliMetrics.dryRms);
     const cliManual = await routeManual('cli', 'CLI live C manual toggle', cliMetrics.dryRms);
+    const guiIntent = await routeDisabledIntent('gui', 'GUI disabled C intent', cliMetrics.dryRms);
+    const cliIntent = await routeDisabledIntent('cli', 'CLI disabled C intent', cliMetrics.dryRms);
     const witness = await snapshot();
     assert.equal(witness.tracks[0].state, 'playing', 'source still playing after both routes');
     assert.equal(witness.tracks[0].compressor.enabled, true, 'compressor restored after cancellations');
@@ -553,6 +693,9 @@ let socket;
         `manual disable steps ${guiManual.off.metrics.maxStep.toFixed(5)}/${cliManual.off.metrics.maxStep.toFixed(5)}, ` +
         `manual enable steps ${guiManual.on.metrics.maxStep.toFixed(5)}/${cliManual.on.metrics.maxStep.toFixed(5)}, ` +
         `manual disable dry levels ${guiManual.off.metrics.after.toFixed(5)}/${cliManual.off.metrics.after.toFixed(5)}, ` +
+        `disabled-intent dry levels ${guiIntent.intentRms.toFixed(5)}/${cliIntent.intentRms.toFixed(5)} and ` +
+        `absent-C levels ${guiIntent.absentRms.toFixed(5)}/${cliIntent.absentRms.toFixed(5)} vs dry ${cliMetrics.dryRms.toFixed(5)}, ` +
+        `disabled thresholds ${guiIntent.intentAfter}/${cliIntent.intentAfter} vs ${guiIntent.intentBefore}/${cliIntent.intentBefore}, ` +
         `envelope floors ${guiMetrics.insertion.metrics.minWindow.toFixed(5)}/${cliMetrics.insertion.metrics.minWindow.toFixed(5)}, ` +
         `clip ${identity.length}/${identity.waveformId} unchanged, negative controls rejected. Listening not performed.`);
     socket.close();

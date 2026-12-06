@@ -1152,22 +1152,35 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     // Reorder retains included filters. Reinserting an omitted effect starts a
     // new instance with current controls, like the original rebuilt graph.
     if(settings.contains('Q')&&!previous.contains('Q')&&t.info.equalizer.enabled){auto& eq=(*equalizers)[id];(void)eq.filter.prepare(rate,t.info.equalizer.values,frame);eq.prepared=true;}
-    if(hasCompressor&&!hadCompressor&&t.info.compressor.enabled){
+    if(hasCompressor&&!hadCompressor){
         auto& comp=(*compressors)[id];
-        const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
-        if(comp.removal){
-            // Rapid reinsert while the removal glide is still running: reverse the
-            // same wet path from its current delay/gain instead of resetting it, so
-            // the output stays continuous across the edit. The interrupted removal
-            // moves to the previous receipt with its actual end frame.
+        if(t.info.compressor.enabled){
+            const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
+            if(comp.removal){
+                // Rapid reinsert while the removal glide is still running: reverse the
+                // same wet path from its current delay/gain instead of resetting it, so
+                // the output stays continuous across the edit. The interrupted removal
+                // moves to the previous receipt with its actual end frame.
+                comp.removal=false;
+                if(active){comp.filter.beginTransitionIn();stampCompressorTransition(id,request,1);}
+            }else{
+                (void)comp.filter.prepare(rate,t.info.compressor.values,frame);comp.prepared=true;
+                // Stopped installs keep their exact instantiation; an audible stage
+                // glides its latency in rather than mixing two different delays.
+                if(active)beginCompressorLive(id,request);
+                else{comp.filter.cancelTransition();finishCompressorTransition(id,false,true);}
+            }
+        }else if(comp.removal){
+            // C is back in the chain while the compressor is still disabled. The dry
+            // stage ticks again, so hand a running manual disable tail back to
+            // tickCompressor instead of servicing the same stage twice; with no
+            // owned tail there is nothing to keep alive.
             comp.removal=false;
-            if(active){comp.filter.beginTransitionIn();stampCompressorTransition(id,request,1);}
-        }else{
-            (void)comp.filter.prepare(rate,t.info.compressor.values,frame);comp.prepared=true;
-            // Stopped installs keep their exact instantiation; an audible stage
-            // glides its latency in rather than mixing two different delays.
-            if(active)beginCompressorLive(id,request);
-            else{comp.filter.cancelTransition();finishCompressorTransition(id,false,true);}
+            if(!(comp.manualOut&&comp.filter.transitioning())){
+                finishCompressorTransition(id,false,true);
+                comp.manualOut=false;
+                comp.filter.cancelTransition();
+            }
         }
     }
     if(settings.contains('A')&&!previous.contains('A')&&t.info.arp.enabled){if(auto* graph=arpStorage->graph(id))(void)graph->reset(t.info.arp.seed,frame);}
@@ -1212,14 +1225,23 @@ bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings
     }else if(settings.enabled){
         for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
     }else if(smooth&&active&&comp.prepared){
-        // Manual bypass/engage dezipper: retarget the existing wet path (steady,
-        // insertion or removal) to the short rate-scaled out-ramp. The settings
-        // are disabled immediately; the audio-owned tail is the only wet owner
-        // and stops after the bounded transition.
-        comp.manualOut=true;
-        comp.filter.retargetTransition(-1,comp.filter.manualTransitionFrames());
-        if(comp.filter.transitioning())stampCompressorTransition(id,request,-1);
-        else{comp.manualOut=false;finishCompressorTransition(id,false,true);comp.removal=false;comp.filter.cancelTransition();}
+        // Manual bypass/engage dezipper, but only for a stage that actually owns
+        // wet output. A repeated disable or parameter edit while the effect is
+        // already off updates stored intent and must not invent or resurrect wet
+        // audio, and a repeated disable during a live out tail keeps that tail's
+        // original length and owner receipt instead of restarting or extending it.
+        const bool activeManualTail=comp.manualOut&&comp.filter.transitionOut()&&comp.filter.transitioning();
+        const bool wetOwner=compressorWetOwner(id);
+        comp.manualOut=wetOwner;
+        if(!wetOwner){
+            if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
+            comp.removal=false;
+            comp.filter.cancelTransition();
+        }else if(!activeManualTail){
+            comp.filter.retargetTransition(-1,comp.filter.manualTransitionFrames());
+            if(comp.filter.transitioning())stampCompressorTransition(id,request,-1);
+            else{comp.manualOut=false;finishCompressorTransition(id,false,true);comp.removal=false;comp.filter.cancelTransition();}
+        }
     }else{
         // Bank/stopped installs and inactive toggles keep the immediate path.
         if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
@@ -1294,11 +1316,26 @@ void LoopBank::beginCompressorLive(unsigned id,std::uint32_t request) noexcept {
     comp.filter.beginTransitionIn();
     stampCompressorTransition(id,request,1);
 }
+bool LoopBank::compressorWetOwner(unsigned id) const noexcept {
+    const auto& t=tracks[id];const auto& comp=(*compressors)[id];
+    // A removal tail is serviced by tickCompressorRemoval at its old position.
+    if(comp.removal)return true;
+    // A bounded manual disable tail is serviced by tickCompressor while disabled.
+    if(comp.manualOut&&comp.filter.transitioning())return true;
+    // A disabled or omitted stage that is neither tail owns no wet processing.
+    return comp.prepared&&t.info.compressor.enabled&&t.info.signalChain.contains('C');
+}
 void LoopBank::beginCompressorRemoval(unsigned id,std::uint32_t request) noexcept {
     auto& t=tracks[id];auto& comp=(*compressors)[id];
     const auto& previous=t.info.signalChain;
     const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
-    if(!previous.contains('C')||!comp.prepared||!t.info.compressor.enabled||!active||comp.filter.transitionPositionValue()<=0.0){
+    // Only a stage that currently ticks may start a removal glide. An enabled
+    // stage already at the dry endpoint (an insertion that has not processed a
+    // sample) needs none; a disabled stage owns the tail only while a manual
+    // out-ramp is actually running.
+    const bool ownedStage=t.info.compressor.enabled?(comp.prepared&&comp.filter.transitionPositionValue()>0.0)
+                                                   :(comp.manualOut&&comp.filter.transitioning());
+    if(!previous.contains('C')||!ownedStage||!active){
         if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
         comp.removal=false;
         comp.manualOut=false;
@@ -1310,7 +1347,10 @@ void LoopBank::beginCompressorRemoval(unsigned id,std::uint32_t request) noexcep
     for(unsigned i=0;i<index&&i<comp.removalPrefix.size();++i)comp.removalPrefix[i]=previous.codes[i];
     // The chain text is removed now, but the wet stage keeps running at its old
     // position for one bounded out-ramp; its delay glides from 6 ms to zero.
-    comp.filter.beginTransitionOut();
+    // beginTransitionOut reverses an in-flight insertion from its actual position
+    // and is a no-op on an out-ramp that is already running. A disabled stage
+    // keeps its existing short manual tail at its own remaining length.
+    if(t.info.compressor.enabled)comp.filter.beginTransitionOut();
     stampCompressorTransition(id,request,-1);
 }
 Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noexcept {

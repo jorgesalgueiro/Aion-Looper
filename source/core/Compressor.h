@@ -65,12 +65,22 @@ public:
     // wet-tap position, so a manual checkbox toggle cannot jump in level or
     // latency. The chain insertion/removal glide keeps its own longer length.
     void retargetTransition(int direction,unsigned totalFrames) noexcept;
+    // Endpoint invariant shared by begin/retarget/reverse: a transition is active
+    // only while a positive distance remains, its step stays inside [0,total] and
+    // an inactive direction parks its step on the endpoint it already reached.
+    // Prevents a zero-distance reversal from reporting remaining underflow or a
+    // progress value outside [0,1].
+    void normalizeTransition() noexcept;
     unsigned manualTransitionFrames() const noexcept { return manualTransitionTotal; }
     void cancelTransition() noexcept;
     bool transitioning() const noexcept { return transitionActive; }
     bool transitionOut() const noexcept { return transitionActive && transitionDirection < 0; }
     unsigned transitionTotalFrames() const noexcept { return transitionTotal; }
-    double transitionPositionValue() const noexcept { return transitionTotal?double(transitionStep)/double(transitionTotal):0.0; }
+    double transitionPositionValue() const noexcept {
+        if(!transitionTotal)return transitionDirection<0?1.0:0.0;
+        const double q=double(transitionStep)/double(transitionTotal);
+        return q<0.0?0.0:q>1.0?1.0:q; // Never expose progress outside [0,1].
+    }
     unsigned transitionRemainingFrames() const noexcept {
         if(!transitionActive)return 0;
         return transitionDirection>0?transitionTotal-transitionStep:transitionStep;

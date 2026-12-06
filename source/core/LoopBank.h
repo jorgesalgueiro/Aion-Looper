@@ -638,6 +638,11 @@ private:
     std::unique_ptr<std::array<TrackCompressor,trackCount>> compressors=std::make_unique<std::array<TrackCompressor,trackCount>>();
     void resetCompressorPriming(unsigned) noexcept;
     void resetCompressorState(unsigned) noexcept;
+    // True only while this track's C stage actually owns audible wet processing:
+    // an enabled stage present in the chain, or a live bounded removal/manual tail
+    // that is being ticked at the removed position. A disabled stage whose C letter
+    // is absent, or whose dezipper already finished, owns nothing.
+    bool compressorWetOwner(unsigned id) const noexcept;
     void beginCompressorLive(unsigned id,std::uint32_t request) noexcept;
     void beginCompressorRemoval(unsigned id,std::uint32_t request) noexcept;
     void stampCompressorTransition(unsigned id,std::uint32_t request,int direction) noexcept;

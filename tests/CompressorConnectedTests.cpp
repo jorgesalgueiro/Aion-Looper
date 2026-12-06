@@ -21,6 +21,9 @@ void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
 static void check(bool b,std::string_view m){if(!b){std::cerr<<m<<'\n';std::exit(1);}}
 // Owner-approved extension: original effect controls store values but skip their
 // running graph in these states. Keep this separate from the unchanged-JS oracle.
+// This fixture enables C through the internal compressorImmediate diagnostic (the
+// bank/kernel timing path); the production default short dezipper in the same
+// states is covered separately by productionManualStates, not by this oracle.
 static void liveStateControls(unsigned block,aion::LoopAction action){
     using namespace aion;
     auto dry=std::make_unique<Engine>(),wet=std::make_unique<Engine>();
@@ -157,6 +160,10 @@ static void midiCompressorControls(unsigned block,unsigned parameter){
 
 // Owner-approved persistent envelope: source restarts/history replacements do
 // not restart the compressor or EQ clock. Compare the audible output, not flags.
+// The initial connection below uses the internal compressorImmediate diagnostic
+// so the oracle measures the continuous envelope; production manual enable uses
+// the default short dezipper (productionManualStates) and must not be inferred
+// from this diagnostic fixture.
 static void persistentChain(unsigned block){
  using namespace aion;
  auto dry=std::make_unique<Engine>(),wet=std::make_unique<Engine>();
@@ -1103,7 +1110,13 @@ static void transitionSampleClock(){
    Compressor c;check(c.prepare(rate,compressorDefaults()),"transition clock prepare");
    std::array<float,128> l{},r{};
    auto advance=[&](unsigned count){while(count){const unsigned n=std::min(count,chunk);c.process(l.data(),r.data(),2,l.data(),r.data(),n);count-=n;}};
-   c.beginTransitionIn();check(c.transitionRemainingFrames()==total,"insertion announces exact sample duration");
+   auto invariants=[&](const char* label){
+    const double position=c.transitionPositionValue();
+    check(position>=0.0&&position<=1.0,std::string(label)+": progress stays inside [0,1]");
+    check(c.transitionRemainingFrames()<=c.transitionTotalFrames(),std::string(label)+": remaining cannot exceed total");
+    if(c.transitioning())check(c.transitionRemainingFrames()>0,std::string(label)+": an active transition keeps a positive distance");
+   };
+   c.beginTransitionIn();check(c.transitionRemainingFrames()==total,"insertion announces exact sample duration");invariants("insertion endpoint");
    advance(total-1);check(c.transitioning()&&c.transitionRemainingFrames()==1,"insertion has exactly one final sample");
    advance(1);check(!c.transitioning()&&c.transitionRemainingFrames()==0,"insertion completes at its advertised sample");
    c.beginTransitionOut();advance(total-1);check(c.transitioning()&&c.transitionRemainingFrames()==1,"removal has exactly one final sample");
@@ -1111,6 +1124,29 @@ static void transitionSampleClock(){
    c.beginTransitionIn();advance(1500);c.beginTransitionOut();check(c.transitionRemainingFrames()==1500,"reverse duration is exact");
    advance(1500);check(!c.transitioning(),"reverse completes at exact endpoint");
    c.beginTransitionIn();c.beginTransitionOut();check(!c.transitioning()&&c.transitionRemainingFrames()==0,"zero-length reversal has no phantom audio sample");
+   invariants("zero-length in->out");
+   // D2b5.11: a zero-distance out->in reversal at the steady endpoint previously
+   // stayed active with remaining 0 and then underflowed on the next sample
+   // (4294967295) with progress above 1. The endpoint must be terminal.
+   c.beginTransitionOut();check(c.transitioning()&&c.transitionRemainingFrames()==total,"out reversal starts at the steady endpoint");
+   c.beginTransitionIn();check(!c.transitioning()&&c.transitionRemainingFrames()==0,"zero-distance out->in reversal is terminal");
+   check(c.transitionPositionValue()==1.0,"zero-distance out->in reversal stays at the steady position");
+   invariants("zero-distance out->in");
+   advance(1);check(!c.transitioning()&&c.transitionRemainingFrames()==0&&c.transitionPositionValue()==1.0,"processed zero-distance reversal cannot underflow");
+   invariants("processed zero-distance out->in");
+   advance(total+1);check(!c.transitioning(),"steady path after the reversal stays inactive");
+   // A real reversal at each endpoint keeps only the distance that exists.
+   c.beginTransitionIn();advance(1);c.beginTransitionOut();check(c.transitioning()&&c.transitionRemainingFrames()==1,"one-sample insertion reverses to one removal sample");
+   advance(1);check(!c.transitioning(),"one-sample removal completes");
+   invariants("one-sample reversal");
+   c.beginTransitionOut();advance(total/2);const auto remainingAfterHalf=c.transitionRemainingFrames();
+   check(remainingAfterHalf==total-total/2,"mid-removal reversal keeps the actual distance");
+   c.beginTransitionIn();check(c.transitioning()&&c.transitionRemainingFrames()==remainingAfterHalf,"mid-removal insertion reports the exact remaining distance");
+   invariants("mid-removal reversal");
+   advance(remainingAfterHalf);check(!c.transitioning()&&c.transitionRemainingFrames()==0,"mid-removal insertion completes at its advertised sample");
+   c.retargetTransition(-1,total);check(c.transitioning()&&c.transitionRemainingFrames()==total,"steady retarget starts a full out-ramp");
+   c.retargetTransition(1,total);check(!c.transitioning()&&c.transitionRemainingFrames()==0,"retarget at the steady endpoint normalizes inactive");
+   invariants("retarget endpoints");
   }
  }
  std::cout<<"PASS exact compressor transition sample clock: five rates, 1/64/128 chunks and reversals\n";
@@ -1229,6 +1265,365 @@ static void manualCompressorToggle(unsigned block){
  }
  std::cout<<"PASS manual compressor enable/disable dezipper "<<block<<": settled both presets/states, live insertion and removal, rapid reverse, exact own receipts, zero boundary jump\n";
 }
+// D2b5.11 shared Engine fixture: real LoopBank/Engine commands, the same 440 Hz
+// stereo program clock as the manual-toggle regression, and a twin used to prove
+// that a disabled stage is an exact bypass.
+struct CompressorProbe {
+    std::unique_ptr<aion::Engine> e=std::make_unique<aion::Engine>();
+    std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
+    std::uint64_t frame=0;unsigned block,request=1;
+    CompressorProbe(unsigned size,const aion::CompressorValues& values,bool enabled,const char* order):block(size){
+        e->prepare(48000,65536);e->setMonitoring(false);
+        check(e->enqueue({0,1}),"probe master gain");
+        aion::LoopCommand c{aion::LoopAction::signalChain,0,1,e->generation()};c.signalChain=aion::normalizedSignalChain(order);c.chainCheckEpoch=false;
+        check(e->enqueueLoop(c),"probe chain");
+        aion::LoopCommand k{aion::LoopAction::compressor,0,2,e->generation()};k.compressor={values,enabled,0};k.compressorMask=aion::compressorAllParameters;k.compressorCheckEpoch=false;
+        check(e->enqueueLoop(k),"probe compressor");
+    }
+    void render(unsigned n,bool input=true,std::span<const aion::MidiEvent> events={}){
+        for(unsigned done=0;done<n;){
+            const unsigned b=std::min(n-done,block);
+            for(unsigned i=0;i<b;++i)inL[i]=inR[i]=input?static_cast<float>(.18*std::cos(2*3.141592653589793*440.0*static_cast<double>(frame+i)/48000.0)):0.0f;
+            watch=true;e->process(channels,2,static_cast<int>(b),done?std::span<const aion::MidiEvent>{}:events,true);watch=false;
+            frame+=b;done+=b;
+        }
+    }
+    void recordAndPlay(){
+        check(e->enqueueLoop({aion::LoopAction::record,0,3,e->generation()}),"probe record");
+        render(32768,true);
+        check(e->enqueueLoop({aion::LoopAction::finish,0,4,e->generation()}),"probe finish");
+        render(block,false);
+        for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=aion::LoopState::stopped&&e->inspectAudioThread(0).track.state!=aion::LoopState::playing;++i)render(block,false);
+        check(e->enqueueLoop({aion::LoopAction::play,0,5,e->generation()}),"probe play");
+        for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=aion::LoopState::playing;++i)render(block,false);
+    }
+    void chain(const char* order){
+        aion::LoopCommand c{aion::LoopAction::signalChain,0,request++,e->generation()};c.signalChain=aion::normalizedSignalChain(order);c.chainCheckEpoch=false;
+        check(e->enqueueLoop(c),"probe chain edit");
+    }
+    std::uint32_t compressor(bool enabled,const aion::CompressorValues& values,std::uint32_t mask=aion::compressorAllParameters){
+        const auto id=request++;
+        aion::LoopCommand c{aion::LoopAction::compressor,0,id,e->generation()};c.compressor={values,enabled,0};c.compressorMask=mask;c.compressorCheckEpoch=false;
+        check(e->enqueueLoop(c),"probe compressor edit");return id;
+    }
+    void action(aion::LoopAction op,float value=1){aion::LoopCommand c{op,0,request++,e->generation()};c.value=value;check(e->enqueueLoop(c),"probe action");}
+    void restart(){check(e->enqueueLoop({aion::LoopAction::sourceRestart,0,90,e->generation()}),"probe source restart");}
+    aion::CompressorTransition transition()const{return e->inspectAudioThread(0).track.compressorTransitions[0];}
+    aion::CompressorTransition previousTransition()const{return e->inspectAudioThread(0).track.compressorTransitions[1];}
+    aion::LoopView track()const{return e->inspectAudioThread(0).track;}
+    float peak()const{float peak=0;for(unsigned i=0;i<block;++i)peak=std::max({peak,std::abs(inL[i]),std::abs(inR[i])});return peak;}
+};
+static double pairError(const CompressorProbe& wet,const CompressorProbe& dry){
+    double error=0;
+    for(unsigned i=0;i<wet.block;++i)error=std::max({error,std::abs(double(wet.inL[i])-double(dry.inL[i])),std::abs(double(wet.inR[i])-double(dry.inR[i]))});
+    return error;
+}
+// D2b5.11 failure 1 regression: a compressor that is already disabled owns no wet
+// path. A repeated off or a parameter edit (the same native setter used by a MIDI
+// continuous C control) must update stored intent, keep its own request identity
+// and leave the current-source PCM bit-identical to an unchanged disabled twin.
+static void disabledCompressorIntent(unsigned block){
+ using namespace aion;
+ const CompressorValues voice=compressorPresetValues(5);
+ for(bool edit:{false,true}){
+  CompressorProbe wet(block,voice,false,"QC"),dry(block,voice,false,"QC");
+  wet.recordAndPlay();dry.recordAndPlay();
+  wet.restart();dry.restart();
+  wet.render(1024,false);dry.render(1024,false);
+  check(pairError(wet,dry)==0.0,"disabled twins align exactly before the command");
+  CompressorValues edited=voice;if(edit)edited[0]=-24.f;
+  const auto request=wet.compressor(false,edited,edit?1u:compressorAllParameters);
+  double error=0;
+  for(unsigned n=0;n<1024;n+=block){wet.render(block,false);dry.render(block,false);error=std::max(error,pairError(wet,dry));}
+  const std::string label=edit?"disabled parameter edit":"repeated disabled off";
+  check(error==0.0,(label+" must not invent wet audio: "+std::to_string(error)).c_str());
+  const auto tr=wet.transition();
+  check(!tr.active&&tr.remaining==0&&tr.total==0,(label+" starts no audio-owned transition").c_str());
+  auto t=wet.track();
+  check(!t.compressor.enabled&&t.compressor.values[0]==edited[0]&&t.compressorRequest==request,(label+" stores intent and its own request identity").c_str());
+  // Fresh enable with C present uses the production short dezipper and genuinely
+  // restores audible wet processing.
+  wet.compressor(true,edited);wet.render(2048,false);dry.render(2048,false);
+  const auto on=wet.transition();
+  check(on.direction==1&&on.completed&&!on.cancelled&&!on.active&&on.nominalTotal==480&&on.total==480&&on.endFrame==on.startFrame+on.total,"fresh enable after a disabled edit uses the bounded short dezipper");
+  double audible=0;
+  for(unsigned n=0;n<512;n+=block){wet.render(block,false);dry.render(block,false);audible=std::max(audible,pairError(wet,dry));}
+  check(audible>.001,"fresh enable after a disabled edit restores audible wet processing");
+  // One more disable owns exactly one bounded tail, then no wet audio at all.
+  wet.compressor(false,edited);wet.render(2048,false);dry.render(2048,false);
+  const auto off=wet.transition();
+  check(off.direction==-1&&off.completed&&!off.active&&off.nominalTotal==480&&off.total>0&&off.total<=480&&off.endFrame==off.startFrame+off.total,"second disable completes one bounded short tail");
+  error=0;
+  for(unsigned n=0;n<512;n+=block){wet.render(block,false);dry.render(block,false);error=std::max(error,pairError(wet,dry));}
+  check(error==0.0,"completed second disable owns no wet audio");
+  std::cout<<"disabled intent "<<block<<" "<<(edit?"edit":"repeat-off")<<" stored="<<t.compressor.values[0]<<" enableTail="<<on.total<<" offTail="<<off.total<<"\n";
+ }
+ { // A repeated disable during an active manual tail is idempotent: it must not
+  // restart or extend the tail, overwrite its owner receipt, or invent a new
+  // transition; stored intent still updates for the next enable.
+  CompressorProbe f(block,voice,true,"QC");
+  f.recordAndPlay();f.render(2048,false);
+  f.compressor(false,voice);f.render(block,false);
+  const auto first=f.transition();
+  check(first.direction==-1&&first.active&&first.nominalTotal==480&&first.startFrame>0,"repeated disable starts from a live manual tail");
+  const auto firstEnd=first.endFrame;
+  CompressorValues edited=voice;edited[0]=-24.f;
+  f.compressor(false,edited);
+  f.render(1,false);
+  const auto second=f.transition();
+  check(second.request==first.request&&second.startFrame==first.startFrame&&second.total==first.total&&second.endFrame==firstEnd,
+        "repeated disable keeps the existing tail's owner, length and end");
+  check(f.track().compressorRequest!=first.request&&f.track().compressor.values[0]==-24.f,
+        "repeated disable still stores the edited intent and its own request");
+  unsigned guard=0;
+  while(f.transition().active&&guard<20000){f.render(block,false);guard+=block;}
+  const auto done=f.transition();
+  check(done.completed&&done.request==first.request&&done.endFrame==firstEnd,"repeated disable neither restarts nor extends the tail");
+  std::cout<<"disabled intent "<<block<<" repeat-off-during-tail request="<<done.request<<" end="<<done.endFrame<<"\n";
+ }
+ std::cout<<"PASS disabled compressor intent "<<block<<": repeat off/edit invent no wet audio, store intent, and recover with one bounded dezipper\n";
+}
+// D2b5.11 failure 2 regression: a disabled compressor whose C letter is omitted
+// must not strand a transition that no code path ticks, and reinserting C while
+// still disabled must not resurrect wet audio.
+static void absentChainDisabledIntent(unsigned block){
+ using namespace aion;
+ const CompressorValues voice=compressorPresetValues(5);
+ { // Disabled from the start with C omitted, then a repeated off.
+  CompressorProbe wet(block,voice,false,"QC"),dry(block,voice,false,"QC");
+  wet.recordAndPlay();dry.recordAndPlay();
+  wet.restart();dry.restart();
+  wet.chain("Q");dry.chain("Q");
+  wet.render(1024,false);dry.render(1024,false);
+  wet.compressor(false,voice);
+  double error=0;
+  for(unsigned n=0;n<48000;n+=block){wet.render(block,false);dry.render(block,false);error=std::max(error,pairError(wet,dry));}
+  const auto tr=wet.transition();
+  check(!tr.active&&tr.remaining==0,"absent-C repeated off cannot strand a transition");
+  check(error==0.0,"absent-C repeated off stays exactly dry");
+  wet.chain("QC");dry.chain("QC");
+  error=0;
+  for(unsigned n=0;n<1024;n+=block){wet.render(block,false);dry.render(block,false);error=std::max(error,pairError(wet,dry));}
+  check(error==0.0,"reinserting C while disabled cannot render wet audio");
+  check(!wet.transition().active&&wet.transition().remaining==0,"reinsert while disabled starts no transition");
+  const auto t=wet.track();
+  check(!t.compressor.enabled&&t.compressor.values==voice&&t.signalChain==normalizedSignalChain("QC"),"reinsert while disabled preserves intent and chain");
+ }
+ { // Public route order: settle a real disable, omit C, then repeat the off command.
+  CompressorProbe wet(block,voice,true,"QC"),dry(block,voice,false,"QC");
+  wet.recordAndPlay();dry.recordAndPlay();
+  wet.restart();dry.restart();
+  wet.compressor(false,voice);wet.render(2048,false);dry.render(2048,false);
+  check(wet.transition().completed&&!wet.transition().active,"initial manual disable tails off");
+  wet.chain("Q");dry.chain("Q");
+  wet.render(1024,false);dry.render(1024,false);
+  wet.compressor(false,voice);
+  double error=0;
+  for(unsigned n=0;n<48000;n+=block){wet.render(block,false);dry.render(block,false);error=std::max(error,pairError(wet,dry));}
+  check(!wet.transition().active&&wet.transition().remaining==0,"absent-C repeated off after a real disable strands nothing");
+  check(error==0.0,"absent-C repeated off after a real disable stays exactly dry");
+  wet.chain("QC");dry.chain("QC");
+  error=0;
+  for(unsigned n=0;n<1024;n+=block){wet.render(block,false);dry.render(block,false);error=std::max(error,pairError(wet,dry));}
+  check(error==0.0,"C reinsertion after an absent-C off cannot render dry-different audio");
+  const auto t=wet.track();
+  check(!t.compressor.enabled&&t.signalChain==normalizedSignalChain("QC"),"absent-C path keeps disabled intent after reinsertion");
+ }
+ { // A preassigned/learned continuous compressor CC is the same native setter:
+   // while disabled it must update intent with C present and C absent, and own no
+   // wet audio or stranded transition.
+  CompressorProbe wet(block,voice,false,"QC"),dry(block,voice,false,"QC");
+  wet.recordAndPlay();dry.recordAndPlay();
+  wet.restart();dry.restart();
+  wet.render(1024,false);dry.render(1024,false);
+  MidiSettings mapping;mapping.enabled=true;mapping.bindings.fill(0);
+  mapping.bindings[MidiSettings::compressorBase]=midiBinding(2,11);
+  check(wet.e->configureMidi(mapping),"disabled CC mapping accepted");
+  const std::array<MidiEvent,1> cc{{{0,176,11,64,3}}};
+  double error=0;
+  for(unsigned n=0;n<1024;n+=block){
+   wet.render(block,false,n==0?std::span<const MidiEvent>(cc.data(),cc.size()):std::span<const MidiEvent>{});
+   dry.render(block,false);error=std::max(error,pairError(wet,dry));
+  }
+  check(wet.track().compressor.values[0]==compressorMidiValue(0,64),"disabled CC updates stored threshold intent");
+  check(!wet.track().compressor.enabled&&!wet.transition().active&&wet.transition().remaining==0,"disabled CC owns no transition with C present");
+  check(error==0.0,"disabled CC cannot invent wet audio with C present");
+  wet.chain("Q");dry.chain("Q");wet.render(block,false);dry.render(block,false);
+  const auto previous=wet.track().compressor.values[0];
+  const std::array<MidiEvent,1> cc2{{{0,176,11,100,3}}};
+  wet.render(block,false,std::span<const MidiEvent>(cc2.data(),cc2.size()));dry.render(block,false);
+  check(wet.track().compressor.values[0]==compressorMidiValue(0,100)&&wet.track().compressor.values[0]!=previous,"absent-C disabled CC still updates stored intent");
+  check(!wet.transition().active&&wet.transition().remaining==0,"absent-C disabled CC strands no transition");
+  wet.render(2048,false);dry.render(2048,false);
+  error=0;
+  for(unsigned n=0;n<512;n+=block){wet.render(block,false);dry.render(block,false);error=std::max(error,pairError(wet,dry));}
+  check(error==0.0,"absent-C disabled CC stays exactly dry");
+  std::cout<<"disabled intent "<<block<<" learned-cc threshold="<<wet.track().compressor.values[0]<<"\n";
+ }
+ std::cout<<"PASS absent-C disabled intent "<<block<<": no stranded transition, exact dry PCM through reinsertion\n";
+}
+// Independent audit: moving the disabled stage between the chain and the
+// retained removal position must service the same tail exactly once per sample.
+static void disabledTailOwnership(unsigned block){
+ using namespace aion;
+ const auto voice=compressorPresetValues(5);
+ CompressorProbe f(block,voice,true,"QC"),reference(block,voice,true,"QC");
+ f.recordAndPlay();reference.recordAndPlay();f.restart();reference.restart();
+ f.render(1024,false);reference.render(1024,false);
+ f.compressor(false,voice);reference.compressor(false,voice);
+ auto advance=[&](unsigned count){
+  while(count){const unsigned n=std::min(count,block);f.render(n,false);reference.render(n,false);
+   for(unsigned i=0;i<n;++i)check(f.inL[i]==reference.inL[i]&&f.inR[i]==reference.inR[i],"tail owner transfer must preserve exact stereo PCM");
+   count-=n;
+  }
+ };
+ advance(37);const auto first=f.transition();
+ check(first.active&&first.remaining==443,"tail starts with exactly 443 frames left");
+ auto edited=voice;edited[0]=-24.f;
+ f.compressor(false,edited,1u);advance(11);
+ check(f.transition().request==first.request&&f.transition().endFrame==first.endFrame,"masked disabled edit retains tail ownership and deadline");
+ f.chain("Q");advance(83);
+ check(f.transition().active&&f.transition().endFrame==first.endFrame,"omitting C retains the original manual tail deadline");
+ f.chain("QC");advance(17);
+ check(f.transition().active&&f.transition().endFrame==first.endFrame,"disabled reinsertion keeps the existing tail deadline");
+ f.compressor(false,edited,1u);advance(333);
+ const auto done=f.transition();
+ check(done.completed&&!done.active&&done.remaining==0&&done.endFrame==first.endFrame,"transferred tail completes once at its original sample");
+ check(!f.track().compressor.enabled&&f.track().compressor.values[0]==-24.f,"masked disabled intent survives tail transfers");
+ advance(1024);
+ std::cout<<"PASS disabled tail ownership "<<block<<": exact stereo through masked edits, omission and reinsertion, original deadline\n";
+}
+
+// D2b5.11 failure 3 regression: every production same-frame endpoint reversal
+// either keeps a positive distance or records an honest empty transition. A
+// stranded active transition previously underflowed `remaining` (42949672xx) and
+// reported progress above one.
+static void zeroDistanceReversal(unsigned block){
+ using namespace aion;
+ const CompressorValues settings=compressorPresetValues(8);
+ CompressorProbe f(block,settings,true,"QC");
+ f.recordAndPlay();f.render(2048,false);
+ const auto initial=f.track();const auto length=initial.length,undo=initial.undoCount;
+ // Out->in at the steady endpoint in one callback batch: C leaves and returns
+ // before a single sample is processed.
+ LoopCommand remove{LoopAction::signalChain,0,300,f.e->generation()};remove.signalChain=normalizedSignalChain("Q");remove.chainCheckEpoch=false;
+ LoopCommand insert{LoopAction::signalChain,0,301,f.e->generation()};insert.signalChain=normalizedSignalChain("QC");insert.chainCheckEpoch=false;
+ check(f.e->enqueueLoop(remove)&&f.e->enqueueLoop(insert),"same-frame removal/reinsertion admitted");
+ f.render(block,false);
+ auto tr=f.transition();const auto prior=f.previousTransition();
+ check(!tr.active&&tr.remaining==0&&tr.total==0&&tr.direction==1&&tr.endFrame==tr.startFrame,"zero-distance out->in reversal records an empty terminal insertion");
+ check(!prior.active&&prior.cancelled&&prior.endFrame==prior.startFrame,"never-processed removal is cancelled at its start");
+ check(tr.remaining<=tr.nominalTotal&&prior.remaining<=prior.nominalTotal,"reversal receipts cannot exceed their nominal duration");
+ auto t=f.track();
+ check(t.signalChain==normalizedSignalChain("QC")&&t.length==length&&t.undoCount==undo,"zero-distance reversal keeps chain, clip and history");
+ check(t.compressor.enabled,"zero-distance reversal keeps the compressor enabled");
+ for(unsigned i=0;i<block;++i)check(std::isfinite(f.inL[i])&&std::isfinite(f.inR[i]),"zero-distance reversal output is finite");
+ check(f.peak()>.001f,"zero-distance reversal keeps the program audible");
+ // Opposite endpoint: an insertion that has not processed a sample, then C
+ // removed in the same batch, must be cancelled without a phantom tail.
+ f.compressor(false,settings);f.render(2048,false);
+ f.chain("Q");f.render(2048,false);
+ f.compressor(true,settings);f.render(2048,false); // enabled while C is absent: no wet ownership
+ check(!f.transition().active,"enable with C absent owns no transition");
+ LoopCommand absentInsert{LoopAction::signalChain,0,310,f.e->generation()};absentInsert.signalChain=normalizedSignalChain("QC");absentInsert.chainCheckEpoch=false;
+ LoopCommand absentRemove{LoopAction::signalChain,0,311,f.e->generation()};absentRemove.signalChain=normalizedSignalChain("Q");absentRemove.chainCheckEpoch=false;
+ check(f.e->enqueueLoop(absentInsert)&&f.e->enqueueLoop(absentRemove),"same-frame insertion/removal admitted");
+ f.render(block,false);
+ tr=f.transition();
+ check(!tr.active&&tr.remaining==0&&tr.cancelled&&tr.endFrame==tr.startFrame,"zero-progress insertion cancelled by removal records honestly");
+ check(tr.remaining<=tr.nominalTotal,"cancelled insertion cannot underflow its remaining count");
+ check(f.track().signalChain==normalizedSignalChain("Q"),"same-frame insertion/removal ends at the dry chain");
+ for(unsigned i=0;i<block;++i)check(std::isfinite(f.inL[i])&&std::isfinite(f.inR[i]),"zero-progress insertion output is finite");
+ std::cout<<"PASS zero-distance compressor reversals "<<block<<": both endpoints terminal, no underflow, chain/clip preserved\n";
+}
+// D2b5.11: default production manual toggles (the diagnostic immediate flag is not
+// used) in OD/SUB/MULT and with a scheduled STOP pending. The disabled stage must
+// settle to the exact dry twin and leave transport/source/history untouched.
+static void productionManualStates(unsigned block){
+ using namespace aion;
+ const CompressorValues settings=compressorPresetValues(8);
+ const std::pair<LoopAction,const char*> actions[]{{LoopAction::overdub,"OD"},{LoopAction::substitute,"SUB"},{LoopAction::multiply,"MULT"}};
+ for(const auto& [action,name]:actions){
+  CompressorProbe wet(block,settings,true,"QC"),dry(block,settings,false,"QC");
+  wet.recordAndPlay();dry.recordAndPlay();
+  wet.render(2048,false);dry.render(2048,false);
+  wet.action(action);dry.action(action);
+  const auto expected=action==LoopAction::overdub?LoopState::overdubbing:action==LoopAction::substitute?LoopState::substituting:LoopState::multiplying;
+  for(unsigned n=0;n<8192&&wet.track().state!=expected;n+=block){wet.render(block,true);dry.render(block,true);}
+  check(wet.track().state==expected&&dry.track().state==expected,std::string("production manual ")+name+": state entered");
+  const auto before=wet.track();
+  std::vector<float> pre;double wetOnly=0;
+  for(unsigned done=0;done<240;){const unsigned b=std::min(240-done,block);wet.render(b,true);dry.render(b,true);pre.insert(pre.end(),wet.inL.begin(),wet.inL.begin()+b);wetOnly=std::max(wetOnly,pairError(wet,dry));done+=b;}
+  check(wetOnly>.001,std::string("production manual ")+name+": enabled stage is genuinely audibly wet before the toggle");
+  const float last=pre.back();
+  wet.compressor(false,settings);
+  std::vector<float> post;
+  for(unsigned done=0;done<240;){const unsigned b=std::min(240-done,block);wet.render(b,true);dry.render(b,true);post.insert(post.end(),wet.inL.begin(),wet.inL.begin()+b);done+=b;}
+  for(unsigned n=0;n<2048;n+=block){wet.render(block,true);dry.render(block,true);}
+  const double step=std::abs(double(post.front())-double(last));
+  check(step<=.06,(std::string("production manual ")+name+": default disable boundary step "+std::to_string(step)).c_str());
+  double error=0;
+  for(unsigned n=0;n<512;n+=block){wet.render(block,true);dry.render(block,true);error=std::max(error,pairError(wet,dry));}
+  const auto tr=wet.transition();
+  check(tr.direction==-1&&tr.completed&&!tr.cancelled&&!tr.active&&tr.nominalTotal==480&&tr.total>0&&tr.total<=480&&tr.endFrame==tr.startFrame+tr.total,std::string("production manual ")+name+": default disable owns one bounded 10 ms tail");
+  check(error==0.0,(std::string("production manual ")+name+": disabled stage settles to the exact dry twin").c_str());
+  const auto after=wet.track();
+  check(after.state==before.state&&after.length==before.length&&after.undoCount==before.undoCount&&after.signalChain==before.signalChain,std::string("production manual ")+name+": transport/source/history unchanged");
+  check(wet.peak()>.001f&&!after.compressor.enabled,std::string("production manual ")+name+": payload stays audible and disabled");
+  std::cout<<"production manual "<<name<<" "<<block<<": boundaryStep="<<step<<" dryError="<<error<<" tail="<<tr.total<<"\n";
+ }
+ // Scheduled STOP: disable before the armed deadline. The bounded tail must not
+ // delay STOP, revive wet audio or change stored PCM/history.
+ {
+  CompressorProbe wet(block,settings,true,"QC"),dry(block,settings,false,"QC");
+  wet.recordAndPlay();dry.recordAndPlay();
+  wet.render(2048,false);dry.render(2048,false);
+  SyncSettings sync;sync.mode=SyncMode::fixed;sync.bpm=120;sync.bars=1;
+  wet.e->configureSync(sync);dry.e->configureSync(sync);
+  wet.action(LoopAction::stop);dry.action(LoopAction::stop);
+  wet.render(block,true);dry.render(block,true);
+  const auto deadline=wet.track().scheduledFrame;
+  check(deadline>wet.frame&&deadline==dry.track().scheduledFrame,"production manual STOP: scheduled deadline");
+  check(deadline>wet.frame+2400,"production manual STOP: a grid deadline leaves runway for the bounded tail");
+  const auto length=wet.track().length;
+  wet.render(block,true);dry.render(block,true);
+  check(pairError(wet,dry)>.001,"production manual STOP: playback is genuinely audibly wet before the toggle");
+  wet.compressor(false,settings);
+  wet.render(block,true);dry.render(block,true);
+  const auto tail=wet.transition();
+  check(tail.direction==-1&&tail.nominalTotal==480&&!tail.cancelled,"production manual STOP: default disable begins a bounded tail");
+  const auto tailEnd=tail.startFrame+tail.total;
+  std::vector<float> captured;
+  double dryError=0;
+  auto captureBlock=[&]{
+   wet.render(block,true);dry.render(block,true);
+   const auto first=wet.frame-block;
+   for(unsigned n=0;n<block;++n){
+    const auto absolute=first+n;captured.push_back(wet.inL[n]);
+    if(absolute>=tailEnd&&absolute+240<deadline)dryError=std::max(dryError,std::abs(double(wet.inL[n])-double(dry.inL[n])));
+   }
+  };
+  while(wet.frame+240<deadline)captureBlock();
+  while(wet.frame<deadline+block+240+1024)captureBlock();
+  const auto tr=wet.transition();
+  check(tr.direction==-1&&tr.completed&&!tr.active&&tr.nominalTotal==480&&tr.total>0&&tr.total<=480&&tr.endFrame==tr.startFrame+tr.total,"production manual STOP: disable tail completes before STOP");
+  check(dryError==0.0,"production manual STOP: tail settles to the exact dry twin before STOP");
+  check(wet.track().state==LoopState::stopped&&dry.track().state==LoopState::stopped,"production manual STOP: both twins stopped");
+  check(wet.track().length==length,"production manual STOP: clip length unchanged");
+  double prePeak=0;bool postZero=true;
+  const auto captureStart=wet.frame-captured.size();
+  for(std::size_t n=0;n<captured.size();++n){
+   const auto absolute=captureStart+n;
+   if(absolute>=deadline-480&&absolute<deadline)prePeak=std::max(prePeak,double(std::abs(captured[n])));
+   if(absolute>=deadline+240)postZero=postZero&&captured[n]==0.0f;
+  }
+  check(prePeak>.01,"production manual STOP: playback continues to the armed deadline");
+  check(postZero,"production manual STOP: no wet revival after the deadline and bounded fade");
+  for(float v:captured)check(std::isfinite(v),"production manual STOP: captured PCM finite");
+  std::cout<<"production manual STOP "<<block<<": tail="<<tr.total<<" deadline="<<deadline<<" length="<<length<<"\n";
+ }
+ std::cout<<"PASS production manual compressor states "<<block<<": default OD/SUB/MULT/STOP toggles settle exactly dry with bounded tails\n";
+}
 int main(){
  using namespace aion;
  transitionSampleClock();
@@ -1240,6 +1635,7 @@ int main(){
  for(unsigned block:{64u,128u})chainTransitionContent(block);
  for(unsigned block:{64u,128u})chainTransitionLifecycle(block);
  for(unsigned block:{64u,128u})manualCompressorToggle(block);
+ for(unsigned block:{64u,128u}){disabledCompressorIntent(block);absentChainDisabledIntent(block);disabledTailOwnership(block);zeroDistanceReversal(block);productionManualStates(block);}
  chainTransitionStereo();
  for(unsigned block:{64u,128u})chainHistoryProvenance(block);
  for(unsigned block:{64u,128u})for(auto action:{LoopAction::overdub,LoopAction::substitute,LoopAction::multiply,LoopAction::stop})liveStateControls(block,action);
