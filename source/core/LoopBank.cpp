@@ -318,6 +318,7 @@ bool LoopBank::clearMergedSource(std::uint32_t id,double serial) noexcept {
     ++source.clearEpoch;clear(source);return true;
 }
 void LoopBank::restartSource(Track& track,bool preparedQueue) noexcept {
+    track.stoppedOutputRemaining=0;
     // Source restarts keep intentional persistent DSP and any live transition
     // state; only the priming ring is invalid.
     resetCompressorPriming(static_cast<unsigned>(&track-tracks.data()));
@@ -420,7 +421,14 @@ bool LoopBank::restore(Track& track,std::uint32_t id,bool redo) noexcept {
     publishMeterBuffer(id,prebirth);
     return true;
 }
+void LoopBank::startStoppedOutputTail(Track& track) noexcept {
+    const auto& comp=(*compressors)[static_cast<unsigned>(&track-tracks.data())];
+    if(!comp.filter.transitioning()&&!comp.removal)return;
+    track.stoppedOutputFrom=track.lastOutput;
+    track.stoppedOutputLength=track.stoppedOutputRemaining=fadeLength;
+}
 void LoopBank::stop(Track& track) noexcept {
+    startStoppedOutputTail(track);
     clearRetained(track);
     // STOP keeps its intentional output tail, but a later live enable must not
     // prime from obsolete pre-stop input, and any live transition is cancelled.
@@ -466,6 +474,7 @@ void LoopBank::cancelArmed(Track& track) noexcept {
     track.info.dusk=dusk;track.info.duskSettingsRevision=duskRevision;track.info.duskRequest=duskRequest;
 }
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
+    startStoppedOutputTail(track);
     cancelArpBank(static_cast<unsigned>(&track-tracks.data()));
     // DEL/clear invalidates every control edit queued against the old take.
     ++track.afxEpoch;
@@ -1020,6 +1029,7 @@ Stereo LoopBank::tickRetained(const Track& track) noexcept {
     return mix;
 }
 void LoopBank::resetEqualizers() noexcept {
+    for(auto& track:tracks)track.stoppedOutputRemaining=0;
     for(unsigned i=0;i<trackCount;++i)resetDrives(i);
     for(unsigned i=0;i<trackCount;++i){auto& eq=(*equalizers)[i];eq={};(void)eq.filter.prepare(rate,tracks[i].info.equalizer.values,0);eq.prepared=true;}
     for(unsigned i=0;i<trackCount;++i){auto& comp=(*compressors)[i];comp={};(void)comp.filter.prepare(rate,tracks[i].info.compressor.values,0);comp.prepared=true;}
@@ -1169,33 +1179,51 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     }
     t.info.signalChain=settings;t.info.chainRequest=request;++fxSerials[id];return true;
 }
-bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings,std::uint32_t mask,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
+bool LoopBank::setCompressor(std::uint32_t id,const CompressorSettings& settings,std::uint32_t mask,std::uint32_t request,std::uint64_t epoch,bool checkEpoch,bool smooth) noexcept {
     if(id>=trackCount||!validCompressorSettings(settings)||(mask&~compressorAllParameters)||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;
     auto& t=tracks[id];auto& comp=(*compressors)[id];
     for(unsigned p=0;p<7;++p)if(!(mask&(1u<<p))&&settings.values[p]!=t.info.compressor.values[p])return false;
     cancelEffectsRestore(id);
     const bool active=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
-    if(!comp.prepared||(!t.info.compressor.enabled&&settings.enabled)){
+    const bool enabling=!t.info.compressor.enabled&&settings.enabled;
+    if(!comp.prepared||enabling){
         if(comp.removal){
-            // A removal glide is still returning to dry; keep its persistent state
-            // and only retarget. Resetting here would reintroduce a latency jump.
+            // A chain removal tail is already returning to dry; keep its
+            // persistent state and only retarget. Resetting here would
+            // reintroduce a latency jump.
             if(settings.enabled)for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
+        }else if(smooth&&comp.manualOut&&comp.filter.transitioning()&&settings.enabled){
+            // Rapid manual re-enable during the short bypass dezipper: reverse
+            // from the current wet position instead of resetting the stage.
+            comp.manualOut=false;
+            for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
+            comp.filter.retargetTransition(1,comp.filter.manualTransitionFrames());
+            stampCompressorTransition(id,request,1);
         }else{
             (void)comp.filter.prepare(rate,settings.values,frame);comp.prepared=true;
-            // A complete current lookahead keeps the accepted exact priming. With
-            // less history the wet latency glides in; no dry/wet cancellation.
-            if(active&&settings.enabled)beginCompressorLive(id,request);
-            else{comp.filter.cancelTransition();finishCompressorTransition(id,false,true);}
+            // A complete current lookahead keeps the accepted exact priming for
+            // the effects-bank path; a manual toggle uses the short dezipper.
+            if(active&&settings.enabled){
+                if(smooth&&t.info.signalChain.contains('C')){comp.filter.beginTransitionIn(comp.filter.manualTransitionFrames());stampCompressorTransition(id,request,1);}
+                else if(smooth)comp.filter.cancelTransition(); // enabled while C absent: the later C insertion starts its own glide
+                else beginCompressorLive(id,request);
+            }else{comp.filter.cancelTransition();finishCompressorTransition(id,false,true);}
         }
     }else if(settings.enabled){
         for(unsigned p=0;p<7;++p)if(mask&(1u<<p))(void)comp.filter.setTarget(p,settings.values[p]);
+    }else if(smooth&&active&&comp.prepared){
+        // Manual bypass/engage dezipper: retarget the existing wet path (steady,
+        // insertion or removal) to the short rate-scaled out-ramp. The settings
+        // are disabled immediately; the audio-owned tail is the only wet owner
+        // and stops after the bounded transition.
+        comp.manualOut=true;
+        comp.filter.retargetTransition(-1,comp.filter.manualTransitionFrames());
+        if(comp.filter.transitioning())stampCompressorTransition(id,request,-1);
+        else{comp.manualOut=false;finishCompressorTransition(id,false,true);comp.removal=false;comp.filter.cancelTransition();}
     }else{
-        // The accepted disable intent must reach audible processing: cancel a live
-        // glide and any retained removal tail. The chain is dry from this sample,
-        // the kernel reports the steady path (not fake zero latency), and the
-        // receipt records the actual cancellation end.
+        // Bank/stopped installs and inactive toggles keep the immediate path.
         if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
-        comp.removal=false;
+        comp.removal=false;comp.manualOut=false;
         comp.filter.cancelTransition();
     }
     t.info.compressor=settings;t.info.compressorRequest=request;++fxSerials[id];return true;
@@ -1209,6 +1237,7 @@ void LoopBank::resetCompressorState(unsigned id) noexcept {
     if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
     comp.recentWrite=comp.recentCount=0;
     comp.removal=false;
+    comp.manualOut=false;
     comp.filter.cancelTransition();
 }
 void LoopBank::stampCompressorTransition(unsigned id,std::uint32_t request,int direction) noexcept {
@@ -1222,17 +1251,19 @@ void LoopBank::stampCompressorTransition(unsigned id,std::uint32_t request,int d
     next.active=next.total>0;
     next.removal=direction<0;
     auto& current=comp.transition;
-    if(current.startFrame&&!current.completed&&!current.cancelled){
-        // This transition is being interrupted or replaced. Keep its actual end,
-        // never the nominal full-glide end, in the previous receipt.
-        current.endFrame=frame;current.remaining=0;current.active=false;current.cancelled=true;
+    if(current.direction){
+        // Retain the immediately preceding receipt even when it completed normally.
+        // Only a live predecessor needs its accepted interval closed here.
+        if(!current.completed&&!current.cancelled){
+            current.endFrame=frame;current.remaining=0;current.active=false;current.cancelled=true;
+        }
         comp.previousTransition=current;
     }
     comp.transition=next;
 }
 void LoopBank::finishCompressorTransition(unsigned id,bool completed,bool cancelled) noexcept {
     auto& current=(*compressors)[id].transition;
-    if(!current.startFrame||current.completed||current.cancelled)return;
+    if(!current.direction||current.completed||current.cancelled)return;
     current.endFrame=completed?frame+1:frame;
     current.remaining=0;current.active=false;
     current.completed=completed;current.cancelled=cancelled;
@@ -1244,8 +1275,10 @@ void LoopBank::beginCompressorLive(unsigned id,std::uint32_t request) noexcept {
     if(latency&&comp.recentCount>=latency){
         // A complete current lookahead exists: preserve the accepted exact priming.
         // This is an instantaneous steady enable, not a latency glide.
-        if(comp.transition.startFrame&&!comp.transition.completed&&!comp.transition.cancelled){
-            comp.transition.endFrame=frame;comp.transition.remaining=0;comp.transition.active=false;comp.transition.cancelled=true;
+        if(comp.transition.direction){
+            if(!comp.transition.completed&&!comp.transition.cancelled){
+                comp.transition.endFrame=frame;comp.transition.remaining=0;comp.transition.active=false;comp.transition.cancelled=true;
+            }
             comp.previousTransition=comp.transition;
         }
         comp.filter.primeDelay(comp.recent[0].data(),comp.recent[1].data(),comp.recentWrite,comp.recentCount);
@@ -1268,6 +1301,7 @@ void LoopBank::beginCompressorRemoval(unsigned id,std::uint32_t request) noexcep
     if(!previous.contains('C')||!comp.prepared||!t.info.compressor.enabled||!active||comp.filter.transitionPositionValue()<=0.0){
         if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
         comp.removal=false;
+        comp.manualOut=false;
         comp.filter.cancelTransition();
         return;
     }
@@ -1291,28 +1325,41 @@ Stereo LoopBank::tickCompressor(unsigned id,Stereo input,bool sourceActive) noex
         if(comp.transition.active&&!comp.filter.transitioning())finishCompressorTransition(id,true,false);
         if(!sourceActive)input={}; // Preserve the existing STOP/output ownership gate.
     }else{
-        // A disabled stage is plain dry; never resume a transition it did not keep.
-        if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
-        comp.removal=false;
-        comp.filter.cancelTransition();
+        // A manual bypass dezipper keeps the wet path for its bounded short tail;
+        // after it the disabled stage owns no wet processing.
+        if(comp.manualOut&&comp.filter.transitioning()){
+            comp.filter.process(&input.left,&input.right,2,&input.left,&input.right,1);
+            if(!sourceActive)input={};
+            if(!comp.filter.transitioning()){
+                comp.manualOut=false;
+                finishCompressorTransition(id,true,false);
+                comp.filter.cancelTransition();
+            }
+        }else{
+            if(comp.removal||comp.filter.transitioning())finishCompressorTransition(id,false,true);
+            comp.manualOut=false;
+            comp.removal=false;
+            comp.filter.cancelTransition();
+        }
     }
     return input;
 }
 Stereo LoopBank::tickCompressorRemoval(unsigned id,Stereo input,bool sourceActive) noexcept {
     auto& comp=(*compressors)[id];
     if(!comp.removal){return input;}
-    if(!tracks[id].info.compressor.enabled){
-        // A disable or state restore during the removal tail must cancel the
-        // retained wet processing, not keep a disabled removed effect running.
+    if(!tracks[id].info.compressor.enabled&&!comp.manualOut){
+        // A state restore during the removal tail must cancel the retained wet
+        // processing, not keep a disabled removed effect running.
         finishCompressorTransition(id,false,true);
         comp.removal=false;
+        comp.manualOut=false;
         comp.filter.cancelTransition();
         return input;
     }
-    if(!comp.filter.transitioning()){comp.removal=false;finishCompressorTransition(id,true,false);return input;}
+    if(!comp.filter.transitioning()){comp.removal=false;comp.manualOut=false;finishCompressorTransition(id,true,false);return input;}
     comp.filter.process(&input.left,&input.right,2,&input.left,&input.right,1);
     if(!sourceActive)input={};
-    if(!comp.filter.transitioning()){comp.removal=false;finishCompressorTransition(id,true,false);}
+    if(!comp.filter.transitioning()){comp.removal=false;comp.manualOut=false;finishCompressorTransition(id,true,false);}
     return input;
 }
 bool LoopBank::setEqualizer(std::uint32_t id,const EqSettings& settings,std::uint32_t mask,std::uint32_t request,std::uint64_t epoch,bool checkEpoch) noexcept {
@@ -1470,6 +1517,13 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             const float progress=1.f-static_cast<float>(--t.presetFadeRemaining)/static_cast<float>(std::max(1u,t.presetFadeLength));
             out.left=t.presetFadeFrom.left+(out.left-t.presetFadeFrom.left)*progress;
             out.right=t.presetFadeFrom.right+(out.right-t.presetFadeFrom.right)*progress;
+        }
+        if(t.stoppedOutputRemaining){
+            // Cancelled glide output is already at the correct delay, gain, pan
+            // and bank-bridge position. Fade that actual last output, not a
+            // pre-effect sample routed through the newly cancelled fixed tap.
+            const float gain=float(--t.stoppedOutputRemaining)/float(std::max(1u,t.stoppedOutputLength));
+            out={t.stoppedOutputFrom.left*gain,t.stoppedOutputFrom.right*gain};
         }
         t.lastOutput=out;
         // Observe each loop after gain/pan, before MASTER/monitor/click mixing.

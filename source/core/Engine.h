@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "core/SpscQueue.h"
 #include "core/Transport.h"
 #include "core/OutputLatency.h"
@@ -39,6 +39,9 @@ struct LoopCommand {
     std::uint32_t compressorMask=compressorAllParameters;
     std::uint64_t compressorClearEpoch=0;
     bool compressorCheckEpoch=true;
+    // Transient diagnostic-only immediate enable/disable path (never persisted or
+    // reachable from the GUI/CLI). Production manual toggles use the short dezipper.
+    bool compressorImmediate=false;
     DriveBank drives=defaultDriveBank();
     // Six mask bits per family: five original controls, then enable. Partial
     // message-owner edits merge with current audio-owned MIDI controls.
@@ -308,7 +311,7 @@ public:
         for(unsigned i=0;i<settings.size();++i)(void)loops.setEqualizer(i,settings[i],eqAllParameters,0,0,false);
     } // Stopped prepare owner only; never a message-thread shortcut into audio.
     void prepareCompressorBank(const std::array<CompressorSettings,LoopBank::trackCount>& settings) noexcept {
-        for(unsigned i=0;i<settings.size();++i)(void)loops.setCompressor(i,settings[i],compressorAllParameters,0,0,false);
+        for(unsigned i=0;i<settings.size();++i)(void)loops.setCompressor(i,settings[i],compressorAllParameters,0,0,false,false);
     }
     void prepareDriveBank(const LoopBank::DriveBanks& settings)noexcept{for(unsigned i=0;i<settings.size();++i)(void)loops.setDrives(i,settings[i],0,0,false);}
     // Single message owner publishes a cumulative source-retirement fence.

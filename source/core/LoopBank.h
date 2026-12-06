@@ -116,7 +116,7 @@ public:
     bool setEqualizer(std::uint32_t,const EqSettings&,std::uint32_t mask,std::uint32_t request,
                       std::uint64_t clearEpoch,bool checkEpoch=true) noexcept;
     bool setCompressor(std::uint32_t,const CompressorSettings&,std::uint32_t mask,std::uint32_t request,
-                       std::uint64_t clearEpoch,bool checkEpoch=true) noexcept;
+                       std::uint64_t clearEpoch,bool checkEpoch=true,bool smooth=true) noexcept;
     bool setSignalChain(std::uint32_t,const SignalChain&,std::uint32_t request,
                         std::uint64_t clearEpoch,bool checkEpoch=true) noexcept;
     // Validate the complete merged result before changing any state or targets.
@@ -437,6 +437,11 @@ private:
         // chain over a bounded fade. Stopped installs never start it.
         Stereo lastOutput{}, presetFadeFrom{};
         std::uint32_t presetFadeRemaining = 0, presetFadeLength = 0;
+        // If STOP/DEL cancels a moving C tap, retain only the last post-effect
+        // output for the existing short stop fade. Never jump to the steady tap.
+        Stereo stoppedOutputFrom{};
+        std::uint32_t stoppedOutputRemaining=0,stoppedOutputLength=0;
+
     };
     struct Job {
         std::array<std::uint16_t,maxBlocks> blocks{};
@@ -573,6 +578,7 @@ private:
         return queuedStartMode==QueuedStartMode::messageCallback&&waitingQueuedSource(t)
             &&!t.queuedSourcePending&&t.queuedSourceTicket&&(includeStopping||!t.info.stopPending);
     }
+    void startStoppedOutputTail(Track&) noexcept;
     void stop(Track&) noexcept;
     void clear(Track&,bool preserveArp=false) noexcept;
     void blend(Track&) noexcept;
@@ -621,6 +627,9 @@ private:
         unsigned removalIndex=0;
         std::array<char,16> removalPrefix{};
         unsigned removalPrefixLength=0;
+        // D2b5.9: manual bypass runs the short dezipper tail even though the
+        // settings are already disabled; it owns no wet processing afterwards.
+        bool manualOut=false;
         // Audio-owned transition receipts. [0] is the current/last transition,
         // [1] the one it interrupted or replaced; explicit cancellation/completion
         // and actual end frames live in the receipt itself.

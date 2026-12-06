@@ -142,6 +142,8 @@ let socket;
         const meta = JSON.parse(fs.readFileSync(captureFile, 'utf8'));
         assert.equal(meta.testRun, testRun, 'capture belongs to this host');
         assert.equal(meta.serial, expected.serial, 'capture belongs to this request');
+        assert.equal(meta.generation, expected.generation, 'capture generation');
+        assert.equal(meta.startFrame, expected.startFrame, 'capture exact start frame');
         assert.equal(meta.blockSize, block, 'capture block size');
         assert.equal(meta.truncated, false, 'capture not truncated');
         assert.equal(meta.discontinuous, false, 'capture uses one clock generation');
@@ -175,7 +177,7 @@ let socket;
         }
         assert(started && started[1] === captureSerial && Number.isSafeInteger(started[0]) && Number.isSafeInteger(started[2]),
             label + ': audio thread started capture');
-        return { serial: captureSerial, generation: owner.generation, startFrame: started[0] };
+        return { serial: captureSerial, generation: owner.generation, startFrame: started[0], startCallbackSerial: started[2] };
     };
     const stopCapture = async (label, expected) => {
         fs.writeFileSync(path.join(runDir, 'output-capture-stop'), '1', 'utf8');
@@ -294,11 +296,13 @@ let socket;
         assert.equal(before.tracks[0].signalChain, 'QC', label + ': starting chain');
         const request = await startCapture(label);
         await wait(300);
+        let removalCommandId = null, insertionCommandId = null;
         if (kind === 'gui') {
             await enter(field, 'Q');
         } else {
             const removed = cliOutcome('chain', '1', 'set', 'Q');
             assert.equal(removed.ok, true, label + ': CLI removes C ' + JSON.stringify(removed));
+            removalCommandId = removed.requestId;
         }
         // Capture the live removal receipt, then reinsert immediately. The short
         // remove/reinsert pair is the partial-reversal path; its actual end is the
@@ -308,14 +312,17 @@ let socket;
             return tr && tr.direction === -1 && tr.total > 0;
         }, label + ': removal receipt');
         const removalReceipt = removalState.tracks[0].compressorTransitions[0];
+        if (kind === 'cli') assert.equal(removalReceipt.request, removalCommandId, label + ': exact CLI removal request');
         if (kind === 'gui') {
             await enter(field, 'QC');
         } else {
             const restored = cliOutcome('chain', '1', 'set', 'QC');
             assert.equal(restored.ok, true, label + ': CLI reinserts C ' + JSON.stringify(restored));
+            insertionCommandId = restored.requestId;
         }
         await chainIs('QC', label + ': chain restored');
         const insertionReceipt = await waitReceipt(1, request, label + ' insertion');
+        if (kind === 'cli') assert.equal(insertionReceipt.request, insertionCommandId, label + ': exact CLI insertion request');
         await wait(900);
         const capture = await stopCapture(label, request);
         const after = await snapshot();
@@ -325,22 +332,30 @@ let socket;
         assert.equal(after.tracks[0].length, identity.length, label + ': clip length unchanged');
         assert.equal(after.tracks[0].waveformId, identity.waveformId, label + ': clip identity unchanged');
         assert.equal(after.tracks[0].undoCount, identity.undoCount, label + ': history unchanged');
-        // The reinsertion interrupted the removal, so the interrupted removal is
-        // the previous receipt with its actual end at the reversal start.
+        // Use retained audio-owned terminal evidence, never fabricate completion
+        // from the duration that was predicted when the edit started.
         const previous = after.tracks[0].compressorTransitions?.[1];
-        let interrupted = null;
-        if (previous && previous.direction === -1 && previous.request === removalReceipt.request) {
-            interrupted = { ...previous, generation: after.generation, captureSerial: request.serial,
-                captureGeneration: request.generation };
-            assert.equal(interrupted.startFrame, removalReceipt.startFrame, label + ': previous receipt is the same removal');
-            assert.equal(interrupted.endFrame, insertionReceipt.startFrame, label + ': interrupted removal ends at the reversal start');
-            assert.equal(interrupted.cancelled, true, label + ': interrupted removal is marked cancelled');
+        assert(previous, label + ': previous removal receipt retained');
+        assert.equal(previous.direction, -1, label + ': retained removal direction');
+        assert.equal(previous.request, removalReceipt.request, label + ': retained exact removal request');
+        assert.equal(previous.startFrame, removalReceipt.startFrame, label + ': retained removal frame');
+        assert.equal(previous.active, false, label + ': removal is terminal');
+        if (kind === 'gui') {
+            assert.equal(previous.cancelled, true, label + ': GUI removal genuinely interrupted');
+            assert.equal(previous.endFrame, insertionReceipt.startFrame, label + ': reversal closes removal exactly');
+        } else {
+            assert.equal(previous.completed, true, label + ': CLI removal completed');
+            assert.equal(previous.cancelled, false, label + ': completed removal is not a cancellation');
+            assert.equal(previous.endFrame, previous.startFrame + previous.total, label + ': completed removal exact endpoint');
         }
-        const completedRemoval = { ...removalReceipt, endFrame: removalReceipt.startFrame + removalReceipt.total,
-            active: false, completed: true, captureSerial: request.serial, captureGeneration: request.generation,
-            generation: removalState.generation };
-        const removal = analyzeWindow(label + ' removal', capture, interrupted ?? completedRemoval);
-        const insertion = analyzeWindow(label + ' insertion', capture, insertionReceipt);
+        const current = after.tracks[0].compressorTransitions?.[0];
+        assert.equal(current?.request, insertionReceipt.request, label + ': exact insertion completion');
+        assert.equal(current.completed, true, label + ': insertion actually completed');
+        assert.equal(current.endFrame, current.startFrame + current.total, label + ': insertion exact endpoint');
+        const correlate = receipt => ({ ...receipt, generation: after.generation,
+            captureSerial: request.serial, captureGeneration: request.generation });
+        const removal = analyzeWindow(label + ' removal', capture, correlate(previous));
+        const insertion = analyzeWindow(label + ' insertion', capture, correlate(current));
         assert(insertion.metrics.total <= insertion.metrics.nominalTotal, label + ': insertion actual duration');
         // Analyzer negative controls: the measured windows must reject a synthetic
         // cancellation dip and a removal latency spike. These do not modify product
@@ -356,7 +371,7 @@ let socket;
         const spike = clone(capture);
         const spikeAt = Math.min(spike.left.length - 1, removalReceipt.startFrame - capture.meta.startFrame + 120);
         spike.left[spikeAt] += 0.6;
-        const spikeResult = analyzeWindow(label + ' negative removal spike', spike, interrupted ?? completedRemoval, true);
+        const spikeResult = analyzeWindow(label + ' negative removal spike', spike, correlate(previous), true);
         assert(!spikeResult.ok && spikeResult.failures.includes('step'),
             label + ': synthetic removal spike must fail the step check: ' + JSON.stringify(spikeResult.failures));
         const name = `d2b53-chain-${block}-${kind}`;
@@ -364,7 +379,7 @@ let socket;
         fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
             block, route: kind, fromChain: 'QC', removed: 'Q', restored: 'QC', identity,
             captureSerial: request.serial, captureStartFrame: capture.meta.startFrame,
-            removalReceipt, interruptedRemoval: interrupted, insertionReceipt, removal, insertion,
+            removalReceipt, retainedRemoval: previous, interruptedRemoval: previous.cancelled ? previous : null, insertionReceipt: current, removal, insertion,
             negativeControls: { cancellation: dipResult, removalSpike: spikeResult },
             generatedAt: new Date().toISOString(), listening: 'not performed'
         }, null, 2));
@@ -399,24 +414,31 @@ let socket;
         const capture = await stopCapture(label, request);
         const state = await snapshot();
         const current = state.tracks[0].compressorTransitions?.[0];
-        assert(current, label + ': cancellation receipt');
-        assert.equal(current.direction, -1, label + ': cancellation is the removal receipt');
-        assert.equal(current.startFrame, removal.startFrame, label + ': cancellation receipt start');
-        assert.equal(current.cancelled, true, label + ': disable marks the removal cancelled');
-        assert.equal(current.active, false, label + ': cancelled removal is inactive');
-        assert(current.endFrame >= removal.startFrame && current.endFrame <= removal.endFrame, label + ': cancellation end is actual and inside the glide');
+        assert(current, label + ': manual glide receipt');
+        assert.equal(current.direction, -1, label + ': manual glide direction');
+        assert(current.request > 0, label + ': manual receipt request identity');
+        assert.equal(current.nominalTotal, 480, label + ': manual nominal dezipper');
+        assert(current.total > 0 && current.total <= 480, label + ': manual actual duration inside nominal');
+        assert.equal(current.completed, true, label + ': manual glide completes');
+        assert.equal(current.cancelled, false, label + ': manual glide is not an abrupt cancellation');
+        assert.equal(current.active, false, label + ': manual glide inactive after the tail');
+        assert.equal(current.endFrame, current.startFrame + current.total, label + ': manual glide end equals start+actual');
+        const prior = state.tracks[0].compressorTransitions?.[1];
+        assert(prior && prior.direction === -1 && prior.request === removal.request, label + ': interrupted removal receipt retained');
+        assert.equal(prior.cancelled, true, label + ': interrupted removal is marked cancelled');
+        assert(prior.endFrame > prior.startFrame, label + ': interrupted removal has actual end');
         assert.equal(state.tracks[0].signalChain, 'Q', label + ': removed chain');
         assert.equal(state.tracks[0].compressor.enabled, false, label + ': disabled state');
         const receipt = { ...current, captureSerial: request.serial, captureGeneration: request.generation, generation: state.generation };
-        const window = analyzeWindow(label + ' cancellation', capture, receipt);
+        const window = analyzeWindow(label + ' manual glide', capture, receipt);
         assert(Math.abs(window.metrics.after - dryRms) <= 0.25 * Math.max(dryRms, 1e-9),
-            label + ': cancelled removal settles at the dry level ' + window.metrics.after + ' vs ' + dryRms);
+            label + ': manual glide settles at the dry level ' + window.metrics.after + ' vs ' + dryRms);
         const name = `d2b53-chain-cancel-${block}-${kind}`;
         writeWav(path.join(repo, 'build', name + '.wav'), capture);
         fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
-            block, route: kind, fromChain: 'QC', removed: 'Q', cancelledAt: receipt.endFrame,
+            block, route: kind, fromChain: 'QC', removed: 'Q', dezipperEnd: receipt.endFrame, interruptedRemoval: prior,
             identity, captureSerial: request.serial, captureStartFrame: capture.meta.startFrame,
-            removalReceipt: removal, cancellationReceipt: receipt, cancellation: window,
+            removalReceipt: removal, manualGlideReceipt: receipt, manualGlide: window,
             dryRms, generatedAt: new Date().toISOString(), listening: 'not performed'
         }, null, 2));
         stage(`${label} evidence build/${name}.wav`);
@@ -435,9 +457,86 @@ let socket;
         await wait(800);
         return window;
     };
-    const guiMetrics = await route('gui', 'GUI live C removal/reinsertion');
+    if (process.env.AION_FULL_PRESET_INSERTION === '1') {
+        await require('./FullPresetInsertion.cjs')({ block, repo, sampleRate, identity, field, socket,
+            wait, stage, assert, fs, path, evaluate, call, key, click, enter, rpc, snapshot, until,
+            cliOutcome, endpoint, python, startCapture, stopCapture, writeWav, pageErrors });
+        socket.close();
+        return;
+    }
+    // Selected actual GUI/CLI manual C checkbox: settled enable and disable use the
+    // short dezipper, with their own compressor request receipts and a bounded
+    // boundary/envelope relative to the settled dry and wet levels.
+    const routeManual = async (kind, label, dryRms) => {
+        const before = await snapshot();
+        assert.equal(before.tracks[0].state, 'playing', label + ': source playing');
+        assert.equal(before.tracks[0].compressor.enabled, true, label + ': compressor enabled');
+        assert.equal(before.tracks[0].signalChain, 'QC', label + ': starting chain');
+        const request = await startCapture(label);
+        await wait(300);
+        if (kind === 'gui') {
+            await waitSelector('#native-compressor-enabled', label + ': compressor enable');
+            const title = await evaluate(`document.querySelector('#native-compressor-title')?.textContent || ''`);
+            assert(title.includes('Loop 1'), label + ': compressor panel targets loop 1: ' + title);
+            await click('#native-compressor-enabled');
+        } else {
+            const off = cliOutcome('comp', '1', 'off');
+            assert.equal(off.ok, true, label + ': CLI disables C ' + JSON.stringify(off));
+        }
+        await until(s => s.tracks[0].compressor.enabled === false, label + ': compressor disabled');
+        await wait(900);
+        const offState = await snapshot();
+        const offReceipt = offState.tracks[0].compressorTransitions?.[0];
+        assert(offReceipt, label + ': manual disable receipt');
+        assert.equal(offReceipt.direction, -1, label + ': manual disable direction');
+        assert(offReceipt.request > 0, label + ': manual disable request identity');
+        assert.equal(offReceipt.nominalTotal, 480, label + ': manual disable nominal');
+        assert.equal(offReceipt.completed, true, label + ': manual disable completes');
+        assert.equal(offReceipt.active, false, label + ': manual disable inactive');
+        assert.equal(offReceipt.endFrame, offReceipt.startFrame + offReceipt.total, label + ': manual disable end');
+        if (kind === 'gui') {
+            await waitSelector('#native-compressor-enabled', label + ': compressor re-enable');
+            await click('#native-compressor-enabled');
+        } else {
+            const on = cliOutcome('comp', '1', 'on');
+            assert.equal(on.ok, true, label + ': CLI re-enables C ' + JSON.stringify(on));
+        }
+        await until(s => s.tracks[0].compressor.enabled === true, label + ': compressor re-enabled');
+        await wait(900);
+        const capture = await stopCapture(label, request);
+        const state = await snapshot();
+        const onReceipt = state.tracks[0].compressorTransitions?.[0];
+        const offPrior = state.tracks[0].compressorTransitions?.[1];
+        assert(onReceipt && onReceipt.direction === 1, label + ': manual enable receipt');
+        assert(onReceipt.request > 0, label + ': manual enable request identity');
+        assert.equal(onReceipt.nominalTotal, 480, label + ': manual enable nominal');
+        assert.equal(onReceipt.completed, true, label + ': manual enable completes');
+        assert.equal(onReceipt.active, false, label + ': manual enable inactive');
+        assert.equal(onReceipt.endFrame, onReceipt.startFrame + onReceipt.total, label + ': manual enable end');
+        assert(offPrior && offPrior.direction === -1 && offPrior.request === offReceipt.request && offPrior.completed,
+            label + ': completed manual disable retained as previous receipt');
+        const offRec = { ...offReceipt, captureSerial: request.serial, captureGeneration: request.generation, generation: offState.generation };
+        const onRec = { ...onReceipt, captureSerial: request.serial, captureGeneration: request.generation, generation: state.generation };
+        const offWindow = analyzeWindow(label + ' disable', capture, offRec);
+        const onWindow = analyzeWindow(label + ' enable', capture, onRec);
+        assert(Math.abs(offWindow.metrics.after - dryRms) <= 0.25 * Math.max(dryRms, 1e-9),
+            label + ': manual disable settles at the dry level ' + offWindow.metrics.after + ' vs ' + dryRms);
+        assert(onWindow.metrics.after > 0.15, label + ': manual enable returns to the wet level');
+        const name = `d2b59-manual-${block}-${kind}`;
+        writeWav(path.join(repo, 'build', name + '.wav'), capture);
+        fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
+            block, route: kind, identity, captureSerial: request.serial, captureStartFrame: capture.meta.startFrame,
+            disableReceipt: offReceipt, enableReceipt: onReceipt, previousDisable: offPrior,
+            disable: offWindow, enable: onWindow, dryRms,
+            generatedAt: new Date().toISOString(), listening: 'not performed'
+        }, null, 2));
+        stage(`${label} evidence build/${name}.wav`);
+        return { off: offWindow, on: onWindow };
+    };    const guiMetrics = await route('gui', 'GUI live C removal/reinsertion');
     const cliMetrics = await route('cli', 'CLI live C removal/reinsertion');
     const guiCancel = await routeCancel('gui', 'GUI live C disable cancellation', cliMetrics.dryRms);
+    const guiManual = await routeManual('gui', 'GUI live C manual toggle', cliMetrics.dryRms);
+    const cliManual = await routeManual('cli', 'CLI live C manual toggle', cliMetrics.dryRms);
     const witness = await snapshot();
     assert.equal(witness.tracks[0].state, 'playing', 'source still playing after both routes');
     assert.equal(witness.tracks[0].compressor.enabled, true, 'compressor restored after cancellations');
@@ -451,7 +550,9 @@ let socket;
         `interrupted-removal ends ${guiMetrics.removal.metrics.cancelled}/${cliMetrics.removal.metrics.cancelled}, ` +
         `reversal durations ${guiMetrics.insertion.metrics.total}/${cliMetrics.insertion.metrics.total} of ` +
         `${guiMetrics.insertion.metrics.nominalTotal}, ` +
-        `GUI disable cancellation ${guiCancel.metrics.cancelled} dry level ${guiCancel.metrics.after.toFixed(5)}, ` +
+        `manual disable steps ${guiManual.off.metrics.maxStep.toFixed(5)}/${cliManual.off.metrics.maxStep.toFixed(5)}, ` +
+        `manual enable steps ${guiManual.on.metrics.maxStep.toFixed(5)}/${cliManual.on.metrics.maxStep.toFixed(5)}, ` +
+        `manual disable dry levels ${guiManual.off.metrics.after.toFixed(5)}/${cliManual.off.metrics.after.toFixed(5)}, ` +
         `envelope floors ${guiMetrics.insertion.metrics.minWindow.toFixed(5)}/${cliMetrics.insertion.metrics.minWindow.toFixed(5)}, ` +
         `clip ${identity.length}/${identity.waveformId} unchanged, negative controls rejected. Listening not performed.`);
     socket.close();

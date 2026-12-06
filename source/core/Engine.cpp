@@ -266,7 +266,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                       :pendingLoop.action==LoopAction::signalChain
                       ?loops.setSignalChain(pendingLoop.track,pendingLoop.signalChain,pendingLoop.requestId,pendingLoop.chainClearEpoch,pendingLoop.chainCheckEpoch)
                       :pendingLoop.action==LoopAction::compressor
-                      ?loops.setCompressor(pendingLoop.track,pendingLoop.compressor,pendingLoop.compressorMask,pendingLoop.requestId,pendingLoop.compressorClearEpoch,pendingLoop.compressorCheckEpoch)
+                      ?loops.setCompressor(pendingLoop.track,pendingLoop.compressor,pendingLoop.compressorMask,pendingLoop.requestId,pendingLoop.compressorClearEpoch,pendingLoop.compressorCheckEpoch,!pendingLoop.compressorImmediate)
                       :pendingLoop.action==LoopAction::drive
                       ?loops.setDrives(pendingLoop.track,pendingLoop.drives,pendingLoop.requestId,pendingLoop.driveClearEpoch,pendingLoop.driveCheckEpoch,pendingLoop.driveMask)
                       :pendingLoop.action==LoopAction::dusk

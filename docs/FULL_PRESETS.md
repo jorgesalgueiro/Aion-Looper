@@ -3282,3 +3282,326 @@ arithmetic error; the implemented 0.5 s duration was not changed for prose.
   the owner's decision; no listening was performed. Broader rates/presets,
   partial-mix quality, C-position reorder, Linux GUI/hosts/devices and the
   unexplained many-engine 0xC0000374 heap failure remain outside this slice.
+
+## Codex D2b5.6 audit, repairs and migration continuation - 6 December 2026
+
+Audited implementation `7a1ca26` / handoff `46c22d2`, then repaired two further
+native defects in the working tree. DeepSeek's prior disable/removal,
+STOP/replay and partial-reversal repairs pass the independently executed suite.
+This work continues the same native compressor/full-preset migration slice;
+no unrelated DSP, parameter IDs, saved state or owner research was changed.
+
+### Reproduced and fixed
+
+- Floating-point transition progress could miss its declared sample endpoint:
+  at 8 kHz the advertised 4000-frame insertion and removal ran for 4001 frames.
+  The added regression failed before repair in
+  `build/d2b56-baseline-failure.log`. Progress now uses an integer sample counter;
+  delay position is derived from that counter. Endpoints, remaining counts,
+  partial reversals and zero-length replacements are exact. The half-second
+  glide policy and steady lookahead are unchanged.
+- A completed transition was discarded when a new one replaced it, leaving
+  previousTransition empty or pointing to an older cancellation. The production
+  lifecycle reproducer failed with 'completed receipt survives the next
+  transition' (`build/d2b56-history-before.log`). Both ordinary stamps and exact
+  full-history primes now retain the immediately preceding terminal receipt;
+  only active predecessors are cancelled. Direction identifies a valid receipt,
+  so frame zero is not mistaken for an empty record.
+- The connected fixture previously fabricated completed removal evidence from
+  its initial duration when no interrupted receipt was found. It now requires
+  actual native previous/current terminal receipts, exact completed endpoints,
+  genuine partial GUI interruption, completed CLI removal and each CLI command's
+  own request ID. It distinguishes completion from cancellation explicitly.
+
+### Verification
+
+- Windows full compressor suite PASS, including new five-rate
+  (8/44.1/48/96/384 kHz) sample-clock checks at 1/64/128-frame chunks, exact
+  reversals and completed-receipt retention. Existing finite/phase/stereo,
+  provenance, disable dry-twin, STOP/replay, MIDI and zero callback new/delete
+  contracts remain. Log: `build/d2b56-windows-compressor.log`.
+- Windows effects-restore/full-preset processor 64/128 **4/4 PASS**;
+  `build/d2b56-windows-processor.log`.
+- Windows realtime/scalar/unchanged-original compressor checks **3/3 PASS**;
+  `build/d2b56-kernel-tests.log`. These protect existing kernel behavior, not
+  subjective quality or exact original transition topology.
+- Real Windows GUI/external CLI at 48 kHz 64/128 **PASS** with strengthened
+  native receipt assertions and both negative controls. GUI partial reversals
+  are 14365/14336 frames versus nominal 24000; CLI removals/insertions complete
+  at 24000 with exact command identities. Longest mute runs1, source/Undo
+  unchanged; GUI disable reaches dry RMS0.07558. Insertion max steps about
+  0.0331 at both sizes. `build/d2b56-connected-fixed.log`.
+- The first live run passed its initial audio windows but failed on a leftover
+  variable in Codex's test refactor. Fixed that test error; retained failure in
+  `build/d2b56-connected.log`. No assertion or audio threshold was relaxed.
+  DeepSeek's original WAV/JSON bytes were saved before reruns under
+  `build/d2b55-deepseek-evidence/`; fresh evidence uses the existing chain names.
+- Native Linux build with two jobs PASS; exact Windows test source compiled
+  separately against the matching native core: full compressor suite PASS.
+  Full-preset CTest2/2 and direct restore binaries64/128 both PASS. Logs in native
+  mirror: `build/d2b56-linux-*`. Only three task sources were synchronized after
+  exact normalized-baseline checks and byte-preserving backups in
+  build/d2b56-source-backup; the mirror's diagnostic test edits were preserved.
+- Focused ASan/UBSan/leak clock probe at 8/44.1/48/96 kHz PASS; corrected 8 kHz
+  endpoints are 4000/4000. `build/d2b56-clock-asan.log`. This is a component probe,
+  not whole-application or simultaneous-engine sanitizer evidence. Earlier
+  unexplained 0xC0000374 remains historical evidence; not claimed resolved.
+
+Software acceptance for this repaired lifecycle/timing scope passes. The
+half-second glide's listening acceptability, partial-mix/reordered-prefix quality,
+physical devices, Linux GUI and broader live-preset coverage remain explicit
+limits. Pure clock coverage at additional rates is not complete audio acceptance
+at those rates. No release/package/push was performed. Next focused migration
+coverage is actual FULL PRESET application from a playing chain with C omitted,
+including a new apply during the glide, through shared GUI/CLI ownership; do not
+infer it from the ordinary effects-bank or manual-chain results.
+
+
+## D2b5.7 connected full-preset insertion from a C-absent chain - 6 December 2026
+
+Continued from `7a1ca26` / handoff `46c22d2` plus the uncommitted Codex D2b5.6
+repairs. This slice adds real acceptance coverage for the existing production
+FULL PRESET transaction; no product DSP, schema, parameter, preset or UI behavior
+was changed, and the preceding timing/history fixes remain intact.
+
+New hardware-free live gate: `tools/TestFullPresetInsertion.ps1`, backed by
+`tests/FullPresetInsertion.cjs` and the existing owned-host/CDP/capture helpers.
+It records a source and a stopped non-target witness, omits C while playing,
+then applies Voice (Lead) through the actual GUI or external tools/aion.py CLI.
+The GUI also applies Init / Clean before the new compressor glide finishes.
+The capture helper now carries its actual callback serial and checks generation
+and exact start frame, allowing the saved evidence to correlate preset commit,
+C insertion and replacement cancellation to their own audio callbacks.
+
+Scoped live acceptance: at 48 kHz **64 and 128 PASS**, three captures per size:
+GUI fresh insertion, GUI genuinely partial replacement, external CLI fresh
+insertion. Full-preset request/target/generation, adoption callback, actual C
+start/end, source and witness identities/settings/history are checked. Finite
+stereo, <=1 peak, <=0.25 step, <=8-frame near-silence runs and the retained
+0.35-relative envelope floor pass; injected dropout and headroom-spike controls
+are rejected. No tolerances were widened to obtain these results.
+
+Final correlated run (`build/d2b57-connected-correlated.log`):
+
+| Block | Route | Max step | Peak | Longest near-silence | Actual C interval |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 64 | GUI insertion | 0.046434 | 0.797212 | 1 | 24000 frames, completed |
+| 64 | GUI replacement | 0.082176 | 0.582204 | 1 | 21952 frames, cancelled |
+| 64 | CLI insertion | 0.046463 | 0.698704 | 1 | 24000 frames, completed |
+| 128 | GUI insertion | 0.046347 | 0.701158 | 1 | 24000 frames, completed |
+| 128 | GUI replacement | 0.039095 | 0.605312 | 1 | 20992 frames, cancelled |
+| 128 | CLI insertion | 0.046446 | 0.698417 | 1 | 24000 frames, completed |
+
+Six WAV/JSON artifacts are `build/d2b57-<block>-<gui|cli>-<insert|replace>.*`
+(the CLI route has insertion only). An independent saved-evidence check verified
+all WAV headers/frame counts, PCM16 peak rounding and JSON request/generation/
+callback/frame correlations, including cancellation in the second committed
+callback. Summary: `build/d2b57-evidence-verification.json`.
+
+Native counterpart `auditPresetCompressorInsertion` is part of the unfiltered
+full-preset Processor suite. At tracks0/19 and 64/128, it records target and
+witness clips sequentially, applies the real Processor fullPreset RPC from Q,
+then admits Clean while C is still transitioning. It checks exact Q/C/A request
+ownership, target/generation, partial cancellation, finite stereo and immutable
+source/witness identities/history and nonmember effect settings. It explicitly
+proves audioReady adoption can be true while the C glide is still active; this
+is not an assertion that the glide or all smoothing has settled.
+
+Windows full Processor suite **2/2 PASS** (55.34s), native Linux **2/2 PASS**
+(44.88s), including the new cases. Focused native runs also passed both targets
+at both sizes. Logs: `build/d2b57-native-64.log`, `-128.log`,
+`build/d2b57-windows-processor.log`; native mirror
+`build/d2b57-linux-{build,processor}.log`. The matching Linux test file was
+byte-backed-up before the scoped update; other mirror diagnostics were retained.
+
+### Retained failed attempts and scope limits
+
+The initial connected attempt lacked the capture callback serial in its helper;
+that test plumbing is now repaired (`build/d2b57-connected64.log`). An attempted
+rapid CLI replacement did not establish the required overlap: interpreter/mailbox
+round trips and status queries allowed the old glide to complete before the
+second observed admission/commit. Its assertion failures are retained in
+`build/d2b57-connected64-callback.log`, `d2b57-connected-admission.log` and
+`d2b57-cli64-admission.log`, with the transport-observer attempt and recorded
+batch in `build/d2b57-cli-attempt.py` / `d2b57-cli-batch-64.json`. No product DSP
+failure was demonstrated by those attempts. They are NOT relabelled as successful
+CLI partial-replacement coverage; that part remains unestablished. Replacement
+acceptance in this slice is the actual GUI route plus deterministic Processor
+counterpart, while external CLI acceptance is fresh insertion only.
+
+No listening/device, Linux desktop/WebKit, broad presets/rates, partial-mix,
+reordered-prefix, whole-app sanitizer or release acceptance is added. No new
+product defect was reproduced in the scoped successful routes. Musical quality
+continues to outrank exact original PCM. Next focused migration work exercises
+STOP/panic/DEL and prepare/state boundaries during this combined FULL PRESET +
+C-glide lifecycle, retaining the adoption-versus-settling distinction.
+
+
+## D2b5.8 full-preset lifecycle and smooth STOP/DEL repair - 6 December 2026
+
+Continued from `7a1ca26` / `46c22d2` plus local Codex D2b5.6/D2b5.7 work.
+All prior local patches and unrelated owner changes were preserved. This slice
+adds actual full-preset cancellation/state coverage and fixes a reproduced
+output discontinuity; changes remain uncommitted and no release was produced.
+
+### Reproduced defect and repair
+
+The initial lifecycle ownership checks passed, but captured PCM exposed a large
+single-sample jump when cancelling the moving compressor tap: STOP reached
+0.593307 at64 /0.315976 at128, and DEL0.315680 /0.285425. Evidence remains in
+`build/d2b58-connected-dry.log` and the earlier lifecycle logs. These are
+free-running diagnostic measurements, not phase-aligned before/after PCM.
+
+A deterministic mature-glide regression then failed before repair:
+`build/d2b58-tail-before.log`, 'stopping an insertion glide must fade the actual
+post-effect output, without a delay/gain jump'. The cause was cancellation
+switching back to the fixed lookahead/gain while STOP faded a pre-effect sample.
+
+`LoopBank` now captures only the last post-effect stereo output when STOP/DEL
+cancels an active compressor insertion/removal glide, and fades those two values
+to zero over the existing stop fade (5ms /240 samples at48k). The cancelled
+compressor is not kept processing as an audible owner. Ordinary steady-state
+STOP behavior is unchanged. The tail has fixed per-track storage and bounded
+per-sample work; no PCM scan, allocation, deallocation, lock or new parameter.
+Explicit source restart/replay and prepare clear the temporary output tail.
+
+### New native and live coverage
+
+The default full-preset Processor suite now includes72 lifecycle cases across
+64/128 and tracks0/19: STOP, STOP ALL, MIDI Stop and DEL before audio adoption
+and during the adopted glide; same-rate prepare/settings load; CC120/123; clear
+and prepare after replacement; and mature-glide stop-tail regressions. Settings,
+source/witness identities/history, correct generations, terminal facts and no
+late output/transition revival are checked. Mature stop tails match the actual
+last output through the existing5ms fade, including MIDI Stop's sample offset.
+CC120/123 cancel held MIDI actions and preserve ordinary playing loops; MIDI
+Stop stops transport. These contracts were kept distinct.
+
+New live gate `tools/TestFullPresetLifecycle.ps1` / `tests/FullPresetLifecycle.cjs`
+uses the shared owned-host helpers and actual GUI STOP/STOP ALL/DEL. Prepare and
+settings save/load use the host's production methods. Prepare is recorded in a
+fresh capture after its new generation, never represented as continuous audio
+across a stopped/reconfigured driver clock. Load retains playing source identity
+and restores Q/C-disabled settings; more than43000 frames per size match the
+exported immutable clip's dry rendering within **1.49011612e-8** (limit1e-6).
+The unmodeled native loop-boundary blend is explicitly excluded from that dry
+comparison; no best-fit phase search or tolerance increase is used.
+
+Final live results (`build/d2b58-connected-fixed.log`):
+
+| Block | STOP max step | STOP ALL max step | DEL max step | Late output after STOP/DEL/prepare |
+| --- | ---: | ---: | ---: | ---: |
+| 64 | 0.033554 | 0.030242 | 0.037971 | exactly zero |
+| 128 | 0.020816 | 0.036804 | 0.036661 | exactly zero |
+
+All six captured STOP/STOP ALL/DEL tails pass their complete240-sample linear
+post-effect fade at1e-6; worst error **4.47035e-8**. An injected late-source pulse
+is rejected by the silence criterion. All ten WAV/JSON records and their frame,
+serial/generation, fade and dry-comparison evidence were independently checked:
+`build/d2b58-evidence-verification.json`. Source float exports and per-case
+artifacts are `build/d2b58-source-<block>.*` / `d2b58-<block>-<action>.*`.
+
+### Completed verification
+
+- Windows full-preset Processor **2/2 PASS**,145.72s; full compressor suite PASS,
+  retaining finite/phase/stereo/MIDI/provenance and zero callback new/delete
+  coverage. Logs `build/d2b58-windows-{processor,compressor}.log`.
+- Native Linux full-preset Processor **2/2 PASS**,101.73s; exact current compressor
+  fixture compiled against the matching native core PASS. Logs in native mirror
+  `build/d2b58-linux-{build,processor,compressor}.log`. Only matching task sources
+  and fixture were updated after guards/byte backups; mirror diagnostics kept.
+- Original complete MouseWorkflow.cjs **64/128 PASS**, including original
+  holds/cancellation, header/keyboard/record/play/stop, CountIn, Start/Q/nudge,
+  STUT, history/PCM and LIVE guards. `tools/TestMouseWorkflow.ps1 -CoreOnly`
+  selects this unchanged core script; separate Export/Merge/MIDI suites are not
+  selected. Default runner behavior is preserved and conflicting Only selectors
+  are rejected. Log `build/d2b58-mouse-core.log`.
+- Windows and native Linux Standalone builds PASS; local binaries updated.
+  `build/d2b58-windows-standalone.log` and native mirror
+  `build/d2b58-linux-standalone.log`. No physical audio session was opened.
+
+No listening/device, Linux frontend, host/wrapper, broad-rate/preset, whole-app
+sanitizer or release claim is added. The historical heap failure remains
+unexplained. This is a STOP/DEL repair; manual C enable/disable remains immediate
+bypass/priming and its dezippering/listening quality is not certified. Rapid
+external CLI replacement during the short glide remains unestablished. Next
+focused quality work investigates manual C toggles with deterministic phase
+and rendered-audio evidence before deciding whether a short output transition
+is needed; do not broaden another full-preset test matrix without a new reason.
+
+## D2b5.9 manual compressor enable/disable dezipper - 6 December 2026
+
+Source checkpoint: the uncommitted D2b5.6/D2b5.7/D2b5.8 work plus this slice. No
+push/release/package. The D2b5.8 STOP/DEL 5 ms fade, D2b5.6 integer receipt clock
+and D2b5.7 full-preset routing are retained.
+
+### Demonstrated defect
+
+A 440 Hz nonzero-phase probe at 64/128 measured the existing owner-path manual
+C toggle: settled disable/enable took the immediate bypass or the exact
+full-history prime, with worst boundary steps 0.232 (unity) and 0.888 (voice) and
+no bounded transition. The pre-fix evidence is build/d2b59-toggle-probe3.log; the
+D2b5.5 dry-twin 1e-6 first-block and 0.6 bypass-step tests proved ownership, not
+smoothness. This is a real discontinuity, not a preference.
+
+### Repair
+
+- `Compressor` gained a rate-scaled 10 ms manual dezipper (480 frames at 48 kHz)
+  using the same single-wet-path latency/gain transition as the structural glide.
+  `retargetTransition` preserves the current wet position, so a disable from a
+  settled stage, an insertion or a removal takes only its remaining fraction and
+  reports the shorter actual duration. A rapid re-enable reverses from the current
+  position; a disable from unity/dry completes in one short ramp.
+- `LoopBank::setCompressor` now distinguishes the manual owner path (short
+  dezipper) from the effects-bank/prepare path (existing exact prime or immediate
+  install, `smooth = false`) and from a transient diagnostic-only
+  `compressorImmediate` command flag used by the oracle tests. The flag is not
+  reachable from the GUI/CLI or persisted state.
+- Manual disable keeps the wet stage as the only owner for the bounded tail
+  (`manualOut`), then cancels it; a manual disable during a chain removal
+  retargets that tail to the short ramp. The chain insertion/removal glide remains
+  0.5 s. A manual enable while C is absent starts no tail; the later C insertion
+  owns its normal glide.
+- Manual transitions stamp their own audio-owned receipt (compressor request,
+  direction, start/end, nominal 480, actual remaining, completed/cancelled); an
+  interrupted removal moves to the previous receipt with its actual end.
+
+### Replacement acceptance, honestly stated
+
+The D2b5.5 owner-path criterion "disabled output equals dry in the first block
+within 1e-6" is replaced by "the output reaches dry within 1e-6 after the 10 ms
+dezipper", with the boundary step bounded at 0.06 and the short 5 ms window within
+0.5x min to 1.25x max of the settled before/after levels. The immediate
+kernel/bank behavior remains available and tested; the historical D2b5.5 logs are
+retained. The special-state `liveStateControls` and persistent-envelope oracle
+tests use the transient diagnostic immediate flag so they keep their original
+continuous-envelope acceptance rather than silently changing it.
+
+### Verification
+
+- Native full suite PASS (`build/d2b59-full-final.log`), including the new
+  `manualCompressorToggle` regression at 64/128: settled unity/voice worst steps
+  0.00718/0.04643 at 64 and 0.00640/0.03480 at 128; live insertion/removal
+  dezipper actual 53/427 frames (nominal 480); rapid reverse 480/360; exact
+  request/direction/end receipts; zero callback new/delete.
+- Connected real GUI/CLI 64 and 128 PASS: manual disable steps 0.0524/0.0505
+  (64) and 0.0460/0.0470 (128), enable steps 0.0336/0.0331 and 0.0331/0.0333,
+  dry levels 0.07558; the disable-during-removal route is now a completed bounded
+  manual glide with the interrupted removal in the previous receipt. Evidence
+  build/d2b59-manual-{64,128}-{gui,cli}.{wav,json} and the retained chain
+  captures. Negative controls still rejected.
+- Windows effects-restore/full-preset processors PASS
+  (build/d2b59-aion_*_processor_tests.log). Native Linux mirror (-j2) compressor,
+  effects-restore and full-preset PASS (build/d2b59-linux-*.log); mirror
+  diagnostic tests were backed up and restored around the exact source compile.
+
+### Limits
+
+- The 10 ms dezipper is a fast latency/gain ramp (about 60% tap-rate for 10 ms),
+  not a 0.5 s musical glide; it removes the measured jump but listening has not
+  been performed. The structural 0.5 s glide is unchanged.
+- The manual disable is a 10 ms tail after the settings show disabled; the
+  immediate flag is a diagnostic, not a user-selectable mode.
+- Broader rates/presets, partial-mix quality, Linux GUI/hosts/devices, wrappers,
+  physical devices and whole-app sanitizers remain outside this slice; the
+  historical 0xC0000374 remains unexplained.

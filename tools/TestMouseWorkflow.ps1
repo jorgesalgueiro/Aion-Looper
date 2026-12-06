@@ -1,5 +1,6 @@
-param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly)
+param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly, [switch] $CoreOnly)
 $ErrorActionPreference = 'Stop'
+if ($CoreOnly -and ($PSBoundParameters.GetEnumerator() | Where-Object { $_.Key -like '*Only' -and $_.Key -ne 'CoreOnly' -and [bool]$_.Value })) { throw 'CoreOnly cannot be combined with a focused Only selector.' }
 if ($SkipMidi -and $MidiOnly) { throw 'SkipMidi cannot be combined with MidiOnly.' }
 $repo = Split-Path -Parent $PSScriptRoot
 $hostPath = Join-Path $repo 'build/windows/Release/aion_mouse_host.exe'
@@ -61,15 +62,15 @@ foreach ($block in $Blocks) {
             & node (Join-Path $repo 'tests/MouseWorkflow.cjs') $block
             if ($LASTEXITCODE -ne 0) { throw "Mouse workflow failed at $block samples." }
         }
-        if (!$FinalizingControlsOnly -and !$PostbirthMultiplyOnly -and !$QueuedMultiplyOnly -and !$QueuedHistoryOnly -and !$QueuedNormOnly -and !$StoppingNormOnly -and !$StoppingHistoryOnly -and !$StoppingMultiplyOnly -and !$QueuedStopMultiplyOnly -and !$PendingRetriggerOnly -and !$QueuedStopHistoryOnly -and !$MergeOnly -and !$MidiOnly) {
+        if (!$CoreOnly -and !$FinalizingControlsOnly -and !$PostbirthMultiplyOnly -and !$QueuedMultiplyOnly -and !$QueuedHistoryOnly -and !$QueuedNormOnly -and !$StoppingNormOnly -and !$StoppingHistoryOnly -and !$StoppingMultiplyOnly -and !$QueuedStopMultiplyOnly -and !$PendingRetriggerOnly -and !$QueuedStopHistoryOnly -and !$MergeOnly -and !$MidiOnly) {
             & node (Join-Path $repo 'tests/ExportWorkflow.cjs') $block
             if ($LASTEXITCODE -ne 0) { throw "WAV export workflow failed at $block samples." }
         }
-        if (!$FinalizingControlsOnly -and !$PostbirthMultiplyOnly -and !$QueuedMultiplyOnly -and !$QueuedHistoryOnly -and !$QueuedNormOnly -and !$StoppingNormOnly -and !$StoppingHistoryOnly -and !$StoppingMultiplyOnly -and !$QueuedStopMultiplyOnly -and !$PendingRetriggerOnly -and !$QueuedStopHistoryOnly -and !$ExportOnly -and !$MidiOnly) {
+        if (!$CoreOnly -and !$FinalizingControlsOnly -and !$PostbirthMultiplyOnly -and !$QueuedMultiplyOnly -and !$QueuedHistoryOnly -and !$QueuedNormOnly -and !$StoppingNormOnly -and !$StoppingHistoryOnly -and !$StoppingMultiplyOnly -and !$QueuedStopMultiplyOnly -and !$PendingRetriggerOnly -and !$QueuedStopHistoryOnly -and !$ExportOnly -and !$MidiOnly) {
             & node (Join-Path $repo 'tests/MergeWorkflow.cjs') $block
             if ($LASTEXITCODE -ne 0) { throw "Merge workflow failed at $block samples." }
         }
-        if (!$FinalizingControlsOnly -and !$PostbirthMultiplyOnly -and !$QueuedMultiplyOnly -and !$QueuedHistoryOnly -and !$QueuedNormOnly -and !$StoppingNormOnly -and !$StoppingHistoryOnly -and !$StoppingMultiplyOnly -and !$QueuedStopMultiplyOnly -and !$PendingRetriggerOnly -and !$QueuedStopHistoryOnly -and !$SkipMidi -and !$ExportOnly -and !$MergeOnly) {
+        if (!$CoreOnly -and !$FinalizingControlsOnly -and !$PostbirthMultiplyOnly -and !$QueuedMultiplyOnly -and !$QueuedHistoryOnly -and !$QueuedNormOnly -and !$StoppingNormOnly -and !$StoppingHistoryOnly -and !$StoppingMultiplyOnly -and !$QueuedStopMultiplyOnly -and !$PendingRetriggerOnly -and !$QueuedStopHistoryOnly -and !$SkipMidi -and !$ExportOnly -and !$MergeOnly) {
             & node (Join-Path $repo 'tests/MidiWorkflow.cjs') $block
             if ($LASTEXITCODE -ne 0) { throw "MIDI workflow failed at $block samples." }
         }
@@ -84,6 +85,7 @@ foreach ($block in $Blocks) {
         elseif ($StoppingHistoryOnly) { Write-Output "PASS: focused stopping-history processor/editor mouse workflow at $block samples." }
         elseif ($StoppingNormOnly) { Write-Output "PASS: focused stopping-NORM processor/editor mouse workflow at $block samples." }
         elseif ($QueuedNormOnly) { Write-Output "PASS: focused queued-NORM processor/editor mouse workflow at $block samples." }
+        elseif ($CoreOnly) { Write-Output "PASS: core production processor/editor mouse workflow at $block samples (export/merge/MIDI suites not selected)." }
         else { Write-Output "PASS: production processor/editor mouse workflow at $block samples." }
     } finally {
         $env:AION_MOUSE_TEST_RUN = $savedTestRun

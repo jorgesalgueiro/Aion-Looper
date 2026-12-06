@@ -18,7 +18,7 @@ void operator delete(void* p)noexcept{if(watch)++operations;std::free(p);}
 void operator delete[](void* p)noexcept{::operator delete(p);}
 void operator delete(void* p,std::size_t)noexcept{::operator delete(p);}
 void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
-static void check(bool b,const char* m){if(!b){std::cerr<<m<<'\n';std::exit(1);}}
+static void check(bool b,std::string_view m){if(!b){std::cerr<<m<<'\n';std::exit(1);}}
 // Owner-approved extension: original effect controls store values but skip their
 // running graph in these states. Keep this separate from the unchanged-JS oracle.
 static void liveStateControls(unsigned block,aion::LoopAction action){
@@ -51,7 +51,7 @@ static void liveStateControls(unsigned block,aion::LoopAction action){
     }
     paired(action,4);
     CompressorSettings settings{compressorPresetValues(8),true,8};
-    LoopCommand eq{LoopAction::compressor,0,5,wet->generation()};eq.compressor=settings;
+    LoopCommand eq{LoopAction::compressor,0,5,wet->generation()};eq.compressor=settings;eq.compressorImmediate=true;
     check(wet->enqueueLoop(eq),"live compressor enabled in special state");
     const auto origin=frame;Compressor oracle,frozen;
     check(oracle.prepare(48000,settings.values,origin)&&frozen.prepare(48000,settings.values,origin),"live compressor independent render oracles");
@@ -173,7 +173,7 @@ static void persistentChain(unsigned block){
  for(unsigned n=0;n<4096/block;++n)render(true);action(LoopAction::finish);render(false);action(LoopAction::play);
  for(auto*e:{dry.get(),wet.get()}){LoopCommand c{LoopAction::equalizer,0,3,e->generation()};c.equalizer={eqPresetValues(8),true,8};check(e->enqueueLoop(c),"EQ before compressor");}
  for(unsigned n=0;n<1024/block;++n)render(false);
- CompressorSettings settings{compressorPresetValues(3),true,3};LoopCommand c{LoopAction::compressor,0,4,wet->generation()};c.compressor=settings;check(wet->enqueueLoop(c),"connect after EQ");
+ CompressorSettings settings{compressorPresetValues(3),true,3};LoopCommand c{LoopAction::compressor,0,4,wet->generation()};c.compressor=settings;c.compressorImmediate=true;check(wet->enqueueLoop(c),"connect after EQ");
  Compressor oracle;check(oracle.prepare(48000,settings.values,frame),"persistent oracle global clock");if(recentCount)oracle.primeDelay(recent[0].data(),recent[1].data(),recentWrite,recentCount);double error=0;float peak=0;
  for(unsigned offset=0;offset<8192;offset+=block){
   if(offset==512)action(LoopAction::retrigger);
@@ -521,6 +521,7 @@ static void chainHistoryProvenance(unsigned block){
    w.first375=chainTone(capL,std::min(n,240u),375.0);w.first750=chainTone(capL,std::min(n,240u),750.0);
    return w;
   }
+  void clearCapture(){capL.clear();capR.clear();}
   void ownership(const char* label)const{
    const auto t=e->inspectAudioThread(0).track;
    check(t.state==LoopState::playing&&t.length==clipFrames&&t.waveformId==waveform&&t.undoCount==undo,label);
@@ -535,13 +536,17 @@ static void chainHistoryProvenance(unsigned block){
   reference=f.analyze();
   check(reference.finite&&reference.quiet<=8&&reference.first750>.05&&reference.first375<.02,"chain provenance dry reference");
  }
- // Accepted path: C is present but disabled, so one full lookahead of current
- // pre-stage input exists and must keep priming exactly (no new transition).
+ // Manual path: C is present but disabled. The manual toggle now uses the short
+ // dezipper (replacement acceptance), so the first 5 ms is a bounded latency
+ // transition, not an exact instantaneous prime; after it the current 375 Hz
+ // history must be reached with no stale content.
  {
   f.reset("QC",1);f.moveTo(1500);f.capture=true;
-  check(f.setCompressor(unity,true,10),"present-disabled live enable");const auto w=[&]{f.render(2048,false);f.capture=false;return f.analyze();}();
-  check(w.finite&&w.quiet<=8&&w.peak>.02,"present-disabled live enable keeps accepted priming");
-  check(w.first375>.05,"present-disabled live enable is primed from its real 375 Hz history");
+  check(f.setCompressor(unity,true,10),"present-disabled live enable");
+  f.render(480,false);f.capture=false;const auto w=f.analyze();
+  check(w.finite&&w.quiet<=8&&w.peak>.02,"present-disabled live enable keeps a bounded dezipper");
+  f.clearCapture();f.capture=true;f.render(2048,false);f.capture=false;const auto settled=f.analyze();
+  check(settled.first375>.05,"present-disabled dezipper reaches its real 375 Hz history");
   f.ownership("present-disabled enable leaves source ownership unchanged");
  }
  // Removed while playing, wait beyond the lookahead, reinsert enabled: the new
@@ -551,17 +556,24 @@ static void chainHistoryProvenance(unsigned block){
   f.reset("QC",1);f.moveTo(1200);
   check(f.setCompressor(unity,true,10),"warm compressor before removal");f.render(2048,false);
   f.moveTo(3800);check(f.setChain("Q",11),"remove compressor while playing");f.render(1024,false);
-  f.moveTo(5200);f.capture=true;
+  f.moveTo(5200);
   if(bank){
+   f.capture=true;
    std::array<EqSettings,LoopBank::trackCount> eq{};std::array<CompressorSettings,LoopBank::trackCount> comp{};std::array<SignalChain,LoopBank::trackCount> chains{};
    for(unsigned i=0;i<LoopBank::trackCount;++i)chains[i]=normalizedSignalChain("Q");
    chains[0]=normalizedSignalChain("QC");comp[0]={unity,insertEnabled,0};
    check(f.e->enqueueEffectsBank(eq,comp,chains,100),"effects bank inserts compressor while playing");
   }else{
    check(f.setChain("QC",12),"reinsert compressor while playing");
-   if(!insertEnabled)check(f.setCompressor(unity,false,13),"reinserted compressor disabled");
+   if(!insertEnabled){
+    check(f.setCompressor(unity,false,13),"reinserted compressor disabled");
+    if(delayedEnable)f.render(block,false);
+    check(f.setCompressor(unity,true,14),"enable after reinsertion");
+    // The manual enable with C present is the short dezipper; measure after it.
+    f.render(480,false);
+   }
+   f.capture=true;
   }
-  if(!bank&&!insertEnabled){if(delayedEnable)f.render(block,false);check(f.setCompressor(unity,true,14),"enable after reinsertion");}
   const auto pos=f.position();check(pos>=5200&&pos<boundary+clipFrames/2,"reinsertion happens in the 750 Hz program");
   f.render(2048,false);f.capture=false;const auto w=f.analyze();
   f.ownership("compressor reinsertion leaves source ownership unchanged");
@@ -964,38 +976,45 @@ static void chainTransitionLifecycle(unsigned block){
   CompressorTransition transition()const{return e->inspectAudioThread(0).track.compressorTransitions[0];}
   CompressorTransition previousTransition()const{return e->inspectAudioThread(0).track.compressorTransitions[1];}
  };
- // Disable during the insertion glide must reach audio: the stage is bypassed and
- // the output matches an independent dry twin sample for sample.
+ // Disable during the insertion glide must reach audio: the stage is bypassed
+ // after the short dezipper and then matches an independent dry twin.
  {
   Rig wet(block,unity,true),dry(block,unity,false);
   wet.recordAndPlay();dry.recordAndPlay();
   auto both=[&](unsigned n){for(unsigned done=0;done<n;){const unsigned b=std::min(n-done,block);wet.render(b,false);dry.render(b,false);done+=b;}};
-  both(2048);wet.chain("QC");both(2000);
-  wet.comp(false);both(block);
-  for(unsigned i=0;i<block;++i)check(std::abs(wet.inL[i]-dry.inL[i])<1e-6&&std::abs(wet.inR[i]-dry.inR[i])<1e-6,"disable during insertion must match the dry chain");
+  both(2048);wet.chain("QC");both(2048);
+  const float before=wet.inL[block-1];
+  wet.comp(false);both(1);
+  const double step=std::abs(double(wet.inL[0])-double(before));
+  both(480+block);both(block);
+  for(unsigned i=0;i<block;++i)check(std::abs(wet.inL[i]-dry.inL[i])<1e-6&&std::abs(wet.inR[i]-dry.inR[i])<1e-6,"disable during insertion reaches the dry chain after the dezipper");
   const auto tr=wet.transition();
-  check(tr.cancelled&&!tr.active&&tr.direction>0,"disable during insertion cancels its receipt");
+  check(step<=.06,("disable during insertion boundary step "+std::to_string(step)).c_str());
+  check(tr.completed&&!tr.active&&tr.direction<0&&tr.total>0&&tr.total<=480&&tr.nominalTotal==480,"disable during insertion records its completed short dezipper");
+  check(tr.endFrame==tr.startFrame+tr.total,"disable during insertion receipt end");
   wet.comp(true);both(2000);
   check(wet.peak()>0.001f,"re-enable keeps the program audible");
   const auto t=wet.e->inspectAudioThread(0).track;check(t.state==LoopState::playing&&t.length==clipFrames,"disable/re-enable owns the same clip");
  }
- // Disable during the removal glide must cancel the retained wet stage and reach
+ // Disable during the removal glide must shorten the retained wet tail and reach
  // the dry chain, not keep a disabled removed effect processing.
  {
   Rig wet(block,unity,true),dry(block,unity,false);
   wet.recordAndPlay();dry.recordAndPlay();
   auto both=[&](unsigned n){for(unsigned done=0;done<n;){const unsigned b=std::min(n-done,block);wet.render(b,false);dry.render(b,false);done+=b;}};
-  both(2048);wet.chain("QC");both(26000);wet.chain("Q");both(2000);
+  both(2048);wet.chain("QC");both(26000);wet.chain("Q");both(2048);
   const float before=wet.inL[block-1];
-  wet.comp(false);both(block);
-  for(unsigned i=0;i<block;++i)check(std::abs(wet.inL[i]-dry.inL[i])<1e-6&&std::abs(wet.inR[i]-dry.inR[i])<1e-6,"disable during removal must match the dry chain");
+  wet.comp(false);both(1);
+  const double step=std::abs(double(wet.inL[0])-double(before));
+  both(480+block);both(block);
+  for(unsigned i=0;i<block;++i)check(std::abs(wet.inL[i]-dry.inL[i])<1e-6&&std::abs(wet.inR[i]-dry.inR[i])<1e-6,"disable during removal reaches the dry chain after the dezipper");
   const auto tr=wet.transition();
-  check(tr.cancelled&&!tr.active&&tr.direction<0,"disable during removal cancels the retained tail receipt");
-  check(std::abs(double(wet.inL[0])-double(before))<=0.6,("disable-during-removal boundary step "+std::to_string(std::abs(double(wet.inL[0])-double(before)))).c_str());
+  check(step<=.06,("disable-during-removal boundary step "+std::to_string(step)).c_str());
+  check(tr.completed&&!tr.active&&tr.direction<0&&tr.total>0&&tr.total<=480&&tr.nominalTotal==480,"disable during removal records its completed short tail");
+  check(tr.endFrame==tr.startFrame+tr.total,"disable during removal receipt end");
   const auto t=wet.e->inspectAudioThread(0).track;
   check(!t.compressor.enabled&&!t.signalChain.contains('C'),"disabled removed effect state is dry and has no C");
- }
- // Remove during the insertion glide, then reinsert while the removal glide runs:
+ } // Remove during the insertion glide, then reinsert while the removal glide runs:
  // the interrupted removal receipt keeps its actual end, and the reversal reports
  // only the duration it will actually run.
  {
@@ -1036,6 +1055,14 @@ static void chainTransitionLifecycle(unsigned block){
   check(tr.endFrame==tr.startFrame+tr.total,"reversal end must equal start plus its actual duration");
   check(tr.nominalTotal==24000,"reversal keeps the nominal full glide separate");
  }
+ // A new edit retains the completed receipt it replaces, not an older cancellation.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(24128,false);
+  const auto completed=f.transition();check(completed.completed&&!completed.active,"insertion completion receipt is terminal");
+  f.chain("Q");f.render(block,false);const auto previous=f.previousTransition();
+  check(previous.request==completed.request&&previous.completed&&!previous.cancelled,"completed receipt survives the next transition");
+  check(previous.startFrame==completed.startFrame&&previous.endFrame==completed.endFrame,"completed receipt retains its exact frame interval");
+ }
  // STOP ALL and panic during the insertion glide.
  {
   Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
@@ -1067,8 +1094,144 @@ static void chainTransitionLifecycle(unsigned block){
  }
  std::cout<<"PASS compressor transition lifecycle "<<block<<": disable/re-enable, rapid remove/reinsert, STOP ALL, DEL, retrigger and prepare during a glide\n";
 }
+// Transitions and their receipts use an exact audio-sample clock at every rate.
+static void transitionSampleClock(){
+ using namespace aion;
+ for(double rate:{8000.,44100.,48000.,96000.,384000.}){
+  const unsigned total=static_cast<unsigned>(rate*.5);
+  for(unsigned chunk:{1u,64u,128u}){
+   Compressor c;check(c.prepare(rate,compressorDefaults()),"transition clock prepare");
+   std::array<float,128> l{},r{};
+   auto advance=[&](unsigned count){while(count){const unsigned n=std::min(count,chunk);c.process(l.data(),r.data(),2,l.data(),r.data(),n);count-=n;}};
+   c.beginTransitionIn();check(c.transitionRemainingFrames()==total,"insertion announces exact sample duration");
+   advance(total-1);check(c.transitioning()&&c.transitionRemainingFrames()==1,"insertion has exactly one final sample");
+   advance(1);check(!c.transitioning()&&c.transitionRemainingFrames()==0,"insertion completes at its advertised sample");
+   c.beginTransitionOut();advance(total-1);check(c.transitioning()&&c.transitionRemainingFrames()==1,"removal has exactly one final sample");
+   advance(1);check(!c.transitioning(),"removal completes at its advertised sample");
+   c.beginTransitionIn();advance(1500);c.beginTransitionOut();check(c.transitionRemainingFrames()==1500,"reverse duration is exact");
+   advance(1500);check(!c.transitioning(),"reverse completes at exact endpoint");
+   c.beginTransitionIn();c.beginTransitionOut();check(!c.transitioning()&&c.transitionRemainingFrames()==0,"zero-length reversal has no phantom audio sample");
+  }
+ }
+ std::cout<<"PASS exact compressor transition sample clock: five rates, 1/64/128 chunks and reversals\n";
+}
+static void manualCompressorToggle(unsigned block){
+ using namespace aion;
+ constexpr unsigned clipFrames=32768;
+ const std::array<std::pair<const char*,CompressorValues>,2> presets{{{"unity",CompressorValues{-100,1,0,.01f,.15f,1,1}},{"voice",CompressorValues{-18,3.5f,10,.008f,.12f,3.5f,1}}}};
+ struct Probe {
+  std::unique_ptr<Engine> e=std::make_unique<Engine>();
+  std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
+  std::uint64_t frame=0;unsigned block,request=1;bool enabled=false;CompressorValues values{};std::uint32_t lastRequest=0;
+  Probe(unsigned b,const CompressorValues& v,bool start):block(b),values(v),enabled(start){
+   e->prepare(48000,65536);e->setMonitoring(false);
+   check(e->enqueue({0,1}),"manual toggle master gain");
+   LoopCommand c{LoopAction::signalChain,0,1,e->generation()};c.signalChain=normalizedSignalChain("QC");c.chainCheckEpoch=false;
+   check(e->enqueueLoop(c),"manual toggle QC");
+   LoopCommand k{LoopAction::compressor,0,2,e->generation()};k.compressor={v,start,0};k.compressorMask=compressorAllParameters;k.compressorCheckEpoch=false;
+   check(e->enqueueLoop(k),"manual toggle initial compressor");
+  }
+  void render(unsigned n,bool input=true){
+   for(unsigned done=0;done<n;){
+    const unsigned b=std::min(n-done,block);
+    for(unsigned i=0;i<b;++i)inL[i]=inR[i]=input?static_cast<float>(.18*std::cos(2*3.141592653589793*440.0*static_cast<double>(frame+i)/48000.0)):0.0f;
+    watch=true;e->process(channels,2,static_cast<int>(b),{},true);watch=false;
+    frame+=b;done+=b;
+   }
+  }
+  void renderCapture(unsigned n,std::vector<float>& out){for(unsigned done=0;done<n;){const unsigned b=std::min(n-done,block);render(b,false);out.insert(out.end(),inL.begin(),inL.begin()+b);done+=b;}}
+  void recordAndPlay(){
+   check(e->enqueueLoop({LoopAction::record,0,3,e->generation()}),"manual toggle record");
+   render(clipFrames,true);
+   check(e->enqueueLoop({LoopAction::finish,0,4,e->generation()}),"manual toggle finish");
+   render(block,false);
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::stopped&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+   check(e->enqueueLoop({LoopAction::play,0,5,e->generation()}),"manual toggle play");
+   for(unsigned i=0;i<2000&&e->inspectAudioThread(0).track.state!=LoopState::playing;++i)render(block,false);
+  }
+  void chain(const char* order){LoopCommand c{LoopAction::signalChain,0,request++,e->generation()};c.signalChain=normalizedSignalChain(order);c.chainCheckEpoch=false;check(e->enqueueLoop(c),"manual toggle chain");}
+  int toggle(){const int dir=enabled?-1:1;lastRequest=request;LoopCommand c{LoopAction::compressor,0,request++,e->generation()};c.compressor={values,!enabled,0};c.compressorMask=compressorAllParameters;c.compressorCheckEpoch=false;check(e->enqueueLoop(c),"manual toggle command");enabled=!enabled;return dir;}
+ };
+ auto rms=[](const std::vector<float>& v){double sum=0;for(float x:v)sum+=double(x)*x;return std::sqrt(sum/double(v.size()));};
+ auto checkReceipt=[&](Probe& f,int dir,const char* label){
+  const auto tr=f.e->inspectAudioThread(0).track.compressorTransitions[0];
+  check(tr.request==f.lastRequest,std::string(label)+": manual receipt request identity");
+  check(tr.request==f.e->inspectAudioThread(0).track.compressorRequest,std::string(label)+": manual receipt matches committed compressor request");
+  check(tr.direction==dir,std::string(label)+": manual receipt direction");
+  check(tr.nominalTotal==480,std::string(label)+": manual nominal dezipper 480 frames");
+  check(tr.total>0&&tr.total<=tr.nominalTotal,std::string(label)+": manual actual duration inside nominal");
+  check(tr.completed&&!tr.cancelled&&!tr.active,std::string(label)+": manual dezipper completed");
+  check(tr.endFrame==tr.startFrame+tr.total,std::string(label)+": manual receipt end equals start+actual");
+ };
+ auto checkSmooth=[&](double step,double before,double after,double post,const char* label){
+  check(step<=.06,(std::string(label)+": manual boundary step "+std::to_string(step)).c_str());
+  check(post>=.5*std::min(before,after),(std::string(label)+": manual post window below dry/steady "+std::to_string(post)).c_str());
+  check(post<=1.25*std::max(before,after),(std::string(label)+": manual post window above dry/steady "+std::to_string(post)).c_str());
+ };
+ // Settled enabled/disabled, both presets, eight genuinely different 440 Hz phases.
+ for(const auto& [name,values]:presets)for(bool start:{true,false}){
+  Probe f(block,values,start);f.recordAndPlay();f.render(26000,false);
+  std::vector<float> pre;f.renderCapture(240,pre);
+  double worstStep=0,worstRatio=1e9;
+  for(unsigned n=0;n<8;++n){
+   const double before=rms(pre);const float last=pre.back();
+   const int dir=f.toggle();
+   std::vector<float> post;f.renderCapture(240,post);
+   const double step=std::abs(double(post[0])-double(last));
+   f.render(4096,false);
+   std::vector<float> after;f.renderCapture(240,after);
+   const double postRms=rms(post);
+   checkSmooth(step,before,rms(after),postRms,(std::string("settled ")+name+" toggle "+std::to_string(n)).c_str());
+   checkReceipt(f,dir,(std::string("settled ")+name+" toggle "+std::to_string(n)).c_str());
+   worstStep=std::max(worstStep,step);worstRatio=std::min(worstRatio,postRms/std::min(before,rms(after)));
+   pre=after;
+  }
+  std::cout<<"manual toggle settled "<<block<<" "<<name<<" start="<<start<<" worstStep="<<worstStep<<" worstRatio="<<worstRatio<<"\n";
+ }
+ // Manual disable during a live insertion (2400 of the 0.5 s in-glide) and a live
+ // removal (2400 of the 0.5 s out-glide). The retarget must preserve the current
+ // wet position, report the shorter actual duration and stay continuous.
+ auto glideCase=[&](const char* label,bool insertion){
+  Probe f(block,presets[1].second,true);f.recordAndPlay();
+  if(insertion){f.chain("Q");f.render(26000,false);f.chain("QC");}
+  else{f.render(26000,false);f.chain("Q");}
+  f.render(2400,false);
+  std::vector<float> pre;f.renderCapture(240,pre);const float last=pre.back();
+  f.toggle();
+  std::vector<float> post;f.renderCapture(240,post);
+  const double step=std::abs(double(post[0])-double(last));
+  f.render(4096,false);std::vector<float> after;f.renderCapture(240,after);
+  checkSmooth(step,rms(pre),rms(after),rms(post),label);
+  const auto tr=f.e->inspectAudioThread(0).track.compressorTransitions[0];
+  check(tr.request==f.lastRequest&&tr.direction==-1&&tr.nominalTotal==480,std::string(label)+": manual glide receipt identity");
+  check(tr.completed&&!tr.active&&tr.total>0&&tr.total<480,std::string(label)+": manual glide has the shorter actual duration");
+  check(tr.endFrame==tr.startFrame+tr.total,std::string(label)+": manual glide end equals start+actual");
+  std::cout<<"manual toggle glide "<<block<<" "<<label<<" step="<<step<<" actual="<<tr.total<<" nominal="<<tr.nominalTotal<<"\n";
+ };
+ glideCase("disable during insertion",true);
+ glideCase("disable during removal",false);
+ // Rapid disable then re-enable inside the short bypass dezipper: the interrupted
+ // out receipt keeps its actual end and the reverse in completes smoothly.
+ {
+  Probe f(block,presets[1].second,true);f.recordAndPlay();f.render(26000,false);
+  const int outDir=f.toggle();f.render(120,false);
+  std::vector<float> pre;f.renderCapture(240,pre);const float last=pre.back();
+  const int inDir=f.toggle();
+  std::vector<float> post;f.renderCapture(240,post);
+  const double step=std::abs(double(post[0])-double(last));
+  f.render(4096,false);std::vector<float> after;f.renderCapture(240,after);
+  check(outDir==-1&&inDir==1,"rapid manual toggle directions");
+  checkSmooth(step,rms(pre),rms(after),rms(post),"rapid manual re-enable");
+  const auto prior=f.e->inspectAudioThread(0).track.compressorTransitions[1];
+  check(prior.direction==-1&&prior.cancelled&&prior.endFrame<=f.e->inspectAudioThread(0).track.compressorTransitions[0].startFrame,"rapid re-enable keeps the interrupted out receipt end");
+  checkReceipt(f,inDir,"rapid manual re-enable");
+  std::cout<<"manual toggle rapid "<<block<<" step="<<step<<" outActual="<<prior.total<<" inActual="<<f.e->inspectAudioThread(0).track.compressorTransitions[0].total<<"\n";
+ }
+ std::cout<<"PASS manual compressor enable/disable dezipper "<<block<<": settled both presets/states, live insertion and removal, rapid reverse, exact own receipts, zero boundary jump\n";
+}
 int main(){
  using namespace aion;
+ transitionSampleClock();
  primingDomain();
  primingPhaseMatrix();
  for(unsigned block:{64u,128u}){compressorOnset(block);liveEffectsBank(block);}
@@ -1076,6 +1239,7 @@ int main(){
  for(unsigned block:{64u,128u})chainRemovalTransition(block);
  for(unsigned block:{64u,128u})chainTransitionContent(block);
  for(unsigned block:{64u,128u})chainTransitionLifecycle(block);
+ for(unsigned block:{64u,128u})manualCompressorToggle(block);
  chainTransitionStereo();
  for(unsigned block:{64u,128u})chainHistoryProvenance(block);
  for(unsigned block:{64u,128u})for(auto action:{LoopAction::overdub,LoopAction::substitute,LoopAction::multiply,LoopAction::stop})liveStateControls(block,action);

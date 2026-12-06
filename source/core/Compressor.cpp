@@ -90,6 +90,10 @@ bool Compressor::prepare(double sampleRate,const CompressorValues& values,std::u
     // (about -20.9005 cents insertion, +20.6511 cents removal), bounded and far
     // below the -22 dB cancellation of a blind dry/wet crossfade.
     transitionTotal=std::max(1u,static_cast<unsigned>(rate*.5));
+    defaultTransitionTotal=transitionTotal;
+    // A short (10 ms) dezipper for manual bypass/engage: same single wet path,
+    // bounded and much shorter than the structural chain glide.
+    manualTransitionTotal=std::max(1u,static_cast<unsigned>(rate*.01));
     reset(firstFrame);return true;
 }
 void Compressor::reset(std::uint64_t firstFrame) noexcept {
@@ -100,33 +104,56 @@ void Compressor::reset(std::uint64_t firstFrame) noexcept {
     readIndex=0;writeIndex=delayFrames;threshold=kneeDb=ratio=-1;
     // A freshly prepared stage processes at the steady lookahead; beginTransitionIn
     // explicitly moves it to the zero-delay start for a live insertion.
-    transitionActive=false;transitionDirection=1;transitionPosition=1;
+    transitionActive=false;transitionDirection=1;transitionTotal=defaultTransitionTotal;transitionStep=transitionTotal;
     if(prepared)configure(target);
 }
-void Compressor::beginTransitionIn() noexcept {
-    if(!prepared||!transitionTotal)return;
+void Compressor::beginTransitionIn(unsigned totalFrames) noexcept {
+    if(!prepared||!defaultTransitionTotal)return;
+    const unsigned total=totalFrames?totalFrames:defaultTransitionTotal;
     if(transitionActive&&transitionDirection>0)return;
-    if(transitionActive){transitionDirection=1;return;} // reverse an in-flight removal
+    if(transitionActive){
+        transitionDirection=1;
+        if(totalFrames&&totalFrames!=transitionTotal)retargetTransition(1,totalFrames);
+        return; // reverse an in-flight removal
+    }
     // A fresh insertion has no valid pre-stage history. Start the detector at the
     // no-attenuation state instead of the zeroed state: the wet path is unity at
     // q=0, then the detector measures the current input and settles to its real
     // reduction. This avoids the unprimed zero-detector gain dip (a makeup dip)
     // without inventing history or priming from one phase-sensitive sample.
+    transitionTotal=total;
     detectorAverage=1;compressorGain=1;meteringGain=1;maxAttackDiff=-1;
-    transitionPosition=0;transitionDirection=1;transitionActive=true;
+    transitionStep=0;transitionDirection=1;transitionActive=true;
 }
-void Compressor::beginTransitionOut() noexcept {
-    if(!prepared||!transitionTotal)return;
+void Compressor::beginTransitionOut(unsigned totalFrames) noexcept {
+    if(!prepared||!defaultTransitionTotal)return;
+    const unsigned total=totalFrames?totalFrames:defaultTransitionTotal;
     if(transitionActive&&transitionDirection<0)return;
-    if(transitionActive){transitionDirection=-1;return;} // reverse an in-flight insertion
-    transitionPosition=1;transitionDirection=-1;transitionActive=true;
+    if(transitionActive){
+        transitionDirection=-1;
+        if(totalFrames&&totalFrames!=transitionTotal)retargetTransition(-1,totalFrames);
+        transitionActive=transitionStep>0;
+        return; // reverse an in-flight insertion
+    }
+    transitionTotal=total;
+    transitionStep=transitionTotal;transitionDirection=-1;transitionActive=true;
+}
+void Compressor::retargetTransition(int direction,unsigned totalFrames) noexcept {
+    if(!prepared||!totalFrames)return;
+    const double q=transitionTotal?double(transitionStep)/double(transitionTotal):(direction>0?0.0:1.0);
+    transitionTotal=totalFrames;
+    unsigned step=static_cast<unsigned>(q*double(totalFrames)+0.5);
+    if(step>totalFrames)step=totalFrames;
+    transitionStep=step;transitionDirection=direction;
+    transitionActive=direction>0?step<totalFrames:step>0;
 }
 void Compressor::cancelTransition() noexcept {
     // Cancelling does not move the normal process to zero latency: the steady
     // process still reads the fixed lookahead. Report the steady path (position 1)
     // so a later removal starts its out-ramp from the real 6 ms delay instead of
     // mistaking a canceled transition for zero-latency dry.
-    transitionActive=false;transitionDirection=0;transitionPosition=1;
+    transitionActive=false;transitionDirection=0;
+    transitionTotal=defaultTransitionTotal;transitionStep=transitionTotal;
 }
 void Compressor::primeDelay(const float* left,const float* right,unsigned write,unsigned count) noexcept {
     if(!prepared)return;
@@ -162,7 +189,7 @@ void Compressor::primeDelay(const float* left,const float* right,unsigned write,
     }
     // An exact full-history prime starts at the steady lookahead; a later removal
     // can therefore glide out from here without ever mixing two delays.
-    transitionActive=false;transitionDirection=1;transitionPosition=1;
+    transitionActive=false;transitionDirection=1;transitionTotal=defaultTransitionTotal;transitionStep=transitionTotal;
 }
 float Compressor::audioRate(std::size_t p) noexcept {
     const float dest=automationTarget(p);
@@ -310,7 +337,7 @@ void Compressor::process(const float* left,const float* right,unsigned channels,
             // Wet-only latency glide: no dry copy is crossfaded with a differently
             // delayed wet copy, so opposing content cannot cancel. q=0 reads the
             // just-written sample at zero delay and q=1 the steady lookahead.
-            const float q=static_cast<float>(transitionPosition);
+            const float q=static_cast<float>(transitionPositionValue());
             double wrapped=double(writeIndex)-double(delayFrames)*double(q);
             while(wrapped<0){wrapped+=1024;}while(wrapped>=1024){wrapped-=1024;}
             const unsigned first=static_cast<unsigned>(wrapped),second=(first+1)&1023u;
@@ -331,9 +358,10 @@ void Compressor::process(const float* left,const float* right,unsigned channels,
         readIndex=(readIndex+1)&1023;writeIndex=(writeIndex+1)&1023;
         ++frame;
         if(transitionActive){
-            transitionPosition+=double(transitionDirection)/double(transitionTotal);
-            if(transitionDirection>0&&transitionPosition>=1.0){transitionPosition=1.0;transitionActive=false;}
-            else if(transitionDirection<0&&transitionPosition<=0.0){transitionPosition=0.0;transitionActive=false;}
+            // Integer progress keeps the audio endpoint identical to its receipt,
+            // including low rates, partial reversals and zero-length replacements.
+            if(transitionDirection>0){if(++transitionStep==transitionTotal)transitionActive=false;}
+            else{if(--transitionStep==0)transitionActive=false;}
         }
         if(!(frame%32)){detectorAverage=flush(detectorAverage);compressorGain=flush(compressorGain);}
     }

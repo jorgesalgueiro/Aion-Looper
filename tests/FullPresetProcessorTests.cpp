@@ -3,6 +3,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <cstdlib>
 #include <iostream>
+#include <string_view>
 static void check(bool ok,const char* why){if(!ok){std::cerr<<why<<'\n';std::exit(1);}}
 // Existing test friendship isolates the message handler from receipt servicing.
 // The edit still uses the production chain handler, FIFO and audio dispatch.
@@ -2643,6 +2644,125 @@ static void auditFullPresetGet(int block,unsigned target){
         "get returns the post-clear default chain");
  expect(cleared["settings"]["name"].toString().isEmpty(),"get returns the cleared name");
 }
+// D2b5.7: actual Processor FULL PRESET transaction from a playing C-absent
+// chain, with a second preset adopted before the new stage's glide settles.
+static void auditPresetCompressorInsertion(int block,unsigned target,const char* boundary=nullptr,unsigned point=1){
+ auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(4096);
+ std::uint64_t frame=0;int generation=0;
+ auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+ auto invoke=[&](const char* text,unsigned track){auto request=juce::JSON::parse(text);auto* o=request.getDynamicObject();
+  o->setProperty("track",static_cast<int>(track));o->setProperty("generation",generation);
+  o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));return p->request({request});};
+ auto pump=[&](bool input=false){for(int n=0;n<block;++n){const double phase=2*3.141592653589793*375.0*double(frame+n)/48000.0;
+   audio.setSample(0,n,input?float(.13*std::sin(phase)):0);audio.setSample(1,n,input?float(.09*std::cos(phase)):0);}
+  p->processBlock(audio,midi);midi.clear();p->serviceOwnersForTest();frame+=block;
+  for(int n=0;n<block;++n)for(unsigned ch=0;ch<2;++ch)check(std::isfinite(audio.getSample(ch,n)),"full-preset insertion finite stereo output");};
+ pump();generation=static_cast<int>(snap()["generation"]);
+ for(const auto* text:{R"({"operation":"setParameter","id":"masterGain","value":1})",
+                      R"({"operation":"setParameter","id":"syncMode","value":0})",
+                      R"({"operation":"setParameter","id":"inputMonitor","value":0})",
+                      R"({"operation":"setParameter","id":"autoPlayAfterRecord","value":0})"})
+  check(static_cast<bool>(invoke(text,target)["ok"]),"preset insertion fixture parameter");
+ const unsigned witness=target==0?1u:0u;
+ auto record=[&](unsigned track){check(static_cast<bool>(invoke(R"({"operation":"loop","action":"record"})",track)["ok"]),"preset insertion record");
+  for(unsigned n=0;n<98304u/unsigned(block);++n)pump(true);
+  check(static_cast<bool>(invoke(R"({"operation":"loop","action":"finish"})",track)["ok"]),"preset insertion finish");
+  for(unsigned n=0;n<4000;++n){pump();if(p->inspectAudioThread(track).track.state==aion::LoopState::stopped)break;}
+  check(p->inspectAudioThread(track).track.length==98304,"preset insertion stored clip length");};
+ record(target);record(witness);
+ check(static_cast<bool>(invoke(R"({"operation":"signalChain","action":"set","order":"Q"})",target)["ok"]),"preset insertion omit C");
+ pump();check(static_cast<bool>(invoke(R"({"operation":"loop","action":"play"})",target)["ok"]),"preset insertion playback");
+ for(unsigned n=0;n<1024u/unsigned(block);++n)pump();
+ const auto source=p->inspectAudioThread(target).track,other=p->inspectAudioThread(witness).track;
+ auto apply=[&](const char* name){auto request=juce::JSON::parse(R"({"operation":"fullPreset","action":"apply"})");auto* o=request.getDynamicObject();
+  o->setProperty("name",name);o->setProperty("track",static_cast<int>(target));o->setProperty("generation",generation);
+  const auto reply=p->request({request});check(static_cast<bool>(reply["ok"]),"missing-C full preset admitted");
+  return static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));};
+ auto await=[&](std::uint32_t request){juce::var state;
+  for(unsigned n=0;n<40000;++n){pump();state=snap();const auto terminal=state["fullPresetTerminal"];
+   if(static_cast<juce::int64>(terminal["request"])==request&&terminal["status"].toString()=="ready"){
+    check(static_cast<bool>(terminal["audioReady"])&&static_cast<bool>(terminal["settingsMatch"]),"preset transaction audio-ready identity");
+    check(static_cast<int>(terminal["target"])==static_cast<int>(target)&&static_cast<int>(terminal["generation"])==generation,"preset target/generation identity");return state;}}
+  check(false,"missing-C full preset reached terminal");return state;};
+ juce::MemoryBlock cleanState;if(boundary&&std::string_view(boundary)=="load")p->getStateInformation(cleanState);
+ if(boundary&&(std::string_view(boundary)=="midi-stop"||std::string_view(boundary)=="cc120"||std::string_view(boundary)=="cc123")){
+  check(static_cast<bool>(invoke(R"({"operation":"midiConfig","action":"enable","enabled":true})",target)["ok"]),"glide fixture MIDI enabled");pump();
+ }
+ auto exerciseBoundary=[&](std::uint32_t request){
+  const std::string_view kind(boundary);const auto before=p->inspectAudioThread(target).track;
+  if(point==1||point==3)check(before.compressorTransitions[0].active,"boundary genuinely intersects the adopted glide");
+  const std::array<float,2> stopFrom{audio.getSample(0,block-1),audio.getSample(1,block-1)};
+  if(kind=="prepare")p->prepareToPlay(48000,block);
+  else if(kind=="load")p->setStateInformation(cleanState.getData(),static_cast<int>(cleanState.getSize()));
+  else if(kind=="midi-stop")midi.addEvent(juce::MidiMessage::midiStop(),17);
+  else if(kind=="cc120"||kind=="cc123")midi.addEvent(juce::MidiMessage::controllerEvent(1,kind=="cc120"?120:123,0),17);
+  else {
+   const auto text=kind=="clear"?R"({"operation":"loop","action":"clear"})":
+                   kind=="stop-all"?R"({"operation":"loop","action":"stopAll"})":R"({"operation":"loop","action":"stop"})";
+   check(static_cast<bool>(invoke(text,target)["ok"]),"full-preset glide boundary admitted");
+  }
+  pump();
+  if(point==3){
+   const int offset=kind=="midi-stop"?17:0;
+   for(unsigned ch=0;ch<2;++ch){const float from=offset?audio.getSample(ch,offset-1):stopFrom[ch];
+    for(int n=offset;n<block;++n){const float expected=from*float(240-(n-offset+1))/240.f;
+     check(std::abs(audio.getSample(ch,n)-expected)<=1e-6,"stopping an insertion glide must fade the actual post-effect output, without a delay/gain jump");}}
+  }
+  for(unsigned n=0;n<40000&&p->fullPresetPending();++n)pump();
+  check(!p->fullPresetPending(),"glide boundary leaves no stranded preset owner");
+  const bool continuePlaying=kind=="cc120"||kind=="cc123"||kind=="load";
+  // Retain STOP/clear's finite source and preset bridge tails. Check every later
+  // callback through and beyond the complete nominal glide, not one late sample.
+  for(unsigned done=0;done<25024;done+=unsigned(block)){
+   pump();if(!continuePlaying&&done>=1024)for(int n=0;n<block;++n)for(unsigned ch=0;ch<2;++ch)
+    check(audio.getSample(ch,n)==0,"boundary must not revive PCM after bounded STOP/clear tails");
+  }
+  const auto after=p->inspectAudioThread(target).track;const auto state=snap();
+  check(after.state==(kind=="clear"?aion::LoopState::empty:continuePlaying?aion::LoopState::playing:aion::LoopState::stopped),"glide boundary preserves intended transport state");
+  if(kind=="clear"){
+   check(after.length==0&&after.waveformId==0&&after.undoCount==0&&!after.compressor.enabled,"DEL cannot resurrect a source or disabled effect");
+   check(state["tracks"][static_cast<int>(target)]["name"].toString().isEmpty(),"DEL cannot receive a stale automatic name");
+  }else check(after.length==source.length&&after.waveformId==source.waveformId&&after.undoCount==source.undoCount,"non-destructive boundary retains source/history");
+  for(const auto& tr:after.compressorTransitions)check(!tr.active,"boundary leaves no revived compressor transition");
+  if(kind=="load"){
+   check(after.signalChain.text()=="Q"&&!after.compressor.enabled,"host settings load restores dry C-absent intent");
+   if(static_cast<juce::int64>(state["fullPresetTerminal"]["request"])==request)
+    check(!static_cast<bool>(state["fullPresetTerminal"]["settingsMatch"]),"historical preset receipt cannot claim loaded settings still match");
+  }
+  if(kind=="prepare")check(static_cast<int>(state["generation"])!=generation,"prepare fences the old generation");
+  const auto untouched=p->inspectAudioThread(witness).track;
+  check(untouched.length==other.length&&untouched.waveformId==other.waveformId&&untouched.undoCount==other.undoCount
+    &&untouched.equalizer==other.equalizer&&untouched.compressor==other.compressor&&untouched.signalChain==other.signalChain
+    &&untouched.drives==other.drives&&untouched.delay==other.delay&&untouched.reverb==other.reverb
+    &&untouched.dusk==other.dusk&&untouched.zigZ==other.zigZ&&untouched.griz==other.griz,"glide boundary preserves non-target source/effect ownership");
+  std::cout<<"PASS full-preset glide boundary "<<boundary<<" phase "<<point<<" block "<<block<<" track "<<target<<" request "<<request<<"\n";
+ };
+ const auto first=apply("Voice (Lead)");
+ if(boundary&&point==0){check(p->fullPresetPending(),"boundary starts after admission before audio adoption");exerciseBoundary(first);return;}
+ const auto adopted=await(first);
+ const auto firstReceipt=p->inspectAudioThread(target).track.compressorTransitions[0];
+ check(firstReceipt.request==first&&firstReceipt.active&&firstReceipt.direction==1&&firstReceipt.total==24000,"full preset owns fresh active compressor glide");
+ check(static_cast<bool>(adopted["fullPresetTerminal"]["audioReady"])&&firstReceipt.remaining>0,"adopted audio-ready is distinct from glide settled");
+ if(boundary&&point==1){exerciseBoundary(first);return;}
+ if(boundary&&point==3){for(unsigned n=0;n<12000u;n+=unsigned(block))pump();exerciseBoundary(first);return;}
+ for(unsigned n=0;n<2000&&!AionJointEffectsProcessorTestAccess::targetReady(*p,target);++n)pump();
+ check(p->inspectAudioThread(target).track.compressorTransitions[0].active,"replacement begins before glide settles");
+ const auto second=apply("Init / Clean");await(second);
+ if(boundary&&point==2){exerciseBoundary(second);return;}
+ const auto result=p->inspectAudioThread(target).track;
+ const auto receipt=result.compressorTransitions[0];
+ check(receipt.request==first&&receipt.cancelled&&!receipt.active&&receipt.endFrame<receipt.startFrame+receipt.total,"newer full preset actually cancels the partial insertion");
+ check(result.eqRequest==second&&result.compressorRequest==second&&result.arpRequest==second&&!result.compressor.enabled,"Clean owns coherent Q/C/A settings");
+ check(result.state==aion::LoopState::playing&&result.length==source.length&&result.waveformId==source.waveformId&&result.undoCount==source.undoCount,"full preset preserves source identity/history");
+ const auto untouched=p->inspectAudioThread(witness).track;
+ check(untouched.length==other.length&&untouched.waveformId==other.waveformId&&untouched.undoCount==other.undoCount
+       &&untouched.equalizer==other.equalizer&&untouched.compressor==other.compressor&&untouched.signalChain==other.signalChain
+       &&untouched.drives==other.drives&&untouched.delay==other.delay&&untouched.reverb==other.reverb
+       &&untouched.dusk==other.dusk&&untouched.zigZ==other.zigZ&&untouched.griz==other.griz,"full preset preserves nonmember source/settings/history");
+ std::cout<<"PASS missing-C full preset insertion/replacement "<<block<<" track "<<target<<" requests "<<first<<"/"<<second
+          <<" insertion "<<(receipt.endFrame-receipt.startFrame)<<"/"<<receipt.total<<" frames\n";
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  // argv[2] is an optional diagnostic case filter. CTest registers only the
@@ -2650,6 +2770,23 @@ int main(int argc,char** argv){
  const int block=argc>1?std::atoi(argv[1]):64;
  const juce::String only=argc>2?juce::String(argv[2]):juce::String();
  const bool all=only.isEmpty();
+ if(all||only=="compressor-insertion"){auditPresetCompressorInsertion(block,0);auditPresetCompressorInsertion(block,19);}
+ if(only=="compressor-insertion")return 0;
+ if(all||only=="glide-boundary"){
+  for(unsigned target:{0u,19u}){
+   for(const auto* action:{"stop","stop-all","midi-stop","clear"})
+    for(unsigned point:{0u,1u})auditPresetCompressorInsertion(block,target,action,point);
+   for(const auto* action:{"prepare","load","cc120","cc123"})auditPresetCompressorInsertion(block,target,action,1);
+   for(const auto* action:{"clear","prepare"})auditPresetCompressorInsertion(block,target,action,2);
+  }
+ }
+ if(only=="glide-boundary")return 0; if(all||only=="glide-stop-tail"){
+  for(unsigned target:{0u,19u})for(const auto* action:{"stop","stop-all","midi-stop","clear"})
+   auditPresetCompressorInsertion(block,target,action,3);
+ }
+ if(only=="glide-stop-tail")return 0;
+
+
  AionProcessor p;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
  p.processBlock(audio,midi);p.serviceOwnersForTest();
  juce::Array<juce::var> snapReq;auto* snapOp=new juce::DynamicObject;snapOp->setProperty("operation","snapshot");snapReq.add(juce::var(snapOp));auto snapReply=p.request(snapReq);auto* snapshot=snapReply.getDynamicObject();check(snapshot!=nullptr,"snapshot reply");

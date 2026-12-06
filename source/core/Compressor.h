@@ -58,17 +58,22 @@ public:
     // a single wet path, so opposing content cannot cancel as in a blind dry/wet
     // crossfade. Reversing during a transition keeps the current position, so a
     // rapid remove/reinsert stays continuous. Fixed storage, no allocation.
-    void beginTransitionIn() noexcept;
-    void beginTransitionOut() noexcept;
+    void beginTransitionIn(unsigned totalFrames=0) noexcept;
+    void beginTransitionOut(unsigned totalFrames=0) noexcept;
+    // D2b5.9 manual bypass/engage dezipper: retarget an in-flight or steady
+    // transition to a short rate-scaled length while preserving the current
+    // wet-tap position, so a manual checkbox toggle cannot jump in level or
+    // latency. The chain insertion/removal glide keeps its own longer length.
+    void retargetTransition(int direction,unsigned totalFrames) noexcept;
+    unsigned manualTransitionFrames() const noexcept { return manualTransitionTotal; }
     void cancelTransition() noexcept;
     bool transitioning() const noexcept { return transitionActive; }
     bool transitionOut() const noexcept { return transitionActive && transitionDirection < 0; }
     unsigned transitionTotalFrames() const noexcept { return transitionTotal; }
-    double transitionPositionValue() const noexcept { return transitionPosition; }
+    double transitionPositionValue() const noexcept { return transitionTotal?double(transitionStep)/double(transitionTotal):0.0; }
     unsigned transitionRemainingFrames() const noexcept {
         if(!transitionActive)return 0;
-        const double left=transitionDirection>0?1.0-transitionPosition:transitionPosition;
-        return static_cast<unsigned>(left*double(transitionTotal)+0.999);
+        return transitionDirection>0?transitionTotal-transitionStep:transitionStep;
     }
     void process(const float* left,const float* right,unsigned channels,
                  float* outLeft,float* outRight,std::size_t frames) noexcept;
@@ -104,7 +109,8 @@ private:
     unsigned readIndex=0,writeIndex=256,delayFrames=256;
     // Bounded live insertion/removal transition (see the public methods).
     unsigned transitionTotal=0;
-    double transitionPosition=0; // 0 = dry-equivalent wet tap, 1 = steady lookahead.
+    unsigned defaultTransitionTotal=0,manualTransitionTotal=0;
+    unsigned transitionStep=0; // Exact sample clock: 0 = dry tap, total = steady lookahead.
     int transitionDirection=0;   // +1 insertion, -1 removal.
     bool transitionActive=false;
     bool prepared=false,firstProcess=true;

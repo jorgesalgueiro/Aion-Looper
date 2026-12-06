@@ -147,7 +147,7 @@ void LoopBank::pollArps() noexcept {
    }
    for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){const auto& fx=pendingArpBank.effects;
     (void)setEqualizer(id,fx.equalizers[id],eqAllParameters,pendingArpBank.request,tracks[id].clearEpoch);
-    (void)setCompressor(id,fx.compressors[id],compressorAllParameters,pendingArpBank.request,tracks[id].clearEpoch);
+    (void)setCompressor(id,fx.compressors[id],compressorAllParameters,pendingArpBank.request,tracks[id].clearEpoch,true,false);
     (void)setSignalChain(id,fx.chains[id],pendingArpBank.request,tracks[id].clearEpoch);
     (void)setDrives(id,fx.drives[id],pendingArpBank.request,tracks[id].clearEpoch);
     if(fx.restoreDusks)(void)setDusk(id,fx.dusks[id],pendingArpBank.request,tracks[id].clearEpoch);
