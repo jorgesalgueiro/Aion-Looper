@@ -32,6 +32,18 @@ enum class LoopState : std::uint8_t { empty, recording, playing, stopped, overdu
 enum class LoopAction : std::uint8_t { record, finish, play, stop, overdub, substitute, clear, stopAll, volume, feedback, mute, clearAll, solo, retrigger, pan, speed, normalize, reverse, undo, redo, undoGlobal, redoGlobal, multiply, stopImmediate, startDelay, applyStart, quantizeStart, nudgeStart, stutterStart, stutterStop, merge, clearMergedSource, sourceRestart, meterGraphStart, meterQueuedWindowStart, meterQueuedWindowRequest, meterQueuedGraphRequest, equalizer, compressor, signalChain, arpDelay, drive, delay, delayBank, reverb, reverbBank, dusk, zigZ, griz }; // Append-only. Source/reset primitives remain core-only.
 constexpr bool isMeterCommand(LoopAction action) noexcept {return action==LoopAction::meterGraphStart||action==LoopAction::meterQueuedWindowStart||action==LoopAction::meterQueuedWindowRequest||action==LoopAction::meterQueuedGraphRequest;}
 struct Stereo { float left = 0, right = 0; };
+// Audio-owned live compressor transition receipt. startFrame/endFrame and the
+// actual accepted duration describe what the audio thread really ran; a partial
+// reversal therefore reports only the remaining fraction, while nominalTotal
+// keeps the full rate-scaled glide length separate. Two entries retain the
+// current/last transition and the one it interrupted or replaced. Transient
+// evidence for GUI/CLI capture correlation, never session state.
+struct CompressorTransition {
+    std::uint32_t request=0,nominalTotal=0,total=0,remaining=0;
+    std::uint64_t startFrame=0,endFrame=0;
+    int direction=0;
+    bool active=false,removal=false,cancelled=false,completed=false;
+};
 struct LoopView {
     LoopState state = LoopState::empty;
     std::uint32_t length = 0, position = 0, undoCount = 0, redoCount = 0;
@@ -73,14 +85,7 @@ struct LoopView {
     std::uint64_t reverbSettingsRevision=0;
     std::uint32_t reverbRequest=0;
     bool reverbTransitioning=false; // Audio-owned readiness only; never persisted.
-    // Live C insertion/removal receipt: the audio thread stamps the exact start
-    // frame, request, generation-owner target and direction. A completed
-    // transition keeps its last receipt so later snapshots can correlate the
-    // rendered capture; it is never persisted with the session.
-    bool compressorTransitioning=false,compressorTransitionRemoval=false;
-    int compressorTransitionDirection=0;
-    std::uint32_t compressorTransitionRequest=0,compressorTransitionTotal=0,compressorTransitionRemaining=0;
-    std::uint64_t compressorTransitionFrame=0;
+    std::array<CompressorTransition,2> compressorTransitions{}; // current/last, previous
     DuskSettings dusk{};
     std::uint64_t duskSettingsRevision=0;
     std::uint32_t duskRequest=0;
@@ -616,17 +621,18 @@ private:
         unsigned removalIndex=0;
         std::array<char,16> removalPrefix{};
         unsigned removalPrefixLength=0;
-        // Audio-owned transition receipt for GUI/CLI correlation. Kept after the
-        // transition ends so a later snapshot can locate its exact start frame.
-        std::uint32_t transitionRequest=0,transitionTotal=0;
-        std::uint64_t transitionFrame=0;
-        int transitionDirection=0;
+        // Audio-owned transition receipts. [0] is the current/last transition,
+        // [1] the one it interrupted or replaced; explicit cancellation/completion
+        // and actual end frames live in the receipt itself.
+        CompressorTransition transition{},previousTransition{};
     };
     std::unique_ptr<std::array<TrackCompressor,trackCount>> compressors=std::make_unique<std::array<TrackCompressor,trackCount>>();
     void resetCompressorPriming(unsigned) noexcept;
     void resetCompressorState(unsigned) noexcept;
     void beginCompressorLive(unsigned id,std::uint32_t request) noexcept;
     void beginCompressorRemoval(unsigned id,std::uint32_t request) noexcept;
+    void stampCompressorTransition(unsigned id,std::uint32_t request,int direction) noexcept;
+    void finishCompressorTransition(unsigned id,bool completed,bool cancelled) noexcept;
     Stereo tickCompressor(unsigned,Stereo,bool sourceActive) noexcept;
     Stereo tickCompressorRemoval(unsigned,Stereo,bool sourceActive) noexcept;
     struct TrackDrives {std::array<Drive,3> filters{};bool prepared=false;};

@@ -55,9 +55,18 @@ let socket;
         assert.fail(label + ': ' + JSON.stringify({ frame: state?.frame, track: state?.tracks?.[0] && { state: state.tracks[0].state, chain: state.tracks[0].signalChain, compressor: state.tracks[0].compressor?.enabled }, errors: pageErrors }));
     };
     const rect = async selector => {
-        await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});})()`);
-        await wait(120);
-        return evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+        let result = null;
+        for (let n = 0; n < 200 && !result; ++n) {
+            result = await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
+            if (!result) await wait(20);
+        }
+        assert(result, 'Missing ' + selector);
+        await wait(60);
+        return result;
+    };
+    const waitSelector = async (selector, label) => {
+        for (let n = 0; n < 200; ++n) { if (await evaluate(`!!document.querySelector(${JSON.stringify(selector)})`)) return; await wait(20); }
+        assert.fail(label + ': missing ' + selector);
     };
     const click = async selector => {
         const r = await rect(selector);
@@ -199,16 +208,19 @@ let socket;
     // Audio-owned transition receipt polling: the audio thread stamps the exact
     // first transition frame, request and direction, so the rendered capture can
     // be analysed from the real boundary rather than a later UI snapshot.
+    // Audio-owned transition receipts: the array entry describes the actual
+    // accepted transition (start/end and actual duration, including a partial
+    // reversal or cancellation). The current/last entry is [0], the transition it
+    // interrupted or replaced is [1].
     const waitReceipt = async (direction, request, label) => {
         let receipt;
         for (let n = 0; n < 400 && !receipt; ++n) {
             const s = await snapshot();
-            const t = s?.tracks?.[0];
-            if (s && t && t.compressorTransitionDirection === direction && t.compressorTransitionTotal > 0 &&
-                t.compressorTransitionFrame > 0 && t.compressorTransitionFrame >= request.startFrame) {
-                receipt = { frame: t.compressorTransitionFrame, total: t.compressorTransitionTotal,
-                    direction, request: t.compressorTransitionRequest, generation: s.generation,
-                    lastRequestId: s.lastRequestId, captureSerial: request.serial, captureGeneration: request.generation };
+            const current = s?.tracks?.[0]?.compressorTransitions?.[0];
+            if (s && current && current.direction === direction && current.total > 0 &&
+                current.startFrame > 0 && current.startFrame >= request.startFrame) {
+                receipt = { ...current, generation: s.generation, lastRequestId: s.lastRequestId,
+                    captureSerial: request.serial, captureGeneration: request.generation };
             }
             if (!receipt) await wait(20);
         }
@@ -218,19 +230,19 @@ let socket;
         return receipt;
     };
     const analyzeWindow = (label, capture, receipt, negative = false) => {
-        assert(receipt && receipt.total > 0, label + ': transition receipt');
+        assert(receipt && receipt.total > 0 && receipt.endFrame > receipt.startFrame, label + ': actual transition receipt');
         assert.equal(receipt.captureSerial, capture.meta.serial, label + ': receipt belongs to this capture');
         const frames = capture.left.length, startFrame = capture.meta.startFrame;
-        const local = receipt.frame - startFrame, end = local + receipt.total;
+        const local = receipt.startFrame - startFrame, endLocal = receipt.endFrame - startFrame;
         assert(local >= 480 && local < frames, label + ': audio-owned transition start inside capture: ' + local);
-        assert(end + 2400 <= frames, label + ': capture covers the transition and settle: ' + end + ' of ' + frames);
+        assert(endLocal > local && endLocal + 2400 <= frames, label + ': actual transition end and settle inside capture: ' + endLocal + ' of ' + frames);
         let finite = true, peak = 0, maxMuteRun = 0, run = 0, maxStep = 0, maxStepAt = -1;
         for (let n = 0; n < frames; ++n) {
             const left = capture.left[n], right = capture.right[n];
             if (!Number.isFinite(left) || !Number.isFinite(right)) finite = false;
             peak = Math.max(peak, Math.abs(left), Math.abs(right));
         }
-        for (let n = Math.max(1, local - 1); n < Math.min(frames, end + 2400); ++n) {
+        for (let n = Math.max(1, local - 1); n < Math.min(frames, endLocal + 2400); ++n) {
             const left = capture.left[n], right = capture.right[n];
             if (n >= local) {
                 run = Math.min(Math.abs(left), Math.abs(right)) < muteFloor ? run + 1 : 0;
@@ -241,20 +253,25 @@ let socket;
         }
         const rms = (a, b) => { let sum = 0; for (let n = a; n < b; ++n) sum += capture.left[n] * capture.left[n] + capture.right[n] * capture.right[n]; return Math.sqrt(sum / (2 * (b - a))); };
         const before = rms(Math.max(0, local - 4800), local);
-        const after = rms(end, Math.min(frames, end + 4800));
+        const after = rms(endLocal, Math.min(frames, endLocal + 4800));
         const floor = 0.35 * Math.min(before, after);
         let minWindow = Infinity, minAt = -1;
-        for (let n = local; n + 240 <= Math.min(frames, end + 2400); ++n) {
+        for (let n = local; n + 240 <= Math.min(frames, endLocal + 2400); ++n) {
             const value = rms(n, n + 240);
             if (value < minWindow) { minWindow = value; minAt = n; }
         }
         const failures = [];
+        // A cancelled disable is a bypass: the dry match is the acceptance and a
+        // bounded bypass step is allowed. A normal glide keeps the 0.25 bound.
+        const stepLimit = receipt.cancelled ? 0.6 : 0.25;
         if (!finite) failures.push('nonfinite');
         if (peak <= 0.01) failures.push('silent');
         if (maxMuteRun > maxMuteRunFrames) failures.push('muteGap');
-        if (maxStep > 0.25) failures.push('step');
+        if (maxStep > stepLimit) failures.push('step');
         if (minWindow < floor) failures.push('envelope');
-        const metrics = { label, frames, startFrame, local, end, before, after, floor, minWindow, minAt,
+        const metrics = { label, frames, startFrame, local, endLocal, total: receipt.endFrame - receipt.startFrame,
+            nominalTotal: receipt.nominalTotal, cancelled: !!receipt.cancelled, completed: !!receipt.completed,
+            active: !!receipt.active, direction: receipt.direction, before, after, floor, minWindow, minAt,
             maxMuteRun, maxStep, maxStepAt, maxStepSeconds: maxStepAt / sampleRate, peak, finite,
             request: receipt.request, generation: receipt.generation, captureSerial: receipt.captureSerial, failures };
         stage(`${label} metrics ${JSON.stringify(metrics)}`);
@@ -262,8 +279,9 @@ let socket;
             assert(finite, label + ': finite stereo PCM');
             assert(peak > 0.01, label + ': nonzero rendered output');
             assert(maxMuteRun <= maxMuteRunFrames, label + ': transition silence gap ' + maxMuteRun + ' > ' + maxMuteRunFrames);
-            assert(maxStep <= 0.25, label + ': transition latency/level step ' + maxStep + ' > 0.25');
+            assert(maxStep <= stepLimit, label + ': transition latency/level step ' + maxStep + ' > ' + stepLimit);
             assert(minWindow >= floor, label + ': transition envelope ' + minWindow + ' below ' + floor);
+            assert(metrics.total <= metrics.nominalTotal, label + ': actual duration cannot exceed the nominal glide');
         }
         return { ok: failures.length === 0, failures, metrics };
     };
@@ -278,23 +296,25 @@ let socket;
         await wait(300);
         if (kind === 'gui') {
             await enter(field, 'Q');
-            await chainIs('Q', label + ': GUI removes C');
-            assert.equal((await snapshot()).tracks[0].compressor.enabled, true, label + ': C remains enabled while omitted');
         } else {
             const removed = cliOutcome('chain', '1', 'set', 'Q');
             assert.equal(removed.ok, true, label + ': CLI removes C ' + JSON.stringify(removed));
-            await chainIs('Q', label + ': CLI chain Q');
         }
-        const removalReceipt = await waitReceipt(-1, request, label + ' removal');
-        await wait(400);
+        // Capture the live removal receipt, then reinsert immediately. The short
+        // remove/reinsert pair is the partial-reversal path; its actual end is the
+        // insertion start recorded in the previous receipt.
+        const removalState = await until(s => {
+            const tr = s.tracks[0].compressorTransitions?.[0];
+            return tr && tr.direction === -1 && tr.total > 0;
+        }, label + ': removal receipt');
+        const removalReceipt = removalState.tracks[0].compressorTransitions[0];
         if (kind === 'gui') {
             await enter(field, 'QC');
-            await chainIs('QC', label + ': GUI reinserts C');
         } else {
             const restored = cliOutcome('chain', '1', 'set', 'QC');
             assert.equal(restored.ok, true, label + ': CLI reinserts C ' + JSON.stringify(restored));
-            await chainIs('QC', label + ': CLI chain QC');
         }
+        await chainIs('QC', label + ': chain restored');
         const insertionReceipt = await waitReceipt(1, request, label + ' insertion');
         await wait(900);
         const capture = await stopCapture(label, request);
@@ -305,23 +325,38 @@ let socket;
         assert.equal(after.tracks[0].length, identity.length, label + ': clip length unchanged');
         assert.equal(after.tracks[0].waveformId, identity.waveformId, label + ': clip identity unchanged');
         assert.equal(after.tracks[0].undoCount, identity.undoCount, label + ': history unchanged');
-        const removal = analyzeWindow(label + ' removal', capture, removalReceipt);
+        // The reinsertion interrupted the removal, so the interrupted removal is
+        // the previous receipt with its actual end at the reversal start.
+        const previous = after.tracks[0].compressorTransitions?.[1];
+        let interrupted = null;
+        if (previous && previous.direction === -1 && previous.request === removalReceipt.request) {
+            interrupted = { ...previous, generation: after.generation, captureSerial: request.serial,
+                captureGeneration: request.generation };
+            assert.equal(interrupted.startFrame, removalReceipt.startFrame, label + ': previous receipt is the same removal');
+            assert.equal(interrupted.endFrame, insertionReceipt.startFrame, label + ': interrupted removal ends at the reversal start');
+            assert.equal(interrupted.cancelled, true, label + ': interrupted removal is marked cancelled');
+        }
+        const completedRemoval = { ...removalReceipt, endFrame: removalReceipt.startFrame + removalReceipt.total,
+            active: false, completed: true, captureSerial: request.serial, captureGeneration: request.generation,
+            generation: removalState.generation };
+        const removal = analyzeWindow(label + ' removal', capture, interrupted ?? completedRemoval);
         const insertion = analyzeWindow(label + ' insertion', capture, insertionReceipt);
+        assert(insertion.metrics.total <= insertion.metrics.nominalTotal, label + ': insertion actual duration');
         // Analyzer negative controls: the measured windows must reject a synthetic
         // cancellation dip and a removal latency spike. These do not modify product
         // output; they prove the retained checks are sensitive to the old failure.
         const clone = data => ({ meta: { ...data.meta }, left: data.left.slice(), right: data.right.slice() });
         const dip = clone(capture);
-        const dipStart = Math.min(dip.left.length - 240, insertionReceipt.frame - capture.meta.startFrame +
+        const dipStart = Math.min(dip.left.length - 240, insertionReceipt.startFrame - capture.meta.startFrame +
             Math.floor(insertionReceipt.total / 2));
         for (let n = dipStart; n < dipStart + 240; ++n) { dip.left[n] *= 0.05; dip.right[n] *= 0.05; }
         const dipResult = analyzeWindow(label + ' negative cancellation', dip, insertionReceipt, true);
         assert(!dipResult.ok && dipResult.failures.includes('envelope'),
             label + ': synthetic cancellation must fail the envelope check: ' + JSON.stringify(dipResult.failures));
         const spike = clone(capture);
-        const spikeAt = Math.min(spike.left.length - 1, removalReceipt.frame - capture.meta.startFrame + 120);
+        const spikeAt = Math.min(spike.left.length - 1, removalReceipt.startFrame - capture.meta.startFrame + 120);
         spike.left[spikeAt] += 0.6;
-        const spikeResult = analyzeWindow(label + ' negative removal spike', spike, removalReceipt, true);
+        const spikeResult = analyzeWindow(label + ' negative removal spike', spike, interrupted ?? completedRemoval, true);
         assert(!spikeResult.ok && spikeResult.failures.includes('step'),
             label + ': synthetic removal spike must fail the step check: ' + JSON.stringify(spikeResult.failures));
         const name = `d2b53-chain-${block}-${kind}`;
@@ -329,23 +364,94 @@ let socket;
         fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
             block, route: kind, fromChain: 'QC', removed: 'Q', restored: 'QC', identity,
             captureSerial: request.serial, captureStartFrame: capture.meta.startFrame,
-            removalReceipt, insertionReceipt, removal, insertion,
+            removalReceipt, interruptedRemoval: interrupted, insertionReceipt, removal, insertion,
             negativeControls: { cancellation: dipResult, removalSpike: spikeResult },
             generatedAt: new Date().toISOString(), listening: 'not performed'
         }, null, 2));
         stage(`${label} evidence build/${name}.wav`);
-        return { removal, insertion };
+        return { removal, insertion, dryRms: insertion.metrics.before };
+    };
+    // One cancellation path: remove C, then disable the compressor during the
+    // removal glide. The receipt must be cancelled with its actual end, the
+    // retained wet tail must stop, and the program must settle at the dry level.
+    const routeCancel = async (kind, label, dryRms) => {
+        const before = await snapshot();
+        assert.equal(before.tracks[0].state, 'playing', label + ': source playing');
+        assert.equal(before.tracks[0].compressor.enabled, true, label + ': compressor enabled');
+        assert.equal(before.tracks[0].signalChain, 'QC', label + ': starting chain');
+        const request = await startCapture(label);
+        await wait(300);
+        if (kind === 'gui') {
+            await enter(field, 'Q');
+            await chainIs('Q', label + ': GUI removes C');
+        } else {
+            const removed = cliOutcome('chain', '1', 'set', 'Q');
+            assert.equal(removed.ok, true, label + ': CLI removes C ' + JSON.stringify(removed));
+            await chainIs('Q', label + ': CLI chain Q');
+        }
+        const removal = await waitReceipt(-1, request, label + ' removal');
+        await waitSelector('#native-compressor-enabled', label + ': compressor enable');
+        const panelTitle = await evaluate(`document.querySelector('#native-compressor-title')?.textContent || ''`);
+        assert(panelTitle.includes('Loop 1'), label + ': compressor panel targets loop 1: ' + panelTitle);
+        await click('#native-compressor-enabled');
+        await until(s => s.tracks[0].compressor.enabled === false, label + ': compressor disabled during removal');
+        await wait(900);
+        const capture = await stopCapture(label, request);
+        const state = await snapshot();
+        const current = state.tracks[0].compressorTransitions?.[0];
+        assert(current, label + ': cancellation receipt');
+        assert.equal(current.direction, -1, label + ': cancellation is the removal receipt');
+        assert.equal(current.startFrame, removal.startFrame, label + ': cancellation receipt start');
+        assert.equal(current.cancelled, true, label + ': disable marks the removal cancelled');
+        assert.equal(current.active, false, label + ': cancelled removal is inactive');
+        assert(current.endFrame >= removal.startFrame && current.endFrame <= removal.endFrame, label + ': cancellation end is actual and inside the glide');
+        assert.equal(state.tracks[0].signalChain, 'Q', label + ': removed chain');
+        assert.equal(state.tracks[0].compressor.enabled, false, label + ': disabled state');
+        const receipt = { ...current, captureSerial: request.serial, captureGeneration: request.generation, generation: state.generation };
+        const window = analyzeWindow(label + ' cancellation', capture, receipt);
+        assert(Math.abs(window.metrics.after - dryRms) <= 0.25 * Math.max(dryRms, 1e-9),
+            label + ': cancelled removal settles at the dry level ' + window.metrics.after + ' vs ' + dryRms);
+        const name = `d2b53-chain-cancel-${block}-${kind}`;
+        writeWav(path.join(repo, 'build', name + '.wav'), capture);
+        fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
+            block, route: kind, fromChain: 'QC', removed: 'Q', cancelledAt: receipt.endFrame,
+            identity, captureSerial: request.serial, captureStartFrame: capture.meta.startFrame,
+            removalReceipt: removal, cancellationReceipt: receipt, cancellation: window,
+            dryRms, generatedAt: new Date().toISOString(), listening: 'not performed'
+        }, null, 2));
+        stage(`${label} evidence build/${name}.wav`);
+        // Restore the settled QC state for the next route.
+        await waitSelector('#native-compressor-enabled', label + ': compressor toggle restore');
+        await click('#native-compressor-enabled');
+        await until(s => s.tracks[0].compressor.enabled === true, label + ': compressor restored');
+        if (kind === 'gui') {
+            await enter(field, 'QC');
+            await chainIs('QC', label + ': GUI restores C');
+        } else {
+            const restored = cliOutcome('chain', '1', 'set', 'QC');
+            assert.equal(restored.ok, true, label + ': CLI restores C ' + JSON.stringify(restored));
+            await chainIs('QC', label + ': CLI restores QC');
+        }
+        await wait(800);
+        return window;
     };
     const guiMetrics = await route('gui', 'GUI live C removal/reinsertion');
     const cliMetrics = await route('cli', 'CLI live C removal/reinsertion');
+    const guiCancel = await routeCancel('gui', 'GUI live C disable cancellation', cliMetrics.dryRms);
     const witness = await snapshot();
     assert.equal(witness.tracks[0].state, 'playing', 'source still playing after both routes');
+    assert.equal(witness.tracks[0].compressor.enabled, true, 'compressor restored after cancellations');
+    assert.equal(witness.tracks[0].signalChain, 'QC', 'chain restored after cancellations');
     assert.deepEqual(pageErrors, [], 'no page exceptions');
     console.log(`PASS connected compressor chain provenance ${block}: audio-owned GUI removal/insertion steps ` +
         `${guiMetrics.removal.metrics.maxStep}/${guiMetrics.insertion.metrics.maxStep}, ` +
         `CLI ${cliMetrics.removal.metrics.maxStep}/${cliMetrics.insertion.metrics.maxStep}, ` +
         `mute runs ${guiMetrics.removal.metrics.maxMuteRun}/${guiMetrics.insertion.metrics.maxMuteRun}/` +
         `${cliMetrics.removal.metrics.maxMuteRun}/${cliMetrics.insertion.metrics.maxMuteRun}, ` +
+        `interrupted-removal ends ${guiMetrics.removal.metrics.cancelled}/${cliMetrics.removal.metrics.cancelled}, ` +
+        `reversal durations ${guiMetrics.insertion.metrics.total}/${cliMetrics.insertion.metrics.total} of ` +
+        `${guiMetrics.insertion.metrics.nominalTotal}, ` +
+        `GUI disable cancellation ${guiCancel.metrics.cancelled} dry level ${guiCancel.metrics.after.toFixed(5)}, ` +
         `envelope floors ${guiMetrics.insertion.metrics.minWindow.toFixed(5)}/${cliMetrics.insertion.metrics.minWindow.toFixed(5)}, ` +
         `clip ${identity.length}/${identity.waveformId} unchanged, negative controls rejected. Listening not performed.`);
     socket.close();

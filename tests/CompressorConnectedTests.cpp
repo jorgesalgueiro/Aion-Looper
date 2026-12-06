@@ -931,13 +931,13 @@ static void chainTransitionLifecycle(unsigned block){
   std::unique_ptr<Engine> e=std::make_unique<Engine>();
   std::array<float,128> inL{},inR{};float* channels[2]={inL.data(),inR.data()};
   std::uint64_t frame=0;unsigned block,request=1;
-  Rig(unsigned size,const CompressorValues& settings):block(size){
+  Rig(unsigned size,const CompressorValues& settings,bool withCompressor=true):block(size){
    e->prepare(48000,65536);e->setMonitoring(false);
    check(e->enqueue({0,1}),"lifecycle master gain");
    LoopCommand c{LoopAction::signalChain,0,1,e->generation()};c.signalChain=normalizedSignalChain("Q");c.chainCheckEpoch=false;
    check(e->enqueueLoop(c),"lifecycle initial Q chain");
-   LoopCommand k{LoopAction::compressor,0,2,e->generation()};k.compressor={settings,true,0};k.compressorMask=compressorAllParameters;k.compressorCheckEpoch=false;
-   check(e->enqueueLoop(k),"lifecycle enable compressor while absent");
+   if(withCompressor){LoopCommand k{LoopAction::compressor,0,2,e->generation()};k.compressor={settings,true,0};k.compressorMask=compressorAllParameters;k.compressorCheckEpoch=false;
+   check(e->enqueueLoop(k),"lifecycle enable compressor while absent");}
   }
   void render(unsigned n,bool input=true){
    for(unsigned done=0;done<n;){
@@ -961,20 +961,80 @@ static void chainTransitionLifecycle(unsigned block){
   void action(LoopAction op){check(e->enqueueLoop({op,0,request++,e->generation()}),"lifecycle action");}
   float peak()const{float p=0;for(unsigned i=0;i<block;++i)p=std::max({p,std::abs(inL[i]),std::abs(inR[i])});return p;}
   void finite(const char* label)const{for(unsigned i=0;i<block;++i)check(std::isfinite(inL[i])&&std::isfinite(inR[i]),label);}
+  CompressorTransition transition()const{return e->inspectAudioThread(0).track.compressorTransitions[0];}
+  CompressorTransition previousTransition()const{return e->inspectAudioThread(0).track.compressorTransitions[1];}
  };
- // Disable and re-enable during the insertion glide.
+ // Disable during the insertion glide must reach audio: the stage is bypassed and
+ // the output matches an independent dry twin sample for sample.
  {
-  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(2000,false);
-  f.comp(false);f.render(512,false);f.finite("disable during insertion glide");check(f.peak()>0.001f,"disable keeps the dry program audible");
-  f.comp(true);f.render(2000,false);f.finite("re-enable during insertion glide");check(f.peak()>0.001f,"re-enable keeps the program audible");
-  const auto t=f.e->inspectAudioThread(0).track;check(t.state==LoopState::playing&&t.length==clipFrames,"disable/re-enable owns the same clip");
+  Rig wet(block,unity,true),dry(block,unity,false);
+  wet.recordAndPlay();dry.recordAndPlay();
+  auto both=[&](unsigned n){for(unsigned done=0;done<n;){const unsigned b=std::min(n-done,block);wet.render(b,false);dry.render(b,false);done+=b;}};
+  both(2048);wet.chain("QC");both(2000);
+  wet.comp(false);both(block);
+  for(unsigned i=0;i<block;++i)check(std::abs(wet.inL[i]-dry.inL[i])<1e-6&&std::abs(wet.inR[i]-dry.inR[i])<1e-6,"disable during insertion must match the dry chain");
+  const auto tr=wet.transition();
+  check(tr.cancelled&&!tr.active&&tr.direction>0,"disable during insertion cancels its receipt");
+  wet.comp(true);both(2000);
+  check(wet.peak()>0.001f,"re-enable keeps the program audible");
+  const auto t=wet.e->inspectAudioThread(0).track;check(t.state==LoopState::playing&&t.length==clipFrames,"disable/re-enable owns the same clip");
  }
- // Remove during the insertion glide, then reinsert while the removal glide runs.
+ // Disable during the removal glide must cancel the retained wet stage and reach
+ // the dry chain, not keep a disabled removed effect processing.
+ {
+  Rig wet(block,unity,true),dry(block,unity,false);
+  wet.recordAndPlay();dry.recordAndPlay();
+  auto both=[&](unsigned n){for(unsigned done=0;done<n;){const unsigned b=std::min(n-done,block);wet.render(b,false);dry.render(b,false);done+=b;}};
+  both(2048);wet.chain("QC");both(26000);wet.chain("Q");both(2000);
+  const float before=wet.inL[block-1];
+  wet.comp(false);both(block);
+  for(unsigned i=0;i<block;++i)check(std::abs(wet.inL[i]-dry.inL[i])<1e-6&&std::abs(wet.inR[i]-dry.inR[i])<1e-6,"disable during removal must match the dry chain");
+  const auto tr=wet.transition();
+  check(tr.cancelled&&!tr.active&&tr.direction<0,"disable during removal cancels the retained tail receipt");
+  check(std::abs(double(wet.inL[0])-double(before))<=0.6,("disable-during-removal boundary step "+std::to_string(std::abs(double(wet.inL[0])-double(before)))).c_str());
+  const auto t=wet.e->inspectAudioThread(0).track;
+  check(!t.compressor.enabled&&!t.signalChain.contains('C'),"disabled removed effect state is dry and has no C");
+ }
+ // Remove during the insertion glide, then reinsert while the removal glide runs:
+ // the interrupted removal receipt keeps its actual end, and the reversal reports
+ // only the duration it will actually run.
  {
   Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
   f.chain("Q");f.render(1200,false);f.chain("QC");f.render(4000,false);
   f.finite("rapid remove/reinsert during transitions");check(f.peak()>0.001f,"rapid remove/reinsert keeps the program audible");
   const auto t=f.e->inspectAudioThread(0).track;check(t.signalChain==normalizedSignalChain("QC")&&t.state==LoopState::playing,"rapid edit reaches audio and keeps playing");
+  const auto current=f.transition(),interrupted=f.previousTransition();
+  check(interrupted.cancelled&&interrupted.direction<0&&interrupted.endFrame==interrupted.startFrame+1200,"interrupted removal receipt keeps its actual end");
+  check(current.active&&current.direction>0&&current.total>0&&current.total<=current.nominalTotal,"reversal insertion receipt reports its actual remaining duration");
+ }
+ // STOP then replay must not leave the kernel at fake zero latency: removal starts
+ // the full glide from the fixed 6 ms wet path, at a nonzero source phase.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(26000,false);
+  f.action(LoopAction::stop);f.render(2048,false);f.action(LoopAction::play);f.render(2048,false);
+  f.render(16,false);const float previous=f.inL[15];
+  f.chain("Q");f.render(block,false);
+  const double step=std::abs(double(f.inL[0])-double(previous));
+  const auto tr=f.transition();
+  check(tr.active&&tr.direction<0&&tr.nominalTotal==24000&&tr.total>=23900,"removal after STOP/replay starts the full glide");
+  check(step<=0.05,("removal after STOP/replay must not skip the latency glide: step "+std::to_string(step)).c_str());
+  std::vector<float> tail;tail.reserve(24000);
+  for(unsigned done=0;done<24000;){const unsigned b=std::min(24000-done,block);f.render(b,false);for(unsigned i=0;i<b;++i)tail.push_back(f.inL[i]);done+=b;}
+  double minEnvelope=1e9;
+  for(unsigned first=0;first+32<=tail.size();++first){double sum=0;for(unsigned i=first;i<first+32;++i)sum+=double(tail[i])*tail[i];minEnvelope=std::min(minEnvelope,std::sqrt(sum/32));}
+  check(minEnvelope>=0.045,("removal after STOP/replay must not cancel or gap: min "+std::to_string(minEnvelope)).c_str());
+ }
+ // Reversing a 1500-sample insertion reports the actual remaining removal duration,
+ // not the nominal full glide; [start,end] is therefore a real capture window.
+ {
+  Rig f(block,unity);f.recordAndPlay();f.render(2048,false);f.chain("QC");f.render(1500,false);
+  f.chain("Q");f.render(block,false);
+  const auto tr=f.transition();
+  check(tr.active&&!tr.cancelled&&!tr.completed&&tr.direction<0,"reversal begins an active removal receipt");
+  check(tr.total==1500,("reversal must report its actual remaining duration, got "+std::to_string(tr.total)).c_str());
+  check(tr.remaining==tr.total-block,("reversal remaining must match one block, got "+std::to_string(tr.remaining)).c_str());
+  check(tr.endFrame==tr.startFrame+tr.total,"reversal end must equal start plus its actual duration");
+  check(tr.nominalTotal==24000,"reversal keeps the nominal full glide separate");
  }
  // STOP ALL and panic during the insertion glide.
  {

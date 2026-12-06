@@ -702,15 +702,28 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             object->setProperty("startDelay",t.startDelay);object->setProperty("phaseApplyFrame",static_cast<juce::int64>(t.phaseApplyFrame));
             object->setProperty("scheduledFrame",static_cast<juce::int64>(t.scheduledFrame));object->setProperty("stopPending",t.stopPending);object->setProperty("queuedSourceReady",t.queuedSourceReady);
             object->setProperty("effectiveRate",t.effectiveRate);object->setProperty("dynamicRecorded",t.dynamicRecorded);
-            // Audio-owned live C insertion/removal receipt for exact GUI/CLI
-            // transition capture correlation. It is transient evidence, never state.
-            object->setProperty("compressorTransitioning",t.compressorTransitioning);
-            object->setProperty("compressorTransitionRemoval",t.compressorTransitionRemoval);
-            object->setProperty("compressorTransitionDirection",t.compressorTransitionDirection);
-            object->setProperty("compressorTransitionRequest",static_cast<juce::int64>(t.compressorTransitionRequest));
-            object->setProperty("compressorTransitionTotal",static_cast<int>(t.compressorTransitionTotal));
-            object->setProperty("compressorTransitionRemaining",static_cast<int>(t.compressorTransitionRemaining));
-            object->setProperty("compressorTransitionFrame",static_cast<juce::int64>(t.compressorTransitionFrame));
+            // Audio-owned live C insertion/removal receipts for exact GUI/CLI
+            // transition capture correlation. [0] is current/last, [1] the one it
+            // interrupted/replaced; transient evidence, never session state.
+            {
+                juce::Array<juce::var> compressorTransitions;
+                for (const auto& transition : t.compressorTransitions) {
+                    auto* receipt = new juce::DynamicObject();
+                    receipt->setProperty("request", static_cast<juce::int64>(transition.request));
+                    receipt->setProperty("startFrame", static_cast<juce::int64>(transition.startFrame));
+                    receipt->setProperty("endFrame", static_cast<juce::int64>(transition.endFrame));
+                    receipt->setProperty("nominalTotal", static_cast<int>(transition.nominalTotal));
+                    receipt->setProperty("total", static_cast<int>(transition.total));
+                    receipt->setProperty("remaining", static_cast<int>(transition.remaining));
+                    receipt->setProperty("direction", transition.direction);
+                    receipt->setProperty("active", transition.active);
+                    receipt->setProperty("removal", transition.removal);
+                    receipt->setProperty("cancelled", transition.cancelled);
+                    receipt->setProperty("completed", transition.completed);
+                    compressorTransitions.add(juce::var(receipt));
+                }
+                object->setProperty("compressorTransitions", juce::var(compressorTransitions));
+            }
             object->setProperty("pan", t.pan); object->setProperty("playbackRate", t.playbackRate);
             object->setProperty("volume", t.volume); object->setProperty("feedback", t.feedback);
             equalizerSnapshot(*object,static_cast<unsigned>(trackIndex));

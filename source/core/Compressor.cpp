@@ -86,8 +86,9 @@ bool Compressor::prepare(double sampleRate,const CompressorValues& values,std::u
     const float c=static_cast<float>(1-std::exp(-1/(double(rate)*.05f)));
     smoothingSteps={c,c*(2-c),c*((c-3)*c+3),c*(c*((4-c)*c-6)+4)};
     // A half-second latency glide changes the effective delay by 6 ms over a
-    // musically slow time: at 48 kHz that is a 2.4% (41 cent) transient, bounded
-    // and far below the -22 dB cancellation of a blind dry/wet crossfade.
+    // musically slow time: at 48 kHz the linear tap motion is a 1.2% transient
+    // (about -20.9005 cents insertion, +20.6511 cents removal), bounded and far
+    // below the -22 dB cancellation of a blind dry/wet crossfade.
     transitionTotal=std::max(1u,static_cast<unsigned>(rate*.5));
     reset(firstFrame);return true;
 }
@@ -121,7 +122,11 @@ void Compressor::beginTransitionOut() noexcept {
     transitionPosition=1;transitionDirection=-1;transitionActive=true;
 }
 void Compressor::cancelTransition() noexcept {
-    transitionActive=false;transitionDirection=0;transitionPosition=0;
+    // Cancelling does not move the normal process to zero latency: the steady
+    // process still reads the fixed lookahead. Report the steady path (position 1)
+    // so a later removal starts its out-ramp from the real 6 ms delay instead of
+    // mistaking a canceled transition for zero-latency dry.
+    transitionActive=false;transitionDirection=0;transitionPosition=1;
 }
 void Compressor::primeDelay(const float* left,const float* right,unsigned write,unsigned count) noexcept {
     if(!prepared)return;
