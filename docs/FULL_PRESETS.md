@@ -4164,3 +4164,23 @@ an error/blank URL, using the existing native-resource navigation recovery. The
 connection has a bounded timeout, and the runner records an unexpectedly exited
 host. Rendered controls must be ready before pointer geometry is sampled.
 Earlier interrupted runs are retained, not counted as audio passes.
+
+
+### Bounded adoption-pause telemetry follow-up
+
+An audio-observed bank adoption can precede its published lossy view. Pausing
+immediately can therefore leave the presentation waiting for a view that was
+dropped, even though the bank is already audible. The test host now supports
+one real callback step at a time after the pause. The fixture drains ordinary
+snapshots and permits at most four steps, asserting each advances exactly one
+block and that the total still intersects the 20 ms bridge. The external CLI
+apply runs asynchronously while these steps occur, then must return its own
+ready result. No production snapshot is fabricated and no product owner/RPC
+behavior changes.
+
+The focused 64-sample GUI/CLI boundary run passes with zero late output on tracks
+0/19 (`build/codex-d2b61-focused-bank64.log`). The complete preceding 64-sample
+settings, wrong-state controls, aligned pulse, Clean return and eight live
+transitions passed in `build/codex-d2b61-connected-aligned.log`; that run then
+exposed the pause-view test issue, which is retained in its log. The complete
+128-sample corrected run is recorded separately in the final handoff.

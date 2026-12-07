@@ -34,7 +34,7 @@ public:
             choices.push_back({exportDirectory,filename,std::move(done)});
         };
         (void)pcmDirectory.getChildFile("early-source-start").deleteFile();
-        for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused","pause-after-bank","pause-after-bank-armed","bank-paused"})(void)pcmDirectory.getChildFile(name).deleteFile();
+        for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused","pause-after-bank","pause-after-bank-armed","bank-paused","step-bank-audio"})(void)pcmDirectory.getChildFile(name).deleteFile();
         (void)pcmDirectory.getChildFile("input-channels").deleteFile();(void)pcmDirectory.getChildFile("input-channels-ack").deleteFile();
         (void)pcmDirectory.getChildFile("input-pulse").deleteFile();
         // Connected imported-effect acceptance: the rendered output of the real
@@ -131,6 +131,10 @@ public:
                         bankPauseTrack.store(-1,std::memory_order_release);
                         audioPauseRequested.store(true,std::memory_order_release);
                     }
+                }
+                if(bankPauseStep.exchange(false,std::memory_order_acq_rel)){
+                    bankPauseFrame.store(processor->inspectAudioThread().frame,std::memory_order_release);
+                    audioPauseRequested.store(true,std::memory_order_release);
                 }
                 if(pauseAfterFinalizing.load(std::memory_order_acquire)&&processor->inspectAudioThread().track.state==aion::LoopState::finalizing){
                     pauseAfterFinalizing.store(false,std::memory_order_release);audioPauseRequested.store(true,std::memory_order_release);
@@ -238,6 +242,11 @@ private:
             (void)pcmDirectory.getChildFile("bank-paused").replaceWithText(juce::String(bankPauseRequest.load())+" "+juce::String(static_cast<juce::int64>(bankPauseFrame.load())));
         const auto armPulse=pcmDirectory.getChildFile("input-pulse");
         if(armPulse.existsAsFile()){(void)armPulse.deleteFile();pulseMode.store(true,std::memory_order_release);pulseDelay.store(24576,std::memory_order_release);pulseRemaining.store(0,std::memory_order_release);}
+        const auto stepBank=pcmDirectory.getChildFile("step-bank-audio");
+        if(stepBank.existsAsFile()){
+            (void)stepBank.deleteFile();(void)pcmDirectory.getChildFile("audio-paused").deleteFile();
+            bankPauseStep.store(true,std::memory_order_release);audioPauseRequested.store(false,std::memory_order_release);
+        }
         const auto resume=pcmDirectory.getChildFile("resume-audio");
         if(resume.existsAsFile()){(void)resume.deleteFile();audioPauseRequested.store(false,std::memory_order_release);(void)pcmDirectory.getChildFile("audio-paused").deleteFile();}
         else if(audioPauseRequested.load(std::memory_order_acquire)&&audioPaused.load(std::memory_order_acquire))
@@ -441,7 +450,7 @@ private:
     };
     int blockSize = 64;
     bool afxDecisionMode = false;
-    std::atomic<bool> bankPauseArmed{false};
+    std::atomic<bool> bankPauseArmed{false},bankPauseStep{false};
     std::atomic<int> bankPauseTrack{-1};
     std::atomic<std::uint32_t> bankPauseBaseline{0},bankPauseRequest{0};
     std::atomic<std::uint64_t> bankPauseFrame{0};

@@ -7,7 +7,7 @@
 // gate requires exact settings/dry/clean/witness evidence, nonzero finite stereo,
 // wrong-settings sensitivity and bounded gross-divergence checks.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, execFile } = require('node:child_process');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const block = Number(process.argv[2] || 64);
 const repo = path.resolve(__dirname, '..');
@@ -1469,19 +1469,36 @@ function manualRecipe(record) {
         fs.writeFileSync(path.join(runDir, 'pause-after-bank'), String(track));
         for (let n=0;n<300&&!fs.existsSync(path.join(runDir,'pause-after-bank-armed'));++n) await wait(10);
         assert(fs.existsSync(path.join(runDir,'pause-after-bank-armed')), 'bank pause armed before admission');
+        let cliPending;
         if (mode === 'gui') await choosePreset(track, 'Style: Dub');
-        else {
-            const apply = cliOutcome('fullpreset', String(track + 1), 'apply', '--name', 'Style: Dub');
-            assert(apply.applied && apply.audioReady, 'bridge-stop CLI preset applied: ' + JSON.stringify(apply));
-        }
-        await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
-            s.fullPresetTerminal.request > terminalBefore && s.fullPresetTerminal.target === track &&
-            s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady,
-            'bridge-stop preset adoption', 30000);
+        else cliPending = new Promise((resolve,reject)=>execFile(python,
+            [path.join(repo,'tools/aion.py'),'--root',endpoint.root,'--instance',endpoint.instance,
+             'fullpreset',String(track+1),'apply','--name','Style: Dub'],{encoding:'utf8',timeout:45000},
+            (error,stdout,stderr)=>{try {const result=JSON.parse(stdout);error?reject(Error(JSON.stringify(result)+stderr)):resolve(result);}catch(e){reject(e);}}));
         for (let n = 0; n < 300 && (!fs.existsSync(path.join(runDir, 'audio-paused')) || !fs.existsSync(path.join(runDir,'bank-paused'))); ++n) await wait(10);
         assert(fs.existsSync(path.join(runDir, 'audio-paused')), 'bridge-stop audio pause acknowledged');
-        const paused = await snapshot();
-        const [bankRequest, bankFrame] = fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number);
+        let paused = await snapshot();
+        let [bankRequest, bankFrame] = fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number);
+        const firstBankFrame=bankFrame;
+        const adopted=s=>!s.fullPresetPending && s.fullPresetTerminal?.request>terminalBefore &&
+            s.fullPresetTerminal.target===track && s.fullPresetTerminal.status==='ready' && s.fullPresetTerminal.audioReady;
+        // A lossy view may have been dropped on the adoption callback. Drain it,
+        // then let the real audio owner publish at most four additional blocks.
+        for(let step=0;!adopted(paused)&&step<4;++step){
+            const previousFrame=bankFrame;
+            fs.writeFileSync(path.join(runDir,'step-bank-audio'),'1');
+            let stepped=false;
+            for(let n=0;n<300;++n){
+                const evidence=fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number);
+                if(evidence[1]>previousFrame&&fs.existsSync(path.join(runDir,'audio-paused'))){[bankRequest,bankFrame]=evidence;stepped=true;break;}
+                await wait(10);
+            }
+            assert(stepped&&bankFrame===previousFrame+block,'exactly one real callback stepped');
+            for(let n=0;n<30;++n){paused=await snapshot();if(adopted(paused))break;await wait(10);}
+        }
+        assert(adopted(paused),'own bank adoption reaches presentation during bounded callback steps');
+        assert(bankFrame-firstBankFrame+block<960,'STOP still intersects the 20ms bridge');
+        if(cliPending){const result=await cliPending;assert(result.applied&&result.audioReady,'own external CLI adoption');}
         assert(Number.isSafeInteger(bankRequest) && bankRequest > 0,'audio callback observed a new bank owner');
         assert.equal(paused.frame,bankFrame,'no later callback ran after bank adoption pause');
         const stop = await rpc({ operation: 'loop', action: 'stop', track,
