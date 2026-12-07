@@ -4266,3 +4266,24 @@ archive executable byte-for-byte. Test settings are restored. Final public
 release/source hashes and the Standalone full-preset smoke result are recorded
 in the compact handoff successor. Listening, physical drivers/MIDI, Linux desktop
 WebKit and the historical whole-application heap issue remain separate/unclosed.
+
+
+### Published audit preview
+
+Published [v0.4.3-preview.20261207.2](https://github.com/jorgesalgueiro/Aion-Looper/releases/tag/v0.4.3-preview.20261207.2)
+from `cd38ce818875bc0f656a8c79b8c3d7c3214f29d2`, Windows/Linux x64
+Standalone only. Both archives include matching committed source and notices;
+canonical source, manifest file hashes, PE/ELF, Linux executable mode and all
+four public asset digests were verified. Windows archive SHA256:
+`227151f7d2dbf35a05aab8cb6fabb34e3d81edf18453a8785ee564818ab1cd44`;
+Linux archive SHA256:
+`e15b7e8ce5f27913927e593dfc5a5ee8f72a927025113fe7834cd7b4d07f9c82`.
+The final actual Windows Standalone external FULL PRESET get/apply smoke passes
+at the device-reported 44.1 kHz, sharing the WebView processor generation,
+ready request/target and rendered chain (`build/codex-d2b61-full-preset-standalone-final.log`).
+Original settings were restored byte-for-byte. The Linux native snapshot was
+verified against all 649 committed source files; later tests/docs changes do not
+alter either Standalone's compiled production inputs. This preview does not
+close the listening/device/Linux-desktop or historical heap limitations above.
+The owner handoff archives its entire previous raw contents before activating
+the single next Style: Rock acceptance assignment.
