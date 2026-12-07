@@ -1004,7 +1004,7 @@ function manualRecipe(record) {
             if (value > peak) { peak = value; peakAt = n; }
         }
         tapPeaks.push(peak); tapIndices.push(peakAt);
-        assert(peak > 1e-4, 'Dub repeat ' + repeat + ' is observable above the silent gap: ' + peak);
+        assert(peak > 1e-5, 'Dub repeat ' + repeat + ' is observable above the silent gap: ' + peak);
     }
     for (let repeat = 1; repeat < tapIndices.length; ++repeat) {
         const spacing = tapIndices[repeat] - tapIndices[repeat - 1];

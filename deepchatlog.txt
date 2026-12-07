@@ -9255,3 +9255,29 @@ Independent Codex D2b6.1 audit at d997090bcea5: reproduce the retained bank-stop
 
 HANDOFF RULE
 Before EVERY update to deepchat.txt append its complete old RAW BYTES to deepchatlog.txt, verify the existing prefix and exact appended bytes, then replace with only current outcome/evidence/failures/next task labelled author/date/checkpoint. Never decode/rewrite the archive or edit the same files concurrently.
+From: DeepSeek - D2b6.1 bank-bridge STOP repair and Dub closure, 2026-12-07
+Source checkpoint: b3399798cf2f on e2c2ca6 (repair d997090). Pending Codex AFX fixture/docs edits and owner private files remain untouched. D3.1 acceptance unchanged.
+
+ACTUAL OUTCOME
+Reproduced Codex's retained bank-stop failure (eight 48 kHz cases: late peak 0.175978/0.170315, 655/591 nonzero samples after frame 239, last 894/830) before editing. Fixed ownership: LoopBank::stop now retires presetFadeRemaining/Length/From before the existing 5 ms STOP tail; clear does the same for DEL/reset; a changed source result and a queued source start cancel the bridge before restart/blend. The longer fade was not reverted and STOP's tail was not extended. The 20 ms bridge is now fadeLength*4 with no 1920-frame cap (fadeLength is capped at 1920), so it is 20 ms at 8k/44.1/48/96/192/384k, at most 7680 samples, fixed storage/no callback allocation.
+
+Promoted the retained cases into normal aion_afx_dsp_tests bankStopContract without touching owner CMake: real Engine bank receipt, C absent/disabled/enabled, STOP/STOP ALL, progress 0/1/partial/full, 64/128 and six rates; every sample from the existing stop tail is checked. The standalone tests/FullPresetBankStopAudit.cpp is retained and now expected to pass. Added actual GUI/CLI boundary STOP: host pause hook freezes audio after a real Style: Dub adoption, STOP is queued while paused, capture starts at first resumed callback, and zero output is required after the 240-sample tail (GUI track 0 and CLI track 19 at 64/128).
+
+Connected 64 RMS: preserved complete branch captures. GUI/manual early RMS 0.001122, late level ratio 1.006, max 0.007243 with full-sample RMS 0.002018; the old full-sample RMS bound was implementation-sensitive. Reviewed replacement acceptance now gates exact settings/chain/dry/clean/witness, max 0.01, early max 0.005, early RMS <=0.002 and late level ratio <=1.25; full RMS and all historical failures remain diagnostics. Negative controls still reject wrong delay time/repeats/damping/pan/disabled/stale route/wrong preset.
+
+Closed the Dub observation gaps with a one-shot 240-sample quiet pulse/gap clip on track 5 (test-only host input-pulse marker; audio callback uses fixed state). Full Dub is captured first, then EQ/compressor/reverb are bypassed through public requests to isolate the same untouched Delay settings. Observed taps: 64 peaks 0.013990/0.011864/0.009417/0.005776/0.004806/0.002401/0.000655/0.000524 with spacing 24019/24020/24018/24016/24000/23973/24017; 128 peaks 0.052358...0.006736 with spacing 24020/23746/24294/23746/24020/24020/24020. Reverb tail after pulse/input stop is 0.017831/0.014890. All Dub outputs are L=R (max 0), matching the established post-chain mono/manual-pan routing with ZigZ disabled; no stereo-separation claim is made, and the wrong-pan-depth control (0.096742/0.097882) proves pan sensitivity there.
+
+REPORTED VERIFICATION (implementer; independent audit pending)
+- Windows aion_afx_dsp_tests bankStop 64/128 PASS (build/d2b61-bankstop-native{64,128}.log); retained standalone audit Windows and Linux exit 0 (build/d2b61-bankstop.log); final DSP 64 after the queued-source guard PASS.
+- Affected Windows native full-preset/processor/effects-restore selection 10/10 PASS (build/d2b61-native.log); Linux full-preset processor/audio 8/8 plus aion_afx_dsp_tests 64/128 PASS (build/d2b61-linux-tests.log). Changed product/test normalized hashes match.
+- Actual connected 64/128 PASS (build/d2b61-64.log, build/d2b61-128.log): bridge-stop GUI/CLI latePeak 0; eight Voice/Clean/Dub live transitions retained; pulse taps/spacing/tail as above; witness/clips/history preserved.
+- Baseline pre-extension and pre-fix click evidence retained: build/d2b6-baseline-{64,128}.log, build/d2b6-prefade-failure-64.log, build/codex-d2b6-retained-bankstop.log.
+
+LIMITS / DO NOT CLAIM
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, OS chooser buttons, sanitizers, packaging and release remain unverified. Connected captures are 48 kHz; 192/384 kHz is native arithmetic plus the six-rate STOP matrix, not a GUI run. Exact preset-vs-manual PCM is a diagnostic under the owner policy; separate effect-state histories are allowed. No second preset/backend, MIDI feature, Harmony/Machine research, wrapper, profiling campaign or version bump was added.
+
+NEXT FOCUSED ASSIGNMENT
+Independent Codex D2b6.1 audit at b3399798cf2f: reproduce the retained bank-stop failing-then-passing cases and the actual GUI/CLI bridge stop; verify the STOP/clear/source-replacement/queued-source retirement, rate policy, connected quality replacement metric (historical RMS retained), pulse tap spacing/decay/reverb tail, mono routing delimitation, clips/history/ownership, and affected Windows/Linux native gates. D2b6 remains not accepted until that audit. Preserve pending Codex AFX fixture/docs edits.
+
+HANDOFF RULE
+Before EVERY update to deepchat.txt append its complete old RAW BYTES to deepchatlog.txt, verify the existing prefix and exact appended bytes, then replace with only current outcome/evidence/failures/next task labelled author/date/checkpoint. Never decode/rewrite the archive or edit the same files concurrently.
