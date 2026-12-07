@@ -354,6 +354,7 @@ void LoopBank::admitQueuedSource(Track& track) noexcept {
         if(track.info.state==LoopState::finalizing)track.playWhileFinalizing=true;
         else track.info.state=LoopState::playing;
         track.startAt=0;
+        track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
         track.tailRemaining=0;restartSource(track);blend(track);
     }else if(waitingQueuedSource(track)&&track.startAt&&track.clip){
         // WebAudio constructs the future source now. Metadata-only Start and
@@ -1647,6 +1648,7 @@ void LoopBank::schedules(Track& track) noexcept {
         else if(queued){
             if(state==LoopState::finalizing)track.playWhileFinalizing=true;
             else if(state!=LoopState::multiplying)state=track.info.stopPending?LoopState::stopping:LoopState::playing;
+            track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
             track.tailRemaining=0;restartSource(track,queuedStartMode==QueuedStartMode::messageCallback&&track.queuedSourceTicket);blend(track);
         }
     }
