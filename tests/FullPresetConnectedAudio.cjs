@@ -81,13 +81,19 @@ function manualRecipe(record) {
             // The owned host may still be on JUCE's initial about:blank page while
             // WebView2 finishes registering its resource handler. Prefer the loaded
             // document, otherwise recover the owned blank target below.
-            target = list.find(t => t.url.includes('juce.backend')) || list.find(t => t.url === 'about:blank');
+            target = list.find(t => t.url.includes('juce.backend')) || list.find(t => t.url === 'about:blank') || list.find(t => t.type === 'page');
         } catch {}
         if (!target) await wait(100);
     }
     assert(target, 'owned editor WebView');
     socket = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
+    console.log('owned CDP target ' + target.type + ' ' + target.url);
+    await new Promise((resolve, reject) => {
+        const timer=setTimeout(()=>reject(Error('owned WebView connection did not open')),10000);
+        socket.addEventListener('open',()=>{clearTimeout(timer);resolve();},{once:true});
+        socket.addEventListener('error',error=>{clearTimeout(timer);reject(error);},{once:true});
+        socket.addEventListener('close',()=>{clearTimeout(timer);reject(Error('owned WebView closed during connection'));},{once:true});
+    });
     let serial = 0; const replies = new Map(), pageErrors = [];
     const call = (method, params = {}) => new Promise((resolve, reject) => {
         const id = ++serial, timer = setTimeout(() => { replies.delete(id); reject(Error(method + ' timeout')); }, 40000);
@@ -995,17 +1001,36 @@ function manualRecipe(record) {
     assert(pulseTailSource < 1e-4, 'pulse clip is silent after the pulse');
     await applyManual(5, dubRecipe);
     assertRecipeSettings((await snapshot()).tracks[5], dubRecipe, 'pulse Dub settings');
-    const pulseWetFull = await playAndCapture(5, 'Dub pulse full', clip5, 5.5, true);
+    const capturePulsePass = async label => {
+        await click('#native-stop-all');
+        await untilSnapshot(s=>s.tracks[5].state==='stopped',label+': stopped');
+        const request=await startCapture(label);
+        const current=await snapshot();
+        const play=await rpc({operation:'loop',action:'play',track:5,generation:current.generation,expiresAt:Date.now()+3000});
+        assert(play.ok,label+': play admitted');
+        const owner=await untilSnapshot(s=>s.tracks[5].state==='playing',label+': playing');
+        const sourceAtStart=owner.tracks[5].position + request.startFrame-owner.frame;
+        assert(sourceAtStart<=pulseIndex,label+': capture contains the complete input pulse');
+        await wait(5900);
+        const data=await stopCapture(label,request);
+        assert(sourceAtStart+data.meta.frames<clip5.length,label+': no pulse loop wrap');
+        await click('#native-stop-all');
+        await untilSnapshot(s=>s.tracks[5].state==='stopped',label+': stopped after capture');
+        stage(label+' source='+sourceAtStart+' frames='+data.meta.frames);
+        return {...data,sourceAtStart};
+    };
+    const pulseWetFull = await capturePulsePass('Dub pulse full');
     // Isolate the Delay stage for tap timing/decay: the same untouched factory
     // Delay settings, with EQ/compressor/reverb bypassed through their public
     // enable requests. This distinguishes delay taps from the reverb tail.
     for (const operation of ['equalizer', 'compressor', 'reverb'])
         await issueEffect({ operation, action: 'enable', track: 5, enabled: false },
             'pulse Dub disable ' + operation);
-    const pulseWet = await playAndCapture(5, 'Dub pulse delay', clip5, 5.5, true);
+    const pulseWet = await capturePulsePass('Dub pulse delay');
     const tapPeaks = [], tapIndices = [];
     for (let repeat = 1; repeat <= 10; ++repeat) {
-        const centre = pulseIndex + repeat * Math.round(dubRecipe.delay.time * sampleRate);
+        const centre = pulseIndex + repeat * Math.round(dubRecipe.delay.time * sampleRate) - pulseWet.sourceAtStart;
+        assert(centre >= 0 && centre + 4800 < pulseWet.left.length, 'the full expected tap window is captured');
         let peak = 0, peakAt = -1;
         for (let n = Math.max(0, centre - 4800); n < Math.min(pulseWet.left.length, centre + 4800); ++n) {
             const value = Math.max(Math.abs(pulseWet.left[n]), Math.abs(pulseWet.right[n]));
@@ -1021,7 +1046,7 @@ function manualRecipe(record) {
     }
     assert(tapPeaks[0] > tapPeaks[4] && tapPeaks[4] > tapPeaks[9],
         'Dub delayed repeats decay: ' + JSON.stringify(tapPeaks));
-    const lastTap = pulseIndex + 10 * Math.round(dubRecipe.delay.time * sampleRate);
+    const lastTap = pulseIndex + 10 * Math.round(dubRecipe.delay.time * sampleRate) - pulseWetFull.sourceAtStart;
     let tailPeak = 0;
     for (let n = lastTap + 4800; n < Math.min(pulseWetFull.left.length, lastTap + 48000); ++n)
         tailPeak = Math.max(tailPeak, Math.abs(pulseWetFull.left[n]), Math.abs(pulseWetFull.right[n]));

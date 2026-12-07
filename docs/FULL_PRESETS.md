@@ -4145,3 +4145,22 @@ The previously pending Codex AFX full-window comparison and refusal-frame checks
 are included in this checkpoint. The package now includes the public native
 low-pass `.afx` example. Musical listening and device coverage remain separate;
 final clean-build and publication evidence is recorded in the handoff successor.
+
+
+### Connected measurement alignment follow-up
+
+The pulse analyser originally indexed a captured window with clip coordinates,
+without subtracting the published `sourceAtStart`. Its playback helper also
+retriggers an already-playing pulse, which can leave two excitation histories in
+a persistent delay. Pulse measurement now starts capture before a single public
+PLAY, uses the coherent native source/frame anchor, and compares tap windows at
+`clip pulse + repeat delay - sourceAtStart`. It checks that every complete tap
+window is captured and that no source revolution occurs. The full-chain late
+window uses its own capture anchor. No tap threshold or repeat-spacing tolerance
+was loosened. The generic continuous-program/retrigger cases remain intact.
+
+Test-host WebView startup now accepts its sole owned page even if initially on
+an error/blank URL, using the existing native-resource navigation recovery. The
+connection has a bounded timeout, and the runner records an unexpectedly exited
+host. Rendered controls must be ready before pointer geometry is sampled.
+Earlier interrupted runs are retained, not counted as audio passes.

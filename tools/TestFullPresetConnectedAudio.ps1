@@ -56,6 +56,7 @@ try{
             & node (Join-Path $repo 'tests/FullPresetConnectedAudio.cjs') $block
             if($LASTEXITCODE -ne 0){throw "connected full preset PCM failed at $block samples."}
         }finally{
+            if($preview){$preview.Refresh();if($preview.HasExited){Write-Output "Owned host already exited: PID=$($preview.Id) code=$($preview.ExitCode)"}}
             $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$savedArguments
             $env:WEBVIEW2_USER_DATA_FOLDER=$savedProfile
             $env:AION_MOUSE_TEST_RUN=$savedTestRun
