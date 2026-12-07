@@ -139,15 +139,21 @@ inline constexpr float stereoLowpassResonanceStep = 0.01f;
 inline constexpr double stereoLowpassSmoothingSeconds = 0.02;
 inline constexpr std::uint32_t stereoLowpassMaximumRampSamples = 384000;
 
-// One independent two-pole RBJ low-pass per channel. Coefficients are computed
-// once per target change (off the per-sample path) and linearly ramped over the
-// same 20 ms schedule as the gain kernel. The monic two-pole stability region is
-// a convex triangle, so interpolating between two stable coefficient sets stays
-// stable; the ramp therefore cannot click or blow up during an edit. The first
-// processed sample after a target change already carries one ramp step and the
-// ramp lands exactly on the new target. `enabled = false` at the LoopBank layer
-// is an exact stateless bypass: the kernel is not advanced, and re-enabling
-// resumes from the frozen filter state (STOP ALL / clear / replacement reset it).
+// One independent TPT state-variable low-pass per channel. A frozen RBJ biquad
+// is stable, but linearly interpolating its coefficients while carrying
+// transposed-direct-form history can transiently amplify: D3's audit reproduced
+// a quiet 0.13-peak source reaching 15.8 during 40 ms cutoff alternation and
+// 12.0 after one 20 kHz -> 20 Hz edit. The topology-preserving-transform SVF
+// keeps the integrator state meaningful while `g = tan(pi*fc/rate)` and
+// `k = 1/Q` are ramped, so live edits stay bounded without a limiter.
+//
+// Target `g`/`k` are computed once per target change (off the per-sample path),
+// cached, and linearly ramped over the same 20 ms schedule as the gain kernel.
+// The first processed sample after a target change already carries one ramp
+// step and the ramp lands exactly on the new target. `enabled = false` at the
+// LoopBank layer is an exact stateless bypass: the kernel is not advanced, and
+// re-enabling resumes from the frozen filter state (STOP ALL / clear /
+// replacement reset it).
 class StereoLowpassKernel {
 public:
     static constexpr unsigned parameterCount = 2;
@@ -198,19 +204,19 @@ public:
         computeTarget();
         remaining = rampSamples;
         const double count = static_cast<double>(remaining);
-        b0Step = (targetB0 - b0) / count;
-        b1Step = (targetB1 - b1) / count;
-        b2Step = (targetB2 - b2) / count;
-        a1Step = (targetA1 - a1) / count;
-        a2Step = (targetA2 - a2) / count;
+        gStep = (targetG - g) / count;
+        kStep = (targetK - k) / count;
     }
     void process(float& left, float& right) noexcept {
         if (remaining) {
-            b0 += b0Step; b1 += b1Step; b2 += b2Step; a1 += a1Step; a2 += a2Step;
+            g += gStep; k += kStep;
             if (--remaining == 0) snapToTarget();
         }
-        left = static_cast<float>(tick(0, static_cast<double>(left)));
-        right = static_cast<float>(tick(1, static_cast<double>(right)));
+        const double a1 = 1.0 / (1.0 + g * (g + k));
+        const double a2 = g * a1;
+        const double a3 = g * a2;
+        left = static_cast<float>(tick(0, static_cast<double>(left), a1, a2, a3));
+        right = static_cast<float>(tick(1, static_cast<double>(right), a1, a2, a3));
     }
     float cutoffTargetValue() const noexcept { return cutoffTarget; }
     float resonanceTargetValue() const noexcept { return resonanceTarget; }
@@ -230,30 +236,25 @@ private:
         const double minimum = std::min(20.0, maximum);
         effectiveCutoffHz = std::clamp(static_cast<double>(cutoffTarget), minimum, maximum);
         const double q = std::clamp(static_cast<double>(resonanceTarget), 0.5, 10.0);
-        const double w0 = 2.0 * 3.14159265358979323846 * effectiveCutoffHz / rate;
-        const double cosine = std::cos(w0), sine = std::sin(w0);
-        const double alpha = sine / (2.0 * q);
-        const double a0 = 1.0 + alpha;
-        targetB0 = (1.0 - cosine) * 0.5 / a0;
-        targetB1 = (1.0 - cosine) / a0;
-        targetB2 = targetB0;
-        targetA1 = -2.0 * cosine / a0;
-        targetA2 = (1.0 - alpha) / a0;
+        targetG = std::tan(3.14159265358979323846 * effectiveCutoffHz / rate);
+        targetK = 1.0 / q;
     }
     void snapToTarget() noexcept {
-        b0 = targetB0; b1 = targetB1; b2 = targetB2; a1 = targetA1; a2 = targetA2;
-        b0Step = b1Step = b2Step = a1Step = a2Step = 0;
+        g = targetG; k = targetK;
+        gStep = kStep = 0;
         remaining = 0;
     }
-    double tick(unsigned channel, double input) noexcept {
+    double tick(unsigned channel, double input, double a1, double a2, double a3) noexcept {
         auto& z = state[channel];
-        const double output = b0 * input + z[0];
-        z[0] = b1 * input - a1 * output + z[1];
-        z[1] = b2 * input - a2 * output;
+        const double v3 = input - z[1];
+        const double v1 = a1 * z[0] + a2 * v3;
+        const double v2 = z[1] + a2 * z[0] + a3 * v3;
+        z[0] = 2.0 * v1 - z[0];
+        z[1] = 2.0 * v2 - z[1];
         // Flush subnormal history so silence does not leave denormal work behind.
         if (std::abs(z[0]) < 1e-30) z[0] = 0;
         if (std::abs(z[1]) < 1e-30) z[1] = 0;
-        return output;
+        return v2;
     }
     double rate = 48000.0;
     std::uint32_t rampSamples = 960, remaining = 0;
@@ -261,9 +262,9 @@ private:
     float resonanceMinimum = stereoLowpassMinimumResonance, resonanceLimit = stereoLowpassMaximumResonance;
     float cutoffTarget = stereoLowpassDefaultCutoff, resonanceTarget = stereoLowpassDefaultResonance;
     double effectiveCutoffHz = stereoLowpassDefaultCutoff;
-    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
-    double targetB0 = 1, targetB1 = 0, targetB2 = 0, targetA1 = 0, targetA2 = 0;
-    double b0Step = 0, b1Step = 0, b2Step = 0, a1Step = 0, a2Step = 0;
+    double g = 0.0787, k = 1.4142135623730951; // defaults at 48 kHz, 1200 Hz, Q 0.707
+    double targetG = 0.0787, targetK = 1.4142135623730951;
+    double gStep = 0, kStep = 0;
     std::array<std::array<double, 2>, 2> state{};
 };
 static_assert(sizeof(StereoLowpassKernel) <= 256, "AFX low-pass kernel stays a small fixed value");

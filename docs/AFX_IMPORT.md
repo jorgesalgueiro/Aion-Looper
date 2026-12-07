@@ -1657,18 +1657,22 @@ read 20 kHz. This is an explicit stored-control versus rate-clamped-DSP
 distinction, not a silent rewrite of the file or session value. Q is clamped to
 `[0.5, 10]` in the same last-defence layer.
 
-**Coefficient and smoothing method.** Per channel, a two-pole RBJ bilinear
-low-pass is prepared as normalized `b0,b1,b2,a1,a2` coefficients using double
-precision, with an independent transposed direct-form-II history per channel.
-Target coefficients are computed once when a target changes (install, value
-edit) and cached; no coefficient calculation, trig or allocation happens per
-sample. A target change starts one linear 20 ms ramp of the five coefficients
-from the values currently in force, with the first processed sample already
-carrying one step and an exact snap at the end. The monic two-pole stability
-region is a convex triangle, so interpolation between two stable coefficient
-sets remains stable. The ramp length uses the existing 20 ms contract
-(`round(rate * 0.02)`, clamped to 1..384000 samples). Subnormal filter history is
-flushed to zero. Stereo channels never crossfeed.
+**Coefficient and smoothing method.** Per channel, a topology-preserving-transform
+(TPT) state-variable low-pass is used. Its steady-state low-pass response is the
+same bilinear filter as the RBJ biquad, but the integrator state remains
+meaningful while the filter is modulated. `g = tan(pi*cutoff/rate)` and
+`k = 1/Q` are computed once when a target changes (install, value edit) and
+cached; no coefficient calculation, trig or allocation happens per sample. A
+target change starts one linear 20 ms ramp of `g` and `k` from the values
+currently in force, with the first processed sample already carrying one step
+and an exact snap at the end. The previous D3 implementation linearly
+interpolated RBJ biquad coefficients while carrying transposed-direct-form
+history; Codex's audit showed that this can transiently amplify a quiet source
+by more than 100x. The convex-triangle argument only covered each frozen
+coefficient set, not the time-varying filter. D3.1 replaced it (see below).
+Ramp length uses the existing 20 ms contract (`round(rate * 0.02)`, clamped to
+1..384000 samples). Subnormal integrator history is flushed to zero. Stereo
+channels never crossfeed.
 
 **Bypass/re-enable/reset.** `enabled = false` is an exact, stateless bypass: the
 kernel is not advanced, so enabling starts from the filter history last rendered
@@ -1735,7 +1739,9 @@ by `0.008236` at the fixed output scale. The second window spanned a generated
 cutoff drag (target `288 Hz`) and a scheduled CLI edit (`cutoff 700`,
 `resonance 1.1`, offset 2048) and also matched at **0**; the old-state model
 differences by `0.343444` (64) and `0.345678` (128). Clip identity/length/history
-and the other track were unchanged.
+and the other track were unchanged. That dynamic LP2 window used the superseded
+RBJ coefficient ramp and its implementation-coupled oracle; it is historical
+diagnostic evidence, not the D3.1 acceptance (see below).
 
 Native WSL Ubuntu, fresh clean source tree at `HEAD 0f37ce3` plus the D3 patch
 (`/home/jorge/projects/Aion-afx-d3-linux`, Release Ninja):
@@ -1762,3 +1768,142 @@ Native WSL Ubuntu, fresh clean source tree at `HEAD 0f37ce3` plus the D3 patch
   regressions above.
 - No Harmony/Machine work, general worklet runtime, broad effect migration,
   MIDI target, factory preset or package/version bump was added.
+
+
+## Codex independent D3 audit - 7 December 2026: NOT ACCEPTED
+
+Audited implementation `e2eaaf9`, partition test `c745161` and handoff checkpoint
+`2d577f3`. The import/descriptor/dispatch/state integration passes its current
+software gates, but live low-pass edits reproduce a blocking sound-quality
+failure. No product DSP was repaired in this audit; the next assignment is D3.1.
+
+At 48 kHz, Q=0.707, input `0.1*sin(n*0.31)+0.03*cos(n*0.11)` for 24,000
+samples followed by silence, input peak is 0.129963. A static 20 kHz cutoff
+outputs peak 0.129963. Alternating valid cutoff targets 20/20,000 Hz every
+1,920 samples (40 ms) outputs peak 15.8186 and adjacent-sample step 1.33532.
+One downward edit from 20 kHz to 20 Hz at frame 4,800 produces peak 11.9937.
+Both Windows/MSVC and Linux/GCC reproduce these figures at ordinary Q=0.707;
+this is not limited to high resonance or a numerical comparison mismatch.
+
+The retained diagnostic `tests/AfxLowpassAutomationAudit.cpp` exits 1 on this
+implementation, with static controls alongside the failed live edits. Compile
+as C++20 with `source` on the include path. It is an explicit standalone audit,
+not yet registered in CTest because the local CMakeLists.txt contains unrelated
+owner research. Windows build/run commands and evidence are retained in
+`build/codex-d3-probe-src/CMakeLists.txt`, `build/codex-d3-automation.log` and
+`build/codex-d3-linux-automation.log`. The broader rate/hold/Q sweep is retained
+in `build/codex-d3-probe.log`; its 48 kHz Q=10 peak reaches 35.4137.
+
+A separate production Engine reproduction (`build/codex-d3-probe-src/engine.cpp`,
+`build/codex-d3-engine.log`) uses the existing recorded-clip fixture, normal
+registry install/routing and sample-scheduled AFX value commands. All 25 edits
+receive ready results with zero callback heap activity. At 64/128 samples,
+10,477 / 10,233 rendered frames hit the Engine full-scale clamp; the static-high
+control peaks at 0.452616 with zero clipped frames. The Engine probe exits 2.
+The output clamp hides the raw filter overshoot by hard clipping it.
+
+The earlier convex-triangle argument establishes stability of each frozen
+coefficient set. It does not establish smooth/bounded behavior of the
+coefficient-varying filter with carried transposed-direct-form state. The earlier
+claim that the ramp therefore cannot click or blow up is not supported. The
+observed defect concerns transient amplification and clipping; the probes do not
+establish mathematical divergence or an infinite-value failure.
+
+Independent passing evidence: Windows focused native/processor/schema 6/6
+(`build/codex-d3-tests.log`); native Linux kernel/definition/schema 4/4 plus
+processor 64/128 including external CLI (`build/codex-d3-linux-*.log`); actual
+Windows picker-hook/generated-control/GUI/CLI connected audio at 64/128
+(`build/codex-d3-connected.log`). Existing gain lifecycle checks remain passing;
+low-pass steady/edit PCM matches its existing oracle at 0 error for those narrow
+windows. Exact agreement with that oracle did not detect the new automation
+quality failure. The connected reload/refusal/replacement windows exercise the
+gain backend; they must not be cited as low-pass-specific coverage.
+
+All six changed product sources, native DSP/processor/CLI tests, CLI tool and
+example have matching normalized hashes in the Linux source-only snapshot.
+Its two Windows UI fixtures differ and were not used for Linux validation
+(`build/codex-d3-linux-source.log`). No Linux GUI or all-file identity is claimed.
+DeepSeek's earlier Standalone smoke remains reported evidence, not independently
+rerun in this audit. Listening, devices, wrappers and sanitizers remain unverified.
+No commit, push, packaging or release was performed for this audit. The December 6
+public preview predates D3. Do not advance to FULL PRESET or another feature
+until D3.1 repairs the reproduced burst with meaningful replacement evidence.
+
+## D3.1: bounded live low-pass edits - 7 December 2026
+
+The audit's blocking failure was reproduced before any DSP change. With input
+`0.1*sin(n*0.31)+0.03*cos(n*0.11)` (peak 0.129963), 48 kHz, Q 0.707:
+
+| Case | Pre-repair peak | Repaired peak | Pre max step | Repaired max step |
+|---|---|---|---|---|
+| static 20 kHz | 0.129963 | 0.129963 | 0.0358 | 0.0358 |
+| alternating 20/20000 Hz every 1920 samples | **15.8186** | **0.129962** | 1.33532 | 0.03429 |
+| one 20 kHz -> 20 Hz edit at frame 4800 | **11.9937** | **0.129961** | 0.11284 | 0.03580 |
+
+The production Engine probe reported 10,477 / 10,233 full-scale frames with 25
+accepted edits at 64 / 128; the repaired Engine reports peak 0.452636 / 0.460581,
+zero clipped frames, 25 ready receipts and zero callback heap. The old argument
+that the convex frozen-coefficient triangle makes the ramp safe was wrong: it
+covers each frozen filter, not a time-varying filter carrying transposed
+direct-form history.
+
+### Repair
+
+The low-pass is now a **TPT state-variable filter per channel**. `g =
+tan(pi*cutoff/rate)` and `k = 1/Q` are computed once per target change and cached;
+the 20 ms ramp advances `g`/`k` per sample without per-sample trig. The
+integrator state remains meaningful during the ramp, so large downward/upward
+edits, repeated automation and mid-ramp retargets stay bounded without a limiter,
+changed control ranges, output clipping or a different product topology. The
+steady-state low-pass response is the same bilinear filter as the RBJ biquad,
+which is why the retained static frequency/response vectors still apply.
+`enabled = false`, re-enable, STOP/DEL/reset/prepare and same-identity replacement
+semantics are unchanged; the backend ID, processor, version, descriptor domains,
+state schema, rate clamp and GUI/CLI ownership are unchanged. Fixed storage is
+still prepared up front; the callback has no allocation, free or lock.
+
+`tests/AfxLowpassAutomationAudit.cpp` is retained as the independent standalone
+audit (C++20, `-I source`; it exits 0 on the repaired kernel). The same modes are
+retained in `AfxDspTests`' `aion_afx_dsp_tests` automation contract, together with a
+production Engine 25-edit case. The old RBJ `OracleLowpass` remains in the native
+tests as a historical steady-state diagnostic; dynamic-edit comparisons now use
+the independent TPT SVF oracle. D3's old dynamic LP2 windows matched the
+implementation-coupled RBJ ramp and are retained only as historical evidence.
+
+### D3.1 verification
+
+Windows Release (`build/windows`):
+
+| Check | Result |
+|---|---|
+| retained `AfxLowpassAutomationAudit.cpp` | exit 0 (was exit 1) |
+| `afx_dsp_contract_64` / `128` (automation at 8k/44.1/48/96/384k, ordinary and high Q, single/alternating edits, impulse, silence, unequal stereo, arbitrary partitions) | PASS |
+| production Engine automation 64 / 128 (25 edits, ready receipts, zero heap) | PASS; 0 clipped frames |
+| focused ctest (`afx*`, `signal_chain*`, `effects_restore*`, `loop_fx*`, `native_bridge_lifecycle`) | 35/35 PASS (`build/afx-d31-windows-tests.log`) |
+| actual connected audio 64 / 128 (`build/afx-d31-connected-{64,128}.log`) | PASS both |
+
+The extended connected windows use quiet nonzero loop playback, real shared CLI
+receipts and the fixed output scale. A 8000 -> 20 -> 8000 Hz edit pair produced
+peak 0.148479 with zero full-scale frames, exact SVF maximum error 0 (both block
+sizes) and a no-edit model difference of 0.179244 / 0.174152. A low-pass editor
+reload preserved instance/route/values and matched the SVF oracle; a malformed
+import while wet preserved complete state and matched the SVF oracle; a
+same-identity replacement bumped the instance, kept the letter/route and was an
+exact disabled dry bypass (error 0, old wet state difference 0.012134). Clip
+identity, length and history were unchanged throughout.
+
+Native WSL Ubuntu, fresh source tree at `/home/jorge/projects/Aion-afx-d3-linux`:
+`aion_afx_dsp_tests 64/128` and `aion_afx_processor_tests 64/128` PASS; the
+standalone audit exits 0 with the same post-repair figures. Normalized SHA256 of
+the changed source/test/tool files matched Windows at the checkpoint.
+
+### D3.1 explicit limits
+
+High-Q resonance can legitimately approach or exceed full scale for material
+near the cutoff: with Q=10 the audit input reaches 0.436 at 48 kHz and 1.011 in
+one 384 kHz mode, versus 0.104 for static-high at ordinary Q. That is filter
+resonance, not the repaired transition burst; no limiter or range change hides
+it. Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, OS chooser
+buttons, sanitizers, packaging and release remain unverified. No new backend,
+Harmony/Machine work, factory preset, MIDI feature, wrapper, profiling campaign
+or release was added.

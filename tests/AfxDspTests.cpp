@@ -166,9 +166,11 @@ struct OracleGain {
         right *= gain * balanceR;
     }
 };
-// Independent scalar transcription of the documented two-pole low-pass
-// contract: RBJ bilinear low-pass per channel, coefficients cached at each
-// target and linearly interpolated over the same 20 ms ramp.
+// Historical D3 diagnostic: the frozen-coefficient RBJ biquad is retained as an
+// independent steady-state response model. Its static response and the repaired
+// TPT SVF are mathematically the same filter; the old *coefficient ramp* is
+// intentionally not used as a dynamic oracle because it produced the clipping
+// burst this repair removes.
 struct OracleLowpass {
     double rate = 48000;
     std::uint32_t ramp = 960, remaining = 0;
@@ -255,6 +257,95 @@ private:
         if (std::abs(state[0]) < 1e-30) state[0] = 0;
         if (std::abs(state[1]) < 1e-30) state[1] = 0;
         return output;
+    }
+};
+// Independent scalar TPT state-variable low-pass used for dynamic edits. `g` and
+// `k` are cached at each target and linearly ramped exactly like the production
+// kernel; the integrator state remains meaningful across the ramp.
+struct OracleLowpassSvf {
+    double rate = 48000;
+    std::uint32_t ramp = 960, remaining = 0;
+    double g = 0, k = 1.4142135623730951, targetG = 0, targetK = 1.4142135623730951;
+    double gStep = 0, kStep = 0;
+    double z[2][2]{};
+    float cutoffMin = 20, cutoffMax = 20000, resonanceMin = 0.5f, resonanceMax = 10;
+    float cutoffTarget = 1200, resonanceTarget = 0.707f;
+
+    void prepare(double sampleRate) {
+        rate = std::isfinite(sampleRate) && sampleRate > 0 ? sampleRate : 48000.0;
+        ramp = static_cast<std::uint32_t>(std::round(rate * 0.02));
+        ramp = std::clamp(ramp, 1u, 384000u);
+        reset();
+    }
+    void configure(float low, float high, float qLow, float qHigh) {
+        cutoffMin = std::clamp(low, 20.0f, 20000.0f);
+        cutoffMax = std::clamp(high, 20.0f, 20000.0f);
+        if (cutoffMax < cutoffMin) std::swap(cutoffMin, cutoffMax);
+        resonanceMin = std::clamp(qLow, 0.5f, 10.0f);
+        resonanceMax = std::clamp(qHigh, 0.5f, 10.0f);
+        if (resonanceMax < resonanceMin) std::swap(resonanceMin, resonanceMax);
+        cutoffTarget = std::clamp(cutoffTarget, cutoffMin, cutoffMax);
+        resonanceTarget = std::clamp(resonanceTarget, resonanceMin, resonanceMax);
+        compute();
+        if (!remaining) snap();
+    }
+    void reset() {
+        cutoffTarget = std::clamp(cutoffTarget, cutoffMin, cutoffMax);
+        resonanceTarget = std::clamp(resonanceTarget, resonanceMin, resonanceMax);
+        compute();
+        snap();
+        z[0][0] = z[0][1] = z[1][0] = z[1][1] = 0;
+    }
+    void setTargets(float cutoff, float resonance) {
+        const float nextCutoff = std::clamp(cutoff, cutoffMin, cutoffMax);
+        const float nextResonance = std::clamp(resonance, resonanceMin, resonanceMax);
+        if (nextCutoff == cutoffTarget && nextResonance == resonanceTarget) return;
+        cutoffTarget = nextCutoff;
+        resonanceTarget = nextResonance;
+        compute();
+        remaining = ramp;
+        const double count = static_cast<double>(remaining);
+        gStep = (targetG - g) / count;
+        kStep = (targetK - k) / count;
+    }
+    void process(float& left, float& right) {
+        if (remaining) {
+            g += gStep; k += kStep;
+            if (--remaining == 0) snap();
+        }
+        left = static_cast<float>(tick(0, static_cast<double>(left)));
+        right = static_cast<float>(tick(1, static_cast<double>(right)));
+    }
+    double effectiveCutoff() const { return effective; }
+
+private:
+    double effective = 1200;
+    void compute() {
+        const double maximum = std::min(20000.0, 0.45 * rate);
+        const double minimum = std::min(20.0, maximum);
+        effective = std::clamp(static_cast<double>(cutoffTarget), minimum, maximum);
+        const double q = std::clamp(static_cast<double>(resonanceTarget), 0.5, 10.0);
+        targetG = std::tan(3.14159265358979323846 * effective / rate);
+        targetK = 1.0 / q;
+    }
+    void snap() {
+        g = targetG; k = targetK;
+        gStep = kStep = 0;
+        remaining = 0;
+    }
+    double tick(unsigned channel, double input) {
+        auto& state = z[channel];
+        const double a1 = 1.0 / (1.0 + g * (g + k));
+        const double a2 = g * a1;
+        const double a3 = g * a2;
+        const double v3 = input - state[1];
+        const double v1 = a1 * state[0] + a2 * v3;
+        const double v2 = state[1] + a2 * state[0] + a3 * v3;
+        state[0] = 2.0 * v1 - state[0];
+        state[1] = 2.0 * v2 - state[1];
+        if (std::abs(state[0]) < 1e-30) state[0] = 0;
+        if (std::abs(state[1]) < 1e-30) state[1] = 0;
+        return v2;
     }
 };
 afx::EffectSpec withValues(afx::EffectSpec spec, float gain, float pan, bool enabled = true) {
@@ -729,6 +820,89 @@ void smoothingContract(double rate) {
     check(after.effects[0].values == before.effects[0].values, "rejected replacement keeps values");
 }
 
+// D3.1 sound-quality regression: live low-pass edits must not turn a quiet
+// non-resonant program into a full-scale burst. These are the audit's modes plus
+// rate/Q extremes; the old coefficient-interpolating biquad produced 15.8 peak
+// here and is retained as historical diagnostic evidence only.
+void lowpassAutomationContract() {
+    const auto input = [](unsigned n) {
+        return n < 24000 ? static_cast<float>(0.1 * std::sin(n * 0.31) + 0.03 * std::cos(n * 0.11))
+                         : 0.0f;
+    };
+    const auto run = [&](double rate, float q, int mode, double& step) {
+        aion::afx::StereoLowpassKernel kernel;
+        kernel.prepare(rate);
+        kernel.configure(20, 20000, 0.5f, 10.0f);
+        kernel.setTargets(mode == 1 || mode == 3 ? 20000.0f : 20.0f, q);
+        kernel.reset();
+        double peak = 0, previous = 0;
+        step = 0;
+        for (unsigned n = 0; n < 96000; ++n) {
+            if (mode == 2 && n % 1920 == 0)
+                kernel.setTargets((n / 1920) % 2 ? 20000.0f : 20.0f, q);
+            if (mode == 3 && n == 4800) kernel.setTargets(20.0f, q);
+            float left = input(n), right = 0;
+            kernel.process(left, right);
+            check(std::isfinite(left) && right == 0, "automated low-pass output stays finite and stereo-independent");
+            peak = std::max(peak, std::abs(double(left)));
+            step = std::max(step, std::abs(double(left) - previous));
+            previous = left;
+        }
+        return peak;
+    };
+    for (double rate : {8000.0, 44100.0, 48000.0, 96000.0, 384000.0}) {
+        for (int mode = 0; mode < 4; ++mode) {
+            double step = 0;
+            const double peak = run(rate, 0.707f, mode, step);
+            std::cout << "low-pass automation rate=" << rate << " mode=" << mode << " peak=" << peak
+                      << " step=" << step << '\n';
+            check(peak < 1.0, "ordinary-Q low-pass automation never reaches full scale");
+            check(step < 0.5, "ordinary-Q low-pass automation has no full-scale step");
+            if (mode == 0) check(peak < 0.01, "static 20 Hz control stays quiet");
+            if (mode == 1) check(peak < 0.131,
+                                 "static 20 kHz control passes the quiet program without a burst");
+        }
+        // High resonance is allowed to ring, but must remain finite and bounded
+        // (the old ramp reached 35.4 on this input at 48 kHz).
+        for (int mode : {1, 2, 3}) {
+            double step = 0;
+            const double peak = run(rate, 10.0f, mode, step);
+            std::cout << "low-pass high-Q rate=" << rate << " mode=" << mode << " peak=" << peak
+                      << " step=" << step << '\n';
+            check(std::isfinite(peak) && peak < 2.0, "high-Q low-pass automation remains bounded");
+        }
+    }
+    // Impulse and unequal stereo: no crossfeed and no runaway.
+    aion::afx::StereoLowpassKernel kernel;
+    kernel.prepare(48000);
+    kernel.configure(20, 20000, 0.5f, 10.0f);
+    kernel.setTargets(20000, 10.0f);
+    kernel.reset();
+    double peak = 0, difference = 0;
+    for (unsigned n = 0; n < 48000; ++n) {
+        float left = n == 0 ? 0.5f : 0.0f;
+        float right = n == 0 ? -0.25f : 0.0f;
+        kernel.process(left, right);
+        peak = std::max({peak, std::abs(double(left)), std::abs(double(right))});
+        difference = std::max(difference, std::abs(double(left) + 2.0 * double(right)));
+    }
+    check(std::isfinite(peak) && peak < 2.0, "impulse through high-Q low-pass stays bounded");
+    check(difference < 1e-9, "unequal stereo impulse stays channel-independent");
+    // Silence/impulse/program inputs are covered by the modes above; an edit
+    // during digital silence must not revive a wet burst.
+    kernel.setTargets(20, 0.707f);
+    double silentPeak = 0;
+    for (unsigned n = 0; n < 96000; ++n) {
+        float left = 0, right = 0;
+        kernel.process(left, right);
+        if (n >= 48000) {
+            check(std::isfinite(left) && std::isfinite(right), "silent low-pass edit stays finite");
+            silentPeak = std::max({silentPeak, std::abs(double(left)), std::abs(double(right))});
+        }
+    }
+    check(silentPeak < 1e-6, "a silent low-pass edit never revives wet output");
+}
+
 // The low-pass is sample-serial, so the same input rendered through arbitrary
 // callback partitions must be bit-identical, including a coefficient edit in the
 // middle of a partial block.
@@ -740,7 +914,7 @@ void lowpassPartialBlockContract() {
           "partial-block low-pass route");
     check(dry.bank->setSignalChain(0, normalizedSignalChain("Q"), 5, 0, false),
           "partial-block dry route");
-    OracleLowpass oracle;
+    OracleLowpassSvf oracle;
     oracle.prepare(48000);
     oracle.configure(20, 12000, 0.6f, 2.0f);
     oracle.setTargets(1800, 0.8f);
@@ -846,6 +1020,65 @@ AfxInstallResult installDuringWet(EngineRig& dry, EngineRig& wet, const afx::Reg
     check(wet.engine->popAfxInstallResult(result), "install receipt");
     return result;
 }
+// Production Engine path: 25 real scheduled value edits at 40 ms intervals must
+// all acknowledge ready, stay allocation-free on the callback and never consume
+// the headroom of a quiet recorded program. The pre-repair probe reported
+// 10,477/10,233 full-scale frames.
+void lowpassEngineAutomationContract(unsigned block) {
+    EngineRig engine(48000, block);
+    engine.recordAndPlay();
+    for (unsigned n = 0; n < 20; ++n) engine.pump();
+    const auto spec = specFrom(stereoLowpassDocument("AutomationLowpass", "E", 20000, 20, 20000, 0.707, 0.5, 10));
+    AfxInstallRequest install{};
+    install.snapshot = snapshotOf({spec});
+    install.requestId = 1;
+    install.generation = engine.engine->generation();
+    check(engine.engine->enqueueAfxInstall(install), "automation low-pass install admitted");
+    engine.pump();
+    AfxInstallResult receipt{};
+    check(engine.engine->popAfxInstallResult(receipt) && receipt.status == AfxInstallStatus::ready,
+          "automation low-pass install ready");
+    engine.engine->admitAfxLetters(receipt.letterMask);
+    LoopCommand route{LoopAction::signalChain, 0, 10, engine.engine->generation()};
+    route.signalChain = normalizedSignalChain("QE", receipt.letterMask);
+    route.chainClearEpoch = engine.latest.tracks[0].clearEpoch;
+    check(engine.engine->enqueueLoop(route), "automation low-pass route admitted");
+    engine.pump();
+    double peak = 0;
+    unsigned clipped = 0, accepted = 0;
+    for (unsigned n = 0; n < 48000; n += block) {
+        if (n % 1920 == 0) {
+            AfxValueEdit edit{};
+            edit.frame = engine.engine->clock();
+            edit.values = {(n / 1920) % 2 ? 20000.0f : 20.0f, 0.707f};
+            edit.letter = 'E';
+            edit.track = 0;
+            edit.instance = spec.instance;
+            edit.requestId = 100 + n / 1920;
+            edit.generation = engine.engine->generation();
+            edit.trackEpoch = engine.latest.tracks[0].afxEpoch;
+            check(engine.engine->enqueueAfxValueEdit(edit), "automation low-pass edit admitted");
+        }
+        engine.pump();
+        AfxValueResult result{};
+        while (engine.engine->popAfxValueResult(result)) {
+            check(result.status == AfxValueStatus::ready, "automation low-pass edit acknowledged ready");
+            ++accepted;
+        }
+        for (unsigned i = 0; i < block; ++i) {
+            peak = std::max({peak, std::abs(double(engine.left[i])), std::abs(double(engine.right[i]))});
+            if (std::abs(engine.left[i]) >= 0.999999f || std::abs(engine.right[i]) >= 0.999999f)
+                ++clipped;
+        }
+    }
+    std::cout << "low-pass engine automation block=" << block << " peak=" << peak
+              << " clipped=" << clipped << " accepted=" << accepted
+              << " heap=" << audioHeapTotal.load() << '\n';
+    check(accepted == 25, "every scheduled low-pass automation edit reached its ready receipt");
+    check(clipped == 0, "production low-pass automation never hits the full-scale clamp");
+    check(peak < 0.75, "production low-pass automation keeps quiet program headroom");
+}
+
 // A second backend type through the same production Engine command path. The
 // low-pass starts from zero state on the block where its chain letter becomes
 // active; its history is then primed from that block's dry reference. Every
@@ -2163,6 +2396,7 @@ int main(int argc, char** argv) {
     descriptorContract();
     lowpassKernelContract();
     lowpassDescriptorContract();
+    lowpassAutomationContract();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         pcmContract(rate, static_cast<unsigned>(block));
         smoothingContract(rate);
@@ -2171,6 +2405,7 @@ int main(int argc, char** argv) {
     lowpassPartialBlockContract();
     for (double rate : {8000.0, 44100.0, 48000.0, 96000.0})
         lowpassEnginePcm(rate, static_cast<unsigned>(block));
+    lowpassEngineAutomationContract(static_cast<unsigned>(block));
     engineCommandPath(static_cast<unsigned>(block));
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         scheduledOffsetsContract(rate);
