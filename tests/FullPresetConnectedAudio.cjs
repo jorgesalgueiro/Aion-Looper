@@ -1475,7 +1475,13 @@ function manualRecipe(record) {
             [path.join(repo,'tools/aion.py'),'--root',endpoint.root,'--instance',endpoint.instance,
              'fullpreset',String(track+1),'apply','--name','Style: Dub'],{encoding:'utf8',timeout:45000},
             (error,stdout,stderr)=>{try {const result=JSON.parse(stdout);error?reject(Error(JSON.stringify(result)+stderr)):resolve(result);}catch(e){reject(e);}}));
-        for (let n = 0; n < 300 && (!fs.existsSync(path.join(runDir, 'audio-paused')) || !fs.existsSync(path.join(runDir,'bank-paused'))); ++n) await wait(10);
+        // IR preparation and external CLI admission use the existing 45 s
+        // command deadline. Wall time before adoption says nothing about bridge
+        // progress: the callback freezes at adoption, and the exact native-frame
+        // / 20 ms assertions below still bound the actual audio boundary.
+        const pauseDeadline = Date.now() + 45000;
+        while (Date.now() < pauseDeadline && (!fs.existsSync(path.join(runDir, 'audio-paused')) ||
+            !fs.existsSync(path.join(runDir, 'bank-paused')))) await wait(10);
         assert(fs.existsSync(path.join(runDir, 'audio-paused')), 'bridge-stop audio pause acknowledged');
         let paused = await snapshot();
         let [bankRequest, bankFrame] = fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number);

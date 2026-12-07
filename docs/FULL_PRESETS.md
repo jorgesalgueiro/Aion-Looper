@@ -4184,3 +4184,22 @@ settings, wrong-state controls, aligned pulse, Clean return and eight live
 transitions passed in `build/codex-d2b61-connected-aligned.log`; that run then
 exposed the pause-view test issue, which is retained in its log. The complete
 128-sample corrected run is recorded separately in the final handoff.
+
+
+### Preparation deadline versus audio bridge duration
+
+The complete 128-sample corrected run passed settings, manual comparisons,
+negative controls, pulse observations, Clean return and all eight live changes,
+then passed the GUI bank STOP. The external CLI boundary reached its pause just
+after the fixture's unrelated three-second preparation wait; a focused rerun
+passed both paths with zero late output. A later focused 64-sample run reproduced
+the preparation timeout. These failures remain in
+`build/codex-d2b61-connected128-retry.log` and
+`build/codex-d2b61-bank-witness-final.log`.
+
+The fixture now uses the existing 45-second admission/preparation deadline while
+waiting for its audio-observed pause. This changes neither DSP nor the audio
+acceptance: adoption still freezes at a real callback, each optional step must
+advance exactly one block, STOP must intersect the 20 ms bridge, and the 240-frame
+stop-tail/late-silence checks remain unchanged. Final focused results and actual
+Standalone/publication evidence are recorded in the handoff successor.
