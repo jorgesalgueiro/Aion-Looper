@@ -4031,7 +4031,7 @@ nonzero frames 894 / 830. One retained standalone run with only the old
 
 `LoopBank::stop` now retires the active `presetFadeRemaining/Length/From` before
 starting STOP's existing 5 ms output tail. `clear` does the same for DEL/reset,
-and a changed source result cancels it before restart/blend. The bridge still
+and a changed source result or queued source start cancels it before restart/blend. The bridge still
 reaches the audible output only while the source owns it; STOP/STOP ALL no longer
 re-apply a stale held output after the established tail. The longer fade was not
 reverted and the stop tail was not extended.
