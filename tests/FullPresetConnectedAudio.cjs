@@ -46,21 +46,30 @@ const eqControls = ['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq',
     'hsFreq','hsGain','hcFreq'];
 const compressorControls = ['threshold','ratio','knee','attack','release','gain','mix'];
 const reverbControls = ['volume','mix','duration','decay','damp','predelay'];
+const delayControls = ['time','repetitions','damp','mix','panSpeed','panDepth','sync'];
 
 // Independent manual recipe for one factory record. Values that the product
 // stores as float (EQ/compressor) are converted here, outside the product.
 function manualRecipe(record) {
     const active = record.active;
     for (const key of ['eq','compressor','reverb']) assert(active[key], 'recipe uses ' + key);
-    for (const key of ['delay','dusk','distortion','fuzz','overdrive','machineReverb','arpDelay','zigZ','griz','harmony'])
+    for (const key of ['dusk','distortion','fuzz','overdrive','machineReverb','arpDelay','zigZ','griz','harmony'])
         assert(!active[key], 'recipe leaves ' + key + ' inactive');
     const source = record.params;
-    const recipe = { chain: record.chain, eq: {}, compressor: {}, reverb: {} };
+    const recipe = { chain: record.chain, eq: {}, compressor: {}, reverb: {}, delay: null };
     for (const name of eqControls) recipe.eq[name] = Math.fround(source.eq[name]);
     for (const name of compressorControls) recipe.compressor[name] = Math.fround(source.compressor[name]);
     recipe.reverb.room = String(source.reverb.room);
     recipe.reverb.engine = 'convolution';
     for (const name of reverbControls) recipe.reverb[name] = source.reverb[name];
+    if (active.delay) {
+        recipe.delay = {};
+        for (const name of delayControls) {
+            // Legacy factory data stores sync as a boolean; the native control is
+            // numeric 0/1 and its `set` action accepts only a number.
+            recipe.delay[name] = name === 'sync' ? (source.delay[name] ? 1 : 0) : source.delay[name];
+        }
+    }
     return recipe;
 }
 
@@ -288,6 +297,8 @@ function manualRecipe(record) {
         stage('loop1 rebuilt from the clone with exact PCM');
     }
     const clip2 = await cloneTrack(2, 'manual track');
+    const clip3 = await cloneTrack(3, 'manual dub track');
+    const clip4 = await cloneTrack(4, 'dub negative track');
 
     // Real rendered-output capture. The snapshot taken immediately before the
     // request gives the coherent source position; the capture metadata gives the
@@ -404,7 +415,10 @@ function manualRecipe(record) {
     // Filtering design follows the existing D2b3 production setup: one preset
     // family, fixed 97.5 BPM, exact clip and a bounded 2.5 s rendered window.
     const recipe = manualRecipe(originalPreset('Voice (Lead)'));
+    const dubRecipe = manualRecipe(originalPreset('Style: Dub'));
     stage('manual recipe chain=' + recipe.chain + ' reverb=' + recipe.reverb.room + ' mix=' + recipe.reverb.mix);
+    stage('manual dub chain=' + dubRecipe.chain + ' delay=' + dubRecipe.delay.time + 'x' + dubRecipe.delay.repetitions +
+        ' reverb=' + dubRecipe.reverb.room + ' mix=' + dubRecipe.reverb.mix);
 
     // Dry calibration on the fresh cloned loop 1 (default chain, all effects
     // bypassed). This proves the source-position clock model before wet compares
@@ -484,7 +498,13 @@ function manualRecipe(record) {
         assert.equal(track.compressor.enabled, true, label + ': compressor enabled');
         for (const name of compressorControls) assert(closeNumber(track.compressor.values[name], recipe.compressor[name]), label + ': compressor.' + name);
         for (const effect of ['distortion', 'overdrive', 'fuzz']) assert.equal(track.drives[effect].enabled, false, label + ': ' + effect + ' bypassed');
-        assert.equal(track.delay.enabled, false, label + ': Delay bypassed');
+        if (recipe.delay) {
+            assert.equal(track.delay.enabled, true, label + ': Delay enabled');
+            for (const name of delayControls)
+                assert(closeNumber(track.delay.values[name], recipe.delay[name]), label + ': delay.' + name);
+        } else {
+            assert.equal(track.delay.enabled, false, label + ': Delay bypassed');
+        }
         assert.equal(track.reverb.enabled, true, label + ': Reverb enabled');
         assert.equal(track.reverb.engine, 'convolution', label + ': convolution engine');
         assert.equal(track.reverb.room, recipe.reverb.room, label + ': reverb room');
@@ -501,6 +521,10 @@ function manualRecipe(record) {
         for (const effect of ['distortion', 'overdrive', 'fuzz'])
             assert.equal(a.drives[effect].enabled, b.drives[effect].enabled, label + ': ' + effect + ' enabled');
         assert.equal(a.delay.enabled, b.delay.enabled, label + ': delay enabled');
+        if (a.delay.enabled) {
+            for (const name of Object.keys(a.delay.values))
+                assert(closeNumber(a.delay.values[name], b.delay.values[name]), label + ': delay.' + name);
+        }
         assert.equal(a.reverb.enabled, b.reverb.enabled, label + ': reverb enabled');
         assert.equal(a.reverb.engine, b.reverb.engine, label + ': reverb engine');
         assert.equal(a.reverb.room, b.reverb.room, label + ': reverb room');
@@ -516,6 +540,14 @@ function manualRecipe(record) {
         await issueEffect({ operation: 'equalizer', action: 'enable', track, enabled: true }, 'manual eq enable');
         await issueEffect({ operation: 'compressor', action: 'set', track, values: values.compressor }, 'manual compressor values');
         await issueEffect({ operation: 'compressor', action: 'enable', track, enabled: true }, 'manual compressor enable');
+        if (values.delay) {
+            for (const name of delayControls)
+                await issueEffect({ operation: 'delay', action: 'set', track, parameter: name, value: values.delay[name] },
+                    'manual delay ' + name);
+            await issueEffect({ operation: 'delay', action: 'enable', track, enabled: true }, 'manual delay enable');
+        } else {
+            await issueEffect({ operation: 'delay', action: 'enable', track, enabled: false }, 'manual delay disable');
+        }
         await issueEffect({ operation: 'reverb', action: 'engine', track, engine: 'convolution' }, 'manual reverb engine');
         await issueEffect({ operation: 'reverb', action: 'room', track, room: values.reverb.room }, 'manual reverb room');
         for (const name of reverbControls) {
@@ -563,6 +595,16 @@ function manualRecipe(record) {
     const restoredManual = await snapshot();
     assertRecipeSettings(restoredManual.tracks[2], recipe, 'restored manual recipe');
     assert.equal(restoredManual.tracks[2].length, clip2.length, 'manual restore keeps the cloned clip length');
+    // Independent Style: Dub reference on its own cloned track. It is built and
+    // state-restored before any measured adoption, so a later host load cannot
+    // reset a measured branch.
+    await applyManual(3, dubRecipe);
+    const manualDubState = await snapshot();
+    assertRecipeSettings(manualDubState.tracks[3], dubRecipe, 'manual reconstructed Dub recipe');
+    await roundTripState(3, 'manual Dub reference state');
+    const restoredManualDub = await snapshot();
+    assertRecipeSettings(restoredManualDub.tracks[3], dubRecipe, 'restored manual Dub recipe');
+    assert.equal(restoredManualDub.tracks[3].length, clip3.length, 'manual Dub restore keeps the cloned clip length');
 
     // GUI preset on the source track.
     await untilSnapshot(s => s.tracks[0].state === 'stopped', 'source stopped before GUI preset');
@@ -776,6 +818,107 @@ function manualRecipe(record) {
     const wrongWet = await playAndCapture(2, 'wrong reverb', clip0, 1.5);
     const wrongDifference = compareDifference('manual vs wrong reverb', manualWet, wrongWet, clip0, 4800);
 
+    // ================= D2b6 Style: Dub stopped adoption =================
+    // One supported preset with EQ, compressor, Delay and Reverb. The 4.5 s
+    // window covers nine 0.5 s delay repeats and the 3 s reverb tail without a
+    // loop-boundary crossing. Settings come only from the unchanged factory
+    // record; captures start after the exact adoption and DSP settle.
+    const dubSeconds = 4.5;
+    const dubAdoption = [];
+    await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[19].state === 'stopped',
+        'targets stopped before Style: Dub');
+    const beforeGuiDub = (await snapshot()).fullPresetTerminal?.request ?? 0;
+    await choosePreset(0, 'Style: Dub');
+    await untilDom(async () => (await guiPresetStatus(0)) === 'ready', 'GUI Style: Dub status ready');
+    const guiDubTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+        s.fullPresetTerminal.request > beforeGuiDub && s.fullPresetTerminal.target === 0 &&
+        s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady && s.fullPresetTerminal.settingsMatch,
+        'GUI Style: Dub terminal', 30000);
+    assertRecipeSettings(guiDubTerminal.tracks[0], dubRecipe, 'GUI Style: Dub settings');
+    assert.equal(guiDubTerminal.sampleRate, sampleRate, 'Dub GUI render rate');
+    assert.equal(guiDubTerminal.syncBpm, 97.5, 'Dub GUI BPM pin');
+    await settlePresetTarget(0, 'GUI Style: Dub settled');
+    const guiDub = await playAndCapture(0, 'GUI Style Dub', clip0, dubSeconds);
+    dubAdoption.push(['GUI', guiDub]);
+
+    const cliDubApply = cliOutcome('fullpreset', '20', 'apply', '--name', 'Style: Dub');
+    assert.equal(cliDubApply.applied, true, 'CLI Style: Dub applied: ' + JSON.stringify(cliDubApply));
+    assert.equal(cliDubApply.target, 19);
+    assert.equal(cliDubApply.audioReady, true);
+    const cliDubTerminal = await untilSnapshot(s => !s.fullPresetPending &&
+        s.fullPresetTerminal?.request === cliDubApply.requestId && s.fullPresetTerminal.target === 19 &&
+        s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady && s.fullPresetTerminal.settingsMatch,
+        'CLI Style: Dub terminal', 30000);
+    assertRecipeSettings(cliDubTerminal.tracks[19], dubRecipe, 'CLI Style: Dub settings');
+    assert.equal(cliDubTerminal.sampleRate, sampleRate, 'Dub CLI render rate');
+    assert.equal(cliDubTerminal.syncBpm, 97.5, 'Dub CLI BPM pin');
+    assert.equal(cliDubTerminal.tracks[0].waveformId, guiDubTerminal.tracks[0].waveformId,
+        'CLI Dub leaves the GUI source clip identity untouched');
+    await settlePresetTarget(19, 'CLI Style: Dub settled');
+    const cliDub = await playAndCapture(19, 'CLI Style Dub', clip0, dubSeconds);
+    dubAdoption.push(['CLI', cliDub]);
+
+    assertRecipeSettings(restoredManualDub.tracks[3], dubRecipe, 'manual Style: Dub settings');
+    const manualDubWet = await playAndCapture(3, 'manual Style Dub', clip0, dubSeconds);
+    assertSameSettings(restoredManualDub.tracks[3], cliDubTerminal.tracks[19], 'manual and CLI Dub settings');
+    dubAdoption.push(['manual', manualDubWet]);
+
+    // Every path must be finite, nonzero, below full scale and audibly wet.
+    const dubStats = dubAdoption.map(([label, capture]) => {
+        let maximum = 0, peak = 0, stereo = 0, finite = true;
+        for (let n = 0; n < capture.left.length; ++n) {
+            const left = capture.left[n], right = capture.right[n];
+            if (!Number.isFinite(left) || !Number.isFinite(right)) finite = false;
+            peak = Math.max(peak, Math.abs(left), Math.abs(right));
+            stereo = Math.max(stereo, Math.abs(left - right));
+        }
+        assert(finite, 'Style: Dub ' + label + ': finite PCM');
+        assert(peak > 0.01, 'Style: Dub ' + label + ': nonzero rendered output');
+        assert(peak < 1.0, 'Style: Dub ' + label + ': no full-scale burst');
+        return { label, capture, peak, stereo };
+    });
+    const guiDubStats = sourceStats('GUI Dub vs manual Dub', guiDub, manualDubWet, clip0);
+    const cliDubStats = sourceStats('CLI Dub vs manual Dub', cliDub, manualDubWet, clip0);
+    const guiCliDubStats = sourceStats('GUI Dub vs CLI Dub', guiDub, cliDub, clip0);
+    requireQuality('GUI Dub vs manual Dub', guiDubStats);
+    requireQuality('CLI Dub vs manual Dub', cliDubStats);
+    requireQuality('GUI Dub vs CLI Dub', guiCliDubStats);
+    const dryDubDifference = compareDifference('dry vs GUI Dub', dry, guiDub, clip0, Math.round(0.5 * sampleRate));
+    const observedRepeats = Math.floor((dubSeconds - dubRecipe.delay.time) / dubRecipe.delay.time) + 1;
+    assert(observedRepeats >= 8, 'Dub capture observes at least eight delayed repeats: ' + observedRepeats);
+
+    // Sensitive Dub negative controls through the same public manual path on an
+    // independent clone. The relevant detector must reject each wrong state.
+    const dubRecipeVariant = mutate => {
+        const copy = JSON.parse(JSON.stringify(dubRecipe));
+        mutate(copy);
+        return copy;
+    };
+    const dubNegative = async (label, values, afterFrames = Math.round(0.5 * sampleRate)) => {
+        await applyManual(4, values);
+        const capture = await playAndCapture(4, label, clip0, dubSeconds);
+        const difference = compareDifference(label, manualDubWet, capture, clip0, afterFrames);
+        assert(difference.maximum > 1e-3, label + ': detector rejects the wrong Dub state');
+        return difference;
+    };
+    const wrongDelayTime = await dubNegative('Dub wrong delay time',
+        dubRecipeVariant(values => { values.delay.time = 0.75; }), Math.round(0.5 * sampleRate));
+    const wrongRepeats = await dubNegative('Dub wrong repeats',
+        dubRecipeVariant(values => { values.delay.repetitions = 4; }), Math.round(2.0 * sampleRate));
+    const wrongDamping = await dubNegative('Dub wrong damping',
+        dubRecipeVariant(values => { values.delay.damp = 20000; }), Math.round(0.5 * sampleRate));
+    const wrongPanDepth = await dubNegative('Dub wrong pan depth',
+        dubRecipeVariant(values => { values.delay.panDepth = 0; }), Math.round(0.5 * sampleRate));
+    const disabledDelay = await dubNegative('Dub disabled Delay',
+        dubRecipeVariant(values => { values.delay = null; }), Math.round(0.5 * sampleRate));
+    const staleRoute = await dubNegative('Dub stale route',
+        dubRecipeVariant(values => { values.chain = values.chain.replace('D', ''); }), Math.round(0.5 * sampleRate));
+    const wrongPreset = await dubNegative('Dub wrong preset', recipe, 0);
+    stage(`D2b6 Dub stopped adoption: GUI/CLI/manual peak ${dubStats.map(s => s.peak).join('/')}, ` +
+        `delayed differences time/repeats/damp/pan/disabled/route/preset ` +
+        `${wrongDelayTime.delayed}/${wrongRepeats.delayed}/${wrongDamping.delayed}/${wrongPanDepth.delayed}/` +
+        `${disabledDelay.delayed}/${staleRoute.delayed}/${wrongPreset.delayed}`);
+
     // Init / Clean through BOTH command paths, including wet-to-clean (the target
     // already carries Voice (Lead) at this point). The factory record enables no
     // effect, so each measured track must return the committed clip's exact dry
@@ -904,7 +1047,7 @@ function manualRecipe(record) {
         const failures = [];
         let finite = true, peak = 0;
         let prePeak = 0, preSum = 0, preCount = 0, preMaxDelta = 0, preRun = 0, preMaxMuteRun = 0;
-        let transitionPeak = 0, transitionMaxDelta = 0;
+        let transitionPeak = 0, transitionMaxDelta = 0, transitionMaxIndex = -1;
         let settledPeak = 0, settledSum = 0, settledCount = 0, settledMaxDelta = 0;
         let earlySum = 0, earlyCount = 0, lateSum = 0, lateCount = 0;
         let dryMax = 0, run = 0, maxMuteRun = 0;
@@ -927,8 +1070,10 @@ function manualRecipe(record) {
             }
             if (n >= transitionStart && n < transitionEnd) {
                 transitionPeak = Math.max(transitionPeak, Math.abs(left), Math.abs(right));
-                if (n > transitionStart) transitionMaxDelta = Math.max(transitionMaxDelta,
-                    Math.abs(left - capture.left[n - 1]), Math.abs(right - capture.right[n - 1]));
+                if (n > transitionStart) {
+                    const delta = Math.max(Math.abs(left - capture.left[n - 1]), Math.abs(right - capture.right[n - 1]));
+                    if (delta > transitionMaxDelta) { transitionMaxDelta = delta; transitionMaxIndex = n; }
+                }
             }
             if (n >= settleStart && n < settleEnd) {
                 settledPeak = Math.max(settledPeak, Math.abs(left), Math.abs(right));
@@ -971,7 +1116,7 @@ function manualRecipe(record) {
             if (settledPeak < 0.02) failures.push('wetSilent');
         }
         const metrics = { peak, prePeak, preRms, preMaxDelta, preMaxMuteRun, transitionPeak, transitionMaxDelta,
-            settledPeak, settledRms, earlyRms, lateRms, settledMaxDelta, maxMuteRun, dryMax,
+            transitionMaxIndex, settledPeak, settledRms, earlyRms, lateRms, settledMaxDelta, maxMuteRun, dryMax,
             postBridgeQuietRun, postBridgeStart, relativeDeltaLimit, frames, commitLocal, failures };
         stage(`${label} transition metrics ${JSON.stringify(metrics)}`);
         return { ok: failures.length === 0, failures, metrics };
@@ -997,10 +1142,11 @@ function manualRecipe(record) {
         auditionFiles.push(file);
         stage(`audition ${path.basename(file)} ${frames} frames (${(frames / sampleRate).toFixed(2)} s), listening not performed`);
     };
+    const recipeFor = name => name === 'Style: Dub' ? dubRecipe : recipe;
     const settingsMatchName = (trackState, name) => {
         try {
             if (name === 'Init / Clean') assertCleanSettings(trackState, 'settings probe');
-            else assertRecipeSettings(trackState, recipe, 'settings probe');
+            else assertRecipeSettings(trackState, recipeFor(name), 'settings probe');
             return true;
         } catch { return false; }
     };
@@ -1035,7 +1181,7 @@ function manualRecipe(record) {
         }
         await settlePresetTarget(track, label + ': settings settled');
         if (name === 'Init / Clean') assertCleanSettings(terminal.tracks[track], label);
-        else assertRecipeSettings(terminal.tracks[track], recipe, label);
+        else assertRecipeSettings(terminal.tracks[track], recipeFor(name), label);
         return terminal;
     };
     const liveTransition = async ({ track, mode, fromName, toName, label }) => {
@@ -1084,9 +1230,10 @@ function manualRecipe(record) {
         assert.equal(toTerminal.fullPresetTerminal.generation, request.generation, label + ': transition generation');
         assert.equal(toTerminal.generation, request.generation, label + ': transition snapshot generation');
         if (toName === 'Init / Clean') assertCleanSettings(toTerminal.tracks[track], label + ' final');
-        else assertRecipeSettings(toTerminal.tracks[track], recipe, label + ' final');
+        else assertRecipeSettings(toTerminal.tracks[track], recipeFor(toName), label + ' final');
         assert.equal(toTerminal.tracks[track].name, fromTerminal.tracks[track].name, label + ': switch preserves the name');
-        await wait(liveBounds.postMilliseconds);
+        const postMilliseconds = toName === 'Style: Dub' ? 3000 : liveBounds.postMilliseconds;
+        await wait(postMilliseconds);
         const capture = await stopCapture(label, request);
         await click('#native-stop-all');
         await untilSnapshot(s => s.tracks[track].state === 'stopped', label + ': stopped after capture', 15000);
@@ -1119,7 +1266,7 @@ function manualRecipe(record) {
         const wrong = cloneCapture(base);
         const wrongPre = Math.max(1, Math.min(commitLocal, base.left.length));
         for (let n = Math.max(0, commitLocal); n < wrong.left.length; ++n) {
-            if (toName === 'Voice (Lead)') {
+            if (toName !== 'Init / Clean') {
                 // Wrong route for a wet target: the exact dry program at the same
                 // source phase. The settled window must not look dry.
                 const source = (sourceAtStart + n) % clip0.length;
@@ -1145,6 +1292,15 @@ function manualRecipe(record) {
         label: 'live CLI Voice->Clean' }));
     liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Init / Clean', toName: 'Voice (Lead)',
         label: 'live CLI Clean->Voice' }));
+    // D2b6 Style: Dub through both shared paths, both directions.
+    liveResults.push(await liveTransition({ track: 0, mode: 'gui', fromName: 'Init / Clean', toName: 'Style: Dub',
+        label: 'live GUI Clean->Dub' }));
+    liveResults.push(await liveTransition({ track: 0, mode: 'gui', fromName: 'Style: Dub', toName: 'Init / Clean',
+        label: 'live GUI Dub->Clean' }));
+    liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Init / Clean', toName: 'Style: Dub',
+        label: 'live CLI Clean->Dub' }));
+    liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Style: Dub', toName: 'Init / Clean',
+        label: 'live CLI Dub->Clean' }));
     negativeLiveControls(liveResults[liveResults.length - 1].capture, liveResults[liveResults.length - 1].commitLocal,
         'Voice (Lead)', liveResults[liveResults.length - 1].sourceAtStart);
     const liveWorstDelta = Math.max(...liveResults.map(result => result.analysis.metrics.transitionMaxDelta));
@@ -1183,7 +1339,7 @@ function manualRecipe(record) {
         `dry clock model ${dryMaximum}; Init/Clean GUI/CLI dry late ${guiCleanQuality.lateMaximum}/${cliCleanQuality.lateMaximum}; ` +
         `witness ${witnessMaximum}; clips ${clip0.length}/${clip19.length}. Owner policy 2026-12-05: exact reference PCM is ` +
         `retained as a diagnostic, not the acceptance gate.`);
-    console.log(`PASS D2b5 live preset-switch smoothness ${block}: ${liveResults.length} Voice/Clean transitions ` +
+    console.log(`PASS D2b5/D2b6 live preset-switch smoothness ${block}: ${liveResults.length} Voice/Clean/Style: Dub transitions ` +
         `(GUI and CLI, both directions) while the recorded loop kept playing; worst transition delta ${liveWorstDelta}, ` +
         `worst post-bridge onset ${liveWorstOnset} frames, ` +
         `worst absolute peak ${liveWorstPeak} <= ${liveBounds.headroomPeak}; negative spike/dropout/wrong-route controls ` +

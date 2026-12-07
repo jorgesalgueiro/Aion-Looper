@@ -3852,3 +3852,90 @@ successor checkpoint. Listening, physical devices, Linux desktop, wrappers and
 whole-app sanitizer/heap coverage remain unverified; this is a development
 prerelease. The next focused task is the second native file-defined AFX backend,
 with its complete assignment in the compact `deepchat.txt`.
+
+## D2b6: connected Style: Dub quality/correctness - 7 December 2026
+
+This slice extends the existing connected Voice (Lead) / Init / Clean gate to one
+additional factory preset, `Style: Dub`, without adding DSP or a second preset
+backend. The baseline Voice/Clean gate was rerun first at 64/128 and passed
+(`build/d2b6-baseline-{64,128}.log`), preserving the pre-extension evidence.
+
+### Independent Dub recipe
+
+The expected recipe is derived only from the unchanged
+`.reference/Ascii-Looper/Modules/effects.js` factory record, never from a product
+snapshot or a fullPreset candidate:
+
+- chain `DQCATFOBVKZG`;
+- EQ and compressor active; Delay active with `time 0.5`, `repetitions 10`,
+  `damp 600`, `mix 0.55`, `panSpeed 0.15`, `panDepth 0.8`, `sync false`;
+- Reverb `convolution`, room `large`, `mix 0.35`, `damp 3000`, `predelay 0.04`,
+  `duration 3.0`.
+
+A 4.5 s quiet stereo capture observes nine 0.5 s delay taps and the reverb tail
+inside one clip pass. Stopped adoption on track 0 through the real GUI selector
+and track 19 through the real external `tools/aion.py fullpreset` path is
+compared with the independent manual recipe on another cloned track. Every
+terminal request/target/generation/receipt is checked before the capture; the
+audio adoption is distinct from the later DSP settling wait.
+
+### Results at 64 / 128 samples
+
+| Check | 64 | 128 |
+|---|---|---|
+| GUI/CLI/manual peak | 0.353378 / 0.353913 / 0.354743 | 0.352647 / 0.352419 / 0.352409 |
+| GUI vs manual max / RMS | 0.005075 / 0.001423 | 0.000893 / 0.000254 |
+| CLI vs manual max / RMS | 0.003099 / 0.000854 | 0.000412 / 0.000043 |
+| GUI vs CLI max / RMS | 0.002059 / 0.000578 | 0.000896 / 0.000250 |
+| dry vs GUI Dub delayed difference | 0.418381 | 0.412743 |
+| wrong Delay time (0.75 s) delayed | 0.287138 | 0.267152 |
+| wrong repeats (4) delayed | 0.078212 | 0.080423 |
+| wrong damping (20000) | 0.443900 | 0.446008 |
+| wrong pan depth (0) | 0.096742 | 0.097882 |
+| disabled Delay | 0.204524 | 0.213675 |
+| stale route without D | 0.204524 | 0.213675 |
+| wrong preset (Voice) | 0.515000 | 0.517492 |
+
+The positive comparisons stay inside the retained `0.01` max / `0.002` RMS /
+`0.005` early-window quality bounds. The exact preset-versus-manual PCM is a
+diagnostic under the owner's 5 December policy, not the acceptance gate; separate
+effect-state histories are allowed. All negative controls are rejected by the
+same delayed-region detector.
+
+### Live Clean <-> Dub and the crossfade repair
+
+Live Init/Clean -> Style: Dub -> Init/Clean runs on track 0 through the real GUI
+selector and track 19 through the CLI, both directions, while the loop plays.
+The first run reproduced a blocking discontinuity: the old 5 ms live preset
+crossfade could finish before the staged bank application completed, letting
+Style: Dub's 2.5x compressor makeup step afterwards. The pre-repair CLI capture
+reports `transitionMaxDelta = 0.312593` at frame 62944 with
+`["discontinuity","discontinuityRelative"]`
+(`build/d2b6-prefade-failure-64.log`).
+
+The bounded audio-owned crossfade in `LoopBankArp.cpp` now lasts 20 ms
+(`min(fadeLength*4, 1920)` samples) for an audible effects/Arp/full-preset bank
+swap. Stopped installs still skip the fade entirely, so exact stopped adoption is
+unchanged. With the repair, all eight live Voice/Clean/Dub transitions pass at
+64/128: worst transition delta `0.104976` / `0.065075`, peak `0.689080` /
+`0.689942`, zero post-bridge onset and all injected spike/dropout/wrong-route
+controls rejected. Audition excerpts are written under `build/` with
+`listening not performed`.
+
+### Verification
+
+- Windows affected native selection (`full_preset_*`, `effects_restore*`,
+  `signal_chain*`): 20/20 PASS (`build/d2b6-native.log`).
+- Actual connected audio 64/128: PASS (`build/d2b6-64.log`, `build/d2b6-128.log`).
+- Baseline Voice/Clean 64/128: PASS before extension.
+- Native Linux matching-source full-preset/processor regression: 8/8 PASS
+  (uild/d2b6-linux-tests.log), including 44.1/48 kHz and 64/128.
+
+### D2b6 limits
+
+No listening or physical-device test, DAW/wrapper, Linux desktop/WebKit, OS
+chooser-button interaction, sanitizer rerun, packaging or release. The connected
+capture is 48 kHz; factory settings are verified exactly, but the numerical
+GUI/CLI/manual differences are retained as diagnostics rather than claimed
+bit-identical sound. No second preset/backend, MIDI feature, Harmony/Machine
+research or profiling campaign was added.

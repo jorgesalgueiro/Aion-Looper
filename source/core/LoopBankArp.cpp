@@ -128,7 +128,12 @@ void LoopBank::pollArps() noexcept {
      ||(state==LoopState::finalizing&&track.playWhileFinalizing));
     if(!audible||!fadeLength)return;
     track.presetFadeFrom=track.lastOutput;
-    track.presetFadeLength=track.presetFadeRemaining=fadeLength;
+    // A live effects/Arp/full-preset bank swap reaches audio as several bounded
+    // stage updates; a 5 ms fade could finish before the last stage and let a
+    // high-gain preset (for example Style: Dub's 2.5x compressor makeup) step
+    // after it. Cover the staged application with a 20 ms bounded ramp; stopped
+    // installs still skip it entirely.
+    track.presetFadeLength=track.presetFadeRemaining=std::min(fadeLength*4,1920u);
    };
    for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id))startPresetFade(id);
   }
