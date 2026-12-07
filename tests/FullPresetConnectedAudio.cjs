@@ -196,9 +196,15 @@ function manualRecipe(record) {
 
     // Real clip recording through the public loop path.
     const record = async (track, seconds, pulse = false) => {
+        if (pulse) {
+            const marker = path.join(runDir, 'input-pulse');
+            fs.writeFileSync(marker, '1', 'utf8');
+            for (let n = 0; n < 300 && fs.existsSync(marker); ++n) await wait(10);
+            assert(!fs.existsSync(marker), 'pulse input marker consumed before recording');
+            await wait(60);
+        }
         await click(`#loop-action-${track}`);
         await untilSnapshot(s => s.tracks[track].state === 'recording', `loop ${track + 1} recording`);
-        if (pulse) fs.writeFileSync(path.join(runDir, 'input-pulse'), '1', 'utf8');
         await wait(seconds * 1000);
         await click(`#loop-action-${track}`);
         const committed = await untilSnapshot(s => (s.tracks[track].state === 'playing' || s.tracks[track].state === 'stopped') &&
@@ -211,7 +217,7 @@ function manualRecipe(record) {
     await untilSnapshot(s => s.tracks[0].state === 'stopped', 'first clip stopped');
     const takeW = await record(1, 4.4);
     await click('#native-stop-all');
-    const takePulse = await record(5, 5.4, true);
+    const takePulse = await record(5, 6.5, true);
     await click('#native-stop-all');
     let stopped = await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[1].state === 'stopped' &&
         s.tracks[5].state === 'stopped', 'clips stopped');
@@ -987,16 +993,16 @@ function manualRecipe(record) {
     assert(pulseTailSource < 1e-4, 'pulse clip is silent after the pulse');
     await applyManual(5, dubRecipe);
     assertRecipeSettings((await snapshot()).tracks[5], dubRecipe, 'pulse Dub settings');
-    const pulseWetFull = await playAndCapture(5, 'Dub pulse full', clip5, dubSeconds);
+    const pulseWetFull = await playAndCapture(5, 'Dub pulse full', clip5, 5.5, true);
     // Isolate the Delay stage for tap timing/decay: the same untouched factory
     // Delay settings, with EQ/compressor/reverb bypassed through their public
     // enable requests. This distinguishes delay taps from the reverb tail.
     for (const operation of ['equalizer', 'compressor', 'reverb'])
         await issueEffect({ operation, action: 'enable', track: 5, enabled: false },
             'pulse Dub disable ' + operation);
-    const pulseWet = await playAndCapture(5, 'Dub pulse delay', clip5, dubSeconds);
+    const pulseWet = await playAndCapture(5, 'Dub pulse delay', clip5, 5.5, true);
     const tapPeaks = [], tapIndices = [];
-    for (let repeat = 1; repeat <= 8; ++repeat) {
+    for (let repeat = 1; repeat <= 10; ++repeat) {
         const centre = pulseIndex + repeat * Math.round(dubRecipe.delay.time * sampleRate);
         let peak = 0, peakAt = -1;
         for (let n = Math.max(0, centre - 4800); n < Math.min(pulseWet.left.length, centre + 4800); ++n) {
@@ -1011,9 +1017,9 @@ function manualRecipe(record) {
         assert(Math.abs(spacing - Math.round(dubRecipe.delay.time * sampleRate)) <= 1200,
             'Dub repeat spacing follows the 0.5 s control: ' + JSON.stringify({ spacing, tapIndices }));
     }
-    assert(tapPeaks[0] > tapPeaks[4] && tapPeaks[4] > tapPeaks[7],
+    assert(tapPeaks[0] > tapPeaks[4] && tapPeaks[4] > tapPeaks[9],
         'Dub delayed repeats decay: ' + JSON.stringify(tapPeaks));
-    const lastTap = pulseIndex + 8 * Math.round(dubRecipe.delay.time * sampleRate);
+    const lastTap = pulseIndex + 10 * Math.round(dubRecipe.delay.time * sampleRate);
     let tailPeak = 0;
     for (let n = lastTap + 4800; n < Math.min(pulseWetFull.left.length, lastTap + 48000); ++n)
         tailPeak = Math.max(tailPeak, Math.abs(pulseWetFull.left[n]), Math.abs(pulseWetFull.right[n]));

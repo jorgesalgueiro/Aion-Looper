@@ -4050,7 +4050,7 @@ Every sample is checked from the existing stop tail onward. Windows
 `d2b61-bankstop-native{64,128}.log` pass; the retained standalone audit passes on
 Windows and Linux (`build/d2b61-bankstop.log`). Affected Windows native
 full-preset/processor/effects-restore selection is 10/10 PASS
-(`build/d2b61-native.log`); native Linux full-preset processor/audio remains 8/8
+(`build/d2b61-native-final.log`); native Linux full-preset processor/audio remains 8/8
 PASS plus `aion_afx_dsp_tests 64/128` (`build/d2b61-linux-tests.log`). Normalized
 SHA256 of the changed product/test sources matches Windows.
 
@@ -4060,7 +4060,7 @@ The connected fixture now arms the host's existing audio pause after a real
 Style: Dub adoption, queues STOP while paused, starts the capture at the first
 resumed callback and requires zero output after the existing 240-sample tail.
 Both GUI track 0 and CLI track 19 pass at 64/128 with `latePeak=0`, with complete
-captures and no stale bridge (`build/d2b61-64.log`, `build/d2b61-128.log`). The
+captures and no stale bridge (`build/d2b61-64-final3.log`, `build/d2b61-128-final3.log`). The
 normal eight Voice/Clean/Dub live transitions and all pre-fix click evidence are
 retained.
 
@@ -4090,12 +4090,12 @@ Track 5 records one 240-sample quiet pulse followed by silence (host test-only
 preset is captured first, then EQ/compressor/reverb are bypassed through public
 enable requests so the same untouched Delay settings are measured in isolation.
 Observed delay taps at 64: peaks
-`0.051903, 0.041720, 0.031299, 0.018614, 0.014875, 0.011296, 0.008601, 0.006695`
-with spacing `24020,24020,24020,24020,24020,24293,24020`; at 128 peaks
-`0.052197,0.041984,0.031094,0.018796,0.014952,0.011343,0.008649,0.006730` with
-spacing all `24020`. Eight taps are observed directly,
+`0.016229,0.011147,0.008742,0.007737,0.006258,0.005223,0.004687,0.004145,0.003149,0.003088`
+with spacing `24018,24019,24020,24020,24019,24260,23779,24019,24259`; at 128 peaks
+`0.007710,0.006207,0.005227,0.004715,0.004113,0.003033,0.003120,0.002739,0.002299,0.002045`
+with spacing `24020,24019,24260,24019,23779,24259,24018,24019,24019`. Ten taps are observed directly,
 not calculated from duration. The full-preset capture keeps a nonzero reverb
-tail after the pulse/input stops (`0.025828` at 64, `0.015575` at 128). This
+tail after the pulse/input stops (`0.011301` at 64, `0.001116` at 128). This
 closes the previous duration-derived tap-count gap.
 
 All retained Dub outputs have `L=R` maximum 0, consistent with the established

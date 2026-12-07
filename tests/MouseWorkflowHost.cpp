@@ -86,10 +86,13 @@ public:
                     audioPaused.store(false,std::memory_order_release);deadline=std::chrono::steady_clock::now();
                     if(!running.load())break;
                 }
+                const auto pulseDelaySamples=pulseMode.load(std::memory_order_acquire)?pulseDelay.load(std::memory_order_acquire):0;
                 for (int i = 0; i < blockSize; ++i, ++frame) {
                     if(pulseMode.load(std::memory_order_acquire)){
+                        const bool delayed=static_cast<unsigned>(i)<pulseDelaySamples;
                         const auto remaining=pulseRemaining.load(std::memory_order_acquire);
-                        const bool active=i<remaining;
+                        const bool active=!delayed&&i>=static_cast<int>(pulseDelaySamples)&&
+                            static_cast<unsigned>(i-static_cast<int>(pulseDelaySamples))<remaining;
                         const float pulse=active?0.20f*std::sin(float(frame)*0.1308996939f):0.0f;
                         buffer.setSample(0, i, pulse);
                         buffer.setSample(1, i, pulse);
@@ -99,8 +102,15 @@ public:
                     }
                 }
                 if(pulseMode.load(std::memory_order_acquire)){
-                    const auto remaining=pulseRemaining.load(std::memory_order_acquire);
-                    pulseRemaining.store(remaining>static_cast<unsigned>(blockSize)?remaining-static_cast<unsigned>(blockSize):0,std::memory_order_release);
+                    const auto delay=pulseDelay.load(std::memory_order_acquire);
+                    if(delay){
+                        const auto next=delay>static_cast<unsigned>(blockSize)?delay-static_cast<unsigned>(blockSize):0;
+                        pulseDelay.store(next,std::memory_order_release);
+                        if(next==0)pulseRemaining.store(240,std::memory_order_release);
+                    }else{
+                        const auto remaining=pulseRemaining.load(std::memory_order_acquire);
+                        pulseRemaining.store(remaining>static_cast<unsigned>(blockSize)?remaining-static_cast<unsigned>(blockSize):0,std::memory_order_release);
+                    }
                 }
                 midi.clear();MidiPacket packet{};std::uint32_t midiSequence=0;
                 for(unsigned n=0;n<256&&midiPackets.pop(packet);++n){midi.addEvent(packet.bytes.data(),packet.size,packet.offset);midiSequence=packet.sequence;}
@@ -201,7 +211,7 @@ private:
         const auto armPause=pcmDirectory.getChildFile("pause-after-finalizing");
         if(armPause.existsAsFile()){(void)armPause.deleteFile();(void)pcmDirectory.getChildFile("audio-paused").deleteFile();pauseAfterFinalizing.store(true,std::memory_order_release);}
         const auto armPulse=pcmDirectory.getChildFile("input-pulse");
-        if(armPulse.existsAsFile()){(void)armPulse.deleteFile();pulseMode.store(true,std::memory_order_release);pulseRemaining.store(240,std::memory_order_release);}
+        if(armPulse.existsAsFile()){(void)armPulse.deleteFile();pulseMode.store(true,std::memory_order_release);pulseDelay.store(24576,std::memory_order_release);pulseRemaining.store(0,std::memory_order_release);}
         const auto resume=pcmDirectory.getChildFile("resume-audio");
         if(resume.existsAsFile()){(void)resume.deleteFile();audioPauseRequested.store(false,std::memory_order_release);(void)pcmDirectory.getChildFile("audio-paused").deleteFile();}
         else if(audioPauseRequested.load(std::memory_order_acquire)&&audioPaused.load(std::memory_order_acquire))
@@ -410,6 +420,7 @@ private:
     // armed on the message thread; the audio callback only decrements fixed state.
     std::atomic<bool> pulseMode{false};
     std::atomic<unsigned> pulseRemaining{0};
+    std::atomic<unsigned> pulseDelay{0};
     bool hostPauseHeld=false;
     int pendingInputChannels=-1;
     int pendingReconfigure = -1;
