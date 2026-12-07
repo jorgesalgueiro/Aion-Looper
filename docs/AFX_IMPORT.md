@@ -1732,8 +1732,8 @@ oracle at **0** maximum error at both block sizes; the dry/bypassed model differ
 by `0.008236` at the fixed output scale. The second window spanned a generated
 cutoff drag (target `288 Hz`) and a scheduled CLI edit (`cutoff 700`,
 `resonance 1.1`, offset 2048) and also matched at **0**; the old-state model
-differs by `0.309330` (64) and `0.286565` (128). Clip identity/length/history and
-the other track were unchanged.
+differences by `0.343444` (64) and `0.345678` (128). Clip identity/length/history
+and the other track were unchanged.
 
 Native WSL Ubuntu, fresh clean source tree at `HEAD 0f37ce3` plus the D3 patch
 (`/home/jorge/projects/Aion-afx-d3-linux`, Release Ninja):
