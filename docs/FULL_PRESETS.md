@@ -4190,10 +4190,10 @@ exposed the pause-view test issue, which is retained in its log. The complete
 
 The complete 128-sample corrected run passed settings, manual comparisons,
 negative controls, pulse observations, Clean return and all eight live changes,
-then passed the GUI bank STOP. The external CLI boundary reached its pause just
-after the fixture's unrelated three-second preparation wait; a focused rerun
-passed both paths with zero late output. A later focused 64-sample run reproduced
-the preparation timeout. These failures remain in
+then passed the GUI bank STOP. The external CLI boundary's pause marker was
+present after the failed acknowledgement check; a focused rerun passed both
+paths with zero late output. A later focused 64-sample run reproduced the marker
+assertion failure. These failures remain in
 `build/codex-d2b61-connected128-retry.log` and
 `build/codex-d2b61-bank-witness-final.log`.
 
@@ -4203,3 +4203,66 @@ acceptance: adoption still freezes at a real callback, each optional step must
 advance exactly one block, STOP must intersect the 20 ms bridge, and the 240-frame
 stop-tail/late-silence checks remain unchanged. Final focused results and actual
 Standalone/publication evidence are recorded in the handoff successor.
+
+
+### Stable test-host pause acknowledgements
+
+Extending the wait alone did not resolve the acknowledgement failure. The host
+rewrote identical `audio-paused`, armed and bank markers on every message timer
+tick. On Windows, replacement can briefly remove the old path; an existence
+poll can succeed and the immediately following assertion can then see no file,
+even while audio remains paused. These marker files now persist unchanged until
+their actual evidence changes or the pause is explicitly resumed. Changed-frame
+reads retry transient replacement gaps. The pending external CLI promise also
+has an immediate rejection observer and is still awaited/checked for its own
+ready result, so a failed assertion cannot turn into an unhandled rejection.
+All marker IO remains off audio; the product processor is unchanged. Earlier
+failed cases remain under `build/codex-d2b61-bank-witness-*.log`.
+
+
+### Independent final audit evidence
+
+Clean Windows and native-filesystem Linux Release builds each pass the affected
+8/8 selection: `afx_dsp_contract_64/128`, `full_preset_processor_64/128`,
+`full_preset_audio_48000_64/128` and
+`native_effects_restore_processor_64/128`. Logs are
+`build/codex-d2b61-clean-windows-tests.log` (424.53 s) and
+`build/codex-d2b61-clean-linux-tests.log` (292.93 s). Later changes affect only
+the test host, connected JS and documentation; production compiled inputs did
+not change, so the passing native matrix is retained without a redundant rebuild.
+The retained eight-case STOP audit has exact per-sample tail error zero and
+zero late output at both block sizes (`build/codex-d2b61-tail-after.log`).
+
+Actual GUI/CLI evidence is combined, not a claim that either interrupted
+consolidated run passed in full:
+
+- `build/codex-d2b61-connected-aligned.log` passes the 64-sample settings/manual,
+  negative controls, corrected pulse measurements, Clean return and all eight
+  Voice/Clean/Dub transitions before exposing the paused-view harness issue.
+- `build/codex-d2b61-connected128-retry.log` passes those same 128-sample sections
+  and the GUI bank STOP, then exposes the CLI marker acknowledgement race. Its
+  worst transition delta is 0.1017366424, peak 0.6953032613 and post-bridge quiet
+  onset zero frames. GUI/manual Dub diagnostic max is 0.0066652335, early RMS
+  0.0006741588 and late level ratio 1.005897355. No bound was widened for this run.
+- Correctly anchored isolated Delay tap peaks are approximately
+  0.090259/0.031247/0.017093/.../0.002816 at 64 and
+  0.090403/0.031230/0.017062/.../0.002821 at 128. All ten complete windows and
+  no source wrap are checked. Full-chain late tails are 0.007405642/0.007380121.
+  The existing approximately 24k-frame repeat-spacing bounds pass. Established
+  post-chain mono/manual-pan routing is retained; this is not stereo separation.
+- Final retained focused boundary plus original final-witness assertions pass
+  at BOTH 64/128 with stable host markers:
+  `build/codex-d2b61-bank-witness-stable-markers.log`. Real GUI track 0 and external
+  CLI track 19 STOP inside the callback-observed bridge, with late peak zero.
+  Non-target waveform identity, exact stored PCM and Undo count are unchanged;
+  its measured dry playback error is zero on both channels. Page exceptions are
+  absent. These are the same boundary/witness assertions extracted from the
+  consolidated fixture, with its ordinary setup and shared public requests.
+
+The actual clean Windows Standalone also passes NativeUiSmoke and the AFX
+WebView2/external-CLI import, generated-control, reload and scheduled-edit smoke
+(`build/codex-d2b61-standalone-smoke.log`). The tested executable equals the
+archive executable byte-for-byte. Test settings are restored. Final public
+release/source hashes and the Standalone full-preset smoke result are recorded
+in the compact handoff successor. Listening, physical drivers/MIDI, Linux desktop
+WebKit and the historical whole-application heap issue remain separate/unclosed.

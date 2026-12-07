@@ -1475,6 +1475,7 @@ function manualRecipe(record) {
             [path.join(repo,'tools/aion.py'),'--root',endpoint.root,'--instance',endpoint.instance,
              'fullpreset',String(track+1),'apply','--name','Style: Dub'],{encoding:'utf8',timeout:45000},
             (error,stdout,stderr)=>{try {const result=JSON.parse(stdout);error?reject(Error(JSON.stringify(result)+stderr)):resolve(result);}catch(e){reject(e);}}));
+        cliPending?.catch(() => {}); // observed immediately; awaited and checked below
         // IR preparation and external CLI admission use the existing 45 s
         // command deadline. Wall time before adoption says nothing about bridge
         // progress: the callback freezes at adoption, and the exact native-frame
@@ -1495,7 +1496,8 @@ function manualRecipe(record) {
             fs.writeFileSync(path.join(runDir,'step-bank-audio'),'1');
             let stepped=false;
             for(let n=0;n<300;++n){
-                const evidence=fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number);
+                let evidence=[];
+                try { evidence=fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number); } catch {}
                 if(evidence[1]>previousFrame&&fs.existsSync(path.join(runDir,'audio-paused'))){[bankRequest,bankFrame]=evidence;stepped=true;break;}
                 await wait(10);
             }

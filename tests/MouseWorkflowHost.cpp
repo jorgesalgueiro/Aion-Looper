@@ -224,7 +224,7 @@ private:
         const bool wantPause=pauseSong.existsAsFile();
         if(wantPause&&!hostPauseHeld){hostPauseHeld=true;audioPauseRequested.store(true,std::memory_order_release);}
         else if(!wantPause&&hostPauseHeld){hostPauseHeld=false;audioPauseRequested.store(false,std::memory_order_release);}
-        if(audioPaused.load(std::memory_order_acquire))(void)pausedAck.replaceWithText("1");else (void)pausedAck.deleteFile();
+        if(audioPaused.load(std::memory_order_acquire)){if(!pausedAck.existsAsFile())(void)pausedAck.replaceWithText("1");}else (void)pausedAck.deleteFile();
         const auto armPause=pcmDirectory.getChildFile("pause-after-finalizing");
         if(armPause.existsAsFile()){(void)armPause.deleteFile();(void)pcmDirectory.getChildFile("audio-paused").deleteFile();pauseAfterFinalizing.store(true,std::memory_order_release);}
         const auto armBank=pcmDirectory.getChildFile("pause-after-bank");
@@ -236,10 +236,17 @@ private:
                     bankPauseArmed.store(false,std::memory_order_release);
                     bankPauseTrack.store(track,std::memory_order_release);}}
         }
-        if(bankPauseArmed.load(std::memory_order_acquire))
-            (void)pcmDirectory.getChildFile("pause-after-bank-armed").replaceWithText("1");
-        if(audioPaused.load(std::memory_order_acquire)&&bankPauseRequest.load(std::memory_order_acquire))
-            (void)pcmDirectory.getChildFile("bank-paused").replaceWithText(juce::String(bankPauseRequest.load())+" "+juce::String(static_cast<juce::int64>(bankPauseFrame.load())));
+        // Stable acknowledgements: replacing an unchanged marker every timer
+        // tick briefly removes it on Windows and races the reader's existence
+        // checks. Only publish a new marker when its evidence changes.
+        const auto bankArmed=pcmDirectory.getChildFile("pause-after-bank-armed");
+        if(bankPauseArmed.load(std::memory_order_acquire)&&!bankArmed.existsAsFile())
+            (void)bankArmed.replaceWithText("1");
+        if(audioPaused.load(std::memory_order_acquire)&&bankPauseRequest.load(std::memory_order_acquire)){
+            const auto bankEvidence=pcmDirectory.getChildFile("bank-paused");
+            const auto text=juce::String(bankPauseRequest.load())+" "+juce::String(static_cast<juce::int64>(bankPauseFrame.load()));
+            if(bankEvidence.loadFileAsString()!=text)(void)bankEvidence.replaceWithText(text);
+        }
         const auto armPulse=pcmDirectory.getChildFile("input-pulse");
         if(armPulse.existsAsFile()){(void)armPulse.deleteFile();pulseMode.store(true,std::memory_order_release);pulseDelay.store(24576,std::memory_order_release);pulseRemaining.store(0,std::memory_order_release);}
         const auto stepBank=pcmDirectory.getChildFile("step-bank-audio");
@@ -249,8 +256,9 @@ private:
         }
         const auto resume=pcmDirectory.getChildFile("resume-audio");
         if(resume.existsAsFile()){(void)resume.deleteFile();audioPauseRequested.store(false,std::memory_order_release);(void)pcmDirectory.getChildFile("audio-paused").deleteFile();}
-        else if(audioPauseRequested.load(std::memory_order_acquire)&&audioPaused.load(std::memory_order_acquire))
-            (void)pcmDirectory.getChildFile("audio-paused").replaceWithText("1");
+        else if(audioPauseRequested.load(std::memory_order_acquire)&&audioPaused.load(std::memory_order_acquire)){
+            if(!pausedAck.existsAsFile())(void)pausedAck.replaceWithText("1");
+        }
         else (void)pcmDirectory.getChildFile("audio-paused").deleteFile();
         // Test-only bus routing, changed solely on the message thread after an
         // audio-owner pause handshake. No production RPC/parameter is added.
