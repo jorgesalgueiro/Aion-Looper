@@ -1043,9 +1043,10 @@ void LoopBank::prepareAfxKernels() noexcept {
     for(unsigned track=0;track<trackCount;++track)for(unsigned slot=0;slot<afx::effectCapacity;++slot){
         auto& kernel=(*afxKernels)[track][slot];kernel.prepare(rate);
         if(slot<afxCount){const auto& effect=afxEffects[slot];
-            kernel.configure(effect.minimum[0],effect.maximum[0],effect.minimum[1],effect.maximum[1]);
-            kernel.setTargets(effect.values[track][0],effect.values[track][1]);}
-        kernel.reset();
+            kernel.install(afx::kernelKind(effect.backend),
+                effect.minimum[0],effect.maximum[0],effect.minimum[1],effect.maximum[1],
+                effect.values[track][0],effect.values[track][1]);}
+        else kernel.reset();
     }
 }
 void LoopBank::resetAfxKernels() noexcept {
@@ -1056,7 +1057,7 @@ Stereo LoopBank::tickAfx(unsigned track,unsigned slot,Stereo input,bool sourceAc
     // Disabled is an exact, stateless bypass: the kernel is not advanced, so a
     // later enable starts from the value last rendered, never a silent ramp.
     if(!effect.enabled[track])return input;
-    (*afxKernels)[track][slot].process(input.left,input.right);
+    (*afxKernels)[track][slot].process(afx::kernelKind(effect.backend),input.left,input.right);
     // STOP's existing source tail bounds audible output; never let a file-defined
     // effect revive PCM for a track that no longer owns a source.
     if(!sourceActive)input={};
@@ -1070,11 +1071,12 @@ bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept { 
     for(unsigned track=0;track<trackCount;++track){
         // Copy the row before rewriting it: a reordered registry must still find
         // the kernel that belonged to each letter, not one written this pass.
-        const std::array<afx::StereoGainKernel,afx::effectCapacity> before=(*afxKernels)[track];
+        const std::array<afx::AfxKernel,afx::effectCapacity> before=(*afxKernels)[track];
         for(unsigned slot=0;slot<afx::effectCapacity;++slot){
             auto& kernel=(*afxKernels)[track][slot];
-            if(slot>=snapshot.count){kernel=afx::StereoGainKernel{};kernel.prepare(rate);kernel.reset();continue;}
+            if(slot>=snapshot.count){kernel=afx::AfxKernel{};kernel.prepare(rate);kernel.reset();continue;}
             const auto& next=snapshot.effects[slot];
+            const auto kind=afx::kernelKind(next.backend);
             int source=-1;
             for(unsigned old=0;old<previousCount;++old)
                 if(previous[old].letter==next.letter){source=static_cast<int>(old);break;}
@@ -1088,14 +1090,14 @@ bool LoopBank::setAfxRegistry(const afx::RegistrySnapshot& snapshot) noexcept { 
                 // Value edit: retarget and keep the ramp continuous. The values
                 // are this track's own state, not another loop's.
                 kernel=before[static_cast<unsigned>(source)];
-                kernel.configure(next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1]);
-                kernel.setTargets(next.values[track][0],next.values[track][1]);
+                kernel.configure(kind,next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1]);
+                kernel.setTargets(kind,next.values[track][0],next.values[track][1]);
             }else{
                 // New or replaced instance: prepared coefficients, no inherited
                 // ramp or history from the effect that used to own this letter.
-                kernel=afx::StereoGainKernel{};kernel.prepare(rate);
-                kernel.configure(next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1]);
-                kernel.setTargets(next.values[track][0],next.values[track][1]);kernel.reset();
+                kernel=afx::AfxKernel{};kernel.prepare(rate);
+                kernel.install(kind,next.minimum[0],next.maximum[0],next.minimum[1],next.maximum[1],
+                               next.values[track][0],next.values[track][1]);
             }
         }
     }
@@ -1125,12 +1127,12 @@ afx::ValueApply LoopBank::setAfxDspValues(unsigned track,char letter,std::uint32
     // unscoped edit writes every track's own state, never a shared scalar.
     if(track==afx::allTracks){
         for(unsigned t=0;t<trackCount;++t){
-            (*afxKernels)[t][static_cast<unsigned>(slot)].setTargets(values[0],values[1]);
+            (*afxKernels)[t][static_cast<unsigned>(slot)].setTargets(afx::kernelKind(effect.backend),values[0],values[1]);
             effect.values[t]=values;
             effect.enabled[t]=enabled;
         }
     }else{
-        (*afxKernels)[track][static_cast<unsigned>(slot)].setTargets(values[0],values[1]);
+        (*afxKernels)[track][static_cast<unsigned>(slot)].setTargets(afx::kernelKind(effect.backend),values[0],values[1]);
         effect.values[track]=values;
         effect.enabled[track]=enabled;
     }

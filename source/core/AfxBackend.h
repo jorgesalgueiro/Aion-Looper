@@ -22,6 +22,9 @@ namespace aion::afx {
 inline constexpr std::string_view stereoGainBackendId = "aion.afx.stereo-gain.v1";
 inline constexpr std::string_view stereoGainProcessorName = "AfxStereoGainProcessor";
 inline constexpr std::uint32_t stereoGainBackendVersion = 1;
+inline constexpr std::string_view stereoLowpassBackendId = "aion.afx.stereo-lowpass.v1";
+inline constexpr std::string_view stereoLowpassProcessorName = "AfxStereoLowpassProcessor";
+inline constexpr std::uint32_t stereoLowpassBackendVersion = 1;
 // Fixed capacities. Eight registered file-defined effects per session is a
 // storage bound, not a statement about which effects a file may define: adding
 // a backend id compiles a new kernel and leaves this list untouched.
@@ -35,12 +38,18 @@ inline constexpr std::uint8_t allTracks = 0xFF; // legacy unscoped edits
 inline constexpr std::size_t nameBytes = 64;
 inline constexpr std::size_t labelBytes = 64;
 
-enum class Backend : std::uint8_t {none = 0, stereoGain = 1};
+enum class Backend : std::uint8_t {none = 0, stereoGain = 1, stereoLowpass = 2};
 std::string_view backendId(Backend) noexcept;
 std::string_view backendProcessorName(Backend) noexcept;
 std::uint32_t backendVersion(Backend) noexcept;
 bool backendFromId(std::string_view id, Backend& out) noexcept;
 std::string_view toString(Backend) noexcept;
+// Canonical control schema for a compiled backend. The persisted control name
+// is always this name, never a file-supplied string, and the DSP kernel receives
+// the same order the descriptor adapter validated.
+unsigned backendParameterCount(Backend) noexcept;
+std::string_view backendParameterName(Backend, unsigned index) noexcept;
+KernelKind kernelKind(Backend) noexcept;
 
 // Why a parsed candidate could or could not become prepared native DSP. D0's
 // planning verdict answers "is the bundle publishable"; this answers "does the

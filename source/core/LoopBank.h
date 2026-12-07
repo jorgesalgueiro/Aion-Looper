@@ -662,7 +662,7 @@ private:
     // Construction-time heap storage: the callback only reads/mutates fixed
     // values. Kernels are matched by chain letter across installs, so replacing
     // one effect never shifts another track's smoothed state.
-    using AfxKernels=std::array<std::array<afx::StereoGainKernel,afx::effectCapacity>,trackCount>;
+    using AfxKernels=std::array<std::array<afx::AfxKernel,afx::effectCapacity>,trackCount>;
     std::unique_ptr<AfxKernels> afxKernels=std::make_unique<AfxKernels>();
     std::array<afx::AudioEffect,afx::effectCapacity> afxEffects{};
     std::uint8_t afxCount=0;

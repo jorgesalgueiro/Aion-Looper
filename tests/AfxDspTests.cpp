@@ -87,6 +87,17 @@ std::string stereoGainDocument(std::string_view name = "Gain", std::string_view 
                     {parameter("gain", gainDefault, gainMin, gainMax, gainExtra),
                      parameter("pan", panDefault, panMin, panMax, panExtra)});
 }
+std::string stereoLowpassDocument(std::string_view name = "Lowpass", std::string_view code = "E",
+                                  double cutoffDefault = 1200.0, double cutoffMin = 20.0,
+                                  double cutoffMax = 12000.0, double resonanceDefault = 0.8,
+                                  double resonanceMin = 0.6, double resonanceMax = 2.0,
+                                  std::string_view cutoffExtra = {}, std::string_view resonanceExtra = {}) {
+    return document(name, code,
+                    {parameter("cutoff", cutoffDefault, cutoffMin, cutoffMax, cutoffExtra),
+                     parameter("resonance", resonanceDefault, resonanceMin, resonanceMax,
+                               resonanceExtra)},
+                    "AfxStereoLowpassProcessor", "aion.afx.stereo-lowpass.v1");
+}
 
 afx::EffectSpec specFrom(std::string_view text, char letter = 'E', bool enabled = true) {
     const auto parsed = afx::parseDefinition(text);
@@ -153,6 +164,97 @@ struct OracleGain {
         const float balanceR = pan >= 0 ? 1.0f : 1.0f + pan;
         left *= gain * balanceL;
         right *= gain * balanceR;
+    }
+};
+// Independent scalar transcription of the documented two-pole low-pass
+// contract: RBJ bilinear low-pass per channel, coefficients cached at each
+// target and linearly interpolated over the same 20 ms ramp.
+struct OracleLowpass {
+    double rate = 48000;
+    std::uint32_t ramp = 960, remaining = 0;
+    double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    double tb0 = 1, tb1 = 0, tb2 = 0, ta1 = 0, ta2 = 0;
+    double db0 = 0, db1 = 0, db2 = 0, da1 = 0, da2 = 0;
+    double z[2][2]{};
+    float cutoffMin = 20, cutoffMax = 20000, resonanceMin = 0.5f, resonanceMax = 10;
+    float cutoffTarget = 1200, resonanceTarget = 0.707f;
+
+    void prepare(double sampleRate) {
+        rate = std::isfinite(sampleRate) && sampleRate > 0 ? sampleRate : 48000.0;
+        ramp = static_cast<std::uint32_t>(std::round(rate * 0.02));
+        ramp = std::clamp(ramp, 1u, 384000u);
+        reset();
+    }
+    void configure(float low, float high, float qLow, float qHigh) {
+        cutoffMin = std::clamp(low, 20.0f, 20000.0f);
+        cutoffMax = std::clamp(high, 20.0f, 20000.0f);
+        if (cutoffMax < cutoffMin) std::swap(cutoffMin, cutoffMax);
+        resonanceMin = std::clamp(qLow, 0.5f, 10.0f);
+        resonanceMax = std::clamp(qHigh, 0.5f, 10.0f);
+        if (resonanceMax < resonanceMin) std::swap(resonanceMin, resonanceMax);
+        cutoffTarget = std::clamp(cutoffTarget, cutoffMin, cutoffMax);
+        resonanceTarget = std::clamp(resonanceTarget, resonanceMin, resonanceMax);
+        compute();
+        if (!remaining) snap();
+    }
+    void reset() {
+        cutoffTarget = std::clamp(cutoffTarget, cutoffMin, cutoffMax);
+        resonanceTarget = std::clamp(resonanceTarget, resonanceMin, resonanceMax);
+        compute();
+        snap();
+        z[0][0] = z[0][1] = z[1][0] = z[1][1] = 0;
+    }
+    void setTargets(float cutoff, float resonance) {
+        const float nextCutoff = std::clamp(cutoff, cutoffMin, cutoffMax);
+        const float nextResonance = std::clamp(resonance, resonanceMin, resonanceMax);
+        if (nextCutoff == cutoffTarget && nextResonance == resonanceTarget) return;
+        cutoffTarget = nextCutoff;
+        resonanceTarget = nextResonance;
+        compute();
+        remaining = ramp;
+        const double count = static_cast<double>(remaining);
+        db0 = (tb0 - b0) / count; db1 = (tb1 - b1) / count; db2 = (tb2 - b2) / count;
+        da1 = (ta1 - a1) / count; da2 = (ta2 - a2) / count;
+    }
+    void process(float& left, float& right) {
+        if (remaining) {
+            b0 += db0; b1 += db1; b2 += db2; a1 += da1; a2 += da2;
+            if (--remaining == 0) snap();
+        }
+        left = static_cast<float>(tick(0, static_cast<double>(left)));
+        right = static_cast<float>(tick(1, static_cast<double>(right)));
+    }
+    double effectiveCutoff() const { return effective; }
+
+private:
+    double effective = 1200;
+    void compute() {
+        const double maximum = std::min(20000.0, 0.45 * rate);
+        const double minimum = std::min(20.0, maximum);
+        effective = std::clamp(static_cast<double>(cutoffTarget), minimum, maximum);
+        const double q = std::clamp(static_cast<double>(resonanceTarget), 0.5, 10.0);
+        const double w0 = 2.0 * 3.14159265358979323846 * effective / rate;
+        const double c = std::cos(w0), s = std::sin(w0);
+        const double alpha = s / (2.0 * q), a0 = 1.0 + alpha;
+        tb0 = (1.0 - c) * 0.5 / a0;
+        tb1 = (1.0 - c) / a0;
+        tb2 = tb0;
+        ta1 = -2.0 * c / a0;
+        ta2 = (1.0 - alpha) / a0;
+    }
+    void snap() {
+        b0 = tb0; b1 = tb1; b2 = tb2; a1 = ta1; a2 = ta2;
+        db0 = db1 = db2 = da1 = da2 = 0;
+        remaining = 0;
+    }
+    double tick(unsigned channel, double input) {
+        auto& state = z[channel];
+        const double output = b0 * input + state[0];
+        state[0] = b1 * input - a1 * output + state[1];
+        state[1] = b2 * input - a2 * output;
+        if (std::abs(state[0]) < 1e-30) state[0] = 0;
+        if (std::abs(state[1]) < 1e-30) state[1] = 0;
+        return output;
     }
 };
 afx::EffectSpec withValues(afx::EffectSpec spec, float gain, float pan, bool enabled = true) {
@@ -236,6 +338,174 @@ void kernelContract() {
         if (n == kernel.rampLength()) check(std::abs(left - 2.0f) <= 1e-6f, "ramp lands exactly on the target");
     }
     check(!kernel.ramping(), "ramp ends");
+}
+
+// ------------------------------------------------------ low-pass kernel  ----
+void lowpassKernelContract() {
+    // Frequency response: low-frequency passband versus high-frequency
+    // attenuation at the canonical Q. Measured with a sine, not by inspecting
+    // private coefficients, so a wrong topology cannot pass a copied assertion.
+    {
+        afx::StereoLowpassKernel kernel;
+        kernel.prepare(48000);
+        kernel.configure(20, 20000, 0.5f, 10.0f);
+        kernel.setTargets(1000, 0.707f);
+        kernel.reset();
+        const auto measure = [&](double frequency) {
+            double sum = 0;
+            const auto count = 48000 + 4000;
+            for (int n = 0; n < count; ++n) {
+                float left = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979323846 * frequency * n / 48000.0));
+                float right = left;
+                kernel.process(left, right);
+                if (n >= 4000) sum += double(left) * left;
+            }
+            return std::sqrt(sum / 48000.0);
+        };
+        const double passband = measure(200.0);
+        const double stopband = measure(8000.0);
+        check(std::abs(passband - 0.5 / std::sqrt(2.0)) < 0.02, "1 kHz low-pass passes 200 Hz near unity");
+        check(stopband < passband * 0.05, "1 kHz low-pass attenuates 8 kHz by more than 26 dB");
+        std::cout << "low-pass passband=" << passband << " stopband=" << stopband << '\n';
+        check(std::abs(kernel.effectiveCutoff() - 1000.0) < 1e-9, "effective cutoff follows the target");
+    }
+    // Stereo independence: each channel keeps its own content and state.
+    {
+        afx::StereoLowpassKernel kernel;
+        kernel.prepare(48000);
+        kernel.configure(20, 20000, 0.5f, 10.0f);
+        kernel.setTargets(500, 0.707f);
+        kernel.reset();
+        float left = 1, right = 0;
+        kernel.process(left, right);
+        check(std::abs(left) > 1e-4f && right == 0.0f, "low-pass channels are independent");
+    }
+    // Rate/Nyquist edges, range extremes and long runs must stay finite and
+    // bounded. 8 kHz clamps a 20 kHz target to 0.45 * rate; 384 kHz runs the
+    // unclamped 20 kHz target.
+    for (double rate : {8000.0, 44100.0, 48000.0, 96000.0, 384000.0}) {
+        afx::StereoLowpassKernel kernel;
+        kernel.prepare(rate);
+        check(kernel.rampLength() == static_cast<std::uint32_t>(std::round(rate * 0.02)),
+              "low-pass ramp length follows rate");
+        kernel.configure(20, 20000, 0.5f, 10.0f);
+        for (int phase = 0; phase < 3; ++phase) {
+            kernel.setTargets(phase == 0 ? 20.0f : phase == 1 ? 20000.0f : 20.0f,
+                              phase == 1 ? 0.5f : 10.0f);
+            kernel.reset();
+            double peak = 0;
+            for (int n = 0; n < 12000; ++n) {
+                float left = static_cast<float>(0.7 * std::sin(n * 0.17) + 0.2 * std::cos(n * 0.011));
+                float right = static_cast<float>(0.4 * std::cos(n * 0.07) - 0.1 * std::sin(n * 0.03));
+                kernel.process(left, right);
+                check(std::isfinite(left) && std::isfinite(right), "low-pass output stays finite");
+                peak = std::max({peak, std::abs(double(left)), std::abs(double(right))});
+            }
+            check(peak < 100.0, "low-pass extreme settings stay bounded");
+        }
+        if (rate == 8000.0) {
+            kernel.setTargets(20000, 0.707f);
+            kernel.reset();
+            check(std::abs(kernel.effectiveCutoff() - 0.45 * rate) < 1e-9,
+                  "8 kHz clamps the effective cutoff below Nyquist while keeping the stored target");
+            check(std::abs(kernel.cutoffTargetValue() - 20000.0f) < 1e-3f,
+                  "the stored control value is not rewritten by the rate clamp");
+        }
+    }
+    // Smooth target changes: the ramp runs exactly to its end and every sample
+    // stays finite; a retarget mid-ramp continues from the value in force.
+    {
+        afx::StereoLowpassKernel kernel;
+        kernel.prepare(48000);
+        kernel.configure(20, 20000, 0.5f, 10.0f);
+        kernel.setTargets(800, 0.7f);
+        kernel.reset();
+        kernel.setTargets(6000, 4.0f);
+        check(kernel.ramping(), "a low-pass edit starts a ramp");
+        for (std::uint32_t n = 0; n < kernel.rampLength() / 2; ++n) {
+            float left = 0.5f, right = -0.5f;
+            kernel.process(left, right);
+            check(std::isfinite(left) && std::isfinite(right), "mid-ramp output finite");
+        }
+        kernel.setTargets(300, 1.2f);
+        for (std::uint32_t n = 0; n < kernel.rampLength(); ++n) {
+            float left = 0.25f, right = 0.75f;
+            kernel.process(left, right);
+        }
+        check(!kernel.ramping(), "mid-ramp retarget lands exactly");
+        kernel.reset();
+        float left = 0, right = 0;
+        kernel.process(left, right);
+        check(left == 0 && right == 0, "silence in is silence out after reset");
+    }
+    // A file may not widen the native domain, but a kernel call that bypasses
+    // validation still clamps instead of producing an unstable filter.
+    {
+        afx::StereoLowpassKernel kernel;
+        kernel.prepare(48000);
+        kernel.configure(-100, 50000, -5, 50);
+        kernel.setTargets(50000, 50);
+        kernel.reset();
+        check(kernel.cutoffTargetValue() <= 20000.0f && kernel.resonanceTargetValue() <= 10.0f,
+              "kernel clamps low-pass values to the backend domain");
+    }
+}
+
+// --------------------------------------------------------- low-pass schema  --
+void lowpassDescriptorContract() {
+    const auto status = [](std::string_view text, char letter = 'E') {
+        const auto parsed = afx::parseDefinition(text);
+        if (!parsed.ok) return std::string("parse:") + std::string(afx::toString(parsed.error.code));
+        const auto resolution = afx::resolveEffect(parsed.definition.effects[0], letter);
+        return std::string(afx::toString(resolution.status));
+    };
+    check(status(stereoLowpassDocument()) == "ready", "canonical stereo low-pass document is ready");
+    check(status(stereoLowpassDocument("L", "E", 1200, 20, 12000, 0.8, 0.6, 2.0, "\"step\":1",
+                                       "\"step\":0.01")) == "ready",
+          "explicit low-pass steps are accepted");
+    check(status(stereoLowpassDocument("L", "E", 1200, 20, 12000, 0.8, 0.6, 2.0, "\"label\":\"Tone\"",
+                                       "\"label\":\"Q\"")) == "ready",
+          "file low-pass labels are accepted");
+    check(status(document("L", "E", {parameter("cutoff", 1200, 20, 12000),
+                                     parameter("resonance", 0.8, 0.6, 2.0)},
+                       "AfxStereoGainProcessor", "aion.afx.stereo-lowpass.v1")) == "processor_mismatch",
+          "a low-pass file must name its own processor");
+    check(status(document("L", "E", {parameter("gain", 1200, 20, 12000),
+                                     parameter("resonance", 0.8, 0.6, 2.0)},
+                       "AfxStereoLowpassProcessor", "aion.afx.stereo-lowpass.v1")) == "unexpected_parameter",
+          "a gain control has no low-pass mapping");
+    check(status(stereoLowpassDocument("L", "E", 1200, 20, 30000)) == "outside_backend_range",
+          "cutoff range may not widen");
+    check(status(stereoLowpassDocument("L", "E", 1200, 20, 12000, 0.1, 0.6, 2.0)) == "default_out_of_range",
+          "low-pass default must stay in its declared range");
+    check(status(stereoLowpassDocument("L", "E", 1200, 20, 12000, 0.8, 0.0, 2.0)) == "outside_backend_range",
+          "resonance range may not widen");
+    check(status(document("L", "E", {parameter("cutoff", 1200, 20, 12000)},
+                       "AfxStereoLowpassProcessor", "aion.afx.stereo-lowpass.v1")) == "missing_parameter",
+          "the low-pass backend needs both controls");
+    check(status(document("L", "E", {parameter("cutoff", 1200, 20, 12000),
+                                     parameter("resonance", 0.8, 0.6, 2.0),
+                                     parameter("tone", 0, 0, 1)},
+                       "AfxStereoLowpassProcessor", "aion.afx.stereo-lowpass.v1")) == "unexpected_parameter",
+          "a third low-pass control has no native mapping");
+    check(status(stereoLowpassDocument("L", "X", 1200, 20, 12000, 0.8, 0.6, 2.0, {}, {}), 'X') == "ready",
+          "a low-pass file may use a free custom letter");
+    // Both compiled backends coexist in one bounded registry; the planner
+    // advertises exactly the two implemented kernels.
+    const auto catalog = afx::backendCatalog();
+    check(catalog.entries.size() == 2, "backend catalog advertises both compiled kernels");
+    check(afx::kernelKind(afx::Backend::stereoGain) == afx::KernelKind::stereoGain &&
+              afx::kernelKind(afx::Backend::stereoLowpass) == afx::KernelKind::stereoLowpass,
+          "backend ids select the real kernel dispatch");
+    auto gain = specFrom(stereoGainDocument("Gain", "E"));
+    auto lowpass = specFrom(stereoLowpassDocument("Lowpass", "I"), 'I');
+    check(afx::validEffectSpec(gain), "gain spec valid before the mixed snapshot");
+    check(afx::validEffectSpec(lowpass), "low-pass spec valid before the mixed snapshot");
+    const auto mixed = snapshotOf({gain, lowpass});
+    check(mixed.count == 2 && mixed.letterMask == (afx::letterBit('E') | afx::letterBit('I')),
+          "one snapshot carries both different backend types");
+    check(afx::validSnapshot(mixed), "mixed-backend snapshot is valid");
+    check(afx::validEffectSpec(lowpass), "resolved low-pass spec is a valid native effect");
 }
 
 // ------------------------------------------------------------ descriptor  ----
@@ -525,6 +795,66 @@ AfxInstallResult installDuringWet(EngineRig& dry, EngineRig& wet, const afx::Reg
     check(wet.engine->popAfxInstallResult(result), "install receipt");
     return result;
 }
+// A second backend type through the same production Engine command path. The
+// low-pass starts from zero state on the block where its chain letter becomes
+// active; its history is then primed from that block's dry reference. Every
+// following sample must match the independent scalar filter at 1e-6.
+void lowpassEnginePcm(double rate, unsigned block) {
+    EngineRig dry(rate, block), wet(rate, block);
+    dry.recordAndPlay();
+    wet.recordAndPlay();
+    // Settle the loop's time-varying output gain and the ZigZ route blend before
+    // the effect is installed: the filter sits before those ramps, so comparing
+    // them against a filtered output is only exact once they are constant.
+    const unsigned settleBlocks = static_cast<unsigned>(std::ceil(rate * 0.02 / block)) + 2;
+    for (unsigned n = 0; n < settleBlocks; ++n) {
+        dry.pump();
+        wet.pump();
+    }
+    const auto spec = specFrom(stereoLowpassDocument("Lowpass", "E", 1800, 20, 12000, 0.8, 0.6, 2.0));
+    const auto receipt = installDuringWet(dry, wet, snapshotOf({spec}), 1);
+    check(receipt.status == AfxInstallStatus::ready, "low-pass registry installed through the Engine");
+    wet.engine->admitAfxLetters(receipt.letterMask);
+    const auto route = [](EngineRig& rig, const char* text, std::uint32_t request, std::uint32_t mask) {
+        LoopCommand command{LoopAction::signalChain, 0, request, rig.engine->generation()};
+        command.signalChain = normalizedSignalChain(text, mask);
+        command.chainClearEpoch = rig.latest.tracks[0].clearEpoch;
+        check(rig.engine->enqueueLoop(command), std::string("low-pass chain: ") + text);
+    };
+    route(dry, "Q", 10, 0);
+    route(wet, "QE", 10, receipt.letterMask);
+    dry.pump();
+    wet.pump();
+    OracleLowpass oracle;
+    oracle.prepare(rate);
+    oracle.configure(20, 12000, 0.6f, 2.0f);
+    oracle.setTargets(1800.0f, 0.8f);
+    oracle.reset();
+    for (unsigned i = 0; i < block; ++i) {
+        float left = dry.left[i], right = dry.right[i];
+        oracle.process(left, right);
+    }
+    double error = 0, peak = 0, separation = 0;
+    for (unsigned n = 0; n < 8; ++n) {
+        dry.pump();
+        wet.pump();
+        for (unsigned i = 0; i < block; ++i) {
+            float expectedLeft = dry.left[i], expectedRight = dry.right[i];
+            oracle.process(expectedLeft, expectedRight);
+            error = std::max({error, std::abs(double(wet.left[i]) - expectedLeft),
+                              std::abs(double(wet.right[i]) - expectedRight)});
+            peak = std::max({peak, std::abs(double(wet.left[i])), std::abs(double(wet.right[i]))});
+            separation = std::max(separation,
+                                  std::abs(double(wet.left[i]) - double(wet.right[i])));
+        }
+    }
+    std::cout << "low-pass engine rate=" << rate << " block=" << block << " error=" << error
+              << " peak=" << peak << " separation=" << separation << '\n';
+    check(error <= 1e-6, "file-defined stereo low-pass matches the scalar oracle");
+    check(peak > 1e-4, "the low-pass output is audible, not a bypass");
+    check(separation > 1e-6, "the low-pass keeps the source's stereo difference");
+}
+
 void engineCommandPath(unsigned block) {
     EngineRig dry(48000, block), wet(48000, block);
     dry.recordAndPlay();
@@ -1780,11 +2110,15 @@ int main(int argc, char** argv) {
     check(block == 64 || block == 128, "64/128 only");
     kernelContract();
     descriptorContract();
+    lowpassKernelContract();
+    lowpassDescriptorContract();
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         pcmContract(rate, static_cast<unsigned>(block));
         smoothingContract(rate);
     }
     bypassContract();
+    for (double rate : {8000.0, 44100.0, 48000.0, 96000.0})
+        lowpassEnginePcm(rate, static_cast<unsigned>(block));
     engineCommandPath(static_cast<unsigned>(block));
     for (double rate : {44100.0, 48000.0, 96000.0}) {
         scheduledOffsetsContract(rate);

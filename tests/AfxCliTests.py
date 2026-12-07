@@ -137,4 +137,36 @@ while time.monotonic() < deadline:
     time.sleep(0.05)
 assert abs(gain['tracks'][0]['values']['gain'] - 0.6) < 1e-6, gain['tracks'][0]
 assert abs(gain['tracks'][19]['values']['gain'] - 1.1) < 1e-6, gain['tracks'][19]
+# The second compiled backend travels through the same CLI import/set path. Its
+# canonical cutoff/resonance descriptors, not gain/pan, are the controls.
+with tempfile.TemporaryDirectory() as temporary:
+    path = Path(temporary) / 'cli-lowpass.afx'
+    path.write_text(json.dumps({
+        "name": "CliLowpass",
+        "code": "X",
+        "nativeBackend": "aion.afx.stereo-lowpass.v1",
+        "processorName": "AfxStereoLowpassProcessor",
+        "parameters": [
+            {"name": "cutoff", "defaultValue": 1200, "min": 20, "max": 12000, "step": 1},
+            {"name": "resonance", "defaultValue": 0.8, "min": 0.6, "max": 2.0, "step": 0.01},
+        ],
+    }), encoding='utf-8')
+    imported = cli('afx', 'import', str(path))
+    assert imported.get('ok') and imported.get('applied') and imported.get('status') == 'ready', imported
+    status = cli('status')
+    lowpass = next(effect for effect in status['afx'] if effect['id'] == 'CliLowpass')
+    assert lowpass['letter'] == 'X', lowpass
+    assert lowpass['backend'] == 'aion.afx.stereo-lowpass.v1', lowpass
+    assert lowpass['processor'] == 'AfxStereoLowpassProcessor', lowpass
+    assert sorted(lowpass['parameters'].keys()) == ['cutoff', 'resonance'], lowpass['parameters']
+    assert abs(lowpass['tracks'][0]['values']['cutoff'] - 1200) < 1e-6, lowpass['tracks'][0]
+    assert abs(lowpass['tracks'][0]['values']['resonance'] - 0.8) < 1e-6, lowpass['tracks'][0]
+    edited = cli('afx', 'set', '--id', 'CliLowpass', '--track', '20',
+                 '--cutoff', '2200', '--resonance', '1.3')
+    assert edited.get('ok') and edited.get('applied'), edited
+    status = cli('status')
+    lowpass = next(effect for effect in status['afx'] if effect['id'] == 'CliLowpass')
+    assert abs(lowpass['tracks'][19]['values']['cutoff'] - 2200) < 1e-6, lowpass['tracks'][19]
+    assert abs(lowpass['tracks'][19]['values']['resonance'] - 1.3) < 1e-6, lowpass['tracks'][19]
+    assert abs(lowpass['tracks'][0]['values']['cutoff'] - 1200) < 1e-6, lowpass['tracks'][0]
 print('PASS external AFX CLI: file import, refusal, routing, broadcast and per-track edits')

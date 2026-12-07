@@ -211,6 +211,8 @@ def main(argv=None):
     afx.add_argument('--track', type=track, help='Exact loop 1..20 for a per-loop value edit')
     afx.add_argument('--gain', type=float, help='New gain control value for set')
     afx.add_argument('--pan', type=float, help='New pan control value for set')
+    afx.add_argument('--cutoff', type=float, help='New low-pass cutoff in Hz for set')
+    afx.add_argument('--resonance', type=float, help='New low-pass resonance (Q) for set')
     afx.add_argument('--on', dest='afx_enabled', action='store_true', default=None, help='Enable the target loop')
     afx.add_argument('--off', dest='afx_enabled', action='store_false', help='Disable the target loop')
     midi = commands.add_parser('midi')
@@ -359,8 +361,9 @@ def main(argv=None):
                 raise ValueError('afx set requires --id')
             if args.track is None:
                 raise ValueError('afx set requires --track')
-            if args.gain is None and args.pan is None and args.afx_enabled is None:
-                raise ValueError('afx set requires --gain, --pan, --on or --off')
+            if args.gain is None and args.pan is None and args.cutoff is None and \
+                    args.resonance is None and args.afx_enabled is None:
+                raise ValueError('afx set requires --gain, --pan, --cutoff, --resonance, --on or --off')
             status = invoke(endpoint, {'operation': 'snapshot'})
             if not status.get('ok'):
                 return status
@@ -368,10 +371,13 @@ def main(argv=None):
             if effect is None:
                 return {'ok': False, 'error': 'Unknown imported effect identity'}
             values = dict(effect['tracks'][args.track]['values'])
-            if args.gain is not None:
-                values['gain'] = args.gain
-            if args.pan is not None:
-                values['pan'] = args.pan
+            for name, value in (('gain', args.gain), ('pan', args.pan),
+                                ('cutoff', args.cutoff), ('resonance', args.resonance)):
+                if value is None:
+                    continue
+                if name not in values:
+                    raise ValueError('afx set: this effect has no %s control' % name)
+                values[name] = value
             request = {'operation': 'afx', 'action': 'set', 'id': args.id, 'track': args.track,
                        'values': values, 'generation': status['generation'],
                        'expiresAt': int(time.time() * 1000) + 4000}

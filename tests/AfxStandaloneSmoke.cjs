@@ -4,6 +4,7 @@
 // host reload and CLI parity through the actual production editor.
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {execFileSync}=require('node:child_process');
+const repo=path.resolve(__dirname,'..');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 let socket;
 (async()=>{
@@ -214,6 +215,47 @@ let socket;
    await click('#native-afx-enabled');
    await untilSnapshot(s=>s.afx.find(e=>e.id===document.id)?.tracks[0].enabled===true,'stress checkbox on '+n);
   }
+  // D3: the public example drives the second compiled backend through the same
+  // CLI import, generated-control and shared-edit path. The panel is regenerated
+  // from the native registry; no gain/pan controls are fabricated for it.
+  const lowpassPath=path.join(repo,'resources/native/stereo-lowpass.afx');
+  const importedLowpass=cli('afx','import',lowpassPath);
+  assert(importedLowpass.ok&&importedLowpass.applied&&importedLowpass.status==='ready',JSON.stringify(importedLowpass));
+  const lowpassState=await untilSnapshot(s=>s.afx?.some(e=>e.id==='aion.example.stereo-lowpass'),'example low-pass visible');
+  const lowpassEffect=lowpassState.afx.find(e=>e.id==='aion.example.stereo-lowpass');
+  assert.equal(lowpassEffect.backend,'aion.afx.stereo-lowpass.v1',lowpassEffect);
+  assert.equal(lowpassEffect.processor,'AfxStereoLowpassProcessor',lowpassEffect);
+  assert.match(lowpassEffect.letter,/^[A-Z]$/,'example low-pass has a chain letter');
+  assert.deepEqual(Object.keys(lowpassEffect.parameters).sort(),['cutoff','resonance'],lowpassEffect.parameters);
+  const lowpassIndex=lowpassState.afx.findIndex(e=>e.id==='aion.example.stereo-lowpass');
+  await evaluate(`document.getElementById('native-afx-effect').focus()`);
+  await key('Home','Home',36);
+  for(let n=0;n<lowpassIndex;++n)await key('ArrowDown','ArrowDown',40);
+  await untilDom(async()=>await evaluate(`document.getElementById('native-afx-title').textContent.includes('Stereo Lowpass')`),
+   'example low-pass selected in the generated panel');
+  await evaluate(`document.getElementById('native-afx-track').focus()`);
+  await key('Home','Home',36);
+  await untilDom(async()=>await evaluate(`document.getElementById('native-afx-track').value==='0'`),'example low-pass targets loop 1');
+  const lowpassPanel=await evaluate(`(()=>{const m=document.getElementById('native-afx-module');
+    const c=document.getElementById('native-afx-cutoff'),r=document.getElementById('native-afx-resonance');
+    return {controls:m.querySelectorAll('#native-afx-controls input[type=range]').length,
+      cutoff:{min:Number(c.min),max:Number(c.max),step:Number(c.step),value:Number(c.value)},
+      resonance:{min:Number(r.min),max:Number(r.max),step:Number(r.step),value:Number(r.value)},
+      gain:!!document.getElementById('native-afx-gain'),pan:!!document.getElementById('native-afx-pan')};})()`);
+  assert.equal(lowpassPanel.controls,2,'one generated control per example low-pass descriptor');
+  assert.deepEqual(lowpassPanel.cutoff,{min:20,max:20000,step:1,value:1200},'example cutoff descriptor');
+  assert.deepEqual(lowpassPanel.resonance,{min:0.5,max:10,step:0.01,value:0.71},'example resonance descriptor');
+  assert(!lowpassPanel.gain&&!lowpassPanel.pan,'the example low-pass panel has no gain/pan controls');
+  const lowpassEdit=cli('afx','set','--id','aion.example.stereo-lowpass','--track','1',
+   '--cutoff','2500','--resonance','1.2');
+  assert(lowpassEdit.ok&&lowpassEdit.applied,JSON.stringify(lowpassEdit));
+  await untilDom(async()=>await evaluate(`Number(document.getElementById('native-afx-cutoff').value)===2500&&
+   Math.abs(Number(document.getElementById('native-afx-resonance').value)-1.2)<1e-9`),
+   'generated example controls follow the CLI edit');
+  const lowpassAfter=cli('status');
+  const lowpassStored=lowpassAfter.afx.find(e=>e.id==='aion.example.stereo-lowpass');
+  assert(Math.abs(lowpassStored.tracks[0].values.cutoff-2500)<1e-6&&
+   Math.abs(lowpassStored.tracks[0].values.resonance-1.2)<1e-6,'example low-pass values committed');
   console.log('PASS actual Standalone WebView2/CLI AFX file import, generated per-track controls, escaping, reload, scheduled edit, muted output');
  } finally {
   try {fs.unlinkSync(file);} catch {}

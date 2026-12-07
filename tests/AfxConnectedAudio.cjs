@@ -109,9 +109,28 @@ function readCapture() {
         assert.fail(label);
     };
     const rect = async selector => {
-        await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',inline:'center',behavior:'instant'});})()`);
-        await wait(120);
-        return evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,left:r.x,top:r.y,width:r.width,height:r.height,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,checked:!!e.checked};})()`);
+        const measure = () => evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});
+            const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=document.elementFromPoint(x,y);
+            return {x,y,left:r.x,top:r.y,width:r.width,height:r.height,disabled:!!e.disabled,
+                hit:!!hit&&(hit===e||e.contains(hit)||hit.control===e||hit.htmlFor===e.id),
+                value:e.value,checked:!!e.checked};})()`);
+        // A sticky module/panel header can cover a centered control. Retry with a
+        // bounded scroll of the nearest vertical scroll container before failing.
+        let measured;
+        for (let attempt = 0; attempt < 10; ++attempt) {
+            await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});
+                e.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+                if(${attempt}===0)return;
+                let p=e.parentElement;
+                while(p){const s=getComputedStyle(p);
+                    if(/(auto|scroll)/.test(s.overflowY)&&p.scrollHeight>p.clientHeight){
+                        p.scrollTop += ${attempt % 2 ? 90 : -90};break;}
+                    p=p.parentElement;}})()`);
+            await wait(90);
+            measured = await measure();
+            if (measured.disabled || measured.hit) return measured;
+        }
+        return measured;
     };
     const click = async selector => {
         const r = await rect(selector);
@@ -588,6 +607,101 @@ function readCapture() {
         }
         stage(`${label} replacement kernel max=${maximum} stale=${staleDifference} edits=${edits.length} frames=${data.meta.frames}`);
         return { maximum, staleDifference, edits: edits.length, frames: data.meta.frames };
+    };
+    // Independent two-pole low-pass oracle for the second compiled backend. It
+    // transcribes the documented RBJ coefficients, per-channel transposed direct
+    // form II state and the same 20 ms coefficient ramp; the production kernel is
+    // compared against it sample for sample at the fixed output scale.
+    const lpCoefficients = (cutoff, resonance) => {
+        const maximum = Math.min(20000, 0.45 * sampleRate);
+        const minimum = Math.min(20, maximum);
+        const fc = Math.min(maximum, Math.max(minimum, cutoff));
+        const q = Math.min(10, Math.max(0.5, resonance));
+        const w0 = 2 * Math.PI * fc / sampleRate;
+        const c = Math.cos(w0), s = Math.sin(w0);
+        const alpha = s / (2 * q), a0 = 1 + alpha;
+        return { b0: (1 - c) / 2 / a0, b1: (1 - c) / a0, b2: (1 - c) / 2 / a0, a1: -2 * c / a0, a2: (1 - alpha) / a0 };
+    };
+    const lpRender = (clip, initial, edits, total) => {
+        let current = lpCoefficients(f32(initial.cutoff), f32(initial.resonance));
+        let target = { ...current }, steps = { b0: 0, b1: 0, b2: 0, a1: 0, a2: 0 }, remaining = 0;
+        const z = [[0, 0], [0, 0]];
+        const out = new Float32Array(total);
+        let next = 0;
+        const setTargets = (cutoff, resonance) => {
+            const nextTarget = lpCoefficients(f32(cutoff), f32(resonance));
+            if (nextTarget.b0 === target.b0 && nextTarget.b1 === target.b1 && nextTarget.b2 === target.b2 &&
+                nextTarget.a1 === target.a1 && nextTarget.a2 === target.a2) return;
+            target = nextTarget;
+            remaining = rampLength;
+            steps = {
+                b0: (target.b0 - current.b0) / rampLength, b1: (target.b1 - current.b1) / rampLength,
+                b2: (target.b2 - current.b2) / rampLength, a1: (target.a1 - current.a1) / rampLength,
+                a2: (target.a2 - current.a2) / rampLength
+            };
+        };
+        for (let index = 0; index < total; ++index) {
+            while (next < edits.length && edits[next].index === index) {
+                setTargets(edits[next].cutoff, edits[next].resonance);
+                ++next;
+            }
+            if (remaining) {
+                current = {
+                    b0: current.b0 + steps.b0, b1: current.b1 + steps.b1, b2: current.b2 + steps.b2,
+                    a1: current.a1 + steps.a1, a2: current.a2 + steps.a2
+                };
+                if (--remaining === 0) current = { ...target };
+            }
+            let mono = 0;
+            for (let channel = 0; channel < 2; ++channel) {
+                const input = channel ? clip.right[index] : clip.left[index];
+                const state = z[channel];
+                const output = current.b0 * input + state[0];
+                state[0] = current.b1 * input - current.a1 * output + state[1];
+                state[1] = current.b2 * input - current.a2 * output;
+                if (Math.abs(state[0]) < 1e-30) state[0] = 0;
+                if (Math.abs(state[1]) < 1e-30) state[1] = 0;
+                mono += f32(output);
+            }
+            out[index] = f32(0.5 * mono);
+        }
+        assert.equal(next, edits.length, 'low-pass oracle consumed every exact edit');
+        return out;
+    };
+    const lowpassShape = (clip, index) => {
+        // Steady-state shape used only for the negative control: the compared
+        // samples come from the stateful oracle above.
+        const source = clipSource(clip, index, 0);
+        return f32(0.5 * f32(source.left + source.right));
+    };
+    const lpFit = (label, data, clip, initial) => {
+        const rendered = lpRender(clip, initial, [], clip.length);
+        const frames = data.meta.frames;
+        let best = null, bestScore = Infinity;
+        for (let o = 0; o + frames + 1 < clip.length; ++o) {
+            let maximum = 0;
+            for (let n = 0; n < 64; ++n) {
+                const expected = f32(outputScale * rendered[o + n]);
+                maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected),
+                    Math.abs(data.samples[n * 2 + 1] - expected));
+                if (maximum > 1e-5) break;
+            }
+            if (maximum < bestScore) { bestScore = maximum; best = o; }
+            if (maximum <= 1e-7) break;
+        }
+        assert(best !== null && bestScore <= 1e-6, label + ': low-pass source alignment: ' + bestScore);
+        let maximum = 0, dry = 0;
+        for (let n = 0; n < frames; ++n) {
+            const expected = f32(outputScale * rendered[best + n]);
+            maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected),
+                Math.abs(data.samples[n * 2 + 1] - expected));
+            const dryExpected = f32(outputScale * lowpassShape(clip, best + n));
+            dry = Math.max(dry, Math.abs(data.samples[n * 2] - dryExpected));
+        }
+        assert(maximum <= 1e-6, `${label} low-pass PCM must match the independent filter oracle at 1e-6: ${maximum}`);
+        assert(dry > 0.001, label + ' rejects the dry/bypassed path at the fixed scale: ' + dry);
+        stage(label + ' low-pass oracle max=' + maximum + ' dry=' + dry + ' offset=' + best);
+        return { offset: best, rendered, maximum };
     };
     // Window A: enable then gain through the generated controls, a rapid slider
     // -> checkbox off/on while the slider request is unacknowledged, and one
@@ -1067,6 +1181,175 @@ function readCapture() {
     assert.equal(finalState.tracks[1].state, 'empty', 'the unrelated loop stays cleared');
     const finalClip = await fetchClip(0, 'loop1 final');
     sameClipPcm(clip0, finalClip, 'final');
+
+    // 14. Second compiled backend: a file-defined stereo low-pass imported
+    //     through the same real picker hook, its generated cutoff/Q controls,
+    //     a steady rendered window and a second window spanning both existing
+    //     edit routes (generated drag + scheduled CLI) against the independent
+    //     two-pole oracle. The gain effect is disabled so only the low-pass is
+    //     audible.
+    await click('#native-stop-all');
+    await untilSnapshot(s => s.tracks[0].state === 'stopped', 'stop for low-pass setup');
+    const selectEffect = async name => {
+        const index = (await snapshot()).afx.findIndex(entry => entry.name === name);
+        assert(index >= 0, 'effect present in the registry: ' + name);
+        await evaluate(`document.getElementById('native-afx-effect').focus()`);
+        await key('Home', 'Home', 36);
+        for (let n = 0; n < index; ++n) await key('ArrowDown', 'ArrowDown', 40);
+        await untilDom(async () => (await evaluate(`document.getElementById('native-afx-title').textContent`)).includes(name),
+            'generated panel selects ' + name);
+    };
+    await untilDom(async () => await evaluate(`!!document.getElementById('native-afx-module')`), 'gain panel before low-pass import');
+    await selectEffect('ConnectedGain');
+    await evaluate(`document.getElementById('native-afx-track').focus()`);
+    await key('Home', 'Home', 36);
+    await untilDom(async () => await evaluate(`document.getElementById('native-afx-track').value==='0'`), 'gain panel targets loop 1');
+    if (await evaluate(`document.getElementById('native-afx-enabled').checked`)) {
+        const beforeDisable = await snapshot();
+        await click('#native-afx-enabled');
+        await waitReceiptAfter(beforeDisable.afxLastValueRequest, 'gain disable before low-pass');
+        await untilSnapshot(s => fx(s).tracks[0].enabled === false, 'source gain is an exact bypass');
+    }
+    const lowpassFile = writeFixture('connected-lowpass', {
+        id: 'ConnectedLowpass', name: 'ConnectedLowpass', code: 'X',
+        nativeBackend: 'aion.afx.stereo-lowpass.v1', processorName: 'AfxStereoLowpassProcessor',
+        parameters: [
+            { name: 'cutoff', label: 'Cutoff', defaultValue: 1200, min: 20, max: 8000, step: 1 },
+            { name: 'resonance', label: 'Resonance', defaultValue: 0.9, min: 0.5, max: 6.0, step: 0.01 }
+        ]
+    });
+    const lowpassBefore = await snapshot();
+    await seedDecision(lowpassFile);
+    const lowpassImported = await untilSnapshot(s => s.afx.some(entry => entry.id === 'ConnectedLowpass'),
+        'low-pass effect committed through the picker', 15000);
+    const lowpassEffect = lowpassImported.afx.find(entry => entry.id === 'ConnectedLowpass');
+    assert.equal(lowpassEffect.backend, 'aion.afx.stereo-lowpass.v1', 'low-pass backend identity committed');
+    assert.equal(lowpassEffect.processor, 'AfxStereoLowpassProcessor', 'low-pass processor identity committed');
+    assert.equal(lowpassEffect.letter, 'X', 'low-pass letter is stable routing');
+    assert.equal(lowpassEffect.tracks[0].enabled, false, 'the picker import keeps the disabled default');
+    assert.equal(lowpassBefore.afxCount + 1, lowpassImported.afxCount, 'low-pass import adds exactly one effect');
+    await selectEffect('ConnectedLowpass');
+    const lpPanel = await evaluate(`(()=>{
+        const m=document.getElementById('native-afx-module');
+        const c=document.getElementById('native-afx-cutoff'),r=document.getElementById('native-afx-resonance');
+        return {controls:m.querySelectorAll('#native-afx-controls input[type=range]').length,
+            cutoff:{min:Number(c.min),max:Number(c.max),step:Number(c.step),value:Number(c.value)},
+            resonance:{min:Number(r.min),max:Number(r.max),step:Number(r.step),value:Number(r.value)},
+            hasGain:!!document.getElementById('native-afx-gain'),
+            hasPan:!!document.getElementById('native-afx-pan')};})()`);
+    assert.equal(lpPanel.controls, 2, 'one generated control per low-pass descriptor');
+    assert.deepEqual(lpPanel.cutoff, { min: 20, max: 8000, step: 1, value: 1200 }, 'generated cutoff control');
+    assert.deepEqual(lpPanel.resonance, { min: 0.5, max: 6, step: 0.01, value: 0.9 }, 'generated resonance control');
+    assert(!lpPanel.hasGain && !lpPanel.hasPan, 'the low-pass panel has no gain/pan controls');
+    await evaluate(`document.getElementById('native-afx-track').focus()`);
+    await key('Home', 'Home', 36);
+    await untilDom(async () => await evaluate(`document.getElementById('native-afx-track').value==='0'`), 'low-pass panel targets loop 1');
+    await click('#loop-0-afx-X');
+    await untilSnapshot(s => s.tracks[0].signalChain.includes('X'), 'low-pass letter routed on loop 1');
+    let lowpassReceipt = (await snapshot()).afxLastValueRequest;
+    await click('#native-afx-enabled');
+    lowpassReceipt = (await waitReceiptAfter(lowpassReceipt, 'low-pass enable receipt')).afxLastValueRequest;
+    await untilSnapshot(s => s.afx.find(entry => entry.id === 'ConnectedLowpass').tracks[0].enabled === true,
+        'low-pass enabled on loop 1');
+    const cutoffTarget = await dragRange('#native-afx-cutoff', 0.45);
+    lowpassReceipt = (await waitReceiptAfter(lowpassReceipt, 'low-pass cutoff receipt')).afxLastValueRequest;
+    const resonanceTarget = await dragRange('#native-afx-resonance', 0.4);
+    lowpassReceipt = (await waitReceiptAfter(lowpassReceipt, 'low-pass resonance receipt')).afxLastValueRequest;
+    const lowpassConfigured = await untilSnapshot(s => {
+        const entry = s.afx.find(effect => effect.id === 'ConnectedLowpass');
+        return !s.afxPendingValue && Math.abs(entry.tracks[0].values.cutoff - cutoffTarget) < 1e-6 &&
+            Math.abs(entry.tracks[0].values.resonance - resonanceTarget) < 1e-6;
+    }, 'low-pass generated controls settled', 15000);
+    assert(lowpassConfigured.tracks[0].signalChain.includes('X'), 'low-pass route stays committed');
+    // STOP ALL resets the filter history and snaps the cached coefficients to the
+    // committed targets; playback then starts at integer phase 0.
+    await click('#native-stop-all');
+    await untilSnapshot(s => s.tracks[0].state === 'stopped' && !s.afxPendingValue, 'stop/reset before low-pass playback');
+    await click('#loop-action-0');
+    await untilSnapshot(s => s.tracks[0].state === 'playing' && s.outputPeak > 0.00005, 'low-pass playback', 20000);
+    await wait(350);
+    const lowpassInitial = {
+        cutoff: lowpassConfigured.afx.find(e => e.id === 'ConnectedLowpass').tracks[0].values.cutoff,
+        resonance: lowpassConfigured.afx.find(e => e.id === 'ConnectedLowpass').tracks[0].values.resonance
+    };
+    await startCapture('LP');
+    await wait(500);
+    const lowpassData = await stopCapture('LP');
+    const lowpassFit = lpFit('LP', lowpassData, clip0, lowpassInitial);
+    const playStartFrame = lowpassData.meta.startFrame - lowpassFit.offset;
+    stage('LP low-pass cutoff=' + lowpassInitial.cutoff + ' q=' + lowpassInitial.resonance +
+        ' offset=' + lowpassFit.offset + ' playStart=' + playStartFrame);
+    // Second window: a generated cutoff drag and a scheduled CLI edit while the
+    // same playback continues, so the absolute play start (and each filter
+    // history sample before the window) is already known.
+    await startCapture('LP2');
+    await wait(200);
+    let beforeLowpassEdit = (await snapshot()).afxLastValueRequest;
+    const cutoffEditTarget = await dragRange('#native-afx-cutoff', 0.05);
+    assert(cutoffEditTarget < 1000, 'the low-pass edit is a clearly audible downward cutoff move: ' + cutoffEditTarget);
+    const cutoffReceipt = await waitReceiptAfter(beforeLowpassEdit, 'low-pass cutoff edit receipt');
+    assert.equal(cutoffReceipt.afxValueStatus, 'ready', 'low-pass cutoff edit applied');
+    await wait(60);
+    const beforeCli = await snapshot();
+    const lpCliReply = raw({ operation: 'afx', action: 'set', id: 'ConnectedLowpass', track: 0,
+        values: { cutoff: 700, resonance: 1.1 }, enabled: true, offset: 2048,
+        generation: beforeCli.generation });
+    assert(lpCliReply.ok && lpCliReply.afxStatus === 'queued', 'scheduled low-pass CLI edit admitted: ' + JSON.stringify(lpCliReply));
+    const lpCliSettled = await waitReceiptAfter(lpCliReply.requestId - 1, 'scheduled low-pass CLI receipt');
+    assert.equal(lpCliSettled.afxLastValueRequest, lpCliReply.requestId, 'low-pass CLI receipt is its own request');
+    assert.equal(lpCliSettled.afxLastValueFrame, lpCliReply.frame, 'low-pass CLI applied at its exact frame');
+    assert.equal(lpCliSettled.afxValueStatus, 'ready', 'low-pass CLI edit applied');
+    await wait(150);
+    const lowpassData2 = await stopCapture('LP2');
+    const lowpassWire = await wireFor('LP2');
+    const lowpassReceipts = receiptsByCapture.LP2.filter(receipt => receipt.id !== lpCliReply.requestId);
+    assert.equal(lowpassWire.length, lowpassReceipts.length,
+        'LP2: every generated low-pass request has one exact receipt: ' + JSON.stringify({ wire: lowpassWire, receipts: lowpassReceipts }));
+    const lowpassEdits = lowpassWire.map((request, index) => ({
+        frame: lowpassReceipts[index].frame,
+        cutoff: f32(request.values.cutoff), resonance: f32(request.values.resonance)
+    }));
+    lowpassEdits.push({ frame: lpCliReply.frame, cutoff: f32(700), resonance: f32(1.1) });
+    lowpassEdits.sort((a, b) => a.frame - b.frame);
+    for (let i = 1; i < lowpassEdits.length; ++i) assert(lowpassEdits[i].frame > lowpassEdits[i - 1].frame,
+        'LP2: distinct exact low-pass edit frames');
+    const lowpassWindowStart = lowpassData2.meta.startFrame - playStartFrame;
+    assert(lowpassWindowStart >= 0 && lowpassWindowStart + lowpassData2.meta.frames + 1 < clip0.length,
+        'low-pass second window stays inside one clip pass');
+    const oracleEdits = lowpassEdits.map(edit => ({ index: edit.frame - playStartFrame,
+        cutoff: edit.cutoff, resonance: edit.resonance }));
+    for (const edit of oracleEdits) {
+        assert(edit.index >= lowpassWindowStart && edit.index < lowpassWindowStart + lowpassData2.meta.frames,
+            'low-pass edit frame is inside the rendered window: ' + JSON.stringify({ edit, lowpassWindowStart }));
+    }
+    const rendered2 = lpRender(clip0, lowpassInitial, oracleEdits, lowpassWindowStart + lowpassData2.meta.frames + 2);
+    let lowpassMaximum = 0, lowpassChanged = 0, staleMaximum = 0;
+    const staleRender = lpRender(clip0, lowpassInitial, [], lowpassWindowStart + lowpassData2.meta.frames + 2);
+    for (let n = 0; n < lowpassData2.meta.frames; ++n) {
+        const index = lowpassWindowStart + n;
+        const expected = f32(outputScale * rendered2[index]);
+        const stale = f32(outputScale * staleRender[index]);
+        lowpassMaximum = Math.max(lowpassMaximum, Math.abs(lowpassData2.samples[n * 2] - expected),
+            Math.abs(lowpassData2.samples[n * 2 + 1] - expected));
+        lowpassChanged = Math.max(lowpassChanged, Math.abs(lowpassData2.samples[n * 2] - stale));
+        // The old-state model must disagree after the first low-pass edit; the
+        // coefficient ramp's first samples are only a few LSB on this material.
+        const frame = lowpassData2.meta.startFrame + n;
+        if (frame >= lowpassEdits[0].frame) {
+            staleMaximum = Math.max(staleMaximum, Math.abs(lowpassData2.samples[n * 2] - stale));
+        }
+    }
+    assert(lowpassMaximum <= 1e-6, 'LP2 low-pass edits match the independent filter oracle: ' + lowpassMaximum);
+    assert(lowpassChanged > 0.001, 'low-pass edits are audible in the rendered window');
+    assert(staleMaximum > 0.001, 'the old-state low-pass model is rejected after the edit: ' + staleMaximum);
+    const lowpassFinal = (await snapshot()).afx.find(entry => entry.id === 'ConnectedLowpass');
+    assert(Math.abs(lowpassFinal.tracks[0].values.cutoff - 700) < 1e-6 &&
+        Math.abs(lowpassFinal.tracks[0].values.resonance - 1.1) < 1e-6,
+        'low-pass scheduled values are committed at native float precision');
+    unchangedIdentity(await snapshot(), [0]);
+    stage('LP2 low-pass edit oracle max=' + lowpassMaximum + ' stale=' + staleMaximum +
+        ' cutoffTarget=' + cutoffEditTarget);
+
     assert.deepEqual(pageErrors, [], 'no page exceptions during the connected flow');
     const d27Maximum = Math.max(referenceWet.maximum, reloadWet.maximum, ...refusedWindows.map(result => result.maximum), cancelledWet.maximum,
         replacementBypass.maximum, replacementDefault.maximum, replacementWet.maximum);

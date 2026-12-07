@@ -1623,3 +1623,140 @@ relax tolerance. Editor reload remains distinct from host-state serialization.
 No Linux GUI, OS-picker buttons, physical devices/listening, DAW, sanitizer or
 release evidence is added. The next assigned slice returns to FULL PRESET's
 connected GUI/CLI rendered-audio gate; see the compact `deepchat.txt` handoff.
+
+## D3: second native file-defined backend (stereo low-pass) - 7 December 2026
+
+D3 adds one bounded compiled backend through the existing `.afx` parse ->
+descriptor -> prepared registry -> shared native GUI/CLI/audio path. It is a real
+backend dispatch, not a fifth descriptor for the stereo-gain kernel. The accepted
+stereo-gain backend, its IDs, state schema and exact arithmetic are unchanged.
+
+### Backend contract
+
+| Item | Value |
+|---|---|
+| id | `aion.afx.stereo-lowpass.v1` |
+| processorName | `AfxStereoLowpassProcessor` |
+| backend version | `1` |
+| controls | `cutoff` (Hz), `resonance` (Q), canonical order |
+| cutoff domain | `[20, 20000]`, default `1200`, file default step `1` |
+| resonance domain | `[0.5, 10]`, default `0.707`, file default step `0.01` |
+
+A file may narrow either range or supply labels/steps; it can never widen the
+compiled domain. Exactly the two named controls are required, in any source
+order; a substituted control (`gain`, `tone`, ...), a missing control or a third
+control is refused with the same stable descriptor statuses the gain backend
+uses. `backendCatalog()` advertises both kernels, so a low-pass file is
+`available` to the planner rather than `unsupported`.
+
+**Sample-rate / Nyquist policy.** The saved and published control value is the
+file/user value in Hz. The DSP's *effective* cutoff is clamped to
+`min(20000, 0.45 * sampleRate)` at coefficient preparation; at 8 kHz a 20 kHz
+target is therefore processed as 3.6 kHz while the control and saved state still
+read 20 kHz. This is an explicit stored-control versus rate-clamped-DSP
+distinction, not a silent rewrite of the file or session value. Q is clamped to
+`[0.5, 10]` in the same last-defence layer.
+
+**Coefficient and smoothing method.** Per channel, a two-pole RBJ bilinear
+low-pass is prepared as normalized `b0,b1,b2,a1,a2` coefficients using double
+precision, with an independent transposed direct-form-II history per channel.
+Target coefficients are computed once when a target changes (install, value
+edit) and cached; no coefficient calculation, trig or allocation happens per
+sample. A target change starts one linear 20 ms ramp of the five coefficients
+from the values currently in force, with the first processed sample already
+carrying one step and an exact snap at the end. The monic two-pole stability
+region is a convex triangle, so interpolation between two stable coefficient
+sets remains stable. The ramp length uses the existing 20 ms contract
+(`round(rate * 0.02)`, clamped to 1..384000 samples). Subnormal filter history is
+flushed to zero. Stereo channels never crossfeed.
+
+**Bypass/re-enable/reset.** `enabled = false` is an exact, stateless bypass: the
+kernel is not advanced, so enabling starts from the filter history last rendered
+(the same rule the gain kernel uses). `STOP ALL`, `DEL`/clear, a host
+reconfigure, and a same-identity replacement with a changed instance reset the
+slot: coefficients snap to the committed target and both channel histories are
+cleared. A value edit keeps the instance and both channels' continuous state.
+
+### Dispatch and state
+
+`afx::AfxKernel` is now a fixed-size tagged slot holding both compiled kernels;
+`afx::kernelKind(Backend)` selects the arithmetic and `LoopBank` installs,
+retargets, resets and processes by that tag. An imported slot is therefore not
+silently a `StereoGainKernel`. `backendParameterCount`/`backendParameterName`
+are the single canonical schema authority used by descriptor validation, state
+reading and the generated controls.
+
+Host state stays version 2 and its text layout is unchanged. A low-pass effect
+persists its backend/processor/version and its canonical `cutoff`/`resonance`
+descriptors plus per-track values, exactly like a gain effect. Reading is strict
+per backend: the parameter count and names come from the compiled backend, so a
+gain-shaped `Parameter` list cannot be loaded as a low-pass (or vice versa).
+Saved sessions without a low-pass effect are unaffected.
+
+The CLI gained `afx set ... --cutoff <Hz> --resonance <Q>` on the existing shared
+`afx set` operation; it refuses a control the target effect does not have instead
+of silently dropping it. The GUI panel is generated from the published
+descriptor list, so it shows one `cutoff` and one `resonance` control, with the
+file's labels/ranges/steps, and no fabricated `gain`/`pan` controls.
+
+Public example: `resources/native/stereo-lowpass.afx` (code `X`, `id`
+`aion.example.stereo-lowpass`, cutoff `20..20000`, resonance `0.5..10`).
+
+### D3 verification (this session, 7 December 2026)
+
+Windows Release, Visual Studio 17 2022 (`build/windows`):
+
+| Check | Result |
+|---|---|
+| focused ctest (`afx*`, `signal_chain*`, `effects_restore*`, `loop_fx*`, `native_bridge_lifecycle`) | 35/35 PASS |
+| `afx_dsp_contract_64` / `128` (gain contracts retained; low-pass kernel, descriptors, mixed registry, Engine PCM at 8k/44.1k/48k/96k) | PASS |
+| `native_afx_processor_64` / `128` (low-pass import, generated state, route, per-track values, reconfigure + saved-state reload, refusal, same-identity replacement, CLI file import and `--cutoff/--resonance`) | PASS |
+| `original_afx_schema_contract`, `original_signal_chain_contract`, `native_bridge_lifecycle`, `loop_fx_*`, `native_effects_restore_*` | PASS |
+| actual Windows Standalone + WebView2 `TestAfxStandalone.ps1` (public example via CLI, generated cutoff/resonance panel, shared edit, muted output) | PASS |
+| actual connected audio `TestAfxConnectedAudio.ps1 -Blocks 64` / `128` (real picker hook, generated controls, routed playback, exact float clip) | PASS both |
+| zero callback allocation/free and zero repeated-snapshot live-allocation growth | PASS |
+
+Kernel checks at 64/128 include: 1 kHz passband versus 8 kHz attenuation
+(measured passband RMS 0.353268, stopband 0.00455614 at Q 0.707); stereo
+independence; finite/bounded output at 8k/44.1k/48k/96k/384k for cutoff/Q
+extremes; the 8 kHz effective-cutoff clamp; smooth edits with a mid-ramp
+retarget; exact reset. Engine PCM error limits are unchanged at `1e-6`; observed
+errors were `5.96e-8` (8 kHz), `2.98e-8` (44.1/48) and `5.96e-8` (96 kHz) at 64,
+and `5.96e-8`/`2.98e-8`/`5.96e-8`/`5.96e-8` at 128. The 384 kHz edge is
+kernel-level only.
+
+The connected low-pass window used a real picker import of a file-defined
+`cutoff 20..8000`, `resonance 0.5..6` effect on loop 1 (the gain effect disabled
+as an exact bypass). The steady window matched the independent scalar biquad
+oracle at **0** maximum error at both block sizes; the dry/bypassed model differs
+by `0.008236` at the fixed output scale. The second window spanned a generated
+cutoff drag (target `288 Hz`) and a scheduled CLI edit (`cutoff 700`,
+`resonance 1.1`, offset 2048) and also matched at **0**; the old-state model
+differs by `0.309330` (64) and `0.286565` (128). Clip identity/length/history and
+the other track were unchanged.
+
+Native WSL Ubuntu, fresh clean source tree at `HEAD 0f37ce3` plus the D3 patch
+(`/home/jorge/projects/Aion-afx-d3-linux`, Release Ninja):
+
+| Check | Result |
+|---|---|
+| `afx_dsp_contract_64` / `128`, `afx_definition_contract`, `original_afx_schema_contract` | 4/4 PASS |
+| `aion_afx_processor_tests 64` / `128` (including the low-pass and external CLI coverage) | PASS |
+
+### D3 explicit limits
+
+- The real OS file-chooser buttons are still not automated. The connected test
+  seeds a completed picker selection through the existing test-host hook; the
+  Standalone smoke uses the editor-free CLI file route. The OS dialog itself was
+  not clicked or used to select the example.
+- The low-pass musical quality was not listening-tested. Frequency response,
+  exact rendered PCM, continuity and stability are software evidence, not a
+  claim of subjective sound quality.
+- 384 kHz was exercised at the kernel/descriptor level; the production Engine
+  PCM windows are 8k/44.1k/48k/96k. The connected rendered windows are 48 kHz.
+- No Linux desktop/WebKit interaction, physical audio/MIDI device, DAW host,
+  wrapper validator, sanitizer re-run, packaging or release was performed in
+  this slice. Linux evidence is the identical-source native kernel/processor
+  regressions above.
+- No Harmony/Machine work, general worklet runtime, broad effect migration,
+  MIDI target, factory preset or package/version bump was added.

@@ -4,9 +4,9 @@
 #include <cmath>
 namespace aion::afx {
 namespace {
-constexpr std::string_view backendIds[] = {"none", stereoGainBackendId};
-constexpr std::string_view backendProcessors[] = {"", stereoGainProcessorName};
-constexpr std::uint32_t backendVersions[] = {0, stereoGainBackendVersion};
+constexpr std::string_view backendIds[] = {"none", stereoGainBackendId, stereoLowpassBackendId};
+constexpr std::string_view backendProcessors[] = {"", stereoGainProcessorName, stereoLowpassProcessorName};
+constexpr std::uint32_t backendVersions[] = {0, stereoGainBackendVersion, stereoLowpassBackendVersion};
 
 Resolution& report(Resolution& resolution, DescriptorStatus status, std::string detail) {
     resolution.status = status;
@@ -41,6 +41,25 @@ struct Domain {
 constexpr Domain stereoGainDomains[] = {
     {"gain", stereoGainMinimum, stereoGainMaximum, stereoGainStep},
     {"pan", stereoPanMinimum, stereoPanMaximum, stereoPanStep}};
+constexpr Domain stereoLowpassDomains[] = {
+    {"cutoff", stereoLowpassMinimumCutoff, stereoLowpassMaximumCutoff, stereoLowpassCutoffStep},
+    {"resonance", stereoLowpassMinimumResonance, stereoLowpassMaximumResonance,
+     stereoLowpassResonanceStep}};
+constexpr unsigned stereoGainParameterCount = 2;
+constexpr unsigned stereoLowpassParameterCount = 2;
+static_assert(stereoGainParameterCount == StereoGainKernel::parameterCount,
+              "gain descriptor count follows the kernel");
+static_assert(stereoLowpassParameterCount == StereoLowpassKernel::parameterCount,
+              "low-pass descriptor count follows the kernel");
+static_assert(stereoGainParameterCount <= parameterCapacity, "gain descriptors fit the fixed slots");
+static_assert(stereoLowpassParameterCount <= parameterCapacity, "low-pass descriptors fit the fixed slots");
+const Domain* domainsOf(Backend backend) noexcept {
+    switch (backend) {
+    case Backend::stereoGain: return stereoGainDomains;
+    case Backend::stereoLowpass: return stereoLowpassDomains;
+    default: return nullptr;
+    }
+}
 bool finite(float value) { return std::isfinite(value); }
 template <std::size_t N>
 bool validText(const std::array<char, N>& value, bool required) noexcept {
@@ -56,10 +75,12 @@ bool reservedIdentity(std::string_view text) noexcept {
     return false;
 }
 bool insideBackend(const AudioEffect& effect) noexcept {
-    if (effect.backend != Backend::stereoGain) return false;
-    if (effect.parameterCount != StereoGainKernel::parameterCount) return false;
-    for (unsigned i = 0; i < StereoGainKernel::parameterCount; ++i) {
-        const auto& domain = stereoGainDomains[i];
+    const unsigned count = backendParameterCount(effect.backend);
+    const Domain* domains = domainsOf(effect.backend);
+    if (!domains || count == 0) return false;
+    if (effect.parameterCount != count) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& domain = domains[i];
         const float low = effect.minimum[i], high = effect.maximum[i];
         if (!finite(low) || !finite(high)) return false;
         if (!(low < high)) return false;
@@ -88,8 +109,29 @@ std::uint32_t backendVersion(Backend backend) noexcept {
 std::string_view toString(Backend backend) noexcept { return backendId(backend); }
 bool backendFromId(std::string_view id, Backend& out) noexcept {
     if (id == stereoGainBackendId) { out = Backend::stereoGain; return true; }
+    if (id == stereoLowpassBackendId) { out = Backend::stereoLowpass; return true; }
     out = Backend::none;
     return false;
+}
+unsigned backendParameterCount(Backend backend) noexcept {
+    switch (backend) {
+    case Backend::stereoGain: return stereoGainParameterCount;
+    case Backend::stereoLowpass: return stereoLowpassParameterCount;
+    default: return 0;
+    }
+}
+std::string_view backendParameterName(Backend backend, unsigned index) noexcept {
+    const unsigned count = backendParameterCount(backend);
+    const Domain* domains = domainsOf(backend);
+    if (!domains || index >= count) return {};
+    return domains[index].name;
+}
+KernelKind kernelKind(Backend backend) noexcept {
+    switch (backend) {
+    case Backend::stereoGain: return KernelKind::stereoGain;
+    case Backend::stereoLowpass: return KernelKind::stereoLowpass;
+    default: return KernelKind::none;
+    }
 }
 std::string_view toString(DescriptorStatus status) noexcept {
     switch (status) {
@@ -152,23 +194,28 @@ Resolution resolveEffect(const EffectCandidate& candidate, char letter, bool ena
         return report(resolution, DescriptorStatus::unsupportedVersion,
                       "backend version " + std::to_string(effect.version) + " is not compiled in");
     // Exactly the backend's controls, in any source order, but no substitutes.
-    if (candidate.parameters.size() < StereoGainKernel::parameterCount)
+    const unsigned parameterCount = backendParameterCount(backend);
+    const Domain* domains = domainsOf(backend);
+    if (!domains || parameterCount == 0)
+        return report(resolution, DescriptorStatus::unknownBackend,
+                      "backend '" + std::string(backendId(backend)) + "' has no compiled control schema");
+    if (candidate.parameters.size() < parameterCount)
         return report(resolution, DescriptorStatus::missingParameter,
-                      "the backend needs " + std::to_string(StereoGainKernel::parameterCount) +
+                      "the backend needs " + std::to_string(parameterCount) +
                           " controls, the file declares " + std::to_string(candidate.parameters.size()));
-    if (candidate.parameters.size() > StereoGainKernel::parameterCount)
+    if (candidate.parameters.size() > parameterCount)
         return report(resolution, DescriptorStatus::unexpectedParameter,
-                      "the backend maps exactly " + std::to_string(StereoGainKernel::parameterCount) +
+                      "the backend maps exactly " + std::to_string(parameterCount) +
                           " controls, the file declares " + std::to_string(candidate.parameters.size()));
     for (const auto& parameter : candidate.parameters) {
         bool known = false;
-        for (const auto& domain : stereoGainDomains) known |= domain.name == parameter.name;
+        for (unsigned i = 0; i < parameterCount; ++i) known |= domains[i].name == parameter.name;
         if (!known)
             return report(resolution, DescriptorStatus::unexpectedParameter,
                           "control '" + parameter.name + "' has no native mapping");
     }
-    for (unsigned index = 0; index < StereoGainKernel::parameterCount; ++index) {
-        const auto& domain = stereoGainDomains[index];
+    for (unsigned index = 0; index < parameterCount; ++index) {
+        const auto& domain = domains[index];
         const auto* parameter = findParameter(candidate, domain.name);
         if (!parameter)
             return report(resolution, DescriptorStatus::missingParameter,
@@ -222,7 +269,7 @@ Resolution resolveEffect(const EffectCandidate& candidate, char letter, bool ena
         }
         for (auto& track : effect.tracks) track.values[index] = spec.defaultValue;
     }
-    effect.parameterCount = static_cast<std::uint8_t>(StereoGainKernel::parameterCount);
+    effect.parameterCount = static_cast<std::uint8_t>(parameterCount);
     if (!validEffectSpec(effect))
         return report(resolution, DescriptorStatus::ambiguousSchema,
                       "resolved descriptor is not a valid native effect");
@@ -232,6 +279,7 @@ Resolution resolveEffect(const EffectCandidate& candidate, char letter, bool ena
 BackendCatalog backendCatalog() {
     BackendCatalog catalog;
     catalog.entries.push_back({std::string(stereoGainBackendId), std::string(stereoGainProcessorName), true});
+    catalog.entries.push_back({std::string(stereoLowpassBackendId), std::string(stereoLowpassProcessorName), true});
     return catalog;
 }
 
@@ -254,10 +302,20 @@ bool validEffectSpec(const EffectSpec& effect) noexcept {
     if (effect.instance == 0) return false;
     if (!validText(effect.id, true) || !validText(effect.displayName, true) || !validText(effect.color, false)) return false;
     if (reservedIdentity(textOf(effect.id)) || reservedIdentity(textOf(effect.displayName))) return false;
+    const unsigned parameterCount = backendParameterCount(effect.backend);
+    const Domain* domains = domainsOf(effect.backend);
+    if (!domains || parameterCount == 0) return false;
+    if (effect.parameterCount != parameterCount) return false;
     for (unsigned i = 0; i < parameterCapacity; ++i) {
         const auto& parameter = effect.parameters[i];
+        if (i >= parameterCount) {
+            // Unused slots stay empty; a slot the backend does not map must not
+            // carry a substitute control.
+            if (textOf(parameter.name).size() != 0) return false;
+            continue;
+        }
         if (!validText(parameter.name, true) || !validText(parameter.label, false)) return false;
-        if (textOf(parameter.name) != stereoGainDomains[i].name) return false;
+        if (textOf(parameter.name) != domains[i].name) return false;
         if (!finite(parameter.defaultValue) || parameter.defaultValue < parameter.minimum ||
             parameter.defaultValue > parameter.maximum) return false;
         if (!finite(parameter.step) || !(parameter.step > 0) ||

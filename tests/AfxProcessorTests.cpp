@@ -46,6 +46,20 @@ std::string document(std::string_view name, std::string_view code, double gain, 
            number(gain) + ",\"min\":0,\"max\":2},{\"name\":\"pan\",\"defaultValue\":" + number(pan) +
            ",\"min\":-1,\"max\":1}]}";
 }
+std::string lowpassDocument(std::string_view name, std::string_view code, double cutoff, double cutoffMin,
+                            double cutoffMax, double resonance, double resonanceMin,
+                            double resonanceMax) {
+    const auto number = [](double value) {
+        char buffer[32]{};
+        std::snprintf(buffer, sizeof buffer, "%.6g", value);
+        return std::string(buffer);
+    };
+    return "{\"name\":\"" + std::string(name) + "\",\"code\":\"" + std::string(code) +
+           "\",\"nativeBackend\":\"aion.afx.stereo-lowpass.v1\",\"processorName\":\"AfxStereoLowpassProcessor\"" +
+           ",\"parameters\":[{\"name\":\"cutoff\",\"defaultValue\":" + number(cutoff) + ",\"min\":" +
+           number(cutoffMin) + ",\"max\":" + number(cutoffMax) + "},{\"name\":\"resonance\",\"defaultValue\":" +
+           number(resonance) + ",\"min\":" + number(resonanceMin) + ",\"max\":" + number(resonanceMax) + "}]}";
+}
 }
 // Message-owned float evidence must release the shared export slot even when
 // prepare invalidates the queued request. A later real WAV export must recover.
@@ -1654,6 +1668,142 @@ int main(int argc, char** argv) {
         check(static_cast<bool>(scopedCancel(serialJ, tokenJ, generationJ)["ok"]),
               "the exact rendered generation cancels the decision");
         for (int i = 0; i < fixtures.size(); ++i) check(fixtures[i].deleteFile(), "D2.5 fixture removed");
+    }
+    // D3: the second compiled backend through the same shared owner/state/CLI
+    // path. A file-defined low-pass is not a renamed gain slot: its canonical
+    // cutoff/resonance descriptors, backend identity and native values persist.
+    {
+        state = process();
+        const auto generationNow = [&] { return static_cast<int>(snapshot()["generation"]); };
+        auto sendNow = [&](juce::var value) {
+            auto copy = value;
+            auto* object = copy.getDynamicObject();
+            object->setProperty("generation", generationNow());
+            object->setProperty("expiresAt", static_cast<double>(juce::Time::currentTimeMillis() + 4000));
+            return p->request({copy});
+        };
+        const auto countBefore = static_cast<int>(state["afxCount"]);
+        auto importLowpass = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        importLowpass.getDynamicObject()->setProperty(
+            "document", juce::String(lowpassDocument("Lowpass", "X", 1200, 20, 12000, 0.8, 0.6, 2.0)));
+        importLowpass.getDynamicObject()->setProperty("letter", juce::String("X"));
+        const auto queued = sendNow(importLowpass);
+        check(queued["ok"] && queued["afxStatus"].toString() == "queued",
+              "low-pass import is queued through the shared operation");
+        settle([&] { return static_cast<int>(state["afxCount"]) == countBefore + 1; },
+               "low-pass import acknowledges");
+        const auto findEffect = [&](std::string_view id) {
+            if (!state["afx"].isArray()) return juce::var();
+            for (const auto& effect : *state["afx"].getArray())
+                if (effect["id"].toString().toStdString() == id) return effect;
+            return juce::var();
+        };
+        auto lowpass = findEffect("Lowpass");
+        check(!lowpass.isVoid() && lowpass["letter"].toString() == "X", "low-pass identity and letter committed");
+        check(lowpass["backend"].toString() == "aion.afx.stereo-lowpass.v1" &&
+                  lowpass["processor"].toString() == "AfxStereoLowpassProcessor",
+              "the low-pass backend identity is not reported as stereo gain");
+        check(lowpass["parameters"]["cutoff"]["min"].toString().getDoubleValue() == 20.0 &&
+                  lowpass["parameters"]["cutoff"]["max"].toString().getDoubleValue() == 12000.0 &&
+                  std::abs(lowpass["parameters"]["cutoff"]["default"].toString().getDoubleValue() - 1200.0) < 1e-9,
+              "low-pass cutoff descriptor round-trips");
+        check(std::abs(lowpass["parameters"]["resonance"]["min"].toString().getDoubleValue() - 0.6) < 1e-6 &&
+                  std::abs(lowpass["parameters"]["resonance"]["default"].toString().getDoubleValue() - 0.8) < 1e-6,
+              "low-pass resonance descriptor round-trips");
+        check(std::abs(lowpass["tracks"][0]["values"]["cutoff"].toString().getDoubleValue() - 1200.0) < 1e-6 &&
+                  std::abs(lowpass["tracks"][0]["values"]["resonance"].toString().getDoubleValue() - 0.8) < 1e-6,
+              "low-pass file defaults seed the native per-track state");
+        check(p->inspectAfxAudioThread().count == countBefore + 1,
+              "audio owner holds the prepared low-pass instance");
+        // Per-track value edit through the same `set` operation.
+        auto edit = juce::JSON::parse(R"({"operation":"afx","action":"set"})");
+        edit.getDynamicObject()->setProperty("id", juce::String("Lowpass"));
+        edit.getDynamicObject()->setProperty("track", 3);
+        edit.getDynamicObject()->setProperty("values", juce::JSON::parse(R"({"cutoff":2500,"resonance":1.4})"));
+        check(sendNow(edit)["ok"], "low-pass cutoff/resonance edit queued");
+        settle([&] {
+            return std::abs(findEffect("Lowpass")["tracks"][3]["values"]["cutoff"].toString().getDoubleValue() - 2500.0) < 1e-9;
+        }, "low-pass edit commits");
+        check(std::abs(static_cast<double>(p->inspectAfxAudioThread().effects[1].values[3][0]) - 2500.0f) < 1e-3f &&
+                  std::abs(static_cast<double>(p->inspectAfxAudioThread().effects[1].values[3][1]) - 1.4f) < 1e-5f,
+              "native low-pass kernel holds the accepted per-track values");
+        check(std::abs(findEffect("Lowpass")["tracks"][2]["values"]["cutoff"].toString().getDoubleValue() - 1200.0) < 1e-9,
+              "editing one track leaves another loop's cutoff untouched");
+        // Route the letter through the ordinary chain path.
+        check(sendNow(juce::JSON::parse(
+                  R"({"operation":"signalChain","action":"set","track":18,"order":"XQ"})"))["ok"],
+              "chain naming the low-pass letter admitted");
+        settle([&] { return state["tracks"][18]["signalChain"].toString() == "XQ"; },
+               "low-pass chain reaches the audio owner");
+        check(p->inspectAudioThread(18).track.signalChain.text() == "XQ", "audio chain routes the low-pass letter");
+        // Host state persists backend, processor, canonical control order and
+        // per-track values.
+        juce::MemoryBlock lowpassSaved;
+        p->getStateInformation(lowpassSaved);
+        const auto savedXml = p->getXmlFromBinary(lowpassSaved.getData(),
+                                                  static_cast<int>(lowpassSaved.getSize()));
+        check(savedXml != nullptr, "low-pass state serializes");
+        const auto* bank = savedXml->getChildByName("AfxRegistry");
+        const juce::XmlElement* savedLowpass = nullptr;
+        for (int i = 0; bank && i < bank->getNumChildElements(); ++i)
+            if (bank->getChildElement(i)->getStringAttribute("id") == "Lowpass")
+                savedLowpass = bank->getChildElement(i);
+        check(savedLowpass != nullptr, "low-pass effect persists in host state");
+        check(savedLowpass->getStringAttribute("backend") == "aion.afx.stereo-lowpass.v1" &&
+                  savedLowpass->getStringAttribute("processor") == "AfxStereoLowpassProcessor",
+              "saved low-pass state keeps the compiled backend identity");
+        check(savedLowpass->getChildElement(0)->getStringAttribute("name") == "cutoff" &&
+                  savedLowpass->getChildElement(1)->getStringAttribute("name") == "resonance",
+              "saved low-pass controls use canonical backend order");
+        // Reconfigure and restore: the exact prepared backend comes back.
+        p->prepareToPlay(48000, block);
+        state = process();
+        p->setStateInformation(lowpassSaved.getData(), static_cast<int>(lowpassSaved.getSize()));
+        settle([&] {
+            const auto restored = findEffect("Lowpass");
+            return !restored.isVoid() &&
+                   std::abs(restored["tracks"][3]["values"]["cutoff"].toString().getDoubleValue() - 2500.0) < 1e-6;
+        }, "low-pass state restores through a reconfigure");
+        check(p->inspectAfxAudioThread().count == countBefore + 1 &&
+                  std::abs(static_cast<double>(p->inspectAfxAudioThread().effects[1].values[3][0]) - 2500.0f) < 1e-3f,
+              "restored native low-pass holds its saved cutoff");
+        // Invalid schemas are refused without disturbing the committed effect.
+        const auto reference = findEffect("Lowpass");
+        for (const auto& bad : {lowpassDocument("Lowpass", "X", 1200, 20, 30000, 0.8, 0.6, 2.0),
+                                lowpassDocument("Lowpass", "X", 1200, 20, 12000, 0.8, 0.0, 2.0)}) {
+            auto replacement = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+            replacement.getDynamicObject()->setProperty("document", juce::String(bad));
+            replacement.getDynamicObject()->setProperty("letter", juce::String("X"));
+            const auto reply = sendNow(replacement);
+            check(!static_cast<bool>(reply["ok"]) && reply["afxStatus"].toString() == "unsupported",
+                  "an out-of-domain low-pass replacement is refused");
+            state = process();
+            check(static_cast<int>(state["afxCount"]) == countBefore + 1, "a refused low-pass replacement keeps the registry");
+            check(findEffect("Lowpass")["instance"].toString() == reference["instance"].toString(),
+                  "a refused low-pass replacement keeps its instance");
+        }
+        // Same-identity replacement bumps the instance and starts from the
+        // replacement's declared defaults, still as the same backend type.
+        const auto oldInstance = static_cast<int>(findEffect("Lowpass")["instance"]);
+        auto replacement = juce::JSON::parse(R"({"operation":"afx","action":"import"})");
+        replacement.getDynamicObject()->setProperty(
+            "document", juce::String(lowpassDocument("Lowpass", "X", 900, 20, 8000, 1.2, 0.5, 4.0)));
+        replacement.getDynamicObject()->setProperty("letter", juce::String("X"));
+        replacement.getDynamicObject()->setProperty("enabled", false);
+        check(sendNow(replacement)["ok"], "low-pass same-identity replacement queued");
+        settle([&] {
+            const auto current = findEffect("Lowpass");
+            return !current.isVoid() && static_cast<int>(current["instance"]) > oldInstance;
+        }, "low-pass replacement commits");
+        auto replaced = findEffect("Lowpass");
+        check(replaced["backend"].toString() == "aion.afx.stereo-lowpass.v1" &&
+                  replaced["letter"].toString() == "X",
+              "replacement keeps backend and stable letter");
+        check(std::abs(replaced["tracks"][0]["values"]["cutoff"].toString().getDoubleValue() - 900.0) < 1e-6 &&
+                  std::abs(replaced["tracks"][0]["values"]["resonance"].toString().getDoubleValue() - 1.2) < 1e-6 &&
+                  !static_cast<bool>(replaced["tracks"][0]["enabled"]),
+              "replacement starts from its declared disabled defaults");
+        check(static_cast<int>(state["afxCount"]) == countBefore + 1, "replacement does not add a second slot");
     }
     for (unsigned n = 0; n < 8; ++n) (void)snapshot();
     const auto liveBefore = liveAllocations.load();

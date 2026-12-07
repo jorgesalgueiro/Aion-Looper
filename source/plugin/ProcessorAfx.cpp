@@ -84,10 +84,11 @@ bool afxExactProperties(const juce::ValueTree& tree, std::initializer_list<const
 }
 // A control descriptor as persisted: the resolved schema, its provenance and,
 // for version-1 state only, the single legacy accepted value. Reading requires
-// the exact canonical order (gain, pan) so the audio mapping never depends on
-// object iteration order. Version 2 stores values per track in `Tracks`.
-bool afxReadParameter(const juce::ValueTree& tree, unsigned index, aion::afx::ParameterSpec& spec,
-                      float* value, bool expectValue) {
+// the exact canonical order of the effect's backend so the audio mapping never
+// depends on object iteration order. Version 2 stores values per track in
+// `Tracks`.
+bool afxReadParameter(const juce::ValueTree& tree, aion::afx::Backend backend, unsigned index,
+                      aion::afx::ParameterSpec& spec, float* value, bool expectValue) {
     if (!tree.hasType("Parameter")) return false;
     if (expectValue) {
         if (!afxExactProperties(tree, {"name", "label", "min", "max", "default", "step", "value", "fromFile", "stepFromFile"}))
@@ -96,9 +97,10 @@ bool afxReadParameter(const juce::ValueTree& tree, unsigned index, aion::afx::Pa
         if (!afxExactProperties(tree, {"name", "label", "min", "max", "default", "step", "fromFile", "stepFromFile"}))
             return false;
     }
-    const auto expected = index == 0 ? "gain" : "pan";
+    const auto expected = aion::afx::backendParameterName(backend, index);
+    if (expected.empty()) return false;
     const auto name = tree.getProperty("name").toString();
-    if (name != expected) return false;
+    if (name != juce::String::fromUTF8(expected.data(), static_cast<int>(expected.size()))) return false;
     const auto label = tree.getProperty("label").toString();
     if (label.getNumBytesAsUTF8() > static_cast<int>(aion::afx::labelBytes)) return false;
     double minimum = 0, maximum = 0, defaultValue = 0, step = 0;
@@ -1145,11 +1147,11 @@ bool AionProcessor::readAfx(const juce::ValueTree& state, AfxRestored& restored)
         spec.backend = backend;
         spec.version = static_cast<std::uint32_t>(version);
         spec.instance = static_cast<std::uint32_t>(instance);
-        spec.parameterCount = static_cast<std::uint8_t>(aion::afx::StereoGainKernel::parameterCount);
+        spec.parameterCount = static_cast<std::uint8_t>(aion::afx::backendParameterCount(backend));
         if (perTrack) {
             if (child.getNumChildren() != static_cast<int>(spec.parameterCount) + 1) return false;
             for (unsigned p = 0; p < spec.parameterCount; ++p)
-                if (!afxReadParameter(child.getChild(static_cast<int>(p)), p, spec.parameters[p], nullptr, false))
+                if (!afxReadParameter(child.getChild(static_cast<int>(p)), backend, p, spec.parameters[p], nullptr, false))
                     return false;
             const auto tracks = child.getChild(static_cast<int>(spec.parameterCount));
             if (!tracks.hasType("Tracks") || tracks.getNumProperties() != 0) return false;
@@ -1179,7 +1181,7 @@ bool AionProcessor::readAfx(const juce::ValueTree& state, AfxRestored& restored)
             if (child.getNumChildren() != static_cast<int>(spec.parameterCount)) return false;
             std::array<float, aion::afx::parameterCapacity> values{};
             for (unsigned p = 0; p < spec.parameterCount; ++p)
-                if (!afxReadParameter(child.getChild(static_cast<int>(p)), p, spec.parameters[p], &values[p], true))
+                if (!afxReadParameter(child.getChild(static_cast<int>(p)), backend, p, spec.parameters[p], &values[p], true))
                     return false;
             const bool enabled = enabledText == "1";
             for (auto& track : spec.tracks) {
