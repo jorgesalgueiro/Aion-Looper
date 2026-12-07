@@ -118,6 +118,8 @@ function manualRecipe(record) {
         assert.fail(label);
     };
     const rect = async selector => {
+        await untilDom(async () => await evaluate(`!!document.querySelector(${JSON.stringify(selector)})`),
+            'rendered control ready: ' + selector, 10000);
         await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center',inline:'center',behavior:'instant'});})()`);
         await wait(120);
         return evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,left:r.x,top:r.y,width:r.width,height:r.height,disabled:!!e.disabled,checked:!!e.checked,value:e.value,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
@@ -1434,7 +1436,14 @@ function manualRecipe(record) {
         await click(`#loop-action-${track}`);
         await untilSnapshot(s => s.tracks[track].state === 'playing' && s.outputPeak > 0.00005,
             'bridge-stop playback', 20000);
-        const terminalBefore = (await snapshot()).fullPresetTerminal?.request ?? 0;
+        const beforeBank = await snapshot();
+        const terminalBefore = beforeBank.fullPresetTerminal?.request ?? 0;
+        for (const name of ['bank-paused', 'pause-after-bank-armed']) {
+            try { fs.unlinkSync(path.join(runDir, name)); } catch {}
+        }
+        fs.writeFileSync(path.join(runDir, 'pause-after-bank'), String(track));
+        for (let n=0;n<300&&!fs.existsSync(path.join(runDir,'pause-after-bank-armed'));++n) await wait(10);
+        assert(fs.existsSync(path.join(runDir,'pause-after-bank-armed')), 'bank pause armed before admission');
         if (mode === 'gui') await choosePreset(track, 'Style: Dub');
         else {
             const apply = cliOutcome('fullpreset', String(track + 1), 'apply', '--name', 'Style: Dub');
@@ -1444,10 +1453,12 @@ function manualRecipe(record) {
             s.fullPresetTerminal.request > terminalBefore && s.fullPresetTerminal.target === track &&
             s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady,
             'bridge-stop preset adoption', 30000);
-        fs.writeFileSync(path.join(runDir, 'pause-audio'), '1', 'utf8');
-        for (let n = 0; n < 300 && !fs.existsSync(path.join(runDir, 'audio-paused')); ++n) await wait(10);
+        for (let n = 0; n < 300 && (!fs.existsSync(path.join(runDir, 'audio-paused')) || !fs.existsSync(path.join(runDir,'bank-paused'))); ++n) await wait(10);
         assert(fs.existsSync(path.join(runDir, 'audio-paused')), 'bridge-stop audio pause acknowledged');
         const paused = await snapshot();
+        const [bankRequest, bankFrame] = fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number);
+        assert(Number.isSafeInteger(bankRequest) && bankRequest > 0,'audio callback observed a new bank owner');
+        assert.equal(paused.frame,bankFrame,'no later callback ran after bank adoption pause');
         const stop = await rpc({ operation: 'loop', action: 'stop', track,
             generation: paused.generation, expiresAt: Date.now() + 3000 });
         assert(stop.ok, 'bridge-stop STOP admitted: ' + JSON.stringify(stop));
@@ -1471,7 +1482,7 @@ function manualRecipe(record) {
         try { fs.unlinkSync(path.join(runDir, 'pause-audio')); } catch {}
         fs.writeFileSync(path.join(runDir, 'resume-audio'), '1', 'utf8');
         for (let n = 0; n < 300 && fs.existsSync(path.join(runDir, 'audio-paused')); ++n) await wait(10);
-        stage('D2b6.1 bridge-stop ' + mode + ' track=' + track + ' latePeak=' + latePeak + ' frames=' + data.meta.frames);
+        stage('D2b6.1 bridge-stop ' + mode + ' track=' + track + ' latePeak=' + latePeak + ' frames=' + data.meta.frames + ' pausedBank=' + bankRequest + ' frame=' + bankFrame);
     };
     await bridgeStop(0, 'gui');
     await bridgeStop(19, 'cli');

@@ -31,12 +31,13 @@ int main(){bool failed=false;for(unsigned block:{64u,128u})for(bool compressor:{
  request.effects.chains[0]=normalizedSignalChain(compressor?"QC":"Q");request.effects.compressors[0]={compressorPresetValues(0),compressor,0};
  require(f.e->enqueueArpBank(request),"bank admitted");ArpBankResult result{};bool ready=false;
  for(unsigned n=0;n<5000&&!ready;++n){f.pump();ready=f.e->popArpBank(result);}require(ready&&result.status==ArpPreparationStatus::ready,"own ready bank receipt");
+ const std::array<float,2> stoppedFrom{f.l[block-1],f.r[block-1]};
  require(f.e->enqueueLoop({panic?LoopAction::stopAll:LoopAction::stop,0,92,f.e->generation()}),"STOP admitted");
- double latePeak=0;unsigned nonzero=0,lastNonzero=0;
- for(unsigned n=0;n<2048;n+=block){f.pump();for(unsigned j=0;j<block;++j){require(std::isfinite(f.l[j])&&std::isfinite(f.r[j]),"finite stopped output");if(n+j>=240){const double peak=std::max(std::abs(double(f.l[j])),std::abs(double(f.r[j])));latePeak=std::max(latePeak,peak);if(peak>1e-8){++nonzero;lastNonzero=n+j;}}}}
- std::cout<<"bank-stop block="<<block<<" compressor="<<compressor<<" stopAll="<<panic<<" peakAfter240="<<latePeak<<" nonzeroAfter240="<<nonzero<<" lastNonzero="<<lastNonzero<<'\n';
- if(latePeak>1e-8)failed=true;
+ double latePeak=0,tailError=0;unsigned nonzero=0,lastNonzero=0;
+ for(unsigned n=0;n<2048;n+=block){f.pump();for(unsigned j=0;j<block;++j){require(std::isfinite(f.l[j])&&std::isfinite(f.r[j]),"finite stopped output");if(n+j<240){const float gain=float(239-(n+j))/240.f;tailError=std::max({tailError,std::abs(double(f.l[j])-stoppedFrom[0]*gain),std::abs(double(f.r[j])-stoppedFrom[1]*gain)});}if(n+j>=240){const double peak=std::max(std::abs(double(f.l[j])),std::abs(double(f.r[j])));latePeak=std::max(latePeak,peak);if(peak>1e-8){++nonzero;lastNonzero=n+j;}}}}
+ std::cout<<"bank-stop block="<<block<<" compressor="<<compressor<<" stopAll="<<panic<<" audibleTailError="<<tailError<<" peakAfter240="<<latePeak<<" nonzeroAfter240="<<nonzero<<" lastNonzero="<<lastNonzero<<'\n';
+ if(latePeak>1e-8||tailError>1e-6)failed=true;
 }
- if(failed)std::cerr<<"FAIL bank bridge remains audible after STOP's 240-sample tail\n";
+ if(failed)std::cerr<<"FAIL bank STOP must fade the audible output and be silent after 240 samples\n";
  return failed?2:0;
 }

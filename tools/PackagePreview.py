@@ -34,6 +34,7 @@ def main():
              "README.md": (root / "README.md").read_bytes(),
              f"source/Aion-Looper-{commit[:12]}-source.zip": git("archive", "--format=zip", "HEAD"),
              "tools/aion.py": (root / "tools/aion.py").read_bytes()}
+    files["examples/stereo-lowpass.afx"] = (root / "resources/native/stereo-lowpass.afx").read_bytes()
     for doc in ("BUILDING", "PARITY", "VALIDATION", "LICENSING", "CLI", "AFX_IMPORT",
                 "DEVELOPMENT_WORKFLOW", "MIGRATION_CURRENT", "REFERENCE_AUDIT",
                 "FULL_PRESETS", "COMPRESSOR_MIGRATION"):
@@ -57,9 +58,10 @@ def main():
         "Windows requires Evergreen WebView2 and the VC++ 2015-2022 x64 runtime.\n"
         "Linux requires the system libraries listed by ldd, including GTK3, WebKitGTK 4.1 and ALSA.\n"
         "Start with MASTER at zero. Python 3.8+ is needed only for tools/aion.py.\n"
-        "AFX stereo gain/pan supports file import, generated per-track controls and native scheduling\n"
+        "AFX stereo gain/pan and low-pass support file import, generated controls and native scheduling\n"
         "through the shared GUI/CLI request path. Arbitrary legacy worklets are not supported.\n"
-        "Includes factory full-preset controls and smoother live compressor startup.\n"
+        "Includes factory full-preset controls, Style: Dub validation and smooth bank STOP tails.\n"
+        "The low-pass example in examples/ uses the compiled native backend; legacy worklets stay unsupported.\n"
         "The three Machine presets remain unavailable; Harmony remains deferred.\n"
         "Musical quality takes priority over exact Ascii-Looper PCM fidelity.\n"
         "Includes the WebView reply/DOM responsiveness and snapshot allocation fixes.\n"

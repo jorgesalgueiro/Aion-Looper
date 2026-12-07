@@ -700,7 +700,7 @@ function readCapture() {
         stage(label + ' low-pass oracle max=' + maximum + ' dry=' + dry + ' offset=' + best);
         return { offset: best, rendered, maximum };
     };
-    const lpFitPrefix = (label, data, clip, initial) => {
+    const lpFitWindow = (label, data, clip, initial) => {
         const rendered = lpRender(clip, initial, [], clip.length);
         const frames = data.meta.frames;
         let best = null, bestScore = Infinity;
@@ -717,13 +717,13 @@ function readCapture() {
         }
         assert(best !== null && bestScore <= 1e-6, label + ': low-pass source alignment: ' + bestScore);
         let maximum = 0;
-        for (let n = 0; n < Math.min(frames, 512); ++n) {
+        for (let n = 0; n < frames; ++n) {
             const expected = f32(outputScale * rendered[best + n]);
             maximum = Math.max(maximum, Math.abs(data.samples[n * 2] - expected),
                 Math.abs(data.samples[n * 2 + 1] - expected));
         }
-        assert(maximum <= 1e-6, label + ' low-pass prefix matches the independent SVF oracle: ' + maximum);
-        stage(label + ' low-pass offset=' + best + ' prefix max=' + maximum);
+        assert(maximum <= 1e-6, label + ' complete low-pass window matches the independent SVF oracle: ' + maximum);
+        stage(label + ' low-pass offset=' + best + ' full-window max=' + maximum + ' frames=' + frames);
         return { offset: best, rendered };
     };
     // Window A: enable then gain through the generated controls, a rapid slider
@@ -1417,7 +1417,7 @@ function readCapture() {
     await startCapture('LE0');
     await wait(220);
     const largeBase = await stopCapture('LE0');
-    const largeBaseFit = lpFitPrefix('LE0', largeBase, clip0, largeInitial);
+    const largeBaseFit = lpFitWindow('LE0', largeBase, clip0, largeInitial);
     const largePlayStart = largeBase.meta.startFrame - largeBaseFit.offset;
     stage('LE base playStart=' + largePlayStart + ' cutoff=' + largeInitial.cutoff);
     await startCapture('LE');
@@ -1517,7 +1517,7 @@ function readCapture() {
     await startCapture('LR');
     await wait(300);
     const reloadLowpassData = await stopCapture('LR');
-    lpFitPrefix('LR', reloadLowpassData, clip0, { cutoff: 8000, resonance: 0.707 });
+    lpFitWindow('LR', reloadLowpassData, clip0, { cutoff: 8000, resonance: 0.707 });
     unchangedIdentity(await snapshot(), [0]);
 
     // 15b. Refusal while the low-pass is wet: malformed input changes no
@@ -1532,6 +1532,10 @@ function readCapture() {
     await wait(120);
     const refusalLowpassData = await stopCapture('LRF');
     const afterRefusalLowpass = await snapshot();
+    assert(Number.isSafeInteger(refusedLowpass.frame) &&
+        refusedLowpass.frame >= refusalLowpassData.meta.startFrame &&
+        refusedLowpass.frame < refusalLowpassData.meta.startFrame + refusalLowpassData.meta.frames,
+        'the complete refusal capture spans its own native refusal snapshot');
     assert.equal(afterRefusalLowpass.afxCount, beforeRefusalLowpass.afxCount,
         'low-pass refusal adds no registry slot');
     assert.equal(lpfx(afterRefusalLowpass).instance, beforeRefusalLowpass.afx.find(e => e.id === 'ConnectedLowpass').instance,
@@ -1540,7 +1544,7 @@ function readCapture() {
         'low-pass refusal keeps complete per-track state');
     assert.equal(afterRefusalLowpass.tracks[0].signalChain, beforeRefusalLowpass.tracks[0].signalChain,
         'low-pass refusal keeps the route');
-    lpFitPrefix('LRF', refusalLowpassData, clip0, { cutoff: 8000, resonance: 0.707 });
+    lpFitWindow('LRF', refusalLowpassData, clip0, { cutoff: 8000, resonance: 0.707 });
     unchangedIdentity(await snapshot(), [0]);
 
     // 15c. Low-pass same-identity replacement: instance bumps, letter/route

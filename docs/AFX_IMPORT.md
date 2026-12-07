@@ -1907,3 +1907,60 @@ it. Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, OS chooser
 buttons, sanitizers, packaging and release remain unverified. No new backend,
 Harmony/Machine work, factory preset, MIDI feature, wrapper, profiling campaign
 or release was added.
+
+
+## Codex independent D3.1 audit - 7 December 2026: software repair accepted
+
+Audited repair `6894e00` and handoff `1a00073`. No additional product DSP defect
+was reproduced in this audit. Acceptance covers the documented software, native
+ownership and connected behavior; it does not certify listening/device quality.
+
+The retained standalone automation test is independently sensitive: compiled
+against the old `2d577f3` header in an isolated include tree, it exits 1 with
+15.8186 alternating and 11.9937 single-downward peaks. The same test body against
+the repaired header exits 0: 0.129962 / 0.129961 peaks, without relaxed thresholds
+or narrowed ranges. Windows and native Linux reproduce the repaired figures.
+See `build/codex-d31-{oldAutomation,automation,linux-automation}.log`.
+
+The retained production Engine probe now exits 0 at 64/128: all 25 scheduled
+edits receive ready receipts, peaks 0.452636 / 0.460581, zero clipped frames and
+zero callback heap (`build/codex-d31-engine.log`). An independent 50-case sweep
+uses random log-frequency cutoff targets, ordinary/high and changing Q, unequal
+stereo followed by silence, five rates 8k/44.1k/48k/96k/384k and hold intervals
+1/17/127/479/1920 samples. All cases remain finite within their documented
+headroom bounds; worst peak 0.534464 (`build/codex-d31-stress.log`). This finite
+sweep is evidence, not a proof over all possible automation or listening quality.
+
+The connected fixture had an acceptance gap: `lpFitPrefix` aligned a complete
+capture but validated only its first 512 samples. It now checks every sample of
+the base, post-reload and refusal captures, retaining the 1e-6 threshold and
+one-clip-pass bounds. The refusal capture must also span its own native refusal
+snapshot frame. A helper-level fault injection proves sensitivity: the old
+helper accepts corruption at frame 2047, whereas the new helper rejects it;
+both accept the clean fixture (`build/codex-d31-window-sensitivity.cjs`). No
+product source changed for this coverage repair.
+
+Independent actual WebView2 GUI/external CLI connected 64/128 runs pass with
+these strengthened checks (`build/codex-d31-connected.log`). Large cutoff edit
+pair peak is 0.148479 at both sizes, clipped frames 0, independent SVF error 0
+and stale/no-edit differences 0.173906 / 0.159552. Complete post-reload captures
+(15,872 / 15,488 frames) and complete refusal captures (31,296 / 27,776 frames)
+match at zero maximum error. Low-pass replacement is exact disabled bypass,
+rejecting old wet output by 0.012134; identity/history and final float PCM checks
+remain. Existing gain contracts/negative controls and truncation checks remain.
+
+Independent Windows native/schema/processor selection passes 6/6 (131.63 s).
+Native Linux kernel/definition/schema passes 4/4 (65.19 s), plus production
+processor/CLI 64/128. Eleven relevant native source/test/tool/example inputs
+match after newline normalization. Logs: `build/codex-d31-windows-tests.log`,
+`build/codex-d31-linux-{tests,processor}.log`. The source-only Linux snapshot was
+not reset, and Windows-only UI fixture edits were not described as Linux GUI
+coverage. Standalone smoke remains DeepSeek-reported evidence for this slice.
+
+No listening, physical-device, Linux desktop/WebKit, wrapper, OS chooser-button,
+sanitizer, packaging, commit, push or release was performed by this audit.
+High-Q resonance may legitimately exceed ordinary-Q levels; that remains distinct
+from the repaired huge non-resonant transition burst. Earlier failures and the
+RBJ model remain historical diagnostics. The next focused assignment returns to
+FULL PRESET connected acceptance with the supported Style: Dub preset; see
+`deepchat.txt`.

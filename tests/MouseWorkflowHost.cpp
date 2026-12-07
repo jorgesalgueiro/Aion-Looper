@@ -34,7 +34,7 @@ public:
             choices.push_back({exportDirectory,filename,std::move(done)});
         };
         (void)pcmDirectory.getChildFile("early-source-start").deleteFile();
-        for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused"})(void)pcmDirectory.getChildFile(name).deleteFile();
+        for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused","pause-after-bank","pause-after-bank-armed","bank-paused"})(void)pcmDirectory.getChildFile(name).deleteFile();
         (void)pcmDirectory.getChildFile("input-channels").deleteFile();(void)pcmDirectory.getChildFile("input-channels-ack").deleteFile();
         (void)pcmDirectory.getChildFile("input-pulse").deleteFile();
         // Connected imported-effect acceptance: the rendered output of the real
@@ -119,6 +119,19 @@ public:
                 outputCapture.append(buffer.getReadPointer(0),buffer.getReadPointer(1),
                                      static_cast<std::size_t>(blockSize),renderedClock.beginFrame,renderedClock.generation,
                                      renderedClock.serial);
+                const int bankTrack=bankPauseTrack.load(std::memory_order_acquire);
+                if(bankTrack>=0){
+                    const auto inspected=processor->inspectAudioThread(static_cast<unsigned>(bankTrack));
+                    if(!bankPauseArmed.load(std::memory_order_acquire)){
+                        bankPauseBaseline.store(inspected.track.arpRequest,std::memory_order_relaxed);
+                        bankPauseArmed.store(true,std::memory_order_release);
+                    }else if(inspected.track.arpRequest!=bankPauseBaseline.load(std::memory_order_relaxed)){
+                        bankPauseFrame.store(inspected.frame,std::memory_order_relaxed);
+                        bankPauseRequest.store(inspected.track.arpRequest,std::memory_order_release);
+                        bankPauseTrack.store(-1,std::memory_order_release);
+                        audioPauseRequested.store(true,std::memory_order_release);
+                    }
+                }
                 if(pauseAfterFinalizing.load(std::memory_order_acquire)&&processor->inspectAudioThread().track.state==aion::LoopState::finalizing){
                     pauseAfterFinalizing.store(false,std::memory_order_release);audioPauseRequested.store(true,std::memory_order_release);
                 }
@@ -210,6 +223,19 @@ private:
         if(audioPaused.load(std::memory_order_acquire))(void)pausedAck.replaceWithText("1");else (void)pausedAck.deleteFile();
         const auto armPause=pcmDirectory.getChildFile("pause-after-finalizing");
         if(armPause.existsAsFile()){(void)armPause.deleteFile();(void)pcmDirectory.getChildFile("audio-paused").deleteFile();pauseAfterFinalizing.store(true,std::memory_order_release);}
+        const auto armBank=pcmDirectory.getChildFile("pause-after-bank");
+        if(armBank.existsAsFile()){
+            const auto words=juce::StringArray::fromTokens(armBank.loadFileAsString()," ","");
+            (void)armBank.deleteFile();
+            if(words.size()==1){const int track=words[0].getIntValue();
+                if(track>=0&&track<20){bankPauseRequest.store(0,std::memory_order_release);
+                    bankPauseArmed.store(false,std::memory_order_release);
+                    bankPauseTrack.store(track,std::memory_order_release);}}
+        }
+        if(bankPauseArmed.load(std::memory_order_acquire))
+            (void)pcmDirectory.getChildFile("pause-after-bank-armed").replaceWithText("1");
+        if(audioPaused.load(std::memory_order_acquire)&&bankPauseRequest.load(std::memory_order_acquire))
+            (void)pcmDirectory.getChildFile("bank-paused").replaceWithText(juce::String(bankPauseRequest.load())+" "+juce::String(static_cast<juce::int64>(bankPauseFrame.load())));
         const auto armPulse=pcmDirectory.getChildFile("input-pulse");
         if(armPulse.existsAsFile()){(void)armPulse.deleteFile();pulseMode.store(true,std::memory_order_release);pulseDelay.store(24576,std::memory_order_release);pulseRemaining.store(0,std::memory_order_release);}
         const auto resume=pcmDirectory.getChildFile("resume-audio");
@@ -415,6 +441,10 @@ private:
     };
     int blockSize = 64;
     bool afxDecisionMode = false;
+    std::atomic<bool> bankPauseArmed{false};
+    std::atomic<int> bankPauseTrack{-1};
+    std::atomic<std::uint32_t> bankPauseBaseline{0},bankPauseRequest{0};
+    std::atomic<std::uint64_t> bankPauseFrame{0};
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
     // Test-only one-shot pulse input for delay/repeat observation. The marker is
     // armed on the message thread; the audio callback only decrements fixed state.

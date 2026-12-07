@@ -1087,6 +1087,9 @@ void bankStopContract(unsigned block) {
     const auto run = [&](double rate, int stopKind, unsigned progressBlocks, bool compressor) {
         EngineRig f(rate, static_cast<unsigned>(block));
         f.recordAndPlay();
+        // Keep the master/volume startup ramp out of the per-track tail oracle,
+        // including rates where the short recorded clip is less than 20 ms.
+        for (unsigned n=0;n<static_cast<unsigned>(rate * 0.03);n+=block) f.pump();
         ArpBankRequest request{};
         request.generation = f.engine->generation();
         request.requestId = 91;
@@ -1114,10 +1117,13 @@ void bankStopContract(unsigned block) {
         }
         check(ready && result.status == ArpPreparationStatus::ready, "bank bridge has its own ready receipt");
         for (unsigned n = 0; n < progressBlocks; ++n) f.pump();
+        const bool bridgeActive = progressBlocks * block + block <
+            4u * std::min<unsigned>(static_cast<unsigned>(rate * 0.005), 1920u);
+        const std::array<float, 2> audibleFrom{f.left[block - 1], f.right[block - 1]};
         check(f.engine->enqueueLoop({stopKind ? LoopAction::stopAll : LoopAction::stop, 0, 92,
                                      f.engine->generation()}),
               "bank-stop command admitted");
-        const auto tail = std::min<unsigned>(static_cast<unsigned>(std::round(rate * 0.005)), 1920u);
+        const auto tail = std::min<unsigned>(static_cast<unsigned>(rate * 0.005), 1920u);
         unsigned total = 0, nonzero = 0, lastNonzero = 0;
         double latePeak = 0;
         while (total < tail + 4 * static_cast<unsigned>(block)) {
@@ -1125,6 +1131,16 @@ void bankStopContract(unsigned block) {
             for (unsigned j = 0; j < static_cast<unsigned>(block); ++j, ++total) {
                 check(std::isfinite(f.left[j]) && std::isfinite(f.right[j]),
                       "bank-stop output stays finite");
+                if (bridgeActive && total < tail) {
+                    const float gain = float(tail - total - 1) / float(tail);
+                    check(std::abs(f.left[j] - audibleFrom[0] * gain) <= 1e-6f &&
+                          std::abs(f.right[j] - audibleFrom[1] * gain) <= 1e-6f,
+                          "STOP fades the actual bank-bridge output on both channels rate=" + std::to_string(rate) +
+                          " block=" + std::to_string(block) + " progress=" + std::to_string(progressBlocks) +
+                          " all=" + std::to_string(stopKind) + " C=" + std::to_string(compressor) +
+                          " sample=" + std::to_string(total) + " actual=" + std::to_string(f.left[j]) +
+                          " expected=" + std::to_string(audibleFrom[0] * gain));
+                }
                 if (total >= tail) {
                     const double peak = std::max(std::abs(double(f.left[j])), std::abs(double(f.right[j])));
                     latePeak = std::max(latePeak, peak);

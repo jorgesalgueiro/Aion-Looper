@@ -424,7 +424,7 @@ bool LoopBank::restore(Track& track,std::uint32_t id,bool redo) noexcept {
 }
 void LoopBank::startStoppedOutputTail(Track& track) noexcept {
     const auto& comp=(*compressors)[static_cast<unsigned>(&track-tracks.data())];
-    if(!comp.filter.transitioning()&&!comp.removal)return;
+    if(!comp.filter.transitioning()&&!comp.removal&&!track.presetFadeRemaining)return;
     track.stoppedOutputFrom=track.lastOutput;
     track.stoppedOutputLength=track.stoppedOutputRemaining=fadeLength;
 }
@@ -432,8 +432,10 @@ void LoopBank::stop(Track& track) noexcept {
     // STOP/STOP ALL owns the end of the live bank bridge. The 20 ms bridge is
     // longer than the established 5 ms stop tail, so a stale held output must be
     // retired here instead of being applied after STOP's own fade.
-    track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
+    // Pin the actual audible bridge output before retiring the bridge. The
+    // raw source tail may have a different phase, gain or effect history.
     startStoppedOutputTail(track);
+    track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
     clearRetained(track);
     // STOP keeps its intentional output tail, but a later live enable must not
     // prime from obsolete pre-stop input, and any live transition is cancelled.
@@ -457,6 +459,7 @@ void LoopBank::cutQueuedSource(Track& track) noexcept {
     stop(track);
     // AudioGraph.cleanup disconnects its nodes immediately, without STOP's tail.
     track.last=track.tail=track.blendFrom={};track.tailRemaining=track.blendRemaining=0;
+    track.stoppedOutputRemaining=track.stoppedOutputLength=0;track.stoppedOutputFrom={};
 }
 void LoopBank::cancelArmed(Track& track) noexcept {
     // Original stopRecording cancels the take, not its configured effects.

@@ -4111,3 +4111,37 @@ buttons, sanitizers, packaging and release remain unverified. The connected
 capture is 48 kHz; the 192/384 kHz fade policy is native arithmetic plus the
 six-rate STOP matrix, not a high-rate GUI run. No second preset/backend, MIDI
 feature, Harmony/Machine research or profiling campaign was added.
+
+
+## Codex D2b6.1 release audit and audible-tail repair - 7 December 2026
+
+Audited `8b644a0` / repair `d997090` and queued-source follow-up `b339979`.
+The retained late-silence regression is repaired, but STOP retired the bank
+bridge before capturing its audible output. With no active compressor glide,
+the existing tail helper then used the raw source rather than the held
+post-effect output. The stronger retained eight-case test reproduces audible-tail
+errors up to 1.2005 at 48 kHz, even though its late samples were zero
+(`build/codex-d2b61-tail-before.log`).
+
+The helper now also recognizes an active bank bridge; STOP captures its actual
+last output before retiring the bridge. DEL already captures before retirement.
+Immediate queued-source cleanup explicitly clears this optional output tail so
+it cannot survive an immediate graph disconnection. The same retained test now
+has zero per-sample audible-tail error and zero late output at 64/128
+(`build/codex-d2b61-tail-after.log`). The normal native matrix now checks the
+whole tail on both channels as well as late silence. Its oracle uses the
+existing integer-truncated stop length (220 frames at 44.1 kHz), with master
+startup settled so master automation cannot be confused with track fading.
+
+The previous live bridge-stop fixture paused only after a browser-observed
+terminal, which did not prove STOP occurred during the 20 ms bridge. A test-host
+hook now arms before admission, observes the target's changed bank request on
+the audio thread and pauses after that callback. The test verifies the frozen
+native frame before queuing STOP. No product RPC or audio device path is added;
+callback work is bounded and marker files are handled off audio. Earlier failed
+UI and assertion evidence remains under `build/codex-d2b61-*`.
+
+The previously pending Codex AFX full-window comparison and refusal-frame checks
+are included in this checkpoint. The package now includes the public native
+low-pass `.afx` example. Musical listening and device coverage remain separate;
+final clean-build and publication evidence is recorded in the handoff successor.
