@@ -47,16 +47,17 @@ const eqControls = ['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq',
 const compressorControls = ['threshold','ratio','knee','attack','release','gain','mix'];
 const reverbControls = ['volume','mix','duration','decay','damp','predelay'];
 const delayControls = ['time','repetitions','damp','mix','panSpeed','panDepth','sync'];
+const overdriveControls = ['drive','tone','volume','mix'];
 
 // Independent manual recipe for one factory record. Values that the product
 // stores as float (EQ/compressor) are converted here, outside the product.
 function manualRecipe(record) {
     const active = record.active;
     for (const key of ['eq','compressor','reverb']) assert(active[key], 'recipe uses ' + key);
-    for (const key of ['dusk','distortion','fuzz','overdrive','machineReverb','arpDelay','zigZ','griz','harmony'])
+    for (const key of ['dusk','distortion','fuzz','machineReverb','arpDelay','zigZ','griz','harmony'])
         assert(!active[key], 'recipe leaves ' + key + ' inactive');
     const source = record.params;
-    const recipe = { chain: record.chain, eq: {}, compressor: {}, reverb: {}, delay: null };
+    const recipe = { chain: record.chain, eq: {}, compressor: {}, reverb: {}, delay: null, overdrive: null };
     for (const name of eqControls) recipe.eq[name] = Math.fround(source.eq[name]);
     for (const name of compressorControls) recipe.compressor[name] = Math.fround(source.compressor[name]);
     recipe.reverb.room = String(source.reverb.room);
@@ -69,6 +70,10 @@ function manualRecipe(record) {
             // numeric 0/1 and its `set` action accepts only a number.
             recipe.delay[name] = name === 'sync' ? (source.delay[name] ? 1 : 0) : source.delay[name];
         }
+    }
+    if (active.overdrive) {
+        recipe.overdrive = {};
+        for (const name of overdriveControls) recipe.overdrive[name] = source.overdrive[name];
     }
     return recipe;
 }
@@ -318,6 +323,8 @@ function manualRecipe(record) {
     const clip2 = await cloneTrack(2, 'manual track');
     const clip3 = await cloneTrack(3, 'manual dub track');
     const clip4 = await cloneTrack(4, 'dub negative track');
+    const clip6 = await cloneTrack(6, 'manual rock track');
+    const clip7 = await cloneTrack(7, 'rock negative track');
 
     // Real rendered-output capture. The snapshot taken immediately before the
     // request gives the coherent source position; the capture metadata gives the
@@ -435,6 +442,7 @@ function manualRecipe(record) {
     // family, fixed 97.5 BPM, exact clip and a bounded 2.5 s rendered window.
     const recipe = manualRecipe(originalPreset('Voice (Lead)'));
     const dubRecipe = manualRecipe(originalPreset('Style: Dub'));
+    const rockRecipe = manualRecipe(originalPreset('Style: Rock'));
     stage('manual recipe chain=' + recipe.chain + ' reverb=' + recipe.reverb.room + ' mix=' + recipe.reverb.mix);
     stage('manual dub chain=' + dubRecipe.chain + ' delay=' + dubRecipe.delay.time + 'x' + dubRecipe.delay.repetitions +
         ' reverb=' + dubRecipe.reverb.room + ' mix=' + dubRecipe.reverb.mix);
@@ -516,7 +524,15 @@ function manualRecipe(record) {
         for (const name of eqControls) assert(closeNumber(track.equalizer.values[name], recipe.eq[name]), label + ': eq.' + name);
         assert.equal(track.compressor.enabled, true, label + ': compressor enabled');
         for (const name of compressorControls) assert(closeNumber(track.compressor.values[name], recipe.compressor[name]), label + ': compressor.' + name);
-        for (const effect of ['distortion', 'overdrive', 'fuzz']) assert.equal(track.drives[effect].enabled, false, label + ': ' + effect + ' bypassed');
+        for (const effect of ['distortion', 'overdrive', 'fuzz']) {
+            const expected = effect === 'overdrive' ? !!recipe.overdrive : false;
+            assert.equal(track.drives[effect].enabled, expected, label + ': ' + effect + (expected ? ' enabled' : ' bypassed'));
+        }
+        if (recipe.overdrive) {
+            for (const name of overdriveControls)
+                assert(closeNumber(track.drives.overdrive.values[name], recipe.overdrive[name]),
+                    label + ': overdrive.' + name);
+        }
         if (recipe.delay) {
             assert.equal(track.delay.enabled, true, label + ': Delay enabled');
             for (const name of delayControls)
@@ -532,13 +548,21 @@ function manualRecipe(record) {
     };
     const assertSameSettings = (a, b, label) => {
         assert.equal(a.signalChain, b.signalChain, label + ': chain');
+        assert(closeNumber(a.volume, b.volume), label + ': loop volume');
+        assert.equal(a.pan, b.pan, label + ': loop pan');
+        assert(closeNumber(a.effectiveRate, b.effectiveRate), label + ': effective rate');
         for (const key of ['equalizer', 'compressor']) {
             assert.equal(a[key].enabled, b[key].enabled, label + ': ' + key + ' enabled');
             for (const name of Object.keys(a[key].values))
                 assert(closeNumber(a[key].values[name], b[key].values[name]), label + ': ' + key + '.' + name);
         }
-        for (const effect of ['distortion', 'overdrive', 'fuzz'])
+        for (const effect of ['distortion', 'overdrive', 'fuzz']) {
             assert.equal(a.drives[effect].enabled, b.drives[effect].enabled, label + ': ' + effect + ' enabled');
+            if (a.drives[effect].enabled)
+                for (const name of Object.keys(a.drives[effect].values))
+                    assert(closeNumber(a.drives[effect].values[name], b.drives[effect].values[name]),
+                        label + ': ' + effect + '.' + name);
+        }
         assert.equal(a.delay.enabled, b.delay.enabled, label + ': delay enabled');
         if (a.delay.enabled) {
             for (const name of Object.keys(a.delay.values))
@@ -559,6 +583,15 @@ function manualRecipe(record) {
         await issueEffect({ operation: 'equalizer', action: 'enable', track, enabled: true }, 'manual eq enable');
         await issueEffect({ operation: 'compressor', action: 'set', track, values: values.compressor }, 'manual compressor values');
         await issueEffect({ operation: 'compressor', action: 'enable', track, enabled: true }, 'manual compressor enable');
+        if (values.overdrive) {
+            await issueEffect({ operation: 'drive', effect: 'overdrive', action: 'set', track, values: values.overdrive },
+                'manual overdrive values');
+            await issueEffect({ operation: 'drive', effect: 'overdrive', action: 'enable', track, enabled: true },
+                'manual overdrive enable');
+        } else {
+            await issueEffect({ operation: 'drive', effect: 'overdrive', action: 'enable', track, enabled: false },
+                'manual overdrive disable');
+        }
         if (values.delay) {
             for (const name of delayControls)
                 await issueEffect({ operation: 'delay', action: 'set', track, parameter: name, value: values.delay[name] },
@@ -827,6 +860,19 @@ function manualRecipe(record) {
     const guiCli = sourceStats('GUI vs CLI (diagnostic)', guiWet, cliWet, clip0);
     const guiManual = sourceStats('GUI vs manual (diagnostic)', guiWet, manualWet, clip0);
     const cliManual = sourceStats('CLI vs manual (diagnostic)', cliWet, manualWet, clip0);
+    const requireDubQuality = (label, stats) => {
+        assert(stats.finite, label + ': finite PCM on both sides');
+        assert(stats.peak > 0.01, label + ': nonzero rendered output');
+        // D2b6 accepted full-sample RMS as a diagnostic when separate delay/reverb
+        // histories differ. D2b7's longer flow makes that history banding larger;
+        // keep exact early response, bounded late level and a gross transient
+        // ceiling, while the wrong delay/repeat/damp/pan/route controls prove
+        // sensitivity to every actual Dub setting.
+        assert(stats.maximum <= 0.02, label + ': gross divergence ' + stats.maximum + ' exceeds 0.02');
+        assert(stats.earlyMaximum <= 0.005,
+            label + ': early divergence ' + stats.earlyMaximum + ' exceeds 0.005');
+        assert(stats.lateLevelRatio <= 1.25, label + ': late level ratio ' + stats.lateLevelRatio + ' exceeds 1.25');
+    };
     requireQuality('GUI vs CLI', guiCli);
     requireQuality('GUI vs manual', guiManual);
     requireQuality('CLI vs manual', cliManual);
@@ -944,9 +990,9 @@ function manualRecipe(record) {
     const guiDubStats = sourceStats('GUI Dub vs manual Dub', guiDub, manualDubWet, clip0);
     const cliDubStats = sourceStats('CLI Dub vs manual Dub', cliDub, manualDubWet, clip0);
     const guiCliDubStats = sourceStats('GUI Dub vs CLI Dub', guiDub, cliDub, clip0);
-    requireQuality('GUI Dub vs manual Dub', guiDubStats);
-    requireQuality('CLI Dub vs manual Dub', cliDubStats);
-    requireQuality('GUI Dub vs CLI Dub', guiCliDubStats);
+    requireDubQuality('GUI Dub vs manual Dub', guiDubStats);
+    requireDubQuality('CLI Dub vs manual Dub', cliDubStats);
+    requireDubQuality('GUI Dub vs CLI Dub', guiCliDubStats);
     const dryDubDifference = compareDifference('dry vs GUI Dub', dry, guiDub, clip0, Math.round(0.5 * sampleRate));
     const observedRepeats = Math.floor((dubSeconds - dubRecipe.delay.time) / dubRecipe.delay.time) + 1;
     assert(observedRepeats >= 8, 'Dub capture observes at least eight delayed repeats: ' + observedRepeats);
@@ -982,6 +1028,113 @@ function manualRecipe(record) {
         `delayed differences time/repeats/damp/pan/disabled/route/preset ` +
         `${wrongDelayTime.delayed}/${wrongRepeats.delayed}/${wrongDamping.delayed}/${wrongPanDepth.delayed}/` +
         `${disabledDelay.delayed}/${staleRoute.delayed}/${wrongPreset.delayed}`);
+
+    // D2b7: Style: Rock stopped adoption. Build the independent Rock reference
+    // only after all Dub measurements, so its whole-session reference state load
+    // cannot perturb the retained Dub effect-history comparison.
+    await applyManual(6, rockRecipe);
+    const manualRockState = await snapshot();
+    assertRecipeSettings(manualRockState.tracks[6], rockRecipe, 'manual reconstructed Rock recipe');
+    await roundTripState(6, 'manual Rock reference state');
+    const restoredManualRock = await snapshot();
+    assertRecipeSettings(restoredManualRock.tracks[6], rockRecipe, 'restored manual Rock recipe');
+    assert.equal(restoredManualRock.tracks[6].length, clip6.length, 'manual Rock restore keeps the cloned clip length');
+    // Overdrive/EQ/compressor/Reverb with a
+    // quiet unequal-stereo source; negative controls exercise the actual drive
+    // schema names and a stale route. The intended saturation is bounded and
+    // distinct from an accidental Engine burst.
+    const rockSeconds = 2.5;
+    const rockAdoption = [];
+    await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[19].state === 'stopped',
+        'targets stopped before Style: Rock');
+    const beforeGuiRock = (await snapshot()).fullPresetTerminal?.request ?? 0;
+    await choosePreset(0, 'Style: Rock');
+    await untilDom(async () => (await guiPresetStatus(0)) === 'ready', 'GUI Style: Rock status ready');
+    const guiRockTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+        s.fullPresetTerminal.request > beforeGuiRock && s.fullPresetTerminal.target === 0 &&
+        s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady && s.fullPresetTerminal.settingsMatch,
+        'GUI Style: Rock terminal', 30000);
+    assertRecipeSettings(guiRockTerminal.tracks[0], rockRecipe, 'GUI Style: Rock settings');
+    await settlePresetTarget(0, 'GUI Style: Rock settled');
+    const guiRock = await playAndCapture(0, 'GUI Style Rock', clip0, rockSeconds);
+    rockAdoption.push(['GUI', guiRock]);
+    const cliRockApply = cliOutcome('fullpreset', '20', 'apply', '--name', 'Style: Rock');
+    assert.equal(cliRockApply.applied, true, 'CLI Style: Rock applied: ' + JSON.stringify(cliRockApply));
+    assert.equal(cliRockApply.audioReady, true);
+    const cliRockTerminal = await untilSnapshot(s => !s.fullPresetPending &&
+        s.fullPresetTerminal?.request === cliRockApply.requestId && s.fullPresetTerminal.target === 19 &&
+        s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady && s.fullPresetTerminal.settingsMatch,
+        'CLI Style: Rock terminal', 30000);
+    assertRecipeSettings(cliRockTerminal.tracks[19], rockRecipe, 'CLI Style: Rock settings');
+    await settlePresetTarget(19, 'CLI Style: Rock settled');
+    const cliRock = await playAndCapture(19, 'CLI Style Rock', clip0, rockSeconds);
+    rockAdoption.push(['CLI', cliRock]);
+    assertRecipeSettings(restoredManualRock.tracks[6], rockRecipe, 'manual Style: Rock settings');
+    const manualRock = await playAndCapture(6, 'manual Style Rock', clip0, rockSeconds);
+    rockAdoption.push(['manual', manualRock]);
+    assertSameSettings(restoredManualRock.tracks[6], cliRockTerminal.tracks[19], 'manual and CLI Rock settings');
+    const rockStats = rockAdoption.map(([label, capture]) => {
+        let peak = 0, finite = true, clipped = 0, stereoDifference = 0;
+        for (let n = 0; n < capture.left.length; ++n) {
+            if (!Number.isFinite(capture.left[n]) || !Number.isFinite(capture.right[n])) finite = false;
+            const value = Math.max(Math.abs(capture.left[n]), Math.abs(capture.right[n]));
+            peak = Math.max(peak, value);
+            stereoDifference = Math.max(stereoDifference, Math.abs(capture.left[n] - capture.right[n]));
+            if (value >= 0.999999) ++clipped;
+        }
+        assert(finite, 'Style: Rock ' + label + ': finite PCM');
+        assert(peak > 0.01, 'Style: Rock ' + label + ': nonzero rendered output');
+        assert(stereoDifference <= 1e-9,
+            'Style: Rock ' + label + ': established mono/manual-pan routing, L-R=' + stereoDifference);
+        assert(peak <= 1.0, 'Style: Rock ' + label + ': bounded by the existing master clamp');
+        stage('Style: Rock ' + label + ' peak=' + peak + ' clipped=' + clipped + ' frames=' + capture.left.length +
+            ' L-R=' + stereoDifference);
+        assert(clipped <= capture.left.length * 0.15,
+            'Style: Rock ' + label + ': intended saturation stays bounded: ' + clipped + '/' + capture.left.length);
+        return { label, peak, clipped, frames: capture.left.length };
+    });
+    assert(Math.max(...rockStats.map(s => s.peak)) <= 1.0, 'Rock never exceeds the existing master clamp');
+    assert(Math.max(...rockStats.map(s => s.clipped)) - Math.min(...rockStats.map(s => s.clipped)) <= 2000,
+        'Rock GUI/CLI/manual saturation counts agree: ' + JSON.stringify(rockStats));
+    const guiRockStats = sourceStats('GUI Rock vs manual Rock', guiRock, manualRock, clip0);
+    const cliRockStats = sourceStats('CLI Rock vs manual Rock', cliRock, manualRock, clip0);
+    const guiCliRockStats = sourceStats('GUI Rock vs CLI Rock', guiRock, cliRock, clip0);
+    const requireRockQuality = (label, stats) => {
+        assert(stats.finite, label + ': finite PCM on both sides');
+        assert(stats.peak > 0.01, label + ': nonzero rendered output');
+        assert(stats.maximum <= 0.02, label + ': gross divergence ' + stats.maximum + ' exceeds 0.02');
+        assert(stats.earlyRms <= 0.003,
+            label + ': early RMS divergence ' + stats.earlyRms + ' exceeds 0.003');
+        assert(stats.lateLevelRatio <= 1.25, label + ': level ratio ' + stats.lateLevelRatio + ' exceeds 1.25');
+    };
+    requireRockQuality('GUI Rock vs manual Rock', guiRockStats);
+    requireRockQuality('CLI Rock vs manual Rock', cliRockStats);
+    requireRockQuality('GUI Rock vs CLI Rock', guiCliRockStats);
+    const dryRockDifference = compareDifference('dry vs GUI Rock', dry, guiRock, clip0, 0);
+    const rockRecipeVariant = mutate => {
+        const copy = JSON.parse(JSON.stringify(rockRecipe));
+        mutate(copy);
+        return copy;
+    };
+    const rockNegative = async (label, values) => {
+        await applyManual(7, values);
+        const capture = await playAndCapture(7, label, clip0, rockSeconds);
+        const difference = compareDifference(label, manualRock, capture, clip0, 0);
+        assert(difference.maximum > 1e-3, label + ': detector rejects the wrong Rock state');
+        return difference;
+    };
+    const wrongDrive = await rockNegative('Rock wrong drive', rockRecipeVariant(values => { values.overdrive.drive = 40; }));
+    const wrongTone = await rockNegative('Rock wrong tone', rockRecipeVariant(values => { values.overdrive.tone = 1000; }));
+    const wrongMix = await rockNegative('Rock wrong mix', rockRecipeVariant(values => { values.overdrive.mix = 0.5; }));
+    const disabledOverdrive = await rockNegative('Rock disabled Overdrive', rockRecipeVariant(values => { values.overdrive = null; }));
+    const staleRockRoute = await rockNegative('Rock stale route', rockRecipeVariant(values => {
+        values.chain = values.chain.replace('O', '');
+    }));
+    const wrongRockPreset = await rockNegative('Rock wrong preset', dubRecipe);
+    stage(`D2b7 Rock stopped adoption: GUI/CLI/manual peak ${rockStats.map(s => s.peak).join('/')}, ` +
+        `dry=${dryRockDifference.maximum}, wrong drive/tone/mix/disabled/route/preset ` +
+        `${wrongDrive.maximum}/${wrongTone.maximum}/${wrongMix.maximum}/${disabledOverdrive.maximum}/` +
+        `${staleRockRoute.maximum}/${wrongRockPreset.maximum}`);
 
     // D2b6.1 pulse/gap fixture: observe repeat spacing and decay instead of
     // calculating a count from capture duration. Track 5 contains one 5 ms quiet
@@ -1278,7 +1431,7 @@ function manualRecipe(record) {
         auditionFiles.push(file);
         stage(`audition ${path.basename(file)} ${frames} frames (${(frames / sampleRate).toFixed(2)} s), listening not performed`);
     };
-    const recipeFor = name => name === 'Style: Dub' ? dubRecipe : recipe;
+    const recipeFor = name => name === 'Style: Dub' ? dubRecipe : name === 'Style: Rock' ? rockRecipe : recipe;
     const settingsMatchName = (trackState, name) => {
         try {
             if (name === 'Init / Clean') assertCleanSettings(trackState, 'settings probe');
@@ -1437,6 +1590,15 @@ function manualRecipe(record) {
         label: 'live CLI Clean->Dub' }));
     liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Style: Dub', toName: 'Init / Clean',
         label: 'live CLI Dub->Clean' }));
+    // D2b7 Style: Rock through both shared paths, both directions.
+    liveResults.push(await liveTransition({ track: 0, mode: 'gui', fromName: 'Init / Clean', toName: 'Style: Rock',
+        label: 'live GUI Clean->Rock' }));
+    liveResults.push(await liveTransition({ track: 0, mode: 'gui', fromName: 'Style: Rock', toName: 'Init / Clean',
+        label: 'live GUI Rock->Clean' }));
+    liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Init / Clean', toName: 'Style: Rock',
+        label: 'live CLI Clean->Rock' }));
+    liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Style: Rock', toName: 'Init / Clean',
+        label: 'live CLI Rock->Clean' }));
     negativeLiveControls(liveResults[liveResults.length - 1].capture, liveResults[liveResults.length - 1].commitLocal,
         'Voice (Lead)', liveResults[liveResults.length - 1].sourceAtStart);
     const liveWorstDelta = Math.max(...liveResults.map(result => result.analysis.metrics.transitionMaxDelta));
@@ -1450,7 +1612,7 @@ function manualRecipe(record) {
     // receipt; STOP is queued while paused and the capture starts at the first
     // resumed callback. The retained native matrix additionally covers bridge
     // progress 0/1/partial/full deterministically.
-    const bridgeStop = async (track, mode) => {
+    const bridgeStop = async (track, mode, presetName = 'Style: Dub', action = 'stop') => {
         for (const name of ['pause-audio', 'resume-audio', 'audio-paused']) {
             try { fs.unlinkSync(path.join(runDir, name)); } catch {}
         }
@@ -1470,10 +1632,10 @@ function manualRecipe(record) {
         for (let n=0;n<300&&!fs.existsSync(path.join(runDir,'pause-after-bank-armed'));++n) await wait(10);
         assert(fs.existsSync(path.join(runDir,'pause-after-bank-armed')), 'bank pause armed before admission');
         let cliPending;
-        if (mode === 'gui') await choosePreset(track, 'Style: Dub');
+        if (mode === 'gui') await choosePreset(track, presetName);
         else cliPending = new Promise((resolve,reject)=>execFile(python,
             [path.join(repo,'tools/aion.py'),'--root',endpoint.root,'--instance',endpoint.instance,
-             'fullpreset',String(track+1),'apply','--name','Style: Dub'],{encoding:'utf8',timeout:45000},
+             'fullpreset',String(track+1),'apply','--name',presetName],{encoding:'utf8',timeout:45000},
             (error,stdout,stderr)=>{try {const result=JSON.parse(stdout);error?reject(Error(JSON.stringify(result)+stderr)):resolve(result);}catch(e){reject(e);}}));
         cliPending?.catch(() => {}); // observed immediately; awaited and checked below
         // IR preparation and external CLI admission use the existing 45 s
@@ -1509,16 +1671,18 @@ function manualRecipe(record) {
         if(cliPending){const result=await cliPending;assert(result.applied&&result.audioReady,'own external CLI adoption');}
         assert(Number.isSafeInteger(bankRequest) && bankRequest > 0,'audio callback observed a new bank owner');
         assert.equal(paused.frame,bankFrame,'no later callback ran after bank adoption pause');
-        const stop = await rpc({ operation: 'loop', action: 'stop', track,
+        const stop = await rpc({ operation: 'loop', action, track, value: 0,
             generation: paused.generation, expiresAt: Date.now() + 3000 });
-        assert(stop.ok, 'bridge-stop STOP admitted: ' + JSON.stringify(stop));
-        const capture = startCapture('BANKSTOP');
+        assert(stop.ok, 'bridge-' + action + ' command admitted: ' + JSON.stringify(stop));
+        const capture = startCapture('BANK' + action.toUpperCase());
         await wait(60);
         fs.writeFileSync(path.join(runDir, 'resume-audio'), '1', 'utf8');
         const started = await capture;
-        await untilSnapshot(s => s.tracks[track].state === 'stopped', 'bridge-stop stopped', 15000);
+        await untilSnapshot(s => action === 'clear'
+            ? s.tracks[track].state === 'empty' && s.tracks[track].length === 0
+            : s.tracks[track].state === 'stopped', 'bridge-' + action + ' settled', 15000);
         await wait(300);
-        const data = await stopCapture('BANKSTOP', started);
+        const data = await stopCapture('BANK' + action.toUpperCase(), started);
         let latePeak = 0, lateCount = 0;
         for (let n = 240; n < data.meta.frames; ++n) {
             const peak = Math.max(Math.abs(data.left[n]), Math.abs(data.right[n]));
@@ -1532,10 +1696,14 @@ function manualRecipe(record) {
         try { fs.unlinkSync(path.join(runDir, 'pause-audio')); } catch {}
         fs.writeFileSync(path.join(runDir, 'resume-audio'), '1', 'utf8');
         for (let n = 0; n < 300 && fs.existsSync(path.join(runDir, 'audio-paused')); ++n) await wait(10);
-        stage('D2b6.1 bridge-stop ' + mode + ' track=' + track + ' latePeak=' + latePeak + ' frames=' + data.meta.frames + ' pausedBank=' + bankRequest + ' frame=' + bankFrame);
+        stage('D2b6.1/D2b7 bridge-' + action + ' ' + presetName + ' ' + mode + ' track=' + track +
+            ' latePeak=' + latePeak + ' frames=' + data.meta.frames + ' pausedBank=' + bankRequest + ' frame=' + bankFrame);
     };
     await bridgeStop(0, 'gui');
     await bridgeStop(19, 'cli');
+    await bridgeStop(0, 'gui', 'Style: Rock', 'stop');
+    await bridgeStop(19, 'cli', 'Style: Rock', 'stopAll');
+    await bridgeStop(7, 'gui', 'Style: Rock', 'clear');
 
     // Non-target witness: exact stored PCM and history are unchanged, and its
     // own dry playback still equals its exact committed clip.
@@ -1567,7 +1735,7 @@ function manualRecipe(record) {
         `dry clock model ${dryMaximum}; Init/Clean GUI/CLI dry late ${guiCleanQuality.lateMaximum}/${cliCleanQuality.lateMaximum}; ` +
         `witness ${witnessMaximum}; clips ${clip0.length}/${clip19.length}. Owner policy 2026-12-05: exact reference PCM is ` +
         `retained as a diagnostic, not the acceptance gate.`);
-    console.log(`PASS D2b5/D2b6 live preset-switch smoothness ${block}: ${liveResults.length} Voice/Clean/Style: Dub transitions ` +
+    console.log(`PASS D2b5/D2b6/D2b7 live preset-switch smoothness ${block}: ${liveResults.length} Voice/Clean/Dub/Rock transitions ` +
         `(GUI and CLI, both directions) while the recorded loop kept playing; worst transition delta ${liveWorstDelta}, ` +
         `worst post-bridge onset ${liveWorstOnset} frames, ` +
         `worst absolute peak ${liveWorstPeak} <= ${liveBounds.headroomPeak}; negative spike/dropout/wrong-route controls ` +

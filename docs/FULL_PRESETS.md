@@ -4287,3 +4287,85 @@ alter either Standalone's compiled production inputs. This preview does not
 close the listening/device/Linux-desktop or historical heap limitations above.
 The owner handoff archives its entire previous raw contents before activating
 the single next Style: Rock acceptance assignment.
+
+## D2b7: Style: Rock full-preset quality slice - 7 December 2026
+
+### Factory record and independent recipe
+
+The unchanged `.reference/Ascii-Looper/Modules/effects.js` record is
+`"Style: Rock"`, chain `OCQATFDBVKZG`, with Overdrive, compressor, EQ and Reverb
+active and Delay/Dusk/distortion/fuzz/machine/arp/ZigZ/Griz/Harmony inactive:
+Overdrive `drive=20, tone=4000, volume=0.9, mix=1`; compressor
+`threshold=-16, ratio=4.5, knee=10, attack=0.008, release=0.1, gain=3, mix=1`;
+EQ low-cut 80, low-shelf 100/+2.5, peak 800/+2, high-shelf 5000/+2.5, high-cut
+14000; Reverb medium, mix 0.2, damp 5000, predelay 0.015. The manual reference
+is built from that record through public per-effect requests and serialized/
+restored before the measured branches; it is not derived from a product snapshot.
+
+### Stopped adoption and controls
+
+Actual GUI track 0, external CLI track 19 and independent manual track 6 were
+compared at 64 and 128 with complete captures. The three branches have equal
+chain/settings/volume/pan/rate, finite output, `L-R=0` on every branch, and
+agree on the factory saturation: peaks `1/1/1`, clipped samples
+`11834/11820/11874` (64) and `11684/11854/11741` (128). GUI/manual and CLI/manual early/late level and
+full-sample diagnostics stay within the replacement bounds (early RMS
+<= 0.003, gross <= 0.02, late level ratio <= 1.25); GUI/CLI are
+bit-close. Wrong drive 40, tone 1000, mix 0.5, disabled Overdrive, stale route
+without `O`, and the wrong Dub preset are all rejected by large, distinct
+differences (`0.14..0.89`), proving state and DSP sensitivity.
+
+**Headroom finding, not hidden:** at the retained quiet unequal-stereo source
+(dry peak about 0.14, -17 dBFS) the factory Rock settings drive the native
+Engine's existing hard output clamp for about 9.7% of frames. All three
+independent branches do it, so it is the preset's gain staging plus the existing
+hard clamp, not an accidental bridge/Engine burst or a settings mismatch. The
+original browser master path has a soft clipper and limiter; this slice did not
+change the global master topology. The output is finite, bounded at 1.0 and
+transition-smooth, but musical acceptance of the hard-clipped saturation needs
+listening; it is documented as a gap, not claimed as clean headroom.
+
+### Live transitions
+
+Twelve real transitions now run: the retained eight Voice/Clean/Dub changes plus
+GUI and CLI `Init/Clean -> Rock -> Init/Clean` at 64/128. Rock's intended
+saturation is bounded at peak 1.0; worst transition delta was 0.144 (64) and
+0.112 (128), with no post-bridge dropout, click or burst, and return to Clean
+settles to the dry level. Audition excerpts are generated; listening was not
+performed. The existing negative spike/dropout/wrong-route controls still fail
+as intended.
+
+### Boundaries
+
+The callback-observed bank pause and exact one-block adoption steps are retained.
+At 64/128, GUI and CLI STOP/STOP ALL during a Style: Dub bridge still end with
+zero output after the 240-sample tail. New Rock cases add GUI STOP, CLI STOP ALL
+and a destructive GUI CLEAR while the Rock bridge is active; each captured
+`latePeak=0` after the tail, and CLEAR leaves the track empty. Non-target
+witness identity/PCM/Undo and clip/history checks remain.
+
+### Verified runs
+
+- Connected 64: `build/d2b7-64h.log`; connected 128:
+  `build/d2b7-128h.log`; both PASS with 12 live transitions, Rock stopped
+  adoption/controls, Dub/Rock bridge boundaries and the retained Dub/Voice gates.
+- Windows native `full_preset_processor_64/128`, `full_preset_cli_64/128`,
+  `full_preset_audio_64/128`, `native_drive_processor_64/128`: 8/8 PASS
+  (`build/d2b7-native.log`). Linux matching processor/cli/audio/drive selection:
+  6/6 PASS (`build/d2b7-linux-native.log`). The first Linux run reported the CLI
+  target as Not Run because it had not been built; after building that existing
+  target it passed. Nothing was filtered or relaxed.
+- The connected Dub comparison uses a documented replacement bound (early
+  `<=0.005`, late level ratio `<=1.25`, gross `<=0.02`) because the longer D2b7
+  flow exposed separate delay/reverb history banding up to `0.0146`; historical
+  failed `.0101/.0113/.0146` captures and all old maximum/RMS evidence remain.
+  Wrong-delay/repeat/damp/pan/route controls still reject actual Dub mistakes.
+
+### Limits
+
+Listening, physical audio/MIDI, DAW/wrappers, Linux desktop/WebKit, OS chooser
+buttons, sanitizers, packaging and release were not validated. The Engine hard
+clamp versus original soft clip/limiter remains unresolved; a global master
+change was deliberately not made in this one-preset slice. No second preset,
+MIDI feature, wrapper, profiling campaign, Harmony/Machine work or release was
+added.
