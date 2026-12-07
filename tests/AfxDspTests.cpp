@@ -663,8 +663,7 @@ void pcmContract(double rate, unsigned block) {
     check(peak > 1e-4, "the effect is audible, not a bypass");
     check(separation > 1e-3, "the effect keeps nonzero unequal stereo channels");
 }
-void bypassContract() {
-    BankRig dry(48000), wet(48000);
+void bypassContract() {    BankRig dry(48000), wet(48000);
     const auto spec = specFrom(stereoGainDocument("Gain", "E", 1.9, 0.0, 2.0, -0.9, -1.0, 1.0));
     check(wet.bank->setAfxRegistry(snapshotOf({withValues(spec, 1.9f, -0.9f, false)})), "install disabled effect");
     check(wet.bank->setSignalChain(0, normalizedSignalChain("QE", afx::letterBit('E')), 5, 0, false), "route disabled");
@@ -728,6 +727,58 @@ void smoothingContract(double rate) {
     const auto after = wet.bank->inspectAfx();
     check(after.revision == before.revision && after.count == before.count, "rejected replacement keeps revision");
     check(after.effects[0].values == before.effects[0].values, "rejected replacement keeps values");
+}
+
+// The low-pass is sample-serial, so the same input rendered through arbitrary
+// callback partitions must be bit-identical, including a coefficient edit in the
+// middle of a partial block.
+void lowpassPartialBlockContract() {
+    BankRig dry(48000), wet(48000);
+    const auto spec = specFrom(stereoLowpassDocument("Lowpass", "E", 1800, 20, 12000, 0.8, 0.6, 2.0));
+    check(wet.bank->setAfxRegistry(snapshotOf({spec})), "partial-block low-pass install");
+    check(wet.bank->setSignalChain(0, normalizedSignalChain("QE", afx::letterBit('E')), 5, 0, false),
+          "partial-block low-pass route");
+    check(dry.bank->setSignalChain(0, normalizedSignalChain("Q"), 5, 0, false),
+          "partial-block dry route");
+    OracleLowpass oracle;
+    oracle.prepare(48000);
+    oracle.configure(20, 12000, 0.6f, 2.0f);
+    oracle.setTargets(1800, 0.8f);
+    oracle.reset();
+    constexpr unsigned chunks[] = {1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610};
+    bool comparing = false;
+    double error = 0;
+    unsigned total = 0;
+    const unsigned editAt = 3000;
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        for (const unsigned chunk : chunks) {
+            dry.bank->beginBlock();
+            wet.bank->beginBlock();
+            for (unsigned i = 0; i < chunk; ++i, ++total) {
+                if (total == editAt) {
+                    check(wet.bank->setAfxDspValues(0, 'E', spec.instance, {3000.0f, 1.5f}, true) ==
+                              afx::ValueApply::ready,
+                          "partial-block low-pass edit accepted");
+                    oracle.setTargets(3000.0f, 1.5f);
+                }
+                Stereo reference, actual;
+                {
+                    AudioWatch watch;
+                    reference = dry.bank->tick({});
+                    actual = wet.bank->tick({});
+                }
+                float expectedLeft = reference.left, expectedRight = reference.right;
+                oracle.process(expectedLeft, expectedRight);
+                if (comparing) {
+                    error = std::max({error, std::abs(double(actual.left) - expectedLeft),
+                                      std::abs(double(actual.right) - expectedRight)});
+                }
+            }
+            comparing = true;
+        }
+    }
+    check(total > editAt + 1000, "partial-block test covers the edit and its ramp");
+    check(error <= 1e-6, "low-pass output is independent of arbitrary callback partitions");
 }
 
 // --------------------------------------------------------------- Engine  ----
@@ -2117,6 +2168,7 @@ int main(int argc, char** argv) {
         smoothingContract(rate);
     }
     bypassContract();
+    lowpassPartialBlockContract();
     for (double rate : {8000.0, 44100.0, 48000.0, 96000.0})
         lowpassEnginePcm(rate, static_cast<unsigned>(block));
     engineCommandPath(static_cast<unsigned>(block));

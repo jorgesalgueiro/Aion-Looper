@@ -1720,7 +1720,9 @@ Kernel checks at 64/128 include: 1 kHz passband versus 8 kHz attenuation
 (measured passband RMS 0.353268, stopband 0.00455614 at Q 0.707); stereo
 independence; finite/bounded output at 8k/44.1k/48k/96k/384k for cutoff/Q
 extremes; the 8 kHz effective-cutoff clamp; smooth edits with a mid-ramp
-retarget; exact reset. Engine PCM error limits are unchanged at `1e-6`; observed
+retarget; exact reset; and bit-identical rendering through arbitrary 1..610
+sample callback partitions, including a coefficient edit inside a partial block.
+Engine PCM error limits are unchanged at `1e-6`; observed
 errors were `5.96e-8` (8 kHz), `2.98e-8` (44.1/48) and `5.96e-8` (96 kHz) at 64,
 and `5.96e-8`/`2.98e-8`/`5.96e-8`/`5.96e-8` at 128. The 384 kHz edge is
 kernel-level only.
