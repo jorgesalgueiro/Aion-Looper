@@ -257,7 +257,7 @@ void LoopBank::acceptResult() noexcept {
         track.info.state=track.clip?(queued?LoopState::queued:play?(track.queuedStoredEdit&&track.endAt?LoopState::stopping:LoopState::playing):LoopState::stopped):LoopState::empty;
         const bool multipliedQueue=track.multiplyQueued;track.queuedStoredEdit=track.multiplyQueued=track.multiplySource=false;
         if(!track.clip)track.info.length=0;
-        if(result){if(sourceMultiply||(storedMultiply&&play))track.phaseRate=effectiveRateFor(track,result->length);else updateRate(track);if(!job.normalize&&!job.merge&&!multipliedQueue&&!sourceMultiply&&!storedMultiply){track.phase=0;track.info.position=0;restartSource(track);}
+        if(result){if(resultChanged){track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};}if(sourceMultiply||(storedMultiply&&play))track.phaseRate=effectiveRateFor(track,result->length);else updateRate(track);if(!job.normalize&&!job.merge&&!multipliedQueue&&!sourceMultiply&&!storedMultiply){track.phase=0;track.info.position=0;restartSource(track);}
             if(resultChanged&&!sourceMultiply&&!storedMultiply&&!((job.normalize||job.merge)&&track.activeReverse))blend(track);}
         else if(sourceMultiply)updateRate(track,true); // A failed replacement leaves the surviving source in charge of accepted tempo controls.
         if(result)publishMeterBuffer(job.track,job.normalize||job.merge||multipliedQueue||storedMultiply); // Keep the immutable pending PLAY receipt.
@@ -428,6 +428,10 @@ void LoopBank::startStoppedOutputTail(Track& track) noexcept {
     track.stoppedOutputLength=track.stoppedOutputRemaining=fadeLength;
 }
 void LoopBank::stop(Track& track) noexcept {
+    // STOP/STOP ALL owns the end of the live bank bridge. The 20 ms bridge is
+    // longer than the established 5 ms stop tail, so a stale held output must be
+    // retired here instead of being applied after STOP's own fade.
+    track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
     startStoppedOutputTail(track);
     clearRetained(track);
     // STOP keeps its intentional output tail, but a later live enable must not
@@ -475,6 +479,7 @@ void LoopBank::cancelArmed(Track& track) noexcept {
 }
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     startStoppedOutputTail(track);
+    track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
     cancelArpBank(static_cast<unsigned>(&track-tracks.data()));
     // DEL/clear invalidates every control edit queued against the old take.
     ++track.afxEpoch;

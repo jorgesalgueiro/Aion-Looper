@@ -1079,6 +1079,78 @@ void lowpassEngineAutomationContract(unsigned block) {
     check(peak < 0.75, "production low-pass automation keeps quiet program headroom");
 }
 
+// D2b6.1: an accepted 20 ms bank bridge must not outlive STOP/STOP ALL's own
+// 5 ms output tail. The bridge belongs to the audible preset switch only; once a
+// stop owns the track, its stale held output is retired. Exercise bridge progress
+// 0/1/partial/full, C present/absent/disabled, both stop paths and rate edges.
+void bankStopContract(unsigned block) {
+    const auto run = [&](double rate, int stopKind, unsigned progressBlocks, bool compressor) {
+        EngineRig f(rate, static_cast<unsigned>(block));
+        f.recordAndPlay();
+        ArpBankRequest request{};
+        request.generation = f.engine->generation();
+        request.requestId = 91;
+        request.trackMask = 1;
+        request.restoreEffects = true;
+        request.effects.restoreMask = 1;
+        for (unsigned id = 0; id < LoopBank::trackCount; ++id) {
+            const auto info = f.engine->inspectAudioThread(id).track;
+            request.settings[id] = info.arp;
+            request.clearEpochs[id] = info.clearEpoch;
+            request.settingsRevisions[id] = info.arpSettingsRevision;
+            request.effects.equalizers[id] = info.equalizer;
+            request.effects.compressors[id] = info.compressor;
+            request.effects.chains[id] = info.signalChain;
+            request.effects.drives[id] = info.drives;
+        }
+        request.effects.chains[0] = normalizedSignalChain(compressor ? "QC" : "Q");
+        request.effects.compressors[0] = {compressorPresetValues(0), compressor, 0};
+        check(f.engine->enqueueArpBank(request), "bank bridge admitted");
+        ArpBankResult result{};
+        bool ready = false;
+        for (unsigned n = 0; n < 5000 && !ready; ++n) {
+            f.pump();
+            ready = f.engine->popArpBank(result);
+        }
+        check(ready && result.status == ArpPreparationStatus::ready, "bank bridge has its own ready receipt");
+        for (unsigned n = 0; n < progressBlocks; ++n) f.pump();
+        check(f.engine->enqueueLoop({stopKind ? LoopAction::stopAll : LoopAction::stop, 0, 92,
+                                     f.engine->generation()}),
+              "bank-stop command admitted");
+        const auto tail = std::min<unsigned>(static_cast<unsigned>(std::round(rate * 0.005)), 1920u);
+        unsigned total = 0, nonzero = 0, lastNonzero = 0;
+        double latePeak = 0;
+        while (total < tail + 4 * static_cast<unsigned>(block)) {
+            f.pump();
+            for (unsigned j = 0; j < static_cast<unsigned>(block); ++j, ++total) {
+                check(std::isfinite(f.left[j]) && std::isfinite(f.right[j]),
+                      "bank-stop output stays finite");
+                if (total >= tail) {
+                    const double peak = std::max(std::abs(double(f.left[j])), std::abs(double(f.right[j])));
+                    latePeak = std::max(latePeak, peak);
+                    if (peak > 1e-8) { ++nonzero; lastNonzero = total; }
+                }
+            }
+        }
+        check(latePeak <= 1e-8 && nonzero == 0,
+              "STOP retires the bank bridge after its existing tail: peakAfterTail=" +
+                  std::to_string(latePeak) + " nonzero=" + std::to_string(nonzero) +
+                  " last=" + std::to_string(lastNonzero));
+    };
+    for (double rate : {8000.0, 44100.0, 48000.0, 96000.0, 192000.0, 384000.0}) {
+        run(rate, 0, 0, false);
+        run(rate, 1, 0, false);
+        run(rate, 0, 1, true);
+        const auto bridge = std::max<unsigned>(1u, static_cast<unsigned>(std::round(rate * 0.02)));
+        run(rate, 1, std::max(1u, bridge / 4 / static_cast<unsigned>(block)), true);
+        run(rate, 0, bridge / static_cast<unsigned>(block) + 2, true);
+    }
+    for (unsigned progress : {0u, 1u, 7u, 20u}) {
+        run(48000.0, 0, progress, false);
+        run(48000.0, 1, progress, true);
+    }
+}
+
 // A second backend type through the same production Engine command path. The
 // low-pass starts from zero state on the block where its chain letter becomes
 // active; its history is then primed from that block's dry reference. Every
@@ -2403,6 +2475,7 @@ int main(int argc, char** argv) {
     }
     bypassContract();
     lowpassPartialBlockContract();
+    bankStopContract(static_cast<unsigned>(block));
     for (double rate : {8000.0, 44100.0, 48000.0, 96000.0})
         lowpassEnginePcm(rate, static_cast<unsigned>(block));
     lowpassEngineAutomationContract(static_cast<unsigned>(block));

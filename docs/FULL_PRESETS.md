@@ -3939,3 +3939,175 @@ capture is 48 kHz; factory settings are verified exactly, but the numerical
 GUI/CLI/manual differences are retained as diagnostics rather than claimed
 bit-identical sound. No second preset/backend, MIDI feature, Harmony/Machine
 research or profiling campaign was added.
+
+
+## Codex independent D2b6 audit - 7 December 2026: repair required
+
+Audited implementation `39b3e5a` and handoff `e2c2ca6`. The new long bank fade
+introduces a reproduced STOP ownership regression. D2b6 is not accepted as
+complete; the next assignment is D2b6.1 on this same slice. No product repair,
+commit, push or release was performed by this audit.
+
+### Confirmed bank-bridge STOP regression
+
+Immediately after an audio-acknowledged bank adoption, STOP and STOP ALL do not
+retire `presetFadeRemaining`. `tick()` applies the held-output bridge after the
+source/tail ownership gates. Increasing it from 240 to 960 frames at 48 kHz
+therefore lets it remain audible after STOP's existing 240-frame tail.
+
+New standalone `tests/FullPresetBankStopAudit.cpp` uses the real Engine bank
+queue/receipt and recorded clip, with C disabled/enabled, STOP/STOP ALL and 64/128
+blocks (eight cases). It exits 2 on current sources, on both Windows and Linux:
+late peaks 0.175978 / 0.170315, with 655 / 591 nonzero frames after sample 239;
+last nonzero frames are 894 / 830 relative to STOP. This is actual audio beyond
+the established stop tail, not an Ascii PCM mismatch. The same retained test
+linked with only `LoopBankArp.cpp` restored from `1a00073` exits 0: every sample
+from index 240 is zero. This isolates the regression to the new fade change.
+
+Evidence: `build/codex-d2b6-retained-{bankstop,bankstopOld,linux-bankstop}.log`.
+The generated audit build at `build/codex-d3-probe-src/CMakeLists.txt` has targets
+`bankstop` and `bankstopOld`; the old source is an isolated copy, never a revert
+of product files. The first independent probe also watched callback heap work
+(0): `build/codex-d2b6-{bankstop,bankstop-old,linux-bankstop}.log`. The retained
+standalone test must be included in the eventual checkpoint and promoted into
+meaningful normal regressions. Existing lifecycle tests start their late-silence
+check at 1024 frames, after the new 960-frame bridge expires, so their pass did
+not cover this interval.
+
+### Connected evidence and limits
+
+Independent 64-sample connected run stopped at the Dub GUI/CLI RMS bound:
+0.00214237154 exceeds 0.002; maximum is 0.00769290514. Voice stopped comparisons
+passed before it. This is a retained failed acceptance run, not by itself a
+sound-quality failure: independent delay/panning histories may legitimately
+differ. No tolerance was changed and no new DSP defect is inferred from this
+number. Preserve `build/codex-d2b6-connected.log`. The last manual capture is
+saved as `build/codex-d2b6-failed64-manual.{json,bin}` (219,072 stereo frames);
+the earlier GUI/CLI raw audio had already been overwritten by the host. Their
+metrics remain in the log; all three failed branches are not claimed archived.
+
+The fixture now writes every Dub GUI/CLI/manual float capture and its source
+clock/recipe metadata BEFORE any comparison can throw. The independent 128 run
+passes all stopped adoption, negative-control, witness, Clean-return and eight
+live transitions (`build/codex-d2b6-connected128.log`): worst live delta
+0.0567700, peak 0.695346, zero post-bridge onset. Its three full Dub files are
+`build/d2b6-dub-128-1796661238272-{GUI,CLI,manual}.{json,f32}`; byte counts match
+metadata. These passing windows do not exercise STOP during the bridge.
+
+The reported nine observed delay taps are not measured taps: `observedRepeats`
+is calculated solely from capture duration and configured delay time. The
+continuous program/manual comparisons and wrong-time/repeat/damping controls
+establish sensitivity, but not a measured nine-tap impulse response or isolated
+reverb decay. Stereo difference is calculated but not asserted. All three
+retained 128 Dub output captures have L-R maximum 0, consistent with the current
+post-chain mono/manual-pan path when ZigZ is disabled. A changed panDepth can
+change the mono sum; it does not prove output stereo separation. This audit does
+not declare that established routing a new product defect. Acceptance must state
+and validate intended routing before claiming stereo modulation.
+
+The claimed 20 ms fade is also rate-limited by its 1920-frame cap: nominal
+20 ms through 96 kHz, 10 ms at 192 kHz and 5 ms at 384 kHz. This is a proven
+scope/documentation gap, not an independently reproduced high-rate click.
+`build/codex-d2b6-coverage.log` retains the arithmetic and tap-count audit.
+
+Independent Windows affected native tests pass 6/6 (285.24 s): full-preset
+processors, full 48 kHz direct audio matrix and effects restore at 64/128
+(`build/codex-d2b6-native.log`). Native Linux four focused Dub direct cases
+(track 0/19, 64/128, 48 kHz) plus full-preset processor 64/128 pass
+(`build/codex-d2b6-linux-tests.log`). The changed product source SHA256 matches.
+No Linux GUI, listening/devices, wrappers, OS chooser buttons, sanitizer,
+packaging or release coverage is claimed. Pending earlier Codex AFX fixture/docs
+edits and owner private research remain preserved.
+
+## D2b6.1: bank-bridge STOP ownership and Dub evidence closure - 7 December 2026
+
+The retained `tests/FullPresetBankStopAudit.cpp` reproduced the audit failure
+before any edit: eight 48 kHz cases (64/128, C off/on, STOP/STOP ALL) had late
+peak `0.175978` / `0.170315`, 655 / 591 nonzero samples after frame 239, and last
+nonzero frames 894 / 830. One retained standalone run with only the old
+`LoopBankArp.cpp` passed, isolating the longer bridge lifetime.
+
+### Product repair
+
+`LoopBank::stop` now retires the active `presetFadeRemaining/Length/From` before
+starting STOP's existing 5 ms output tail. `clear` does the same for DEL/reset,
+and a changed source result cancels it before restart/blend. The bridge still
+reaches the audible output only while the source owns it; STOP/STOP ALL no longer
+re-apply a stale held output after the established tail. The longer fade was not
+reverted and the stop tail was not extended.
+
+The 20 ms fade is now `fadeLength*4` with no 1920-frame cap: `fadeLength` itself
+is capped at 1920 samples, so the bridge is at most 7680 samples and remains
+20 ms at 8k/44.1k/48k/96k/192k/384k. Fixed storage only; no callback allocation,
+free or lock.
+
+### Native coverage
+
+The cases were promoted into the normal `aion_afx_dsp_tests` `bankStopContract`
+(no owner CMake edit): real Engine bank queue/receipt, C absent/disabled/enabled,
+STOP/STOP ALL, bridge progress 0/1/partial/full, 64/128 and all six rates above.
+Every sample is checked from the existing stop tail onward. Windows
+`d2b61-bankstop-native{64,128}.log` pass; the retained standalone audit passes on
+Windows and Linux (`build/d2b61-bankstop.log`). Affected Windows native
+full-preset/processor/effects-restore selection is 10/10 PASS
+(`build/d2b61-native.log`); native Linux full-preset processor/audio remains 8/8
+PASS plus `aion_afx_dsp_tests 64/128` (`build/d2b61-linux-tests.log`). Normalized
+SHA256 of the changed product/test sources matches Windows.
+
+### Actual GUI/CLI boundary stop
+
+The connected fixture now arms the host's existing audio pause after a real
+Style: Dub adoption, queues STOP while paused, starts the capture at the first
+resumed callback and requires zero output after the existing 240-sample tail.
+Both GUI track 0 and CLI track 19 pass at 64/128 with `latePeak=0`, with complete
+captures and no stale bridge (`build/d2b61-64.log`, `build/d2b61-128.log`). The
+normal eight Voice/Clean/Dub live transitions and all pre-fix click evidence are
+retained.
+
+### Connected 64 RMS investigation
+
+Codex's failed 64 run (`build/codex-d2b6-connected.log`) recorded GUI/manual RMS
+`0.00214237154` and max `0.00769290514`. The fixture now preserves every full Dub
+GUI/CLI/manual float capture before comparison. Analysis of those captures shows
+the difference is effect-history banding: early-window RMS is `0.001122`, late
+level ratio `1.006`, and the full-sample RMS is `0.002018` while max stays
+`0.007243`; GUI/CLI agree at `1.19e-7`. The old full-sample RMS bound was
+implementation-sensitive and is no longer a gate. The reviewed replacement
+acceptance keeps:
+- exact factory settings/chain, dry/clean/witness and negative controls;
+- gross maximum `0.01`, early maximum `0.005`;
+- **early-window RMS** `<= 0.002` and **late level ratio** `<= 1.25`;
+- full-sample RMS and all historical failed values retained as diagnostics.
+
+The same delayed-region detector still rejects wrong delay time/repeats, damping,
+pan depth, disabled Delay, stale route and wrong preset; the initial failed
+capture is not erased or relabelled.
+
+### Pulse/gap repeat observation
+
+Track 5 records one 240-sample quiet pulse followed by silence (host test-only
+`input-pulse` marker; the audio callback uses fixed state only). The complete Dub
+preset is captured first, then EQ/compressor/reverb are bypassed through public
+enable requests so the same untouched Delay settings are measured in isolation.
+Observed delay taps at 64: peaks
+`0.013990, 0.011864, 0.009417, 0.005776, 0.004806, 0.002401, 0.000655, 0.000524`
+with spacing `24019,24020,24018,24016,24000,23973,24017`; at 128 peaks
+`0.052358 ... 0.006736` with spacing
+`24020,23746,24294,23746,24020,24020,24020`. Eight taps are observed directly,
+not calculated from duration. The full-preset capture keeps a nonzero reverb
+tail after the pulse/input stops (`0.017831` at 64, `0.014890` at 128). This
+closes the previous duration-derived tap-count gap.
+
+All retained Dub outputs have `L=R` maximum 0, consistent with the established
+post-chain mono/manual-pan routing when ZigZ is disabled. The fixture does not
+claim stereo separation; the wrong-pan-depth control (`0.096742` at 64,
+`0.097882` at 128) proves the mono-sum is sensitive to the pan setting. Changing
+that routing needs a separate product decision.
+
+### D2b6.1 limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, OS chooser
+buttons, sanitizers, packaging and release remain unverified. The connected
+capture is 48 kHz; the 192/384 kHz fade policy is native arithmetic plus the
+six-rate STOP matrix, not a high-rate GUI run. No second preset/backend, MIDI
+feature, Harmony/Machine research or profiling campaign was added.

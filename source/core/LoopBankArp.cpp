@@ -132,8 +132,10 @@ void LoopBank::pollArps() noexcept {
     // stage updates; a 5 ms fade could finish before the last stage and let a
     // high-gain preset (for example Style: Dub's 2.5x compressor makeup) step
     // after it. Cover the staged application with a 20 ms bounded ramp; stopped
-    // installs still skip it entirely.
-    track.presetFadeLength=track.presetFadeRemaining=std::min(fadeLength*4,1920u);
+    // installs still skip it entirely. fadeLength itself is capped at 1920
+    // samples, so this is at most 7680 samples and remains 20 ms at every
+    // supported rate (8k..384k).
+    track.presetFadeLength=track.presetFadeRemaining=fadeLength*4;
    };
    for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id))startPresetFade(id);
   }

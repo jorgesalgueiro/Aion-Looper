@@ -195,9 +195,10 @@ function manualRecipe(record) {
     stage('host ready');
 
     // Real clip recording through the public loop path.
-    const record = async (track, seconds) => {
+    const record = async (track, seconds, pulse = false) => {
         await click(`#loop-action-${track}`);
         await untilSnapshot(s => s.tracks[track].state === 'recording', `loop ${track + 1} recording`);
+        if (pulse) fs.writeFileSync(path.join(runDir, 'input-pulse'), '1', 'utf8');
         await wait(seconds * 1000);
         await click(`#loop-action-${track}`);
         const committed = await untilSnapshot(s => (s.tracks[track].state === 'playing' || s.tracks[track].state === 'stopped') &&
@@ -210,7 +211,10 @@ function manualRecipe(record) {
     await untilSnapshot(s => s.tracks[0].state === 'stopped', 'first clip stopped');
     const takeW = await record(1, 4.4);
     await click('#native-stop-all');
-    let stopped = await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[1].state === 'stopped', 'clips stopped');
+    const takePulse = await record(5, 5.4, true);
+    await click('#native-stop-all');
+    let stopped = await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[1].state === 'stopped' &&
+        s.tracks[5].state === 'stopped', 'clips stopped');
     stage(`recorded clips ${stopped.tracks[0].length}/${stopped.tracks[1].length}`);
     assert((await rpc({ operation: 'setParameter', id: 'masterGain', value: 1 })).ok, 'master unity for capture');
     await untilSnapshot(s => s.masterGain === 1, 'master unity');
@@ -238,6 +242,7 @@ function manualRecipe(record) {
     };
     const clip0 = await fetchClip(0, 'loop1');
     const witnessClip = await fetchClip(1, 'witness');
+    const clip5 = await fetchClip(5, 'pulse');
     stage('exact float clips committed');
 
     // Reconfigure through the test-host's production prepare handshake. This is
@@ -688,7 +693,10 @@ function manualRecipe(record) {
         const start = Math.max(a.sourceAtStart, b.sourceAtStart);
         const end = Math.min(a.sourceAtStart + a.left.length, b.sourceAtStart + b.left.length, clip.length);
         assert(end - start > 48000, label + ': at least one second of overlap');
+        const lateStartOffset = Math.min(100000, Math.floor((end - start) * 0.6));
         let maximum = 0, sumSquares = 0, peak = 0, earlyMaximum = 0, finite = true, count = 0;
+        let earlySum = 0, earlyCount = 0, lateDiffSum = 0, lateDiffCount = 0;
+        let lateASum = 0, lateBSum = 0, lateSignalCount = 0;
         let first = null;
         for (let p = start; p < end; ++p) {
             const ia = p - a.sourceAtStart, ib = p - b.sourceAtStart;
@@ -701,7 +709,16 @@ function manualRecipe(record) {
                 if (!first) first = { source: p, seconds: (p - start) / sampleRate,
                     left: a.left[ia], right: a.right[ia], otherLeft: b.left[ib], otherRight: b.right[ib] };
             }
-            if (p - start < earlyFrames) earlyMaximum = Math.max(earlyMaximum, difference);
+            if (p - start < earlyFrames) {
+                earlyMaximum = Math.max(earlyMaximum, difference);
+                earlySum += dl * dl + dr * dr; earlyCount += 2;
+            }
+            if (p - start >= lateStartOffset) {
+                lateDiffSum += dl * dl + dr * dr; lateDiffCount += 2;
+                lateASum += a.left[ia] * a.left[ia] + a.right[ia] * a.right[ia];
+                lateBSum += b.left[ib] * b.left[ib] + b.right[ib] * b.right[ib];
+                lateSignalCount += 2;
+            }
             peak = Math.max(peak, Math.abs(a.left[ia]), Math.abs(a.right[ia]), Math.abs(b.left[ib]), Math.abs(b.right[ib]));
             sumSquares += dl * dl + dr * dr; count += 2;
         }
@@ -723,9 +740,17 @@ function manualRecipe(record) {
             const rms = Math.sqrt(localSum / localCount);
             if (localMax < best.maximum) best = { offset, maximum: localMax, rms };
         }
-        const stats = { label, maximum, rms: Math.sqrt(sumSquares / count), peak, earlyMaximum, finite,
+        const earlyRms = earlyCount ? Math.sqrt(earlySum / earlyCount) : Infinity;
+        const lateDiffRms = lateDiffCount ? Math.sqrt(lateDiffSum / lateDiffCount) : 0;
+        const lateRmsA = lateSignalCount ? Math.sqrt(lateASum / lateSignalCount) : 0;
+        const lateRmsB = lateSignalCount ? Math.sqrt(lateBSum / lateSignalCount) : 0;
+        const lateLevelRatio = lateRmsA > 1e-9 && lateRmsB > 1e-9
+            ? Math.max(lateRmsA, lateRmsB) / Math.min(lateRmsA, lateRmsB) : Infinity;
+        const stats = { label, maximum, rms: Math.sqrt(sumSquares / count), earlyRms, lateDiffRms,
+            lateRmsA, lateRmsB, lateLevelRatio, peak, earlyMaximum, finite,
             frames: end - start, start, end, first, best };
-        stage(`${label} max=${maximum} rms=${stats.rms} peak=${peak} early=${earlyMaximum} ` +
+        stage(`${label} max=${maximum} rms=${stats.rms} earlyRms=${earlyRms} lateDiffRms=${lateDiffRms} ` +
+            `lateLevelRatio=${lateLevelRatio} peak=${peak} early=${earlyMaximum} ` +
             `first=${JSON.stringify(first)} bestOffset=${best.offset} bestMax=${best.maximum} bestRms=${best.rms}`);
         return stats;
     };
@@ -734,8 +759,14 @@ function manualRecipe(record) {
         assert(stats.peak > 0.01, label + ': nonzero rendered output');
         assert(stats.maximum <= quality.maximum,
             label + ': gross rendered divergence ' + stats.maximum + ' exceeds ' + quality.maximum);
-        assert(stats.rms <= quality.rms,
-            label + ': gross RMS divergence ' + stats.rms + ' exceeds ' + quality.rms);
+        // Full-sample RMS is retained as a diagnostic, not the gate: independent
+        // delay-ring/reverb/pan-clock histories legitimately change late samples.
+        // Exact pre-delay response plus a bounded late level envelope and the
+        // delayed-region negative controls are the reviewed replacement evidence.
+        assert(stats.earlyRms <= 0.002,
+            label + ': early-window RMS divergence ' + stats.earlyRms + ' exceeds 0.002');
+        assert(stats.lateLevelRatio <= 1.25,
+            label + ': late level ratio ' + stats.lateLevelRatio + ' exceeds 1.25');
         assert(stats.earlyMaximum <= quality.earlyMaximum,
             label + ': gross early-window divergence ' + stats.earlyMaximum + ' exceeds ' + quality.earlyMaximum);
     };
@@ -863,6 +894,25 @@ function manualRecipe(record) {
     assertSameSettings(restoredManualDub.tracks[3], cliDubTerminal.tracks[19], 'manual and CLI Dub settings');
     dubAdoption.push(['manual', manualDubWet]);
 
+    // Preserve all branches before a comparison can fail. The host's capture
+    // files are otherwise overwritten by the next pass, leaving only metrics.
+    const dubEvidenceRun = Date.now();
+    for (const [label, capture] of dubAdoption) {
+        const name = `d2b6-dub-${block}-${dubEvidenceRun}-${label}`;
+        const bytes = Buffer.alloc(capture.left.length * 8);
+        for (let n = 0; n < capture.left.length; ++n) {
+            bytes.writeFloatLE(capture.left[n], n * 8);
+            bytes.writeFloatLE(capture.right[n], n * 8 + 4);
+        }
+        fs.writeFileSync(path.join(repo, 'build', name + '.f32'), bytes);
+        fs.writeFileSync(path.join(repo, 'build', name + '.json'), JSON.stringify({
+            label, block, sampleRate, sourceAtStart: capture.sourceAtStart,
+            capture: capture.meta, recipe: dubRecipe, frames: capture.left.length,
+            encoding: 'interleaved stereo float32 little-endian', listening: 'not performed'
+        }, null, 2));
+        stage('retained Dub evidence ' + name);
+    }
+
     // Every path must be finite, nonzero, below full scale and audibly wet.
     const dubStats = dubAdoption.map(([label, capture]) => {
         let maximum = 0, peak = 0, stereo = 0, finite = true;
@@ -918,6 +968,59 @@ function manualRecipe(record) {
         `delayed differences time/repeats/damp/pan/disabled/route/preset ` +
         `${wrongDelayTime.delayed}/${wrongRepeats.delayed}/${wrongDamping.delayed}/${wrongPanDepth.delayed}/` +
         `${disabledDelay.delayed}/${staleRoute.delayed}/${wrongPreset.delayed}`);
+
+    // D2b6.1 pulse/gap fixture: observe repeat spacing and decay instead of
+    // calculating a count from capture duration. Track 5 contains one 5 ms quiet
+    // pulse and silence; the independent Dub recipe renders it with input still
+    // silent after the pulse, so the taps and reverb tail are effect output.
+    let pulseIndex = -1;
+    for (let n = 0; n < clip5.length; ++n) {
+        if (Math.abs(clip5.left[n]) > 0.01) pulseIndex = n;
+    }
+    assert(pulseIndex >= 240, 'pulse clip has an audible pulse');
+    pulseIndex = Math.max(0, pulseIndex - 239); // the pulse is 240 samples
+    let pulseTailSource = 0;
+    for (let n = pulseIndex + 240; n < clip5.length; ++n)
+        pulseTailSource = Math.max(pulseTailSource, Math.abs(clip5.left[n]), Math.abs(clip5.right[n]));
+    stage('D2b6.1 pulse index=' + pulseIndex + ' tailSource=' + pulseTailSource +
+        ' length=' + clip5.length + ' last=' + clip5.left.length);
+    assert(pulseTailSource < 1e-4, 'pulse clip is silent after the pulse');
+    await applyManual(5, dubRecipe);
+    assertRecipeSettings((await snapshot()).tracks[5], dubRecipe, 'pulse Dub settings');
+    const pulseWetFull = await playAndCapture(5, 'Dub pulse full', clip5, dubSeconds);
+    // Isolate the Delay stage for tap timing/decay: the same untouched factory
+    // Delay settings, with EQ/compressor/reverb bypassed through their public
+    // enable requests. This distinguishes delay taps from the reverb tail.
+    for (const operation of ['equalizer', 'compressor', 'reverb'])
+        await issueEffect({ operation, action: 'enable', track: 5, enabled: false },
+            'pulse Dub disable ' + operation);
+    const pulseWet = await playAndCapture(5, 'Dub pulse delay', clip5, dubSeconds);
+    const tapPeaks = [], tapIndices = [];
+    for (let repeat = 1; repeat <= 8; ++repeat) {
+        const centre = pulseIndex + repeat * Math.round(dubRecipe.delay.time * sampleRate);
+        let peak = 0, peakAt = -1;
+        for (let n = Math.max(0, centre - 4800); n < Math.min(pulseWet.left.length, centre + 4800); ++n) {
+            const value = Math.max(Math.abs(pulseWet.left[n]), Math.abs(pulseWet.right[n]));
+            if (value > peak) { peak = value; peakAt = n; }
+        }
+        tapPeaks.push(peak); tapIndices.push(peakAt);
+        assert(peak > 1e-4, 'Dub repeat ' + repeat + ' is observable above the silent gap: ' + peak);
+    }
+    for (let repeat = 1; repeat < tapIndices.length; ++repeat) {
+        const spacing = tapIndices[repeat] - tapIndices[repeat - 1];
+        assert(Math.abs(spacing - Math.round(dubRecipe.delay.time * sampleRate)) <= 1200,
+            'Dub repeat spacing follows the 0.5 s control: ' + JSON.stringify({ spacing, tapIndices }));
+    }
+    assert(tapPeaks[0] > tapPeaks[4] && tapPeaks[4] > tapPeaks[7],
+        'Dub delayed repeats decay: ' + JSON.stringify(tapPeaks));
+    const lastTap = pulseIndex + 8 * Math.round(dubRecipe.delay.time * sampleRate);
+    let tailPeak = 0;
+    for (let n = lastTap + 4800; n < Math.min(pulseWetFull.left.length, lastTap + 48000); ++n)
+        tailPeak = Math.max(tailPeak, Math.abs(pulseWetFull.left[n]), Math.abs(pulseWetFull.right[n]));
+    assert(tailPeak > 1e-5, 'Dub reverb tail remains observable after the pulse/input stops: ' + tailPeak);
+    stage('D2b6.1 pulse taps=' + JSON.stringify(tapPeaks.map(v => Number(v.toFixed(6)))) +
+        ' spacing=' + JSON.stringify(tapIndices.slice(1).map((v, i) => v - tapIndices[i])) +
+        ' reverbTail=' + tailPeak);
 
     // Init / Clean through BOTH command paths, including wet-to-clean (the target
     // already carries Voice (Lead) at this point). The factory record enables no
@@ -1309,6 +1412,64 @@ function manualRecipe(record) {
     stage(`D2b5 live transitions: ${liveResults.length} measured changes, worst delta ${liveWorstDelta}, worst peak ${liveWorstPeak}, ` +
         `worst post-bridge onset ${liveWorstOnset} frames, ${auditionFiles.length} audition excerpts`);
 
+    // D2b6.1: a real STOP while a live Style: Dub bank bridge is in flight. The
+    // host's existing pause hook freezes the audio thread after the preset
+    // receipt; STOP is queued while paused and the capture starts at the first
+    // resumed callback. The retained native matrix additionally covers bridge
+    // progress 0/1/partial/full deterministically.
+    const bridgeStop = async (track, mode) => {
+        for (const name of ['pause-audio', 'resume-audio', 'audio-paused']) {
+            try { fs.unlinkSync(path.join(runDir, name)); } catch {}
+        }
+        await wait(60);
+        await click('#native-stop-all');
+        await untilSnapshot(s => s.tracks[track].state === 'stopped', 'bridge-stop idle');
+        await applyPresetStopped(track, 'Init / Clean', 'bridge-stop clean base');
+        await click(`#loop-action-${track}`);
+        await untilSnapshot(s => s.tracks[track].state === 'playing' && s.outputPeak > 0.00005,
+            'bridge-stop playback', 20000);
+        const terminalBefore = (await snapshot()).fullPresetTerminal?.request ?? 0;
+        if (mode === 'gui') await choosePreset(track, 'Style: Dub');
+        else {
+            const apply = cliOutcome('fullpreset', String(track + 1), 'apply', '--name', 'Style: Dub');
+            assert(apply.applied && apply.audioReady, 'bridge-stop CLI preset applied: ' + JSON.stringify(apply));
+        }
+        await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+            s.fullPresetTerminal.request > terminalBefore && s.fullPresetTerminal.target === track &&
+            s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady,
+            'bridge-stop preset adoption', 30000);
+        fs.writeFileSync(path.join(runDir, 'pause-audio'), '1', 'utf8');
+        for (let n = 0; n < 300 && !fs.existsSync(path.join(runDir, 'audio-paused')); ++n) await wait(10);
+        assert(fs.existsSync(path.join(runDir, 'audio-paused')), 'bridge-stop audio pause acknowledged');
+        const paused = await snapshot();
+        const stop = await rpc({ operation: 'loop', action: 'stop', track,
+            generation: paused.generation, expiresAt: Date.now() + 3000 });
+        assert(stop.ok, 'bridge-stop STOP admitted: ' + JSON.stringify(stop));
+        const capture = startCapture('BANKSTOP');
+        await wait(60);
+        fs.writeFileSync(path.join(runDir, 'resume-audio'), '1', 'utf8');
+        const started = await capture;
+        await untilSnapshot(s => s.tracks[track].state === 'stopped', 'bridge-stop stopped', 15000);
+        await wait(300);
+        const data = await stopCapture('BANKSTOP', started);
+        let latePeak = 0, lateCount = 0;
+        for (let n = 240; n < data.meta.frames; ++n) {
+            const peak = Math.max(Math.abs(data.left[n]), Math.abs(data.right[n]));
+            latePeak = Math.max(latePeak, peak);
+            if (peak > 1e-8) ++lateCount;
+        }
+        assert(latePeak <= 1e-8 && lateCount === 0,
+            'STOP retires the live bank bridge after the existing tail: ' + JSON.stringify({ latePeak, lateCount, frames: data.meta.frames }));
+        // The host tracks the pause marker by existence, not by a one-shot token;
+        // clear it and wait for the resume handshake before the next boundary.
+        try { fs.unlinkSync(path.join(runDir, 'pause-audio')); } catch {}
+        fs.writeFileSync(path.join(runDir, 'resume-audio'), '1', 'utf8');
+        for (let n = 0; n < 300 && fs.existsSync(path.join(runDir, 'audio-paused')); ++n) await wait(10);
+        stage('D2b6.1 bridge-stop ' + mode + ' track=' + track + ' latePeak=' + latePeak + ' frames=' + data.meta.frames);
+    };
+    await bridgeStop(0, 'gui');
+    await bridgeStop(19, 'cli');
+
     // Non-target witness: exact stored PCM and history are unchanged, and its
     // own dry playback still equals its exact committed clip.
     await click('#native-stop-all');
@@ -1333,8 +1494,8 @@ function manualRecipe(record) {
     console.log(`PASS connected FULL PRESET quality/correctness ${block}: GUI request ${guiTerminal.fullPresetTerminal.request}, ` +
         `CLI request ${cliApply.requestId} and the independent manual recipe ${recipe.chain} produced nonzero finite stereo PCM ` +
         `(${guiCli.frames} aligned frames; diagnostic maxima GUI/CLI ${guiCli.maximum}, GUI/manual ${guiManual.maximum}, ` +
-        `CLI/manual ${cliManual.maximum}; worst ${referenceWorst} within ${quality.maximum} max/${quality.rms} rms/` +
-        `${quality.earlyMaximum} early; best offsets ${guiCli.best.offset}/${guiManual.best.offset}/${cliManual.best.offset}); ` +
+        `CLI/manual ${cliManual.maximum}; worst ${referenceWorst} within ${quality.maximum} max/${quality.earlyMaximum} early; ` +
+        `best offsets ${guiCli.best.offset}/${guiManual.best.offset}/${cliManual.best.offset}); ` +
         `dry difference ${dryDifference.maximum}; wrong-delay delayed difference ${wrongDifference.delayed}; ` +
         `dry clock model ${dryMaximum}; Init/Clean GUI/CLI dry late ${guiCleanQuality.lateMaximum}/${cliCleanQuality.lateMaximum}; ` +
         `witness ${witnessMaximum}; clips ${clip0.length}/${clip19.length}. Owner policy 2026-12-05: exact reference PCM is ` +

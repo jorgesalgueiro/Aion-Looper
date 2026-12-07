@@ -36,6 +36,7 @@ public:
         (void)pcmDirectory.getChildFile("early-source-start").deleteFile();
         for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused"})(void)pcmDirectory.getChildFile(name).deleteFile();
         (void)pcmDirectory.getChildFile("input-channels").deleteFile();(void)pcmDirectory.getChildFile("input-channels-ack").deleteFile();
+        (void)pcmDirectory.getChildFile("input-pulse").deleteFile();
         // Connected imported-effect acceptance: the rendered output of the real
         // production processor is copied by the audio thread into this fixed,
         // preallocated buffer. Nothing is allocated, freed or locked on audio;
@@ -86,8 +87,20 @@ public:
                     if(!running.load())break;
                 }
                 for (int i = 0; i < blockSize; ++i, ++frame) {
-                    buffer.setSample(0, i, 0.25f * std::sin(float(frame % 48000) * 0.057595865f));
-                    buffer.setSample(1, i, 0.17f * std::sin(float(frame % 48000) * 0.079848813f));
+                    if(pulseMode.load(std::memory_order_acquire)){
+                        const auto remaining=pulseRemaining.load(std::memory_order_acquire);
+                        const bool active=i<remaining;
+                        const float pulse=active?0.20f*std::sin(float(frame)*0.1308996939f):0.0f;
+                        buffer.setSample(0, i, pulse);
+                        buffer.setSample(1, i, pulse);
+                    }else{
+                        buffer.setSample(0, i, 0.25f * std::sin(float(frame % 48000) * 0.057595865f));
+                        buffer.setSample(1, i, 0.17f * std::sin(float(frame % 48000) * 0.079848813f));
+                    }
+                }
+                if(pulseMode.load(std::memory_order_acquire)){
+                    const auto remaining=pulseRemaining.load(std::memory_order_acquire);
+                    pulseRemaining.store(remaining>static_cast<unsigned>(blockSize)?remaining-static_cast<unsigned>(blockSize):0,std::memory_order_release);
                 }
                 midi.clear();MidiPacket packet{};std::uint32_t midiSequence=0;
                 for(unsigned n=0;n<256&&midiPackets.pop(packet);++n){midi.addEvent(packet.bytes.data(),packet.size,packet.offset);midiSequence=packet.sequence;}
@@ -187,6 +200,8 @@ private:
         if(audioPaused.load(std::memory_order_acquire))(void)pausedAck.replaceWithText("1");else (void)pausedAck.deleteFile();
         const auto armPause=pcmDirectory.getChildFile("pause-after-finalizing");
         if(armPause.existsAsFile()){(void)armPause.deleteFile();(void)pcmDirectory.getChildFile("audio-paused").deleteFile();pauseAfterFinalizing.store(true,std::memory_order_release);}
+        const auto armPulse=pcmDirectory.getChildFile("input-pulse");
+        if(armPulse.existsAsFile()){(void)armPulse.deleteFile();pulseMode.store(true,std::memory_order_release);pulseRemaining.store(240,std::memory_order_release);}
         const auto resume=pcmDirectory.getChildFile("resume-audio");
         if(resume.existsAsFile()){(void)resume.deleteFile();audioPauseRequested.store(false,std::memory_order_release);(void)pcmDirectory.getChildFile("audio-paused").deleteFile();}
         else if(audioPauseRequested.load(std::memory_order_acquire)&&audioPaused.load(std::memory_order_acquire))
@@ -391,6 +406,10 @@ private:
     int blockSize = 64;
     bool afxDecisionMode = false;
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
+    // Test-only one-shot pulse input for delay/repeat observation. The marker is
+    // armed on the message thread; the audio callback only decrements fixed state.
+    std::atomic<bool> pulseMode{false};
+    std::atomic<unsigned> pulseRemaining{0};
     bool hostPauseHeld=false;
     int pendingInputChannels=-1;
     int pendingReconfigure = -1;
