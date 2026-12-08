@@ -648,7 +648,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("frame", static_cast<juce::int64>(latest.frame));
         result->setProperty("sampleRate", latest.sampleRate);
         result->setProperty("freeFrames", static_cast<int>(latest.freeFrames));
-        result->setProperty("inputPeak", latest.inputPeak); result->setProperty("outputPeak", latest.outputPeak);result->setProperty("masterPeak",latest.masterPeak);
+        result->setProperty("inputPeak", latest.inputPeak); result->setProperty("outputPeak", latest.outputPeak);result->setProperty("masterPeak",latest.masterPeak);result->setProperty("preClampPeak",latest.preClampPeak);
         result->setProperty("lastRequestId", static_cast<juce::int64>(latest.lastRequestId));
         result->setProperty("rejected", latest.rejected); result->setProperty("poolFull", latest.poolFull);
         result->setProperty("audioReset", latest.audioReset);

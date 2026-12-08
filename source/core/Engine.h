@@ -218,7 +218,7 @@ struct LoopFxSettings {
  DelaySettings delay{};ReverbSettings reverb{};DuskSettings dusk{};ZigZSettings zigZ{};GrizSettings griz{};ArpRenderSettings arp{};
 };
 struct PreparedArpInspection {bool active=false;ArpModValues targets{};ArpState state{};std::uint64_t frame=0;};
-struct AudioInspection {LoopView track{};std::uint64_t frame=0;float masterPeak=0;unsigned countInFlash=0;};
+struct AudioInspection {LoopView track{};std::uint64_t frame=0;float masterPeak=0;unsigned countInFlash=0;float preClampPeak=0;};
 struct EngineView {
     std::array<LoopView, LoopBank::trackCount> tracks{};
     std::uint64_t frame = 0;
@@ -230,6 +230,7 @@ struct EngineView {
     SyncView sync{};
     bool metronomeFlash=false;
     float masterPeak=0;
+    float preClampPeak=0;
     unsigned countInFlash=0;
     MidiView midi{};
     Transport hostTransport{};
@@ -422,9 +423,15 @@ public:
     void setMidiInputAvailable(bool available) noexcept {midiInputAvailable=available;}
     bool popMeter(Meter& meter) noexcept { return meters.pop(meter); }
     std::uint64_t clock() const noexcept { return frame; }
+    // Native output safety. Below the knee this is exactly the old signal; above
+    // it, a continuous soft ceiling replaces the hard truncation. The test
+    // switch reproduces the retained hard-clamp failure in the same production
+    // callback path.
+    static float softLimit(float value) noexcept;
+    void setHardClampForTest(bool hard) noexcept { hardClampForTest=hard; }
     // Audio owner only, after process. Passive diagnostics; never call from UI.
     AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {
-        return {track<LoopBank::trackCount?loops.view()[track]:LoopView{},frame,renderedMasterPeak,countIn.flash(frame)};
+        return {track<LoopBank::trackCount?loops.view()[track]:LoopView{},frame,renderedMasterPeak,countIn.flash(frame),renderedPreClampPeak};
     }
     // Raw post-fader/pan loop PCM; audio owner only, no UI/IPC publication yet.
     bool copyLoopMeterWindow(std::uint32_t track,std::span<float,MeterWindow::size> output) const noexcept {return loops.copyMeterWindow(track,output);}
@@ -631,6 +638,8 @@ private:
     std::uint64_t frame = 0;
     float gain = 0.0f, target = 0.0f, increment = 0.0f;
     float renderedMasterPeak=0;
+    float renderedPreClampPeak=0;
+    bool hardClampForTest=false;
     std::uint32_t rampLength = 960, remaining = 0;
 };
 }

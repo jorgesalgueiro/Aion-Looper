@@ -2,6 +2,16 @@
 #include <algorithm>
 #include <cmath>
 namespace aion {
+float Engine::softLimit(float value) noexcept {
+    if(!std::isfinite(value))return 0.0f;
+    constexpr float knee=0.95f;
+    constexpr float ceiling=0.98f;
+    constexpr float range=0.30f;
+    const float magnitude=std::abs(value);
+    if(magnitude<=knee)return value;
+    const float limited=ceiling-(ceiling-knee)*std::exp(-(magnitude-knee)/range);
+    return std::copysign(limited,value);
+}
 void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLatency reportedOutputLatency) {
     enableDuskMidi(false);
     cancelAllArpPreparations();
@@ -164,7 +174,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         outputLatency.available?static_cast<std::uint32_t>(outputLatency.samples):0,outputLatency.available,validatedProcessorClock(processorEntry),validatedDeviceCallback(deviceEntry,frames)};
     activeCallbackSerial=serial;
     loops.setMeterCallbackClock(thisCallback);
-    float peak = 0.0f, inputPeak = 0.0f, masterPeak=0.0f;
+    float peak = 0.0f, inputPeak = 0.0f, masterPeak=0.0f, preClampPeak=0.0f;
     if(nonRealtime)loops.completeOfflineEdits();
     // A cancelled ready graph must lose its pending slot BEFORE bank adoption.
     cancelStaleArpPreparations();
@@ -305,14 +315,22 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
             const float value = std::isfinite(channels[c][i]) ? channels[c][i] : 0.0f;
             const float loopValue = c == 0 ? loopOutput.left : (c == 1 ? loopOutput.right : 0.0f);
             const double mainScaled=(static_cast<double>(monitoring ? value : 0.0f)+loopValue)*gain;
-            masterPeak=std::max(masterPeak,std::abs(static_cast<float>(std::clamp(mainScaled,-1.0,1.0))));
-            const double scaled=mainScaled+(c<2?click:0.0f);
-            channels[c][i] = static_cast<float>(std::clamp(scaled, -1.0, 1.0));
+            const double combined=mainScaled+(c<2?click:0.0f);
+            preClampPeak=std::max(preClampPeak,static_cast<float>(std::abs(combined)));
+            const float mainOutput=hardClampForTest
+                ? static_cast<float>(std::clamp(mainScaled,-1.0,1.0))
+                : softLimit(static_cast<float>(mainScaled));
+            masterPeak=std::max(masterPeak,std::abs(mainOutput));
+            const float output=hardClampForTest
+                ? static_cast<float>(std::clamp(combined,-1.0,1.0))
+                : softLimit(static_cast<float>(combined));
+            channels[c][i] = output;
             peak = std::max(peak, std::abs(channels[c][i]));
         }
     }
     // Telemetry is lossy by design; never wait when the editor is closed/slow.
     renderedMasterPeak=masterPeak;
+    renderedPreClampPeak=preClampPeak;
     LoopTrackMask ready=0;for(unsigned id=0;id<LoopBank::trackCount;++id)if(loops.fullPresetReady(id))ready|=singleLoopTrack(id);loopFxReadyMask.store(ready,std::memory_order_release);
     callbackClock=thisCallback;callbackClock.endFrame=frame;
     afxScheduleFrame.store(frame,std::memory_order_release);
@@ -341,7 +359,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if(loops.copyWaveform(id,revision,event.peaks)&&waveforms->push(event)){sentWaveforms[id]=revision;++emitted;}
         else break; // Closed/slow editor: retry later, never wait.
     }
-    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, countIn.flash(frame),midi->view(),transport,callbackClock});
+    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock});
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }

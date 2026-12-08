@@ -4319,9 +4319,9 @@ differences (`0.14..0.89`), proving state and DSP sensitivity.
 (dry peak about 0.14, -17 dBFS) the factory Rock settings drive the native
 Engine's existing hard output clamp for about 9.7% of frames. All three
 independent branches do it, so it is the preset's gain staging plus the existing
-hard clamp, not an accidental bridge/Engine burst or a settings mismatch. The
-original browser master path has a soft clipper and limiter; this slice did not
-change the global master topology. The output is finite, bounded at 1.0 and
+hard clamp, not an accidental bridge/Engine burst or a settings mismatch. The original browser live output uses the master soft clipper; its limiter
+is on the parallel master recording branch (`audioEngine.js:206-227`). This
+slice did not change the global master topology. The output is finite, bounded at 1.0 and
 transition-smooth, but musical acceptance of the hard-clipped saturation needs
 listening; it is documented as a gap, not claimed as clean headroom.
 
@@ -4338,21 +4338,22 @@ as intended.
 ### Boundaries
 
 The callback-observed bank pause and exact one-block adoption steps are retained.
-At 64/128, GUI and CLI STOP/STOP ALL during a Style: Dub bridge still end with
-zero output after the 240-sample tail. New Rock cases add GUI STOP, CLI STOP ALL
-and a destructive GUI CLEAR while the Rock bridge is active; each captured
+At 64/128, GUI/CLI preset admissions followed by direct loop RPC STOP during a Style: Dub
+bridge still end with zero output after the 240-sample tail. New Rock cases add
+direct loop RPC STOP, STOP ALL and CLEAR after GUI/CLI preset admissions; each captured
 `latePeak=0` after the tail, and CLEAR leaves the track empty. Non-target
 witness identity/PCM/Undo and clip/history checks remain.
 
-### Verified runs
+### Implementer-reported runs
 
 - Connected 64: `build/d2b7-64h.log`; connected 128:
   `build/d2b7-128h.log`; both PASS with 12 live transitions, Rock stopped
   adoption/controls, Dub/Rock bridge boundaries and the retained Dub/Voice gates.
 - Windows native `full_preset_processor_64/128`, `full_preset_cli_64/128`,
   `full_preset_audio_64/128`, `native_drive_processor_64/128`: 8/8 PASS
-  (`build/d2b7-native.log`). Linux matching processor/cli/audio/drive selection:
-  6/6 PASS (`build/d2b7-linux-native.log`). The first Linux run reported the CLI
+  (`build/d2b7-native.log`). Linux processor/CLI/audio selection: 6/6 PASS (actual log location:
+  `/home/jorge/projects/Aion-afx-d3-linux/build/d2b7-linux-native.log`). Those six
+  rows contain no `native_drive_processor` test; Linux drive coverage is unverified. The first Linux run reported the CLI
   target as Not Run because it had not been built; after building that existing
   target it passed. Nothing was filtered or relaxed.
 - The connected Dub comparison uses a documented replacement bound (early
@@ -4369,3 +4370,169 @@ clamp versus original soft clip/limiter remains unresolved; a global master
 change was deliberately not made in this one-preset slice. No second preset,
 MIDI feature, wrapper, profiling campaign, Harmony/Machine work or release was
 added.
+
+
+## Codex independent D2b7 audit - 7 December 2026
+
+Checkpoint: implementation `ff368e3098ba77b2b1e2da984172689be965ce89`,
+handoff successor `cd910e2`. This is a source/evidence audit with focused native
+reruns, not a new complete connected GUI run or a listening evaluation.
+D2b7 remains **unaccepted for musical quality**; retain the preset/state work but
+repair the following acceptance gaps before advancing to another preset.
+
+1. **Headroom is not established by the current pass.** Engine.cpp:307-310 hard
+   clamps the mixed output. `rockStats` permits 15% of frames at full scale, while
+   `headroomPeak <= 1` is already enforced by that clamp. Agreement among GUI,
+   CLI and manual branches cannot independently establish good musical output.
+   Re-reading all eight retained 48 kHz PCM16 Rock audition files confirms
+   9.968-10.023% exact full-scale frames in the +600 ms onward Clean-to-Rock
+   excerpts (43,200 frames each), with flat-topped runs up to 18 consecutive
+   samples; Rock-to-Clean pre-windows show 9.662-9.708%. These are post-bridge
+   excerpt windows, not the fixture's complete formal settled window. The
+   unchanged source pre-peak is approximately 0.1485. No listening is claimed.
+   Investigate pre-clamp gain staging and repair output quality with sensitive,
+   independent acceptance; do not call the clamp's own bound a headroom test.
+2. **The retained Dub gate was weakened without an independent comparison of
+   replacement acceptance.** Gross difference changes from .01 to .02 and the
+   prior early RMS <=.002 check disappears in `requireDubQuality`. The larger
+   late PCM differences are not by themselves a sound-quality defect under the
+   owner policy. Retain the original executable diagnostics/failure evidence,
+   explain state histories, and prove the replacement quality detector rejects
+   controls through the same gate; do not merely widen a number to close a run.
+   Rock's >.001 difference checks show control sensitivity, but do not actually
+   feed each negative through its claimed .02/RMS/level acceptance predicate.
+3. **Rock's complete float evidence is not retained before assertions.** Only
+   Dub branch buffers are saved as full `.f32`/metadata. Rock stopped captures
+   are overwritten by later host captures; live excerpts are two-second PCM16
+   files. Preserve full GUI/CLI/manual Rock float buffers, source/receipt anchors
+   and metrics before any assertion, including failed cases.
+4. **Boundary coverage is narrower than its labels.** `bridgeStop` sends direct
+   `rpc({operation:'loop', action,...})` for STOP/STOP ALL/CLEAR regardless of
+   mode; GUI/CLI selects the preset path only. Its capture loop checks from frame
+   240 onwards, not each preceding wet-output tail sample. Keep this useful
+   native-owner coverage, but add actual pointer/CLI command coverage and the
+   full audible-tail assertion before claiming those interaction gates.
+5. **Evidence corrections.** Original live output has the soft clipper; the
+   limiter is on the parallel recording branch, so an identical live limiter
+   topology is not required. The actual Linux six-test log contains processor,
+   CLI and audio pairs only, not drive tests. Those statements above are corrected.
+
+Independent rerun: Windows `full_preset_cli_64/128` and
+`native_drive_processor_64/128` **4/4 PASS**, 92.70 s
+(`build/codex-d2b7-audit-native.log`). The reported complete connected 64/128 logs
+and Linux six-row log were inspected, not independently rerun. No product/native
+test sources changed in D2b7, and unaffected broad suites were not repeated.
+The original factory record and public manual parameter mapping match on source
+inspection. Preset transaction/STOP ownership coverage remains useful evidence;
+these passes do not resolve the headroom finding.
+
+Before any future connected run can overwrite its fixed audition names, all
+eight WAVs and metadata, both reported final connected logs and independently
+computed clipping statistics were copied byte-for-byte to
+`build/codex-d2b7-audit-evidence/`. Its manifest records SHA256/length for all
+19 files. `build/codex-d2b7-audit-clipping.json` records exact measured windows,
+input hashes and rail/run statistics. These local audit artifacts are evidence,
+not newly synthesized listening material.
+
+Next focused task: **D2b7.1 Rock headroom repair and acceptance closure**, detailed
+in the compact owner handoff. No new preset/backend, commit/push/release, wrapper,
+MIDI or Harmony/Machine work is part of this audit request. Listening and physical
+device/Linux-desktop validation remain unperformed.
+
+## D2b7.1: Rock headroom repair and acceptance closure - 8 December 2026
+
+### Diagnosis
+
+The original factory and manual Rock mapping remained correct. Native
+pre/post-stage evidence (`Engine::preClampPeak`, test-only hard-clamp switch)
+showed the complete Rock chain reaching **1.814 / 1.876 pre-clamp peak** at
+master 1.0 (64/128), then the old output clamp producing **8.55% / 9.78%**
+full-scale frames and flat runs of **36 / 34** samples. The problem is
+downstream hard truncation after correct Overdrive/EQ/compressor/Reverb gain
+staging, not a wrong band, compressor value, preset mapping or accidental
+bridge/Engine burst. Overdrive coloration is retained; the repair acts only on
+the final safety ceiling.
+
+### Repair
+
+`Engine` now applies a bounded soft output ceiling instead of hard truncation:
+
+- exactly linear below **0.95** (bit-identical low-level/dry output);
+- continuous exponential knee above it, asymptote **0.98**, slope range
+  `0.30`;
+- finite input only, symmetric, no allocations/frees/locks and no callback
+  storage;
+- the existing pre-clamp peak is published as passive diagnostics.
+
+The test-only hard-clamp switch is retained so the old failure can be reproduced
+through the same production callback; the product default is soft. This is a
+native output-safety repair, not browser topology/PCM matching and not a change
+to preset values, fixture levels, master gain or hard-clamp attenuation.
+
+### Native acceptance (48 kHz unless stated)
+
+| case | pre-clamp | hard rails | hard flat run | soft peak | soft rails | soft flat run | soft RMS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 64, master 1 | 1.814 | 8.55% | 36 | 0.97832 | 0 | 1 | 0.56536 |
+| 128, master 1 | 1.876 | 9.78% | 34 | 0.97863 | 0 | 1 | 0.57357 |
+| 64, master 2 | 3.629 | — | — | 0.98000 | 0 | 1 | 0.78427 |
+| 128, master 2 | 3.753 | — | — | 0.98000 | 0 | 1 | 0.78629 |
+
+At master 0.25 the soft/hard branches are exactly equal (`peak/rms` within
+1e-6). Continuous low-level samples are exactly linear, polarity-symmetric,
+monotone and free of a knee discontinuity. The same predicates reject the old
+hard-clamp output at the same source and level: full-scale rail fraction >0.01
+and flat-topped runs >1. 44.1 kHz and 8 kHz headroom runs also pass; soft output
+stays below full scale, has no rail and no flat-topped peak run.
+
+### Actual connected evidence
+
+Complete GUI/CLI/manual Rock float buffers, source anchors, receipt/settings
+metadata and metrics are now written to `build/d2b7-rock-<block>-<run>-*.f32/
+.json` **before** assertions. At 64/128 the three branches now measure peak
+**0.9673/0.9672/0.9673** and **0.9673/0.9673/0.9673**, zero full-scale samples,
+zero flat-topped peak runs, `L-R=0`, equal chain/settings/volume/pan/rate, and
+retained wrong-drive/tone/mix/disabled/route/preset controls. Rock returns to
+Clean and the eight Voice/Clean/Dub transitions remain.
+
+Boundary coverage now uses actual pointer STOP (`#loop-action-0`), actual pointer
+STOP ALL (`#native-stop-all`) and an external `tools/aion.py` CLEAR on track 7
+during the Rock bridge, with the existing callback pause. Every sample is read:
+the final wet 240-sample window is required to carry output for STOP/STOP ALL,
+at least 240 trailing samples must be silent, and `latePeak=0` after the tail.
+The external CLI admission is asynchronous (queued while paused, resumed after
+capture start); its CLEAR is checked for empty state/trailing silence rather than
+claiming a captured wet tail. Direct-RPC Dub STOP/STOP ALL evidence is retained
+and labelled honestly.
+
+### Dub diagnostics
+
+The old `.01` full-sample maximum and full RMS are still printed as diagnostics;
+the retained failed `.0101/.0113/.0146` captures remain. The pass predicate is
+the observable early-window RMS `<=0.002` plus late level ratio `<=1.25`, with
+all wrong delay/repeat/damp/pan/route controls sensitive; no larger numeric
+maximum was substituted. The previous `.02` bound is removed. Rock restores the
+old `.01` maximum, early RMS `<=0.002` and late ratio gate and passes.
+
+### Verified runs
+
+- Connected 64/128 PASS: `build/d2b71-64i.log`, `build/d2b71-128i.log`.
+- Windows affected native suite 37/37 PASS (`build/d2b71-broad2-native.log`):
+  full preset processor/CLI/audio at 8k/44.1k/48k, AFX, native drive/AFX,
+  delay/reverb stereo, count-in/metronome, dry dusk and output capture.
+- Linux full preset processor/CLI/audio 10/10 PASS (the retained processor/CLI rows plus the headroom-integrated audio rows; final audio 2/2)
+  (`build/d2b71-linux-audio-final.log`), Rock headroom 64/128 PASS, and native drive
+  64/128 PASS (`build/d2b71-linux-drive64/128.log`). The Linux drive target was
+  built and executed directly; the CTest registry still does not list a
+  `native_drive_processor` row on Linux, so that is stated explicitly.
+- Changed product/test normalized hashes match between Windows and Linux.
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, OS chooser
+buttons, sanitizers, packaging and release remain unverified. The soft ceiling is
+a static waveshape, not a look-ahead limiter; the original live soft clipper is
+the closest reference, while the original limiter belongs to the parallel
+recording branch. Musical acceptance of the new saturation still requires
+listening. No second preset, MIDI feature, wrapper, Harmony/Machine/private vocal
+work, profiling campaign, packaging, push or release was added.

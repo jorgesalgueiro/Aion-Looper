@@ -1296,6 +1296,98 @@ void coverageCheck(){
  std::cout<<"AUDIT delayed-stage coverage: "<<needed.size()<<" recipes observed\n";
 }
 
+struct HeadroomStats {
+ double peak=0,rms=0,dc=0,stereo=0,railFraction=0;
+ unsigned rails=0,maxRun=0,peakRun=0,frames=0;
+ float preClampPeak=0;
+ std::vector<float> left,right;
+};
+HeadroomStats measureRockHeadroom(unsigned block,bool hardClamp,double masterGain){
+ Harness h(block);h.prepare();configure(h);
+ capture(h,0,fixture.captureFrames);
+ issue(h,h.A(),object({{"operation",juce::var("setParameter")},{"id",juce::var("masterGain")},
+  {"value",juce::var(masterGain)}}));
+ const auto rock=recipeIndexByName("Style: Rock");
+ check(rock>=0,"Style: Rock recipe exists");
+ const auto admitted=sendTo(h.A(),object({{"operation",juce::var("fullPreset")},{"action",juce::var("apply")},
+  {"track",juce::var(0)},{"name",juce::var("Style: Rock")}}));
+ check(static_cast<bool>(admitted["ok"]),"Rock headroom preset admitted");
+ for(unsigned n=0;n<40000&&h.A().fullPresetPending();++n)h.pump(false);
+ const auto terminal=snapshot(h.A())["fullPresetTerminal"];
+ check(static_cast<bool>(terminal["present"])&&terminal["status"].toString()=="ready"
+  &&static_cast<bool>(terminal["audioReady"]),"Rock headroom preset ready");
+ h.A().setHardClampForTest(hardClamp);
+ issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(0)}}));
+ for(unsigned n=0;n<8;++n)h.pump(false);
+ Window window;
+ HeadroomStats out;
+ for(unsigned blocks=0;blocks<400;++blocks){
+  h.pump(false);
+  out.preClampPeak=std::max(out.preClampPeak,h.A().inspectAudioThread(0).preClampPeak);
+  for(unsigned i=0;i<h.block;++i){
+   window.al.push_back(h.a.audio.getSample(0,static_cast<int>(i)));
+   window.ar.push_back(h.a.audio.getSample(1,static_cast<int>(i)));
+  }
+ }
+ out.frames=static_cast<unsigned>(window.al.size());
+ double sum=0,sumL=0,sumR=0;unsigned run=0;
+ for(std::size_t n=0;n<window.al.size();++n){
+  const float l=window.al[n],r=window.ar[n];
+  check(std::isfinite(l)&&std::isfinite(r),"Rock headroom output is finite");
+  out.peak=std::max(out.peak,std::max(std::abs(double(l)),std::abs(double(r))));
+  out.stereo=std::max(out.stereo,std::abs(double(l-r)));
+  sum+=double(l)*l+double(r)*r;sumL+=l;sumR+=r;
+  const bool railed=std::abs(l)>=0.999999f||std::abs(r)>=0.999999f;
+  if(railed){++out.rails;++run;out.maxRun=std::max(out.maxRun,run);}else run=0;
+ }
+ out.rms=std::sqrt(sum/(2.0*std::max<std::size_t>(1,window.al.size())));
+ out.dc=std::max(std::abs(sumL),std::abs(sumR))/std::max<std::size_t>(1,window.al.size());
+ out.railFraction=out.frames?double(out.rails)/double(out.frames):0;
+ unsigned peakRun=0;
+ for(std::size_t n=0;n<window.al.size();++n){
+  const double magnitude=std::max(std::abs(double(window.al[n])),std::abs(double(window.ar[n])));
+  if(std::abs(magnitude-out.peak)<=1e-9)++peakRun;else{out.peakRun=std::max(out.peakRun,peakRun);peakRun=0;}
+ }
+ out.peakRun=std::max(out.peakRun,peakRun);
+ out.left=window.al;out.right=window.ar;
+ std::cout<<"AUDIT Rock headroom mode="<<(hardClamp?"hard-clamp":"soft")<<" master="<<masterGain
+  <<" frames="<<out.frames<<" peak="<<out.peak<<" rms="<<out.rms<<" rails="<<out.rails
+  <<" railFraction="<<out.railFraction<<" maxFlatRun="<<out.maxRun<<" peakRun="<<out.peakRun
+  <<" dc="<<out.dc<<" L-R="<<out.stereo
+  <<" preClampPeak="<<out.preClampPeak<<'\n';
+ return out;
+}
+void rockHeadroomCheck(unsigned block){
+ for(int i=0;i<=950;++i){
+  const float x=static_cast<float>(i)/1000.0f;
+  check(aion::Engine::softLimit(x)==x,"soft limiter is exactly linear below the knee");
+  check(aion::Engine::softLimit(-x)==-x,"soft limiter is exactly symmetric below the knee");
+ }
+ float previous=aion::Engine::softLimit(0.90f);
+ for(int i=901;i<=1200;++i){
+  const float y=aion::Engine::softLimit(static_cast<float>(i)/1000.0f);
+  check(y>=previous-1e-7f,"soft limiter is monotone through the knee");
+  check(y-previous<=0.002f,"soft limiter has no knee discontinuity");
+  check(y<1.0f,"soft limiter stays below exact full scale");
+  previous=y;
+ }
+ const auto lowSoft=measureRockHeadroom(block,false,0.25);
+ const auto lowHard=measureRockHeadroom(block,true,0.25);
+ check(lowSoft.maxRun<=1&&lowSoft.railFraction==0,"low-level soft path has no rail");
+ check(std::abs(lowSoft.peak-lowHard.peak)<1e-6&&std::abs(lowSoft.rms-lowHard.rms)<1e-6,
+  "below the knee soft limiting is exactly the old linear level");
+ const auto hotSoft=measureRockHeadroom(block,false,1.0);
+ const auto hotHard=measureRockHeadroom(block,true,1.0);
+ check(hotHard.railFraction>0.01&&hotHard.maxRun>1,"retained hard clamp still fails the flat-rail predicate");
+ check(hotSoft.railFraction==0&&hotSoft.maxRun<=1&&hotSoft.peakRun<=1,
+  "soft output has no full-scale rail or flat-topped peak run");
+ check(hotSoft.peak<1.0,"soft output stays below exact full scale");
+ check(hotSoft.stereo<1e-9,"Rock post-chain mono routing is preserved");
+ const auto veryHot=measureRockHeadroom(block,false,2.0);
+ check(veryHot.peak<1.0&&veryHot.railFraction==0&&veryHot.maxRun<=1&&veryHot.peakRun<=1,
+  "soft limiter remains bounded without a rail/flat top at high drive");
+ check(veryHot.rms>hotSoft.rms,"soft limiter preserves increasing loudness");
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  if(argc<2||argc>4){
@@ -1321,6 +1413,7 @@ int main(int argc,char** argv){
   check(pairDiff(probe)>1e-3,"legacy changed-audio predicate");
   return 0;
  }
+ if(only=="headroom-rock"){rockHeadroomCheck(block);return 0;}
  if(only=="audit-nonfinite"){auditFiniteComparator();return 0;}
  if(only=="audit-delay"){
   const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
@@ -1403,6 +1496,7 @@ int main(int argc,char** argv){
   check(voice>=0,"voice recipe exists for the negative control");
   directCase(block,static_cast<unsigned>(voice),0,false,true);
   transitionCases(block);
+  rockHeadroomCheck(block);
   runSelectorSelfCheck(juce::String(argv[0]),block);
   // Wet-path sensitivity: the same 0.5 s -> 0.75 s Delay-time reference and an
   // Arp-time reference must be rejected by the delayed-response window at 64.
