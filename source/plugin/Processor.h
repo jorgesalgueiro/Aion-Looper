@@ -72,6 +72,7 @@ public:
     aion::AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {return engine.inspectAudioThread(track);}
     // Diagnostic/test-only reproduction of the retained hard output clamp.
     void setHardClampForTest(bool hard) noexcept {engine.setHardClampForTest(hard);}
+    void setCompressorHandoffForTest(bool enabled) noexcept {engine.setCompressorHandoffForTest(enabled);}
     aion::LoopBank::AfxInspection inspectAfxAudioThread() const noexcept {return engine.inspectAfxAudioThread();}
     aion::CallbackClockStamp inspectCallbackClockAudioThread() const noexcept {return engine.inspectCallbackClockAudioThread();}
     // Message owner only. Reads this processor's coherent view, never a foreign

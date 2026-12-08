@@ -4872,3 +4872,195 @@ Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
 packaging remain unperformed. The live Rock->Glue transient above is an explicit
 open quality finding; software tests cannot certify its audibility. Historical
 whole-application heap limitations remain.
+
+
+## Codex independent D2b8 audit - 8 December 2026
+
+Checkpoint: implementation `3c102801200a66f3831410e2f2bf2f75b6b9edf9`, handoff
+successor `87144fb`. **D2b8 remains incomplete**: stopped Glue and Clean/Glue
+coverage is useful, but the assigned live Rock-to-Glue transition has an open
+continuity failure. A passing subset or a diagnostic exit code cannot close it.
+No product change, new complete GUI run, listening, commit, push or release was
+performed in this audit.
+
+### Independent evidence
+
+- Re-read the retained actual connected float capture
+  `build/d2b8-live-64-live_GUI_Rock_Glue-1796735982425.f32` and metadata.
+  All samples are finite, channel difference zero, overall peak .976692021.
+  The pre-commit .75-second window has maximum adjacent-sample delta
+  **.0874235034**. The transition window has **.2639472485**, from
+  **+.0172828734 to -.2466643751** on both channels. The ending sample is at
+  **commitLocal +288** (the reported +287 refers to the other edge of the pair).
+  This exceeds the existing .25 live bound. It is an actual sample-step finding,
+  distinct from numerical differences between separate effect-state histories.
+  No conclusion about listening audibility is claimed.
+- 288 frames at 48k is 6 ms, consistent with `Compressor.cpp`'s existing .006 s
+  lookahead. This is a diagnostic lead, NOT established root cause. Rock and
+  Glue also change chain ordering (O-C-Q versus Q-C), active drive/Reverb and
+  compressor/EQ settings; their exact handoff must be traced before selecting a
+  repair.
+- Native `glue-transition 48000` selectors were run at BOTH 64/128 on Windows and
+  matching native Linux. Windows post maxima reproduce .291623/.259970; Linux
+  .291488/.259970. These selectors deliberately return success as diagnostics;
+  they are NOT passing transition acceptance. Their unchanged broadband Rock
+  pre-window already has delta .430742/.430770, above .25, so blindly asserting
+  .25 on this fixture would also reject its valid baseline. Retain the broadband
+  coverage, add the connected-equivalent quiet source and use a justified
+  absolute/relative continuity gate with sensitive controls.
+- Native diagnostic attribution also needs correction: its terminal target
+  mismatch branch calls `check(true,...)`, which cannot fail. It does not match
+  the ready terminal to the admitted request/generation. Its printed generic
+  `lastAppliedFrame` is stale (the earlier PLAY); e.g. 25,792 versus a 35,904
+  admission frame on Windows64. It cannot date individual full-preset bank/
+  member changes. Record each relevant member/chain application and delay/ramp
+  state on the audio sample clock, with exact owned receipt identity.
+- Independently compared the six complete stopped Glue float captures named by
+  final 64d/128a logs using their source anchors, without fitted offsets or level
+  normalization. All three pairwise comparisons at EACH block are exactly zero
+  across >120,000 shared stereo frames; peak .1882760823. Original factory QCG,
+  EQ/compressor active and optional inactive-Reverb mapping match on source
+  inspection. These stopped passes do not establish live Rock retirement.
+- Current shared StopTailOracleTests PASS, including Codex finite/shape guards.
+  The implementer's 42/42 Windows suite, complete connected runs, negatives,
+  stopped retirement and broader Linux processors are inspected/reported
+  evidence, not independent whole-suite reruns in this audit. Relevant changed
+  Engine.cpp/.h, Processor.cpp and native fixture normalized source hashes match
+  Linux at `3c10280`; no mirror overwrite was performed.
+
+The full failed connected PCM/metadata and audition, native diagnostics, stopped
+comparison evidence, final reported logs and source hashes are preserved
+byte-for-byte in `build/codex-d2b8-audit-evidence/` with a SHA256/length manifest.
+`analysis.json` records exact failure sample values/indices;
+`stopped-comparisons.json` records the independent zero-difference checks.
+Prior audit evidence directories remain intact.
+
+### Required next task
+
+**D2b8.1: live Rock-to-Glue member/chain transition repair.** Restore actual GUI
+and CLI Rock-to-Glue to normal mandatory live acceptance. First build a strict,
+correctly correlated failing native regression for the real quiet-source case;
+retain the current broader diagnostic at its honest scope. Trace lookahead,
+filter/chain state and staged application, then repair the shared native handoff
+with bounded ownership/storage. Do not mask the step by changing source/preset
+levels, loosening bounds, resetting PCM, globally reshaping the master output or
+merely extending the bridge. Keep all existing stopped, Clean/Glue, prior preset,
+headroom and actual in-bridge STOP/CLEAR/tail cases. The next handoff carries the
+focused assignment; another preset cannot start while this case fails.
+
+Listening, devices, Linux desktop/WebKit, wrappers, sanitizers and release checks
+remain unperformed; the earlier stopped aggregate core run and historical
+whole-application heap limitations are not claimed resolved.
+
+
+### D2b8 audit refresh - unchanged implementation, 8 December 2026
+
+HEAD remains `87144fb` (implementation `3c10280`), with no source/test worktree
+changes since the previous audit. Saved normalized source hashes still match.
+The preserved actual connected float capture still matches its manifest and
+reproduces delta .2639472485 at commit+288, above .25. No new rendering or suite
+pass is claimed; unchanged passing suites were not repeated. The active D2b8.1
+repair assignment is reissued with the strict failing regression and exact
+member-clock attribution as its starting deliverables. D2b8 remains incomplete;
+a new preset is not authorized by the prior narrower green results.
+## D2b8.1: live Rock -> Glue pre-stage handoff - 8 December 2026
+
+Implementer handoff. Source checkpoint `87144fb` (Codex audit refresh);
+implementation commit is recorded in `deepchat.txt`. This closes the D2b8 open
+live Rock->Glue finding without changing the live acceptance bounds.
+
+### Diagnosis
+
+At 48 kHz the production compressor lookahead is
+`delayFrames = min(1023, .006*rate) = 288` samples. Rock is `O C Q ...`; Glue is
+`Q C G`. The full-preset bank therefore removes the active overdrive **before C**
+and moves the EQ **before C** while the compressor remains. For 288 samples the
+compressor's delay line still holds the old saturated overdrive; at exactly
+commit+288 it begins reading the new quiet pre-stage signal. The output step
+occurs at 6 ms, where the 20 ms full-preset output fade has weight ~0.3, so about
+30% of the raw switch is exposed (a 0.26 measured step from a ~0.88 difference).
+
+This is a staging/lookahead defect, not a bridge too short: lengthening the fade
+would only scale the delayed switch. Evidence:
+
+- Retained connected capture `build/d2b8-live-64-live_GUI_Rock_Glue-1796735982425.f32`:
+  .263947 at reported commit+288 frames.
+- New quiet connected-equivalent native capture (before handoff):
+  .587495 at 6.0208 ms; its JSON sidecar records no compressor receipt.
+- After handoff: .013543 at 19.27 ms; receipt start equals the apply frame,
+  end = start+24000, `nominalTotal=24000`, active.
+
+### Fix
+
+- `Compressor::beginPreStageHandoff()` keeps the detector/gain history and moves
+  the delay tap from zero (new pre-stage input used immediately) to the steady
+  6 ms lookahead over the existing 0.5 s structural transition time. A second
+  pre-stage change while that glide is in flight keeps the glide (never jumps the
+  tap back to zero); an out-glide is reversed in place.
+- `LoopBank::setSignalChain` calls it only when C remains in both chains, the new
+  compressor is enabled, the track is audible, and the **pre-C prefix** actually
+  changed. The existing compressor receipt is stamped with the member request.
+  This is passive audio-owned state: no allocation, free, lock or full-buffer work.
+- A removed pre-C drive stays in the runtime path for a bounded 120 ms while its
+  own 10 ms bypass ramp reaches dry (`handoffDriveMask`); the compressor therefore
+  sees a ramp, not a switch. The mask is never persisted and is cleared by
+  STOP/DEL/clear or a re-add.
+- `setCompressorHandoffForTest(false)` is the test-only reproducer; product default
+  is enabled.
+
+### Evidence: quiet connected-equivalent native regression
+
+The native regression records through the production capture/play path using the
+WebView host's exact quiet 1 s stereo input (left 0.25 @440 Hz, right 0.17 @610 Hz),
+not the retained output `.f32`, and writes complete interleaved float32 PCM plus a
+JSON sidecar before any bound assertion. Three source phases (150/210/270 pre-roll
+blocks) are exercised at 64/128 and 44.1/48 kHz:
+
+| block / rate | disabled handoff worst step | enabled worst step |
+|---|---:|---:|
+| 64 / 48000 | 0.587495 | 0.013543 |
+| 128 / 48000 | 0.233880 | 0.013268 |
+| 64 / 44100 | 0.252974 | 0.022655 |
+| 128 / 44100 | 0.348528 | 0.014544 |
+
+The `glue-transition-quiet-before` selector at 64/48 kHz asserts the retained
+before step (>0.25) and passes at .587495. The `glue-transition-quiet` selector
+asserts the unchanged live 0.25 absolute and `max(.05, preMaxDelta*8)` relative
+bounds at every phase; it is promoted into the normal
+`full_preset_audio_44100_64/128` and `48000_64/128` direct CTests (4/4 pass).
+
+### Evidence: connected production GUI/CLI
+
+The mandatory GUI track 1 and CLI track 20 `Style: Rock -> Master (Glue)` live
+transitions are restored in `tests/FullPresetConnectedAudio.cjs` and pass:
+
+| block | GUI transition max delta | CLI transition max delta |
+|---|---:|---:|
+| 64 | 0.087229 | 0.087364 |
+| 128 | 0.087350 | 0.087124 |
+
+Rock's own pre-transition maximum delta is 0.08725-0.08737, so the transition now
+sits at the source waveform's own slope rather than a staged step. All 18 live
+Voice/Clean/Dub/Rock/Glue transitions pass; worst .08746, peak .97788, no
+post-bridge onset, dropout or wrong-route control accepted. Complete live Glue
+float is retained, and the stopped adoption/ten negatives continue to pass (the
+former exact-zero pairwise paths now differ by at most 1.4e-7, within the existing
+quality predicate).
+
+### Verification
+
+- Windows connected GUI/CLI 64 and 128: `build/d2b81-64a.log`,
+  `build/d2b81-128a.log`.
+- Native direct 44.1/48 kHz CTests 4/4 with the promoted quiet regression:
+  `build/d2b81-direct.log`.
+- Windows selected regression suite: to be recorded in `deepchat.txt` after the
+  rebuilt run.
+- Native Linux source-matched suite: recorded in `deepchat.txt`.
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
+packaging remain unperformed. Rapid override during the handoff keeps the
+in-flight glide and STOP/DEL/clear cancel it, but a dedicated rapid-override
+audio capture beyond the retained boundary suite remains a gap. Software tests
+cannot certify musical listening quality.

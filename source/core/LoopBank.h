@@ -252,6 +252,9 @@ public:
     void beginBlock() noexcept;
     void setAutoPlay(bool enabled) noexcept { autoPlay = enabled; }
     std::array<LoopView, trackCount> view() const noexcept;
+    // Test-only reproducer switch for the live pre-compressor handoff. Product
+    // default is enabled; the native before/after regression disables it.
+    void setCompressorHandoffForTest(bool enabled) noexcept {compressorHandoffForTest=enabled;}
     // Audio owner only, at a callback boundary. Never read this storage from IPC.
     bool copyMeterWindow(std::uint32_t id,std::span<float,MeterWindow::size> output) const noexcept {
         if(id>=trackCount)return false;
@@ -446,6 +449,15 @@ private:
         // output for the existing short stop fade. Never jump to the steady tap.
         Stereo stoppedOutputFrom{};
         std::uint32_t stoppedOutputRemaining=0,stoppedOutputLength=0;
+        // A live full-preset chain change can remove a drive that sits before the
+        // compressor. The compressor's 6 ms lookahead holds the old saturated
+        // input for 288 samples, so dropping that drive at one sample produces a
+        // delayed step. Keep the removed pre-compressor drive in the runtime chain
+        // briefly and let its own 10 ms bypass ramp reach dry; the compressor input
+        // then changes smoothly and dropping the dry drive is seamless. Audio-owned,
+        // bounded and never persisted.
+        std::uint8_t handoffDriveMask=0;
+        std::uint32_t handoffDriveRemaining=0;
 
     };
     struct Job {
@@ -682,6 +694,7 @@ private:
     std::vector<float> audio;
     std::uint32_t totalBlocks = 0, freeCount = 0, fadeLength = 240;
     bool poolFull = false, autoPlay = true;
+    bool compressorHandoffForTest = true;
     int soloTrack = -1;
 };
 }

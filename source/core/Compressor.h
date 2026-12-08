@@ -59,6 +59,13 @@ public:
     // crossfade. Reversing during a transition keeps the current position, so a
     // rapid remove/reinsert stays continuous. Fixed storage, no allocation.
     void beginTransitionIn(unsigned totalFrames=0) noexcept;
+    // A live full-preset change to the stages BEFORE this compressor changes its
+    // input while the 6 ms lookahead still holds the old signal. Glide the delay
+    // tap from zero to the steady lookahead over the established 0.5 s structural
+    // time, keeping the detector/gain history: the new input is used immediately
+    // and the old delayed input cannot switch in at one sample.
+    void beginPreStageHandoff() noexcept;
+    bool isPrepared() const noexcept { return prepared; }
     void beginTransitionOut(unsigned totalFrames=0) noexcept;
     // D2b5.9 manual bypass/engage dezipper: retarget an in-flight or steady
     // transition to a short rate-scaled length while preserving the current

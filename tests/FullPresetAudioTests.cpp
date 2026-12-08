@@ -75,7 +75,16 @@ bool selectRate(const juce::String& text){
 // profiles add a bounded multitone upper band above 4 kHz (all components below
 // each Nyquist frequency) so EQ/drive/filter behavior there is exercised, with
 // distinct left/right spectra and controlled headroom (peaks 0.71 / 0.59).
+// Connected-equivalent quiet input: the real WebView host records this exact
+// 1 s stereo period (left 440 Hz .25, right 610 Hz .17). The broadband fixture
+// stays the default for all existing coverage.
+bool connectedQuietInput=false;
 float fixtureInput(unsigned long long index,bool right){
+ if(connectedQuietInput){
+  const auto n=static_cast<float>(index%48000);
+  return right?0.17f*static_cast<float>(std::sin(n*0.079848813f))
+              :0.25f*static_cast<float>(std::sin(n*0.057595865f));
+ }
  if(!fixture.broadbandInput){
   // Retained original 8000 Hz expression, unchanged operation order.
   const auto n=static_cast<double>(index);
@@ -1566,8 +1575,15 @@ void rockHeadroomCheck(unsigned block){
 // processor. The complete factory transaction (bank plus member settings) is
 // applied while the loop keeps playing; every output sample is inspected for the
 // same absolute discontinuity bound used by the connected live gate.
-void glueTransitionCheck(unsigned block){
+struct GlueTransitionResult {
+ double preMaxDelta=0,postMaxDelta=0,postSeconds=0;
+ std::size_t postIndex=0;
+ double preTailPeak=0,settledPeak=0;
+};
+GlueTransitionResult runGlueTransition(unsigned block,bool quiet,bool handoff,unsigned preRollBlocks,const char* tag,bool requireLiveBound){
  Harness h(block);h.prepare();configure(h);
+ h.A().setCompressorHandoffForTest(handoff);
+ connectedQuietInput=quiet;
  capture(h,0,fixture.captureFrames);
  applyPreset(h,0,"Style: Rock");
  issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(0)}}));
@@ -1577,17 +1593,19 @@ void glueTransitionCheck(unsigned block){
   h.pump(false);
   for(unsigned i=0;i<h.block;++i){left.push_back(h.a.audio.getSample(0,static_cast<int>(i)));right.push_back(h.a.audio.getSample(1,static_cast<int>(i)));}
  };
- for(unsigned n=0;n<150;++n)record();
+ for(unsigned n=0;n<preRollBlocks;++n)record();
  const std::size_t preFrames=left.size();
- double preMaxDelta=0;
+ GlueTransitionResult result;
  for(std::size_t n=1;n<preFrames;++n)
-  preMaxDelta=std::max(preMaxDelta,std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1])));
+  result.preMaxDelta=std::max(result.preMaxDelta,std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1])));
  const juce::var applyState=snapshot(h.A());
  const juce::int64 applyFrame=static_cast<juce::int64>(applyState["frame"]);
  const auto admitted=issue(h,h.A(),object({{"operation",juce::var("fullPreset")},{"action",juce::var("apply")},
   {"track",juce::var(0)},{"name",juce::var("Master (Glue)")}}));
  check(static_cast<bool>(admitted["ok"]),"live Glue transition admitted");
- bool ready=false;unsigned postBlocks=0;
+ const auto admittedRequest=static_cast<juce::int64>(admitted["requestId"]);
+ const auto admittedGeneration=static_cast<juce::int64>(applyState["generation"]);
+ bool ready=false;unsigned postBlocks=0;juce::var readyState;
  for(unsigned n=0;n<20000;++n){
   record();
   if(!ready&&!h.A().fullPresetPending()){
@@ -1595,29 +1613,131 @@ void glueTransitionCheck(unsigned block){
    const auto terminal=state["fullPresetTerminal"];
    ready=static_cast<bool>(terminal["present"])&&terminal["status"].toString()=="ready"
     &&static_cast<bool>(terminal["accepted"])&&static_cast<bool>(terminal["audioReady"]);
-   if(ready&&terminal["target"].toString()!=juce::String(0))check(true,"Glue transition terminal target is retained");
+   if(ready)readyState=state;
   }
   if(ready&&++postBlocks*h.block>0.25*fixture.rate)break;
  }
  check(ready,"live Glue transition reached its ready terminal");
+ check(static_cast<juce::int64>(readyState["fullPresetTerminal"]["request"])==admittedRequest,
+  "live Glue terminal carries the admitted request id");
+ check(static_cast<juce::int64>(readyState["fullPresetTerminal"]["generation"])==admittedGeneration,
+  "live Glue terminal carries the admitted generation");
+ check(static_cast<int>(readyState["fullPresetTerminal"]["target"])==0,
+  "live Glue terminal carries the own target track");
  check(left.size()>preFrames+block,"live Glue transition captured post-apply samples");
- double postMaxDelta=0;std::size_t postIndex=0;double preTailPeak=0,settledPeak=0;
  for(std::size_t n=preFrames;n<left.size();++n){
   const double delta=std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1]));
-  if(delta>postMaxDelta){postMaxDelta=delta;postIndex=n;}
+  if(delta>result.postMaxDelta){result.postMaxDelta=delta;result.postIndex=n;}
   if(n<preFrames+static_cast<std::size_t>(0.05*fixture.rate))
-   preTailPeak=std::max(preTailPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+   result.preTailPeak=std::max(result.preTailPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
  }
  for(std::size_t n=left.size()-static_cast<std::size_t>(0.2*fixture.rate);n<left.size();++n)
-  settledPeak=std::max(settledPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+  result.settledPeak=std::max(result.settledPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+ result.postSeconds=static_cast<double>(result.postIndex-preFrames)/fixture.rate;
  const juce::var after=snapshot(h.A());
- const juce::int64 appliedFrame=static_cast<juce::int64>(after["lastAppliedFrame"]);
- std::cout<<"AUDIT Glue applied last="<<static_cast<juce::int64>(after["lastRequestId"])<<" action="<<static_cast<int>(after["lastAppliedAction"])<<" track="<<static_cast<int>(after["lastAppliedTrack"])<<" lastFrame="<<static_cast<juce::int64>(appliedFrame)<<" applyFrame="<<static_cast<juce::int64>(applyFrame)<<" stepFrame="<<static_cast<juce::int64>(applyFrame+static_cast<juce::int64>(postIndex-preFrames))<<'\n';
- std::cout<<"AUDIT Glue transition (diagnostic, not acceptance) block="<<block<<" frames="<<left.size()<<" preFrames="<<preFrames
-  <<" preMaxDelta="<<preMaxDelta<<" postMaxDelta="<<postMaxDelta<<" postIndex="<<postIndex
-  <<" relative="<<static_cast<double>(postIndex-preFrames)/fixture.rate
-  <<" preTailPeak="<<preTailPeak<<" settledPeak="<<settledPeak<<'\n';
- std::cout<<"DIAGNOSTIC live Rock->Glue staging: the connected 64 capture retains a STAGED_STEP_OPEN metric; this selector is not a pass gate\n";
+ const juce::var track0=after["tracks"][0];
+ const juce::var compTransition=track0["compressorTransitions"][0];
+ // Complete float evidence is written before any transition-bound assertion.
+ {
+  const auto directory=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+  const auto name="d2b81-native-glue-"+juce::String(tag)+"-"+juce::String(block)+"-"+juce::String(static_cast<int>(fixture.rate))+".f32";
+  juce::FileOutputStream stream(directory.getChildFile(name));
+  if(stream.openedOk()){
+   for(std::size_t n=0;n<left.size();++n){stream.writeFloat(left[n]);stream.writeFloat(right[n]);}
+   stream.flush();
+  }
+  auto* meta=new juce::DynamicObject();
+  meta->setProperty("tag",tag);meta->setProperty("block",static_cast<int>(block));
+  meta->setProperty("rate",fixture.rate);meta->setProperty("handoff",handoff);
+  meta->setProperty("quietInput","host 0.25/0.17 1 s stereo period");
+  meta->setProperty("frames",static_cast<juce::int64>(left.size()));
+  meta->setProperty("preFrames",static_cast<juce::int64>(preFrames));
+  meta->setProperty("applyFrame",applyFrame);
+  meta->setProperty("preMaxDelta",result.preMaxDelta);
+  meta->setProperty("postMaxDelta",result.postMaxDelta);
+  meta->setProperty("postIndex",static_cast<juce::int64>(result.postIndex));
+  meta->setProperty("postSeconds",result.postSeconds);
+  meta->setProperty("preTailPeak",result.preTailPeak);
+  meta->setProperty("settledPeak",result.settledPeak);
+  meta->setProperty("chain",track0["signalChain"].toString());
+  auto* terminal=new juce::DynamicObject();
+  terminal->setProperty("request",static_cast<juce::int64>(readyState["fullPresetTerminal"]["request"]));
+  terminal->setProperty("target",static_cast<int>(readyState["fullPresetTerminal"]["target"]));
+  terminal->setProperty("generation",static_cast<juce::int64>(readyState["fullPresetTerminal"]["generation"]));
+  terminal->setProperty("callbackSerial",static_cast<juce::int64>(readyState["fullPresetTerminal"]["callbackSerial"]));
+  meta->setProperty("terminal",juce::var(terminal));
+  auto* receipt=new juce::DynamicObject();
+  receipt->setProperty("startFrame",static_cast<juce::int64>(compTransition["startFrame"]));
+  receipt->setProperty("endFrame",static_cast<juce::int64>(compTransition["endFrame"]));
+  receipt->setProperty("remaining",static_cast<int>(compTransition["remaining"]));
+  receipt->setProperty("nominalTotal",static_cast<int>(compTransition["nominalTotal"]));
+  receipt->setProperty("active",static_cast<bool>(compTransition["active"]));
+  meta->setProperty("compressorReceipt",juce::var(receipt));
+  meta->setProperty("encoding","interleaved stereo float32 little-endian");
+  directory.getChildFile(name+".json").replaceWithText(juce::JSON::toString(juce::var(meta)));
+ }
+ std::cout<<"AUDIT Glue members tag="<<tag<<" block="<<block<<" rate="<<fixture.rate
+  <<" terminalRequest="<<static_cast<juce::int64>(readyState["fullPresetTerminal"]["request"])
+  <<" terminalTarget="<<static_cast<int>(readyState["fullPresetTerminal"]["target"])
+  <<" terminalGeneration="<<static_cast<juce::int64>(readyState["fullPresetTerminal"]["generation"])
+  <<" callbackSerial="<<static_cast<juce::int64>(readyState["fullPresetTerminal"]["callbackSerial"])
+  <<" chain="<<track0["signalChain"].toString()
+  <<" compTransStart="<<static_cast<juce::int64>(compTransition["startFrame"])
+  <<" compTransEnd="<<static_cast<juce::int64>(compTransition["endFrame"])
+  <<" compTransRemaining="<<static_cast<int>(compTransition["remaining"])
+  <<" compTransNominal="<<static_cast<int>(compTransition["nominalTotal"])
+  <<" compTransActive="<<static_cast<bool>(compTransition["active"])<<'\n';
+ std::cout<<"AUDIT Glue transition tag="<<tag<<" block="<<block<<" rate="<<fixture.rate
+  <<" frames="<<left.size()<<" preFrames="<<preFrames
+  <<" preMaxDelta="<<result.preMaxDelta<<" postMaxDelta="<<result.postMaxDelta
+  <<" postIndex="<<result.postIndex<<" postSeconds="<<result.postSeconds
+  <<" preTailPeak="<<result.preTailPeak<<" settledPeak="<<result.settledPeak<<'\n';
+ if(requireLiveBound){
+  check(result.postMaxDelta<=0.25,"quiet connected Rock->Glue transition respects the live 0.25 absolute bound: "
+   +std::to_string(result.postMaxDelta));
+  check(result.postMaxDelta<=std::max(0.05,result.preMaxDelta*8),
+   "quiet connected Rock->Glue transition respects the live relative continuity bound");
+ }
+ connectedQuietInput=false;
+ return result;
+}
+void glueTransitionCheck(unsigned block){
+ auto result=runGlueTransition(block,false,true,150,"broadband",false);
+ std::cout<<"DIAGNOSTIC broadband Rock->Glue staging postMaxDelta="<<result.postMaxDelta
+  <<" (baseline preMaxDelta="<<result.preMaxDelta<<"); relative diagnostic only, not a pass gate\n";
+}
+void glueTransitionQuietCheck(unsigned block){
+ // Three source phases per block/rate. Every repaired phase must satisfy the
+ // live absolute and relative bounds.
+ const unsigned phases[3]={150,210,270};
+ double worstAfter=0;
+ for(unsigned phase:phases){
+  const auto afterTag=std::string("after-")+std::to_string(phase);
+  const auto after=runGlueTransition(block,true,true,phase,afterTag.c_str(),true);
+  worstAfter=std::max(worstAfter,after.postMaxDelta);
+  check(after.postMaxDelta<=0.25,"enabled compressor handoff keeps the live step within 0.25 at phase "+std::to_string(phase)
+   +": "+std::to_string(after.postMaxDelta));
+  check(after.postMaxDelta<=std::max(0.05,after.preMaxDelta*8),
+   "enabled compressor handoff keeps the live relative bound at phase "+std::to_string(phase));
+ }
+ std::cout<<"PASS quiet connected Rock->Glue block="<<block<<" rate="<<fixture.rate
+  <<": worst after step "<<worstAfter<<" within the live absolute/relative bounds\n";
+}
+void glueTransitionQuietBeforeCheck(unsigned block){
+ // Failing-before control: the same unpatched handoff must reproduce a step above
+ // the live 0.25 absolute bound at a source phase. This selector is not an
+ // acceptance pass; it preserves the defect evidence.
+ const unsigned phases[3]={150,210,270};
+ double worstBefore=0;
+ for(unsigned phase:phases){
+  const auto beforeTag=std::string("before-")+std::to_string(phase);
+  const auto before=runGlueTransition(block,true,false,phase,beforeTag.c_str(),false);
+  worstBefore=std::max(worstBefore,before.postMaxDelta);
+ }
+ check(worstBefore>0.25,"disabled compressor handoff reproduces the live step above 0.25 at some source phase: "
+  +std::to_string(worstBefore));
+ std::cout<<"PASS quiet before-control Rock->Glue block="<<block<<" rate="<<fixture.rate
+  <<": worst before step "<<worstBefore<<" > 0.25 (retained failure evidence)\n";
 }
 
 int main(int argc,char** argv){
@@ -1647,6 +1767,8 @@ int main(int argc,char** argv){
  }
  if(only=="headroom-rock"){rockHeadroomCheck(block);return 0;}
  if(only=="glue-transition"){glueTransitionCheck(block);return 0;}
+ if(only=="glue-transition-quiet"){glueTransitionQuietCheck(block);return 0;}
+ if(only=="glue-transition-quiet-before"){glueTransitionQuietBeforeCheck(block);return 0;}
  if(only=="audit-nonfinite"){auditFiniteComparator();return 0;}
  if(only=="audit-delay"){
   const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
@@ -1694,6 +1816,7 @@ int main(int argc,char** argv){
    directCase(block,static_cast<unsigned>(pulse),0,false,true,false,true);
    accountingCheck(block);
    coverageCheck();
+   if(fixture.rate>=44100)glueTransitionQuietCheck(block);
   }
   std::cout<<"PASS direct factory adoption: "<<executed<<" recipe-target cases at "<<block
    <<" samples, requested/executed rate="<<fixture.rate<<" Hz ("

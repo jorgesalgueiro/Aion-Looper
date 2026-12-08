@@ -436,6 +436,7 @@ void LoopBank::stop(Track& track) noexcept {
     // raw source tail may have a different phase, gain or effect history.
     startStoppedOutputTail(track);
     track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
+    track.handoffDriveMask=0;track.handoffDriveRemaining=0;
     clearRetained(track);
     // STOP keeps its intentional output tail, but a later live enable must not
     // prime from obsolete pre-stop input, and any live transition is cancelled.
@@ -484,6 +485,7 @@ void LoopBank::cancelArmed(Track& track) noexcept {
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     startStoppedOutputTail(track);
     track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
+    track.handoffDriveMask=0;track.handoffDriveRemaining=0;
     cancelArpBank(static_cast<unsigned>(&track-tracks.data()));
     // DEL/clear invalidates every control edit queued against the old take.
     ++track.afxEpoch;
@@ -1152,6 +1154,27 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     if(id>=trackCount||!validSignalChain(settings,afxLetterMaskValue())||(checkEpoch&&epoch!=tracks[id].clearEpoch))return false;
     cancelEffectsRestore(id);
     auto& t=tracks[id];const auto previous=t.info.signalChain;
+    const auto previousText=previous.text(),nextText=settings.text();
+    const auto previousCompressor=previousText.find('C'),nextCompressor=nextText.find('C');
+    if(previousCompressor!=std::string_view::npos&&nextCompressor!=std::string_view::npos){
+        auto& driveBank=(*drives)[id];
+        for(unsigned k=0;k<3;++k){
+            const char code=driveCodes[k];
+            const auto oldPosition=previousText.find(code);
+            if(previous.contains(code)&&!settings.contains(code)&&oldPosition!=std::string_view::npos
+               &&oldPosition<previousCompressor&&driveBank.prepared){
+                // Keep this pre-compressor drive in the runtime path while its own
+                // bypass ramp reaches dry; see Track::handoffDriveMask.
+                t.handoffDriveMask|=static_cast<std::uint8_t>(1u<<k);
+                t.handoffDriveRemaining=std::max(t.handoffDriveRemaining,fadeLength*24);
+                auto bypass=t.info.drives[k];bypass.enabled=false;(void)driveBank.filters[k].set(bypass);
+            }else if(settings.contains(code)){
+                t.handoffDriveMask&=static_cast<std::uint8_t>(~(1u<<k));
+            }
+        }
+    }else{
+        t.handoffDriveMask=0;t.handoffDriveRemaining=0;
+    }
     const bool hadCompressor=previous.contains('C'),hasCompressor=settings.contains('C');
     // A removed compressor has no current pre-stage signal any more. Its captured
     // history belongs to a graph that no longer exists; a later reinsertion must
@@ -1200,6 +1223,16 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     if(settings.contains('K')&&!previous.contains('K'))resetDusk(id);
     for(unsigned k=0;k<3;++k)if(settings.contains(driveCodes[k])&&!previous.contains(driveCodes[k])){
         auto& bank=(*drives)[id];(void)bank.filters[k].prepare(rate,static_cast<DriveKind>(k),t.info.drives[k]);
+    }
+    // A change to any stage before C changes the compressor's input while its
+    // 288-sample (6 ms at 48 kHz) lookahead still holds the old signal. Start the
+    // compressor's own structural latency glide so the new input is used now and
+    // the old delayed input cannot appear as a step at the lookahead boundary.
+    const bool compressorActive=hasPlaybackSource(t)||hasPreparedQueuedSource(t,true)||t.tailRemaining||retainedCounts[id];
+    if(compressorHandoffForTest&&t.info.compressor.enabled&&previousCompressor!=std::string_view::npos&&nextCompressor!=std::string_view::npos&&compressorActive
+       &&previousText.substr(0,previousCompressor)!=nextText.substr(0,nextCompressor)){
+        auto& comp=(*compressors)[id];
+        if(comp.filter.isPrepared()){comp.filter.beginPreStageHandoff();stampCompressorTransition(id,request,1);}
     }
     t.info.signalChain=settings;t.info.chainRequest=request;++fxSerials[id];return true;
 }
@@ -1499,6 +1532,13 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         // source tail. Never feed already-filtered PCM back through this chain.
         auto equalized=out;
         const auto id=static_cast<unsigned>(&t-tracks.data());
+        if(t.handoffDriveMask){
+            // A removed pre-compressor drive stays audible only while its own
+            // bypass ramp reaches dry. Once dry it is identity, so dropping it is
+            // seamless and the compressor lookahead has seen the ramp, not a step.
+            for(unsigned k=0;k<3;++k)if(t.handoffDriveMask&(1u<<k))equalized=tickDrive(id,k,equalized,eqSource);
+            if(!--t.handoffDriveRemaining)t.handoffDriveMask=0;
+        }
         const auto& driveBank=(*drives)[id];
         // A removed C keeps its wet stage processing at the old chain position for
         // one bounded out-ramp. Validate the retained prefix first: a simultaneous

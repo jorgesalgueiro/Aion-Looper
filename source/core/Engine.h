@@ -435,6 +435,7 @@ public:
     // the same production callback path.
     static float softLimit(float value) noexcept;
     void setHardClampForTest(bool hard) noexcept { hardClampForTest=hard; }
+    void setCompressorHandoffForTest(bool enabled) noexcept { loops.setCompressorHandoffForTest(enabled); }
     // Audio owner only, after process. Passive diagnostics; never call from UI.
     AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {
         return {track<LoopBank::trackCount?loops.view()[track]:LoopView{},frame,renderedMasterPeak,countIn.flash(frame),renderedPreClampPeak};

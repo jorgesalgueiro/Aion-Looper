@@ -140,6 +140,20 @@ void Compressor::beginTransitionIn(unsigned totalFrames) noexcept {
     transitionStep=0;transitionDirection=1;transitionActive=true;
     normalizeTransition();
 }
+void Compressor::beginPreStageHandoff() noexcept {
+    if(!prepared||!defaultTransitionTotal)return;
+    // A second pre-stage change while the tap is already gliding toward the steady
+    // lookahead must not jump the tap back to zero (that would be a new click).
+    // Keep the in-flight glide; an out-glide is reversed in place.
+    if(transitionActive&&transitionDirection>0)return;
+    if(transitionActive){transitionDirection=1;normalizeTransition();return;}
+    // Keep detectorAverage/compressorGain: this stage has valid history. Only the
+    // lookahead tap moves, so the new pre-stage signal is used now instead of the
+    // old delay-line contents switching in 288 samples later.
+    transitionTotal=defaultTransitionTotal;
+    transitionStep=0;transitionDirection=1;transitionActive=true;
+    normalizeTransition();
+}
 void Compressor::beginTransitionOut(unsigned totalFrames) noexcept {
     if(!prepared||!defaultTransitionTotal)return;
     const unsigned total=totalFrames?totalFrames:defaultTransitionTotal;

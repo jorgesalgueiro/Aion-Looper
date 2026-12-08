@@ -1864,10 +1864,12 @@ function manualRecipe(record) {
         label: 'live CLI Clean->Glue' }));
     liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Master (Glue)', toName: 'Init / Clean',
         label: 'live CLI Glue->Clean' }));
-    // Rock -> Glue retirement is exercised through the stopped adoption above
-    // (exact manual match). A live Rock->Glue override is not gated here: the
-    // native glue-transition diagnostic reproduces a ~0.26 sample step in the
-    // current staged preset apply, retained as an open quality finding.
+    // D2b8.1: live overdrive retirement into Glue is mandatory again. The shared
+    // compressor pre-stage handoff must keep this smooth across the 6 ms lookahead.
+    liveResults.push(await liveTransition({ track: 0, mode: 'gui', fromName: 'Style: Rock', toName: 'Master (Glue)',
+        label: 'live GUI Rock->Glue' }));
+    liveResults.push(await liveTransition({ track: 19, mode: 'cli', fromName: 'Style: Rock', toName: 'Master (Glue)',
+        label: 'live CLI Rock->Glue' }));
     negativeLiveControls(liveResults[liveResults.length - 1].capture, liveResults[liveResults.length - 1].commitLocal,
         'Voice (Lead)', liveResults[liveResults.length - 1].sourceAtStart);
     const liveWorstDelta = Math.max(...liveResults.map(result => result.analysis.metrics.transitionMaxDelta));
