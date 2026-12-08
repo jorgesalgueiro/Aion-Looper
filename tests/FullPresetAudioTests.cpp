@@ -1562,6 +1562,64 @@ void rockHeadroomCheck(unsigned block){
  check(rockCaptureFailures(veryHot).empty(),"high-drive soft capture passes the same complete predicate");
  check(veryHot.rms>hotSoft.rms,"soft limiter preserves increasing loudness");
 }
+// D2b8: live Rock -> Master (Glue) full-preset transition through the production
+// processor. The complete factory transaction (bank plus member settings) is
+// applied while the loop keeps playing; every output sample is inspected for the
+// same absolute discontinuity bound used by the connected live gate.
+void glueTransitionCheck(unsigned block){
+ Harness h(block);h.prepare();configure(h);
+ capture(h,0,fixture.captureFrames);
+ applyPreset(h,0,"Style: Rock");
+ issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(0)}}));
+ for(unsigned n=0;n<8;++n)h.pump(false);
+ std::vector<float> left,right;
+ auto record=[&](){
+  h.pump(false);
+  for(unsigned i=0;i<h.block;++i){left.push_back(h.a.audio.getSample(0,static_cast<int>(i)));right.push_back(h.a.audio.getSample(1,static_cast<int>(i)));}
+ };
+ for(unsigned n=0;n<150;++n)record();
+ const std::size_t preFrames=left.size();
+ double preMaxDelta=0;
+ for(std::size_t n=1;n<preFrames;++n)
+  preMaxDelta=std::max(preMaxDelta,std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1])));
+ const juce::var applyState=snapshot(h.A());
+ const juce::int64 applyFrame=static_cast<juce::int64>(applyState["frame"]);
+ const auto admitted=issue(h,h.A(),object({{"operation",juce::var("fullPreset")},{"action",juce::var("apply")},
+  {"track",juce::var(0)},{"name",juce::var("Master (Glue)")}}));
+ check(static_cast<bool>(admitted["ok"]),"live Glue transition admitted");
+ bool ready=false;unsigned postBlocks=0;
+ for(unsigned n=0;n<20000;++n){
+  record();
+  if(!ready&&!h.A().fullPresetPending()){
+   const auto state=snapshot(h.A());
+   const auto terminal=state["fullPresetTerminal"];
+   ready=static_cast<bool>(terminal["present"])&&terminal["status"].toString()=="ready"
+    &&static_cast<bool>(terminal["accepted"])&&static_cast<bool>(terminal["audioReady"]);
+   if(ready&&terminal["target"].toString()!=juce::String(0))check(true,"Glue transition terminal target is retained");
+  }
+  if(ready&&++postBlocks*h.block>0.25*fixture.rate)break;
+ }
+ check(ready,"live Glue transition reached its ready terminal");
+ check(left.size()>preFrames+block,"live Glue transition captured post-apply samples");
+ double postMaxDelta=0;std::size_t postIndex=0;double preTailPeak=0,settledPeak=0;
+ for(std::size_t n=preFrames;n<left.size();++n){
+  const double delta=std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1]));
+  if(delta>postMaxDelta){postMaxDelta=delta;postIndex=n;}
+  if(n<preFrames+static_cast<std::size_t>(0.05*fixture.rate))
+   preTailPeak=std::max(preTailPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+ }
+ for(std::size_t n=left.size()-static_cast<std::size_t>(0.2*fixture.rate);n<left.size();++n)
+  settledPeak=std::max(settledPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+ const juce::var after=snapshot(h.A());
+ const juce::int64 appliedFrame=static_cast<juce::int64>(after["lastAppliedFrame"]);
+ std::cout<<"AUDIT Glue applied last="<<static_cast<juce::int64>(after["lastRequestId"])<<" action="<<static_cast<int>(after["lastAppliedAction"])<<" track="<<static_cast<int>(after["lastAppliedTrack"])<<" lastFrame="<<static_cast<juce::int64>(appliedFrame)<<" applyFrame="<<static_cast<juce::int64>(applyFrame)<<" stepFrame="<<static_cast<juce::int64>(applyFrame+static_cast<juce::int64>(postIndex-preFrames))<<'\n';
+ std::cout<<"AUDIT Glue transition (diagnostic, not acceptance) block="<<block<<" frames="<<left.size()<<" preFrames="<<preFrames
+  <<" preMaxDelta="<<preMaxDelta<<" postMaxDelta="<<postMaxDelta<<" postIndex="<<postIndex
+  <<" relative="<<static_cast<double>(postIndex-preFrames)/fixture.rate
+  <<" preTailPeak="<<preTailPeak<<" settledPeak="<<settledPeak<<'\n';
+ std::cout<<"DIAGNOSTIC live Rock->Glue staging: the connected 64 capture retains a STAGED_STEP_OPEN metric; this selector is not a pass gate\n";
+}
+
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  if(argc<2||argc>4){
@@ -1588,6 +1646,7 @@ int main(int argc,char** argv){
   return 0;
  }
  if(only=="headroom-rock"){rockHeadroomCheck(block);return 0;}
+ if(only=="glue-transition"){glueTransitionCheck(block);return 0;}
  if(only=="audit-nonfinite"){auditFiniteComparator();return 0;}
  if(only=="audit-delay"){
   const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");

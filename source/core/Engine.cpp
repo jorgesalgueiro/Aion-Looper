@@ -276,6 +276,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                 lastRequestId = pendingLoop.requestId;
                 lastAppliedAction = static_cast<std::uint8_t>(pendingLoop.action);
                 lastAppliedTrack = static_cast<std::uint8_t>(pendingLoop.track);
+                lastAppliedFrame = frame;
                 const bool cancelledStutter=pendingLoop.action==LoopAction::stutterStart&&pendingLoop.stutterRevision!=stutterRevisions[pendingLoop.track].load(std::memory_order_acquire);
                 rejected = pendingLoop.generation != generation() || (!cancelledStutter&&
                     !(pendingLoop.action==LoopAction::equalizer
@@ -368,7 +369,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if(loops.copyWaveform(id,revision,event.peaks)&&waveforms->push(event)){sentWaveforms[id]=revision;++emitted;}
         else break; // Closed/slow editor: retry later, never wait.
     }
-    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack});
+    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack,lastAppliedFrame});
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }

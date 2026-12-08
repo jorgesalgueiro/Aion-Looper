@@ -4689,3 +4689,179 @@ Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers, pac
 ### Native Linux validation
 
 Fresh native mirror `/home/jorge/projects/Aion-d2b72` at commit `7c667eb` (`linux` preset, Ninja Release). `aion_full_preset_audio_tests` headroom-rock 64/128 at 8000/44100/48000 is **6/6 PASS** with identical knee values (48k soft peaks 0.978994/0.979059, 8k 0.978849/0.978837, 44.1k 0.979019/0.979054). Direct full-preset audio is PASS at 64/128 for 8000/44100/48000; production full-preset processor 64/128, drive processor 64/128 and external full-preset CLI 64/128 also PASS. Logs are `build/d2b72-linux-*.log` in that mirror. Connected WebView2/GUI, Linux desktop/WebKit, listening and devices were not run.
+
+
+## Codex independent D2b7.2 audit and oracle repair - 8 December 2026
+
+Source: implementation `7c667ebba39c4e8a0a88cbdb2010a628ecbc018a`, handoff
+`464967f`. D2b7/Rock is accepted for the audited SOFTWARE scope below, including
+the local oracle guard fix. This does not certify listening/device quality or
+claim that the interrupted aggregate core suite passed. No product DSP change,
+commit, push, package or release was made by this audit.
+
+### Independent verification
+
+- Windows real native `headroom-rock`: 6/6 PASS (64/128 at 8000, 44100, 48000),
+  logs `build/codex-d2b72-headroom-<block>-<rate>.log`. The tracked callbacks retain
+  their zero-heap guard. Linux fresh mirror `/home/jorge/projects/Aion-d2b72`
+  reports HEAD `7c667eb`; actual 48k native headroom 64/128 also PASS. The rational
+  knee is C1 analytically and the native slope/spectrum negatives reproduce:
+  left/right slope 1.00017/.99659 versus retained .100136; H3 -43.1268 dB and
+  folded-third bin -42.0761 dB versus -38.963/-38.802. These are the specified
+  coherent tones/bins, not a claim of alias-free output at every frequency.
+  Hard and level-matched-hard captures fail the same capture predicate; low,
+  normal and master-2 soft captures pass. 48k normal peaks .978994/.979059.
+- Fresh Windows `full_preset_cli_128` rerun PASS, 30.70 s
+  (`build/codex-d2b72-cli128.log`). The prior failed 3-second pending-admission
+  observation and implementer's stopped >20-minute aggregate core run remain
+  retained. This rerun establishes a current pass; it does not prove that the
+  load-sensitive harness race is permanently fixed. The aggregate is NOT passed.
+- Actual focused GUI/CLI boundary + original final witness assertions PASS at
+  BOTH 64/128 (`build/codex-d2b72-boundary-audit.log`). This runner extracts the
+  current ordinary setup/helpers and exact five boundary cases, without
+  re-running every long stopped/manual/live comparison. Two Dub RPC STOPs,
+  actual Rock DOM STOP, DOM STOP ALL and external CLI CLEAR all admit while
+  frozen and apply on the next bounded callback. Own action/target/request
+  evidence, existing bridge-duration bound, pinned wet owner, anchor sample,
+  every 240-frame stereo tail sample and subsequent silence pass. Tail start is
+  64/128 and remaining length after one applying callback is 176/112. Broken
+  no-fade/100ms mutants fail the SAME oracle. CLEAR stays empty; the final
+  witness preserves exact PCM/history/identity and dry playback. No page errors.
+- The implementer's full connected `build/d2b72-64d.log` and `128a.log`, selected
+  26/27 Windows run plus isolated CLI rerun, Linux broader/direct-drive runs and
+  previous matrices are reported/inspected evidence, not silently counted as
+  independent complete-suite reruns here.
+
+### Remaining oracle defect found and fixed during audit
+
+`tailFailures` originally accepted NaN PCM: `abs(NaN) > tolerance` is false in
+anchor, tail, endpoint and late-silence comparisons. The ordinary capture reader
+checks byte lengths/identity, but does not independently reject these samples.
+New regressions failed before the repair (`build/codex-d2b72-oracle-before.log`,
+first failure: left non-finite sample at frame 0).
+
+The shared oracle now validates channel/frame shape, finite PCM throughout the
+capture, valid fade/silence lengths, finite master/tolerance and nonnegative
+tolerance BEFORE arithmetic. It changes no output equation, numeric tolerance
+or audible-tail contract. Standalone oracle tests PASS after the fix
+(`build/codex-d2b72-oracle-after.log`): old positive/mutant/2e-6 checks plus 43
+new corrupt-sample/shape/context cases covering both channels and pre-anchor,
+anchor, tail, endpoint and late silence. The focused real GUI/CLI runs above use
+this repaired oracle and preserve valid acceptance. Pending local Codex changes
+are `tests/StopTailOracle.cjs` and `tests/StopTailOracleTests.cjs`; retain them.
+
+Independent logs, exact focused runner and repaired oracle/test snapshots are
+preserved in `build/codex-d2b72-audit-evidence/` (13-file SHA256/length manifest).
+Earlier failed PCM/marker/curve evidence and prior audit directories are intact.
+
+### Next slice and limits
+
+Proceed with exactly one additional existing factory record: **Master (Glue)**,
+per-loop FULL PRESET quality/GUI/CLI acceptance. Its name does not authorize a
+new global mastering feature. Instructions are in the compact owner handoff.
+Keep the load-sensitive CLI baseline and uncompleted aggregate core run explicit;
+repair any reproduced failure before extending feature scope. Listening, physical
+audio/MIDI, Linux desktop/WebKit, wrappers, sanitizers and release validation
+remain unperformed, and historical whole-application heap limitations remain.
+## D2b8: Master (Glue) factory full-preset acceptance - 8 December 2026
+
+Implementer handoff. Source checkpoint `464967f` plus the pending Codex oracle
+finite/shape guards; the implementation commit is recorded in `deepchat.txt`.
+Exactly one additional factory record is added to the tested set. No global
+mastering/output control, second preset, MIDI feature, wrapper, package, push or
+release is part of this slice.
+
+### Reference contract and mapping
+
+Unchanged `.reference/Ascii-Looper/Modules/effects.js` gives **Master (Glue)**:
+chain `QCG`; active `eq` and `compressor` only; `reverb`, `delay`, `distortion`,
+`fuzz`, `overdrive`, `dusk`, `machineReverb`, `arpDelay`, `zigZ`, `griz` and
+`harmony` all inactive. EQ values: low cut 25 Hz, low shelf 80 Hz +1.5 dB,
+bell 500 Hz -1 dB Q0.7, high shelf 12 kHz +1.5 dB, high cut 18 kHz. Compressor:
+threshold -12 dB, ratio 2, knee 10, attack 0.03 s, release 0.35 s, makeup gain
+1.5, mix 0.8. The record changes only its target loop.
+
+### Manual recipe generalization
+
+`manualRecipe` now accepts a record whose Reverb is inactive (`reverb: null`);
+`applyManual` explicitly disables Reverb/Delay/drives for such a recipe instead
+of assuming the Voice/Dub/Rock active-Reverb shape. `assertRecipeSettings` and
+`assertSameSettings` compare an inactive stage by its enabled flag only, since
+its stored values are not defined by the factory record. The independent manual
+Glue reference is track 8; the stale-Rock/wrong-setting controls use track 9;
+complete float branches and metadata are retained before any comparison.
+
+### Stopped adoption (Windows 64/128)
+
+GUI track 1, CLI track 20 and the independent manual target all adopt `QCG`
+with EQ/compressor active, Reverb/Delay/drives bypassed, at peak
+**0.188276** (both blocks). The three pairwise quality comparisons measure
+**maximum 0, early RMS 0, late level ratio 1** - the production paths are
+sample-identical here. A real Rock pass on track 9 followed by the stopped Glue
+adoption retires the overdrive/reverb settings; its capture again matches the
+manual Glue target at **maximum 0**, while the Rock seed differs from the retired
+Glue by **0.8433**, so the retirement is audibly verified.
+
+Wrong EQ/compressor settings, disabled stages and a stale route all fail the
+same `captureQualityFailures` predicate used by the positive branches (64 block;
+128 values differ by <=0.0002):
+
+| negative | maximum difference |
+|---|---:|
+| wrong low shelf | 0.01908 |
+| wrong bell +12 | 0.35312 |
+| wrong compressor threshold | 0.04416 |
+| wrong compressor ratio | 0.07415 |
+| wrong compressor mix | 0.20982 |
+| wrong compressor makeup | 0.13529 |
+| disabled EQ | 0.02311 |
+| disabled compressor | 0.27976 |
+| stale route | 0.02311 |
+| wrong preset | 0.84397 |
+
+### Live Clean/Glue transitions
+
+`Init / Clean -> Master (Glue) -> Init / Clean` through actual GUI track 1 and
+CLI track 20 is smooth at both blocks: transition maximum deltas 0.0170-0.0256,
+settled Glue peak 0.188276, and the Clean return is exact dry (`dryMax=0`). All
+16 live Voice/Clean/Dub/Rock/Glue transitions pass; the worst delta is the
+retained Rock transition at **0.0978** and every post-bridge onset is 0 frames.
+
+### Open finding: live Rock -> Glue
+
+A live `Style: Rock -> Master (Glue)` override (overdrive removal into the Glue
+compressor) reproduces a **single-sample step of 0.2639** at 287 samples after
+the reported commit in the 64 capture
+`build/d2b8-live-64-live_GUI_Rock_Glue-1796735982425.f32` (audition
+`build/d2b5-audition-64-gui-Style_Rock-to-Master_Glue.wav`). It exceeds the live
+gate's predeclared 0.25 absolute discontinuity bound in some runs (0.242-0.264),
+so it is **retained and NOT accepted as a smooth live transition**. The native
+`aion_full_preset_audio_tests <64|128> glue-transition` selector reproduces the
+staged transient as a diagnostic. The **stopped** Rock->Glue retirement above is
+exact and remains accepted. No tolerance was widened and no live case was
+silently waived; a focused fix to the full-preset member staging/filter
+transition is required before claiming live overdrive-to-Glue smoothness.
+
+### Verification
+
+- Windows connected GUI/CLI 64 and 128: `build/d2b8-64d.log`,
+  `build/d2b8-128a.log` (Glue stopped adoption, ten negatives, Rock->Glue
+  retirement, 16 live transitions, all retained Voice/Clean/Dub/Rock/AFX and
+  bridge/tail checks).
+- Native direct full-preset: 36 recipe-target cases (includes Master (Glue)) at
+  64/128 for 8000/44100/48000, plus headroom and the Glue transition diagnostic.
+- Windows selected CTest: **42/42 PASS** at 64/128
+  (`build/d2b8-ctest.log`): full-preset processor/CLI/audio at 8k/44.1k/48k,
+  owner/catalog/reference/controller, EQ contracts and processor, compressor
+  contracts and processor, original compressor, effects restore, drive, signal
+  chain, AFX, MIDI and the JS EQ kernels.
+- Production full-preset processor/CLI 64/128, owner/catalog, EQ and compressor
+  contracts/processors, effects restore, drive, signal chain, AFX and MIDI.
+- Native Linux mirror and results are recorded in `deepchat.txt`.
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
+packaging remain unperformed. The live Rock->Glue transient above is an explicit
+open quality finding; software tests cannot certify its audibility. Historical
+whole-application heap limitations remain.

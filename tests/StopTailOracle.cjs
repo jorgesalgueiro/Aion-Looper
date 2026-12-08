@@ -53,6 +53,22 @@ function tailFailures(data, context) {
     const tolerance = context.tolerance ?? 1e-6;
     const tailStart = context.tailStart;
     const master = context.master ?? 1;
+    // Reject malformed/non-finite evidence before arithmetic: NaN comparisons
+    // against a tolerance are false and must never turn a corrupt capture green.
+    if (!Number.isSafeInteger(frames) || frames < 1 ||
+        data.left.length !== frames || data.right.length !== frames) {
+        return ['capture channel lengths do not match its frame count'];
+    }
+    if (!Number.isSafeInteger(fadeFrames) || fadeFrames < 1 ||
+        !Number.isSafeInteger(silenceFrames) || silenceFrames < 0 ||
+        !Number.isFinite(master) || !Number.isFinite(tolerance) || tolerance < 0) {
+        return ['tail context has invalid fade/silence lengths, master or tolerance'];
+    }
+    for (let n = 0; n < frames; ++n) {
+        if (!Number.isFinite(data.left[n]) || !Number.isFinite(data.right[n])) {
+            return ['capture contains a non-finite stereo sample at frame ' + n];
+        }
+    }
     if (!Number.isSafeInteger(tailStart) || tailStart < 1) {
         return ['tail start is not a positive integer: ' + tailStart];
     }

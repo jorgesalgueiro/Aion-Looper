@@ -75,3 +75,28 @@ assert.strictEqual(base.left[tailStart - 1], sharedOutput(context.fromLeft, 1.0)
 
 console.log('PASS StopTailOracle: correct fade accepted; rejected ' + rejected.join('/') +
     '; retained circular predicate accepts no-fade and 100 ms fades; 2e-6 perturbation rejected');
+
+// Corrupt numerical evidence must fail before comparisons: NaN makes ordinary
+// abs(error)>tolerance comparisons false and otherwise silently looks valid.
+for (const channel of ['left', 'right']) {
+    for (const index of [0, tailStart - 1, tailStart + 100, tailStart + fadeFrames - 1,
+        tailStart + fadeFrames, frames - 1]) {
+        for (const value of [NaN, Infinity, -Infinity]) {
+            const bad = mutateTail(base, context, 'correct');
+            bad[channel][index] = value;
+            assert(tailFailures(bad, context).length > 0,
+                channel + ' non-finite sample at ' + index + ' must be rejected');
+        }
+    }
+}
+for (const channel of ['left', 'right']) {
+    const bad = mutateTail(base, context, 'correct');
+    bad[channel] = bad[channel].slice(0, tailStart);
+    assert(tailFailures(bad, context).length > 0, 'short ' + channel + ' capture must be rejected');
+}
+for (const field of ['master', 'tolerance', 'fadeFrames', 'silenceFrames']) {
+    assert(tailFailures(base, { ...context, [field]: NaN }).length > 0,
+        'non-finite ' + field + ' context must be rejected');
+}
+assert(tailFailures(base, { ...context, fadeFrames: 0 }).length > 0, 'zero-length fade is invalid');
+console.log('PASS StopTailOracle finite/shape guards: both channels, anchor/tail/endpoint/silence and context');

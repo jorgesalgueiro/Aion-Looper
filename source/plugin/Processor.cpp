@@ -652,6 +652,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("lastRequestId", static_cast<juce::int64>(latest.lastRequestId));
         result->setProperty("lastAppliedAction", static_cast<int>(latest.lastAppliedAction));
         result->setProperty("lastAppliedTrack", static_cast<int>(latest.lastAppliedTrack));
+        result->setProperty("lastAppliedFrame", static_cast<juce::int64>(latest.lastAppliedFrame));
         result->setProperty("rejected", latest.rejected); result->setProperty("poolFull", latest.poolFull);
         result->setProperty("audioReset", latest.audioReset);
         result->setProperty("exportBusy",exportBusy);result->setProperty("exportStatus",exportStatus);result->setProperty("exportFilename",exportFilename);

@@ -240,6 +240,7 @@ struct EngineView {
     // presented in the same callback; these fields describe the last ordinary
     // command presented to the owner (LoopAction value and target track).
     std::uint8_t lastAppliedAction=0, lastAppliedTrack=0;
+    std::uint64_t lastAppliedFrame=0;
 };
 // Identity validation only: not an analyser reset decision or audible-time gate.
 inline bool sameLoopMeterSource(const MeterWindowEvent& event,const EngineView& view) noexcept {
@@ -637,6 +638,7 @@ private:
     double preparedRate = 0;
     std::uint32_t lastRequestId = 0;
     std::uint8_t lastAppliedAction = 0, lastAppliedTrack = 0;
+    std::uint64_t lastAppliedFrame = 0;
     SpscQueue<GainCommand, 1024> commands;
     SpscQueue<Meter, 8> meters;
     GainCommand pending{};
