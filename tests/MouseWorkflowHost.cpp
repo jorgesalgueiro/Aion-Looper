@@ -42,7 +42,7 @@ public:
         // preallocated buffer. Nothing is allocated, freed or locked on audio;
         // the message thread turns a completed capture into a binary evidence
         // file afterwards. The product processor/DSP path is unchanged.
-        for(const auto* name:{"output-capture-start","output-capture-stop","output-capture-started","output-capture-rejected.json","output-capture.json","output-capture.bin",
+        for(const auto* name:{"output-capture-start","output-capture-stop","output-capture-started","output-capture-armed","output-capture-rejected.json","output-capture.json","output-capture.bin",
             "clip-float-request","clip-float.json","clip-float.bin"})
             (void)pcmDirectory.getChildFile(name).deleteFile();
         processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker));
@@ -378,8 +378,12 @@ private:
             const auto serial=valid?static_cast<std::uint32_t>(number):0;
             if(valid&&outputCapture.requestStart(serial)){
                 outputCaptureStartReported=false;
-                for(const auto* name:{"output-capture-started","output-capture-rejected.json","output-capture.json","output-capture.bin"})
+                for(const auto* name:{"output-capture-started","output-capture-armed","output-capture-rejected.json","output-capture.json","output-capture.bin"})
                     (void)pcmDirectory.getChildFile(name).deleteFile();
+                // Handshake for boundary tests that must step exactly one real
+                // callback while audio is frozen: admission is confirmed before
+                // the step, so the first appended callback is the intended one.
+                (void)pcmDirectory.getChildFile("output-capture-armed").replaceWithText(juce::String(static_cast<juce::int64>(serial)));
             }else{
                 auto* data=new juce::DynamicObject();juce::var rejection(data);
                 data->setProperty("serial",static_cast<juce::int64>(serial));

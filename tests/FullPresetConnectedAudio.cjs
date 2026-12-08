@@ -8,6 +8,7 @@
 // wrong-settings sensitivity and bounded gross-divergence checks.
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const { execFileSync, execFile } = require('node:child_process');
+const { tailFailures, mutateTail, sharedOutput } = require('./StopTailOracle.cjs');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const block = Number(process.argv[2] || 64);
 const repo = path.resolve(__dirname, '..');
@@ -350,27 +351,43 @@ function manualRecipe(record) {
         return { meta, left, right };
     };
     let captureCounter = Date.now() % 900000 + 1000;
-    const startCapture = async label => {
+    // Two-phase capture: arm while audio may be frozen, then observe the first
+    // appended callback. The host publishes output-capture-armed only after the
+    // actual production requestStart() accepted the serial, so a stepped callback
+    // cannot silently miss the intended first block.
+    const beginCapture = async label => {
         const captureSerial = ++captureCounter;
         const owner = await snapshot();
-        const request = { serial: captureSerial, generation: owner.generation };
+        for (const name of ['output-capture-armed', 'output-capture-started', 'output-capture-rejected.json']) {
+            try { fs.unlinkSync(path.join(runDir, name)); } catch {}
+        }
         fs.writeFileSync(path.join(runDir, 'output-capture-start'), String(captureSerial), 'utf8');
-        let started;
-        for (let n = 0; n < 300 && !started; ++n) {
+        let armed = 0;
+        for (let n = 0; n < 300 && !armed; ++n) {
             let rejected;
             try { rejected = JSON.parse(fs.readFileSync(path.join(runDir, 'output-capture-rejected.json'), 'utf8')); } catch {}
             assert(rejected?.serial !== captureSerial, 'capture refused: ' + JSON.stringify(rejected));
+            try { const candidate = Number(fs.readFileSync(path.join(runDir, 'output-capture-armed'), 'utf8').trim()); if (candidate === captureSerial) armed = candidate; } catch {}
+            if (!armed) await wait(20);
+        }
+        assert(armed === captureSerial, label + ': host armed the rendered capture');
+        return { serial: captureSerial, generation: owner.generation, owner };
+    };
+    const captureStarted = async (label, expected) => {
+        let started;
+        for (let n = 0; n < 600 && !started; ++n) {
             try {
                 const candidate = fs.readFileSync(path.join(runDir, 'output-capture-started'), 'utf8').trim().split(/\s+/).map(Number);
-                if (candidate[1] === captureSerial) started = candidate;
+                if (candidate[1] === expected.serial) started = candidate;
             } catch {}
             if (!started) await wait(20);
         }
-        assert(started && started[1] === captureSerial && Number.isSafeInteger(started[2]) && started[2] > 0,
+        assert(started && started[1] === expected.serial && Number.isSafeInteger(started[2]) && started[2] > 0,
             label + ': audio thread started capture with its callback serial');
-        return { ...request, startFrame: started[0], startCallbackSerial: started[2],
-            sourcePosition: owner.tracks[0].position, owner };
+        return { ...expected, startFrame: started[0], startCallbackSerial: started[2],
+            sourcePosition: expected.owner.tracks[0].position };
     };
+    const startCapture = async label => captureStarted(label, await beginCapture(label));
     const stopCapture = async (label, expected) => {
         fs.writeFileSync(path.join(runDir, 'output-capture-stop'), '1', 'utf8');
         let meta;
@@ -1121,13 +1138,21 @@ function manualRecipe(record) {
     const guiRockStats = sourceStats('GUI Rock vs manual Rock', guiRock, manualRock, clip0);
     const cliRockStats = sourceStats('CLI Rock vs manual Rock', cliRock, manualRock, clip0);
     const guiCliRockStats = sourceStats('GUI Rock vs CLI Rock', guiRock, cliRock, clip0);
+    // Shared Rock quality predicate. The positive GUI/CLI/manual branches must
+    // pass it; every retained wrong-setting/disabled/route/preset negative is
+    // rejected by this same function rather than by a difference-only check.
+    const rockQualityFailures = stats => {
+        const failures = [];
+        if (!stats.finite) failures.push('non-finite PCM on a compared side');
+        if (!(stats.peak > 0.01)) failures.push('silent rendered output');
+        if (!(stats.maximum <= 0.01)) failures.push('gross divergence ' + stats.maximum + ' exceeds 0.01');
+        if (!(stats.earlyRms <= 0.002)) failures.push('early RMS divergence ' + stats.earlyRms + ' exceeds 0.002');
+        if (!(stats.lateLevelRatio <= 1.25)) failures.push('level ratio ' + stats.lateLevelRatio + ' exceeds 1.25');
+        return failures;
+    };
     const requireRockQuality = (label, stats) => {
-        assert(stats.finite, label + ': finite PCM on both sides');
-        assert(stats.peak > 0.01, label + ': nonzero rendered output');
-        assert(stats.maximum <= 0.01, label + ': gross divergence ' + stats.maximum + ' exceeds 0.01');
-        assert(stats.earlyRms <= 0.002,
-            label + ': early RMS divergence ' + stats.earlyRms + ' exceeds 0.002');
-        assert(stats.lateLevelRatio <= 1.25, label + ': level ratio ' + stats.lateLevelRatio + ' exceeds 1.25');
+        const failures = rockQualityFailures(stats);
+        assert.deepEqual(failures, [], label + ': ' + JSON.stringify(failures));
     };
     requireRockQuality('GUI Rock vs manual Rock', guiRockStats);
     requireRockQuality('CLI Rock vs manual Rock', cliRockStats);
@@ -1142,8 +1167,13 @@ function manualRecipe(record) {
         await applyManual(7, values);
         const capture = await playAndCapture(7, label, clip0, rockSeconds);
         const difference = compareDifference(label, manualRock, capture, clip0, 0);
-        assert(difference.maximum > 1e-3, label + ': detector rejects the wrong Rock state');
-        return difference;
+        // Retain the requested difference sensitivity, then reject the wrong
+        // state through the SAME positive-branch quality predicate.
+        const stats = sourceStats(label + ' same-gate', manualRock, capture, clip0);
+        const qualityFailures = rockQualityFailures(stats);
+        assert(qualityFailures.length > 0, label + ': wrong Rock state unexpectedly passes the quality predicate');
+        stage('Rock negative ' + label + ' rejected by the same quality gate: ' + qualityFailures.join('; '));
+        return { ...difference, quality: stats, qualityFailures };
     };
     const wrongDrive = await rockNegative('Rock wrong drive', rockRecipeVariant(values => { values.overdrive.drive = 40; }));
     const wrongTone = await rockNegative('Rock wrong tone', rockRecipeVariant(values => { values.overdrive.tone = 1000; }));
@@ -1634,8 +1664,27 @@ function manualRecipe(record) {
     // receipt; STOP is queued while paused and the capture starts at the first
     // resumed callback. The retained native matrix additionally covers bridge
     // progress 0/1/partial/full deterministically.
+    const fadeFrames = Math.round(sampleRate * 0.005);
+    // One bounded audio callback: the host resumes exactly one processBlock and
+    // pauses again, publishing the engine's own post-callback frame and the bank
+    // owner (when armed). A wall-clock delay can never prove this boundary.
+    const stepBankOnce = async (label, previousFrame) => {
+        fs.writeFileSync(path.join(runDir, 'step-bank-audio'), '1');
+        let frame = null;
+        for (let n = 0; n < 400; ++n) {
+            let evidence = [];
+            try { evidence = fs.readFileSync(path.join(runDir, 'bank-paused'), 'utf8').trim().split(/\s+/).map(Number); } catch {}
+            if (evidence[1] > previousFrame && fs.existsSync(path.join(runDir, 'audio-paused'))) { frame = evidence[1]; break; }
+            await wait(10);
+        }
+        assert(frame === previousFrame + block, label + ': exactly one real callback stepped (' + frame +
+            ' vs ' + (previousFrame + block) + ')');
+        return frame;
+    };
     const bridgeStop = async (track, mode, presetName = 'Style: Dub', action = 'stop', via = 'rpc') => {
-        for (const name of ['pause-audio', 'resume-audio', 'audio-paused']) {
+        const actionLabel = 'bridge-' + action + ' ' + presetName + ' ' + mode + ' via=' + via + ' track=' + track;
+        for (const name of ['pause-audio', 'resume-audio', 'audio-paused', 'bank-paused', 'pause-after-bank-armed',
+            'step-bank-audio', 'output-capture-armed', 'output-capture-started']) {
             try { fs.unlinkSync(path.join(runDir, name)); } catch {}
         }
         await wait(60);
@@ -1652,18 +1701,17 @@ function manualRecipe(record) {
         }
         fs.writeFileSync(path.join(runDir, 'pause-after-bank'), String(track));
         for (let n=0;n<300&&!fs.existsSync(path.join(runDir,'pause-after-bank-armed'));++n) await wait(10);
-        assert(fs.existsSync(path.join(runDir,'pause-after-bank-armed')), 'bank pause armed before admission');
+        assert(fs.existsSync(path.join(runDir, 'pause-after-bank-armed')), 'bank pause armed before admission');
         let cliPending;
         if (mode === 'gui') await choosePreset(track, presetName);
         else cliPending = new Promise((resolve,reject)=>execFile(python,
             [path.join(repo,'tools/aion.py'),'--root',endpoint.root,'--instance',endpoint.instance,
              'fullpreset',String(track+1),'apply','--name',presetName],{encoding:'utf8',timeout:45000},
             (error,stdout,stderr)=>{try {const result=JSON.parse(stdout);error?reject(Error(JSON.stringify(result)+stderr)):resolve(result);}catch(e){reject(e);}}));
-        cliPending?.catch(() => {}); // observed immediately; awaited and checked below
-        // IR preparation and external CLI admission use the existing 45 s
-        // command deadline. Wall time before adoption says nothing about bridge
-        // progress: the callback freezes at adoption, and the exact native-frame
-        // / 20 ms assertions below still bound the actual audio boundary.
+        cliPending?.catch(() => {});
+        // IR preparation and external CLI admission use the existing 45 s command
+        // deadline. The callback freezes at adoption; the native-frame and stepped
+        // callback assertions below still bound the actual audio boundary.
         const pauseDeadline = Date.now() + 45000;
         while (Date.now() < pauseDeadline && (!fs.existsSync(path.join(runDir, 'audio-paused')) ||
             !fs.existsSync(path.join(runDir, 'bank-paused')))) await wait(10);
@@ -1676,16 +1724,7 @@ function manualRecipe(record) {
         // A lossy view may have been dropped on the adoption callback. Drain it,
         // then let the real audio owner publish at most four additional blocks.
         for(let step=0;!adopted(paused)&&step<4;++step){
-            const previousFrame=bankFrame;
-            fs.writeFileSync(path.join(runDir,'step-bank-audio'),'1');
-            let stepped=false;
-            for(let n=0;n<300;++n){
-                let evidence=[];
-                try { evidence=fs.readFileSync(path.join(runDir,'bank-paused'),'utf8').trim().split(/\s+/).map(Number); } catch {}
-                if(evidence[1]>previousFrame&&fs.existsSync(path.join(runDir,'audio-paused'))){[bankRequest,bankFrame]=evidence;stepped=true;break;}
-                await wait(10);
-            }
-            assert(stepped&&bankFrame===previousFrame+block,'exactly one real callback stepped');
+            bankFrame = await stepBankOnce(actionLabel + ' adoption', bankFrame);
             for(let n=0;n<30;++n){paused=await snapshot();if(adopted(paused))break;await wait(10);}
         }
         assert(adopted(paused),'own bank adoption reaches presentation during bounded callback steps');
@@ -1693,94 +1732,152 @@ function manualRecipe(record) {
         if(cliPending){const result=await cliPending;assert(result.applied&&result.audioReady,'own external CLI adoption');}
         assert(Number.isSafeInteger(bankRequest) && bankRequest > 0,'audio callback observed a new bank owner');
         assert.equal(paused.frame,bankFrame,'no later callback ran after bank adoption pause');
-        const capture = startCapture('BANK' + action.toUpperCase());
-        await wait(60);
-        fs.writeFileSync(path.join(runDir, 'resume-audio'), '1', 'utf8');
-        const started = await capture;
-        let stopReply = null, cliStop = null;
+
+        // One captured bridge callback before the boundary supplies the exact last
+        // wet owner sample. The NEXT callback applies the command admitted while
+        // the audio thread is frozen; nothing about the browser event time dates it.
+        const capture = await beginCapture(actionLabel);
+        const preStopStart = bankFrame;
+        bankFrame = await stepBankOnce(actionLabel + ' pre-stop', bankFrame);
+        const started = await captureStarted(actionLabel, capture);
+        assert.equal(started.startFrame, preStopStart, 'capture starts on the pre-stop bridge callback');
+        const frozen = await snapshot();
+        assert.equal(frozen.frame, bankFrame, 'frozen pre-stop snapshot is coherent');
+        assert.equal(frozen.generation, capture.generation, 'generation unchanged while frozen');
+        assert.equal(frozen.tracks[track].state, 'playing', 'target is still playing while audio is frozen');
+        const requestBase = frozen.lastRequestId;
+
+        // Prepare geometry and admit the real command while audio is frozen.
+        let requestId = null, admission = '';
         if (via === 'dom') {
-            if (action === 'stop') await click(`#loop-action-${track}`);
-            else await click('#native-stop-all');
-            await wait(100);
+            const selector = action === 'stopAll' ? '#native-stop-all' : `#loop-action-${track}`;
+            await click(selector);
+            const deadline = Date.now() + 12000;
+            let text = '';
+            while (Date.now() < deadline) {
+                text = await evaluate(`document.querySelector('#native-status')?.textContent||''`);
+                if (/Audio is paused; the action remains queued until processing resumes\./.test(text)) break;
+                const observed = await snapshot();
+                assert.equal(observed.lastRequestId, requestBase, 'DOM command was not applied while audio is frozen');
+                assert.equal(observed.tracks[track].state, 'playing', 'DOM command did not change the frozen transport');
+                await wait(100);
+            }
+            assert(/Audio is paused; the action remains queued/.test(text),
+                actionLabel + ': actual DOM admission stays queued while frozen: ' + text);
+            admission = 'DOM queued while frozen';
         } else if (via === 'cli') {
-            cliStop = new Promise((resolve, reject) => execFile(python,
+            const result = await new Promise((resolve, reject) => execFile(python,
                 [path.join(repo, 'tools/aion.py'), '--root', endpoint.root, '--instance', endpoint.instance,
                  'loop', action, String(track + 1)], { encoding: 'utf8', timeout: 45000 },
                 (error, stdout, stderr) => {
-                    try { const result = JSON.parse(stdout); error ? reject(Error(JSON.stringify(result) + stderr)) : resolve(result); }
-                    catch (e) { reject(e); }
+                    try { resolve(JSON.parse(stdout)); }
+                    catch (e) { reject(Error(String(stderr || stdout || (error && error.message) || e))); }
                 }));
-            cliStop.catch(() => {});
-            await wait(100);
+            requestId = Number(result.requestId);
+            assert(result.queued === true && Number.isSafeInteger(requestId) && requestId > 0,
+                actionLabel + ': external CLI admission while frozen: ' + JSON.stringify(result));
+            admission = 'CLI queued while frozen';
         } else {
-            stopReply = await rpc({ operation: 'loop', action, track, value: 0,
-                generation: paused.generation, expiresAt: Date.now() + 3000 });
-            assert(stopReply.ok, 'bridge-' + action + ' command admitted: ' + JSON.stringify(stopReply));
+            const reply = await rpc({ operation: 'loop', action, track, value: 0,
+                generation: frozen.generation, expiresAt: Date.now() + 3000 });
+            assert(reply.ok && reply.queued, actionLabel + ': direct RPC admitted: ' + JSON.stringify(reply));
+            requestId = Number(reply.requestId);
+            admission = 'RPC queued while frozen';
         }
-        if (cliStop) {
-            try {
-                stopReply = await cliStop;
-                assert(stopReply.ok, 'bridge-' + action + ' external CLI admitted: ' + JSON.stringify(stopReply));
-            } catch (error) {
-                const text = String(error?.message || error);
-                const json = text.slice(text.indexOf('{'));
-                let parsed;
-                try { parsed = JSON.parse(json); } catch {}
-                assert(parsed?.queued === true,
-                    'bridge-' + action + ' external CLI did not queue: ' + text);
-                stopReply = parsed;
-            }
+        const admitted = await snapshot();
+        assert.equal(admitted.lastRequestId, requestBase, actionLabel + ': command is still unapplied while frozen');
+        assert.equal(admitted.tracks[track].state, 'playing', actionLabel + ': frozen transport unchanged before the step');
+
+        // Step exactly the callback that must apply the admitted command.
+        bankFrame = await stepBankOnce(actionLabel + ' apply', bankFrame);
+        const applied = await snapshot();
+        assert.equal(applied.frame, bankFrame, actionLabel + ': applying callback pause is coherent');
+        // LoopAction is append-only: 3=stop, 6=clear, 7=stopAll.
+        const expectedAction = action === 'stopAll' ? 7 : action === 'clear' ? 6 : 3;
+        if (via === 'dom') {
+            // The UI pending id is not exposed; the frozen path above proves the
+            // only admitted request, and the applied-command identity below shows
+            // the own transport action was the one applied in this callback. A
+            // preset follow-up may precede it; it must not be mistaken for STOP.
+            assert(applied.lastRequestId > requestBase, actionLabel + ': DOM command applied after admission');
+        } else {
+            assert.equal(applied.lastRequestId, requestId, actionLabel + ': own request id applied');
         }
-        await untilSnapshot(s => action === 'clear'
-            ? s.tracks[track].state === 'empty' && s.tracks[track].length === 0
-            : s.tracks[track].state === 'stopped', 'bridge-' + action + ' settled', 15000);
-        await wait(300);
-        const data = await stopCapture('BANK' + action.toUpperCase(), started);
-        let lastNonzero = -1, peak = 0;
-        for (let n = 0; n < data.meta.frames; ++n) {
-            const left = data.left[n], right = data.right[n];
-            assert(Number.isFinite(left) && Number.isFinite(right), 'bridge-' + action + ': finite output every sample');
-            const value = Math.max(Math.abs(left), Math.abs(right));
-            peak = Math.max(peak, value);
-            if (value > 1e-8) lastNonzero = n;
+        assert.equal(applied.lastAppliedAction, expectedAction,
+            actionLabel + ': last applied ordinary command is the own action: ' +
+            JSON.stringify({ lastRequestId: applied.lastRequestId, lastAppliedAction: applied.lastAppliedAction,
+                expectedAction, requestBase }));
+        if (action !== 'stopAll') {
+            assert.equal(applied.lastAppliedTrack, track, actionLabel + ': own target track applied');
         }
-        assert(peak < 0.99, 'bridge-' + action + ': every pre/tail sample stays below the soft ceiling');
-        assert(data.meta.frames - (lastNonzero + 1) >= 240,
-            'bridge-' + action + ': at least 240 trailing silent samples: ' +
-            JSON.stringify({ lastNonzero, frames: data.meta.frames }));
-        let tailPeak = 0, tailCount = 0;
-        const tailStart = Math.max(0, lastNonzero - 239);
-        for (let n = tailStart; n <= lastNonzero; ++n) {
-            const value = Math.max(Math.abs(data.left[n]), Math.abs(data.right[n]));
-            tailPeak = Math.max(tailPeak, value);
-            if (value > 1e-8) ++tailCount;
-        }
-        if (action !== 'clear' || via !== 'cli')
-            assert(tailPeak > 1e-8 && tailCount > 0,
-                'bridge-' + action + ': final wet-tail samples are checked and carry output: ' +
-                JSON.stringify({ tailPeak, tailCount, lastNonzero, tailStart }));
-        let latePeak = 0, lateCount = 0;
-        for (let n = lastNonzero + 1; n < data.meta.frames; ++n) {
-            const value = Math.max(Math.abs(data.left[n]), Math.abs(data.right[n]));
-            latePeak = Math.max(latePeak, value);
-            if (value > 1e-8) ++lateCount;
-        }
-        assert(latePeak <= 1e-8 && lateCount === 0,
-            'STOP/CLEAR leaves complete trailing silence after the wet tail: ' +
-            JSON.stringify({ latePeak, lateCount, tailPeak, tailCount, lastNonzero, frames: data.meta.frames }));
-        // The host tracks the pause marker by existence, not by a one-shot token;
-        // clear it and wait for the resume handshake before the next boundary.
+        requestId = applied.lastRequestId;
+        stage(actionLabel + ' boundary apply ' + JSON.stringify({
+            requestBase, lastRequestId: applied.lastRequestId, action: applied.lastAppliedAction,
+            lastTrack: applied.lastAppliedTrack, eq: applied.tracks[track].eqRequest,
+            compressor: applied.tracks[track].compressorRequest, drive: applied.tracks[track].driveRequest,
+            chain: applied.tracks[track].chainRequest, arp: applied.tracks[track].arpRequest,
+            delay: applied.tracks[track].delayRequest, reverb: applied.tracks[track].reverbRequest }));
+        assert.equal(applied.generation, frozen.generation, actionLabel + ': generation unchanged across the boundary');
+        assert.equal(applied.tracks[track].state, action === 'clear' ? 'empty' : 'stopped',
+            actionLabel + ': own target reached its terminal state');
+        const stopFrame = bankFrame - block;
+        const tailStart = stopFrame - started.startFrame;
+        assert.equal(tailStart, block, actionLabel + ': tail begins at the independently dated command callback');
+        assert(stopFrame < firstBankFrame + 960, actionLabel + ': command applied while the 20 ms bank bridge is active');
+        assert.equal(applied.tracks[track].stopTailRemaining, fadeFrames - block,
+            actionLabel + ': pinned bridge tail consumed exactly one callback: ' +
+            JSON.stringify({ remaining: applied.tracks[track].stopTailRemaining, expected: fadeFrames - block }));
+        const tailContext = {
+            tailStart, fadeFrames, silenceFrames: 240,
+            fromLeft: applied.tracks[track].stopTailLeft,
+            fromRight: applied.tracks[track].stopTailRight,
+            master: applied.masterGain
+        };
+
+        // Resume and let the exact 5 ms fade and its silence finish.
         try { fs.unlinkSync(path.join(runDir, 'pause-audio')); } catch {}
         fs.writeFileSync(path.join(runDir, 'resume-audio'), '1', 'utf8');
         for (let n = 0; n < 300 && fs.existsSync(path.join(runDir, 'audio-paused')); ++n) await wait(10);
-        stage('D2b6.1/D2b7 bridge-' + action + ' ' + presetName + ' ' + mode + ' via=' + via + ' track=' + track +
-            ' latePeak=' + latePeak + ' tailPeak=' + tailPeak + ' tailSamples=' + tailCount +
-            ' frames=' + data.meta.frames + ' pausedBank=' + bankRequest + ' frame=' + bankFrame);
+        await wait(320);
+        const data = await stopCapture(actionLabel, started);
+        const failures = tailFailures(data, tailContext);
+        assert.deepEqual(failures, [], actionLabel + ': per-sample 5 ms owner tail: ' + JSON.stringify(failures));
+        // The SAME oracle must reject the retained broken tails.
+        assert(tailFailures(mutateTail(data, tailContext, 'no-fade'), tailContext).length > 0,
+            actionLabel + ': no-fade tail rejected by the same oracle');
+        assert(tailFailures(mutateTail(data, tailContext, 'wide-fade'), tailContext).length > 0,
+            actionLabel + ': 100 ms fade rejected by the same oracle');
+        assert.deepEqual(tailFailures(mutateTail(data, tailContext, 'correct'), tailContext), [],
+            actionLabel + ': rebuilt correct tail passes the same oracle');
+        if (action === 'clear') {
+            assert.equal(applied.tracks[track].length, 0, actionLabel + ': CLEAR owns an empty length');
+            assert.equal(applied.tracks[track].waveformId, 0, actionLabel + ': CLEAR owns an empty waveform identity');
+            const after = await snapshot();
+            assert.equal(after.tracks[track].state, 'empty', actionLabel + ': CLEAR state does not resurrect after resume');
+            assert.equal(after.tracks[track].length, 0, actionLabel + ': CLEAR length stays zero after resume');
+        }
+        let tailPeak = 0, tailCount = 0;
+        for (let k = 0; k < fadeFrames; ++k) {
+            const value = Math.max(Math.abs(data.left[tailStart + k]), Math.abs(data.right[tailStart + k]));
+            tailPeak = Math.max(tailPeak, value);
+            if (value > 1e-8) ++tailCount;
+        }
+        stage('D2b7.2 ' + actionLabel + ' ' + admission + ' request=' + requestId +
+            ' tailStart=' + tailStart + ' frames=' + data.meta.frames +
+            ' tailPeak=' + tailPeak + ' tailSamples=' + tailCount +
+            ' remaining=' + applied.tracks[track].stopTailRemaining +
+            ' firstWet=' + sharedOutput(tailContext.fromLeft, tailContext.master));
     };
-    await bridgeStop(0, 'gui');
+    // The preset for a boundary case is applied through the one-shot CLI request:
+    // keyboard navigation of the GUI selector emits a change per arrow, and a
+    // later full-preset command can still be queued when the first adoption
+    // freezes audio. That would add an unrelated command to the boundary
+    // callback. GUI preset selection is covered by the adoption/live-transition
+    // gates above; these five cases isolate the STOP/STOP ALL/CLEAR boundary.
+    await bridgeStop(0, 'cli');
     await bridgeStop(19, 'cli');
-    await bridgeStop(0, 'gui', 'Style: Rock', 'stop', 'dom');
-    await bridgeStop(19, 'gui', 'Style: Rock', 'stopAll', 'dom');
+    await bridgeStop(0, 'cli', 'Style: Rock', 'stop', 'dom');
+    await bridgeStop(19, 'cli', 'Style: Rock', 'stopAll', 'dom');
     await bridgeStop(7, 'cli', 'Style: Rock', 'clear', 'cli');
 
     // Non-target witness: exact stored PCM and history are unchanged, and its

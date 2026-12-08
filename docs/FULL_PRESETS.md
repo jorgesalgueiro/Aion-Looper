@@ -4514,7 +4514,7 @@ all wrong delay/repeat/damp/pan/route controls sensitive; no larger numeric
 maximum was substituted. The previous `.02` bound is removed. Rock restores the
 old `.01` maximum, early RMS `<=0.002` and late ratio gate and passes.
 
-### Verified runs
+### Implementer-reported runs
 
 - Connected 64/128 PASS: `build/d2b71-64i.log`, `build/d2b71-128i.log`.
 - Windows affected native suite 37/37 PASS (`build/d2b71-broad2-native.log`):
@@ -4536,3 +4536,152 @@ the closest reference, while the original limiter belongs to the parallel
 recording branch. Musical acceptance of the new saturation still requires
 listening. No second preset, MIDI feature, wrapper, Harmony/Machine/private vocal
 work, profiling campaign, packaging, push or release was added.
+
+
+## Codex independent D2b7.1 audit - 8 December 2026
+
+Checkpoint: implementation `77f12a348854d6a810bdc0d3aa2cdd12637d1ac3`,
+handoff successor `3850fd3`. **Rock remains unaccepted for completion.** The
+rail-removal improvement is independently reproduced, but the following output
+quality and acceptance gaps still need a focused D2b7.2 repair. No listening or
+new complete connected GUI run was performed in this audit.
+
+### Confirmed improvement and actual verification
+
+- Windows real native `aion_full_preset_audio_tests 64/128 headroom-rock 48000`
+  both PASS (`build/codex-d2b71-headroom64.log`, `...headroom128.log`). Linux
+  native matching commands also PASS (same log names under
+  `/home/jorge/projects/Aion-afx-d3-linux/build/`). Pre-clamp peaks reproduce
+  1.81447/1.87633 at master 1; old hard-clamp rails reproduce 8.55078%/9.7793%
+  and runs 36/34. New soft peaks are .978319/.978632 with no full-scale rail.
+  The existing low-master and master-2 checks pass. These are four actual
+  focused native runs, not a rerun of the implementer's 37-test suite.
+- Independently reread all six complete Rock float captures named by the final
+  connected 64i/128i logs. Peaks are .966744-.967341, all samples finite, zero
+  full-scale rails, maximum exact-peak run 1 and L-R zero. Capture byte lengths
+  match metadata. Earlier source clipping evidence remains preserved.
+- Engine.cpp/.h, Processor.cpp/.h and FullPresetAudioTests.cpp normalized bytes
+  match the Linux source tree. Inspected Linux full suite 10/10, final audio 2/2
+  and direct native-drive 64/128 PASS logs; those broad/drive runs were reported,
+  not rerun here. Windows 37/37 and connected 64i/128i PASS logs were inspected
+  with the same distinction.
+- Six float/metadata pairs, both connected logs and both Windows native audit
+  logs are preserved byte-for-byte in `build/codex-d2b71-audit-evidence/` with a
+  hash/length manifest; `analysis.json` contains independent capture measurements,
+  original Engine SHA256 and the analytical transfer audit.
+
+### Remaining findings
+
+1. **The new knee is value-continuous but has an abrupt slope change.** Below
+   .95 the derivative is 1. Above it the production equation's right derivative
+   at the knee is `(0.98-0.95)/0.30 = 0.1`: a 90% slope drop. The native .001-step
+   `increment <=.002` assertion proves no large value jump; it does not check
+   slope smoothness or spectral/alias quality. This does not itself quantify an
+   audible defect, and no spectral/listening result is claimed. It leaves the
+   assigned smooth-output/spectral acceptance unresolved. Use a smooth native
+   transfer/quality design and independent derivative/level/spectral checks;
+   browser topology or sample identity is not a requirement.
+2. **Claimed in-bridge STOP/CLEAR is not established, including retained RPC
+   cases.** `bridgeStop` now resumes audio and awaits capture start BEFORE it
+   issues any action. DOM `click()` then waits 120 ms for geometry and another
+   20 ms between press/release, before further waits. Its minimum 120 ms alone
+   spans 5,760 frames at 48k, well beyond the 960-frame bridge. CLI starts after
+   resume too. The earlier paused-frame assertion only dates preset adoption;
+   it cannot date a later stop/clear. Reorder admission while frozen or use
+   controlled callback stepping, then prove each actual command's application
+   frame and own receipt intersects the live bridge. Do not claim ordinary late
+   stop output as bridge-boundary acceptance.
+3. **The replacement tail check is circular and accepts broken tails.** It
+   locates `lastNonzero`, checks that some of its preceding 240 samples carry
+   output, and requires silence after `lastNonzero`. Any sufficiently early
+   abrupt cut or overlong fade can satisfy those assertions. Replaying the EXACT
+   current assertion block in a VM accepts a correct 240-frame fade, an abrupt
+   cut with NO fade and a wrong 4,800-frame/100 ms fade. Reproduction:
+   `node build/codex-d2b71-tail-predicate-audit.cjs`; results JSON at the same
+   basename. These are adversarial synthetic predicate inputs, not product PCM
+   renders or a reproduced product STOP defect. Restore an independently dated
+   command/tail start, each expected wet-output tail sample, exact existing tail
+   duration and silence from its prescribed endpoint. Both invalid controls
+   must fail the SAME predicate used for real captures.
+4. **Quality negatives still do not close the prior assignment.** Native tests
+   demonstrate that old hard output has rails; they do not run the attenuated/
+   level-matched hard-clamp negative through the complete new quality gate or
+   measure the new curve's spectral behavior. Connected wrong-setting tests
+   retain difference-only sensitivity, not rejection by the stated quality
+   predicate. Keep original numerical diagnostics and historical failures;
+   separate effect-history mismatches remain diagnostics under the owner policy,
+   not a reason to require sample-identical Delay/Reverb.
+
+Next task: **D2b7.2 smooth output knee and correctly timed boundary/tail
+acceptance**, detailed in the archived/updated compact handoff. Preserve the
+current rail-removal work and float evidence. No other preset, backend, wrapper,
+MIDI, Harmony/Machine work, packaging, push or release is part of this audit.
+Listening, devices, Linux desktop and the historical full-app heap limitation
+remain separate unclosed checks.
+
+## D2b7.2: smooth output knee and correctly timed STOP/CLEAR tails - 8 December 2026
+
+Implementer handoff. Source checkpoint `3850fd3`; the implementation commit is recorded in `deepchat.txt`. No second preset, backend, wrapper, MIDI, Harmony/Machine/private-vocal work, packaging, push or release.
+
+### Output knee repair
+
+`Engine::softLimit` now uses a C1 rational knee with the same `0.95/0.98` bounds:
+
+- `L(x) = x` for `|x| <= 0.95` (bit-identical low-level/dry output).
+- For `|x| = 0.95 + e`, `L(x) = 0.95 + 0.03*e/(e+0.03)`, sign-symmetric.
+- At the join the value is the knee and both one-sided derivatives are 1. The derivative decays smoothly and only approaches 0.98 algebraically; the output is finite and monotone, maps NaN/infinity to silence and never reaches exact full scale.
+
+A slope-matched exponential (`range = 0.03`) would also satisfy C1, but its deficit at the observed Rock peaks underflows float and quantizes many hot samples to one exact `0.98` value (a flat top). The rational tail keeps a measurable deficit at the observed 1.8-1.9 peaks and preserves more loudness than the retained knee.
+
+Native evidence (`aion_full_preset_audio_tests <64|128> headroom-rock <8000|44100|48000>`; all six combinations PASS):
+
+| block/rate | soft peak | soft RMS | hard rails / flat run | level-matched hard | pre-clamp peak |
+|---|---:|---:|---:|---:|---:|
+| 64/48000 | 0.978994 | 0.567092 | 8.55078% / 36 | flat run 36 | 1.81447 |
+| 128/48000 | 0.979059 | 0.575478 | 9.7793% / 34 | flat run 34 | 1.87633 |
+| 64/44100 | 0.979019 | 0.587623 | - | - | 1.83772 |
+| 128/44100 | 0.979054 | 0.583559 | - | - | 1.87129 |
+| 64/8000 | 0.978849 | 0.635671 | - | - | 1.70196 |
+| 128/8000 | 0.978837 | 0.636724 | - | - | 1.69367 |
+
+At master 2 the repaired output peaks at 0.979668/0.979682 with no rail and higher RMS; at master 0.25 the soft and hard branches are equal within 1e-6. Scalar checks also cover exact identity and symmetry below the knee, NaN/infinity, a 0..3 monotone level sweep and ceiling bound, broadband nonexpansiveness, a full-scale step and unequal-polarity channels.
+
+Independent one-sided slope at `knee +/- 1e-4`: repaired right **0.99659**, left **1.00017**; the retained knee right **0.10014**. The same check rejects the retained knee (`|right-1| > 0.5`).
+
+Nonlinear spectral/alias measurement at the selected rate (16,384 coherent samples): unity-drive 3rd harmonic **-43.13 dB** (retained -38.96), high-order 11..31 energy **-50.95 dB**, folded 3rd-harmonic alias of a 5/16-rate tone **-42.08 dB** (retained -38.80). The retained knee fails the same `-42 dB` H3 and `-41 dB` alias bounds; at 1.2/1.8/3.0 drive the repaired total 3..31 harmonic energy stays within the retained knee (+0.5 dB bound). Unity-drive RMS ratio is **0.992666** versus **0.988049** for the retained knee. These are numerical quality checks, not listening.
+
+### Freeze, admit, step: boundary acceptance
+
+`bridgeStop` now starts the rendered capture in two phases: the host publishes a new test-only `output-capture-armed` acknowledgement only after `RenderedOutputCapture::requestStart` accepted the serial, then one real callback is stepped to capture the exact last wet bridge sample. The real command is admitted while the audio owner is frozen:
+
+- actual pointer events on `#loop-action-<track>` (STOP) and `#native-stop-all` (STOP ALL);
+- an external `tools/aion.py loop clear` for CLEAR;
+- direct RPC for the retained Dub STOP cases.
+
+For the DOM path the page's own pending-action status must report `Audio is paused; the action remains queued until processing resumes.` and the applied snapshot must show the own action/track; for CLI/RPC the exact request id must equal the applied id. Only after admission is one callback stepped; that callback starts at the independently recorded `bank-paused` frame and applies the command at sample 0. The 5 ms tail therefore begins at capture index `block` (64/128), `stopTailRemaining` is `240-block`, and the application frame is inside the 20 ms bank bridge. A native applied-command diagnostic (`lastAppliedAction`/`lastAppliedTrack`, plus passive `stopTailLeft/Right/Remaining` on the track view) distinguishes the own STOP from an unrelated queued preset edit that may apply first in the same callback.
+
+Actual 64/128 results (five cases each, all PASS; preset applied through the one-shot CLI request):
+
+| case | admission | requestBase -> applied | last action | 64 tail start/remaining | 64 tail peak | 128 tail peak |
+|---|---|---:|---:|---:|---:|---:|
+| Dub STOP track 1 | RPC | 540 -> 542 | 3 (stop) | 64 / 176 | 0.067558 | 0.075149 |
+| Dub STOP track 20 | RPC | 546 -> 548 | 3 (stop) | 64 / 176 | 0.008705 | 0.035658 |
+| Rock STOP track 1 | DOM pointer | 552 -> 554 | 3 (stop) | 64 / 176 | 0.004694 | 0.061788 |
+| Rock STOP ALL track 20 | DOM pointer | 558 -> 560 | 7 (stopAll) | 64 / 176 | 0.222135 | 0.137626 |
+| Rock CLEAR track 8 | external CLI | 564 -> 566 | 6 (clear) | 64 / 176 | 0.099424 | 0.045698 |
+
+At 128 the same five cases use tail start 128 and remaining 112. The `+2` request ids are the unrelated preset edit applying before the own STOP in the same callback; `lastAppliedAction`/`lastAppliedTrack` prove the own transport command was last, which is the command that pins the tail. The preset for these cases is applied with the one-shot CLI request because keyboard navigation of the GUI selector emits a change per arrow and can leave a later full-preset command queued when the first adoption freezes; GUI preset selection remains covered by the adoption and live-transition gates above.
+
+### Tail oracle
+
+`tests/StopTailOracle.cjs` derives every expected stereo sample from the pinned `stopTailLeft/Right` (the engine's `stoppedOutputFrom`), the existing `stoppedOutputLength` 5 ms linear fade (`gain=(N-1-k)/N` in float), the shared MASTER multiply and the repaired soft ceiling. It checks the sample immediately before the tail (the anchor through the same law), all 240 samples, the exact zero endpoint and all subsequent silence. `tests/StopTailOracleTests.cjs` (standalone Node) accepts the correct fade and rejects no-fade, 100 ms fade, late start, wrong owner, wrong anchor, nonzero endpoint, post-tail resume and a 2e-6 middle-tail perturbation; it also shows the retained circular `lastNonzero` predicate accepts the no-fade and 100 ms cases. The connected run rebuilds the no-fade/100 ms/correct mutants and runs the SAME `tailFailures` on each actual capture; both broken tails are rejected.
+
+CLEAR additionally asserts the applied snapshot is empty (length 0, waveform id 0) and remains empty after resume.
+
+### Same-predicate negatives
+
+Native: the hard clamp at master 1 fails the complete Rock capture predicate (`full-scale peak`, `full-scale rail`, `flat-topped peak run`); the retained hard-clamp capture scaled to the repaired peak (no full-scale sample) still fails on `flat-topped peak run`; the repaired low/hot/very-hot captures pass it. Connected: the six retained Rock wrong-setting controls (drive/tone/mix, disabled Overdrive, stale route, wrong preset) now go through the SAME `rockQualityFailures` predicate instead of only `difference > 1e-3`; each is rejected with gross divergence 0.14..0.86 and early RMS 0.066..0.413. The original difference maxima remain printed. Dub keeps its unchanged early-RMS/late-level predicate and retained history evidence.
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers, packaging and release remain unverified. The soft knee is a static memoryless waveshape, not a look-ahead limiter; musical acceptance still requires listening. The connected Dub gate's early-RMS bound is sensitive to real-time capture-start stalls: one 64 run (immediately after a build) showed a 1.2 s manual capture-start delay and a retained `.0028` early-RMS failure; the idle rerun passed at `.00073`. That gate was not changed. Linux validation results are recorded in `deepchat.txt`.

@@ -1302,6 +1302,86 @@ struct HeadroomStats {
  float preClampPeak=0;
  std::vector<float> left,right;
 };
+// Retained pre-repair transfer, used only as a negative reference for the new
+// slope/spectral/level gates. It is never installed in the production engine.
+float legacySoftKnee(float value) noexcept {
+ if(!std::isfinite(value))return 0.0f;
+ constexpr float knee=0.95f,ceiling=0.98f,range=0.30f;
+ const float magnitude=std::abs(value);
+ if(magnitude<=knee)return value;
+ return std::copysign(ceiling-(ceiling-knee)*std::exp(-(magnitude-knee)/range),value);
+}
+const char* kneeKindName(bool legacy){return legacy?"legacy":"repaired";}
+double kneeDecibels(double ratio){return 20.0*std::log10(std::max(ratio,1e-12));}
+double singleBinMagnitude(const std::vector<float>& samples,unsigned bin){
+ const unsigned n=static_cast<unsigned>(samples.size());
+ const double step=2.0*juce::MathConstants<double>::pi*static_cast<double>(bin)/static_cast<double>(n);
+ double real=0,imaginary=0;
+ for(unsigned i=0;i<n;++i){const double phase=step*static_cast<double>(i);real+=samples[i]*std::cos(phase);imaginary-=samples[i]*std::sin(phase);}
+ return 2.0*std::sqrt(real*real+imaginary*imaginary)/static_cast<double>(n);
+}
+struct KneeSpectrum {double h3=0,high=0,total=0,alias=0;};
+// Coherent single-bin measurement (16384 samples = 256 cycles of rate/64 and
+// 5120 cycles of 5/16 rate). Harmonics 3..31 of a rate/64 tone and the folded
+// third harmonic of a 5/16*rate tone are independent numbers; no window or
+// fixture-level normalisation is used.
+KneeSpectrum measureKneeSpectrum(float amplitude,bool legacy){
+ constexpr unsigned n=16384;
+ std::vector<float> harmonic(n),folded(n);
+ for(unsigned i=0;i<n;++i){
+  const auto phase=static_cast<double>(i);
+  const auto tone=static_cast<float>(amplitude*std::sin(2.0*juce::MathConstants<double>::pi*phase/64.0));
+  const auto high=static_cast<float>(amplitude*std::sin(2.0*juce::MathConstants<double>::pi*5.0*phase/16.0));
+  harmonic[i]=legacy?legacySoftKnee(tone):aion::Engine::softLimit(tone);
+  folded[i]=legacy?legacySoftKnee(high):aion::Engine::softLimit(high);
+ }
+ const double fundamental=singleBinMagnitude(harmonic,256);
+ const double foldedFundamental=singleBinMagnitude(folded,5120);
+ KneeSpectrum out;
+ out.h3=fundamental>0?singleBinMagnitude(harmonic,768)/fundamental:0;
+ double energy=0,totalEnergy=0;
+ for(unsigned k=3;k<=31;k+=2){
+  const double magnitude=singleBinMagnitude(harmonic,k*256);
+  totalEnergy+=magnitude*magnitude;
+  if(k>=11)energy+=magnitude*magnitude;
+ }
+ out.high=fundamental>0?std::sqrt(energy)/fundamental:0;
+ out.total=fundamental>0?std::sqrt(totalEnergy)/fundamental:0;
+ out.alias=foldedFundamental>0?singleBinMagnitude(folded,1024)/foldedFundamental:0;
+ return out;
+}
+HeadroomStats analyzeHeadroom(std::vector<float> left,std::vector<float> right,float preClampPeak){
+ HeadroomStats out;
+ out.left=std::move(left);out.right=std::move(right);out.preClampPeak=preClampPeak;
+ out.frames=static_cast<unsigned>(std::min(out.left.size(),out.right.size()));
+ double sum=0,sumL=0,sumR=0;unsigned run=0;
+ for(std::size_t n=0;n<out.frames;++n){
+  const float l=out.left[n],r=out.right[n];
+  check(std::isfinite(l)&&std::isfinite(r),"Rock headroom output is finite");
+  out.peak=std::max(out.peak,std::max(std::abs(double(l)),std::abs(double(r))));
+  out.stereo=std::max(out.stereo,std::abs(double(l-r)));
+  sum+=double(l)*l+double(r)*r;sumL+=l;sumR+=r;
+  const bool railed=std::abs(l)>=0.999999f||std::abs(r)>=0.999999f;
+  if(railed){++out.rails;++run;out.maxRun=std::max(out.maxRun,run);}else run=0;
+ }
+ out.rms=std::sqrt(sum/(2.0*std::max<std::size_t>(1,out.frames)));
+ out.dc=std::max(std::abs(sumL),std::abs(sumR))/std::max<std::size_t>(1,out.frames);
+ out.railFraction=out.frames?double(out.rails)/double(out.frames):0;
+ unsigned peakRun=0;
+ for(std::size_t n=0;n<out.frames;++n){
+  const double magnitude=std::max(std::abs(double(out.left[n])),std::abs(double(out.right[n])));
+  if(std::abs(magnitude-out.peak)<=1e-9)++peakRun;else{out.peakRun=std::max(out.peakRun,peakRun);peakRun=0;}
+ }
+ out.peakRun=std::max(out.peakRun,peakRun);
+ return out;
+}
+void printHeadroom(const char* mode,double masterGain,const HeadroomStats& out){
+ std::cout<<"AUDIT Rock headroom mode="<<mode<<" master="<<masterGain
+  <<" frames="<<out.frames<<" peak="<<out.peak<<" rms="<<out.rms<<" rails="<<out.rails
+  <<" railFraction="<<out.railFraction<<" maxFlatRun="<<out.maxRun<<" peakRun="<<out.peakRun
+  <<" dc="<<out.dc<<" L-R="<<out.stereo
+  <<" preClampPeak="<<out.preClampPeak<<'\n';
+}
 HeadroomStats measureRockHeadroom(unsigned block,bool hardClamp,double masterGain){
  Harness h(block);h.prepare();configure(h);
  capture(h,0,fixture.captureFrames);
@@ -1320,57 +1400,137 @@ HeadroomStats measureRockHeadroom(unsigned block,bool hardClamp,double masterGai
  issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(0)}}));
  for(unsigned n=0;n<8;++n)h.pump(false);
  Window window;
- HeadroomStats out;
+ float preClampPeak=0;
  for(unsigned blocks=0;blocks<400;++blocks){
   h.pump(false);
-  out.preClampPeak=std::max(out.preClampPeak,h.A().inspectAudioThread(0).preClampPeak);
+  preClampPeak=std::max(preClampPeak,h.A().inspectAudioThread(0).preClampPeak);
   for(unsigned i=0;i<h.block;++i){
    window.al.push_back(h.a.audio.getSample(0,static_cast<int>(i)));
    window.ar.push_back(h.a.audio.getSample(1,static_cast<int>(i)));
   }
  }
- out.frames=static_cast<unsigned>(window.al.size());
- double sum=0,sumL=0,sumR=0;unsigned run=0;
- for(std::size_t n=0;n<window.al.size();++n){
-  const float l=window.al[n],r=window.ar[n];
-  check(std::isfinite(l)&&std::isfinite(r),"Rock headroom output is finite");
-  out.peak=std::max(out.peak,std::max(std::abs(double(l)),std::abs(double(r))));
-  out.stereo=std::max(out.stereo,std::abs(double(l-r)));
-  sum+=double(l)*l+double(r)*r;sumL+=l;sumR+=r;
-  const bool railed=std::abs(l)>=0.999999f||std::abs(r)>=0.999999f;
-  if(railed){++out.rails;++run;out.maxRun=std::max(out.maxRun,run);}else run=0;
- }
- out.rms=std::sqrt(sum/(2.0*std::max<std::size_t>(1,window.al.size())));
- out.dc=std::max(std::abs(sumL),std::abs(sumR))/std::max<std::size_t>(1,window.al.size());
- out.railFraction=out.frames?double(out.rails)/double(out.frames):0;
- unsigned peakRun=0;
- for(std::size_t n=0;n<window.al.size();++n){
-  const double magnitude=std::max(std::abs(double(window.al[n])),std::abs(double(window.ar[n])));
-  if(std::abs(magnitude-out.peak)<=1e-9)++peakRun;else{out.peakRun=std::max(out.peakRun,peakRun);peakRun=0;}
- }
- out.peakRun=std::max(out.peakRun,peakRun);
- out.left=window.al;out.right=window.ar;
- std::cout<<"AUDIT Rock headroom mode="<<(hardClamp?"hard-clamp":"soft")<<" master="<<masterGain
-  <<" frames="<<out.frames<<" peak="<<out.peak<<" rms="<<out.rms<<" rails="<<out.rails
-  <<" railFraction="<<out.railFraction<<" maxFlatRun="<<out.maxRun<<" peakRun="<<out.peakRun
-  <<" dc="<<out.dc<<" L-R="<<out.stereo
-  <<" preClampPeak="<<out.preClampPeak<<'\n';
+ auto out=analyzeHeadroom(std::move(window.al),std::move(window.ar),preClampPeak);
+ printHeadroom(hardClamp?"hard-clamp":"soft",masterGain,out);
  return out;
 }
+// The same capture-quality predicate is applied to every Rock capture and to
+// each retained negative. Rails alone are not the gate: a level-matched hard
+// clamp has no full-scale sample but keeps repeated flat-topped peak values.
+std::vector<std::string> rockCaptureFailures(const HeadroomStats& out){
+ std::vector<std::string> failures;
+ if(!out.frames)failures.push_back("no frames");
+ if(!std::isfinite(out.peak)||!std::isfinite(out.rms)||!std::isfinite(out.dc)||!std::isfinite(out.stereo))
+  failures.push_back("non-finite sample");
+ if(out.peak>=1.0)failures.push_back("full-scale peak");
+ if(out.railFraction>0.0||out.maxRun>1)failures.push_back("full-scale rail");
+ if(out.peakRun>1)failures.push_back("flat-topped peak run");
+ if(out.stereo>1e-9)failures.push_back("unexpected stereo difference");
+ if(out.rms<=1e-6)failures.push_back("silent output");
+ return failures;
+}
+void printRockFailures(const char* label,const std::vector<std::string>& failures){
+ std::cout<<"AUDIT Rock headroom negative "<<label<<" failures=";
+ for(std::size_t i=0;i<failures.size();++i)std::cout<<(i?",":"")<<failures[i];
+ std::cout<<'\n';
+}
 void rockHeadroomCheck(unsigned block){
+ const float knee=0.95f,ceiling=0.98f;
  for(int i=0;i<=950;++i){
   const float x=static_cast<float>(i)/1000.0f;
   check(aion::Engine::softLimit(x)==x,"soft limiter is exactly linear below the knee");
   check(aion::Engine::softLimit(-x)==-x,"soft limiter is exactly symmetric below the knee");
  }
- float previous=aion::Engine::softLimit(0.90f);
- for(int i=901;i<=1200;++i){
-  const float y=aion::Engine::softLimit(static_cast<float>(i)/1000.0f);
-  check(y>=previous-1e-7f,"soft limiter is monotone through the knee");
-  check(y-previous<=0.002f,"soft limiter has no knee discontinuity");
+ // Independent one-sided slope check. A value-continuous but slope-discontinuous
+ // knee (the retained .1-vs-1 corner) fails this; the repaired C1 join passes.
+ constexpr float slopeStep=1e-4f;
+ const float leftSlope=(aion::Engine::softLimit(knee)-aion::Engine::softLimit(knee-slopeStep))/slopeStep;
+ const float rightSlope=(aion::Engine::softLimit(knee+slopeStep)-aion::Engine::softLimit(knee))/slopeStep;
+ const float legacySlope=(legacySoftKnee(knee+slopeStep)-legacySoftKnee(knee))/slopeStep;
+ check(std::abs(leftSlope-1.0f)<=1e-3f,"soft limiter keeps unit slope approaching the knee: "+std::to_string(leftSlope));
+ check(std::abs(rightSlope-1.0f)<=0.01f,"soft limiter has a continuous unit slope at the knee join: "+std::to_string(rightSlope));
+ check(std::abs(rightSlope-leftSlope)<=0.01f,"soft limiter has no one-sided slope jump at the knee");
+ check(std::abs(legacySlope-1.0f)>0.5f,"retained slope-discontinuous knee fails the same one-sided slope check: "+std::to_string(legacySlope));
+ check(aion::Engine::softLimit(knee)==knee,"soft limiter value is exactly the knee at the join");
+ check(std::abs(legacySoftKnee(knee)-knee)<1e-6f,"retained knee value join is measured for the negative comparison");
+ float previous=aion::Engine::softLimit(0.0f);
+ for(int i=1;i<=3000;++i){
+  const float x=static_cast<float>(i)/1000.0f;
+  const float y=aion::Engine::softLimit(x);
+  check(std::isfinite(y),"soft limiter output is finite across the level sweep");
+  check(y>=previous-1e-7f,"soft limiter is monotone across the level sweep");
   check(y<1.0f,"soft limiter stays below exact full scale");
+  check(y<=ceiling+1e-6f,"soft limiter respects the documented ceiling");
+  check(aion::Engine::softLimit(-x)==-y,"soft limiter is exactly odd-symmetric");
   previous=y;
  }
+ check(std::isfinite(aion::Engine::softLimit(1.0e9f))&&aion::Engine::softLimit(1.0e9f)<1.0f,
+  "soft limiter stays finite and below full scale for extreme input");
+ check(aion::Engine::softLimit(std::numeric_limits<float>::quiet_NaN())==0.0f,
+  "soft limiter maps NaN to silence");
+ check(aion::Engine::softLimit(std::numeric_limits<float>::infinity())==0.0f,
+  "soft limiter maps infinity to silence");
+ // Nonlinear spectral/alias comparison at the selected production rate. The
+ // retained knee fails the new lower bounds; hard clipping at unity amplitude is
+ // still exactly linear, so its retained failure is the capture rail/flat run.
+ const auto repaired=measureKneeSpectrum(1.0f,false);
+ const auto legacy=measureKneeSpectrum(1.0f,true);
+ check(kneeDecibels(repaired.h3)<=-42.0,
+  "repaired knee 3rd harmonic below -42 dB at unity drive: "+std::to_string(kneeDecibels(repaired.h3))+" dB");
+ check(kneeDecibels(legacy.h3)>=-40.0,
+  "retained slope-discontinuous knee fails the same H3 bound: "+std::to_string(kneeDecibels(legacy.h3))+" dB");
+ check(kneeDecibels(repaired.high)<=-48.0,
+  "repaired knee high-order (11..31) energy below -48 dB: "+std::to_string(kneeDecibels(repaired.high))+" dB");
+ check(kneeDecibels(repaired.alias)<=-41.0,
+  "repaired knee folded 3rd-harmonic alias below -41 dB: "+std::to_string(kneeDecibels(repaired.alias))+" dB");
+ check(kneeDecibels(legacy.alias)>=-40.0,
+  "retained knee fails the same alias bound: "+std::to_string(kneeDecibels(legacy.alias))+" dB");
+ for(const float amplitude:{1.2f,1.8f,3.0f}){
+  const auto hot=measureKneeSpectrum(amplitude,false);
+  const auto hotLegacy=measureKneeSpectrum(amplitude,true);
+  check(kneeDecibels(hot.h3)<=kneeDecibels(hotLegacy.h3)+0.5,
+   "repaired knee H3 does not regress at drive "+std::to_string(amplitude));
+  check(kneeDecibels(hot.total)<=kneeDecibels(hotLegacy.total)+0.5,
+   "repaired knee total 3..31 harmonic energy does not regress at drive "+std::to_string(amplitude));
+ }
+ // Loudness/recovery: the C1 knee stays closer to linear at unity drive and is
+ // still louder than the retained knee at the same input.
+ constexpr unsigned loudnessFrames=16384;
+ double inputEnergy=0,outputEnergy=0,legacyEnergy=0;
+ for(unsigned i=0;i<loudnessFrames;++i){
+  const float x=static_cast<float>(std::sin(2.0*juce::MathConstants<double>::pi*static_cast<double>(i)/64.0));
+  const float y=aion::Engine::softLimit(x),z=legacySoftKnee(x);
+  inputEnergy+=double(x)*x;outputEnergy+=double(y)*y;legacyEnergy+=double(z)*z;
+ }
+ const double inputRms=std::sqrt(inputEnergy/loudnessFrames);
+ const double outputRms=std::sqrt(outputEnergy/loudnessFrames);
+ const double legacyRms=std::sqrt(legacyEnergy/loudnessFrames);
+ check(outputRms/inputRms>=0.985,
+  "repaired knee keeps unity-drive RMS within 1.5% of linear: "+std::to_string(outputRms/inputRms));
+ check(outputRms>legacyRms,"repaired knee is louder than the retained knee at unity input");
+ std::cout<<"AUDIT knee transfer rightSlope="<<rightSlope<<" leftSlope="<<leftSlope
+  <<" legacySlope="<<legacySlope<<" unityRmsRatio="<<outputRms/inputRms
+  <<" legacyUnityRmsRatio="<<legacyRms/inputRms
+  <<" h3="<<kneeDecibels(repaired.h3)<<" high11="<<kneeDecibels(repaired.high)
+  <<" alias3="<<kneeDecibels(repaired.alias)
+  <<" legacyH3="<<kneeDecibels(legacy.h3)<<" legacyAlias3="<<kneeDecibels(legacy.alias)<<'\n';
+ // Broadband/transient and unequal-stereo safety. The transfer is memoryless, so
+ // a static scalar law must bound noise and full-scale steps without overshoot,
+ // must be exactly odd-symmetric sample by sample, and must not expand a step.
+ std::uint32_t noise=0x12345678u;float previousInput=0,previousOutput=0;
+ for(unsigned i=0;i<16384;++i){
+  noise=noise*1664525u+1013904223u;
+  const float x=static_cast<float>((noise>>8)*(1.0/16777216.0)*2.0-1.0)*1.8f;
+  const float y=aion::Engine::softLimit(x);
+  check(std::isfinite(y)&&std::abs(y)<1.0f,"soft limiter bounds broadband input");
+  check(y==-aion::Engine::softLimit(-x),"soft limiter is sample-wise odd-symmetric on broadband input");
+  if(i)check(std::abs(double(y)-previousOutput)<=std::abs(double(x)-previousInput)+1e-5,
+   "soft limiter is nonexpansive on broadband input");
+  previousInput=x;previousOutput=y;
+ }
+ check(aion::Engine::softLimit(-2.0f)==-aion::Engine::softLimit(2.0f),"soft limiter is symmetric on a full-scale step");
+ check(std::abs(aion::Engine::softLimit(2.0f))<=ceiling,"soft limiter bounds a full-scale step");
+ check(aion::Engine::softLimit(1.7f)>0.0f&&aion::Engine::softLimit(-1.1f)<0.0f,
+  "unequal stereo channels keep independent polarity through the soft ceiling");
  const auto lowSoft=measureRockHeadroom(block,false,0.25);
  const auto lowHard=measureRockHeadroom(block,true,0.25);
  check(lowSoft.maxRun<=1&&lowSoft.railFraction==0,"low-level soft path has no rail");
@@ -1379,13 +1539,27 @@ void rockHeadroomCheck(unsigned block){
  const auto hotSoft=measureRockHeadroom(block,false,1.0);
  const auto hotHard=measureRockHeadroom(block,true,1.0);
  check(hotHard.railFraction>0.01&&hotHard.maxRun>1,"retained hard clamp still fails the flat-rail predicate");
- check(hotSoft.railFraction==0&&hotSoft.maxRun<=1&&hotSoft.peakRun<=1,
-  "soft output has no full-scale rail or flat-topped peak run");
+ check(!rockCaptureFailures(hotHard).empty(),"retained hard clamp fails the complete Rock capture predicate");
+ printRockFailures("hard-clamp",rockCaptureFailures(hotHard));
+ check(rockCaptureFailures(hotSoft).empty(),"repaired soft capture passes the complete Rock capture predicate");
  check(hotSoft.peak<1.0,"soft output stays below exact full scale");
  check(hotSoft.stereo<1e-9,"Rock post-chain mono routing is preserved");
+ // The level-matched attenuation negative keeps the hard clamp's flat-top shape
+ // but scales it to the repaired peak, so a rail-only check would accept it.
+ HeadroomStats levelMatched;
+ levelMatched.left=hotHard.left;levelMatched.right=hotHard.right;
+ const double levelScale=hotSoft.peak/hotHard.peak;
+ for(std::size_t n=0;n<levelMatched.left.size();++n){levelMatched.left[n]=static_cast<float>(levelMatched.left[n]*levelScale);levelMatched.right[n]=static_cast<float>(levelMatched.right[n]*levelScale);}
+ levelMatched=analyzeHeadroom(std::move(levelMatched.left),std::move(levelMatched.right),hotHard.preClampPeak);
+ printHeadroom("level-matched-hard",1.0,levelMatched);
+ check(std::abs(levelMatched.peak-hotSoft.peak)<1e-6,"level-matched hard negative matches the repaired peak");
+ const auto levelMatchedFailures=rockCaptureFailures(levelMatched);
+ check(!levelMatchedFailures.empty(),"level-matched hard clamp fails the same complete Rock predicate");
+ printRockFailures("level-matched-hard",levelMatchedFailures);
  const auto veryHot=measureRockHeadroom(block,false,2.0);
  check(veryHot.peak<1.0&&veryHot.railFraction==0&&veryHot.maxRun<=1&&veryHot.peakRun<=1,
   "soft limiter remains bounded without a rail/flat top at high drive");
+ check(rockCaptureFailures(veryHot).empty(),"high-drive soft capture passes the same complete predicate");
  check(veryHot.rms>hotSoft.rms,"soft limiter preserves increasing loudness");
 }
 int main(int argc,char** argv){

@@ -650,6 +650,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("freeFrames", static_cast<int>(latest.freeFrames));
         result->setProperty("inputPeak", latest.inputPeak); result->setProperty("outputPeak", latest.outputPeak);result->setProperty("masterPeak",latest.masterPeak);result->setProperty("preClampPeak",latest.preClampPeak);
         result->setProperty("lastRequestId", static_cast<juce::int64>(latest.lastRequestId));
+        result->setProperty("lastAppliedAction", static_cast<int>(latest.lastAppliedAction));
+        result->setProperty("lastAppliedTrack", static_cast<int>(latest.lastAppliedTrack));
         result->setProperty("rejected", latest.rejected); result->setProperty("poolFull", latest.poolFull);
         result->setProperty("audioReset", latest.audioReset);
         result->setProperty("exportBusy",exportBusy);result->setProperty("exportStatus",exportStatus);result->setProperty("exportFilename",exportFilename);
@@ -702,6 +704,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             object->setProperty("startDelay",t.startDelay);object->setProperty("phaseApplyFrame",static_cast<juce::int64>(t.phaseApplyFrame));
             object->setProperty("scheduledFrame",static_cast<juce::int64>(t.scheduledFrame));object->setProperty("stopPending",t.stopPending);object->setProperty("queuedSourceReady",t.queuedSourceReady);
             object->setProperty("effectiveRate",t.effectiveRate);object->setProperty("dynamicRecorded",t.dynamicRecorded);
+            object->setProperty("stopTailLeft",t.stopTailLeft);object->setProperty("stopTailRight",t.stopTailRight);
+            object->setProperty("stopTailRemaining",static_cast<int>(t.stopTailRemaining));
             // Audio-owned live C insertion/removal receipts for exact GUI/CLI
             // transition capture correlation. [0] is current/last, [1] the one it
             // interrupted/replaced; transient evidence, never session state.

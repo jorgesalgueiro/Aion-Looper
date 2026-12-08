@@ -6,10 +6,17 @@ float Engine::softLimit(float value) noexcept {
     if(!std::isfinite(value))return 0.0f;
     constexpr float knee=0.95f;
     constexpr float ceiling=0.98f;
-    constexpr float range=0.30f;
+    constexpr float width=ceiling-knee;
     const float magnitude=std::abs(value);
     if(magnitude<=knee)return value;
-    const float limited=ceiling-(ceiling-knee)*std::exp(-(magnitude-knee)/range);
+    // C1 output knee: the old exponential knee kept the value continuous but its
+    // right derivative at |x|=knee was width/0.30 = 0.1, a 90% slope step that
+    // produces a hard corner. The rational approach below is exactly 1 at the
+    // join (d/dx [width*e/(e+width)] = 1 at e=0), decays smoothly and only
+    // approaches the ceiling algebraically, so unlike a matched-slope
+    // exponential it does not collapse onto one float value for hot material.
+    const float excess=magnitude-knee;
+    const float limited=knee+width*excess/(excess+width);
     return std::copysign(limited,value);
 }
 void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLatency reportedOutputLatency) {
@@ -267,6 +274,8 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                 applyReverbBank(pendingLoop);
             }else{
                 lastRequestId = pendingLoop.requestId;
+                lastAppliedAction = static_cast<std::uint8_t>(pendingLoop.action);
+                lastAppliedTrack = static_cast<std::uint8_t>(pendingLoop.track);
                 const bool cancelledStutter=pendingLoop.action==LoopAction::stutterStart&&pendingLoop.stutterRevision!=stutterRevisions[pendingLoop.track].load(std::memory_order_acquire);
                 rejected = pendingLoop.generation != generation() || (!cancelledStutter&&
                     !(pendingLoop.action==LoopAction::equalizer
@@ -359,7 +368,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if(loops.copyWaveform(id,revision,event.peaks)&&waveforms->push(event)){sentWaveforms[id]=revision;++emitted;}
         else break; // Closed/slow editor: retry later, never wait.
     }
-    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock});
+    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack});
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }

@@ -28,7 +28,7 @@ try{
             $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-address=127.0.0.1 --remote-debugging-port=9235 --disable-background-timer-throttling --disable-renderer-backgrounding'
             $env:AION_MOUSE_TEST_RUN=[guid]::NewGuid().ToString('N')
             $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $repo "build/full-preset-connected-profile-$block-$($env:AION_MOUSE_TEST_RUN)"
-            foreach($name in 'cli-endpoint.json','output-capture-start','output-capture-stop','output-capture-started','output-capture-rejected.json','output-capture.json','output-capture.bin','clip-float-request','clip-float.json','clip-float.bin','reconfigure','reconfigure-ack','pause-audio','resume-audio','audio-paused','input-pulse','pause-after-bank','pause-after-bank-armed','bank-paused','state-save','state-load','state-save-ack','state-load-ack'){
+            foreach($name in 'cli-endpoint.json','output-capture-start','output-capture-stop','output-capture-started','output-capture-armed','output-capture-rejected.json','output-capture.json','output-capture.bin','clip-float-request','clip-float.json','clip-float.bin','reconfigure','reconfigure-ack','pause-audio','resume-audio','audio-paused','input-pulse','pause-after-bank','pause-after-bank-armed','bank-paused','state-save','state-load','state-save-ack','state-load-ack'){
                 Remove-Item (Join-Path $runDir $name) -Force -ErrorAction SilentlyContinue
             }
             Get-ChildItem (Join-Path $runDir 'state-saved-*.bin') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -60,7 +60,7 @@ try{
             $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$savedArguments
             $env:WEBVIEW2_USER_DATA_FOLDER=$savedProfile
             $env:AION_MOUSE_TEST_RUN=$savedTestRun
-            foreach($name in 'reconfigure','reconfigure-ack','output-capture-start','output-capture-stop','output-capture-started','clip-float-request'){
+            foreach($name in 'reconfigure','reconfigure-ack','output-capture-start','output-capture-stop','output-capture-started','output-capture-armed','clip-float-request'){
                 Remove-Item (Join-Path $runDir $name) -Force -ErrorAction SilentlyContinue
             }
             if($preview -and !$preview.HasExited){$preview.CloseMainWindow() | Out-Null;if(!$preview.WaitForExit(15000)){throw "Owned full preset connected host did not close: PID $($preview.Id)."}}

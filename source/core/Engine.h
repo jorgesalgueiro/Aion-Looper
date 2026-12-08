@@ -235,6 +235,11 @@ struct EngineView {
     MidiView midi{};
     Transport hostTransport{};
     CallbackClockStamp callbackClock{};
+    // Passive dispatched-command identity for boundary acceptance. lastRequestId
+    // alone cannot distinguish the own STOP from an unrelated queued preset edit
+    // presented in the same callback; these fields describe the last ordinary
+    // command presented to the owner (LoopAction value and target track).
+    std::uint8_t lastAppliedAction=0, lastAppliedTrack=0;
 };
 // Identity validation only: not an analyser reset decision or audible-time gate.
 inline bool sameLoopMeterSource(const MeterWindowEvent& event,const EngineView& view) noexcept {
@@ -424,9 +429,9 @@ public:
     bool popMeter(Meter& meter) noexcept { return meters.pop(meter); }
     std::uint64_t clock() const noexcept { return frame; }
     // Native output safety. Below the knee this is exactly the old signal; above
-    // it, a continuous soft ceiling replaces the hard truncation. The test
-    // switch reproduces the retained hard-clamp failure in the same production
-    // callback path.
+    // it, a C1 (value- and slope-continuous) soft ceiling replaces the hard
+    // truncation. The test switch reproduces the retained hard-clamp failure in
+    // the same production callback path.
     static float softLimit(float value) noexcept;
     void setHardClampForTest(bool hard) noexcept { hardClampForTest=hard; }
     // Audio owner only, after process. Passive diagnostics; never call from UI.
@@ -631,6 +636,7 @@ private:
     bool hasPendingLoop = false, monitoring = true, rejected = false, audioReset = false;
     double preparedRate = 0;
     std::uint32_t lastRequestId = 0;
+    std::uint8_t lastAppliedAction = 0, lastAppliedTrack = 0;
     SpscQueue<GainCommand, 1024> commands;
     SpscQueue<Meter, 8> meters;
     GainCommand pending{};

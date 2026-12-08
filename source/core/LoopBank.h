@@ -96,6 +96,11 @@ struct LoopView {
     std::uint64_t grizSettingsRevision=0;
     std::uint32_t grizRequest=0;
     std::uint64_t fxScalarSerial=0; // Published scalar/queued-shape intent fence.
+    // Passive audio-owned boundary diagnostics copied into views only while a
+    // bridge STOP/CLEAR's pinned 5 ms output tail is active. They are never part
+    // of Track::info, restored state or preset settings.
+    float stopTailLeft=0, stopTailRight=0;
+    std::uint32_t stopTailRemaining=0;
 };
 // Audio owns capture blocks/state; the worker borrows pinned takes and owns immutable clips.
 // Capture storage is allocated in prepare; clip allocation/deletion stays off the callback.
