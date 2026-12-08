@@ -5053,9 +5053,17 @@ quality predicate).
   `build/d2b81-128a.log`.
 - Native direct 44.1/48 kHz CTests 4/4 with the promoted quiet regression:
   `build/d2b81-direct.log`.
-- Windows selected regression suite: to be recorded in `deepchat.txt` after the
-  rebuilt run.
-- Native Linux source-matched suite: recorded in `deepchat.txt`.
+- Windows selected CTest: **42/42 PASS** with the handoff fix
+  (`build/d2b81-ctest2.log`), including full-preset processor/CLI/audio at
+  8k/44.1k/48k, EQ/compressor contracts and processors, restore, drive,
+  signal chain, AFX, MIDI and the JS EQ kernels.
+- Native Linux mirror `/home/jorge/projects/Aion-d2b72` at `7f769d8`:
+  headroom 64/128; direct 36 recipe-target cases plus the promoted quiet
+  regression at 64/128 for 8000/44100/48000 PASS; full-preset processor/CLI,
+  EQ, compressor, effects-restore, drive and signal-chain processors 64/128
+  PASS. The before control reproduces .59389 at 64/48 kHz and .348528 at
+  128/44.1 kHz; repaired worst steps are .01354/.01327/.02265/.01454 at
+  64/48, 128/48, 64/44.1 and 128/44.1 kHz. Logs are `build/d2b81-linux-*`
 
 ### Limits
 
