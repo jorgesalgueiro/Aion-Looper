@@ -4860,7 +4860,8 @@ transition is required before claiming live overdrive-to-Glue smoothness.
 - Native Linux mirror `/home/jorge/projects/Aion-d2b72` at `3c10280`:
   headroom 64/128 PASS; direct full-preset 36 recipe-target cases at 64/128
   for 8000/44100/48000 PASS (Master (Glue) included); full-preset processor
-  and CLI 64/128, EQ processor 64/128 and compressor processor 64/128 PASS;
+  and CLI 64/128, EQ, compressor, effects-restore, drive and signal-chain
+  processors 64/128 PASS;
   the Glue transition diagnostic reproduces `postMaxDelta` 0.2916 at 64 and
   0.2600 at 128 (diagnostic only). Logs are `build/d2b8-linux-*.log` in that
   mirror.
