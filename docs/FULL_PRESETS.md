@@ -4685,3 +4685,7 @@ Native: the hard clamp at master 1 fails the complete Rock capture predicate (`f
 ### Limits
 
 Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers, packaging and release remain unverified. The soft knee is a static memoryless waveshape, not a look-ahead limiter; musical acceptance still requires listening. The connected Dub gate's early-RMS bound is sensitive to real-time capture-start stalls: one 64 run (immediately after a build) showed a 1.2 s manual capture-start delay and a retained `.0028` early-RMS failure; the idle rerun passed at `.00073`. That gate was not changed. Linux validation results are recorded in `deepchat.txt`.
+
+### Native Linux validation
+
+Fresh native mirror `/home/jorge/projects/Aion-d2b72` at commit `7c667eb` (`linux` preset, Ninja Release). `aion_full_preset_audio_tests` headroom-rock 64/128 at 8000/44100/48000 is **6/6 PASS** with identical knee values (48k soft peaks 0.978994/0.979059, 8k 0.978849/0.978837, 44.1k 0.979019/0.979054). Direct full-preset audio is PASS at 64/128 for 8000/44100/48000; production full-preset processor 64/128, drive processor 64/128 and external full-preset CLI 64/128 also PASS. Logs are `build/d2b72-linux-*.log` in that mirror. Connected WebView2/GUI, Linux desktop/WebKit, listening and devices were not run.
