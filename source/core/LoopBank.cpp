@@ -243,7 +243,9 @@ void LoopBank::beginLoad(LoadRequest* request) noexcept {
     if(request->cancellation!=loadCancellationValue()){rejectLoad(request,LoadStatus::cancelled);return;}
     auto& track=tracks[request->track];
     auto status=LoadStatus::accepted;
-    if(track.info.clearEpoch!=request->clearEpoch)status=LoadStatus::stale;
+    // Ordinary clears advance Track::clearEpoch, the audio-owned identity that
+    // trackView() publishes; Track::info's own clearEpoch is never maintained.
+    if(track.clearEpoch!=request->clearEpoch)status=LoadStatus::stale;
     else if(track.clip||track.info.state!=LoopState::empty||track.queuedSourcePending
         ||track.blockCount||track.captureLength||hasPreparedQueuedSource(track))status=LoadStatus::nonempty;
     else if(finalizationPending()&&job.track==request->track)status=LoadStatus::busy;
@@ -302,7 +304,9 @@ void LoopBank::serviceLoad() noexcept {
     if(status==LoadStatus::accepted&&request->clip){
         auto& track=tracks[request->track];
         const auto blocks=(request->clip->length+blockFrames-1)/blockFrames;
-        if(track.info.clearEpoch!=request->clearEpoch)status=LoadStatus::stale;
+        // Final adoption compares the same authoritative clear identity pinned
+        // at admission, so a DEL during worker preparation cannot install.
+        if(track.clearEpoch!=request->clearEpoch)status=LoadStatus::stale;
         else if(track.clip||track.info.state!=LoopState::empty||track.queuedSourcePending
             ||track.blockCount||track.captureLength||hasPreparedQueuedSource(track))status=LoadStatus::nonempty;
         else if(blocks>freeCount)status=LoadStatus::outOfMemory;

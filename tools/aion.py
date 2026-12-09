@@ -222,7 +222,7 @@ def main(argv=None):
         commands.add_parser(name)
     export = commands.add_parser('export')
     export.add_argument('track', type=track); export.add_argument('filename')
-    load = commands.add_parser('load', help='Load a PCM16 mono/stereo RIFF/WAVE file into an empty loop')
+    load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)

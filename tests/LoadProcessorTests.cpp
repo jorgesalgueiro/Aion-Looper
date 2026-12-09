@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// D2b20/D2b22 production-processor contract for loading a PCM16 or PCM24 WAV
+// D2b20/D2b22/D2b23 production-processor contract for loading a PCM16, PCM24 or
+// format-3 IEEE float32 WAV
 // into an empty loop. Preparation runs on the owned worker; the same native
 // operation serves the GUI picker and the external CLI, and audio only adopts a
 // validated immutable lease. This unit is compiled into an existing processor
@@ -8,6 +9,7 @@
 #include "plugin/LocalCommandServer.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -53,6 +55,14 @@ std::vector<std::uint8_t> wav24(unsigned channels,std::uint32_t rate,const std::
     tag(body,"data");put32(body,static_cast<std::uint32_t>(samples.size()*3));
     for(const auto value:samples)put24(body,value);
     if((samples.size()*3u)&1u)body.push_back(0);
+    std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
+    bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
+}
+std::vector<std::uint8_t> wavFloat(unsigned channels,std::uint32_t rate,const std::vector<std::uint32_t>& bits){
+    std::vector<std::uint8_t> body;tag(body,"fmt ");put32(body,16);put16(body,3);put16(body,static_cast<std::uint16_t>(channels));
+    put32(body,rate);put32(body,rate*channels*4);put16(body,static_cast<std::uint16_t>(channels*4));put16(body,32);
+    tag(body,"data");put32(body,static_cast<std::uint32_t>(bits.size()*4));
+    for(const auto value:bits)put32(body,value);
     std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
     bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
 }
@@ -130,7 +140,10 @@ int loadProcessorTests(int block){
     loadCheck(generation>0&&state["audioReady"],"prepared audio");
     auto waitFor=[&](auto predicate,const char* why){
         for(unsigned n=0;n<4000;++n){auto view=pump();if(predicate(view))return view;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
-        loadCheck(false,why);return snapshot();
+        const auto last=snapshot();
+        std::cerr<<why<<" status='"<<last["loadStatus"].toString().toRawUTF8()
+            <<"' busy="<<static_cast<bool>(last["loadBusy"])<<'\n';
+        loadCheck(false,why);return last;
     };
     // Preserve non-default mixer and FX settings across the load.
     loadCheck(send(juce::JSON::parse(R"({"operation":"loop","action":"volume","track":0,"value":0.25})"))["ok"],"volume set");
@@ -158,6 +171,17 @@ int loadProcessorTests(int block){
     {auto bytes=wav(2,48000,stereo);bytes[34]=8;writeFile(bitFile,bytes);}
     const auto truncatedFile=temp.getChildFile("truncated.wav");
     {auto bytes=wav(2,48000,stereo);bytes.resize(30);writeFile(truncatedFile,bytes);}
+    // Format-3 IEEE binary32 fixtures: exact finite bits including signed zero
+    // and headroom, plus whole-import rejection of nonfinite/out-of-range samples.
+    const std::vector<std::uint32_t> adoptedFloatBits{
+        0x00000000u,0x80000000u,0x3F800000u,0xBF800000u,
+        0x3FC00000u,0xBFC00000u,0x40800000u,0xC0800000u,
+        0x41800000u,0xC1800000u,0x00000001u,0x80000001u,
+        0x00800000u,0x80800000u,0x3DCCCCCDu,0x40200000u};
+    const auto floatFile=temp.getChildFile("float32.wav");writeFile(floatFile,wavFloat(2,48000,adoptedFloatBits));
+    const auto float441File=temp.getChildFile("float441.wav");writeFile(float441File,wavFloat(2,44100,adoptedFloatBits));
+    const auto floatNaNFile=temp.getChildFile("float-nan.wav");writeFile(floatNaNFile,wavFloat(2,48000,{0x7FC00000u,0x00000000u}));
+    const auto floatRangeFile=temp.getChildFile("float-range.wav");writeFile(floatRangeFile,wavFloat(2,48000,{0x00000000u,0xC1840000u}));
     // GUI/CLI shared admission: async preparation then stopped, start0 install.
     auto reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(0)},
         {"path",juce::var(stereoFile.getFullPathName())},{"clearEpoch",juce::var(epoch)}}));
@@ -213,7 +237,10 @@ int loadProcessorTests(int block){
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(0)},
         {"path",juce::var(monoFile.getFullPathName())},{"clearEpoch",juce::var(epoch)}}));
     loadCheck(!reply["ok"]&&reply["error"].toString().contains("not empty"),"nonempty target rejected");
-    const std::pair<juce::File,const char*> badFiles[]={{rateFile,"sample rate"},{bitFile,"16- or 24-bit"},{truncatedFile,"WAV load rejected"}};
+    loadCheck(send(juce::JSON::parse(R"({"operation":"loop","action":"volume","track":1,"value":0.5})"))["ok"],"failure-target volume set");
+    loadCheck(send(juce::JSON::parse(R"({"operation":"loop","action":"pan","track":1,"value":3})"))["ok"],"failure-target pan set");
+    const std::pair<juce::File,const char*> badFiles[]={{rateFile,"sample rate"},{bitFile,"16- or 24-bit"},
+        {floatNaNFile,"finite and within"},{floatRangeFile,"finite and within"},{truncatedFile,"WAV load rejected"}};
     for(const auto& bad:badFiles){
         const auto epoch1=static_cast<double>(snapshot()["tracks"][1]["clearEpoch"]);
         reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
@@ -224,7 +251,119 @@ int loadProcessorTests(int block){
         loadCheck(state["tracks"][1]["state"].toString()=="empty","rejected file leaves target empty");
     }
     loadCheck(state["tracks"][1]["name"].toString().isEmpty(),"failed preparation leaves the default label unchanged");
+    loadCheck(std::abs(static_cast<double>(state["tracks"][1]["volume"])-0.5)<1e-6
+        &&std::abs(static_cast<double>(state["tracks"][1]["pan"])-3.0)<1e-6,
+        "whole-import float rejection preserves target mixer settings");
     loadCheck(static_cast<juce::int64>(state["tracks"][0]["waveformId"])==priorWave,"rejected load keeps committed PCM");
+    // Valid format-3 float uses the same worker/prepared lease and exact stored
+    // samples. Track 1 is still the empty failure target and is free until the
+    // later obsolete-picker case, which never loads it.
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
+        {"path",juce::var(floatFile.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][1]["clearEpoch"])}}));
+    loadCheck(reply["ok"]&&reply["queued"],"float32 preparation admitted");
+    state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&s["tracks"][1]["state"].toString()=="stopped";},"float32 load completes");
+    loadCheck(static_cast<int>(state["tracks"][1]["length"])==8,"float32 exact length");
+    loadCheck(static_cast<int>(state["tracks"][1]["sourceChannels"])==2,"float32 stereo identity");
+    loadCheck(state["tracks"][1]["name"].toString()=="float32","float32 basename labels the loop");
+    loadCheck(std::abs(static_cast<double>(state["tracks"][1]["volume"])-0.5)<1e-6
+        &&std::abs(static_cast<double>(state["tracks"][1]["pan"])-3.0)<1e-6,
+        "float32 load preserves target mixer settings");
+    loadCheck(p->exportClipFloatForTest(1),"float32 export admitted");
+    aion::WavExport floatExact;
+    for(unsigned n=0;n<4000&&floatExact.floatLeft.empty();++n){pump();if(p->takeClipFloatForTest(1,floatExact))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    loadCheck(floatExact.floatLeft.size()==8&&floatExact.floatRight.size()==8,"float32 exported length");
+    for(unsigned i=0;i<8;++i){
+        loadCheck(std::bit_cast<std::uint32_t>(floatExact.floatLeft[i])==adoptedFloatBits[i*2],"float32 exact stored left bits");
+        loadCheck(std::bit_cast<std::uint32_t>(floatExact.floatRight[i])==adoptedFloatBits[i*2+1],"float32 exact stored right bits");
+    }
+    // DEL then LOAD is a normal workflow. The clear advances the authoritative
+    // epoch; a request using the newly published epoch must install its own
+    // source and label. Track 1 was deliberately left un-cleared above so this
+    // exercises the clear path instead of avoiding it.
+    const auto floatWave=static_cast<juce::int64>(state["tracks"][1]["waveformId"]);
+    const auto floatEpoch=static_cast<juce::int64>(state["tracks"][1]["clearEpoch"]);
+    reply=send(object({{"operation",juce::var("loop")},{"action",juce::var("clear")},{"track",juce::var(1)}}));
+    loadCheck(reply["ok"],"loaded float target clear accepted");
+    state=waitFor([&](const juce::var& s){return static_cast<juce::int64>(s["tracks"][1]["clearEpoch"])!=floatEpoch
+        &&s["tracks"][1]["state"].toString()=="empty"&&static_cast<int>(s["tracks"][1]["length"])==0
+        &&s["tracks"][1]["name"].toString().isEmpty();},"loaded float target clear settles");
+    loadCheck(static_cast<juce::int64>(state["tracks"][1]["clearEpoch"])==floatEpoch+1,"clear publishes the next epoch");
+    loadCheck(static_cast<juce::int64>(state["tracks"][1]["waveformId"])==0,"clear removes the waveform identity");
+    // DEL clears the strip's live mixer/FX; reconfigure them on the empty target
+    // and prove the fresh reload preserves that state.
+    loadCheck(send(juce::JSON::parse(R"({"operation":"loop","action":"volume","track":1,"value":0.5})"))["ok"],"reload fixture volume set");
+    loadCheck(send(juce::JSON::parse(R"({"operation":"loop","action":"pan","track":1,"value":3})"))["ok"],"reload fixture pan set");
+    loadCheck(send(juce::JSON::parse(R"({"operation":"equalizer","track":1,"action":"set","values":{"p1Gain":2}})"))["ok"],"reload fixture EQ set");
+    state=waitFor([](const juce::var& s){return std::abs(static_cast<double>(s["tracks"][1]["volume"])-0.5)<1e-6
+        &&std::abs(static_cast<double>(s["tracks"][1]["pan"])-3.0)<1e-6
+        &&std::abs(static_cast<double>(s["tracks"][1]["equalizer"]["values"]["p1Gain"])-2.0)<1e-6;},"reload fixture mixer/FX commit");
+    // A pre-DEL epoch is rejected at admission; it is never recaptured.
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
+        {"path",juce::var(floatFile.getFullPathName())},{"clearEpoch",juce::var(floatEpoch)}}));
+    loadCheck(!reply["ok"]&&reply["error"].toString().contains("not empty or changed"),"pre-DEL epoch rejected at admission");
+    state=pump();
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
+        {"path",juce::var(floatFile.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][1]["clearEpoch"])}}));
+    loadCheck(reply["ok"]&&reply["queued"],"clear-then-reload admitted with the published epoch");
+    state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&s["tracks"][1]["state"].toString()=="stopped";},"clear-then-reload completes");
+    loadCheck(static_cast<juce::int64>(state["tracks"][1]["waveformId"])!=floatWave,"clear-then-reload installs a new waveform");
+    loadCheck(static_cast<int>(state["tracks"][1]["length"])==8,"clear-then-reload exact length");
+    loadCheck(static_cast<int>(state["tracks"][1]["sourceChannels"])==2,"clear-then-reload stereo identity");
+    loadCheck(static_cast<double>(state["tracks"][1]["startDelay"])==0,"clear-then-reload stopped start0");
+    loadCheck(state["tracks"][1]["name"].toString()=="float32","clear-then-reload owns its new basename");
+    loadCheck(std::abs(static_cast<double>(state["tracks"][1]["volume"])-0.5)<1e-6
+        &&std::abs(static_cast<double>(state["tracks"][1]["pan"])-3.0)<1e-6
+        &&std::abs(static_cast<double>(state["tracks"][1]["equalizer"]["values"]["p1Gain"])-2.0)<1e-6,
+        "clear-then-reload preserves mixer/FX settings");
+    loadCheck(p->exportClipFloatForTest(1),"clear-then-reload export admitted");
+    aion::WavExport reloadExact;
+    for(unsigned n=0;n<4000&&reloadExact.floatLeft.empty();++n){pump();if(p->takeClipFloatForTest(1,reloadExact))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    loadCheck(reloadExact.floatLeft.size()==8&&reloadExact.floatRight.size()==8,"clear-then-reload exported length");
+    for(unsigned i=0;i<8;++i){
+        loadCheck(std::bit_cast<std::uint32_t>(reloadExact.floatLeft[i])==adoptedFloatBits[i*2],"clear-then-reload exact left bits");
+        loadCheck(std::bit_cast<std::uint32_t>(reloadExact.floatRight[i])==adoptedFloatBits[i*2+1],"clear-then-reload exact right bits");
+    }
+    // Repeated clear/reload installs its own distinct source and name.
+    const auto reloadEpoch=static_cast<juce::int64>(state["tracks"][1]["clearEpoch"]);
+    reply=send(object({{"operation",juce::var("loop")},{"action",juce::var("clear")},{"track",juce::var(1)}}));
+    loadCheck(reply["ok"],"second clear accepted");
+    state=waitFor([&](const juce::var& s){return static_cast<juce::int64>(s["tracks"][1]["clearEpoch"])!=reloadEpoch
+        &&s["tracks"][1]["state"].toString()=="empty";},"second clear settles");
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
+        {"path",juce::var(monoFile.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][1]["clearEpoch"])}}));
+    loadCheck(reply["ok"]&&reply["queued"],"repeated clear/reload admitted");
+    state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&s["tracks"][1]["state"].toString()=="stopped"&&static_cast<int>(s["tracks"][1]["length"])==5;},"repeated clear/reload completes");
+    loadCheck(state["tracks"][1]["name"].toString()=="mono","repeated reload owns its new basename");
+    loadCheck(static_cast<int>(state["tracks"][1]["sourceChannels"])==1,"repeated reload mono identity");
+    // A load admitted before a later DEL must not install from its prepared
+    // worker lease even after the worker resumes.
+    const auto admittedEpoch=static_cast<juce::int64>(state["tracks"][1]["clearEpoch"]);
+    reply=send(object({{"operation",juce::var("loop")},{"action",juce::var("clear")},{"track",juce::var(1)}}));
+    loadCheck(reply["ok"],"supersede fixture clear accepted");
+    state=waitFor([&](const juce::var& s){return static_cast<juce::int64>(s["tracks"][1]["clearEpoch"])!=admittedEpoch
+        &&s["tracks"][1]["state"].toString()=="empty";},"supersede fixture clear settles");
+    p->pauseLoadPreparationForTest(true);
+    const auto supersededEpoch=static_cast<juce::int64>(state["tracks"][1]["clearEpoch"]);
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
+        {"path",juce::var(stereoFile.getFullPathName())},{"clearEpoch",juce::var(supersededEpoch)}}));
+    loadCheck(reply["ok"]&&reply["queued"],"superseded preparation admitted");
+    for(unsigned n=0;n<2000&&!p->loadPreparationPausedForTest();++n)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    loadCheck(p->loadPreparationPausedForTest(),"superseded preparation paused");
+    reply=send(object({{"operation",juce::var("loop")},{"action",juce::var("clear")},{"track",juce::var(1)}}));
+    loadCheck(reply["ok"],"DEL during prepared load accepted");
+    state=waitFor([&](const juce::var& s){return static_cast<juce::int64>(s["tracks"][1]["clearEpoch"])!=supersededEpoch
+        &&s["tracks"][1]["state"].toString()=="empty";},"DEL during prepared load settles");
+    loadCheck(state["tracks"][1]["name"].toString().isEmpty(),"DEL during prepared load clears the label");
+    p->pauseLoadPreparationForTest(false);
+    state=waitFor([&](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&p->loadPreparationIdleForTest();},"superseded preparation settles");
+    loadCheck(state["loadStatus"].toString().contains("loop changed"),"superseded preparation rejects before admission");
+    loadCheck(state["tracks"][1]["state"].toString()=="empty"&&static_cast<int>(state["tracks"][1]["length"])==0,
+        "superseded prepared load installs nothing");
+    loadCheck(state["tracks"][1]["name"].toString().isEmpty(),"superseded prepared load never names the loop");
     // Paused preparation proves message service and cancellation, then a
     // same-rate and a different-rate reconfigure must retire the admitted work.
     auto epochOf=[&](unsigned track){return static_cast<double>(snapshot()["tracks"][track]["clearEpoch"]);};
@@ -500,7 +639,15 @@ int loadProcessorTests(int block){
     loadCheck(state["tracks"][17]["name"].toString()=="mono441","post-barrier picker names from its filename");
     // Native picker lifecycle: an obsolete completion cannot land after a newer
     // chooser is opened; the current completion uses the same admission path.
+    // Track 1 is empty after the clear/reload regressions; clear it again so the
+    // obsolete-picker target owns a fresh published epoch but no source.
     state=pump();
+    const auto pickerClearEpoch=static_cast<juce::int64>(state["tracks"][1]["clearEpoch"]);
+    reply=send(object({{"operation",juce::var("loop")},{"action",juce::var("clear")},{"track",juce::var(1)}}));
+    loadCheck(reply["ok"],"obsolete picker target clear accepted");
+    state=waitFor([&](const juce::var& s){return static_cast<juce::int64>(s["tracks"][1]["clearEpoch"])!=pickerClearEpoch
+        &&s["tracks"][1]["state"].toString()=="empty"&&s["tracks"][1]["name"].toString().isEmpty();},
+        "obsolete picker target clear applied");
     const auto epoch1=static_cast<std::uint64_t>(static_cast<double>(state["tracks"][1]["clearEpoch"]));
     const auto epoch2=static_cast<std::uint64_t>(static_cast<double>(state["tracks"][2]["clearEpoch"]));
     const auto pickerGeneration=static_cast<std::uint32_t>(static_cast<int>(state["generation"]));
@@ -528,7 +675,7 @@ int loadProcessorTests(int block){
         loadCheck(server.ready(),"CLI server");
         juce::ChildProcess child;
         loadCheck(child.start(juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),cliRoot.getFullPathName(),server.id(),
-            rate441File.getFullPathName()}),"external load CLI start");
+            rate441File.getFullPathName(),float441File.getFullPathName()}),"external load CLI start");
         const auto deadline=juce::Time::getMillisecondCounterHiRes()+40000;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{pump();if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>deadline)juce::MessageManager::getInstance()->stopDispatchLoop();};
@@ -540,6 +687,17 @@ int loadProcessorTests(int block){
     loadCheck(state["tracks"][3]["state"].toString()=="stopped"&&static_cast<int>(state["tracks"][3]["length"])==8,"actual CLI loaded target");
     loadCheck(static_cast<int>(state["tracks"][3]["sourceChannels"])==2,"actual CLI stereo identity");
     loadCheck(state["tracks"][3]["name"].toString()=="rate441","actual CLI load uses the shared filename label");
+    loadCheck(state["tracks"][4]["state"].toString()=="stopped"&&static_cast<int>(state["tracks"][4]["length"])==8,"actual CLI float target");
+    loadCheck(static_cast<int>(state["tracks"][4]["sourceChannels"])==2,"actual CLI float stereo identity");
+    loadCheck(state["tracks"][4]["name"].toString()=="float441","actual CLI float uses the shared filename label");
+    loadCheck(p->exportClipFloatForTest(4),"actual CLI float export admitted");
+    aion::WavExport cliFloat;
+    for(unsigned n=0;n<4000&&cliFloat.floatLeft.empty();++n){pump();if(p->takeClipFloatForTest(4,cliFloat))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    loadCheck(cliFloat.floatLeft.size()==8&&cliFloat.floatRight.size()==8,"actual CLI float exported length");
+    for(unsigned i=0;i<8;++i){
+        loadCheck(std::bit_cast<std::uint32_t>(cliFloat.floatLeft[i])==adoptedFloatBits[i*2],"actual CLI float exact stored left bits");
+        loadCheck(std::bit_cast<std::uint32_t>(cliFloat.floatRight[i])==adoptedFloatBits[i*2+1],"actual CLI float exact stored right bits");
+    }
     // An explicit custom label set before admission is never replaced, while a
     // newer rename during preparation owns the label for the matched completion.
     state=pump();
@@ -661,7 +819,7 @@ int loadProcessorTests(int block){
         loadCheck(juce::Time::getMillisecondCounterHiRes()-closeStart<2000.0,"destruction cancels and joins preparation");
     }
     temp.deleteRecursively();
-    std::cout<<"PASS load processor "<<block<<": async worker admission, exact PCM16/PCM24 PCM/length/channels, stopped start0, preserved mixer/FX, held cancel/busy admission/no-join, missing/allocation/over-limit/grown-file terminal statuses with fresh recovery, STOP/MIDI Stop/CC panic/picker cancellation barrier, malformed/rate/nonempty, actual PCM24 CLI and zero callback allocation\n";
+    std::cout<<"PASS load processor "<<block<<": async worker admission, exact PCM16/PCM24/float32 PCM/length/channels, stopped start0, preserved mixer/FX, whole-import nonfinite/out-of-range float rejection without target mutation, held cancel/busy admission/no-join, missing/allocation/over-limit/grown-file terminal statuses with fresh recovery, STOP/MIDI Stop/CC panic/picker cancellation barrier, malformed/rate/nonempty, actual PCM24/float32 CLI and zero callback allocation\n";
     return 0;
 }
 #ifndef AION_LOAD_PROCESSOR_EMBEDDED

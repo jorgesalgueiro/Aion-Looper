@@ -107,6 +107,86 @@ void loadCoreTests(){
         check(allocations.load()==0,"load callback zero new/delete");
     }
     {
+        // DEL advances the audio-owned clear epoch. The published current epoch
+        // must admit a later load at both audio admission and final adoption,
+        // while requests pinned to the old epoch can never install.
+        auto engine=std::make_unique<Engine>();engine->prepare(48000,16384);engine->setMonitoring(false);
+        Pump pump{*engine};pump.frames(64);
+        const std::vector<float> first{0.125f,-0.25f,0.5f};
+        const auto firstEpoch=pump.latest.tracks[0].clearEpoch;
+        check(engine->enqueueLoad(0,firstEpoch,engine->generation(),48000,1,
+            std::vector<float>(first),std::vector<float>{},50),"first source load admitted");
+        auto result=pump.load(50);
+        check(result.status==LoopBank::LoadStatus::accepted,"first source load accepted");
+        const auto firstWave=pump.latest.tracks[0].waveformId;
+        pump.command(LoopAction::clear,0);
+        auto view=pump.latest;
+        check(view.tracks[0].state==LoopState::empty&&!view.tracks[0].length
+            &&view.tracks[0].clearEpoch>firstEpoch,"DEL publishes the next clear epoch");
+        // The pre-DEL epoch is rejected at audio admission, before preparation.
+        check(engine->enqueueLoad(0,firstEpoch,engine->generation(),48000,1,
+            std::vector<float>{0.75f},std::vector<float>{},51),"old-epoch request queued");
+        result=pump.load(51);
+        check(result.status==LoopBank::LoadStatus::stale,"old-epoch request rejected at admission");
+        view=pump.latest;
+        check(view.tracks[0].state==LoopState::empty&&!view.tracks[0].length
+            &&!view.tracks[0].waveformId,"old-epoch admission installs nothing");
+        // The current published epoch admits a fresh source with exact PCM.
+        const std::vector<float> second{0.75f,0.5f,-0.5f,0.25f};
+        check(engine->enqueueLoad(0,view.tracks[0].clearEpoch,engine->generation(),48000,1,
+            std::vector<float>(second),std::vector<float>{},52),"clear-then-load admitted");
+        result=pump.load(52);
+        check(result.status==LoopBank::LoadStatus::accepted,"clear-then-load accepted");
+        view=pump.latest;
+        check(view.tracks[0].state==LoopState::stopped&&view.tracks[0].position==0
+            &&view.tracks[0].length==4,"clear-then-load stopped start0");
+        check(view.tracks[0].waveformId&&view.tracks[0].waveformId!=firstWave
+            &&view.tracks[0].waveformId==result.waveformId,"clear-then-load owns new waveform identity");
+        auto exported=pump.exportFloat(0,view.tracks[0].waveformId);
+        check(exported.floatLeft==second&&exported.floatRight==second,"clear-then-load exact stored samples");
+        // A request accepted at admission but superseded by DEL before worker
+        // publication must be rejected at final adoption.
+        pump.command(LoopAction::clear,0);
+        view=pump.latest;
+        const auto staleEpoch=view.tracks[0].clearEpoch;
+        check(engine->enqueueLoad(0,staleEpoch,engine->generation(),48000,1,
+            std::vector<float>{-0.5f,-0.25f},std::vector<float>{},53),"prepared request queued");
+        check(engine->enqueueLoop({LoopAction::clear,0,++pump.request,engine->generation(),0,0}),
+            "DEL supersedes the prepared request");
+        result=pump.load(53);
+        if(result.status!=LoopBank::LoadStatus::stale&&result.status!=LoopBank::LoadStatus::cancelled)
+            std::cerr<<"late load status="<<static_cast<int>(result.status)
+                <<" pinned="<<staleEpoch<<" current="<<pump.latest.tracks[0].clearEpoch<<'\n';
+        check(result.status==LoopBank::LoadStatus::stale||result.status==LoopBank::LoadStatus::cancelled,
+            "late request rejected at final adoption");
+        view=pump.latest;
+        check(view.tracks[0].state==LoopState::empty&&!view.tracks[0].length
+            &&!view.tracks[0].waveformId,"late request cannot install after DEL");
+        // Repeated clear/reload and clearAll keep the same identity contract.
+        check(engine->enqueueLoad(1,view.tracks[1].clearEpoch,engine->generation(),48000,2,
+            std::vector<float>{0.5f,0.25f},std::vector<float>{-0.5f,-0.25f},54),"post-clear reload admitted");
+        result=pump.load(54);
+        check(result.status==LoopBank::LoadStatus::accepted&&result.length==2,"post-clear reload accepted");
+        view=pump.latest;
+        check(view.tracks[1].state==LoopState::stopped&&view.tracks[1].position==0
+            &&view.tracks[1].length==2,"post-clear reload stopped start0");
+        pump.command(LoopAction::clearAll,0);
+        view=pump.latest;
+        check(view.tracks[0].state==LoopState::empty&&view.tracks[1].state==LoopState::empty
+            &&!view.tracks[1].length,"clearAll clears every committed target");
+        const std::vector<float> third{-0.25f,0.0f,0.25f};
+        check(engine->enqueueLoad(1,view.tracks[1].clearEpoch,engine->generation(),48000,1,
+            std::vector<float>(third),std::vector<float>{},55),"reload after clearAll admitted");
+        result=pump.load(55);
+        check(result.status==LoopBank::LoadStatus::accepted,"reload after clearAll accepted");
+        view=pump.latest;
+        check(view.tracks[1].state==LoopState::stopped&&view.tracks[1].position==0
+            &&view.tracks[1].length==3,"reload after clearAll stopped start0");
+        exported=pump.exportFloat(1,view.tracks[1].waveformId);
+        check(exported.floatLeft==third&&exported.floatRight==third,"reload after clearAll exact samples");
+        check(allocations.load()==0,"clear/reload callback zero new/delete");
+    }
+    {
         // DEL/cancel must not resurrect a prepared lease.
         auto engine=std::make_unique<Engine>();engine->prepare(48000,16384);
         Pump pump{*engine};pump.frames(64);

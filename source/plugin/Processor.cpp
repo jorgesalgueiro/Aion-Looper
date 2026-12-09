@@ -37,8 +37,9 @@ constexpr juce::int64 maxLoadBytes=64ll*1024*1024;
 const char* loadDecodeMessage(aion::WavDecodeStatus status) noexcept {
     switch(status){
         case aion::WavDecodeStatus::sampleRateMismatch:return "WAV load rejected: sample rate must match the current audio rate";
-        case aion::WavDecodeStatus::unsupportedFormat:return "WAV load rejected: only RIFF/WAVE PCM is supported";
-        case aion::WavDecodeStatus::unsupportedBitDepth:return "WAV load rejected: only 16- or 24-bit PCM is supported";
+        case aion::WavDecodeStatus::unsupportedFormat:return "WAV load rejected: only RIFF/WAVE PCM or IEEE float is supported";
+        case aion::WavDecodeStatus::unsupportedBitDepth:return "WAV load rejected: only 16- or 24-bit PCM or 32-bit IEEE float is supported";
+        case aion::WavDecodeStatus::floatOutOfRange:return "WAV load rejected: 32-bit float samples must be finite and within +/-16.0";
         case aion::WavDecodeStatus::unsupportedChannels:return "WAV load rejected: only mono or stereo is supported";
         case aion::WavDecodeStatus::tooManyFrames:return "WAV load rejected: longer than the session audio pool";
         case aion::WavDecodeStatus::emptyData:return "WAV load rejected: no audio frames";
@@ -566,7 +567,7 @@ unsigned AionProcessor::beginLoadChooserInternal(unsigned track,std::uint64_t cl
     pendingLoadName={}; // This picker intent replaces any older completed-name slot.
     loadNameSerial=nameSerials[track]; // Picker intent owns this name authority.
     loadRequest=0;loadWaveformId=0;loadLength=0;loadName.clear();
-    loadStatus="Choose a 16- or 24-bit PCM WAV file";
+    loadStatus="Choose a 16-/24-bit PCM or 32-bit float WAV file";
     if(!++loadChooserToken)++loadChooserToken;
     ++loadSequence;
     if(launch)launchLoadChooser(loadChooserToken);

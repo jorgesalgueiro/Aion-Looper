@@ -1,28 +1,34 @@
-// D2b22 actual WebView2 LOAD acceptance on the hardware-free 64-sample host:
-// a PCM24 fixture still travels through the native chooser completion,
+// D2b23 actual WebView2 LOAD acceptance on the hardware-free 64-sample host:
+// a format-3 IEEE float32 fixture travels through the native chooser completion,
 // preparation worker and Engine admission.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const block=Number(process.argv[2]||64);
 const directory=path.resolve(__dirname,`../build/windows/Release/wav-export-${block}`);
 const port=Number(process.env.AION_LOAD_UI_PORT||9235);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const samples=[-8388608,8388607,-4194304,4194304,-1,1,0,0,1111,-2222,3333,-4444,5555,-6666,7777,-8888];
-function fixture(){
- const frames=samples.length/2,dataBytes=frames*6;
+const sampleBits=[0x00000000,0x80000000,0x3F800000,0xBF800000,0x3FC00000,0xBFC00000,0x40800000,0xC0800000,
+ 0x41800000,0xC1800000,0x00000001,0x80000001,0x00800000,0x80800000,0x3DCCCCCD,0x40200000];
+const scratch=new DataView(new ArrayBuffer(4));
+const samples=sampleBits.map(bits=>{scratch.setUint32(0,bits,true);return scratch.getFloat32(0,true);});
+const reloadBits=sampleBits.slice().reverse();
+const reloadSamples=reloadBits.map(bits=>{scratch.setUint32(0,bits,true);return scratch.getFloat32(0,true);});
+function fixture(bits){
+ const frames=bits.length/2,dataBytes=frames*8;
  const buffer=Buffer.alloc(44+dataBytes);
  buffer.write('RIFF',0,'ascii');buffer.writeUInt32LE(36+dataBytes,4);buffer.write('WAVE',8,'ascii');
- buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(1,20);
- buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(48000,24);buffer.writeUInt32LE(48000*6,28);
- buffer.writeUInt16LE(6,32);buffer.writeUInt16LE(24,34);
+ buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(3,20);
+ buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(48000,24);buffer.writeUInt32LE(48000*8,28);
+ buffer.writeUInt16LE(8,32);buffer.writeUInt16LE(32,34);
  buffer.write('data',36,'ascii');buffer.writeUInt32LE(dataBytes,40);
- samples.forEach((value,index)=>{const raw=value>>>0,offset=44+index*3;
-  buffer[offset]=raw&255;buffer[offset+1]=(raw>>8)&255;buffer[offset+2]=(raw>>16)&255;});
+ bits.forEach((value,index)=>buffer.writeUInt32LE(value,44+index*4));
  return buffer;
 }
 (async()=>{
  fs.mkdirSync(directory,{recursive:true});
  const wavPath=path.join(directory,'load-ui.wav');
- fs.writeFileSync(wavPath,fixture());
+ fs.writeFileSync(wavPath,fixture(sampleBits));
+ const reloadPath=path.join(directory,'load-ui-reload.wav');
+ fs.writeFileSync(reloadPath,fixture(reloadBits));
  let target;
  for(let n=0;n<100;++n){
   try{const list=await(await fetch(`http://127.0.0.1:${port}/json`)).json();
@@ -114,8 +120,8 @@ function fixture(){
  const copy=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length);
  const planes=new Float32Array(copy);
  for(let i=0;i<8;++i){
-  assert.equal(planes[i],samples[i*2]/8388608,'exact decoded PCM24 left '+i);
-  assert.equal(planes[8+i],samples[i*2+1]/8388608,'exact decoded PCM24 right '+i);
+  assert.equal(planes[i],samples[i*2],'exact decoded float32 left '+i);
+  assert.equal(planes[8+i],samples[i*2+1],'exact decoded float32 right '+i);
  }
  const populated=await evaluate(`(()=>{const b=document.querySelector('#loop-0 .loop-load-button');
   return {disabled:b.disabled,text:b.textContent,aria:b.getAttribute('aria-label')};})()`);
@@ -131,7 +137,84 @@ function fixture(){
  const named=await evaluate(`AionNative.request({operation:'snapshot'})`);
  assert.equal(named.tracks[0].name,'Loaded Take','later user rename owns the loaded label');
  assert.equal(named.tracks[0].waveformId,loaded.tracks[0].waveformId,'rename preserves loaded identity');
+ // Clear the committed loop and reload it through a second actual LOAD click.
+ // This drives the published clear-epoch identity through the same native
+ // chooser completion, worker and Engine adoption path.
+ const firstWave=loaded.tracks[0].waveformId;
+ const clearedEpoch=named.tracks[0].clearEpoch;
+ const clearReply=await evaluate(`AionNative.request({operation:'loop',action:'clear',track:0,value:0,generation:${named.generation},expiresAt:Date.now()+4000})`);
+ assert(clearReply?.ok,'native clear accepted');
+ let empty;
+ for(let n=0;n<200;++n){
+  const s=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  if(!s.loadBusy&&s.tracks[0].state==='empty'&&s.tracks[0].length===0&&s.tracks[0].clearEpoch!==clearedEpoch&&s.tracks[0].name===''){empty=s;break;}
+  await delay(50);
+ }
+ assert(empty,'clear reaches an empty target with a current epoch');
+ assert.equal(empty.tracks[0].clearEpoch,clearedEpoch+1,'clear publishes the next epoch');
+ assert.equal(empty.tracks[0].waveformId,0,'clear removes waveform identity');
+ let reloadButton;
+ for(let n=0;n<100;++n){
+  reloadButton=await evaluate(`(()=>{const b=document.querySelector('#loop-0 .loop-load-button');
+   return {disabled:b.disabled,text:b.textContent};})()`);
+  if(!reloadButton.disabled)break;
+  await delay(50);
+ }
+ assert.equal(reloadButton.text,'LOAD');
+ assert.equal(reloadButton.disabled,false,'cleared target re-enables LOAD');
+ for(const name of ['load-picker-ack','load-picker.json'])try{fs.unlinkSync(path.join(directory,name));}catch{}
+ fs.writeFileSync(path.join(directory,'load-picker.json'),JSON.stringify({path:reloadPath}));
+ for(let n=0;n<100&&!fs.existsSync(path.join(directory,'load-picker-ack'));++n)await delay(20);
+ assert(fs.existsSync(path.join(directory,'load-picker-ack')),'test host accepted the reload destination');
+ await evaluate(`window.__loadCalls=[]`);
+ await call('Page.bringToFront');
+ const reloadPoint=await evaluate(`(()=>{const e=document.querySelector('#loop-0 .loop-load-button');
+  e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();
+  return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+ const reloadDown=call('Input.dispatchMouseEvent',{type:'mousePressed',...reloadPoint,button:'left',clickCount:1});
+ await delay(20);
+ const reloadUp=call('Input.dispatchMouseEvent',{type:'mouseReleased',...reloadPoint,button:'left',clickCount:1});
+ await Promise.all([reloadDown,reloadUp]);
+ let reloadCalls=[];
+ for(let n=0;n<100;++n){reloadCalls=await evaluate(`window.__loadCalls`);if(reloadCalls.length)break;await delay(50);}
+ assert.equal(reloadCalls.length,1,'one native picker admission per reload click');
+ assert.equal(reloadCalls[0].clearEpoch,empty.tracks[0].clearEpoch,'reload pins the published clear epoch');
+ let reloaded,lastReloadState;
+ for(let n=0;n<400;++n){
+  lastReloadState=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  if(!lastReloadState.loadBusy&&lastReloadState.tracks[0].state==='stopped'
+    &&lastReloadState.tracks[0].length===8&&lastReloadState.tracks[0].name==='load-ui-reload'){reloaded=lastReloadState;break;}
+  await delay(50);
+ }
+ assert(reloaded,'clear-then-reload reaches stopped 8-frame PCM: '+
+  JSON.stringify({loadBusy:lastReloadState?.loadBusy,status:lastReloadState?.loadStatus,track:lastReloadState?.tracks?.[0]}));
+ assert(reloaded.tracks[0].waveformId>0&&reloaded.tracks[0].waveformId!==firstWave,'reload installs a new waveform identity');
+ assert.equal(reloaded.tracks[0].clearEpoch,empty.tracks[0].clearEpoch,'reload keeps the published clear epoch');
+ assert.equal(reloaded.tracks[0].sourceChannels,2,'reload stereo stored channels');
+ assert.equal(reloaded.tracks[0].startDelay,0,'reload stopped start0');
+ assert(reloaded.loadStatus.startsWith('Loaded WAV'),'reload native loaded status');
+ assert(reloaded.loadRequest>0,'reload native receipt');
+ const reloadSerial=Date.now()%900000+4321;
+ for(const name of ['clip-float.json','clip-float.bin'])try{fs.unlinkSync(path.join(directory,name));}catch{}
+ fs.writeFileSync(path.join(directory,'clip-float-request'),JSON.stringify({track:0,serial:reloadSerial}));
+ let reloadMeta;
+ for(let n=0;n<600&&!reloadMeta;++n){
+  try{const candidate=JSON.parse(fs.readFileSync(path.join(directory,'clip-float.json'),'utf8'));
+   if(candidate.serial===reloadSerial)reloadMeta=candidate;}catch{}
+  if(!reloadMeta)await delay(20);
+ }
+ assert(reloadMeta?.wrote&&!reloadMeta.rejected,'reloaded PCM exported');
+ assert.equal(reloadMeta.frames,8,'exact reloaded frame count');
+ assert.equal(reloadMeta.waveformId,reloaded.tracks[0].waveformId,'reload export identity matches');
+ const reloadBytes=fs.readFileSync(path.join(directory,'clip-float.bin'));
+ assert.equal(reloadBytes.length,8*8,'exact reloaded stereo float byte count');
+ const reloadCopy=reloadBytes.buffer.slice(reloadBytes.byteOffset,reloadBytes.byteOffset+reloadBytes.length);
+ const reloadPlanes=new Float32Array(reloadCopy);
+ for(let i=0;i<8;++i){
+  assert.equal(reloadPlanes[i],reloadSamples[i*2],'exact reloaded float32 left '+i);
+  assert.equal(reloadPlanes[8+i],reloadSamples[i*2+1],'exact reloaded float32 right '+i);
+ }
  await evaluate(`__JUCE__.backend.emitEvent=window.__loadOriginalEmit;delete window.__loadOriginalEmit;delete window.__loadCalls;`);
- console.log(`PASS: actual WebView2 ${block}-sample LOAD click drove the injected native PCM24 picker completion/admission to exact stopped stereo PCM, stable waveform identity and disabled LOAD (OS dialog not opened)`);
+ console.log(`PASS: actual WebView2 ${block}-sample LOAD click drove the injected native float32 picker completion/admission to exact stopped stereo PCM, stable waveform identity and disabled LOAD, then cleared and reloaded through a second native picker to new identity/exact PCM (OS dialog not opened)`);
  ws.close();
 })().catch(error=>{console.error('FAIL:',error);process.exit(1);});

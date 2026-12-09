@@ -1,11 +1,15 @@
 #include "core/Wav.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <new>
 #include <stdexcept>
 namespace aion {
+static_assert(sizeof(float)==4&&std::numeric_limits<float>::is_iec559,
+    "WAV IEEE float import requires 32-bit IEEE-754 binary32");
 namespace {
+constexpr float wavFloatAmplitudeLimit=16.0f;
 std::uint32_t read32(const std::uint8_t* data) noexcept {
     return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1])<<8)
         | (static_cast<std::uint32_t>(data[2])<<16) | (static_cast<std::uint32_t>(data[3])<<24);
@@ -45,6 +49,7 @@ const char* wavDecodeStatusName(WavDecodeStatus status) noexcept {
         case WavDecodeStatus::sampleRateMismatch: return "sample_rate_mismatch";
         case WavDecodeStatus::emptyData: return "empty_data";
         case WavDecodeStatus::dataMisaligned: return "data_misaligned";
+        case WavDecodeStatus::floatOutOfRange: return "float_out_of_range";
         case WavDecodeStatus::tooManyFrames: return "too_many_frames";
         case WavDecodeStatus::allocationFailure: return "allocation_failure";
         case WavDecodeStatus::cancelled: return "cancelled";
@@ -84,8 +89,16 @@ static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,doub
             byteRate=read32(formatChunk+8);
             blockAlign=read16(formatChunk+12);
             bits=read16(formatChunk+14);
-            if(format!=1)return WavDecodeStatus::unsupportedFormat;
-            if(bits!=16&&bits!=24)return WavDecodeStatus::unsupportedBitDepth;
+            if(format!=1&&format!=3)return WavDecodeStatus::unsupportedFormat;
+            // The strict helper remains PCM16-only. Format 3 is only IEEE
+            // binary32 here; other depths are unsupported formats, preserving
+            // the previous rejection of malformed format-3 chunks.
+            if(pcm16Only&&format!=1)return WavDecodeStatus::unsupportedFormat;
+            if(format==3){
+                if(bits!=32)return WavDecodeStatus::unsupportedFormat;
+            } else if(bits!=16&&bits!=24){
+                return WavDecodeStatus::unsupportedBitDepth;
+            }
             if(pcm16Only&&bits!=16)return WavDecodeStatus::unsupportedBitDepth;
             if(channels<1||channels>2)return WavDecodeStatus::unsupportedChannels;
             const auto bytesPerSample=static_cast<unsigned>(bits/8u);
@@ -126,12 +139,26 @@ static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,doub
             }
             return true;
         };
+        bool invalidFloat=false;
         const bool complete=bits==16
             ?decodeFrames([](const std::uint8_t* sample){
                 return static_cast<float>(static_cast<std::int16_t>(read16(sample)))/32768.0f;})
-            :decodeFrames([](const std::uint8_t* sample){
-                return static_cast<float>(read24(sample))/8388608.0f;});
+            :bits==24
+            ?decodeFrames([](const std::uint8_t* sample){
+                return static_cast<float>(read24(sample))/8388608.0f;})
+            :decodeFrames([&](const std::uint8_t* sample){
+                const auto value=std::bit_cast<float>(read32(sample));
+                if(!std::isfinite(value)||std::fabs(value)>wavFloatAmplitudeLimit){
+                    invalidFloat=true;
+                    return 0.0f;
+                }
+                return value;
+            });
         if(!complete)return WavDecodeStatus::cancelled;
+        if(invalidFloat){
+            output={};
+            return WavDecodeStatus::floatOutOfRange;
+        }
     } catch(const std::bad_alloc&) {
         output={};
         return WavDecodeStatus::allocationFailure;

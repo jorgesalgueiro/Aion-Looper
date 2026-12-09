@@ -14,7 +14,7 @@
             <label><input id="native-monitor" type="checkbox"> MONITOR</label>
             <p>Standalone: choose device/ASIO driver and buffer in Options, then Unmute Input. Plugins use the host's audio routing.</p>
             <p id="native-status" role="status">Waiting for audio...</p>
-            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM WAV at the current sample rate. Click a recorded loop waveform to export WAV. Session audio and names are temporary; project saving is not ported. Changing sample rate clears session audio and names.</p></div>`;
+            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV at the current sample rate. Float samples are kept exactly within +/-16.0; nonfinite or larger values are rejected whole. Click a recorded loop waveform to export WAV (always 16-bit PCM). Session audio and names are temporary; project saving is not ported. Changing sample rate clears session audio and names.</p></div>`;
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
@@ -521,7 +521,7 @@
                 // reference markup so its copied method identity stays intact.
                 const loadButton=document.createElement('button');
                 loadButton.type='button';loadButton.className='small loop-load-button';loadButton.textContent='LOAD';
-                loadButton.title='Load a 16- or 24-bit PCM WAV into this empty loop';loadButton.setAttribute('aria-label',`Loop ${i+1}: load WAV`);
+                loadButton.title='Load a 16-/24-bit PCM or 32-bit IEEE float WAV into this empty loop';loadButton.setAttribute('aria-label',`Loop ${i+1}: load WAV`);
                 const deleteButton=row.querySelector('.loop-track-delete');
                 deleteButton.parentElement.insertBefore(loadButton,deleteButton);
                 bind(loadButton,()=>chooseLoad(i));loadButton.disabled=true;

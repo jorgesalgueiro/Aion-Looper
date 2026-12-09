@@ -368,13 +368,18 @@ means the engine accepted the action, not that recording/finalization/export has
 finished. Inspect `status` for those longer workflows.
 
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
-RIFF/WAVE signed PCM16 or PCM24, mono or stereo, at the current engine sample rate
-(8 kHz through 384 kHz; older/newer file rates are not resampled). It rejects other
-formats, bit depths, channel counts and sample rates, files whose raw length
-exceeds 64 MiB, and decoded audio longer than the session pool. Imported audio is
-stored as normalized float; a later WAV export is always the existing 16-bit PCM
-encoder, so a 24-bit import is not a byte-identical roundtrip. The target must
-be empty and the saved clear epoch must still match. Import is stopped/start0,
+RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
+current engine sample rate (8 kHz through 384 kHz; older/newer file rates are not
+resampled). It rejects other formats, bit depths, channel counts and sample rates,
+files whose raw length exceeds 64 MiB, and decoded audio longer than the session
+pool. Imported audio is stored as float; float samples are preserved exactly,
+including signed zero and finite headroom above 1, but the supported headroom is
+limited to |sample| <= 16.0. Any nonfinite sample or |sample| > 16.0 rejects the
+whole import as a terminal error without partial installation, never by silently
+normalizing or clamping. A later WAV export is always the existing 16-bit PCM
+encoder, so a 24-bit or float import is not a byte-identical roundtrip (24-bit and
+float imports are quantized to PCM16 on export). The target must be empty and the saved clear
+epoch must still match. Import is stopped/start0,
 preserves the target's FX and mixer settings, and returns admission (inspect
 `status` for `loadBusy`, `loadStatus` and the committed waveform identity). The
 GUI uses the same operation through its native picker; `request` can submit
@@ -382,8 +387,8 @@ GUI uses the same operation through its native picker; `request` can submit
 
 Preparation is asynchronous: existence, size and format failures are terminal
 `loadStatus` values (file not found, empty file, too large, unreadable, unsupported
-WAV format/bit depth/channels/rate, longer than the pool, or out of memory) and
-never install partial PCM. A successful admission is only the start of work; poll
+WAV format/bit depth/channels/rate, nonfinite/out-of-range float, longer than the
+pool, or out of memory) and never install partial PCM. A successful admission is only the start of work; poll
 `status` for the committed waveform/length or the terminal error. Only one import
 runs at a time; a new `loadLoop` while one is working is rejected as busy rather
 than joining it.
