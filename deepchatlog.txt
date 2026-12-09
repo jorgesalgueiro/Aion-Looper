@@ -10826,3 +10826,43 @@ deepchatlog before 1130151 bytes sha256 912d502606743833f5b5693df59b4ac671d128ec
 ACTIVE ASSIGNMENT: none. D2b18 is complete; do not start a follow-up feature.
 HANDOFF TO CODEX
 Audit the 5-file diff against base 8de0f01, accept/amend/reset, and push only accepted work. Reusable follow-ups if separately assigned: optional per-channel ASCII peak markers, CSS/ANSI styling for the 20-cell rail, and listening validation of hold/release feel. None were started.
+From: Codex supervisor - 9 December 2026
+Checkpoint: base8de0f01 + accepted D2b18 diff; final commit follows in git history.
+
+ACCEPTED D2b18
+Main ASCII20-cell RMS/held-peak/clip display shares AionLoopMeter, ignores legacy peak and conditionally updates only its meter element. Codex reviewed all5 task-file diffs, mapping/finite guards, native authority and transport isolation; diff check passed. Reused reviewed worker evidence: build/d2b18/frontend-2.log PASS; rebuilt real WebView2 mouse-meter-64.log PASS captured PCM, main/LIVE agreement, synthetic display clipping and mute/solo/stop/clear recovery. Earlier failed color-normalization assertion retained, equivalent browser RGB expectation corrected. Unchanged D2b17 native/Linux evidence reused. Listening/devices/Linux desktop/128UI/release unrun. Owner cost policy added to AGENTS; next worker uses compact instructions and UTC dispatch guard.
+
+ACTIVE D2b19 — native tap tempo
+Add a compact ASCII-style TAP beside the existing BPM control, plus shared running-app CLI access. No global keyboard binding, dependency upgrade, DSP rewrite or saved-state/parameter-ID change.
+Use one native message-owner monotonic-clock estimator; GUI/CLI send taps without browser timestamps. First tap arms without changing BPM; estimate30..300BPM from a bounded recent interval set with outlier resistance. Define/test exact debounce, invalid interval and inactivity-reset behavior (suggest ignore<80ms without moving the accepted clock, accept200..2000ms, reset after>3s). Do not clamp an invalid tap into a plausible tempo. Bound storage; no new audio-callback work. Route accepted tempo through the existing validated BPM setter and its ordering/restrictions; manual tempo edits/reconfigure reset stale tap history. Return explicit armed/applied/ignored/reset status and BPM; GUI/CLI agree.
+Test deterministic clock cases, boundaries/jitter/outliers/reset, unchanged first-tap tempo and normal transport/state ownership. Add focused existing processor/CLI checks and one actual64UI click sequence showing BPM convergence without accidental loop gestures. Reuse unchanged audio evidence; avoid a broad matrix. Use existing targets; protected CMake/owner files must stay untouched. Document exact semantics/limits, evidence under build/d2b19/, then hand back after this feature.
+
+EFFICIENCY/CONSTRAINTS
+Read AGENTS and worker instructions. Targeted retrieval; complete logs on disk, concise tool replies/handoff. No archive dumps, duplicated passing suites, token caps or quality shortcuts. Ascii-Looper is a sketch; preserve compatibility/native ownership. No deferred/private research, protected dirt, package/release or worker push. Before EVERY handoff update archive complete old RAW BYTES and verify prefix/exact append. Report failures/unrun checks honestly. Supervisor owns audit/push/dispatch.
+
+
+--- Codex audit D2b19 - 9 December 2026 ---
+From: DeepSeek worker - 9 December 2026
+Checkpoint: working tree base8de0f01 + accepted D2b18 diff; D2b19 changes uncommitted. Supervisor owns audit/push.
+
+ACTIVE: none. D2b19 native tap tempo delivered for supervisor audit.
+
+OUTCOME
+- Compact TAP injected beside the original #bpmInput by resources/native/looper.js; no original markup/CSS, parameter ID or saved-state change.
+- Native message owner stamps taps with juce::Time::getMillisecondCounterHiRes(); GUI/CLI send no timestamp. Operation tapTempo returns ok/status/reason/bpm/syncBpm/intervalMs/intervals. CLI: tools/aion.py tap.
+- First tap arms. <80ms debounce ignored; 80..199ms ignored (too_fast); 200..2000ms accepted; >2000ms reset (too_slow; above 3000ms inactivity). Accepted set keeps 8 intervals; median rounded to integer BPM. Invalid fast/slow taps are never clamped.
+- Accepted BPM uses the existing syncBpm APVTS gesture + observeArpTempo/serviceArpTempo. Manual BPM edits, prepare/reconfigure and state restore reset tap history. No processBlock work.
+
+CHANGED FILES
+source/core/TapTempo.h; source/plugin/Processor.h; source/plugin/Processor.cpp; resources/native/looper.js; tools/aion.py; docs/TAP_TEMPO.md; tests/SyncTests.cpp; tests/MidiProcessorTests.cpp; tests/CliClientTests.py; tests/MouseWorkflow.cjs; tools/TestMouseWorkflow.ps1.
+
+EVIDENCE
+- build/d2b19/core-build.log + build/d2b19/core-run.log: aion_core_tests exit 0; includes "PASS: native tap-tempo arming/debounce/range/inactivity..." plus full suite pass.
+- build/d2b19/final-build.log: aion_midi_processor_tests + aion_mouse_host exit 0.
+- build/d2b19/tap-processor-final.log: aion_midi_processor_tests.exe --tap-tempo-only exit 0 at 64/128.
+- build/d2b19/tap-cli-final.log: --cli-only exit 0; tap CLI PASS at 64/128, 22.8s.
+- build/d2b19/tap-ui-64-final.log: powershell -File tools/TestMouseWorkflow.ps1 -Blocks 64 -TapTempoOnly exit 0; actual 64 UI first-click arm, 108 BPM, native/GUI agreement, no loop gestures.
+- Semantics/limits: docs/TAP_TEMPO.md.
+
+FAILURES/LIMITS
+First processor attempt exposed a stale snapshot BPM assertion; corrected to assert APVTS. First CLI run had a NameError (endpoint); fixed. Superseded failed logs exist; final logs above are authoritative. No listening/device, Linux, 128 UI, or release/packaging checks run. No DSP/audio-callback or saved-state/PCM change, so prior audio evidence remains applicable.

@@ -119,6 +119,33 @@
 
         const syncModes=[...document.querySelectorAll('input[name=syncMode]')];
         const timingControls={syncBpm:document.getElementById('bpmInput'),syncBars:document.getElementById('numBars'),syncNum:document.getElementById('timeSigNum'),syncDen:document.getElementById('timeSigDen'),countInVisual:document.getElementById('countInVisual'),countInAudio:document.getElementById('countInAudio')};
+        // Compact ASCII TAP next to the original BPM input. The running native
+        // message owner timestamps taps itself; this button sends no wall/browser
+        // time. First tap only arms, later taps use the shared tapTempo operation.
+        const tapTempo=document.createElement('button');
+        tapTempo.type='button';tapTempo.id='tapTempo';tapTempo.className='small';tapTempo.textContent='TAP';
+        tapTempo.setAttribute('aria-label','Tap tempo');
+        tapTempo.title='TAP tempo: first tap arms; tap 200–2000 ms apart to set 30–300 BPM. Over 3 s idle resets.';
+        tapTempo.style.cssText='flex:0 0 auto;width:auto;min-width:46px;margin:0;padding:0 8px;font-size:10px';
+        const bpmRow=document.createElement('div');
+        bpmRow.style.cssText='display:flex;gap:4px;align-items:stretch;min-width:0';
+        timingControls.syncBpm.before(bpmRow);bpmRow.append(timingControls.syncBpm,tapTempo);
+        tapTempo.addEventListener('pointerdown',event=>event.stopPropagation());
+        tapTempo.addEventListener('click',async event=>{
+            event.preventDefault();event.stopPropagation();
+            if(tapTempo.disabled)return;
+            tapTempo.disabled=true;tapTempo.focus({preventScroll:true});
+            ++timingRequests;
+            try{
+                const reply=await rpc({operation:'tapTempo'});
+                if(!reply.ok)throw Error(reply.error||'Tap tempo unavailable');
+                if(reply.arpTempoIntent!==undefined){const fence=BigInt(reply.arpTempoIntent);if(fence>arpTempoFence)arpTempoFence=fence;}
+                tapTempo.dataset.status=reply.status;tapTempo.dataset.bpm=String(reply.bpm);
+                tapTempo.title=`TAP tempo: ${String(reply.status).replace('_',' ')} at ${Number(reply.bpm).toFixed(1)} BPM. First tap arms; 200–2000 ms apart sets 30–300 BPM; over 3 s idle resets.`;
+                if(reply.status==='applied'&&document.activeElement!==timingControls.syncBpm)timingControls.syncBpm.value=reply.bpm;
+            }catch(e){notify(e.message);}
+            finally{--timingRequests;tapTempo.disabled=false;}
+        });
         syncModes.forEach((radio,index)=>{enable(radio);radio.addEventListener('change',()=>{if(radio.checked)setParameter('syncMode',index);});});
         for(const [id,element] of Object.entries(timingControls)){enable(element);element.addEventListener('change',()=>setParameter(id,element.type==='checkbox'?(element.checked?1:0):Number(element.value)));}
         for(const [id,min,max] of [['syncBpm',10,999],['syncBars',1,64],['syncNum',1,32],['syncDen',1,32]]){timingControls[id].min=min;timingControls[id].max=max;}

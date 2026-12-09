@@ -181,4 +181,20 @@ assert cli('status')['masterGain'] == .5
 assert cli('status')['metronomeEnabled'] == result['enabled']
 assert cli('status')['tracks'][0]['name'] == 'CLI Ω loop'
 assert cli('status', instance=second)['tracks'][0]['state'] == 'empty'
+# Native tap tempo: the running app timestamps every CLI tap itself. The first
+# tap only arms; a later tap applies through the shared BPM parameter.
+tap_before = cli('status')['syncBpm']
+first_tap = cli('tap')
+assert first_tap['ok'] and first_tap['status'] == 'armed'
+assert first_tap['syncBpm'] == tap_before == first_tap['bpm']
+time.sleep(.45)
+applied_tap = api.invoke(endpoints[first], {'operation': 'tapTempo'})
+assert applied_tap['ok'] and applied_tap['status'] == 'applied', applied_tap
+assert 60 <= applied_tap['bpm'] <= 200, applied_tap
+assert applied_tap['syncBpm'] == applied_tap['bpm'], applied_tap
+assert cli('status')['syncBpm'] == applied_tap['bpm']
+assert cli('parameter', 'syncBpm', '120')['ok']
+fresh_tap = api.invoke(endpoints[first], {'operation': 'tapTempo'})
+assert fresh_tap['status'] == 'armed' and fresh_tap['bpm'] == 120, fresh_tap
+print('PASS: external CLI tap tempo shares the native monotonic estimator, arms on first tap and applies accepted BPM')
 print('PASS: external CLI instance routing, production parameter/record/play/stop/MIDI/name actions, Unicode, native rejection, expiry/auth/size/depth and duplicate-nonce isolation')

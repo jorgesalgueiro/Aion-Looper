@@ -115,6 +115,34 @@ let socket;
     for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
     await wait(s=>s.audioReady&&s.inputAvailable&&s.inputPeak>0.1,'Synthetic native input active');
     await evaluate(`window.mouseErrors=[];window.addEventListener('error',e=>window.mouseErrors.push(e.message));document.documentElement.style.scrollBehavior='auto'`);
+    if(process.argv.includes('--tap-tempo-only')){
+        const tapDom=()=>evaluate(`(()=>{const e=document.getElementById('tapTempo');return e?{status:e.dataset.status??'',bpm:Number(e.dataset.bpm??'NaN'),title:e.title,disabled:e.disabled,value:document.getElementById('bpmInput').value}:null;})()`);
+        await parameter('#bpmInput',120);await wait(s=>s.syncBpm===120,'TAP fixture reset to 120 BPM');
+        const before=await snapshot();
+        assert(await evaluate(`!!document.getElementById('tapTempo')`),'Compact TAP control exists beside BPM');
+        await click('#tapTempo');
+        let first;
+        for(let n=0;n<80;++n){first=await tapDom();if(first&&first.status==='armed')break;await delay(25);}
+        assert.equal(first&&first.status,'armed','First real TAP click only arms');
+        const afterFirst=await snapshot();
+        assert.equal(afterFirst.syncBpm,before.syncBpm,'First TAP click leaves BPM unchanged');
+        assert.equal(afterFirst.lastRequestId,before.lastRequestId,'First TAP click sends no loop command');
+        for(let n=0;n<5;++n){await delay(500);await click('#tapTempo');}
+        let applied;
+        for(let n=0;n<100;++n){applied=await tapDom();if(applied&&applied.status==='applied')break;await delay(25);}
+        assert.equal(applied&&applied.status,'applied','Real TAP clicks converge through the native estimator');
+        const settled=await snapshot();
+        assert.equal(settled.syncBpm,applied.bpm,'GUI TAP display and native BPM agree');
+        assert(applied.bpm>=90&&applied.bpm<=150,'Measured clicks apply a plausible tempo: '+applied.bpm);
+        assert.equal(settled.lastRequestId,before.lastRequestId,'TAP sequence sends no loop/transport command');
+        assert.equal(settled.lastAppliedAction,before.lastAppliedAction);
+        assert(!settled.rejected);
+        for(let i=0;i<settled.tracks.length;++i)assert.equal(settled.tracks[i].state,before.tracks[i].state,'TAP click changes no loop state');
+        assert.deepEqual(await evaluate('window.mouseErrors'),[]);
+        assert.deepEqual(runtimeErrors,[]);
+        console.log(`PASS: actual 64 UI TAP first-click arm, ${applied.bpm} BPM convergence, native/GUI agreement and no accidental loop gestures`);
+        ws.close();return;
+    }
     if(process.argv.includes('--live-meter-only')){
         const meterValues=t=>[t.meterRmsLeft,t.meterRmsRight,t.meterPeakLeft,t.meterPeakRight];
         const meterDom=()=>evaluate(`(()=>{const e=document.getElementById('live_mm_vu_l_0');return {rms:e.style.getPropertyValue('--vu-rms'),peak:e.style.getPropertyValue('--vu-peak'),role:e.getAttribute('role'),disabled:e.getAttribute('aria-disabled'),now:e.getAttribute('aria-valuenow'),text:e.querySelector('.vu-readout')?.textContent};})()`);

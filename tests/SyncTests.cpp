@@ -1,9 +1,11 @@
 #include "core/Engine.h"
+#include "core/TapTempo.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -15,6 +17,53 @@ using A=aion::LoopAction;using S=aion::LoopState;using M=aion::SyncMode;
 void check(bool ok,const char* what){if(!ok){std::cerr<<what<<'\n';std::exit(1);}}
 void wait(aion::LoopBank& bank){for(int i=0;bank.finalizationPending()&&i<10000;++i){watch=true;bank.beginBlock();watch=false;std::this_thread::sleep_for(std::chrono::milliseconds(1));}check(!bank.finalizationPending(),"sync worker completion");}
 void ticks(aion::LoopBank& bank,unsigned count){watch=true;for(unsigned i=0;i<count;++i)bank.tick({0.1f+0.3f*std::sin(i*0.11f),-0.1f+0.2f*std::cos(i*0.073f)});watch=false;}
+void tapTempoTests(){
+ using aion::TapTempo;using aion::TapTempoReason;using aion::TapTempoStatus;
+ TapTempo tempo;
+ auto result=tempo.tap(1000,120);
+ check(result.status==TapTempoStatus::armed&&result.reason==TapTempoReason::first&&result.bpm==120&&result.intervalMs==0,"first tap only arms without changing BPM");
+ result=tempo.tap(1050,120);
+ check(result.status==TapTempoStatus::ignored&&result.reason==TapTempoReason::debounce&&result.bpm==120&&tempo.intervalCount()==0,"sub-80ms tap is debounced without moving the accepted clock");
+ result=tempo.tap(1500,120);
+ check(result.status==TapTempoStatus::applied&&result.reason==TapTempoReason::accepted&&result.bpm==120&&result.intervalMs==500&&tempo.intervalCount()==1,"500ms interval applies 120 BPM from the last accepted tap");
+ tempo.reset();tempo.tap(0,120);
+ result=tempo.tap(80,120);
+ check(result.status==TapTempoStatus::ignored&&result.reason==TapTempoReason::tooFast,"80ms boundary is too fast, never a clamped 300 BPM");
+ result=tempo.tap(199,120);
+ check(result.status==TapTempoStatus::ignored&&result.reason==TapTempoReason::tooFast,"199ms stays outside the 30..300 BPM range");
+ result=tempo.tap(700,120);
+ check(result.status==TapTempoStatus::applied&&result.intervalMs==700&&result.bpm==86,"ignored fast taps leave the previous accepted clock at zero");
+ tempo.reset();tempo.tap(0,120);result=tempo.tap(200,120);
+ check(result.status==TapTempoStatus::applied&&result.bpm==300,"200ms boundary applies 300 BPM");
+ tempo.reset();tempo.tap(0,120);result=tempo.tap(2000,120);
+ check(result.status==TapTempoStatus::applied&&result.bpm==30,"2000ms boundary applies 30 BPM");
+ tempo.reset();tempo.tap(0,120);result=tempo.tap(2001,120);
+ check(result.status==TapTempoStatus::reset&&result.reason==TapTempoReason::tooSlow&&result.bpm==120&&tempo.intervalCount()==0,"2001ms invalid interval resets instead of clamping below 30 BPM");
+ tempo.reset();tempo.tap(0,120);result=tempo.tap(3001,120);
+ check(result.status==TapTempoStatus::reset&&result.reason==TapTempoReason::inactivity&&result.bpm==120,"over-3s inactivity resets stale tap history");
+ result=tempo.tap(3500,120);
+ check(result.status==TapTempoStatus::applied&&result.bpm==120&&result.intervalMs==499,"tap after inactivity starts a fresh sequence");
+ tempo.reset();tempo.tap(0,120);tempo.tap(500,120);result=tempo.tap(1010,120);
+ check(result.status==TapTempoStatus::applied&&result.bpm==119,"jitter uses the median of the recent interval set");
+ result=tempo.tap(1500,120);
+ check(result.bpm==120,"jitter converges to the tapped tempo");
+ result=tempo.tap(3000,120);
+ check(result.bpm>=118&&result.bpm<=120,"a single long outlier cannot dominate the median");
+ for(unsigned n=0;n<12;++n)result=tempo.tap(3500.0+n*500.0,120);
+ check(result.status==TapTempoStatus::applied&&result.bpm==120&&tempo.intervalCount()<=TapTempo::maxIntervals,"interval storage stays bounded and stable");
+ tempo.reset();tempo.tap(0,120);result=tempo.tap(437,120);
+ check(result.status==TapTempoStatus::applied&&result.bpm==137,"applied tempo rounds to the nearest whole BPM");
+ tempo.reset();tempo.tap(1000,120);result=tempo.tap(900,120);
+ check(result.status==TapTempoStatus::reset&&result.reason==TapTempoReason::clock&&result.bpm==120,"backwards monotonic input resets without a tempo guess");
+ result=tempo.tap(1400,120);
+ check(result.status==TapTempoStatus::applied&&result.bpm==120,"recovery tap anchors from the reset clock");
+ tempo.reset();
+ result=tempo.tap(std::numeric_limits<double>::quiet_NaN(),120);
+ check(result.status==TapTempoStatus::ignored&&!tempo.anchoredAt(),"non-finite tap time cannot arm the estimator");
+ result=tempo.tap(0,std::numeric_limits<double>::infinity());
+ check(result.status==TapTempoStatus::ignored&&!tempo.anchoredAt(),"non-finite native BPM cannot arm the estimator");
+ std::cout<<"PASS: native tap-tempo arming/debounce/range/inactivity, outlier-resistant bounded median and no invalid-tempo clamping\n";
+}
 }
 void syncTests(){
  auto storage=std::make_unique<aion::LoopBank>();auto& bank=*storage;
@@ -55,6 +104,7 @@ void syncTests(){
  ready(M::dynamic);bank.apply(A::record,0);ticks(bank,300);bank.configureSync({M::fixed,300,2,3,8,true});bank.apply(A::finish,0);check(bank.view()[0].scheduledFrame==800,"active capture latches its own mode/bar/origin despite new settings");bank.apply(A::stopAll,0);wait(bank);
  check(aion::SyncClock::deadline(2400.0000000000005)==2400&&aion::SyncClock::deadline(2400.001)==2401,"grid deadlines remove only floating integer noise");
  aion::SyncClock clock;clock.reset(8000);clock.configure({M::fixed,120,2,4,4,false},0);const double before=(10000-clock.origin)*clock.settings.bpm;clock.configure({M::fixed,150,2,4,8,false},10000);check(std::abs((10000-clock.origin)*clock.settings.bpm-before)<1e-6,"tempo changes preserve beat phase and reference denominator behavior");
+ tapTempoTests();
  check(allocations.load()==0,"sync scheduling/capture/queue/cancel must not allocate/free on callback");
- std::cout<<"PASS: static arm/cancel/extract/autoplay, dynamic bar/second-tap stop, queued play/stop, panic/reset/OOM/budget, tempo phase, 64/128 and callback allocation contract\n";
+ std::cout<<"PASS: static arm/cancel/extract/autoplay, dynamic bar/second-tap stop, queued play/stop, panic/reset/OOM/budget, tempo phase, native tap-tempo median/range/reset, 64/128 and callback allocation contract\n";
 }

@@ -3,6 +3,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const root=path.resolve(__dirname,'..');
+require('./TapTempoControllerTests.cjs');
 // Retain the failing real-WebView2 delayed-preset case at the ownership layer
 // too: old completions, cancelled queues and clear epochs cannot revive choices.
 {const scope={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),scope);

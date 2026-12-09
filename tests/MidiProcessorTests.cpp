@@ -37,13 +37,51 @@ public:
   ++changes;rescan=details.parameterInfoChanged;dirty=details.nonParameterStateChanged;
  }
 };
+void tapTempoProcessorTests(int block){
+ auto processor=std::make_unique<AionProcessor>();
+ processor->setPlayConfigDetails(2,2,48000,block);
+ processor->prepareToPlay(48000,block);
+ const auto snapshot=[&]{return processor->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+ const auto tap=[&]{return processor->request({juce::JSON::parse(R"({"operation":"tapTempo"})")});};
+ const auto initial=snapshot();
+ const auto initialTempoIntent=initial["arpTempoIntent"].toString().getLargeIntValue();
+ const auto first=tap();
+ check(first.getProperty("ok",false)&&first["status"].toString()=="armed","First native tap arms");
+ check(static_cast<double>(first["bpm"])==static_cast<double>(initial["syncBpm"])&&static_cast<double>(first["syncBpm"])==static_cast<double>(initial["syncBpm"]),"First tap never changes BPM");
+ check(static_cast<int>(first["intervals"])==0,"Armed tap stores no interval");
+ juce::Thread::sleep(450);
+ const auto applied=tap();
+ check(applied["status"].toString()=="applied","Second spaced tap applies native tempo");
+ const auto appliedBpm=static_cast<double>(applied["bpm"]);
+ check(appliedBpm>=70&&appliedBpm<=160,"Applied BPM matches the measured tap interval");
+ const auto parameterBpm=static_cast<double>(processor->parameters.getRawParameterValue("syncBpm")->load());
+ check(static_cast<double>(applied["syncBpm"])==appliedBpm&&parameterBpm==appliedBpm,"Accepted tap routes through the existing BPM parameter");
+ check(static_cast<int>(applied["intervals"])==1,"Accepted interval is retained once");
+ check(applied["arpTempoIntent"].toString().getLargeIntValue()>initialTempoIntent,"Accepted tap follows the existing timing/Arp ordering service");
+ const auto after=snapshot();
+ check(after["lastRequestId"]==initial["lastRequestId"]&&after["tracks"].size()==initial["tracks"].size(),"Tap tempo does not enqueue a loop/transport command");
+ for(int i=0;i<after["tracks"].size();++i)check(after["tracks"][i]["state"].toString()==initial["tracks"][i]["state"].toString(),"Tap tempo leaves every loop state unchanged");
+ check(processor->request({juce::JSON::parse(R"({"operation":"setParameter","id":"syncBpm","value":111})")}).getProperty("ok",false),"Manual BPM edit accepted");
+ const auto afterManual=tap();
+ check(afterManual["status"].toString()=="armed"&&static_cast<double>(afterManual["bpm"])==111,"Manual tempo edit starts a fresh tap sequence");
+ juce::Thread::sleep(450);
+ check(tap()["status"].toString()=="applied","Fresh tap sequence applies after a manual edit");
+ processor->prepareToPlay(48000,block);
+ const auto afterPrepare=tap();
+ check(afterPrepare["status"].toString()=="armed","Reconfigure clears stale tap history");
+ std::cout<<"PASS: native tap-tempo message routing, first-tap arm, applied BPM ownership and manual/reconfigure reset at "<<block<<"\n";
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  const bool cleanupOnly=argc==2&&std::string_view(argv[1])=="--cleanup-only";
  const bool sourcesOnly=argc==2&&std::string_view(argv[1])=="--cleanup-sources-only";
  const bool timersOnly=argc==2&&std::string_view(argv[1])=="--cleanup-timers-only";
  const bool midiOnly=argc==2&&std::string_view(argv[1])=="--midi-only";
- check(argc==1||cleanupOnly||sourcesOnly||timersOnly||midiOnly,"Expected MIDI or cleanup suite mode");
+ const bool tapOnly=argc==2&&std::string_view(argv[1])=="--tap-tempo-only";
+ const bool cliOnly=argc==2&&std::string_view(argv[1])=="--cli-only";
+ check(argc==1||cleanupOnly||sourcesOnly||timersOnly||midiOnly||tapOnly||cliOnly,"Expected MIDI or cleanup suite mode");
+ if(tapOnly){tapTempoProcessorTests(64);tapTempoProcessorTests(128);return 0;}
+ if(cliOnly){meterCleanupTimerTests(audioWatch,audioAllocations,2);return 0;}
  if(cleanupOnly||sourcesOnly||timersOnly){meterCleanupTimerTests(audioWatch,audioAllocations,timersOnly?2:sourcesOnly?1:0);check(audioAllocations.load()==0,"Cleanup callbacks must perform zero new/delete");return 0;}
  for(int block:{64,128}){
   AionProcessor* preparing=nullptr;unsigned prepareReads=0;

@@ -1,4 +1,4 @@
-param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly, [switch] $WaveformRepaintOnly, [switch] $LiveMeterOnly, [switch] $CoreOnly)
+param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly, [switch] $WaveformRepaintOnly, [switch] $LiveMeterOnly, [switch] $TapTempoOnly, [switch] $CoreOnly)
 $ErrorActionPreference = 'Stop'
 if ($CoreOnly -and ($PSBoundParameters.GetEnumerator() | Where-Object { $_.Key -like '*Only' -and $_.Key -ne 'CoreOnly' -and [bool]$_.Value })) { throw 'CoreOnly cannot be combined with a focused Only selector.' }
 if ($SkipMidi -and $MidiOnly) { throw 'SkipMidi cannot be combined with MidiOnly.' }
@@ -20,6 +20,11 @@ foreach ($block in $Blocks) {
         $preview = Start-Process -FilePath $hostPath -ArgumentList "$block" -WindowStyle Hidden -PassThru
         $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $savedArguments
         $env:WEBVIEW2_USER_DATA_FOLDER = $savedProfile
+        if($TapTempoOnly){
+            & node (Join-Path $repo 'tests/MouseWorkflow.cjs') $block --tap-tempo-only
+            if($LASTEXITCODE -ne 0){throw "TAP tempo UI workflow failed at $block samples"}
+            continue
+        }
         if($LiveMeterOnly){
             & node (Join-Path $repo 'tests/MouseWorkflow.cjs') $block --live-meter-only
             if($LASTEXITCODE -ne 0){throw "LIVE/main meter workflow failed at $block samples"}

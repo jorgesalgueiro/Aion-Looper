@@ -9,6 +9,7 @@
 #include "core/ReverbSettingsOwner.h"
 #include "core/AfxRegistryOwner.h"
 #include "core/CallbackAudibleTime.h"
+#include "core/TapTempo.h"
 #include "plugin/Vst3ProgramRouting.h"
 #include "plugin/LoopMeterClearDispatcher.h"
 #include "plugin/ProcessorMessageLifetime.h"
@@ -169,6 +170,11 @@ private:
     std::atomic<float>* autoPlay = nullptr;
     std::atomic<float> *syncMode=nullptr,*syncBpm=nullptr,*syncBars=nullptr,*syncNum=nullptr,*syncDen=nullptr,*countIn=nullptr,*countInAudio=nullptr;
     std::atomic<float> *metroEnabled=nullptr,*metroVolume=nullptr;
+    // Message-owner monotonic tap timing. Guarded by midiSettingsMutex and reset
+    // by manual BPM edits, prepare/reconfigure and state restore. Never touched by
+    // processBlock or the audio callback.
+    aion::TapTempo tapTempo;
+    void applySyncBpmLocked(double value); // Caller holds midiSettingsMutex.
     std::array<aion::WaveformEvent,aion::LoopBank::trackCount> waveformCache{}; // Message thread only.
     aion::LiveInputEvent latestLiveInput{};
     aion::EngineView latest{}; // Message-thread cached, coherent audio snapshot.

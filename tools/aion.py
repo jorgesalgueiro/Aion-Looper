@@ -131,6 +131,7 @@ def main(argv=None):
     commands.add_parser('status')
     parameter = commands.add_parser('parameter')
     parameter.add_argument('id'); parameter.add_argument('value', type=strict_json)
+    commands.add_parser('tap', help='Tap native tempo: one tap per invocation; the running app timestamps it')
     loop = commands.add_parser('loop')
     loop.add_argument('action'); loop.add_argument('track', type=track, nargs='?', default=0)
     loop.add_argument('value', type=strict_json, nargs='?', default=0)
@@ -236,6 +237,9 @@ def main(argv=None):
         request = {'operation': 'snapshot'}
     elif args.command == 'parameter':
         request = {'operation': 'setParameter', 'id': args.id, 'value': args.value}
+    elif args.command == 'tap':
+        # No client timestamp: the native message owner timestamps every tap.
+        request = {'operation': 'tapTempo'}
     elif args.command in ('loop', 'export'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):

@@ -228,6 +228,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
     {std::lock_guard guard(midiSettingsMutex);
      // Stopped lifecycle only. Keep native reset and accepted FX intent atomic
      // to the message Timer, including a device-thread prepare with no editor.
+     tapTempo.reset();
      for(unsigned n=0;n<8&&engine.popView(latest);++n){}
      (void)serviceEffectsRestore(); // Retire unread joint facts before changing generation; preparedGeneration=0 prevents new submission.
      // Latch an admitted full preset against the audio fact it actually reached
@@ -506,6 +507,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         }
         {
             std::lock_guard guard(midiSettingsMutex);next.learnToken=midiSettings.learnToken+1;
+            tapTempo.reset(); // A host state load replaces the tempo authority too.
             const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);
             const bool zigZMidiWasEnabled=engine.zigZMidiEnabled();engine.enableZigZMidi(false);
             const bool grizMidiWasEnabled=engine.grizMidiEnabled();engine.enableGrizMidi(false);
@@ -554,6 +556,17 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         // to refresh their cached parameter values after committing, outside our lock.
         updateHostDisplay(juce::AudioProcessorListener::ChangeDetails{}.withParameterInfoChanged(true));
     }
+}
+void AionProcessor::applySyncBpmLocked(double value) {
+    // Caller holds midiSettingsMutex. This is the existing validated BPM setter:
+    // APVTS gesture/ordering first, then the shared Arp tempo service.
+    if(!std::isfinite(value)||value<10.0||value>999.0)return;
+    auto* parameter=parameters.getParameter("syncBpm");
+    jassert(parameter!=nullptr);
+    parameter->beginChangeGesture();
+    parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(value)));
+    parameter->endChangeGesture();
+    observeArpTempo(true);serviceArpTempo(true);
 }
 juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
@@ -913,13 +926,39 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         const double maximum=id=="syncBpm"?999:(id=="syncBars"?64:(id=="syncNum"||id=="syncDen"?32:(id=="masterGain"||id=="syncMode"||id=="metronomeVolume"?2:1)));
         const double minimum=id=="syncBpm"?10:(id=="syncBars"||id=="syncNum"||id=="syncDen"?1:0);
         if(!std::isfinite(number)||number<minimum||number>maximum||(boolean&&number!=0&&number!=1)||(integral&&number!=std::floor(number)))return fail("Parameter outside range");
-        auto* parameter = parameters.getParameter(id);
-        parameter->beginChangeGesture(); parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(number))); parameter->endChangeGesture();
-        if(id=="syncBpm"||id=="syncMode"||id=="syncBars"||id=="syncNum"||id=="syncDen"||id=="countInVisual"||id=="countInAudio"||id=="autoPlayAfterRecord"){
-            std::lock_guard guard(midiSettingsMutex);observeArpTempo(true);serviceArpTempo(true);
+        if(id=="syncBpm"){
+            // An explicit GUI/CLI tempo edit owns a new tap sequence. The accepted
+            // tap tempo itself uses the same setter without clearing its own set.
+            std::lock_guard guard(midiSettingsMutex);
+            tapTempo.reset();
+            applySyncBpmLocked(number);
             result->setProperty("arpTempoIntent",juce::String(arpTempoIntent));
+        }else{
+            auto* parameter = parameters.getParameter(id);
+            parameter->beginChangeGesture(); parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(number))); parameter->endChangeGesture();
+            if(id=="syncMode"||id=="syncBars"||id=="syncNum"||id=="syncDen"||id=="countInVisual"||id=="countInAudio"||id=="autoPlayAfterRecord"){
+                std::lock_guard guard(midiSettingsMutex);observeArpTempo(true);serviceArpTempo(true);
+                result->setProperty("arpTempoIntent",juce::String(arpTempoIntent));
+            }
         }
         result->setProperty("ok", true);
+    } else if (operation == "tapTempo") {
+        // The running app's native message owner stamps each tap with its own
+        // monotonic clock. GUI/CLI requests carry no browser time, and an accepted
+        // tempo travels through the exact same validated BPM setter above.
+        const auto now=juce::Time::getMillisecondCounterHiRes();
+        std::lock_guard guard(midiSettingsMutex);
+        const auto tap=tapTempo.tap(now,static_cast<double>(syncBpm->load()));
+        if(tap.status==aion::TapTempoStatus::applied)applySyncBpmLocked(tap.bpm);
+        const auto nativeBpm=static_cast<double>(syncBpm->load());
+        result->setProperty("ok",true);
+        result->setProperty("status",aion::tapTempoStatusName(tap.status));
+        result->setProperty("reason",aion::tapTempoReasonName(tap.reason));
+        result->setProperty("bpm",nativeBpm);
+        result->setProperty("syncBpm",nativeBpm);
+        result->setProperty("intervalMs",tap.intervalMs);
+        result->setProperty("intervals",static_cast<int>(tapTempo.intervalCount()));
+        result->setProperty("arpTempoIntent",juce::String(arpTempoIntent));
     } else if (operation == "releaseStutter") {
         const auto id=request.getProperty("track",{}),generation=request.getProperty("generation",{});
         if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid stutter track");
