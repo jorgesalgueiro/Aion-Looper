@@ -882,6 +882,18 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
     std::min(0.9,static_cast<double>(oracle.fx.reverb.values[static_cast<unsigned>(mix)])+0.5);
    check(aion::validReverbSettings(reference.fx.reverb),
     "reverb sensitivity reference remains valid");
+  }else if(negativeStage==5){
+   // Metadata-only or partially applied drive adoption must not pass: the
+   // reference leaves the factory's active overdrive bypassed.
+   const auto kind=static_cast<unsigned>(aion::DriveKind::overdrive);
+   check(oracle.fx.drives[kind].enabled,"overdrive sensitivity control requires an enabled overdrive");
+   reference.fx.drives[kind].enabled=false;
+  }else if(negativeStage==6){
+   // Wrong active-stage order: move the enabled overdrive ahead of the
+   // compressor and EQ. This is a distinct, canonical chain from the reference.
+   reference.fx.chain=aion::normalizedSignalChain("OCQATFDBVKZG");
+   check(reference.fx.chain.text()=="OCQATFDBVKZG",
+    "overdrive-order sensitivity control is a distinct, valid chain order");
   }else if(negativeDelay){
    check(oracle.fx.delay.enabled,"delay sensitivity control requires an enabled Delay");
    const auto time=indexOf(aion::delayControls,"time");
@@ -2310,6 +2322,43 @@ int main(int argc,char** argv){
   std::cout<<"PASS focused Drums (Punch) "<<block<<" samples at "<<fixture.rate
    <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
    <<" (wrong chain/distortion/compressor/reverb)\n";
+  return 0;
+ }
+ if(only=="bass-solid"){
+  // Focused D2b10 slice: the unchanged Bass (Solid) factory full preset through
+  // GUI/CLI targets 0/19, plus the same direct PCM predicate rejecting wrong
+  // active-chain order, bypassed Overdrive, wrong compressor and wrong EQ.
+  const auto bass=recipeIndexByName("Bass (Solid)");
+  check(bass>=0,"Bass (Solid) factory recipe exists");
+  const auto& record=aion::fullPresetAt(static_cast<std::size_t>(bass));
+  check(std::string(record.chain)=="CQATFODBVKZG","Bass (Solid) chain is CQATFODBVKZG");
+  Oracle probe;
+  check(buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe),
+   "Bass (Solid) independent oracle is available: "+probe.error);
+  const auto overdrive=static_cast<unsigned>(aion::DriveKind::overdrive);
+  const auto distortion=static_cast<unsigned>(aion::DriveKind::distortion);
+  const auto fuzz=static_cast<unsigned>(aion::DriveKind::fuzz);
+  check(probe.fx.eq.enabled&&probe.fx.compressor.enabled
+   &&probe.fx.drives[overdrive].enabled,"Bass enables the expected C/Q/A/O stages");
+  check(!probe.fx.delay.enabled&&!probe.fx.reverb.enabled
+   &&!probe.fx.drives[distortion].enabled&&!probe.fx.drives[fuzz].enabled,
+   "Bass leaves Delay/Reverb/Distortion/Fuzz inactive");
+  check(probe.fx.chain.text()=="CQATFODBVKZG","Bass oracle keeps the unchanged active-stage order");
+  check(probe.fx.compressor.values[0]==-16.0f&&probe.fx.compressor.values[1]==8.0f,
+   "Bass compressor threshold/ratio match the unchanged record");
+  check(probe.fx.drives[overdrive].values[0]==18.0
+   &&probe.fx.drives[overdrive].values[2]==2500.0
+   &&probe.fx.drives[overdrive].values[4]==0.35,
+   "Bass overdrive drive/tone/mix match the unchanged record");
+  for(const unsigned track:{0u,19u}){
+   runCase(block,static_cast<unsigned>(bass),track,true);
+   directCase(block,static_cast<unsigned>(bass),track,false);
+  }
+  for(const int stage:{6,5,3,0})
+   directCase(block,static_cast<unsigned>(bass),0,false,true,false,false,stage);
+  std::cout<<"PASS focused Bass (Solid) "<<block<<" samples at "<<fixture.rate
+   <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
+   <<" (wrong overdrive order/bypassed overdrive/compressor/EQ)\n";
   return 0;
  }
  if(only=="audit-collected-nonfinite"){

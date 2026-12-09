@@ -5732,3 +5732,158 @@ both final saved captures satisfy the new guard, and JS syntax passes. Evidence:
 passing native/regression results are reused; no broad suite repeated. Dedicated
 live-CLI Drums switching, listening/devices/Linux rerun and other prior unrun
 coverage remain explicitly unverified. Next: focused existing Bass (Solid) slice.
+
+## D2b10: focused Bass (Solid) preset slice - 9 December 2026
+
+Implementer handoff. Source checkpoint: HEAD `4dde402` plus this task's working
+tree (tests/docs only). No product DSP, APVTS/schema, preset, GUI/CLI command,
+MIDI, wrapper or package change. The Codex supervisor owns review/commit.
+
+### Factory record and native availability
+
+The unchanged `.reference/Ascii-Looper/Modules/effects.js` record is
+`"Bass (Solid)"`, chain `CQATFODBVKZG`; EQ, compressor and overdrive are active;
+Delay, Reverb, Distortion, Fuzz, Dusk, Machine, Arp, ZigZ, Griz and Harmony are
+inactive. Compressor threshold `-16`, ratio `8`, knee `10`, attack `0.015`,
+release `0.18`, gain `3.5`, mix `1`; EQ `lcFreq 35`, `lsFreq 80`, `lsGain 4`,
+`p1Freq 250`, `p1Gain -3`, `p2Freq 1500`, `p2Gain 2`, `hsFreq 5000`, `hsGain 0`;
+Overdrive drive `18`, tone `2500`, volume `0.9`, mix `0.35`. The native focused
+oracle reads the unchanged embedded rawJson; the connected test reads the
+unchanged original file. Neither copies the product candidate/snapshot.
+
+### Focused selectors
+
+- Native: `aion_full_preset_audio_tests <64|128> bass-solid 48000` runs the
+  connected manual-adoption oracle and public full-preset path for targets 0 and
+  19, then four direct PCM negatives through the same `1e-6` direct predicate:
+  wrong overdrive order `OCQATFDBVKZG`, bypassed overdrive, compressor threshold
+  `-40`, and EQ high-shelf `+6 dB`.
+- Connected: `tools/TestFullPresetConnectedAudio.ps1 -Blocks 64,128 -Selector
+  bass-solid` records a real synthetic stereo clip, clones the exact clip to
+  track 19, manual track 2, negative track 4 and non-target track 3, builds the
+  independent manual reference from the unchanged record, adopts Bass (Solid)
+  through real GUI track 0 and external `tools/aion.py fullpreset apply` track
+  19, rejects four wrong-state manual variants through the same quality
+  predicate, and runs live GUI Clean -> Bass (Solid) -> Clean on track 0. The
+  full Voice/Dub/Rock/Glue matrix is not run by this selector.
+- The focused runner is shared by `drums-punch`/`bass-solid`; both selectors keep
+  their own assertions and evidence prefixes. The Drums selector was rerun at
+  64/128 after this refactor.
+
+### Verified (Windows, this checkpoint)
+
+- Build: `.toolchain/vs2022/.../cmake.exe --build build/windows --config Release
+  --target aion_full_preset_audio_tests --parallel 2` -> exit 0
+  (`.d2b10-build-native.log`).
+- Native 64/48000 PASS: targets 0/19 connected manual adoption and direct PCM
+  `maxError=0`; four direct negative maxima `0.467785`, `0.775206`, `0.160514`,
+  `0.344914`; log `.d2b10-native-bass-64-48k.log`.
+- Native 128/48000 PASS: targets 0/19 and direct PCM `maxError=0`; four direct
+  negative maxima `0.421103`, `0.953114`, `0.22051`, `0.417895`; log
+  `.d2b10-native-bass-128-48k.log`.
+- Connected 64 PASS (`d2b10-bass-solid-64-1796793853570.f32/.json`, log
+  `.d2b10-connected-bass-64-final.log`): GUI request `41`, CLI request `46`,
+  chain `CQATFODBVKZG`; GUI/CLI/manual diagnostic maxima
+  `0.000731766/0.000731766/0`, all within the retained `0.01` maximum/`0.005`
+  early/`0.002` early-RMS/`1.25` late-level bounds; dry-versus-Bass `0.883519`;
+  negatives wrong overdrive order/bypassed overdrive/incorrect compressor/wrong
+  EQ `0.302652/0.497843/0.297360/0.423999`, all rejected by the same predicate.
+- Connected 128 PASS (`d2b10-bass-solid-128-1796793958790.f32/.json`, log
+  `.d2b10-connected-bass-128-final.log`): GUI/CLI/manual maxima
+  `0.000466466/0.000466466/0`; dry `0.883097`; negatives
+  `0.302050/0.497721/0.297360/0.423999`, all rejected.
+- Live Clean<->Bass, 64: max adjacent delta `0.0921883` (settled wet reference
+  `0.0921883`), pre `0.00989203`, transition maximum `0.0921567` within
+  `0.138282`, commit delta `3.1941e-5` within `0.0791363`, Clean commit delta
+  `5.141e-5` within `0.0921883`, peak `0.786863`, settled Bass peak/dry
+  `0.786858/0.883519`, final Clean dry `0`; completed incoming compressor
+  receipt `24000/24000` request `101`, through-receipt max delta `0.0892597`.
+- Live Clean<->Bass, 128: max adjacent delta `0.0921847` (settled wet reference
+  `0.0922061`), pre `0.00989776`, transition maximum `0.0921531` within
+  `0.138309`, commit delta `1.0509e-5` within `0.0791820`, Clean commit delta
+  `2.6524e-5` within `0.0922061`, peak `0.786816`, settled Bass peak/dry
+  `0.786816/0.883517`, final Clean dry `0`; completed receipt `24000/24000`
+  request `101`, through-receipt max delta `0.0885468`.
+- Source/phase/WAV/history/non-target: source and CLI clone exact stored stereo
+  PCM, waveform identity and Undo count unchanged; the large live capture stays
+  inside one clip pass. Cloned non-target track 3 keeps its exact stored PCM,
+  waveform identity, Undo count, length, clean chain and every effect-enable
+  state across both GUI/CLI adoptions.
+- Directly affected regressions: native `64 drums-punch 48000` PASS with the
+  unchanged negative maxima `0.598465/1.02151/0.253179/0.535118`
+  (`.d2b10-native-drums-64-regression.log`). Connected `drums-punch` was rerun
+  after the shared-runner and continuity-predicate changes: 64 PASS
+  (`d2b9-drums-punch-64-1796794079379.f32/.json`,
+  `.d2b10-connected-drums-64-final2.log`) and 128 PASS
+  (`d2b9-drums-punch-128-1796794199917.f32/.json`,
+  `.d2b10-connected-drums-128-final2.log`), including all four same-predicate
+  negatives, completed compressor receipts, exact dry returns and unchanged
+  source/CLI PCM/history.
+
+### Replacement live-continuity acceptance
+
+The first connected Bass 64 run failed only `discontinuityRelative`
+(`.d2b10-connected-bass-64-failed-continuity.log`; diagnostic rerun
+`.d2b10-connected-bass-64-run2.log`, retained PCM
+`build/d2b10-bass-solid-64-live-failure-1796793058582.f32/.json`). Its maximum
+adjacent delta `0.0921883` occurred at sample `123871`, 67999 frames after the
+preset commit and inside the settled wet window; the samples around it were
+`0.097394 -> 0.189582 -> 0.278558`, a continuous overdriven waveform slope, not
+a step. The commit samples were continuous (`0.043197 -> 0.043178`, delta
+`1.88e-5`). The old global `preMaxDelta * 8 = 0.0791363` bound compared the
+settled overdriven slope to the clean pre-slope and is not a valid
+discontinuity detector for this preset.
+
+The replacement keeps the absolute `0.25` bound and the original
+`preMaxDelta * 8` bound at the actual preset commit boundary, and adds a
+transition bound `max(0.05, settled wet slope * 1.5)` and a Clean-commit bound
+`max(0.05, settled wet slope)`. It accepts the smooth Bass edit and rejects
+every injected step in `build/d2b10-live-predicate-check.cjs`
+(log `.d2b10-live-predicate-sensitivity-final.log`): +0.3 commit step, +0.2
+mid-transition step, +0.25 Clean-boundary step and +0.3 settled click are all
+rejected. This is a scoped test-predicate replacement, not a product DSP or
+absolute-bound change; the full-matrix live bounds are untouched and no failed
+attempt was relabelled.
+
+### Reused evidence
+
+Unchanged D2b8.2/2a/3/4 Windows/Linux chain, compressor, full-preset
+processor/CLI/audio and in-flight evidence remains source-matched for its stated
+scope. No product code changed in D2b10, so those suites were not repeated. The
+native Bass tests and the focused connected Bass/Drums selectors are the new
+evidence.
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
+release/packaging remain unperformed. Software tests cannot certify musical
+quality. The only connected preset paths are GUI track 0 and external CLI track
+19; track 3 is a cloned non-target, not an independent live source. Separate
+effect-state histories can differ numerically; the 64/128 diagnostics above are
+within the retained bounds and are not treated as product defects.
+
+### Retained failed evidence
+
+The native first Bass 64 attempt failed the overdrive value check because the
+test read the unused overdrive shape slot instead of tone/mix; fixed to indices
+2/4 and retained as `build/d2b10-native-bass-64-failed-overdrive-index.log`. The
+failed live-continuity logs and PCM above are retained. The earlier Drums parity
+run with the old predicate (`.d2b10-connected-drums-64-parity.log`) is retained
+as history; the final Drums runs use the replacement predicate.
+
+
+### Codex independent D2b10 acceptance and predicate review - 9 December 2026
+
+Accepted documented Bass stopped-GUI/CLI/native and live-GUI scope. Independently
+scanned eight saved stereo branches and verified receipt/terminal/member identity,
+headroom/continuity and four rejected negatives per block. Reviewed the retained
+false failure: .092 settled driven-wave slope versus .079 clean-source limit;
+commit samples remain continuous. Accepted windowed calibration from independent
+stopped wet branches, preserving the global .25 bound and commit guards. Fixed
+the pre-window range and added the missing settled-wet guard. The exact normal
+failure predicate accepts four unchanged Bass/Drums captures and rejects sixteen
+injected clicks with all steps below .25 and all samples under headroom.
+Evidence: `build/agent-automation/runs/audit-90ec426eafef4a4d999e80aaab7a64fc/`.
+JS syntax passes; valid native/Bass/Drums refactor results are reused without a
+broad rerun. Historical failures stay intact. Dedicated live-CLI Bass/Drums and
+listening/devices/Linux rerun remain unverified. Next: existing Guitar (Acoustic).

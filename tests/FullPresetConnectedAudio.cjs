@@ -258,7 +258,9 @@ function manualRecipe(record) {
     await click('#native-stop-all');
     await untilSnapshot(s => s.tracks[0].state === 'stopped', 'first clip stopped');
     const focusedDrums = selector === 'drums-punch';
-    const skipOptionalSources = selector === 'in-flight-override' || focusedDrums;
+    const focusedBass = selector === 'bass-solid';
+    const focusedPreset = focusedDrums || focusedBass;
+    const skipOptionalSources = selector === 'in-flight-override' || focusedPreset;
     const takeW = skipOptionalSources ? null : await record(1, 4.4);
     await click('#native-stop-all');
     // The focused selectors need a real CLI target before the optional pulse
@@ -363,10 +365,15 @@ function manualRecipe(record) {
         stage('loop1 rebuilt from the clone with exact PCM');
     }
     const skipReferenceClones = selector === 'in-flight-override';
-    const skipUnusedReferenceClones = skipReferenceClones || focusedDrums;
+    const skipUnusedReferenceClones = skipReferenceClones || focusedPreset;
     const clip2 = skipReferenceClones ? clip0 : await cloneTrack(2, 'manual track');
     const clip3 = skipUnusedReferenceClones ? clip0 : await cloneTrack(3, 'manual dub track');
-    const clip4 = skipReferenceClones ? clip0 : await cloneTrack(4, focusedDrums ? 'drums negative track' : 'dub negative track');
+    const clip4 = skipReferenceClones ? clip0 : await cloneTrack(4, focusedPreset
+        ? (focusedBass ? 'bass negative track' : 'drums negative track') : 'dub negative track');
+    // The focused Bass slice uses one additional cloned track that is never a
+    // target or manual/negative branch, so non-target PCM/settings/history can be
+    // checked exactly after both preset adoptions.
+    const focusNonTarget = focusedBass ? { track: 3, clip: await cloneTrack(3, 'bass non-target track') } : null;
     const clip6 = skipUnusedReferenceClones ? clip0 : await cloneTrack(6, 'manual rock track');
     const clip7 = skipUnusedReferenceClones ? clip0 : await cloneTrack(7, 'rock negative track');
     const clip8 = skipUnusedReferenceClones ? clip0 : await cloneTrack(8, 'manual glue track');
@@ -1197,29 +1204,83 @@ function manualRecipe(record) {
         await untilSnapshot(s => s.audioReady, label + ': state restored');
         await settlePresetTarget(track, label + ': restored settings settled');
     };
-    // ================= D2b9 focused Drums (Punch) slice =================
+    // ================= D2b9/D2b10 focused factory preset slice =================
     // One existing factory record through the real GUI track 0 and external
     // tools/aion.py CLI track 19, an independent manual reconstruction from the
     // unchanged record, four wrong-state negatives through the SAME quality
-    // predicate, and a live Clean <-> Punch switch. This selector never runs the
-    // full Voice/Dub/Rock/Glue matrix below.
-    if (focusedDrums) {
-        const drumsRecord = originalPreset('Drums (Punch)');
-        assert.equal(drumsRecord.chain, 'CTQAFODBVKZG', 'unchanged Drums (Punch) chain');
-        for (const key of ['eq', 'compressor', 'reverb', 'distortion'])
-            assert.equal(drumsRecord.active[key], true, 'Drums activates ' + key);
-        for (const key of ['dusk', 'delay', 'fuzz', 'overdrive', 'machineReverb', 'arpDelay', 'zigZ', 'griz', 'harmony'])
-            assert.equal(drumsRecord.active[key], false, 'Drums leaves ' + key + ' inactive');
-        const drumsRecipe = manualRecipe(drumsRecord);
-        assert.deepEqual(drumsRecipe.distortion,
-            { amount: 8, shape: 0.5, tone: 6000, volume: 0.8, mix: 0.15 }, 'Drums distortion controls');
-        assert.equal(drumsRecipe.compressor.threshold, -20, 'Drums compressor threshold');
-        assert.equal(drumsRecipe.compressor.ratio, 6, 'Drums compressor ratio');
-        assert.equal(drumsRecipe.reverb.mix, 0.12, 'Drums reverb mix');
+    // predicate, and a live Clean <-> preset switch. A focused selector never
+    // runs the full Voice/Dub/Rock/Glue matrix below.
+    const focusedPresetConfigs = {
+        'drums-punch': {
+            name: 'Drums (Punch)',
+            chain: 'CTQAFODBVKZG',
+            title: 'D2b9 focused Drums (Punch)',
+            evidencePrefix: 'd2b9-drums-punch',
+            active: ['eq', 'compressor', 'reverb', 'distortion'],
+            inactive: ['dusk', 'delay', 'fuzz', 'overdrive', 'machineReverb', 'arpDelay', 'zigZ', 'griz', 'harmony'],
+            checkRecipe: recipe => {
+                assert.deepEqual(recipe.distortion,
+                    { amount: 8, shape: 0.5, tone: 6000, volume: 0.8, mix: 0.15 }, 'Drums distortion controls');
+                assert.equal(recipe.compressor.threshold, -20, 'Drums compressor threshold');
+                assert.equal(recipe.compressor.ratio, 6, 'Drums compressor ratio');
+                assert.equal(recipe.reverb.mix, 0.12, 'Drums reverb mix');
+            },
+            negatives: [
+                ['wrong chain', values => { values.chain = 'TCQAFODBVKZG'; }],
+                ['bypassed distortion', values => { values.distortion = null; values.disableDistortion = true; }],
+                ['incorrect compressor', values => { values.compressor.threshold = -40; }],
+                ['wrong reverb mix', values => { values.reverb.mix = 0.6; }],
+            ],
+            liveReverb: true,
+            liveLabel: 'Punch',
+            evidenceRecord: recipe => ({ distortion: recipe.distortion, compressor: recipe.compressor,
+                reverb: recipe.reverb }),
+            summary: recipe => `T amount/tone/mix ${recipe.distortion.amount}/` +
+                `${recipe.distortion.tone}/${recipe.distortion.mix}`,
+        },
+        'bass-solid': {
+            name: 'Bass (Solid)',
+            chain: 'CQATFODBVKZG',
+            title: 'D2b10 focused Bass (Solid)',
+            evidencePrefix: 'd2b10-bass-solid',
+            active: ['eq', 'compressor', 'overdrive'],
+            inactive: ['dusk', 'delay', 'distortion', 'fuzz', 'reverb', 'machineReverb', 'arpDelay', 'zigZ',
+                'griz', 'harmony'],
+            checkRecipe: recipe => {
+                assert.deepEqual(recipe.overdrive,
+                    { drive: 18, tone: 2500, volume: 0.9, mix: 0.35 }, 'Bass overdrive controls');
+                assert.equal(recipe.compressor.threshold, -16, 'Bass compressor threshold');
+                assert.equal(recipe.compressor.ratio, 8, 'Bass compressor ratio');
+                assert.equal(recipe.eq.lsGain, 4, 'Bass low-shelf gain');
+                assert.equal(recipe.eq.p1Gain, -3, 'Bass p1 gain');
+            },
+            negatives: [
+                ['wrong overdrive order', values => { values.chain = 'OCQATFDBVKZG'; }],
+                ['bypassed overdrive', values => { values.overdrive = null; }],
+                ['incorrect compressor', values => { values.compressor.threshold = -40; }],
+                ['wrong EQ', values => { values.eq.p1Gain = 3; }],
+            ],
+            liveReverb: false,
+            liveLabel: 'Bass',
+            evidenceRecord: recipe => ({ eq: recipe.eq, compressor: recipe.compressor,
+                overdrive: recipe.overdrive }),
+            summary: recipe => `O drive/tone/mix ${recipe.overdrive.drive}/` +
+                `${recipe.overdrive.tone}/${recipe.overdrive.mix}`,
+        },
+    };
+    const runFocusedPresetSlice = async (config, nonTarget) => {
+        const record = originalPreset(config.name);
+        assert.equal(record.chain, config.chain, 'unchanged ' + config.name + ' chain');
+        for (const key of config.active)
+            assert.equal(record.active[key], true, config.name + ' activates ' + key);
+        for (const key of config.inactive)
+            assert.equal(record.active[key], false, config.name + ' leaves ' + key + ' inactive');
+        const recipe = manualRecipe(record);
+        config.checkRecipe(recipe);
 
-        const punchBounds = { maximum: 0.01, earlyMaximum: 0.005, earlyRms: 0.002,
+        const qualityBounds = { maximum: 0.01, earlyMaximum: 0.005, earlyRms: 0.002,
             lateLevelRatio: 1.25, minPeak: 0.02, headroomPeak: 0.985 };
-        const punchStats = (label, a, b, clip, earlyFrames = 12000) => {
+        const qualityStats = (label, a, b, clip, earlyFrames = 12000) => {
             const start = Math.max(a.sourceAtStart, b.sourceAtStart);
             const end = Math.min(a.sourceAtStart + a.left.length, b.sourceAtStart + b.left.length, clip.length);
             assert(end - start > 48000, label + ': at least one second of source-aligned overlap');
@@ -1256,22 +1317,22 @@ function manualRecipe(record) {
                 `lateLevelRatio=${lateLevelRatio} peak=${peak}`);
             return stats;
         };
-        const punchFailures = stats => {
+        const qualityFailures = stats => {
             const failures = [];
             if (!stats.finite) failures.push('non-finite PCM on a compared side');
-            if (!(stats.peak > punchBounds.minPeak)) failures.push('silent rendered output');
-            if (!(stats.peak < punchBounds.headroomPeak)) failures.push('headroom ' + stats.peak);
-            if (!(stats.maximum <= punchBounds.maximum)) failures.push('gross divergence ' + stats.maximum);
-            if (!(stats.earlyMaximum <= punchBounds.earlyMaximum)) failures.push('early divergence ' + stats.earlyMaximum);
-            if (!(stats.earlyRms <= punchBounds.earlyRms)) failures.push('early RMS ' + stats.earlyRms);
-            if (!(stats.lateLevelRatio <= punchBounds.lateLevelRatio)) failures.push('late level ratio ' + stats.lateLevelRatio);
+            if (!(stats.peak > qualityBounds.minPeak)) failures.push('silent rendered output');
+            if (!(stats.peak < qualityBounds.headroomPeak)) failures.push('headroom ' + stats.peak);
+            if (!(stats.maximum <= qualityBounds.maximum)) failures.push('gross divergence ' + stats.maximum);
+            if (!(stats.earlyMaximum <= qualityBounds.earlyMaximum)) failures.push('early divergence ' + stats.earlyMaximum);
+            if (!(stats.earlyRms <= qualityBounds.earlyRms)) failures.push('early RMS ' + stats.earlyRms);
+            if (!(stats.lateLevelRatio <= qualityBounds.lateLevelRatio)) failures.push('late level ratio ' + stats.lateLevelRatio);
             return failures;
         };
-        const requirePunch = (label, stats) => {
-            const failures = punchFailures(stats);
+        const requireQuality = (label, stats) => {
+            const failures = qualityFailures(stats);
             assert.deepEqual(failures, [], label + ': ' + JSON.stringify(failures));
         };
-        const punchDifference = (label, a, b, clip) => {
+        const qualityDifference = (label, a, b, clip) => {
             const start = Math.max(a.sourceAtStart, b.sourceAtStart);
             const end = Math.min(a.sourceAtStart + a.left.length, b.sourceAtStart + b.left.length, clip.length);
             assert(end - start > 48000, label + ': enough compared frames');
@@ -1285,14 +1346,14 @@ function manualRecipe(record) {
             stage(label + ' max=' + maximum);
             return maximum;
         };
-        const punchClean = (track, label) => {
+        const assertClean = (trackState, label) => {
             for (const key of ['equalizer', 'compressor', 'delay', 'reverb', 'dusk', 'zigZ', 'griz', 'arp'])
-                assert.equal(track[key].enabled, false, label + ': ' + key + ' bypassed');
+                assert.equal(trackState[key].enabled, false, label + ': ' + key + ' bypassed');
             for (const effect of ['distortion', 'overdrive', 'fuzz'])
-                assert.equal(track.drives[effect].enabled, false, label + ': ' + effect + ' bypassed');
-            assert.equal(track.signalChain, 'QCATFODBVKZG', label + ': clean chain');
+                assert.equal(trackState.drives[effect].enabled, false, label + ': ' + effect + ' bypassed');
+            assert.equal(trackState.signalChain, 'QCATFODBVKZG', label + ': clean chain');
         };
-        const drumsMetric = capture => {
+        const renderMetric = capture => {
             let peak = 0, finite = true, rail = 0;
             for (let n = 0; n < capture.left.length; ++n) {
                 if (!Number.isFinite(capture.left[n]) || !Number.isFinite(capture.right[n])) finite = false;
@@ -1302,7 +1363,19 @@ function manualRecipe(record) {
             }
             return { peak, finite, rail };
         };
-        const applyDrumsStopped = async (track, name, mode, label) => {
+        // Natural adjacent-sample slope of the fully settled preset waveform. The
+        // clean pre-window slope is not a valid reference for a high-drive preset:
+        // its steady-state harmonics legitimately contain steeper one-sample steps
+        // than the dry source. The transition bound below is relative to this wet
+        // reference while the unchanged absolute bound still rejects a real step.
+        const adjacentMaximum = capture => {
+            let maximum = 0;
+            for (let n = 1; n < capture.left.length; ++n)
+                maximum = Math.max(maximum, Math.abs(capture.left[n] - capture.left[n - 1]),
+                    Math.abs(capture.right[n] - capture.right[n - 1]));
+            return maximum;
+        };
+        const applyStopped = async (track, name, mode, label) => {
             await click('#native-stop-all');
             await untilSnapshot(s => s.tracks[track].state === 'stopped' && !s.fullPresetPending,
                 label + ': stopped and no preset pending', 20000);
@@ -1338,160 +1411,170 @@ function manualRecipe(record) {
             return { terminal, request: terminal.fullPresetTerminal.request };
         };
 
-        // Independent manual Drums reference, built from the unchanged record and
+        // Independent manual reference, built from the unchanged record and
         // installed through public per-effect requests, then state-restored once
         // before any measured adoption (as the full preset gates do).
-        await applyManual(2, drumsRecipe);
-        const manualDrumsState = await snapshot();
-        assertRecipeSettings(manualDrumsState.tracks[2], drumsRecipe, 'manual Drums settings');
-        assert.equal(manualDrumsState.tracks[2].signalChain, drumsRecord.chain, 'manual Drums chain');
-        await roundTripState(2, 'manual Drums reference state');
-        const restoredManualDrums = await snapshot();
-        assertRecipeSettings(restoredManualDrums.tracks[2], drumsRecipe, 'restored manual Drums settings');
-        assert.equal(restoredManualDrums.tracks[2].length, clip2.length, 'manual Drums keeps the cloned length');
-        const manualDrums = await playAndCapture(2, 'manual Drums wet', clip0, 2.5, false, 0.5);
+        await applyManual(2, recipe);
+        const manualState = await snapshot();
+        assertRecipeSettings(manualState.tracks[2], recipe, 'manual ' + config.name + ' settings');
+        assert.equal(manualState.tracks[2].signalChain, record.chain, 'manual ' + config.name + ' chain');
+        await roundTripState(2, 'manual ' + config.name + ' reference state');
+        const restoredManual = await snapshot();
+        assertRecipeSettings(restoredManual.tracks[2], recipe, 'restored manual ' + config.name + ' settings');
+        assert.equal(restoredManual.tracks[2].length, clip2.length, 'manual ' + config.name + ' keeps the cloned length');
+        // Baseline after the one global reference-state load, before any measured
+        // preset adoption, so only the GUI/CLI target changes can affect it.
+        const nonTargetBefore = nonTarget ? (await snapshot()).tracks[nonTarget.track] : null;
+        const manualWet = await playAndCapture(2, 'manual ' + config.name + ' wet', clip0, 2.5, false, 0.5);
 
         await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[19].state === 'stopped',
-            'Drums targets stopped before GUI adoption');
+            config.name + ' targets stopped before GUI adoption');
         const guiBeforeState = await snapshot();
         const guiNameBefore = guiBeforeState.tracks[0].name;
         const guiWaveBefore = guiBeforeState.tracks[0].waveformId;
         const guiUndoBefore = guiBeforeState.tracks[0].undoCount;
-        const guiClipBefore = await fetchClip(0, 'Drums source before');
-        const gui = await applyDrumsStopped(0, 'Drums (Punch)', 'gui', 'GUI Drums (Punch)');
-        assertRecipeSettings(gui.terminal.tracks[0], drumsRecipe, 'GUI Drums settings');
-        assert.equal(gui.terminal.tracks[0].signalChain, 'CTQAFODBVKZG', 'GUI Drums chain order');
-        assert.equal(gui.terminal.tracks[0].drives.distortion.enabled, true, 'GUI Drums distortion active');
-        assert.equal(gui.terminal.tracks[0].name, guiNameBefore || 'Drums (Punch)',
-            'GUI Drums preserves an existing name and names an empty target');
-        assert.equal(gui.terminal.tracks[0].waveformId, guiWaveBefore, 'GUI Drums preserves the source identity');
-        assert.equal(gui.terminal.tracks[0].undoCount, guiUndoBefore, 'GUI Drums preserves Undo history');
-        assert.equal(gui.terminal.sampleRate, sampleRate, 'GUI Drums render rate');
-        assert.equal(gui.terminal.syncBpm, 97.5, 'GUI Drums BPM pin');
-        await settlePresetTarget(0, 'GUI Drums settled');
-        const guiWet = await playAndCapture(0, 'GUI Drums wet', clip0, 2.5, false, 0.5);
+        const guiClipBefore = await fetchClip(0, config.name + ' source before');
+        const gui = await applyStopped(0, config.name, 'gui', 'GUI ' + config.name);
+        assertRecipeSettings(gui.terminal.tracks[0], recipe, 'GUI ' + config.name + ' settings');
+        assert.equal(gui.terminal.tracks[0].signalChain, config.chain, 'GUI ' + config.name + ' chain order');
+        assert.equal(gui.terminal.tracks[0].reverb.enabled, config.liveReverb, 'GUI ' + config.name + ' Reverb state');
+        for (const effect of ['distortion', 'overdrive'])
+            assert.equal(gui.terminal.tracks[0].drives[effect].enabled, config.active.includes(effect),
+                'GUI ' + config.name + ' ' + effect + ' state');
+        assert.equal(gui.terminal.tracks[0].name, guiNameBefore || config.name,
+            'GUI ' + config.name + ' preserves an existing name and names an empty target');
+        assert.equal(gui.terminal.tracks[0].waveformId, guiWaveBefore, 'GUI ' + config.name + ' preserves the source identity');
+        assert.equal(gui.terminal.tracks[0].undoCount, guiUndoBefore, 'GUI ' + config.name + ' preserves Undo history');
+        assert.equal(gui.terminal.sampleRate, sampleRate, 'GUI ' + config.name + ' render rate');
+        assert.equal(gui.terminal.syncBpm, 97.5, 'GUI ' + config.name + ' BPM pin');
+        await settlePresetTarget(0, 'GUI ' + config.name + ' settled');
+        const guiWet = await playAndCapture(0, 'GUI ' + config.name + ' wet', clip0, 2.5, false, 0.5);
 
         const cliNameBefore = (await snapshot()).tracks[19].name;
-        const cliDrums = await applyDrumsStopped(19, 'Drums (Punch)', 'cli', 'CLI Drums (Punch)');
-        assertRecipeSettings(cliDrums.terminal.tracks[19], drumsRecipe, 'CLI Drums settings');
-        assert.equal(cliDrums.terminal.tracks[19].name, cliNameBefore || 'Drums (Punch)',
-            'CLI Drums preserves an existing name and names an empty target');
-        assert.equal(cliDrums.terminal.tracks[19].signalChain, 'CTQAFODBVKZG', 'CLI Drums chain order');
+        const cliTarget = await applyStopped(19, config.name, 'cli', 'CLI ' + config.name);
+        assertRecipeSettings(cliTarget.terminal.tracks[19], recipe, 'CLI ' + config.name + ' settings');
+        assert.equal(cliTarget.terminal.tracks[19].name, cliNameBefore || config.name,
+            'CLI ' + config.name + ' preserves an existing name and names an empty target');
+        assert.equal(cliTarget.terminal.tracks[19].signalChain, config.chain, 'CLI ' + config.name + ' chain order');
         const cliGet = cli('fullpreset', '20', 'get');
-        assert.equal(cliGet.fullPreset.outcome.request, cliDrums.request, 'CLI get names this request');
+        assert.equal(cliGet.fullPreset.outcome.request, cliTarget.request, 'CLI get names this request');
         assert.equal(cliGet.fullPreset.outcome.target, 19, 'CLI get target 19');
         assert.equal(cliGet.fullPreset.outcome.status, 'ready', 'CLI get ready');
         assert.equal(cliGet.fullPreset.outcome.audioReady, true, 'CLI get audio ready');
         assert.equal(cliGet.fullPreset.outcome.settingsMatch, true, 'CLI get settings match');
-        assert.equal(cliGet.settings.signalChain, drumsRecord.chain, 'CLI get chain');
-        assert.equal(cliDrums.terminal.tracks[0].waveformId, guiWaveBefore, 'CLI Drums leaves the GUI source identity');
-        assert.equal(cliDrums.terminal.tracks[19].length, gui.terminal.tracks[0].length, 'CLI Drums clone length');
-        await settlePresetTarget(19, 'CLI Drums settled');
-        const cliWet = await playAndCapture(19, 'CLI Drums wet', clip0, 2.5, false, 0.5);
+        assert.equal(cliGet.settings.signalChain, record.chain, 'CLI get chain');
+        assert.equal(cliTarget.terminal.tracks[0].waveformId, guiWaveBefore, 'CLI ' + config.name + ' leaves the GUI source identity');
+        assert.equal(cliTarget.terminal.tracks[19].length, gui.terminal.tracks[0].length, 'CLI ' + config.name + ' clone length');
+        await settlePresetTarget(19, 'CLI ' + config.name + ' settled');
+        const cliWet = await playAndCapture(19, 'CLI ' + config.name + ' wet', clip0, 2.5, false, 0.5);
 
-        const guiMetric = drumsMetric(guiWet), cliMetric = drumsMetric(cliWet), manualMetric = drumsMetric(manualDrums);
+        const guiMetric = renderMetric(guiWet), cliMetric = renderMetric(cliWet), manualMetric = renderMetric(manualWet);
         assert.deepEqual([guiMetric, cliMetric, manualMetric].map(metric => metric.rail), [0, 0, 0],
-            'Drums rendered branches have no full-scale rail');
-        assert(guiMetric.finite && cliMetric.finite && manualMetric.finite, 'Drums rendered branches are finite');
-        const guiCliDrums = punchStats('GUI Drums vs CLI Drums', guiWet, cliWet, clip0);
-        const guiManualDrums = punchStats('GUI Drums vs manual Drums', guiWet, manualDrums, clip0);
-        const cliManualDrums = punchStats('CLI Drums vs manual Drums', cliWet, manualDrums, clip0);
-        requirePunch('GUI Drums vs CLI Drums', guiCliDrums);
-        requirePunch('GUI Drums vs manual Drums', guiManualDrums);
-        requirePunch('CLI Drums vs manual Drums', cliManualDrums);
-        const dryDrumsMaximum = punchDifference('dry vs GUI Drums', dry, guiWet, clip0);
-        assert(dryDrumsMaximum > 0.01, 'Drums is audibly wet versus the exact dry clip');
+            config.name + ' rendered branches have no full-scale rail');
+        assert(guiMetric.finite && cliMetric.finite && manualMetric.finite, config.name + ' rendered branches are finite');
+        const guiCli = qualityStats('GUI ' + config.name + ' vs CLI ' + config.name, guiWet, cliWet, clip0);
+        const guiManual = qualityStats('GUI ' + config.name + ' vs manual ' + config.name, guiWet, manualWet, clip0);
+        const cliManual = qualityStats('CLI ' + config.name + ' vs manual ' + config.name, cliWet, manualWet, clip0);
+        requireQuality('GUI ' + config.name + ' vs CLI ' + config.name, guiCli);
+        requireQuality('GUI ' + config.name + ' vs manual ' + config.name, guiManual);
+        requireQuality('CLI ' + config.name + ' vs manual ' + config.name, cliManual);
+        const dryWetMaximum = qualityDifference('dry vs GUI ' + config.name, dry, guiWet, clip0);
+        assert(dryWetMaximum > 0.01, config.name + ' is audibly wet versus the exact dry clip');
+        const wetSlopeReference = Math.max(adjacentMaximum(guiWet), adjacentMaximum(cliWet),
+            adjacentMaximum(manualWet));
+        stage(config.name + ' settled wet slope reference=' + wetSlopeReference);
 
-        // The same quality predicate must reject wrong chain, bypassed distortion,
-        // wrong compressor and wrong Reverb contribution on the negative track.
-        const drumsVariant = mutate => {
-            const copy = JSON.parse(JSON.stringify(drumsRecipe));
-            mutate(copy);
-            return copy;
-        };
-        const drumNegatives = [
-            ['wrong chain', drumsVariant(values => { values.chain = 'TCQAFODBVKZG'; })],
-            ['bypassed distortion', drumsVariant(values => { values.distortion = null; values.disableDistortion = true; })],
-            ['incorrect compressor', drumsVariant(values => { values.compressor.threshold = -40; })],
-            ['wrong reverb mix', drumsVariant(values => { values.reverb.mix = 0.6; })],
-        ];
-        const drumNegativeResults = [];
-        for (const [label, values] of drumNegatives) {
+        // The same quality predicate must reject every wrong-state variant on the
+        // negative track. Each variant is reconstructed through the same public
+        // manual path; no product preset/DSP state is shared with the reference.
+        const negativeResults = [];
+        for (const [label, mutate] of config.negatives) {
+            const values = JSON.parse(JSON.stringify(recipe));
+            mutate(values);
             await applyManual(4, values);
-            const capture = await playAndCapture(4, 'Drums negative ' + label, clip0, 2.5, false, 0.5);
-            const difference = punchDifference('Drums negative ' + label, manualDrums, capture, clip0);
-            const stats = punchStats('Drums negative ' + label + ' same-gate', manualDrums, capture, clip0);
-            const failures = punchFailures(stats);
+            const capture = await playAndCapture(4, config.name + ' negative ' + label, clip0, 2.5, false, 0.5);
+            const difference = qualityDifference(config.name + ' negative ' + label, manualWet, capture, clip0);
+            const stats = qualityStats(config.name + ' negative ' + label + ' same-gate', manualWet, capture, clip0);
+            const failures = qualityFailures(stats);
             assert(failures.length > 0,
-                'Drums negative ' + label + ' unexpectedly passes the quality predicate');
-            drumNegativeResults.push({ label, difference, failures });
-            stage('Drums negative ' + label + ' rejected by the same quality gate: ' + failures.join('; '));
+                config.name + ' negative ' + label + ' unexpectedly passes the quality predicate');
+            negativeResults.push({ label, difference, failures });
+            stage(config.name + ' negative ' + label + ' rejected by the same quality gate: ' + failures.join('; '));
         }
 
-        // Live Clean <-> Punch on the real GUI track. The capture starts before the
-        // first change and covers the Punch adoption, its settled output, the Clean
+        // Live Clean <-> preset on the real GUI track. The capture starts before the
+        // first change and covers the preset adoption, its settled output, the Clean
         // adoption and the exact dry return at the same source phase.
-        const cleanBase = await applyDrumsStopped(0, 'Init / Clean', 'gui', 'Live Drums Clean base');
-        punchClean(cleanBase.terminal.tracks[0], 'Live Drums Clean base');
+        const cleanBase = await applyStopped(0, 'Init / Clean', 'gui', 'Live ' + config.name + ' Clean base');
+        assertClean(cleanBase.terminal.tracks[0], 'Live ' + config.name + ' Clean base');
         await click('#loop-action-0');
         await untilSnapshot(s => s.tracks[0].state === 'playing' && s.outputPeak > 0.00005,
-            'live Drums playing', 20000);
+            'live ' + config.name + ' playing', 20000);
         const liveOwner = await snapshot();
         const liveReset = raw({ operation: 'loop', action: 'retrigger', track: 0, value: 0,
             generation: liveOwner.generation, expiresAt: Date.now() + 3000 });
-        assert(liveReset.ok, 'live Drums retrigger accepted ' + JSON.stringify(liveReset));
+        assert(liveReset.ok, 'live ' + config.name + ' retrigger accepted ' + JSON.stringify(liveReset));
         await untilSnapshot(s => s.tracks[0].state === 'playing' && s.tracks[0].position < 48000,
-            'live Drums source restarted', 15000);
+            'live ' + config.name + ' source restarted', 15000);
         await wait(250);
         const liveSourceOwner = await snapshot();
-        const liveRequest = await startCapture('live Drums Clean-Punch-Clean');
+        const liveRequest = await startCapture('live ' + config.name + ' Clean-' + config.liveLabel + '-Clean');
         const liveSourceAtStart = ((liveSourceOwner.tracks[0].position +
             (liveRequest.startFrame - liveSourceOwner.frame)) % clip0.length + clip0.length) % clip0.length;
         await wait(750);
-        const punchBeforeRequest = (await snapshot()).fullPresetTerminal?.request ?? 0;
-        await choosePreset(0, 'Drums (Punch)');
-        await untilDom(async () => (await guiPresetStatus(0)) === 'ready', 'live Drums Punch own-ID status');
-        const punchTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
-            s.fullPresetTerminal.request > punchBeforeRequest && s.fullPresetTerminal.target === 0 &&
+        const presetBeforeRequest = (await snapshot()).fullPresetTerminal?.request ?? 0;
+        await choosePreset(0, config.name);
+        await untilDom(async () => (await guiPresetStatus(0)) === 'ready',
+            'live ' + config.name + ' ' + config.liveLabel + ' own-ID status');
+        const presetTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+            s.fullPresetTerminal.request > presetBeforeRequest && s.fullPresetTerminal.target === 0 &&
             s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
-            s.fullPresetTerminal.settingsMatch, 'live Drums Punch terminal', 30000);
-        const punchCommit = (punchTerminal.fullPresetTerminal.callbackSerial - liveRequest.startCallbackSerial) * block;
-        assert.equal(punchTerminal.fullPresetTerminal.generation, liveRequest.generation,
-            'live Drums Punch generation');
-        assertRecipeSettings(punchTerminal.tracks[0], drumsRecipe, 'live Drums Punch settings');
-        const punchMembers = [punchTerminal.tracks[0].eqRequest, punchTerminal.tracks[0].compressorRequest,
-            punchTerminal.tracks[0].driveRequest, punchTerminal.tracks[0].chainRequest,
-            punchTerminal.tracks[0].reverbRequest];
-        // Reverb preparation publishes no scalar request on every live enable; the
-        // four scalar member owners and the settled reverb state are the evidence.
-        assert(punchMembers.slice(0, 4).every(value =>
-            Number(value) === Number(punchTerminal.fullPresetTerminal.request)),
-            'live Drums scalar members own the admitted preset request: ' + JSON.stringify(punchMembers));
-        assert.equal(punchTerminal.tracks[0].reverb.enabled, true, 'live Drums Reverb remains enabled');
+            s.fullPresetTerminal.settingsMatch, 'live ' + config.name + ' ' + config.liveLabel + ' terminal', 30000);
+        const presetCommit = (presetTerminal.fullPresetTerminal.callbackSerial - liveRequest.startCallbackSerial) * block;
+        assert.equal(presetTerminal.fullPresetTerminal.generation, liveRequest.generation,
+            'live ' + config.name + ' ' + config.liveLabel + ' generation');
+        assertRecipeSettings(presetTerminal.tracks[0], recipe, 'live ' + config.name + ' ' + config.liveLabel + ' settings');
+        const presetMembers = [presetTerminal.tracks[0].eqRequest, presetTerminal.tracks[0].compressorRequest,
+            presetTerminal.tracks[0].driveRequest, presetTerminal.tracks[0].chainRequest];
+        assert(presetMembers.every(value =>
+            Number(value) === Number(presetTerminal.fullPresetTerminal.request)),
+            'live ' + config.name + ' scalar members own the admitted preset request: ' + JSON.stringify(presetMembers));
+        assert.equal(presetTerminal.tracks[0].reverb.enabled, config.liveReverb,
+            'live ' + config.name + ' Reverb state');
+        for (const effect of ['distortion', 'overdrive'])
+            assert.equal(presetTerminal.tracks[0].drives[effect].enabled, config.active.includes(effect),
+                'live ' + config.name + ' ' + effect + ' state');
         await wait(1800);
-        const settledPunchState = await snapshot();
-        const punchReceipt = (settledPunchState.tracks[0].compressorTransitions ?? [])[0] ?? null;
-        const punchBeforeClean = settledPunchState.fullPresetTerminal?.request ?? 0;
+        const settledPresetState = await snapshot();
+        const presetReceipt = (settledPresetState.tracks[0].compressorTransitions ?? [])[0] ?? null;
+        const presetBeforeClean = settledPresetState.fullPresetTerminal?.request ?? 0;
         await choosePreset(0, 'Init / Clean');
-        await untilDom(async () => (await guiPresetStatus(0)) === 'ready', 'live Drums Clean own-ID status');
+        await untilDom(async () => (await guiPresetStatus(0)) === 'ready',
+            'live ' + config.name + ' Clean own-ID status');
         const cleanTerminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
-            s.fullPresetTerminal.request > punchBeforeClean && s.fullPresetTerminal.target === 0 &&
+            s.fullPresetTerminal.request > presetBeforeClean && s.fullPresetTerminal.target === 0 &&
             s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
-            s.fullPresetTerminal.settingsMatch, 'live Drums Clean terminal', 30000);
+            s.fullPresetTerminal.settingsMatch, 'live ' + config.name + ' Clean terminal', 30000);
         const cleanCommit = (cleanTerminal.fullPresetTerminal.callbackSerial - liveRequest.startCallbackSerial) * block;
         assert.equal(cleanTerminal.fullPresetTerminal.generation, liveRequest.generation,
-            'live Drums Clean generation');
-        punchClean(cleanTerminal.tracks[0], 'live Drums Clean settings');
+            'live ' + config.name + ' Clean generation');
+        assertClean(cleanTerminal.tracks[0], 'live ' + config.name + ' Clean settings');
         await wait(1800);
-        const liveCapture = await stopCapture('live Drums Clean-Punch-Clean', liveRequest);
+        const liveCapture = await stopCapture('live ' + config.name + ' Clean-' + config.liveLabel + '-Clean', liveRequest);
         await click('#native-stop-all');
-        await untilSnapshot(s => s.tracks[0].state === 'stopped', 'live Drums stopped after capture', 15000);
+        await untilSnapshot(s => s.tracks[0].state === 'stopped', 'live ' + config.name + ' stopped after capture', 15000);
         assert(liveSourceAtStart + liveCapture.meta.frames < clip0.length,
-            'live Drums capture stays inside one clip pass');
+            'live ' + config.name + ' capture stays inside one clip pass');
 
+        const presetSettleStart = presetCommit + Math.round(1.0 * sampleRate);
+        const presetSettleEnd = Math.max(presetSettleStart + 1, cleanCommit - Math.round(0.1 * sampleRate));
+        const cleanSettleStart = cleanCommit + Math.round(1.0 * sampleRate);
+        assert(presetSettleEnd - presetSettleStart > 48000, 'live ' + config.name + ' settled window exists');
+        assert(cleanSettleStart < liveCapture.meta.frames, 'live ' + config.name + ' Clean settled window exists');
         let liveFinite = true, livePeak = 0, liveMaxDelta = 0, liveMaxDeltaIndex = -1;
-        let livePreMaxDelta = 0, liveMaxMuteRun = 0, liveRun = 0;
-        const livePreStart = Math.max(0, punchCommit - Math.round(0.75 * sampleRate));
+        let livePreMaxDelta = 0, liveTransitionMaxDelta = 0, liveSettledMaxDelta = 0;
+        let liveMaxMuteRun = 0, liveRun = 0;
+        const livePreStart = Math.max(0, presetCommit - Math.round(0.75 * sampleRate));
         for (let n = 0; n < liveCapture.meta.frames; ++n) {
             const left = liveCapture.left[n], right = liveCapture.right[n];
             if (!Number.isFinite(left) || !Number.isFinite(right)) liveFinite = false;
@@ -1502,26 +1585,41 @@ function manualRecipe(record) {
             if (n > 0) {
                 const delta = Math.max(Math.abs(left - liveCapture.left[n - 1]),
                     Math.abs(right - liveCapture.right[n - 1]));
-                if (n < livePreStart) livePreMaxDelta = Math.max(livePreMaxDelta, delta);
+                if (n >= livePreStart && n < presetCommit)
+                    livePreMaxDelta = Math.max(livePreMaxDelta, delta);
+                if (n >= presetCommit && n < presetSettleStart)
+                    liveTransitionMaxDelta = Math.max(liveTransitionMaxDelta, delta);
+                if (n >= presetSettleStart && n < presetSettleEnd)
+                    liveSettledMaxDelta = Math.max(liveSettledMaxDelta, delta);
                 if (delta > liveMaxDelta) { liveMaxDelta = delta; liveMaxDeltaIndex = n; }
             }
         }
-        const liveRelativeLimit = Math.max(0.05, livePreMaxDelta * 8);
-        const punchSettleStart = punchCommit + Math.round(1.0 * sampleRate);
-        const punchSettleEnd = Math.max(punchSettleStart + 1, cleanCommit - Math.round(0.1 * sampleRate));
-        assert(punchSettleEnd - punchSettleStart > 48000, 'live Drums Punch settled window exists');
-        let livePunchPeak = 0, livePunchDry = 0, livePunchFinite = true;
-        for (let n = punchSettleStart; n < punchSettleEnd; ++n) {
+        const adjacentAt = index => {
+            if (index < 1 || index >= liveCapture.meta.frames) return Infinity;
+            return Math.max(Math.abs(liveCapture.left[index] - liveCapture.left[index - 1]),
+                Math.abs(liveCapture.right[index] - liveCapture.right[index - 1]));
+        };
+        const liveCommitDelta = adjacentAt(presetCommit);
+        const liveCleanCommitDelta = adjacentAt(cleanCommit);
+        // The unchanged absolute 0.25 bound still rejects a real step. The local
+        // commit check keeps the original pre-slope-relative bound at the actual
+        // edit boundary; the transition check references the settled wet preset
+        // slope, because a high-drive waveform legitimately has much steeper
+        // natural one-sample steps than the dry source. The Clean commit must not
+        // step beyond that same natural wet slope.
+        const liveCommitLimit = Math.max(0.05, livePreMaxDelta * 8);
+        const liveTransitionLimit = Math.max(0.05, wetSlopeReference * 1.5);
+        const liveCleanCommitLimit = Math.max(0.05, wetSlopeReference);
+        let livePresetPeak = 0, livePresetDry = 0, livePresetFinite = true;
+        for (let n = presetSettleStart; n < presetSettleEnd; ++n) {
             const p = (liveSourceAtStart + n) % clip0.length;
             const expected = Math.fround(scale * Math.fround(0.5 * (clip0.left[p] + clip0.right[p])));
-            livePunchPeak = Math.max(livePunchPeak, Math.abs(liveCapture.left[n]), Math.abs(liveCapture.right[n]));
-            livePunchDry = Math.max(livePunchDry, Math.abs(liveCapture.left[n] - expected),
+            livePresetPeak = Math.max(livePresetPeak, Math.abs(liveCapture.left[n]), Math.abs(liveCapture.right[n]));
+            livePresetDry = Math.max(livePresetDry, Math.abs(liveCapture.left[n] - expected),
                 Math.abs(liveCapture.right[n] - expected));
             if (!Number.isFinite(liveCapture.left[n]) || !Number.isFinite(liveCapture.right[n]))
-                livePunchFinite = false;
+                livePresetFinite = false;
         }
-        const cleanSettleStart = cleanCommit + Math.round(1.0 * sampleRate);
-        assert(cleanSettleStart < liveCapture.meta.frames, 'live Drums Clean settled window exists');
         let liveCleanDry = 0, liveCleanPeak = 0;
         for (let n = cleanSettleStart; n < liveCapture.meta.frames; ++n) {
             const p = (liveSourceAtStart + n) % clip0.length;
@@ -1531,60 +1629,122 @@ function manualRecipe(record) {
             liveCleanPeak = Math.max(liveCleanPeak, Math.abs(liveCapture.left[n]), Math.abs(liveCapture.right[n]));
         }
         let receiptThroughMaxDelta = null;
-        if (punchReceipt && Number(punchReceipt.request) === Number(punchTerminal.fullPresetTerminal.request) &&
-            Number(punchReceipt.direction) === 1 && Number(punchReceipt.nominalTotal) > 0) {
-            assert(punchReceipt.active === false && punchReceipt.completed === true &&
-                Number(punchReceipt.remaining) === 0,
-                'live Drums compressor handoff completed: ' + JSON.stringify(punchReceipt));
-            assert.equal(Math.round(Number(punchReceipt.endFrame) - Number(punchReceipt.startFrame)),
-                Math.round(Number(punchReceipt.nominalTotal)), 'live Drums receipt covers its nominal length');
-            const receiptStartLocal = Math.round(Number(punchReceipt.startFrame) - liveCapture.meta.startFrame);
-            assert(Math.abs(receiptStartLocal - punchCommit) <= Math.round(0.05 * sampleRate),
-                'live Drums receipt starts at the admitted commit: ' + JSON.stringify({ receiptStartLocal, punchCommit }));
-            const receiptEnd = Math.min(liveCapture.meta.frames - 1,
-                Math.max(1, Math.round(Number(punchReceipt.endFrame) - liveCapture.meta.startFrame)));
-            receiptThroughMaxDelta = 0;
-            for (let n = Math.max(1, punchCommit); n <= receiptEnd; ++n)
-                receiptThroughMaxDelta = Math.max(receiptThroughMaxDelta,
-                    Math.abs(liveCapture.left[n] - liveCapture.left[n - 1]),
-                    Math.abs(liveCapture.right[n] - liveCapture.right[n - 1]));
-            assert(receiptThroughMaxDelta <= 0.25,
-                'live Drums discontinuity through the handoff endpoint: ' + receiptThroughMaxDelta);
-        }
+        assert(presetReceipt && Number(presetReceipt.request) === Number(presetTerminal.fullPresetTerminal.request) &&
+            Number(presetReceipt.direction) === 1 && Number(presetReceipt.nominalTotal) > 0,
+            'live ' + config.name + ' has this admission\'s incoming compressor receipt: ' + JSON.stringify(presetReceipt));
+        assert(presetReceipt.active === false && presetReceipt.completed === true &&
+            Number(presetReceipt.remaining) === 0,
+            'live ' + config.name + ' compressor handoff completed: ' + JSON.stringify(presetReceipt));
+        assert.equal(Math.round(Number(presetReceipt.endFrame) - Number(presetReceipt.startFrame)),
+            Math.round(Number(presetReceipt.nominalTotal)),
+            'live ' + config.name + ' receipt covers its nominal length');
+        const receiptStartLocal = Math.round(Number(presetReceipt.startFrame) - liveCapture.meta.startFrame);
+        assert(Math.abs(receiptStartLocal - presetCommit) <= Math.round(0.05 * sampleRate),
+            'live ' + config.name + ' receipt starts at the admitted commit: ' +
+            JSON.stringify({ receiptStartLocal, presetCommit }));
+        const receiptEnd = Math.min(liveCapture.meta.frames - 1,
+            Math.max(1, Math.round(Number(presetReceipt.endFrame) - liveCapture.meta.startFrame)));
+        receiptThroughMaxDelta = 0;
+        for (let n = Math.max(1, presetCommit); n <= receiptEnd; ++n)
+            receiptThroughMaxDelta = Math.max(receiptThroughMaxDelta,
+                Math.abs(liveCapture.left[n] - liveCapture.left[n - 1]),
+                Math.abs(liveCapture.right[n] - liveCapture.right[n - 1]));
+        assert(receiptThroughMaxDelta <= 0.25,
+            'live ' + config.name + ' discontinuity through the handoff endpoint: ' + receiptThroughMaxDelta);
         const liveFailures = [];
-        if (!liveFinite || !livePunchFinite) liveFailures.push('nonfinite');
+        if (!liveFinite || !livePresetFinite) liveFailures.push('nonfinite');
         if (livePeak > 1.0) liveFailures.push('headroom');
         if (livePeak < 0.02) liveFailures.push('silent');
         if (liveMaxMuteRun > 240) liveFailures.push('muteGap');
         if (liveMaxDelta > 0.25) liveFailures.push('discontinuity');
-        if (liveMaxDelta > liveRelativeLimit) liveFailures.push('discontinuityRelative');
-        if (!(livePunchPeak > 0.02)) liveFailures.push('punchSilent');
-        if (!(livePunchDry > 0.01)) liveFailures.push('punchEffectsInaudible');
+        if (liveCommitDelta > liveCommitLimit) liveFailures.push('commitStep ' + liveCommitDelta);
+        if (liveTransitionMaxDelta > liveTransitionLimit)
+            liveFailures.push('transitionDiscontinuity ' + liveTransitionMaxDelta);
+        if (liveSettledMaxDelta > liveTransitionLimit)
+            liveFailures.push('settledDiscontinuity ' + liveSettledMaxDelta);
+        if (liveCleanCommitDelta > liveCleanCommitLimit)
+            liveFailures.push('cleanCommitStep ' + liveCleanCommitDelta);
+        if (!(livePresetPeak > 0.02)) liveFailures.push('presetSilent');
+        if (!(livePresetDry > 0.01)) liveFailures.push('presetEffectsInaudible');
         if (liveCleanDry > 1e-6) liveFailures.push('cleanNotDry');
         if (liveCleanPeak < 0.02) liveFailures.push('cleanSilent');
+        stage(`live ${config.name} metrics maxDelta=${liveMaxDelta}@${liveMaxDeltaIndex} ` +
+            `preMaxDelta=${livePreMaxDelta} transitionMaxDelta=${liveTransitionMaxDelta} ` +
+            `settledMaxDelta=${liveSettledMaxDelta} commitDelta=${liveCommitDelta} ` +
+            `cleanCommitDelta=${liveCleanCommitDelta} commitLimit=${liveCommitLimit} ` +
+            `transitionLimit=${liveTransitionLimit} cleanCommitLimit=${liveCleanCommitLimit} ` +
+            `wetSlopeReference=${wetSlopeReference} peak=${livePeak} ` +
+            `presetPeak=${livePresetPeak} presetDry=${livePresetDry} cleanDry=${liveCleanDry} ` +
+            `cleanPeak=${liveCleanPeak} presetCommit=${presetCommit} cleanCommit=${cleanCommit} ` +
+            `frames=${liveCapture.meta.frames}`);
+        if (liveMaxDeltaIndex > 2 && liveMaxDeltaIndex + 2 < liveCapture.meta.frames) {
+            const i = liveMaxDeltaIndex;
+            stage(`live ${config.name} max-delta samples ` + JSON.stringify({
+                previous: [liveCapture.left[i - 1], liveCapture.right[i - 1]],
+                current: [liveCapture.left[i], liveCapture.right[i]],
+                next: [liveCapture.left[i + 1], liveCapture.right[i + 1]],
+            }));
+        }
+        if (liveFailures.length) {
+            // Retain the actual failed PCM and metrics instead of only the log.
+            const failureName = `${config.evidencePrefix}-${block}-live-failure-${Date.now()}`;
+            const bytes = Buffer.alloc(liveCapture.left.length * 8);
+            for (let n = 0; n < liveCapture.left.length; ++n) {
+                bytes.writeFloatLE(liveCapture.left[n], n * 8);
+                bytes.writeFloatLE(liveCapture.right[n], n * 8 + 4);
+            }
+            fs.writeFileSync(path.join(repo, 'build', failureName + '.f32'), bytes);
+            fs.writeFileSync(path.join(repo, 'build', failureName + '.json'), JSON.stringify({
+                label: config.title, block, sampleRate, failures: liveFailures,
+                metrics: { liveMaxDelta, liveMaxDeltaIndex, livePreMaxDelta, liveTransitionMaxDelta,
+                    liveSettledMaxDelta, liveCommitDelta, liveCleanCommitDelta, liveCommitLimit,
+                    liveTransitionLimit, liveCleanCommitLimit, wetSlopeReference, livePeak,
+                    livePresetPeak, livePresetDry, liveCleanDry, liveCleanPeak, presetCommit, cleanCommit,
+                    frames: liveCapture.meta.frames },
+                startFrame: liveCapture.meta.startFrame, sourceAtStart: liveSourceAtStart,
+            }, null, 2));
+            stage(`retained live failure evidence ${failureName}.f32/.json`);
+        }
         assert.deepEqual(liveFailures, [],
-            'live Drums Clean<->Punch failures ' + JSON.stringify(liveFailures));
+            'live ' + config.name + ' Clean<->' + config.liveLabel + ' failures ' + JSON.stringify(liveFailures));
 
-        // Source/phase/WAV/history and unrelated ownership stay unchanged.
-        const afterDrums = await snapshot();
-        assert.equal(afterDrums.tracks[0].waveformId, guiWaveBefore, 'Drums source waveform preserved');
-        assert.equal(afterDrums.tracks[0].undoCount, guiUndoBefore, 'Drums source Undo preserved');
-        const sourceAfter = await fetchClip(0, 'Drums source after');
-        assert.equal(sourceAfter.waveformId, guiClipBefore.waveformId, 'Drums source clip identity preserved');
+        // Source/phase/WAV/history and the non-target track stay unchanged.
+        const after = await snapshot();
+        assert.equal(after.tracks[0].waveformId, guiWaveBefore, config.name + ' source waveform preserved');
+        assert.equal(after.tracks[0].undoCount, guiUndoBefore, config.name + ' source Undo preserved');
+        const sourceAfter = await fetchClip(0, config.name + ' source after');
+        assert.equal(sourceAfter.waveformId, guiClipBefore.waveformId, config.name + ' source clip identity preserved');
         assert(sameBytes(sourceAfter.left, guiClipBefore.left) && sameBytes(sourceAfter.right, guiClipBefore.right),
-            'Drums source exact stored PCM preserved');
-        const cliAfter = await fetchClip(19, 'Drums CLI after');
-        assert.equal(cliAfter.length, clip19.length, 'CLI Drums clip length preserved');
+            config.name + ' source exact stored PCM preserved');
+        const cliAfter = await fetchClip(19, config.name + ' CLI after');
+        assert.equal(cliAfter.length, clip19.length, 'CLI ' + config.name + ' clip length preserved');
         assert(sameBytes(cliAfter.left, clip19.left) && sameBytes(cliAfter.right, clip19.right),
-            'CLI Drums exact stored PCM preserved');
-        if (!skipOptionalSources) {
-            const witnessAfter = await fetchClip(1, 'Drums witness after');
-            assert.equal(witnessAfter.waveformId, witnessClip.waveformId, 'Drums witness identity preserved');
-            assert(sameBytes(witnessAfter.left, witnessClip.left) && sameBytes(witnessAfter.right, witnessClip.right),
-                'Drums witness exact stored PCM preserved');
+            'CLI ' + config.name + ' exact stored PCM preserved');
+        if (nonTarget) {
+            const currentNonTarget = after.tracks[nonTarget.track];
+            assert.equal(currentNonTarget.waveformId, nonTargetBefore.waveformId,
+                config.name + ' non-target identity preserved');
+            assert.equal(currentNonTarget.undoCount, nonTargetBefore.undoCount,
+                config.name + ' non-target Undo preserved');
+            assert.equal(currentNonTarget.length, nonTargetBefore.length,
+                config.name + ' non-target length preserved');
+            assert.equal(currentNonTarget.signalChain, nonTargetBefore.signalChain,
+                config.name + ' non-target chain preserved');
+            for (const key of ['equalizer', 'compressor', 'delay', 'reverb', 'dusk', 'zigZ', 'griz', 'arp'])
+                assert.equal(currentNonTarget[key].enabled, nonTargetBefore[key].enabled,
+                    config.name + ' non-target ' + key + ' state preserved');
+            for (const effect of ['distortion', 'overdrive', 'fuzz'])
+                assert.equal(currentNonTarget.drives[effect].enabled, nonTargetBefore.drives[effect].enabled,
+                    config.name + ' non-target ' + effect + ' state preserved');
+            const nonTargetAfter = await fetchClip(nonTarget.track, config.name + ' non-target after');
+            assert.equal(nonTargetAfter.length, nonTarget.clip.length,
+                config.name + ' non-target clip length preserved');
+            assert(sameBytes(nonTargetAfter.left, nonTarget.clip.left) &&
+                sameBytes(nonTargetAfter.right, nonTarget.clip.right),
+                config.name + ' non-target exact stored PCM preserved');
         }
 
-        const evidenceName = `d2b9-drums-punch-${block}-${Date.now()}`;
+        const evidenceName = `${config.evidencePrefix}-${block}-${Date.now()}`;
         const writeBranch = (name, capture) => {
             const bytes = Buffer.alloc(capture.left.length * 8);
             for (let n = 0; n < capture.left.length; ++n) {
@@ -1597,41 +1757,47 @@ function manualRecipe(record) {
         const branches = {
             gui: writeBranch(evidenceName + '-gui', guiWet),
             cli: writeBranch(evidenceName + '-cli', cliWet),
-            manual: writeBranch(evidenceName + '-manual', manualDrums),
+            manual: writeBranch(evidenceName + '-manual', manualWet),
             live: writeBranch(evidenceName + '-live', liveCapture),
         };
         const payload = {
-            label: 'D2b9 focused Drums (Punch)', block, sampleRate,
-            record: { name: drumsRecord.name, chain: drumsRecord.chain, active: drumsRecord.active,
-                distortion: drumsRecipe.distortion, compressor: drumsRecipe.compressor, reverb: drumsRecipe.reverb },
+            label: config.title, block, sampleRate,
+            record: { name: record.name, chain: record.chain, active: record.active,
+                ...config.evidenceRecord(recipe) },
             requests: {
                 gui: { request: gui.request, target: 0, terminal: gui.terminal.fullPresetTerminal },
-                cli: { request: cliDrums.request, target: 19, terminal: cliDrums.terminal.fullPresetTerminal, get: cliGet },
+                cli: { request: cliTarget.request, target: 19, terminal: cliTarget.terminal.fullPresetTerminal, get: cliGet },
             },
-            comparisons: { guiCli: guiCliDrums, guiManual: guiManualDrums, cliManual: cliManualDrums,
-                dry: { maximum: dryDrumsMaximum } },
-            negatives: drumNegativeResults,
-            live: { sourceAtStart: liveSourceAtStart, punchCommit, cleanCommit,
+            comparisons: { guiCli, guiManual, cliManual, dry: { maximum: dryWetMaximum } },
+            negatives: negativeResults,
+            live: { sourceAtStart: liveSourceAtStart, presetCommit, cleanCommit,
                 request: { serial: liveRequest.serial, startFrame: liveRequest.startFrame,
                     startCallbackSerial: liveRequest.startCallbackSerial, generation: liveRequest.generation },
-                memberRequests: punchMembers, receipt: punchReceipt, receiptThroughMaxDelta,
+                memberRequests: presetMembers, receipt: presetReceipt, receiptThroughMaxDelta,
                 metrics: { finite: liveFinite, peak: livePeak, maxDelta: liveMaxDelta, maxDeltaIndex: liveMaxDeltaIndex,
-                    preMaxDelta: livePreMaxDelta, relativeLimit: liveRelativeLimit, maxMuteRun: liveMaxMuteRun,
-                    punchPeak: livePunchPeak, punchDry: livePunchDry, cleanDry: liveCleanDry,
+                    preMaxDelta: livePreMaxDelta, transitionMaxDelta: liveTransitionMaxDelta,
+                    settledMaxDelta: liveSettledMaxDelta, commitDelta: liveCommitDelta,
+                    cleanCommitDelta: liveCleanCommitDelta, commitLimit: liveCommitLimit,
+                    transitionLimit: liveTransitionLimit, cleanCommitLimit: liveCleanCommitLimit,
+                    wetSlopeReference, maxMuteRun: liveMaxMuteRun,
+                    presetPeak: livePresetPeak, presetDry: livePresetDry, cleanDry: liveCleanDry,
                     cleanPeak: liveCleanPeak, frames: liveCapture.meta.frames },
                 failures: liveFailures },
+            nonTarget: nonTarget ? { track: nonTarget.track, preserved: true } : null,
             artifacts: branches, listening: 'not performed',
         };
         fs.writeFileSync(path.join(repo, 'build', evidenceName + '.json'), JSON.stringify(payload, null, 2));
         assert.deepEqual(pageErrors, [], 'no page exceptions');
-        console.log(`PASS D2b9 focused Drums (Punch) ${block}: GUI request ${gui.request}, CLI request ${cliDrums.request}, ` +
-            `chain ${drumsRecord.chain}, T amount/tone/mix ${drumsRecipe.distortion.amount}/` +
-            `${drumsRecipe.distortion.tone}/${drumsRecipe.distortion.mix}, ` +
+        console.log(`PASS ${config.title} ${block}: GUI request ${gui.request}, CLI request ${cliTarget.request}, ` +
+            `chain ${record.chain}, ${config.summary(recipe)}, ` +
             `GUI/CLI/manual peaks ${guiMetric.peak}/${cliMetric.peak}/${manualMetric.peak}, ` +
-            `diagnostic maxima GUI/CLI ${guiCliDrums.maximum}, GUI/manual ${guiManualDrums.maximum}, ` +
-            `CLI/manual ${cliManualDrums.maximum}; negatives ${drumNegativeResults.map(item => item.label).join('/')} ` +
-            `rejected; live Clean<->Punch maxDelta ${liveMaxDelta} peak ${livePeak} cleanDry ${liveCleanDry}; ` +
-            `evidence ${evidenceName}.f32/.json; listening not performed.`);
+            `diagnostic maxima GUI/CLI ${guiCli.maximum}, GUI/manual ${guiManual.maximum}, ` +
+            `CLI/manual ${cliManual.maximum}; negatives ${negativeResults.map(item => item.label).join('/')} ` +
+            `rejected; live Clean<->${config.liveLabel} maxDelta ${liveMaxDelta} peak ${livePeak} ` +
+            `cleanDry ${liveCleanDry}; evidence ${evidenceName}.f32/.json; listening not performed.`);
+    };
+    if (focusedPreset) {
+        await runFocusedPresetSlice(focusedPresetConfigs[selector], focusNonTarget);
         return;
     }
 
