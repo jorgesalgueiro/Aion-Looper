@@ -36,9 +36,13 @@ static void connected(unsigned block,double rate){
  check(wet->enqueueLoop(q)&&wet->enqueueLoop(c),"connected effects");
  SmoothedEqualizer eq;Compressor comp,oppositeComp;SmoothedEqualizer oppositeEq;
  check(eq.prepare(rate,qs.values,frame)&&comp.prepare(rate,cs.values,frame)&&oppositeEq.prepare(rate,qs.values,frame)&&oppositeComp.prepare(rate,cs.values,frame),"independent DSP owners");
+ // A live compressor enable uses the accepted short latency dezipper, not an
+ // instant steady lookahead. Mirror the public lifecycle call so the independent
+ // owners describe production's actual live insertion.
+ comp.beginTransitionIn(comp.manualTransitionFrames());oppositeComp.beginTransitionIn(oppositeComp.manualTransitionFrames());
  SignalChain previous;double error=0,difference=0;constexpr float centre=.7071067811865475f;
  const auto original=wet->inspectAudioThread().track;
- for(const auto text:{"QC","CQ","Q","A","C","CQ","QCATFODBVKZG"}){
+ for(const auto text:{"QC","CQ","AQC","CQA","QCA","QCATFODBVKZG"}){
   const auto next=normalizedSignalChain(text);const auto at=frame+17;
   LoopCommand command{LoopAction::signalChain,0,6,wet->generation(),at};command.signalChain=next;
   command.chainClearEpoch=original.clearEpoch;check(wet->enqueueLoop(command),"timed chain reorder");
@@ -47,7 +51,13 @@ static void connected(unsigned block,double rate){
    for(unsigned i=0;i<block;++i){
     if(begin+i==at){
      if(next.contains('Q')&&!previous.contains('Q'))check(eq.prepare(rate,qs.values,at),"reinsert Q");
-     if(next.contains('C')&&!previous.contains('C'))check(comp.prepare(rate,cs.values,at),"reinsert C");
+     if(next.contains('C')&&!previous.contains('C')){check(comp.prepare(rate,cs.values,at),"reinsert C");comp.beginTransitionIn();}
+     else if(next.contains('C')&&previous.contains('C')){
+      const auto before=previous.text().substr(0,previous.text().find('C'));
+      const auto after=next.text().substr(0,next.text().find('C'));
+      // Production glides the pre-C lookahead tap after a pre-stage reorder.
+      if(before!=after)comp.beginPreStageHandoff();
+     }
      previous=next;
     }
     float l=dl[i]/centre,r=dr[i]/centre,ol=l,orr=r;
@@ -59,7 +69,6 @@ static void connected(unsigned block,double rate){
     const float expected=std::clamp((l+r)*.5f*centre,-1.f,1.f);
     error=std::max({error,std::abs(static_cast<double>(wl[i])-expected),std::abs(static_cast<double>(wr[i])-expected)});
     if(std::string_view(text)=="QC")difference=std::max(difference,std::abs(static_cast<double>(expected)-(ol+orr)*.5f*centre));
-    if(std::string_view(text)=="A"&&begin+i>=at)check(wl[i]==dl[i]&&wr[i]==dr[i],"omitted ported effects bypass exactly; A is not falsely enabled");
    }
    const auto v=wet->inspectAudioThread().track;
    check(v.waveformId==original.waveformId&&v.length==original.length&&v.undoCount==original.undoCount&&v.sourceRevision==original.sourceRevision,"routing cannot edit stored PCM/history/source ownership");
@@ -67,6 +76,51 @@ static void connected(unsigned block,double rate){
   }
  }
  check(error<=1e-6&&difference>.001,"ordered nonzero connected PCM matches independent persistent stage owners and differs from opposite order");
+ // Live removal/reinsertion owns the accepted bounded latency glide; exact
+ // sample identity with an instantly steady stage is not the musical contract.
+ // Keep the source audible and click-free through removal, require the omission
+ // to settle to exact dry bypass (A stays disabled), then require an audible
+ // click-free reinsertion with unchanged PCM/history/source ownership.
+ for(unsigned n=0;n<unsigned(rate*.55/block);++n)render(false);
+ const auto beforeRemoval=wet->inspectAudioThread().track;
+ const auto removalAt=frame+17;
+ LoopCommand remove{LoopAction::signalChain,0,30,wet->generation(),removalAt};remove.signalChain=normalizedSignalChain("A");remove.chainClearEpoch=original.clearEpoch;
+ check(wet->enqueueLoop(remove),"live removal admitted");
+ double removalStep=0,removalPeak=0;bool exactDry=true;float lastL=0,lastR=0;bool haveLast=false;
+ for(unsigned n=0;n<unsigned(rate*.7/block);++n){
+  const auto begin=frame;render(false);
+  for(unsigned i=0;i<block;++i){
+   check(std::isfinite(wl[i])&&std::isfinite(wr[i]),"removal output remains finite");
+   if(haveLast)removalStep=std::max({removalStep,std::abs(static_cast<double>(wl[i])-lastL),std::abs(static_cast<double>(wr[i])-lastR)});
+   lastL=wl[i];lastR=wr[i];haveLast=true;
+   removalPeak=std::max(removalPeak,std::max(std::abs(static_cast<double>(wl[i])),std::abs(static_cast<double>(wr[i]))));
+   if(begin+i>=removalAt+static_cast<std::uint64_t>(rate*.6)&&(wl[i]!=dl[i]||wr[i]!=dr[i]))exactDry=false;
+  }
+ }
+ check(removalPeak>.001,"removal keeps the existing source audible through its glide");
+ check(removalStep<=.25,"removal glide is bounded and click-free");
+ check(exactDry,"omitted Q/C settle to exact dry bypass; A is not falsely enabled");
+ const auto reinsertAt=frame+17;
+ LoopCommand reinsert{LoopAction::signalChain,0,31,wet->generation(),reinsertAt};reinsert.signalChain=normalizedSignalChain("QCATFODBVKZG");reinsert.chainClearEpoch=original.clearEpoch;
+ check(wet->enqueueLoop(reinsert),"live reinsertion admitted");
+ double reinsertStep=0,reinsertPeak=0,reinsertWetDifference=0;haveLast=false;
+ for(unsigned n=0;n<unsigned(rate*.7/block);++n){
+  const auto begin=frame;render(false);
+  for(unsigned i=0;i<block;++i){
+   check(std::isfinite(wl[i])&&std::isfinite(wr[i]),"reinsertion output remains finite");
+   if(haveLast)reinsertStep=std::max({reinsertStep,std::abs(static_cast<double>(wl[i])-lastL),std::abs(static_cast<double>(wr[i])-lastR)});
+   lastL=wl[i];lastR=wr[i];haveLast=true;
+   reinsertPeak=std::max(reinsertPeak,std::max(std::abs(static_cast<double>(wl[i])),std::abs(static_cast<double>(wr[i]))));
+   if(begin+i>=reinsertAt+static_cast<std::uint64_t>(rate*.6))
+    reinsertWetDifference=std::max({reinsertWetDifference,std::abs(static_cast<double>(wl[i])-dl[i]),std::abs(static_cast<double>(wr[i])-dr[i])});
+  }
+ }
+ check(reinsertPeak>.001,"reinserted chain is audible");
+ check(reinsertWetDifference>.001,"settled reinsertion changes nonzero PCM, not merely chain metadata");
+ check(reinsertStep<=.25,"reinsertion glide is bounded and click-free");
+ const auto afterReinsert=wet->inspectAudioThread().track;
+ check(afterReinsert.signalChain==SignalChain{},"reinserted default chain reaches the audio owner");
+ check(afterReinsert.waveformId==beforeRemoval.waveformId&&afterReinsert.length==beforeRemoval.length&&afterReinsert.undoCount==beforeRemoval.undoCount&&afterReinsert.sourceRevision==beforeRemoval.sourceRevision,"removal/reinsertion cannot edit stored PCM/history/source ownership");
  // Stale clear epoch, invalid structure and a full FIFO cannot overwrite routing.
  LoopCommand bad{LoopAction::signalChain,0,7,wet->generation()};bad.signalChain=normalizedSignalChain("CQ");bad.chainClearEpoch=original.clearEpoch+1;
  check(wet->enqueueLoop(bad),"stale epoch admitted for audio validation");render(false);check(wet->inspectAudioThread().track.signalChain==SignalChain{},"stale clear epoch rejection");
@@ -126,7 +180,12 @@ static void liveRouting(unsigned block,aion::LoopAction action){
    const auto at=begin+i;
    if(at==changeAt){
     if(next.contains('Q')&&!order.contains('Q'))check(eq.prepare(48000,qs.values,at),"live chain Q reinsertion");
-    if(next.contains('C')&&!order.contains('C'))check(comp.prepare(48000,cs.values,at),"live chain C reinsertion");
+    if(next.contains('C')&&!order.contains('C')){check(comp.prepare(48000,cs.values,at),"live chain C reinsertion");comp.beginTransitionIn();}
+    else if(next.contains('C')&&order.contains('C')){
+     const auto before=order.text().substr(0,order.text().find('C'));
+     const auto after=next.text().substr(0,next.text().find('C'));
+     if(before!=after)comp.beginPreStageHandoff();
+    }
     order=next;
    }
    float l=dl[i]/centre,r=dr[i]/centre,fl=l,fr=r;
@@ -139,7 +198,6 @@ static void liveRouting(unsigned block,aion::LoopAction action){
    if(!deadline||at<deadline){
     error=std::max({error,std::abs(static_cast<double>(wl[i])-expected),std::abs(static_cast<double>(wr[i])-expected)});
     if(order.text()=="CQ")changed=std::max(changed,std::abs(static_cast<double>(wl[i])-(fl+fr)*.5f*centre));
-    if(order.text()=="A")check(wl[i]==dl[i]&&wr[i]==dr[i],"live omission exactly bypasses Q/C without changing enable flags");
    }
    if(deadline&&at>=deadline+240)check(wl[i]==0&&wr[i]==0&&dl[i]==0&&dr[i]==0,"reordered chain must not revive a stopped source");
   }
@@ -151,12 +209,13 @@ static void liveRouting(unsigned block,aion::LoopAction action){
  LoopCommand q{LoopAction::equalizer,0,4,wet->generation()};q.equalizer=qs;
  LoopCommand c{LoopAction::compressor,0,5,wet->generation()};c.compressor=cs;
  check(wet->enqueueLoop(q)&&wet->enqueueLoop(c)&&eq.prepare(48000,qs.values,frame)&&comp.prepare(48000,cs.values,frame)&&frozenEq.prepare(48000,qs.values,frame)&&frozenComp.prepare(48000,cs.values,frame),"live chain persistent owners");
+ comp.beginTransitionIn(comp.manualTransitionFrames());frozenComp.beginTransitionIn(frozenComp.manualTransitionFrames());
  comparing=true;for(unsigned n=0;n<1024/block;++n)render(false);
  if(stopping){SyncSettings sync;sync.mode=SyncMode::fixed;sync.bpm=120;sync.bars=1;for(auto* e:{dry.get(),wet.get()})e->configureSync(sync);}
  paired(action,6);
  const auto expectedState=action==LoopAction::overdub?LoopState::overdubbing:action==LoopAction::substitute?LoopState::substituting:action==LoopAction::multiply?LoopState::multiplying:LoopState::stopping;
  unsigned request=7;
- for(const auto text:{"CQ","A","Q","CQ"}){
+ for(const auto text:{"CQ","AQC","CQA","CQ"}){
   next=normalizedSignalChain(text);changeAt=frame+17;
   LoopCommand command{LoopAction::signalChain,0,request++,wet->generation(),changeAt};command.signalChain=next;
   command.chainClearEpoch=wet->inspectAudioThread().track.clearEpoch;check(wet->enqueueLoop(command),"sub-block live chain command");

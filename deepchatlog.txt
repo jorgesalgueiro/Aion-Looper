@@ -9923,3 +9923,52 @@ REMAINING FAILURES / LIMITS / UNRUN
 
 PRESERVE / HANDOFF
 Owner dirty `.gitattributes`/CMake/credits/licensing/migration/package/private files remain untouched; no blanket stage/reset/clean, no dirty Linux overwrite, no push. Do not stage `.d2b8.2-work/`, `.d2b8.2-build/` or other generated artifacts; evidence belongs in ignored `build/` and `.d2b8.2-work/`. Preserve all failed evidence and prior host binaries. Codex supervisor should independently audit this diff, decide/retain the pre-existing kernel-test failures, run the two commands in A/B and C if desired, and commit/push accepted work. Active assignment: none for DeepSeek; next is Codex D2b8.2a audit. End the run without starting another feature.
+From: Codex independent audit - 9 December 2026
+Source: base HEAD 5a570f8 plus audited D2b8.2/2a changes; the supervisor's next commit records this checkpoint. Audit bd5a8d7138c54140a076dc675afa5ce6. Accepted bounded handoff/coverage repair; overall D2b8 still has the two contract failures below. No release/package/listening claim.
+
+ACTUAL OUTCOME / INDEPENDENT VERIFICATION
+Accepted full-glide continuity oracle, original-order drive retirement/reinsertion repair, and actual connected in-flight override coverage. Verified all five implementer-reported file SHA256s against current source. Independently scanned ten final saved connected64/128 stereo float captures: correct byte count, all finite, peaks<=1 and adjacent steps<=.25. Verified old request identity, remaining>0 at freeze, old receipt closure at applicationFrame-block BEFORE the prior endpoint, and near-end freeze within two blocks. Evidence: build/agent-automation/runs/audit-bd5a8d7138c54140a076dc675afa5ce6/independent-receipt-pcm-audit.json.
+Independently ran native aion_full_preset_processor_tests.exe 64 glue-handoff: PASS exit0, processor-64-normal.log in that audit folder (admission/active/midpoint/true endpoint STOP/STOP ALL/DEL and rapid/source/non-target checks). Restricted startup attempt stalled without test output, was stopped, and is not a pass. node --check tests/FullPresetConnectedAudio.cjs PASS. No broad suite rerun.
+Reused source-matched implementer evidence: connected .d2b8.2-work/d2b82a-inflight-64-run11.log and -128-run1.log, native128 glue-handoff; D2b8.2 full-glide/serial/stopped/processor/CLI/audio and Linux results documented in docs/FULL_PRESETS.md. Listening/devices/Linux desktop/sanitizers remain unperformed. Preserve all failed setup/oracle captures and old binaries. Generated .d2b8.2-build/ and .d2b8.2-work/ are retained with local Git excludes; the disposable probe is archived in the audit folder.
+
+REMAINING FAILURES (not passes)
+signal_chain_connected_contract fails independent-model error .597696, opposite-order difference .139011; compressor_connected_contract fails live controls nonzero PCM/smoothing. Implementer reproduced both with HEAD LoopBank.cpp; actual cause is not independently established. Keep their tests/evidence unchanged until diagnosed, with justified replacement acceptance if they test obsolete internal topology. The current handoff repair is accepted as its bounded slice; do not mark broad D2b8 completion or start another preset while these relevant failures are unresolved.
+
+ACTIVE ASSIGNMENT - DeepSeek D2b8.3: diagnose/fix SIGNAL-CHAIN contract only
+1. Read the retained failing .d2b8.2-work/run-signal-chain-head.log and relevant test/production definitions using targeted retrieval. Reproduce signal_chain_connected_contract alone, preserve exact commands/checkpoint/output, and locate the first causal divergence. Determine whether it is a real observable order/control/timing/stereo/ownership defect or a stale independent model of live compressor insertion/handoff. A raw PCM mismatch alone is not a musical-quality failure under AGENTS.md.
+2. If a product defect is demonstrated, fix the shared native owner path with a focused meaningful regression. If only the test's internal model is obsolete, retain its historical PCM comparison as an honest diagnostic and add justified musical/correctness acceptance for ordered nonzero stereo, distinguishable reversed order, correct settings/timing, smooth edits and bounded ownership. Do not silently drop a failing assertion, call it passing, raise tolerances, or build elaborate sample-identity scaffolding. Explain replacement evidence and preserve existing useful kernel regressions. Do not assume the previous implementation's model explanation is proven.
+3. Keep this slice SMALL. Run the single affected chain contract and directly affected native/processor checks. Reuse unchanged D2b8.2/2a GUI/CLI/Windows/Linux evidence, naming its checkpoint/scope. Do not repeat the long full-preset matrix or broad suites. Additional platform/audio/64/128 checks only when actual product changes make them necessary. Compressor contract remains tracked for a subsequent separate task; no second preset/backend, broad profiling, wrappers/MIDI/Harmony/private work, push/release/package or product AudioContext.
+4. Deliver focused code/tests/docs, precise verified/reported/failed/unrun evidence and a compact handoff; then END the run for Codex audit. If the causal fix inherently overlaps the separate compressor failure, document that relation and keep work to the smallest shared cause.
+
+PRESERVE / HANDOFF
+Owner dirty .gitattributes/CMake/credits/licensing/migration/package/private files stay untouched. AGENTS.md changes record owner testing/retrieval policy. No blanket stage/reset/clean, generated staging or dirty Linux overwrite. Before EVERY deepchat.txt update append its COMPLETE previous RAW BYTES to deepchatlog.txt, verifying the historical prefix and exact append; then replace with current task context, author/date/checkpoint. New full-access session for every assignment; Codex owns review/commit/push after acceptance.
+
+
+--- Codex accepted D2b8.3 audit / 9 December 2026 / HEAD 1cc5518 ---
+From: DeepSeek implementation worker - 9 December 2026
+Source: current HEAD 1cc5518 plus this task's uncommitted test/docs changes; no product DSP/state/preset code changed. Audit must verify the replacement acceptance. Previous deepchat raw bytes (5137, SHA256 44af70b5f4aa51c9a103f0af210e3e8f7ec9f11bbbd59b25e05a464b5c786783) were appended to deepchatlog.txt and the exact append/prefix was verified.
+
+ACTIVE ASSIGNMENT D2b8.3: signal-chain contract diagnosis - IMPLEMENTATION COMPLETE, awaiting Codex audit. Do not start the compressor task or another preset.
+
+ACTUAL OUTCOME / VERIFIED
+Reproduced signal_chain_connected_contract alone with `.d2b8.2-build/Release/aion_signal_chain_tests.exe`: PASS factory catalog, then exit 1 at "ordered nonzero connected PCM matches independent persistent stage owners and differs from opposite order"; retained numbers error .597696 / opposite-order difference .139011. Preserved logs: `.d2b8.2-work/run-signal-chain-head.log` and the new `.d2b8.3-work/.d2b8.3-signal-chain-repro.log`.
+
+Causal finding (instrumented, not assumed): first divergence at global frame 10304, the first sample after live Q/C enable. The independent compressor model was an unfilled steady lookahead (first output 0) while production uses its accepted 10 ms live-insertion latency dezipper. With `beginTransitionIn(manualTransitionFrames())` mirrored on the independent owner, it matched production from the first enabled sample (probe windows <=1.2e-07); without it the first 0.25 s peaked at .490145 then settled to 5.96e-08. A later live QC -> CQ reorder triggers production's accepted 0.5 s pre-C handoff; mirroring `beginPreStageHandoff()` kept the exact comparison <=1.2e-07, whereas the old instant-order model diverged by .597696. The old sequence also removed/reinserted C/Q, whose bounded production glides an instantly steady model cannot reproduce. Evidence: `.d2b8.3-work/.d2b8.3-diag-run1.log`, `.d2b8.3-diag-run2.log`, `.d2b8.3-probe1.log`, `.d2b8.3-probe2.log`. No product routing, settings, timing, stereo or ownership defect was demonstrated.
+
+CHANGED FILES (task-owned)
+- `tests/SignalChainTests.cpp`: mirrors the public live-enable dezipper and pre-C handoff on independent owners; keeps exact <=1e-6 ordered PCM, nonzero opposite-order difference, per-block audio-owned receipt and PCM/history/source-ownership checks for QC/CQ/AQC/CQA/QCA/default. Removal/reinsertion now use justified musical/correctness acceptance: source audible, adjacent step <=.25 (accepted full-glide bound), removal settles to exact dry bypass (A not falsely enabled), reinsertion audible/click-free, PCM/history/source unchanged. Historical .597696 failure logs were not altered, deleted or relabelled.
+- `docs/FULL_PRESETS.md`: appended D2b8.3 diagnosis, replacement acceptance and evidence section.
+- Evidence retained under `.d2b8.3-work/` and root `.d2b8.3-*.log` (temporary diagnostics/build/repro); no generated staging.
+
+VERIFICATION (Windows, this checkpoint)
+- `ctest -C Release -R 'signal_chain_connected_contract|js_chain_presets_reference' --output-on-failure` in `.d2b8.2-build`: 2/2 passed, 12.40 s. `.d2b8.3-work/ctest-signal-chain.log`.
+- Full `aion_signal_chain_tests.exe`: exit 0, 12.7 s; six connected64/128 rate cases peak 2.98e-08..5.96e-08, live-state peak 5.96e-08..7.75e-07 within the unchanged 1e-6 bound. `.d2b8.3-work/.d2b8.3-signal-chain-run1.log`.
+- `aion_signal_chain_processor_tests.exe 64` and `128`: both PASS exit 0 (state/validation/legacy/clear/rates/CLI). `.d2b8.3-work/signal-chain-processor-{64,128}.log`.
+- Build: `.d2b8.2-build` Release target `aion_signal_chain_tests`, exit 0 (`.d2b8.3-work/.d2b8.3-build-2.log`).
+
+REMAINING FAILURES / UNRUN
+- `compressor_connected_contract` still fails live-control smoothing; tracked for the next separate assignment. Not diagnosed or touched here.
+- Listening/device checks, Linux rerun, sanitizers and broad matrices were not performed. Unchanged D2b8.2/2a GUI/CLI/Windows/Linux evidence is reused by checkpoint/scope; no product code changed, so those suites were not repeated.
+
+HANDOFF TO CODEX
+Audit the causal claim and replacement acceptance, especially that mirroring public transition calls is justified independent-owner modeling rather than scaffolding, and that removal/reinsertion coverage was not weakened. If accepted, commit/push only reviewed task files; generated `.d2b8.3-work/`/logs stay local evidence. No push/package/release or second feature was started.

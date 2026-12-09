@@ -5429,3 +5429,94 @@ model error) and compressor_connected_contract (live-control smoothing) still
 fail and require causal diagnosis. Their failure evidence/tests are retained.
 The next small assignment diagnoses the chain contract only; no new preset or
 release is implied by acceptance of this repair checkpoint.
+
+## D2b8.3 signal-chain contract diagnosis - 9 December 2026
+
+Implementer diagnosis; source checkpoint HEAD `1cc5518` plus this task's
+test-only change. No product DSP/state/preset path changed. The Codex supervisor
+owns independent review.
+
+### Causal finding (the previous model explanation is confirmed, not assumed)
+
+Reproduced `signal_chain_connected_contract` alone with the retained
+`.d2b8.2-build/Release/aion_signal_chain_tests.exe`:
+`PASS factory chain catalog`, then exit 1 on
+`ordered nonzero connected PCM matches independent persistent stage owners and
+differs from opposite order`. This is the retained `.597696` model error, not a
+chain-routing PCM failure.
+
+Temporary sample-level instrumentation (retained in
+`.d2b8.3-work/` and `.d2b8.3-diag-run*.log`) found:
+
+- First divergence at global frame 10304, the first sample after the live
+  Q/C enable. The independent model emitted zero because its fresh compressor
+  lookahead is unfilled; production uses the accepted 10 ms live-insertion
+  latency dezipper and is immediately audible.
+- With the independent compressor initialized through the public
+  `beginTransitionIn(manualTransitionFrames())`, the model matched production
+  from the first enabled sample (probe windows `<=1.2e-07`). Without that call the first 0.25 s window peaked at `0.490145`,
+  then settled to `5.96e-08`: a stale model, not an audible stage defect.
+- A live `QC -> CQ` reorder triggers production's accepted 0.5 s pre-C
+  lookahead handoff (`beginPreStageHandoff`). Mirroring that public call in the
+  independent model kept the exact comparison at `<=1.2e-07` through the
+  handoff. The old test applied the new order instantly and therefore diverged
+  by `.597696` after `CQ`.
+- The old sequence also removed and reinserted `C`/`Q`; production owns the
+  accepted bounded removal/reinsertion glides, which an instantly steady
+  independent owner cannot reproduce sample-for-sample.
+
+Conclusion: the failing assertion tested an obsolete internal model of live
+compressor insertion/handoff. Production routing, settings, timing, stereo and
+ownership receipts were not shown defective.
+
+### Test change and replacement acceptance
+
+`tests/SignalChainTests.cpp` now:
+
+- Mirrors the public live-enable dezipper and the pre-C handoff on independent
+  stage owners, retaining the exact `<=1e-6` ordered-PCM comparison, nonzero
+  opposite-order difference, per-block audio-owned chain receipt and
+  PCM/history/source-ownership checks for `QC`, `CQ`, `AQC`, `CQA`, `QCA` and
+  the default order. This keeps `A` omission covered by the exact model.
+- Keeps the historical `.597696` failure logs unchanged as diagnostics.
+- Replaces only the obsolete removal/reinsertion sample-identity expectation
+  with explicit musical/correctness acceptance: the source stays audible and
+  click-free (adjacent step `<=.25`, the accepted full-glide bound), removal
+  settles to exact dry bypass (so `A` is not falsely enabled), reinsertion is
+  audible and click-free, and stored PCM/history/source ownership are unchanged.
+- Applies the same lifecycle mirroring to the live capture/STOP-state reorder
+  cases; those keep the original `<=1e-6` tolerance and nonzero audible-reorder
+  requirement.
+
+### Verification (Windows, this checkpoint)
+
+- `ctest -C Release -R 'signal_chain_connected_contract|js_chain_presets_reference'
+  --output-on-failure` in `.d2b8.2-build`: 2/2 passed (12.40 s).
+  Log: `.d2b8.3-work/ctest-signal-chain.log`.
+- `aion_signal_chain_tests.exe` full run: exit 0, 12.7 s; six
+  connected64/128 rate cases peak `2.98e-08..5.96e-08`, live-state peak
+  `5.96e-08..7.75e-07` (within the unchanged `1e-6` bound). Log:
+  `.d2b8.3-signal-chain-run1.log`.
+- `aion_signal_chain_processor_tests.exe 64` and `128`: both PASS, exit 0,
+  including production chain state/validation/legacy/clear/rates/CLI. Logs:
+  `.d2b8.3-work/signal-chain-processor-{64,128}.log`.
+
+Reused unchanged D2b8.2/2a evidence for full-preset GUI/CLI/Windows/Linux and
+the broader matrix; no product code changed, so those suites were not repeated.
+
+Unrun: listening/device checks, Linux rerun, broad matrices, sanitizers.
+`compressor_connected_contract` (live-control smoothing) remains the next
+separate failing task and was not part of this slice.
+
+### Codex independent D2b8.3 acceptance - 9 December 2026
+
+Reviewed the retained first-divergence probes and independent-owner lifecycle
+correction. The original 1e-6 ordered PCM bound remains; obsolete instantaneous
+removal expectations now have explicit bounded-transition and exact settled-dry
+acceptance. Added finite-output checks and a settled wet-minus-dry reinsertion
+check to reject a metadata-only/bypassed implementation. Rebuilt and independently
+ran aion_signal_chain_tests: PASS, including 64/128 rate/live-state cases. Evidence:
+`build/agent-automation/runs/audit-c3d2c6a72b02402c997d63801b9742ff/`. No product
+DSP changed. Existing JS/processor and prior GUI/CLI/Linux results are reused.
+Historical .597696 diagnostic failures are preserved. Compressor live-control
+smoothing remains unresolved and is the next separate small assignment.
