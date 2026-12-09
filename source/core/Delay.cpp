@@ -56,9 +56,18 @@ void Delay::reset() noexcept {
  sine=0;cosine=1;phaseAge=0;mix=target.values[3];feedback=target.values[1]/11.1;
  depth=target.values[5];g=gTarget;a1=1/(1+g*(g+root2));
  enable=target.enabled?1:0;asleep=!target.enabled;
+ echoFadeArmed=false;echoFadeRemaining=0;
  tapIc1={};tapIc2={};tapGain.fill(0);
  double level=1;
  for(unsigned tap=0;tap<preparedRepeats;++tap){tapGain[tap]=tap<target.repeatCount?level:0;level*=.65;}
+}
+void Delay::armFirstEchoFade() noexcept {
+ // Arm only while the first echo is still unavailable. Re-arming during an
+ // in-progress fade must not restart it from zero, and a rapid re-enable whose
+ // history is already audible is a continuation, not a new first echo; either
+ // would step the wet output back down to silence mid-ramp.
+ if(!prepared||!target.enabled||echoFadeRemaining||history>=static_cast<std::size_t>(delayA))return;
+ echoFadeArmed=true;
 }
 double Delay::damp(double input,double& state1,double& state2) noexcept {
  const double v1=a1*(state1+g*(input-state2)),v2=state2+g*v1;
@@ -115,9 +124,21 @@ void Delay::tick(float left,float right,float& outLeft,float& outRight) noexcept
  if(fade&&!--fade)delayA=delayB;
  if(++write==ring.size())write=0;
  history=std::min(history+1,ring.size()-1);
+ // A live enable starts from an empty history; the first available echo would
+ // otherwise step the wet output at full gain. Arm the bounded fade at that
+ // onset only (stopped installs never call armFirstEchoFade). The dry path and
+ // all stopped/reset PCM remain unchanged.
+ if(echoFadeArmed&&target.enabled&&history>=static_cast<std::size_t>(delayA)){
+  echoFadeArmed=false;echoFadeRemaining=fadeLength;
+ }
  float wl=static_cast<float>(wet[0]),wr=static_cast<float>(wet[1]);
  const float pan=static_cast<float>(sine*depth);
  if(pan!=0)ArpModulation::panStereo(wl,wr,pan,wl,wr);
+ if(echoFadeRemaining){
+  const double gain=1.0-static_cast<double>(echoFadeRemaining)/static_cast<double>(std::max(1u,fadeLength));
+  wl=static_cast<float>(wl*gain);wr=static_cast<float>(wr*gain);
+  --echoFadeRemaining;
+ }
  const double nextSine=sine*rotationCos+cosine*rotationSin;
  cosine=cosine*rotationCos-sine*rotationSin;sine=nextSine;
  if(++phaseAge==4096){const double norm=1/std::hypot(sine,cosine);sine*=norm;cosine*=norm;phaseAge=0;}

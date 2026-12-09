@@ -147,7 +147,11 @@ void LoopBank::pollArps() noexcept {
    // every commit; these bounded setters allocate no storage.
    pendingArpBank.restoreEffects=false;
    if(pendingArpBank.effects.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
+    const bool wasEnabled=info.delay.enabled;
     info.delay=pendingArpBank.effects.delays[id];info.delayRequest=pendingArpBank.request;++info.delaySettingsRevision;
+    // A live disabled -> enabled bank swap starts with an empty delay history;
+    // fade the first echo in rather than stepping from zero at its onset.
+    if(!wasEnabled&&info.delay.enabled&&hasPlaybackSource(tracks[id]))delayStorage->armFirstEchoFade(id);
    }
    if(pendingArpBank.effects.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
     info.reverb=pendingArpBank.effects.reverbs[id];info.reverbRequest=pendingArpBank.request;++info.reverbSettingsRevision;

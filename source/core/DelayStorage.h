@@ -39,6 +39,9 @@ public:
  void clear(unsigned track) noexcept;
  void clearAll() noexcept;
  void reset(unsigned track,bool fadeIn=false) noexcept; // cancel, clear history, retain active settings/storage
+ // Live-only: fade the first echo after an enabled-from-silence replacement so a
+ // non-empty input does not step the wet output at its delayed onset.
+ void armFirstEchoFade(unsigned track) noexcept;
  bool setTempo(unsigned track,double bpm) noexcept; // both pinned transition owners
  Completion poll(double bankBpm=0,bool deferBank=false) noexcept;
  bool hasOwner(unsigned track) const noexcept {return track<trackCount&&(active[track]||previous[track]);}

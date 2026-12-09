@@ -45,6 +45,10 @@ void DelayStorage::reset(unsigned track,bool fadeIn) noexcept {
  if(auto* slot=active[track])slot->graph->reset();
  remaining[track]=active[track]&&fadeIn?fadeFrames:0;
 }
+void DelayStorage::armFirstEchoFade(unsigned track) noexcept {
+ if(track>=trackCount)return;
+ if(auto* slot=active[track])slot->graph->armFirstEchoFade();
+}
 bool DelayStorage::setTempo(unsigned track,double bpm) noexcept {
  if(track>=trackCount||!std::isfinite(bpm)||bpm<10||bpm>999)return false;
  if(auto* slot=active[track])(void)slot->graph->set(slot->graph->settings(),bpm);

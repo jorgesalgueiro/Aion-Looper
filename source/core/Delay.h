@@ -18,6 +18,11 @@ public:
  // Mode changes and increasing exact count beyond prepared capacity require
  // a worker-prepared replacement. Rejection preserves the complete old owner.
  bool set(const DelaySettings&,double bpm) noexcept;
+ // Live-only wake helper: the first delayed sample otherwise appears at full
+ // gain after the disabled buffer was empty, stepping the wet output. This arms
+ // a bounded 20 ms wet fade at the first echo onset; stopped prepare/reset keeps
+ // the exact existing PCM.
+ void armFirstEchoFade() noexcept;
  void reset() noexcept;
  void tick(float left,float right,float& outLeft,float& outRight) noexcept;
  const DelaySettings& settings() const noexcept{return target;}
@@ -40,6 +45,7 @@ private:
  unsigned preparedRepeats=1;
  double sine=0,cosine=1,rotationSin=0,rotationCos=1;
  unsigned phaseAge=0;
- bool prepared=false,asleep=true;
+ bool prepared=false,asleep=true,echoFadeArmed=false;
+ unsigned echoFadeRemaining=0;
 };
 }

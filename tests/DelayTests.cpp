@@ -128,6 +128,50 @@ int main(int argc,char** argv){
  }
  // Every preset, rapid parameter/tempo edits, bad input, clear and variable
  // callback segmentation. This component has no block-size assumption.
+ // Live enabled-from-silence wake: the first delayed sample must fade in over
+ // the bounded 20 ms instead of stepping at full gain. The product arms this
+ // only for an audible disabled -> enabled bank/manual edit; stopped installs
+ // never call it and retain their exact first-echo PCM above.
+ settings={};settings.enabled=false;settings.values={.01,0,3000,1,0,.8,0};
+ Delay liveWake;check(liveWake.prepare(8000,settings),"live wake prepare");
+ settings.enabled=true;check(liveWake.set(settings,120),"live wake enable");
+ liveWake.armFirstEchoFade();
+ {Guard guard;float previous=.9f,maximumStep=0;
+  for(unsigned n=0;n<240;++n){float l,r;liveWake.tick(.9f,.9f,l,r);
+   if(n>0)maximumStep=std::max(maximumStep,std::abs(l-previous));
+   if(n==80)check(std::abs(l-previous)<.02,"live wake first echo starts faded");
+   previous=l;check(std::isfinite(l)&&std::isfinite(r),"live wake finite");}
+  check(maximumStep<.02,"live wake has no full-gain echo step");
+ }
+ // A rapid live disable/re-enable around the first echo is one continuous fade,
+ // not a new silent onset. Re-arming mid-fade or after the echo is already
+ // audible must not restart the ramp from zero (pre-fix step: 0.0522 mid-fade,
+ // then a full-gain drop when re-armed after completion).
+ {settings={};settings.enabled=false;settings.values={.01,0,3000,1,0,.8,0};
+  Delay rearm;check(rearm.prepare(8000,settings),"echo fade rearm prepare");
+  settings.enabled=true;check(rearm.set(settings,120),"echo fade rearm enable");rearm.armFirstEchoFade();
+  Guard guard;float previous=0,step=0;
+  for(unsigned n=0;n<320;++n){float l,r;rearm.tick(.9f,.9f,l,r);
+   if(n)step=std::max(step,std::abs(l-previous));
+   if(n==90){settings.enabled=false;check(rearm.set(settings,120),"echo fade rearm disable");}
+   if(n==92){settings.enabled=true;check(rearm.set(settings,120),"echo fade rearm enable again");rearm.armFirstEchoFade();}
+   if(n==250){settings.enabled=false;check(rearm.set(settings,120),"echo fade settle disable");}
+   if(n==252){settings.enabled=true;check(rearm.set(settings,120),"echo fade settle enable again");rearm.armFirstEchoFade();}
+   check(std::isfinite(l)&&std::isfinite(r),"echo fade rearm finite");previous=l;}
+  check(step<.02,"echo fade re-arm does not restart the ramp");
+ }
+ // reset (used by clear/cancel lifecycle) drops any pending or in-flight echo
+ // envelope: after it, the graph matches a control that never armed the fade.
+ {settings={};settings.enabled=false;settings.values={.01,0,3000,1,0,.8,0};
+  Delay cancelled,control;check(cancelled.prepare(8000,settings)&&control.prepare(8000,settings),"echo fade reset prepare");
+  settings.enabled=true;check(cancelled.set(settings,120)&&control.set(settings,120),"echo fade reset enable");
+  cancelled.armFirstEchoFade();
+  {Guard guard;for(unsigned n=0;n<90;++n){float l,r,cl,cr;cancelled.tick(.9f,.9f,l,r);control.tick(.9f,.9f,cl,cr);}
+   cancelled.reset();control.reset();
+   for(unsigned n=0;n<240;++n){float l,r,cl,cr;cancelled.tick(.9f,.9f,l,r);control.tick(.9f,.9f,cl,cr);
+    check(l==cl&&r==cr,"reset cancels the first-echo fade envelope");}
+  }
+ }
  double peak=0;
  for(unsigned id=1;id<=9;++id){settings={};settings.enabled=true;check(applyDelayPreset(settings,id),"stress preset");
   Delay a;check(a.prepare(32000,settings),"stress prepare");

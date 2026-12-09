@@ -22,9 +22,11 @@ bool LoopBank::setDelay(unsigned id,const DelaySettings& settings,std::uint64_t 
   // Disabled metadata may select a new mode/count without allocating a new
   // ring. Fade the existing runtime to bypass; an eventual enable prepares
   // the requested mode/capacity when it cannot reuse that old runtime.
+  const bool wasEnabled=graph->settings().enabled;
   auto runtime=settings;
   if(!settings.enabled){runtime=graph->settings();runtime.enabled=false;}
   if(!graph->set(runtime,sync.settings.bpm))return false;
+  if(!wasEnabled&&settings.enabled&&hasPlaybackSource(tracks[id]))graph->armFirstEchoFade();
  }
  else if(settings.enabled)return false;
  // An accepted live edit supersedes any not-yet-adopted worker request. Do not
@@ -42,7 +44,10 @@ void LoopBank::pollDelays() noexcept {
  if(pendingDelayBank->active&&(completion.bankInstalled||completion.bankFailed)){
   const auto& bank=*pendingDelayBank;
   if(completion.bankInstalled)for(unsigned id=0;id<trackCount;++id){
-   auto& info=tracks[id].info;info.delay=bank.settings[id];info.delayRequest=bank.request;++info.delaySettingsRevision;
+   auto& info=tracks[id].info;
+   const bool wasEnabled=info.delay.enabled;
+   info.delay=bank.settings[id];info.delayRequest=bank.request;++info.delaySettingsRevision;
+   if(!wasEnabled&&info.delay.enabled&&hasPlaybackSource(tracks[id]))delayStorage->armFirstEchoFade(id);
   }
   bankDelayResult={bank.request,bank.transaction,completion.bankInstalled?DelayBankStatus::ready:DelayBankStatus::failed};
   pendingDelayBank->active=false;
@@ -50,10 +55,12 @@ void LoopBank::pollDelays() noexcept {
  for(unsigned id=0;id<trackCount;++id){auto& p=pendingDelays[id];
   if((completion.installed&(1u<<id))&&p.active){
    auto* graph=delayStorage->graph(id);
+   const bool wasEnabled=tracks[id].info.delay.enabled;
    // A tempo may change while allocation is in flight. Initialize the freshly
    // prepared head at the current clock before its first rendered sample.
    (void)graph->set(p.settings,sync.settings.bpm);graph->reset();
    auto& info=tracks[id].info;info.delay=p.settings;info.delayRequest=p.request;++info.delaySettingsRevision;
+   if(!wasEnabled&&info.delay.enabled&&hasPlaybackSource(tracks[id]))graph->armFirstEchoFade();
   }
   if((completion.installed|completion.failed)&(1u<<id))p={};
  }

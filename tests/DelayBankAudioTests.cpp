@@ -52,6 +52,14 @@ static void run(double rate,unsigned block,bool coordinated=false){
  LoopBank::ArpBank acceptedArps{};std::array<SignalChain,20> acceptedChains{};
  for(unsigned id=0;id<20;++id){acceptedArps[id]=wv.tracks[id].arp;acceptedChains[id]=wv.tracks[id].signalChain;}
  LoopBank::DelayBank accepted{};double maximum=0,audible=0;unsigned requestId=100;
+ // A live coordinated Arp/effects bank commit crossfades every audible track's
+ // post-routing output from its previous last output over a bounded 20 ms. The
+ // product gained that switch after this oracle was written, so the independent
+ // reference models the same documented ramp from its own last computed sample;
+ // the chain PCM itself stays exact.
+ const unsigned presetFadeFrames=std::min(static_cast<unsigned>(rate*.005),1920u)*4;
+ std::array<float,20> expectedLast{},presetFadeFrom{};
+ std::array<unsigned,20> presetFadeRemaining{},presetFadeLength{};
  const auto audit=[&](const std::array<SignalChain,20>& routes){
   std::array<std::array<float,MeterWindow::size>,2> raw{};
   AudioScope guard;check(dry->copyLoopMeterWindow(0,raw[0])&&dry->copyLoopMeterWindow(19,raw[1]),"real dry per-track callback PCM");
@@ -62,7 +70,12 @@ static void run(double rate,unsigned block,bool coordinated=false){
      else if(code=='A')if(auto* graph=arpOracle.graph(id))check(graph->process(&l,&r,2,&l,&r,1),"independent coordinated Arp PCM");
     }}else oracle.tick(id,mono,mono,l,r);
     // Existing loop routing downmixes the completed chain before loop pan.
-    expected+=(l+r)*.5f*centre;
+    float trackOut=(l+r)*.5f*centre;
+    if(presetFadeRemaining[id]){
+     const float progress=1.f-static_cast<float>(--presetFadeRemaining[id])/static_cast<float>(std::max(1u,presetFadeLength[id]));
+     trackOut=presetFadeFrom[id]+(trackOut-presetFadeFrom[id])*progress;
+    }
+    expectedLast[id]=trackOut;expected+=trackOut;
    }
    maximum=std::max({maximum,std::abs(double(wl[i])-expected),std::abs(double(wr[i])-expected)});
    audible=std::max(audible,std::abs(double(wl[i])-dl[i]));
@@ -98,7 +111,27 @@ static void run(double rate,unsigned block,bool coordinated=false){
     for(unsigned id=0;id<20;++id)check(result.settingsRevisions[id]==request.settingsRevisions[id]+1&&result.clearEpochs[id]==request.clearEpochs[id],"receipt owns all twenty target revisions");
     committed=true;
    }
-   if(committed){{AudioScope guard;check(oracle.poll(120).bankInstalled,"reference adopts complete bank at same sample");}ready=true;}
+   if(committed){
+    // The live bank is an enabled-from-silence D wake on a playing track, so the
+    // product fades the first echo in. Model that exact product state transition
+    // on the independent reference; the PCM comparison below is still exact.
+    std::array<bool,20> wasEnabled{};
+    for(unsigned id=0;id<20;++id)if(auto* graph=oracle.graph(id))wasEnabled[id]=graph->settings().enabled;
+    {AudioScope guard;check(oracle.poll(120).bankInstalled,"reference adopts complete bank at same sample");}
+    for(unsigned id=0;id<20;++id)if(!wasEnabled[id]&&targets[id].enabled)oracle.armFirstEchoFade(id);
+    // The same live commit starts the bounded whole-track preset crossfade for
+    // every audible bank member. Only the coordinated Arp/effects bank path
+    // applies it; a direct D bank adopts exact PCM. Arm the independent model
+    // from its own last computed sample before this callback's comparison.
+    if(coordinated)for(unsigned id=0;id<20;++id){
+     const auto state=wv.tracks[id].state;
+     check(state==LoopState::playing||state==LoopState::empty,"bank fixture audible-state model covers current states");
+     if(state==LoopState::playing&&wv.tracks[id].length&&presetFadeFrames){
+      presetFadeFrom[id]=expectedLast[id];presetFadeRemaining[id]=presetFadeLength[id]=presetFadeFrames;
+     }
+    }
+    ready=true;
+   }
    bool old=true,next=true;
    for(unsigned id=0;id<20;++id){old&=wv.tracks[id].delay==accepted[id];next&=wv.tracks[id].delay==targets[id];
     if(coordinated){old&=wv.tracks[id].arp==acceptedArps[id]&&wv.tracks[id].signalChain==acceptedChains[id];next&=wv.tracks[id].arp==joint.settings[id]&&wv.tracks[id].signalChain==joint.effects.chains[id];}
@@ -120,7 +153,11 @@ static void run(double rate,unsigned block,bool coordinated=false){
   if(coordinated){acceptedArps=joint.settings;acceptedChains=joint.effects.chains;}
  };
  LoopBank::DelayBank first{};first[0].enabled=true;first[0].values[0]=.01;first[0].values[3]=.7;
- first[19].enabled=true;first[19].values[0]=.025;first[19].values[3]=.6;check(setDelayRepeats(first[19],DelayRepeatMode::exact,3),"first bank exact count");restore(first);
+ first[19].enabled=true;first[19].values[0]=.025;first[19].values[3]=.6;check(setDelayRepeats(first[19],DelayRepeatMode::exact,3),"first bank exact count");
+ // Prime the reference and its last-output model with a settled pre-request
+ // callback, so a first-callback commit still crossfades from the real prior
+ // output instead of an uninitialized zero.
+ render(false);audit(acceptedChains);restore(first);
  if(coordinated){
   ArpBankRequest failed;failed.requestId=9000;failed.generation=wet->generation();failed.settings=acceptedArps;failed.restoreEffects=true;failed.effects.restoreDelays=true;failed.effects.delays=accepted;
   for(unsigned id=0;id<20;++id){failed.clearEpochs[id]=wv.tracks[id].clearEpoch;failed.settingsRevisions[id]=wv.tracks[id].arpSettingsRevision;failed.effects.delayRevisions[id]=wv.tracks[id].delaySettingsRevision;
