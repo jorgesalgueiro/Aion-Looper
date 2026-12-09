@@ -6214,3 +6214,180 @@ raw live-GUI adoption have distinct documented scopes. Existing native/connected
 regressions are reused rather than rerun broadly. Historical failures remain
 preserved. Dedicated Acoustic live CLI, listening/devices/Linux rerun and other
 prior unrun coverage remain unverified. Next: existing Guitar (Rock), not Style: Rock.
+
+## D2b12: focused Guitar (Rock) preset slice - 9 December 2026
+
+Implementer handoff. Source checkpoint: HEAD `76b8818` plus this task's
+tests/docs changes (no commit). No product DSP, APVTS/schema, preset, GUI/CLI
+command, MIDI, wrapper or package change. The Codex supervisor owns
+review/commit/push.
+
+### Factory record and native availability
+
+The unchanged `.reference/Ascii-Looper/Modules/effects.js` record is
+`"Guitar (Rock)"`, chain `OCQATFDBVKZG`; EQ, overdrive, compressor and Reverb are
+active; Dusk, Delay, Distortion, Fuzz, Machine, Arp, ZigZ, Griz and Harmony are
+inactive. Compressor `threshold -16`, `ratio 3.5`, `knee 10`, `attack 0.01`,
+`release 0.12`, `gain 2.5`, `mix 1`; Overdrive `drive 28`, `tone 4500`,
+`volume 0.9`, `mix 1`; EQ `lcFreq 90`, `p1Freq 800`, `p1Gain 2.5`, `p1Q 0.8`,
+`hsFreq 3500`, `hsGain 2.5`, `hcFreq 14000`; convolution Reverb `medium`,
+`mix 0.18`, `damp 5000`, `predelay 0.015`, `duration 1.2`, `decay 1.8`.
+
+This is a distinct factory record from the accepted `Style: Rock` even though
+both use the same chain. The native focused oracle reads the embedded rawJson;
+the connected test reads the unchanged original file. No new effect backend or
+guitar instrument was added; the existing native catalog and
+`compileFullPreset` path already expose this record.
+
+### Focused selectors
+
+- Native: `aion_full_preset_audio_tests <64|128> guitar-rock 48000` runs the
+  connected manual-adoption oracle and public full-preset path for targets 0 and
+  19, then four direct PCM negatives through the same `1e-6` direct predicate:
+  wrong active-stage order `CQOATFDBVKZG` (Overdrive after compressor/EQ),
+  bypassed Overdrive, compressor threshold `-40` and Reverb mix `0.6`.
+- Connected: `tools/TestFullPresetConnectedAudio.ps1 -Blocks 64,128 -Selector
+  guitar-rock` records a real synthetic stereo clip, clones the exact clip to
+  track 19, manual track 2, negative track 4 and non-target track 3, builds the
+  independent manual reference from the unchanged record, adopts Guitar (Rock)
+  through real GUI track 0 and external `tools/aion.py fullpreset apply` track
+  19, rejects four wrong-state manual variants, and runs live GUI
+  Clean -> Rock -> Clean on track 0. The full Voice/Dub/Rock/Glue matrix is not
+  run by this selector.
+- The focused runner is shared by `drums-punch`/`bass-solid`/`guitar-acoustic`/
+  `guitar-rock`; each selector keeps its own assertions and evidence prefix.
+  The non-Dusk sample bounds remain unchanged for Bass/Drums.
+
+### Native verification (Windows, this checkpoint)
+
+- Build: `.toolchain/vs2022/.../cmake.exe --build build/windows --config Release
+  --target aion_full_preset_audio_tests --parallel 2` -> exit 0
+  (`build/d2b12/.d2b12-build-native.log`).
+- Native 64/48000 PASS (`build/d2b12/.d2b12-native-guitar-rock-64-48k.log`):
+  targets 0/19 connected manual adoption and direct PCM `maxError=0`; direct
+  negative maxima wrong order/bypassed Overdrive/compressor/Reverb
+  `0.602355/0.963048/0.295656/0.528936`.
+- Native 128/48000 PASS (`build/d2b12/.d2b12-native-guitar-rock-128-48k.log`):
+  targets 0/19 and direct PCM `maxError=0`; negative maxima
+  `0.677566/1.0475/0.299484/0.739549`.
+- Directly affected native regression: `64 guitar-acoustic 48000` PASS
+  (`build/d2b12/.d2b12-native-guitar-acoustic-64-regression.log`).
+
+### Connected acceptance replacement
+
+The strict non-Dusk early bound (`earlyMaximum <= 0.005`) failed intermittently
+on this Reverb-active preset. Correct GUI/manual/CLI branches measured sample
+maxima of `0.00419-0.00852` while their late RMS ratio was at most `1.0007` and
+their 50 ms envelope difference was below `0.0016 dB`; the differing branch
+changed between runs and the best integer source offset was always zero. The
+saved failure evidence (see below) shows this is an independent convolution-tail
+phase history, not a settings, level, source or timing mismatch. The dry
+calibration remained exact at `1e-6`.
+
+The replacement for this family only is `tests/FullPresetSettledQuality.cjs`:
+it reuses the already-tested settled FFT/envelope/crest statistic and applies
+Rock-specific bounds `maxBandDb 1.0`, `rmsBandDb 0.5`,
+`envelopeVariationDb 0.5`, `crestDb 0.5`. These bounds are tighter than the Dusk
+family's `2.0/1.0/1.0/1.0`; they are not Dusk bounds applied silently to a
+non-Dusk preset. The settled tail is the later 40% of the source-aligned
+overlap (at most 100000 frames).
+
+Hard checks retained: exact settings/chain/enables, terminal settingsMatch,
+receipt identity, request/target/generation ownership, finite stereo PCM, no
+full-scale rail, peak inside the exact headroom, nonzero output, dry-versus-wet
+audible difference, the preserved early-RMS `<= 0.002`, a tighter late-level
+ratio `<= 1.05`, source/phase/WAV/history/non-target preservation, and the live
+continuity/source/identity/state contracts. Per-sample maxima and best-offset
+values are printed and recorded as diagnostics, not gates. The same predicate
+must reject every wrong-state negative.
+
+Measured correct branches: final 64 `maxBandDb 0.0035-0.0160`, RMS
+`0.0024-0.0073`, envelope `0.0001-0.0003 dB`, crest `0.0002-0.0006 dB`; final
+128 all below `0.000001 dB`. The saved run-9 phase-history branch measured
+`maxBandDb 0.0040-0.0255`, RMS `0.0019-0.0116`, envelope `<= 0.0016 dB`, crest
+`<= 0.0004 dB` (`build/d2b12/analyze-rock.cjs`).
+
+Negatives rejected through the same predicate (64 / 128 band-shape max dB):
+wrong active chain order `13.43/13.47`; bypassed Overdrive `36.07/36.00`;
+incorrect compressor `25.95/25.98`; incorrect Reverb `27.43/27.41`. Each also
+failed the preserved early-RMS/late-level checks. The incorrect-compressor and
+Reverb negatives also exceeded the crest bound.
+
+### Connected verified Windows (this checkpoint)
+
+- Final connected 64 PASS (`build/d2b12/.d2b12-connected-guitar-rock-64-final-run1.log`;
+  evidence `d2b12-guitar-rock-64-1796802803580.f32/.json`): GUI request `52`,
+  CLI request `59`, chain `OCQATFDBVKZG`; GUI/CLI/manual peaks
+  `0.977080/0.977133/0.977107`; diagnostic sample maxima
+  `0.006333/0.006181/0.006040`; live Clean<->Rock max delta `0.109351`, peak
+  `0.977938`, final Clean dry `0`.
+- Final connected 128 PASS (`build/d2b12/.d2b12-connected-guitar-rock-128-final-run1.log`;
+  evidence `d2b12-guitar-rock-128-1796802937198.f32/.json`): GUI/CLI/manual peaks
+  `0.977132/0.977093/0.977093`; diagnostic sample maxima `1.79e-7` on all three
+  pairs; live max delta `0.110586`, peak `0.978005`, final Clean dry `0`.
+- Source/phase/WAV/history/non-target: source and CLI clone exact stored stereo
+  PCM, waveform identity and Undo count unchanged; the live capture stays inside
+  one clip pass. Cloned non-target track 3 keeps its exact stored PCM, waveform
+  identity, Undo count, length, clean chain and every effect-enable state across
+  both GUI/CLI adoptions.
+- Directly affected connected regressions on the final shared runner:
+  `bass-solid` 64 PASS (`...-bass-solid-64-final-regression.log`, evidence
+  `d2b10-bass-solid-64-1796803044587.f32/.json`; GUI/CLI/manual maxima
+  `0.000740/0/0.000740`, live max `0.092222`); `guitar-acoustic` 64 PASS
+  (`...-guitar-acoustic-64-final-regression.log`, evidence
+  `d2b11-guitar-acoustic-64-1796803207531.f32/.json`, Dusk predicate accepted,
+  live max `0.029767`).
+
+### Retained failed evidence and replacement rationale
+
+The strict-bound connected attempts were retained (the first run's log was
+inadvertently overwritten by the next run before preservation; its exact printed
+maxima are retained here):
+
+- run1: GUI/CLI `0.0068586`, CLI/manual `0.0068562`, GUI/manual `1.79e-7`.
+- run2 (source+state reset): GUI/CLI `0.0059528`, GUI/manual `0.0081026`,
+  CLI/manual `0.0085555`.
+- run3: GUI/CLI `0.0075988`, CLI/manual `0.0075988`, GUI/manual `1.79e-7`.
+- run4: GUI/CLI `0.0072785`, CLI/manual `0.0072785`, GUI/manual `1.79e-7`.
+- run5 strict-bound pass `0.0045440` (not accepted as evidence because the same
+  code failed on other runs; retained as `run5-...-flaky-strict-pass.log`).
+- run6: GUI/manual `0.0075716`, GUI/CLI `1.79e-7`.
+- run7: GUI/CLI `0.0065953`, CLI/manual `0.0065953`, GUI/manual `1.79e-7`.
+- run8: GUI/CLI `0.0085201`, GUI/manual `0.0068566`, CLI/manual `0.0032526`.
+- run9: GUI/CLI `0.0065177`, GUI/manual `0.0041891`, CLI/manual `0.0077341`;
+  full branches retained as
+  `build/d2b12-guitar-rock-64-1796802000647-{gui,cli,manual}-pre.f32/.json`.
+  Offline settled analysis is in `build/d2b12/analyze-rock.cjs`.
+
+Retained native diagnostic: the first Reverb negative used `oracle mix + 0.5`;
+`0.18 + 0.5` is not the same IEEE-754 double as `0.68`, so the JSON round-trip
+left `reverb` unmatchable (`build/d2b12/.d2b12-native-guitar-rock-64-diag.log`,
+`...-128...`). This was a test-fixture precision issue, not a product defect.
+The permanent negative uses the literal slider value `0.6`; the donor diagnostic
+was retained to make future failures legible.
+
+### Reused evidence and limits
+
+No product code changed. The accepted D2b8.2/2a/3/4, D2b9/D2b10/D2b11 native
+and connected evidence remains valid for its stated scope. Unchanged Linux,
+WebView2-desktop, DAW/wrapper, physical-device and listening checks were not
+rerun. Listening is explicitly `not performed`; software tests cannot certify
+musical quality. The only connected preset paths are GUI track 0 and external
+CLI track 19; track 3 is a cloned non-target. Release/packaging/sanitizers and
+Linux desktop remain unperformed.
+
+
+### Codex independent D2b12 scoped acceptance - 9 December 2026
+
+Reviewed the distinct Guitar Rock mapping and scoped Reverb-history predicate.
+Independent checks of eight saved branches pass finite/headroom/continuity,
+source-aligned settled tone/dynamics/crest, retained early RMS/late-level bounds,
+own terminal/member/completed receipt identities and four tone negatives per
+block. Evidence: `build/agent-automation/runs/audit-e93323c9f6af4441b27788c909223fce/`.
+JS syntax passes. Native/connected/directly affected regression results are reused
+without a broad rerun; no product DSP changed. Sample comparisons remain honest
+diagnostics for this documented tail-history replacement. One first failed log
+was overwritten by the implementer; printed metrics survive but original bytes
+are unavailable. Other failures/pre-assertion PCM remain. Live CLI, listening,
+devices/Linux rerun and other prior unrun checks remain unverified. Next small
+slice: Guitar Psychedelic stopped stereo adoption; live switching is separate.

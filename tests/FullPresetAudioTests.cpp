@@ -915,6 +915,24 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
    reference.fx.reverb.values[static_cast<unsigned>(mix)]=0.6;
    check(aion::validReverbSettings(reference.fx.reverb),
     "reverb sensitivity reference remains valid");
+  }else if(negativeStage==10){
+   // Wrong active-stage order for a preset whose canonical order leads with
+   // Overdrive: move the enabled overdrive behind the compressor and EQ. This is
+   // a distinct, canonical chain from the reference and never a product setting.
+   reference.fx.chain=aion::normalizedSignalChain("CQOATFDBVKZG");
+   check(reference.fx.chain.text()=="CQOATFDBVKZG",
+    "overdrive-order sensitivity control is a distinct, valid chain order");
+  }else if(negativeStage==11){
+   // Wrong Reverb mix as a literal slider value. The older +0.5 arithmetic is
+   // retained for its existing cases, but 0.18+0.5 is not the same IEEE-754
+   // double as the 0.68 JSON value, so a preset with that mix uses this exact
+   // test-only setting instead of a rounding artifact.
+   check(oracle.fx.reverb.enabled,"reverb sensitivity control requires an enabled Reverb");
+   const auto mix=indexOf(aion::reverbControls,"mix");
+   check(mix>=0,"reverb sensitivity mix control exists");
+   reference.fx.reverb.values[static_cast<unsigned>(mix)]=0.6;
+   check(aion::validReverbSettings(reference.fx.reverb),
+    "reverb sensitivity reference remains valid");
   }else if(negativeDelay){
    check(oracle.fx.delay.enabled,"delay sensitivity control requires an enabled Delay");
    const auto time=indexOf(aion::delayControls,"time");
@@ -949,7 +967,19 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  // path, then serialized with the production state writer. Only its settings are
  // used; its audio state is irrelevant and is never compared.
  applyManual(h,track,reference,true);
- check(reachOracle(h,track,reference,false),"direct donor never reached the oracle settings: "
+ const bool donorReached=reachOracle(h,track,reference,false);
+ if(!donorReached){
+  const auto actual=h.B().inspectAudioThread(track).track;
+  std::cerr<<"direct donor expected reverb enabled="<<reference.fx.reverb.enabled
+   <<" room="<<static_cast<int>(reference.fx.reverb.room)<<" engine="<<static_cast<int>(reference.fx.reverb.engine)
+   <<" values=";for(auto value:reference.fx.reverb.values)std::cerr<<value<<',';
+  std::cerr<<"\ndirect donor actual reverb enabled="<<actual.reverb.enabled
+   <<" room="<<static_cast<int>(actual.reverb.room)<<" engine="<<static_cast<int>(actual.reverb.engine)
+   <<" revision="<<actual.reverbSettingsRevision<<" values=";
+  for(auto value:actual.reverb.values)std::cerr<<value<<',';
+  std::cerr<<'\n';
+ }
+ check(donorReached,"direct donor never reached the oracle settings: "
   +settingsDifference(reference.fx,h.B().inspectAudioThread(track).track));
  check(sameSettings(reference.fx,h.B().inspectAudioThread(track).track),"direct donor settings mismatch");
  juce::MemoryBlock bytes;h.b.p->getStateInformation(bytes);
@@ -2425,6 +2455,53 @@ int main(int argc,char** argv){
   std::cout<<"PASS focused Guitar (Acoustic) "<<block<<" samples at "<<fixture.rate
    <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
    <<" (wrong chain/bypassed Dusk/Reverb/compressor)\n";
+  return 0;
+ }
+ if(only=="guitar-rock"){
+  // Focused D2b12 slice: the unchanged Guitar (Rock) factory full preset through
+  // GUI/CLI targets 0/19, plus the same direct PCM predicate rejecting wrong
+  // active-chain order, bypassed Overdrive, wrong compressor and wrong Reverb.
+  // Guitar (Rock) is a distinct record from Style: Rock even though both use the
+  // OCQATFDBVKZG chain; every value below comes from this record.
+  const auto guitar=recipeIndexByName("Guitar (Rock)");
+  check(guitar>=0,"Guitar (Rock) factory recipe exists");
+  const auto& record=aion::fullPresetAt(static_cast<std::size_t>(guitar));
+  check(std::string(record.chain)=="OCQATFDBVKZG","Guitar (Rock) chain is OCQATFDBVKZG");
+  Oracle probe;
+  check(buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe),
+   "Guitar (Rock) independent oracle is available: "+probe.error);
+  const auto overdrive=static_cast<unsigned>(aion::DriveKind::overdrive);
+  const auto distortion=static_cast<unsigned>(aion::DriveKind::distortion);
+  const auto fuzz=static_cast<unsigned>(aion::DriveKind::fuzz);
+  check(probe.fx.eq.enabled&&probe.fx.compressor.enabled
+   &&probe.fx.drives[overdrive].enabled&&probe.fx.reverb.enabled,
+   "Guitar (Rock) enables the expected Q/C/O/B stages");
+  check(!probe.fx.delay.enabled&&!probe.fx.dusk.enabled&&!probe.fx.zigZ.enabled
+   &&!probe.fx.griz.enabled&&!probe.fx.arp.enabled
+   &&!probe.fx.drives[distortion].enabled&&!probe.fx.drives[fuzz].enabled,
+   "Guitar (Rock) leaves Delay/Dusk/ZigZ/Griz/Arp/Distortion/Fuzz inactive");
+  check(probe.fx.chain.text()=="OCQATFDBVKZG","Guitar (Rock) oracle keeps the unchanged active-stage order");
+  check(probe.fx.compressor.values[0]==-16.0f&&probe.fx.compressor.values[1]==3.5f,
+   "Guitar (Rock) compressor threshold/ratio match the unchanged record");
+  check(probe.fx.drives[overdrive].values[0]==28.0
+   &&probe.fx.drives[overdrive].values[2]==4500.0
+   &&probe.fx.drives[overdrive].values[3]==0.9
+   &&probe.fx.drives[overdrive].values[4]==1.0,
+   "Guitar (Rock) Overdrive drive/tone/volume/mix match the unchanged record");
+  check(probe.fx.reverb.room==aion::ReverbRoom::medium&&probe.fx.reverb.values[1]==0.18
+   &&probe.fx.reverb.values[4]==5000.0&&probe.fx.reverb.values[5]==0.015,
+   "Guitar (Rock) convolution Reverb room/mix/damp/predelay match the unchanged record");
+  check(probe.fx.eq.values[0]==90.0f&&probe.fx.eq.values[4]==2.5f&&probe.fx.eq.values[22]==2.5f,
+   "Guitar (Rock) EQ low-cut/p1/high-shelf values match the unchanged record");
+  for(const unsigned track:{0u,19u}){
+   runCase(block,static_cast<unsigned>(guitar),track,true);
+   directCase(block,static_cast<unsigned>(guitar),track,false);
+  }
+  for(const int stage:{10,5,3,11})
+   directCase(block,static_cast<unsigned>(guitar),0,false,true,false,false,stage);
+  std::cout<<"PASS focused Guitar (Rock) "<<block<<" samples at "<<fixture.rate
+   <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
+   <<" (wrong chain order/bypassed Overdrive/compressor/Reverb)\n";
   return 0;
  }
  if(only=="audit-collected-nonfinite"){
