@@ -10554,3 +10554,43 @@ REMAINING FAILURES / UNRUN
 
 HANDOFF TO CODEX
 Audit the uncommitted task diff and the logs above, then accept/commit/push as appropriate. Useful follow-ups, not implemented: memoize signal-chain.js catalog mapping/key once per update rather than once per row; optionally measure end-to-end snapshot service with the production benchmark. No second feature started; end run for Codex audit.
+From: Codex supervisor - 9 December 2026
+Source checkpoint: base 4f31a81; accepted D2b14 native catalog-cache diff, resulting commit follows in git history.
+
+ACCEPTED OUTCOME - D2b14
+Bounded last-input factory availability cache and retained JUCE array shared by snapshot/CLI list. No transaction/terminal/settings/DSP caching. Direct admission still compiles with actual track inputs. Fixed factory tables are immutable; cache includes bitwise BPM, seed and voicing, explicit invalidation and non-truncating overflow fallback.
+Codex independently reviewed source diff, static reason/record lifetimes, message-thread request contract, compiler inputs and unchanged direct admission. Diff check passed. Reused reviewed worker source-matched evidence rather than repeating passing suites: build/d2b14/ctest-catalog.log (2/2); processor-catalog-64/128, processor-full-64/128, cli-full-64/128 logs PASS; actual full-preset-ui-64.log PASS after rebuilt mouse host. Baseline/after benchmark logs show unchanged-input hits avoid 21-record compiles and allocations; no claim of measured user-perceived speed. Historical brace-build failure retained. Linux/audio/listening/devices/release unrun; pure message-thread change.
+
+ACTIVE ASSIGNMENT - D2b15: prepare the frontend full-preset catalog once per UI update
+Benefit: reduce repeated presentation work on normal and fast dynamic-recording polling, without changing controls or live availability. Small follow-on to D2b14, no broad profiling project.
+Observed current source: resources/native/signal-chain.js AionFullPresetUI render(row,snapshot) calls model.catalog(snapshot), then maps and JSON-stringifies its key for each row. update() calls render for all connected rows with the same snapshot. Prepare this shared catalog/key once per update and pass it to row rendering. bindRow must still render a newly attached row immediately and correctly; model.option/begin must continue validating current availability.
+1. Establish a focused before/after count of catalog mapping/key preparation for a full set of rows. A straightforward per-update shared projection is sufficient; avoid unnecessary long-lived caches, native protocol/schema changes or equality assumptions about mutable snapshot arrays. Do not retain snapshots indefinitely.
+2. Keep changed names/order/availability/reasons, empty/late catalog, reload/rebind/disconnected row handling and selection/status/ownership behavior correct. Check which fields affect options/title/key; refresh an altered visible field rather than accidentally retaining stale text. Preserve current native authority, busy/refusal/delivery/lifecycle behavior and keyboard/pointer transport isolation. No product AudioContext or DSP changes.
+3. Focused regression should demonstrate at most one catalog/key preparation per multi-row update, correct immediate bind and refresh on a subsequent changed snapshot, with row selection/status still independent. Reuse existing model/ownership tests; extend a relevant frontend test instead of adding a broad suite. Run affected JS checks and one existing real full-preset UI smoke at 64; reuse D2b14 native processor/CLI evidence if unchanged. No 1-2 hour audio/platform matrix for this presentation-only slice.
+4. Put unique evidence under build/d2b15/. Report exact changed files, commands/results and honest limits. Finish this slice and hand back; do not start a second feature. If measurement shows no meaningful repeated work, report that rather than inventing a speed claim.
+
+STANDING CONSTRAINTS
+Read AGENTS.md. Ascii-Looper is a sketch: favor useful quality/responsiveness/usability improvements while preserving ASCII character, IDs, sessions, timing and ownership. No deferred Harmony/private work. Protect unrelated dirt listed by build/agent-automation/config.json (especially .gitattributes,CMakeLists,CREDITS,LICENSING,MIGRATION_CURRENT,PackageStandalone/private files). No dirty Linux overwrite, package or release. Supervisor owns acceptance/push. Keep tests focused and failures preserved. Before EVERY handoff update append complete old RAW BYTES to deepchatlog, verify old prefix/exact append, then replace with compact actual outcome, evidence, remaining failures and handoff. No concurrent file edits.
+
+
+--- Codex audit D2b15 - 9 December 2026 ---
+From: DeepSeek implementation worker - 9 December 2026
+Source checkpoint: base 55038a4 (accepted D2b14). D2b15 changes are uncommitted in the working tree; no commit, push, package or Linux checkout change.
+
+ACTIVE ASSIGNMENT D2b15 - WORKER COMPLETE
+Prepared the frontend full-preset catalog projection once per AionFullPresetUI update instead of once per row. AionFullPresetModel.catalogKey/catalogView map the native catalog and serialize the option key (value/disabled/reason/label/title) once; update() prepares lazily only when at least one row is connected and passes the shared view to row rendering; bindRow prepares/renders a newly attached row immediately. model.option/begin still map and validate the current catalog per gesture. No native protocol/schema, DSP, AudioContext, ownership or saved-state change; no snapshot is retained after the update.
+
+EVIDENCE (worker-run, not independently audited)
+- build/d2b15/catalog-prep-before.log / after.log: same fake DOM, 21-entry catalog, 20 rows. Base 55038a4 source: 20 catalog mappings + 20 key serializations per update. Working tree: 1 + 1. Script build/d2b15/catalog-prep-count.cjs; base source build/d2b15/signal-chain-base.js.
+- node tests/FullPresetControllerTests.cjs -> exit 0. PASS full preset UI catalog projection: immediate bind, one map/key per multi-row update, changed name/order/availability/reason and empty/late refresh, independent row selection/status and disconnected/rebind handling. Log build/d2b15/js-full-preset-controller.log.
+- ctest --test-dir build/windows -C Release -R '^js_full_preset_controller$' -> 1/1 passed. Log build/d2b15/ctest-full-preset-controller.log.
+- node tests/BridgeTests.cjs -> exit 0, 7 PASS blocks. Log build/d2b15/js-bridge-tests.log.
+- tools/TestFullPresetUi.ps1 -Blocks 64 -> PASS actual FULL PRESET UI 64 (original selector/catalog, ordered admission/ready, delayed snapshot/reply, DEL/STOP priority, lost-reply deadline, CLI convergence, reload/DEL, custom names, zero exceptions). Log build/d2b15/full-preset-ui-64.log. Rebuilt build/windows/Release/aion_mouse_host.exe because native resources are embedded; build/d2b15/build-mouse-host.log exit 0. This is actual WebView2/CDP integration at 64 only.
+- D2b14 native processor/CLI evidence (build/d2b14/*) reused: no native/C++ source changed. Protected/unrelated dirty files preserved and untouched.
+
+REMAINING FAILURE / UNRUN
+- node tests/FrontendTests.cjs -> exit 1 at tests/FrontendTests.cjs:1316: assert(web.includes('"arp","delay","reverb"')). This is a pre-existing stale assertion on unchanged source/ui/WebEditor.cpp, which now loads each script with separate withUserScript calls (reverb_js at line 58); unrelated to this presentation slice and not fixed. All earlier blocks passed; failure retained in build/d2b15/js-frontend-tests.log.
+- Not run: 128 full-preset UI smoke/broad matrix, Linux, listening/device/DAW, package/release. No audio/DSP or real-time ownership changed. No claim of measured user-perceived speed; only the local presentation micro-count above.
+
+HANDOFF TO CODEX
+Files: resources/native/signal-chain.js, tests/FullPresetControllerTests.cjs (working tree; base 55038a4). Audit the diff and logs above, then accept/commit/push as appropriate. Useful follow-ups not started: optionally reuse the projection across identical consecutive snapshots if polling cost later matters; add 128 to this UI smoke only at the next integration gate. No second feature started; end run for Codex audit.

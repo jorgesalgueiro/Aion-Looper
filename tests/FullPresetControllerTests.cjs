@@ -457,4 +457,109 @@ if(process.argv[2]!=='audit-history'){
  assert(!refusedText.includes('busy — not submitted'),'a refusal is not reported as generic busy');
  assert(notices.length>=2);
 }
+// 10) Shared catalog projection: the production UI maps the native catalog and
+// serializes its option key ONCE for a whole multi-row update, while each row
+// keeps its own selection/status and a newly bound row renders immediately.
+{
+ const fakeDocument={createElement(tag){
+  assert(tag==='option'||tag==='span','unexpected createElement '+tag);
+  return tag==='option'
+   ?{tag,value:'',textContent:'',disabled:false,title:''}
+   :{tag,className:'',dataset:{},style:{cssText:'',color:''},setAttribute(){},textContent:'',title:''};
+ }};
+ const makeSelect=()=>({
+  dataset:{},disabled:false,title:'',value:'',isConnected:true,adjacent:null,listeners:{},
+  options:[{value:'',textContent:'FULL PRESET',disabled:false,title:''}],
+  addEventListener(type,fn){this.listeners[type]=fn;},
+  insertAdjacentElement(_where,element){this.adjacent=element;return element;},
+  remove(index){this.options.splice(index,1);},
+  append(option){this.options.push(option);}
+ });
+ const makeRow=track=>{const control=makeSelect();
+  return {track,control,querySelector:selector=>selector==='select[aria-label="Load Complete Loop FX Preset"]'?control:null};};
+ const uiScope={window:{},document:fakeDocument};
+ vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),uiScope);
+ let state=snapshot({tracks:Array.from({length:5},(_,index)=>({clearEpoch:4+index,...presetSettings}))});
+ const ui=uiScope.window.AionFullPresetUI({rpc:async()=>({ok:true}),current:()=>state,select:()=>{},notify:()=>{}});
+ const model=ui.model;
+ let catalogs=0,keys=0;
+ const baseCatalog=model.catalog.bind(model),baseKey=model.catalogKey.bind(model);
+ model.catalog=snapshotValue=>{catalogs++;return baseCatalog(snapshotValue);};
+ model.catalogKey=entries=>{keys++;return baseKey(entries);};
+ const rows=[0,1,2,3].map(track=>makeRow(track));
+ for(const row of rows)ui.bindRow(row,row.track);
+ assert.equal(catalogs,rows.length,'each immediate bind maps its catalog once');
+ assert.equal(keys,rows.length,'each immediate bind prepares its key once');
+ for(const row of rows){
+  assert.equal(row.control.options.length,22,'immediate bind populated the full catalog');
+  assert.equal(row.control.options[1].textContent,'[FULL] Init / Clean');
+  assert.equal(row.control.adjacent.className,'native-full-preset-status');
+ }
+ catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1,'four connected rows share one catalog map per update');
+ assert.equal(keys,1,'four connected rows share one catalog key per update');
+ // Per-row presentation intent stays independent inside that shared projection.
+ model.begin(0,'Ambient Pad',state);
+ const rejected=model.begin(1,'Voice (Lead)',state);model.fail(rejected,'busy in this fixture');
+ catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1);assert.equal(keys,1);
+ assert.equal(rows[0].control.value,'Ambient Pad');
+ assert.equal(rows[1].control.value,'');
+ assert.equal(rows[2].control.value,'');
+ assert.equal(rows[0].control.adjacent.textContent,'queued');
+ assert.equal(rows[1].control.adjacent.textContent,'not applied — busy in this fixture');
+ assert.equal(rows[2].control.adjacent.textContent,'');
+ // A changed visible field refreshes the options without disturbing row state.
+ state=snapshot({tracks:state.tracks,fullPresets:catalog.map((entry,index)=>index===0
+  ?{name:'Init / Clean',available:false,status:'needsDecision',reason:'refreshed fixture reason'}
+  :entry)});
+ catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1);assert.equal(keys,1);
+ const refreshed=rows[0].control.options[1];
+ assert.equal(refreshed.disabled,true);
+ assert.equal(refreshed.textContent,'[FULL] Init / Clean — unavailable');
+ assert.equal(refreshed.title,'refreshed fixture reason');
+ assert.equal(rows[0].control.adjacent.textContent,'queued','status is independent of catalog refresh');
+ assert.equal(rows[1].control.adjacent.textContent,'not applied — busy in this fixture');
+ assert.equal(model.begin(0,'Init / Clean',state).rejected,true,'begin still validates the current availability');
+ // Empty and late catalogs clear/repopulate options on the same single projection.
+ state=snapshot({tracks:state.tracks,fullPresets:[]});catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1);assert.equal(keys,1);
+ for(const row of rows)assert.equal(row.control.options.length,1,'empty catalog leaves only the placeholder');
+ state=snapshot({tracks:state.tracks,fullPresets:catalog});catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1);assert.equal(keys,1);
+ for(const row of rows)assert.equal(row.control.options.length,22,'late catalog repopulates every row');
+ // Changed names/order refresh the same option list; option/begin validate the
+ // current catalog rather than any previously prepared one.
+ const renamed=[...catalog];renamed[1]={...renamed[1],name:'Voice (Lead) renamed'};
+ state=snapshot({tracks:state.tracks,fullPresets:[renamed[1],renamed[0],...renamed.slice(2)]});
+ catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1);assert.equal(keys,1);
+ assert.equal(rows[0].control.options[1].textContent,'[FULL] Voice (Lead) renamed');
+ assert.equal(rows[0].control.options[2].textContent,'[FULL] Init / Clean');
+ assert.equal(model.option(state,'Voice (Lead) renamed').value,'Voice (Lead) renamed');
+ assert.equal(model.option(state,'Voice (Lead)'),null,'the replaced name is no longer offered');
+ state=snapshot({tracks:state.tracks,fullPresets:catalog});
+ // A newly attached row renders immediately without touching existing rows.
+ const late=makeRow(4);catalogs=0;keys=0;ui.bindRow(late,4);
+ assert.equal(catalogs,1);assert.equal(keys,1);
+ assert.equal(late.control.options.length,22);
+ // Disconnected rows stop consuming the projection; rebinding still renders once.
+ rows[3].control.isConnected=false;
+ const frozen=rows[3].control.options.length;
+ catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1);assert.equal(keys,1,'the remaining connected rows still share one projection');
+ assert.equal(rows[3].control.options.length,frozen,'a disconnected row is not rerendered');
+ state=snapshot({tracks:state.tracks,fullPresets:[]});catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,1);assert.equal(keys,1);
+ assert.equal(rows[3].control.options.length,frozen,'a removed row keeps its last rendered options');
+ for(const row of [rows[0],rows[1],rows[2],late])row.control.isConnected=false;
+ catalogs=0;keys=0;ui.update();
+ assert.equal(catalogs,0,'an update with no connected rows prepares no catalog');
+ assert.equal(keys,0,'an update with no connected rows prepares no key');
+ const rebound=makeRow(0);catalogs=0;keys=0;state=snapshot({tracks:state.tracks,fullPresets:catalog});ui.bindRow(rebound,0);
+ assert.equal(catalogs,1);assert.equal(keys,1,'a rebound row renders immediately');
+ assert.equal(rebound.control.options.length,22);
+ console.log('PASS full preset UI catalog projection: immediate bind, one map/key per multi-row update, changed name/order/availability/reason and empty/late refresh, independent row selection/status and disconnected/rebind handling');
+}
 console.log('PASS full preset controller: 21/18 catalog, exact request/target/generation evidence, no borrowed terminal, pending/ready/superseded/cancelled/stale/busy, stale-label invalidation, unknown delivery without a borrowed identity and reload unselected');

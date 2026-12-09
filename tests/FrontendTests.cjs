@@ -1313,7 +1313,12 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(looper.includes('snapshot.tracks[track].reverbBusy?window.AionCommandQueue.wait'));
  assert(cmake.includes('resources/native/reverb.js'));
  assert(web.includes('AionUi::reverb_js'));
- assert(web.includes('"arp","delay","reverb"'));
+ // Adapters are injected as separate JUCE user scripts. Check the actual
+ // registration order rather than the obsolete bundled-script name list.
+ const injected=[...web.matchAll(/\.withUserScript\(juce::String::fromUTF8\(AionUi::(\w+)_js,/g)].map(match=>match[1]);
+ for(const name of ['arp','delay','reverb'])assert.equal(injected.filter(script=>script===name).length,1,`${name} injected exactly once`);
+ assert(injected.indexOf('arp')<injected.indexOf('delay')&&injected.indexOf('delay')<injected.indexOf('reverb'),'effect adapter registration order');
+ assert(injected.includes('looper')&&injected.indexOf('reverb')<injected.indexOf('looper'),'reverb loaded before looper');
  assert(bridge.includes("['arp','delay','reverb','dusk','zigZ','griz']"));
  console.log('PASS: B adapter is embedded, loaded before the looper, wired to main/LIVE rows and shipped with exact tagged reverb JSON');
 }

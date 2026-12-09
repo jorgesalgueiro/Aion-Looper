@@ -175,6 +175,20 @@
      reason:String(entry?.reason||'')};}).filter(entry=>entry.value);
   }
   option(snapshot,name){return this.catalog(snapshot).find(entry=>entry.value===name)||null;}
+  // One shared presentation projection per snapshot poll. Mapping the native
+  // catalog and serializing its visible option surface is identical for every row
+  // rendered from that snapshot, so update() prepares this once and passes it to
+  // each row. The key covers exactly the visible option fields (plus the reason
+  // that feeds the title), so a changed name/order/availability/reason refreshes
+  // the options instead of retaining stale text. option/begin still map afresh:
+  // a gesture always validates the catalog it is being admitted against.
+  catalogKey(catalog){
+   return JSON.stringify(catalog.map(entry=>[entry.value,entry.disabled,entry.reason,entry.label,entry.title]));
+  }
+  catalogView(snapshot){
+   const catalog=this.catalog(snapshot);
+   return {catalog,key:this.catalogKey(catalog)};
+  }
   // One bounded local intent per track. Admission is never assumed here: begin
   // only records what the user selected and on which audio generation/clear epoch.
   begin(track,name,snapshot){
@@ -402,8 +416,8 @@
    model.fail(intent,reason);notify(reason);return 'rejected';
   };
   const statusColor=wanted=>wanted==='ready'?'#0f0':(wanted.startsWith('ready')||wanted==='preparing'||wanted.startsWith('superseded')||wanted.startsWith('busy')||wanted.startsWith('audio applied')?'#ff0':'#f66');
-  const render=(row,snapshot)=>{
-   const catalog=model.catalog(snapshot),key=JSON.stringify(catalog.map(entry=>[entry.value,entry.disabled,entry.reason]));
+  const render=(row,snapshot,view)=>{
+   const {catalog,key}=view;
    if(row.catalogKey!==key){
     const previous=row.control.value;while(row.control.options.length>1)row.control.remove(1);
     for(const entry of catalog){const option=document.createElement('option');option.value=entry.value;option.textContent=entry.label;
@@ -474,11 +488,19 @@
     control.addEventListener('keydown',event=>event.stopPropagation());
     control.addEventListener('change',event=>{event.stopPropagation();if(control.value)apply(track,control.value);else model.clear(track);});
     rows.push({row,control,status,track,catalogKey:''});
-    if(current())render(rows.at(-1),current());
+    const snapshot=current();
+    if(snapshot)render(rows.at(-1),snapshot,model.catalogView(snapshot));
    },
    update(){
     const snapshot=current();if(!snapshot)return;
-    for(let i=rows.length-1;i>=0;--i){const row=rows[i];if(!row.control.isConnected){rows.splice(i,1);continue;}render(row,snapshot);}
+    // At most one catalog map/key preparation for the whole multi-row update.
+    // Prepare lazily so an update with no connected rows does no presentation work.
+    let view=null;
+    for(let i=rows.length-1;i>=0;--i){
+     const row=rows[i];if(!row.control.isConnected){rows.splice(i,1);continue;}
+     if(!view)view=model.catalogView(snapshot);
+     render(row,snapshot,view);
+    }
    },
    handleTransportError,
    model
