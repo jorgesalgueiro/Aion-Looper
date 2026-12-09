@@ -10,6 +10,10 @@
 // browser PCM parity. The harness owns all fixture storage off the audio callback.
 #include "plugin/Processor.h"
 #include "core/FullPresetCatalog.h"
+#include "core/Delay.h"
+#include "core/Reverb.h"
+#include "core/ReverbImpulse.h"
+#include "core/ZigZ.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <algorithm>
 #include <array>
@@ -933,6 +937,18 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
    reference.fx.reverb.values[static_cast<unsigned>(mix)]=0.6;
    check(aion::validReverbSettings(reference.fx.reverb),
     "reverb sensitivity reference remains valid");
+  }else if(negativeStage==12){
+   // A metadata-only ZigZ adoption must not pass: the reference leaves the
+   // factory's active ZigZ bypassed.
+   check(oracle.fx.zigZ.enabled,"ZigZ sensitivity control requires an enabled ZigZ");
+   reference.fx.zigZ.enabled=false;
+  }else if(negativeStage==13){
+   // Wrong stereo modulation depth with the same active chain/rate. Depth zero
+   // turns ZigZ into an exact bypass, which the direct PCM gate must reject.
+   check(oracle.fx.zigZ.enabled,"ZigZ depth sensitivity control requires an enabled ZigZ");
+   reference.fx.zigZ.values[1]=0.0;
+   check(aion::validZigZSettings(reference.fx.zigZ),
+    "ZigZ depth sensitivity reference remains valid");
   }else if(negativeDelay){
    check(oracle.fx.delay.enabled,"delay sensitivity control requires an enabled Delay");
    const auto time=indexOf(aion::delayControls,"time");
@@ -1092,6 +1108,8 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  }
  const auto worstDifference=std::max(earlyDifference,delayedDifference);
  if(negativeControl){
+  std::cout<<"AUDIT direct negative "<<record.name<<" target "<<track
+   <<" stage="<<negativeStage<<" delay="<<negativeDelay<<" arp="<<negativeArp<<'\n';
   check(worstDifference>1e-3,"negative control must make the direct PCM gate fail: "
    +std::string(record.name)+" target "+std::to_string(track)+" early="+std::to_string(earlyDifference)
    +" delayed="+std::to_string(delayedDifference));
@@ -2328,6 +2346,194 @@ void glueTransitionQuietBeforeCheck(unsigned block){
   <<": worst before step "<<worstBefore<<" > 0.25 (retained failure evidence)\n";
 }
 
+// D2b13: direct stereo/timing evidence for the unchanged Guitar (Psychedelic)
+// record. The full-preset mapping assertions below prove GUI/CLI/manual
+// equivalence through the production transaction. These component checks use
+// the record's own native descriptors so a shared oracle/product mapping mistake
+// cannot certify itself: ZigZ must pan an equal-channel input, Delay must place
+// its first repeat at the record's 0.45 s time and rotate its stereo image, and
+// convolution Reverb must add a finite decaying stereo tail. Negatives use the
+// same acceptance predicates with wrong rate/depth/timing/mix.
+struct ZigZEvidence {
+ bool prepared=false,finite=true,routeAtStart=false,routeAtHalf=false;
+ double minimum=0,maximum=0,period=0,peak=0;std::size_t crossings=0;
+ bool accepted(double expectedCycle) const {
+  return prepared&&finite&&crossings>=2&&std::abs(period-expectedCycle)<=expectedCycle*0.005
+   &&minimum>=-0.805&&minimum<=-0.795&&maximum>=0.795&&maximum<=0.805
+   &&routeAtStart&&routeAtHalf&&peak>0.2&&peak<=0.36;
+ }
+};
+ZigZEvidence renderZigZ(const aion::ZigZSettings& settings,double bpm,double rate,unsigned block){
+ ZigZEvidence evidence;
+ aion::ZigZ zig;
+ if(!zig.prepare(rate,settings))return evidence;
+ zig.setBpm(bpm);
+ const double cycle=settings.values[0]*60.0/bpm;
+ const auto frames=static_cast<std::size_t>(std::ceil(cycle*2.5*rate));
+ std::vector<float> input(frames,0.25f),left(frames),right(frames);
+ for(std::size_t offset=0;offset<frames;offset+=block){
+  const auto count=std::min<std::size_t>(block,frames-offset);
+  if(!zig.process(std::span<const float>(input.data()+offset,count),
+    std::span<const float>(input.data()+offset,count),
+    std::span<float>(left.data()+offset,count),std::span<float>(right.data()+offset,count)))return evidence;
+ }
+ std::vector<double> pan(frames,0.0),zeroCrossings;
+ for(std::size_t n=0;n<frames;++n){
+  if(!std::isfinite(left[n])||!std::isfinite(right[n]))evidence.finite=false;
+  evidence.peak=std::max(evidence.peak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+  const double x=2.0/3.14159265358979323846*std::atan2(double(right[n]),double(left[n]));
+  pan[n]=2.0*x-1.0;
+  if(n){
+   if(pan[n-1]<0.0&&pan[n]>=0.0){
+    const double fraction=-pan[n-1]/(pan[n]-pan[n-1]);
+    zeroCrossings.push_back((double(n-1)+fraction)/rate);
+   }
+   evidence.minimum=std::min(evidence.minimum,pan[n]);
+   evidence.maximum=std::max(evidence.maximum,pan[n]);
+  }
+ }
+ evidence.minimum=std::min(evidence.minimum,pan[0]);
+ evidence.maximum=std::max(evidence.maximum,pan[0]);
+ if(zeroCrossings.size()>=2){
+  evidence.crossings=zeroCrossings.size();
+  evidence.period=(zeroCrossings.back()-zeroCrossings.front())/double(zeroCrossings.size()-1);
+ }
+ evidence.routeAtStart=left[0]>right[0];
+ const auto half=static_cast<std::size_t>(std::llround(cycle*.5*rate));
+ evidence.routeAtHalf=half<frames&&right[half]>left[half];
+ evidence.prepared=true;
+ return evidence;
+}
+struct DelayEvidence {
+ bool prepared=false,finite=true;
+ double onset=0,period=0,peak=0,firstRms=0,secondRms=0,firstBalance=0,secondBalance=0;
+ bool accepted(double expectedPeriod) const {
+  return prepared&&finite&&std::abs(onset-expectedPeriod)<=0.005&&firstRms>0.005
+   &&secondRms>0.001&&secondRms<firstRms&&std::abs(firstBalance-secondBalance)>0.02
+   &&peak>0.01&&peak<1.2;
+ }
+};
+DelayEvidence renderDelay(const aion::DelaySettings& settings,double bpm,double rate){
+ DelayEvidence evidence;
+ aion::Delay delay;
+ if(!delay.prepare(rate,settings,bpm))return evidence;
+ evidence.period=effectiveDelaySeconds(settings,bpm);
+ const auto frames=static_cast<std::size_t>(std::ceil(rate*(evidence.period*3.2+0.1)));
+ std::vector<float> left(frames),right(frames);
+ for(std::size_t n=0;n<frames;++n){
+  const float impulse=n==0?0.5f:0.0f;
+  delay.tick(impulse,impulse,left[n],right[n]);
+  if(!std::isfinite(left[n])||!std::isfinite(right[n]))evidence.finite=false;
+  evidence.peak=std::max(evidence.peak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+ }
+ const auto window=[&](double start,double end,double& balance){
+  const auto first=static_cast<std::size_t>(std::max(0.0,std::floor(start*rate)));
+  const auto last=static_cast<std::size_t>(std::min(double(frames),std::ceil(end*rate)));
+  double energyLeft=0,energyRight=0;std::size_t count=0;
+  for(std::size_t n=first;n<last;++n){
+   energyLeft+=double(left[n])*left[n];energyRight+=double(right[n])*right[n];++count;
+  }
+  balance=count?(energyLeft-energyRight)/(energyLeft+energyRight+1e-30):0.0;
+  return count?std::sqrt((energyLeft+energyRight)/double(count)):0.0;
+ };
+ const auto searchFrom=static_cast<std::size_t>(std::ceil(0.1*rate));
+ for(std::size_t n=searchFrom;n<frames;++n)
+  if(std::abs(left[n])>0.005||std::abs(right[n])>0.005){evidence.onset=double(n)/rate;break;}
+ evidence.firstRms=window(evidence.period-0.01,evidence.period+0.03,evidence.firstBalance);
+ evidence.secondRms=window(2*evidence.period-0.01,2*evidence.period+0.03,evidence.secondBalance);
+ evidence.prepared=true;
+ return evidence;
+}
+struct ReverbEvidence {
+ bool prepared=false,finite=true;
+ double peak=0,earlyRms=0,midRms=0,lateRms=0,sideRms=0;
+ bool accepted() const {
+  // The generated IR is unit-energy per channel, so a single 0.5 impulse has a
+  // quiet but measurable tail. Bounds are one order below the measured early
+  // level and still require nonzero mid/late decay and a decorrelated stereo side.
+  return prepared&&finite&&peak>0.0001&&peak<1.0&&earlyRms>1e-4&&midRms>5e-5
+   &&lateRms>5e-6&&earlyRms>midRms&&midRms>lateRms&&sideRms>1e-4;
+ }
+};
+ReverbEvidence renderReverb(const aion::ReverbSettings& settings,double rate,unsigned block){
+ ReverbEvidence evidence;
+ aion::ReverbImpulse impulse;
+ if(!impulse.prepare(rate,settings,123456789u))return evidence;
+ aion::Reverb reverb;
+ if(!reverb.prepare(rate,settings,impulse.channel(0),impulse.channel(1)))return evidence;
+ const auto frames=static_cast<std::size_t>(std::ceil(rate*3.2));
+ std::vector<float> inputLeft(frames),inputRight(frames),left(frames),right(frames);
+ inputLeft[0]=inputRight[0]=0.5f;
+ for(std::size_t offset=0;offset<frames;offset+=block){
+  const auto count=std::min<std::size_t>(block,frames-offset);
+  if(!reverb.process(std::span<const float>(inputLeft.data()+offset,count),
+    std::span<const float>(inputRight.data()+offset,count),
+    std::span<float>(left.data()+offset,count),std::span<float>(right.data()+offset,count)))return evidence;
+ }
+ const auto window=[&](double start,double end){
+  const auto first=static_cast<std::size_t>(std::max(0.0,std::floor(start*rate)));
+  const auto last=static_cast<std::size_t>(std::min(double(frames),std::ceil(end*rate)));
+  double energy=0,side=0;std::size_t count=0;
+  for(std::size_t n=first;n<last;++n){
+   if(!std::isfinite(left[n])||!std::isfinite(right[n]))evidence.finite=false;
+   evidence.peak=std::max(evidence.peak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+   energy+=double(left[n])*left[n]+double(right[n])*right[n];
+   side+=0.5*(double(left[n])-right[n])*(left[n]-right[n]);++count;
+  }
+  evidence.sideRms=std::max(evidence.sideRms,count?std::sqrt(side/double(count)):0.0);
+  return count?std::sqrt(energy/double(count*2)):0.0;
+ };
+ evidence.earlyRms=window(0.05,0.25);
+ evidence.midRms=window(0.5,1.0);
+ evidence.lateRms=window(2.0,3.0);
+ evidence.prepared=true;
+ return evidence;
+}
+void guitarPsychedelicStereoCheck(unsigned block){
+ const auto index=recipeIndexByName("Guitar (Psychedelic)");
+ check(index>=0,"Guitar (Psychedelic) stereo record exists");
+ const auto& record=aion::fullPresetAt(static_cast<std::size_t>(index));
+ Oracle probe;
+ check(buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe),
+  "Guitar (Psychedelic) stereo oracle is available: "+probe.error);
+ check(probe.fx.zigZ.enabled&&probe.fx.zigZ.values==aion::ZigZValues{1.5,.8,0},
+  "Guitar (Psychedelic) ZigZ settings are the unchanged 1.5/0.8/0 record");
+ check(probe.fx.delay.enabled&&probe.fx.reverb.enabled,
+  "Guitar (Psychedelic) Delay and convolution Reverb are active");
+ const double cycle=probe.fx.zigZ.values[0]*60.0/97.5;
+ const auto zig=renderZigZ(probe.fx.zigZ,97.5,fixture.rate,block);
+ std::cout<<"AUDIT Guitar (Psychedelic) ZigZ stereo: cycle="<<zig.period<<" expected="<<cycle
+  <<" pan=["<<zig.minimum<<','<<zig.maximum<<"] crossings="<<zig.crossings
+  <<" peak="<<zig.peak<<" route="<<zig.routeAtStart<<'/'<<zig.routeAtHalf<<'\n';
+ check(zig.accepted(cycle),"Guitar (Psychedelic) ZigZ must produce the record's stereo pan rate/depth/route");
+ auto wrongRate=probe.fx.zigZ;wrongRate.values[0]=.75;
+ const auto zigRate=renderZigZ(wrongRate,97.5,fixture.rate,block);
+ check(!zigRate.accepted(cycle),"wrong ZigZ rate must fail the same stereo rate predicate: cycle="
+  +std::to_string(zigRate.period));
+ auto wrongDepth=probe.fx.zigZ;wrongDepth.values[1]=0;
+ const auto zigDepth=renderZigZ(wrongDepth,97.5,fixture.rate,block);
+ check(!zigDepth.accepted(cycle),"zero ZigZ depth must fail the same stereo route predicate");
+ const double delayPeriod=effectiveDelaySeconds(probe.fx.delay,97.5);
+ const auto delay=renderDelay(probe.fx.delay,97.5,fixture.rate);
+ std::cout<<"AUDIT Guitar (Psychedelic) Delay timing/stereo: onset="<<delay.onset
+  <<" expected="<<delayPeriod<<" firstRms="<<delay.firstRms<<" secondRms="<<delay.secondRms
+  <<" balance="<<delay.firstBalance<<'/'<<delay.secondBalance<<" peak="<<delay.peak<<'\n';
+ check(delay.accepted(delayPeriod),"Guitar (Psychedelic) Delay must place its first echo at 0.45 s and rotate stereo");
+ auto wrongDelay=probe.fx.delay;wrongDelay.values[0]=.70;
+ const auto delayWrong=renderDelay(wrongDelay,97.5,fixture.rate);
+ check(!delayWrong.accepted(delayPeriod),"wrong Delay time must fail the same timing predicate: onset="
+  +std::to_string(delayWrong.onset));
+ const auto reverb=renderReverb(probe.fx.reverb,fixture.rate,block);
+ std::cout<<"AUDIT Guitar (Psychedelic) Reverb tail: early="<<reverb.earlyRms<<" mid="<<reverb.midRms
+  <<" late="<<reverb.lateRms<<" side="<<reverb.sideRms<<" peak="<<reverb.peak<<'\n';
+ check(reverb.accepted(),"Guitar (Psychedelic) convolution Reverb must add a decaying finite stereo tail");
+ auto dryReverb=probe.fx.reverb;dryReverb.values[1]=0;
+ const auto reverbDry=renderReverb(dryReverb,fixture.rate,block);
+ check(!reverbDry.accepted(),"zero Reverb mix must fail the same tail predicate");
+ std::cout<<"PASS Guitar (Psychedelic) direct stereo/timing: ZigZ rate/depth/route, Delay 0.45 s echoes and pan, Reverb decaying stereo tail, wrong-rate/depth/delay/mix negatives rejected at "
+  <<fixture.rate<<" Hz block "<<block<<'\n';
+}
+
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  if(argc<2||argc>4){
@@ -2502,6 +2708,60 @@ int main(int argc,char** argv){
   std::cout<<"PASS focused Guitar (Rock) "<<block<<" samples at "<<fixture.rate
    <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
    <<" (wrong chain order/bypassed Overdrive/compressor/Reverb)\n";
+  return 0;
+ }
+ if(only=="guitar-psychedelic"){
+  // Focused D2b13 slice: the unchanged Guitar (Psychedelic) factory record through
+  // GUI/CLI targets 0/19, plus the same direct PCM predicate rejecting bypassed
+  // ZigZ, wrong ZigZ modulation depth, wrong Delay time and wrong Reverb mix.
+  // Stereo rate/depth/route and Delay/Reverb timing are independently measured
+  // with the record's own directives after the mapping run.
+  const auto guitar=recipeIndexByName("Guitar (Psychedelic)");
+  check(guitar>=0,"Guitar (Psychedelic) factory recipe exists");
+  const auto& record=aion::fullPresetAt(static_cast<std::size_t>(guitar));
+  check(std::string(record.chain)=="ZDAQCTFOBVKG","Guitar (Psychedelic) chain is ZDAQCTFOBVKG");
+  Oracle probe;
+  check(buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe),
+   "Guitar (Psychedelic) independent oracle is available: "+probe.error);
+  const auto overdrive=static_cast<unsigned>(aion::DriveKind::overdrive);
+  const auto distortion=static_cast<unsigned>(aion::DriveKind::distortion);
+  const auto fuzz=static_cast<unsigned>(aion::DriveKind::fuzz);
+  check(probe.fx.eq.enabled&&probe.fx.delay.enabled&&probe.fx.reverb.enabled
+   &&probe.fx.zigZ.enabled,"Guitar (Psychedelic) enables the expected Q/D/B/Z stages");
+  check(!probe.fx.compressor.enabled&&!probe.fx.dusk.enabled&&!probe.fx.griz.enabled
+   &&!probe.fx.arp.enabled&&!probe.fx.drives[overdrive].enabled
+   &&!probe.fx.drives[distortion].enabled&&!probe.fx.drives[fuzz].enabled,
+   "Guitar (Psychedelic) leaves Compressor/Dusk/Griz/Arp/Distortion/Fuzz/Overdrive inactive");
+  check(probe.fx.chain.text()=="ZDAQCTFOBVKG","Guitar (Psychedelic) oracle keeps the unchanged active-stage order");
+  check(probe.fx.zigZ.values==aion::ZigZValues{1.5,.8,0},
+   "Guitar (Psychedelic) ZigZ rate/depth/phase match the unchanged record");
+  check(probe.fx.delay.values[0]==0.45&&probe.fx.delay.values[1]==8.0
+   &&probe.fx.delay.values[2]==4000.0&&probe.fx.delay.values[3]==0.45
+   &&probe.fx.delay.values[4]==0.3&&probe.fx.delay.values[5]==0.6&&probe.fx.delay.values[6]==0.0,
+   "Guitar (Psychedelic) Delay time/repeats/damp/mix/pan/sync match the unchanged record");
+  check(probe.fx.reverb.room==aion::ReverbRoom::large&&probe.fx.reverb.engine==aion::ReverbEngine::convolution
+   &&probe.fx.reverb.values[0]==1.0&&probe.fx.reverb.values[1]==0.4
+   &&probe.fx.reverb.values[2]==3.0&&probe.fx.reverb.values[3]==1.8
+   &&probe.fx.reverb.values[4]==4000.0&&probe.fx.reverb.values[5]==0.03,
+   "Guitar (Psychedelic) convolution Reverb room/mix/duration/decay/damp/predelay match the unchanged record");
+  const auto eqField=[&](const char* name){const auto index=indexOf(aion::eqParameters,name);
+   check(index>=0,std::string("Guitar (Psychedelic) EQ control exists: ")+name);
+   return probe.fx.eq.values[static_cast<unsigned>(index)];};
+  check(eqField("lcFreq")==20.0f&&eqField("p1Gain")==0.0f&&eqField("hsGain")==0.0f
+   &&eqField("hcFreq")==20000.0f,"Guitar (Psychedelic) EQ is the unchanged neutral record");
+  for(const unsigned track:{0u,19u}){
+   runCase(block,static_cast<unsigned>(guitar),track,true);
+   directCase(block,static_cast<unsigned>(guitar),track,false);
+  }
+  // Same direct PCM predicate, wrong states only on the independent reference.
+  directCase(block,static_cast<unsigned>(guitar),0,false,true,false,false,12);
+  directCase(block,static_cast<unsigned>(guitar),0,false,true,false,false,13);
+  directCase(block,static_cast<unsigned>(guitar),0,false,true,true);
+  directCase(block,static_cast<unsigned>(guitar),0,false,true,false,false,11);
+  guitarPsychedelicStereoCheck(block);
+  std::cout<<"PASS focused Guitar (Psychedelic) "<<block<<" samples at "<<fixture.rate
+   <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
+   <<" (bypassed/wrong-depth ZigZ, wrong Delay, wrong Reverb), direct stereo/timing evidence\n";
   return 0;
  }
  if(only=="audit-collected-nonfinite"){

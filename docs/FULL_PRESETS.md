@@ -6391,3 +6391,185 @@ was overwritten by the implementer; printed metrics survive but original bytes
 are unavailable. Other failures/pre-assertion PCM remain. Live CLI, listening,
 devices/Linux rerun and other prior unrun checks remain unverified. Next small
 slice: Guitar Psychedelic stopped stereo adoption; live switching is separate.
+
+## D2b13: focused Guitar (Psychedelic) stopped stereo slice - 9 December 2026
+
+Implementer handoff. Source checkpoint: HEAD `4c5ea15` plus this task's
+tests/docs changes (no commit). No product DSP, APVTS/schema, preset, GUI/CLI
+command, MIDI, wrapper or package change. The Codex supervisor owns
+review/commit/push. This first slice is **stopped adoption only**; live
+Clean<->Psychedelic is a subsequent slice and is not claimed.
+
+### Factory record and native availability
+
+The unchanged `.reference/Ascii-Looper/Modules/effects.js` record is
+`"Guitar (Psychedelic)"`, chain `ZDAQCTFOBVKG`; EQ, Delay, convolution Reverb
+and ZigZ are active; Compressor, Dusk, Distortion, Fuzz, Overdrive, Machine
+Reverb, Arp Delay, Griz and Harmony are inactive. Exact record values:
+ZigZ `rate 1.5`, `depth 0.8`, `phase 0`; Delay `time 0.45`, `repetitions 8`,
+`damp 4000`, `mix 0.45`, `panSpeed 0.3`, `panDepth 0.6`, `sync 0`; convolution
+Reverb `large`, `volume 1`, `mix 0.4`, `duration 3`, `decay 1.8`, `damp 4000`,
+`predelay 0.03`; EQ neutral (`lcFreq 20`, `p1Gain 0`, `hsGain 0`, `hcFreq
+20000`). This is a distinct factory record, not `Style: Dub`; no new effect
+backend or guitar instrument was added.
+
+### Focused selectors
+
+- Native: `aion_full_preset_audio_tests <64|128> guitar-psychedelic 48000` runs
+  the connected manual-adoption oracle and public full-preset path for targets 0
+  and 19, then four direct PCM negatives through the same `1e-6` direct
+  predicate: bypassed ZigZ, ZigZ depth 0, Delay time +0.25 s (0.70 s) and Reverb
+  mix 0.6. It also measures the record's own ZigZ, Delay and convolution Reverb
+  components directly: ZigZ stereo pan rate/depth/route, Delay first/second echo
+  timing and stereo rotation, and Reverb decaying stereo tail, with wrong
+  rate/depth/time/mix negatives through the same component predicates.
+- Connected: `tools/TestFullPresetConnectedAudio.ps1 -Blocks 64,128 -Selector
+  guitar-psychedelic` records a real synthetic stereo clip, clones the exact clip
+  to track 19 (CLI), track 2 (manual), track 4 (negative) and track 3
+  (non-target), builds the independent manual reference from the unchanged
+  record, adopts the preset through real GUI track 0 and external
+  `tools/aion.py fullpreset apply` track 19, rejects wrong-chain/bypassed-ZigZ/
+  wrong-ZigZ-rate variants through the same combined predicate, and separately
+  captures isolated ZigZ (exact/bypassed/wrong-rate) through the real processor.
+  It does **not** run live Clean<->Psychedelic.
+
+### Native verification (Windows, this checkpoint)
+
+- Build: `.toolchain/vs2022/.../cmake.exe --build build/windows --config Release
+  --target aion_full_preset_audio_tests --parallel 2` -> exit 0
+  (`build/d2b13/.d2b13-native-build5.log`).
+- Native 64/48000 PASS (`build/d2b13/.d2b13-native-psychedelic-64-run4-final.log`):
+  targets 0/19 connected manual adoption and direct PCM `maxError=0`; delayed
+  probe onset 450 ms period 450 ms, two repeats, `maxError=0`. Negative
+  early/delayed maxima: bypassed ZigZ `0.40874/0.330871`, ZigZ depth 0
+  `0.132399/0.239446`, Delay 0.70 s `0/0.444942`, Reverb mix 0.6
+  `0.0908209/0.156872`.
+- Native 128/48000 PASS (`build/d2b13/.d2b13-native-psychedelic-128-run2-final.log`):
+  targets 0/19 `maxError=0`; delayed `maxError=0`. Negative maxima: bypassed
+  ZigZ `0.245424/0.333005`, ZigZ depth 0 `0.133243/0.241028`, Delay 0.70 s
+  `0/0.418153`, Reverb mix 0.6 `0.111959/0.143868`.
+- Component evidence (identical at 64/128 because it is block-partition
+  independent): ZigZ cycle `0.923077 s` (1.5 beats at 97.5 BPM), pan
+  `[-0.799978,0.799989]`, 3 zero crossings, peak `0.3492`, route start/half
+  `1/1`; Delay onset `0.45 s`, first/second echo RMS
+  `0.00932667/0.00298369`, stereo balances `-0.649528/-0.804619`, peak
+  `0.371144`; Reverb tail early/mid/late RMS
+  `0.000463059/0.000207818/2.04581e-05`, side RMS `0.000473517`, peak
+  `0.00170537`. Wrong rate/depth/time/mix all fail the same component
+  predicates.
+- Directly affected native regressions: `64 guitar-acoustic 48000` PASS
+  (`.d2b13-native-guitar-acoustic-64-regression-final.log`) and `128 guitar-rock
+  48000` PASS (`.d2b13-native-guitar-rock-128-regression-final.log`).
+
+### Connected verified Windows (this checkpoint)
+
+- Final connected 64 PASS (`build/d2b13/.d2b13-connected-psychedelic-64-run9-final.log`;
+  evidence `build/d2b13-guitar-psychedelic-64-1796806666504.json` and
+  `...-gui/-cli/-manual.f32`): GUI request `69`, CLI request `83`, chain
+  `ZDAQCTFOBVKG`; GUI/CLI/manual peaks
+  `0.242966/0.241757/0.241540`; stereo side/mid
+  `0.383676/0.387176/0.390866`; pan-envelope rate
+  `1.08504/1.08513/1.08282 Hz`; diagnostic sample maxima
+  `0.020900/0.007244/0.019219`.
+- Final connected 128 PASS (`build/d2b13/.d2b13-connected-psychedelic-128-run2.log`;
+  evidence `build/d2b13-guitar-psychedelic-128-1796806461125.json`):
+  GUI/CLI/manual peaks `0.242102/0.248854/0.242687`; side/mid
+  `0.383180/0.372130/0.381481`; pan rate `1.08674/1.07909/1.08575 Hz`;
+  diagnostic maxima `0.019611/0.054082/0.053079`.
+- Isolated ZigZ through the real processor: 64 exact side/mid `1.000225`,
+  pan range `1.813066`, rate `1.082175 Hz`; 128 exact `1.000068/1.804741/
+  1.082967 Hz`. Bypassed ZigZ measures side/mid and pan range `0`; wrong rate
+  0.75 measures `2.166640/2.166187 Hz` and fails the 1.083 Hz bound. This is the
+  connected stereo rate/depth/route evidence; the full chain's pan envelope is
+  dominated by the 0.45 s Delay repeat comb, so its rate is diagnostic only.
+- Negatives rejected by the combined level/envelope/crest/stereo gate:
+  64 wrong chain crest `1.4131 dB` plus route width/strength `1.668/0.528`;
+  bypassed ZigZ level `1.4341`, envelope `0.4916 dB`, crest `1.0384 dB`, stereo
+  zero; wrong ZigZ rate envelope `0.5793 dB`. 128 wrong chain route
+  `1.643/0.5135`; bypassed ZigZ level `1.4199`, envelope `0.4211 dB`, crest
+  `1.1312 dB`, stereo zero; wrong ZigZ rate envelope `0.5768 dB`.
+- Source/phase/WAV/history/non-target: the source and CLI clone keep their exact
+  stored stereo PCM, waveform identity and Undo count; track 3 keeps exact PCM,
+  identity, length, chain and every effect-enable state across both GUI/CLI
+  adoptions. These are hard assertions in the connected selector.
+- Directly affected connected regression: `guitar-rock` 64 PASS
+  (`build/d2b13/.d2b13-connected-guitar-rock-64-regression-run1.log`), including
+  its live Clean<->Rock checks and all four negatives.
+
+### Stereo/timing acceptance design and limits
+
+`tests/FullPresetStereoQuality.cjs` measures finite/headroom, side/mid energy,
+L/R balance, 50 ms pan-envelope range/strength and mean-crossing rate. The
+connected full-chain gate uses width/strength bounds and side/mid agreement; the
+isolated ZigZ capture gates the record's 1.083 Hz rate. A reversed serial pan
+stage (Delay before ZigZ) has a plausible long-term spectrum/level but exceeds
+the record's pan width/strength, so it is rejected by the route bound.
+`tests/FullPresetPsychedelicQuality.cjs` supplies the phase-insensitive
+connected musical predicate: overall/late level ratio <=1.1, octave-band shape
+<=4 dB, band RMS <=2 dB, 50 ms envelope-dynamics difference <=0.2 dB and
+crest <=1 dB. This exists because the record's free-running ZigZ/Delay/Reverb
+phase makes short settled spectra differ by 1-3 dB across the same settings; the
+owner policy does not require sample phase identity. Exact native mapping remains
+gated at `1e-6`, and the source/WAV/history checks remain exact. The full-chain
+pan rate is not gated because the steady 440/610 Hz host source makes the 0.45 s
+Delay comb dominate that envelope; the isolated Z capture and native component
+checks provide the rate evidence instead.
+
+### Retained failed evidence and calibration rationale
+
+All failed logs and pre-assertion PCM are retained under `build/d2b13/` and
+`build/d2b13-*.f32/.json`. They are test-construction/accuracy evidence, not
+product defects:
+
+- Native first run (`...64-run1.log`) failed the new Reverb component bound
+  because the unit-energy generated IR gives a 0.5-impulse early/side tail of
+  `4.6e-4/4.7e-4`, below the initially guessed `1e-3/5e-4`. Final component
+  bounds are one order below the measured tail and still require nonzero
+  mid/late decay and a decorrelated stereo side.
+- Connected run1 (`...64-run1.log`) used an initial pan-range `0.8` bound and a
+  DFT dominant-rate gate; the measured full-chain range was `0.677` and the
+  Delay comb put the DFT peak at `2.18 Hz`. Runs 2-4 then exposed phase-sensitive
+  early/settled bounds and a too-strict cross-branch L/R balance gate. These
+  motivated the phase-insensitive family predicate and the separate isolated
+  ZigZ measurement. Their PCM is retained.
+- Run5 (`...64-run5.log`) hit a missing `lateLevelRatio` field in the new
+  module; fixed by computing overall and late level ratios in the module.
+- Run6 (`...64-run6.log`) and run7 (`...64-run7.log`) show a connected wrong
+  Delay (0.70 s) and wrong Reverb mix (0) passing the phase-insensitive
+  predicate on the steady narrowband host source. They are retained. Delay
+  timing and Reverb contribution are therefore proven by the native impulse
+  direct delayed-window negative and the record-level component checks, not by
+  a fake connected bound.
+- 128 run1 (`...128-run1.log`) shows the wrong-chain negative passing before the
+  route width/strength bound; the final route bound rejects it at both blocks.
+- Native labeled run (`...64-run3-labeled.log`) showed the wrong-Delay negative
+  was not executed because `negativeDelay=true` was passed without
+  `negativeControl=true`; the final call executes it and the delayed window
+  rejects it (`0.444942/0.418153` at 64/128).
+
+### Reused evidence and limits
+
+No product code changed. The accepted D2b8.2/2a/3/4, D2b9/D2b10/D2b11/D2b12
+native and connected evidence remains valid for its stated scope. Unchanged
+Linux, WebView2-desktop, DAW/wrapper, physical-device, sanitizer, release/
+packaging and listening checks were not rerun. Listening is explicitly
+`not performed`; software tests cannot certify musical quality. The only
+connected preset paths are GUI track 0 and external CLI track 19; track 2 is the
+independent manual reference, track 4 the negative/isolated-ZigZ branch and
+track 3 the cloned non-target. Live Clean<->Psychedelic, Linux desktop, drivers/
+DAWs and physical MIDI/audio remain unverified for this slice.
+
+### Codex independent D2b13a stopped-stereo acceptance - 9 December 2026
+
+Accepted stopped GUI/CLI/manual/native scope only. Independently checked six
+saved stereo branches with normal musical/stereo/route predicates, source-aligned
+comparisons, own terminal identities and negative discrimination; reevaluated
+isolated ZigZ rate/bypass/wrong-rate evidence. ZigZ Rate is beats per cycle:
+1.5 at 97.5BPM means .923077s / 1.08333Hz, as confirmed in production source.
+Evidence: `build/agent-automation/runs/audit-d05f97c32fef455ea5166dcdb792f9f9/`.
+Native exact mapping and impulse-based Delay450ms/Reverb contribution checks
+are reused implementer evidence. Connected steady-tone wrong-Delay/Reverb
+variants were insensitive and are not claimed as passing negatives. Their
+retained evidence has explicit native impulse replacement coverage. No broad
+rerun or product DSP change. Live switching remains untested and is the next
+small slice; listening/devices/Linux rerun and other prior limits remain.
