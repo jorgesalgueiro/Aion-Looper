@@ -367,6 +367,39 @@ controller advances past its outcome before it can be observed. `applied:true`
 means the engine accepted the action, not that recording/finalization/export has
 finished. Inspect `status` for those longer workflows.
 
+`load TRACK FILE.wav` imports an empty loop's PCM. The first native slice accepts
+only RIFF/WAVE PCM16, mono or stereo, at the current engine sample rate (8 kHz
+through 384 kHz; older/newer file rates are not resampled). It rejects other
+formats, bit depths, channel counts and sample rates, files whose raw length
+exceeds 64 MiB, and decoded audio longer than the session pool. The target must
+be empty and the saved clear epoch must still match. Import is stopped/start0,
+preserves the target's FX and mixer settings, and returns admission (inspect
+`status` for `loadBusy`, `loadStatus` and the committed waveform identity). The
+GUI uses the same operation through its native picker; `request` can submit
+`loadLoop` directly with `track`, `path`, `generation` and `clearEpoch`.
+
+Preparation is asynchronous: existence, size and format failures are terminal
+`loadStatus` values (file not found, empty file, too large, unreadable, unsupported
+WAV format/bit depth/channels/rate, longer than the pool, or out of memory) and
+never install partial PCM. A successful admission is only the start of work; poll
+`status` for the committed waveform/length or the terminal error. Only one import
+runs at a time; a new `loadLoop` while one is working is rejected as busy rather
+than joining it.
+
+One audio-published cancellation barrier covers the picker intent, background
+read/decode, queued admission and audio adoption. GUI/CLI STOP ALL, native MIDI
+Stop (0xFC) and native CC120/123 panic publish it; audio reconfiguration also
+retires older admissions. Editor close and explicit `cancelLoad` cancel the
+picker/preparation directly. A request admitted before the barrier never installs,
+even if it was paused before reaching the audio owner, and a picker completion
+that began before the barrier cannot start a fresh uncancelled import. A load
+admitted after the acknowledged barrier uses the new revision and proceeds
+normally. DEL/clear still retires the target through its clear epoch.
+
+```sh
+python tools/aion.py load 1 take.wav
+```
+
 Apply, Q, nudge, Speed, RTRG, NORM, MULT and local Undo/Redo convenience commands
 wait for their target to leave `finalizing` **before submission**, using a three-second admission
 deadline. Generation changes, track deletion or an expired admission deadline

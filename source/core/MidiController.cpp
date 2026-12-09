@@ -151,7 +151,9 @@ void MidiController::event(const MidiEvent& e,Dispatch& d) noexcept {
     else return;
     if(e.data1>127||e.data2>127)return;
     // Panic is still a CC message: reject malformed data before any cancellation.
-    if(type==176&&e.size==3&&(e.data1==120||e.data1==123)){cancel(d);return;}
+    // It also publishes the shared load barrier: a WAV preparation admitted
+    // before this user-requested panic must never install afterwards.
+    if(type==176&&e.size==3&&(e.data1==120||e.data1==123)){d.bank.cancelLoads();cancel(d);return;}
     ++messages;
     // A learn packet may be consumed/rejected, but must still release an action
     // owned by this exact kind/channel/key. Otherwise CC zero strands SUS holds.

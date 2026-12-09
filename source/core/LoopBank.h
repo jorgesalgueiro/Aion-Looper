@@ -48,6 +48,7 @@ struct CompressorTransition {
 struct LoopView {
     LoopState state = LoopState::empty;
     std::uint32_t length = 0, position = 0, undoCount = 0, redoCount = 0;
+    std::uint8_t sourceChannels = 2; // Stored WAV channel count; playback stays stereo.
     std::uint64_t scheduledFrame = 0, clearEpoch = 0;
     std::uint64_t waveformId = 0, captureStartFrame = 0;
     std::uint64_t sourceRevision = 0; // Native source transitions, not analyser identity.
@@ -112,6 +113,7 @@ struct LoopView {
 // Capture storage is allocated in prepare; clip allocation/deletion stays off the callback.
 class LoopBank {
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
+    friend class Engine;
 public:
     static constexpr std::uint32_t trackCount = 20, blockFrames = 4096, maxBlocks = 2048;
     static_assert(trackCount==MeterGraphEvents::trackCount);
@@ -255,6 +257,27 @@ public:
     // One outstanding request, including failures, until popExport consumes it.
     bool requestExport(std::uint32_t track,std::uint64_t waveformId,bool floatPcm=false) noexcept;
     bool popExport(WavExport&) noexcept;
+    // D2b20 bounded WAV adoption. The message-owned preparation worker decodes
+    // and allocates the complete immutable clip; audio admits only while the
+    // target's pinned clear epoch and admitted generation/rate are current and
+    // the track is genuinely empty. The worker assigns the waveform identity
+    // and registers ownership before audio installs the clip.
+    enum class LoadStatus : std::uint8_t {accepted,stale,busy,nonempty,outOfMemory,cancelled,invalid,failed};
+    struct LoadResult {
+        std::uint32_t requestId=0,generation=0,track=0,length=0;
+        std::uint64_t clearEpoch=0,waveformId=0;
+        std::uint8_t sourceChannels=2;
+        LoadStatus status=LoadStatus::failed;
+    };
+    bool popLoadResult(LoadResult&) noexcept;
+    // Monotonic WAV-load cancellation barrier. Audio publishes a revision on
+    // STOP ALL / MIDI panic / reconfigure; admission pins it and every load
+    // handoff compares against the pinned value.
+    std::uint64_t loadCancellationValue() const noexcept {return loadCancellation.load(std::memory_order_acquire);}
+    void cancelLoads() noexcept {loadCancellation.fetch_add(1,std::memory_order_release);}
+    // Deterministic worker-registration allocation failure. Worker thread only;
+    // the next accepted load registration throws before taking clip ownership.
+    void failNextLoadRegistrationForTest() noexcept {loadRegistrationFailure.store(true,std::memory_order_release);}
     void beginBlock() noexcept;
     void setAutoPlay(bool enabled) noexcept { autoPlay = enabled; }
     std::array<LoopView, trackCount> view() const noexcept;
@@ -329,7 +352,7 @@ public:
     bool meterGraphCurrent(std::uint32_t generation,unsigned id,std::uint32_t ticket) const noexcept {return meterGraphEvents->owns(generation,id,ticket);}
     std::uint32_t meterGraphTicket(unsigned id) const noexcept {return id<trackCount?meterGraphTickets[id]:0;}
     std::uint64_t meterGraphFrame(unsigned id) const noexcept {return id<trackCount?meterGraphFrames[id]:0;}
-    LoopView trackView(std::uint32_t id) const noexcept {if(id>=trackCount)return {};auto v=tracks[id].info;v.fxScalarSerial=fxSerials[id];v.clearEpoch=tracks[id].clearEpoch;v.sourceRevision=tracks[id].sourceRevision;v.afxEpoch=tracks[id].afxEpoch;v.waveformId=tracks[id].clip?tracks[id].clip->waveformId:0;v.delayTransitioning=delayStorage->view(id).transitioning;v.reverbTransitioning=reverbStorage->view(id).transitioning;return v;}
+    LoopView trackView(std::uint32_t id) const noexcept {if(id>=trackCount)return {};auto v=tracks[id].info;v.fxScalarSerial=fxSerials[id];v.clearEpoch=tracks[id].clearEpoch;v.sourceRevision=tracks[id].sourceRevision;v.afxEpoch=tracks[id].afxEpoch;v.waveformId=tracks[id].clip?tracks[id].clip->waveformId:0;v.sourceChannels=tracks[id].clip?tracks[id].clip->sourceChannels:2;v.delayTransitioning=delayStorage->view(id).transitioning;v.reverbTransitioning=reverbStorage->view(id).transitioning;return v;}
     std::uint32_t capacity() const noexcept { return totalBlocks * blockFrames; }
     std::uint32_t available() const noexcept;
     int nextUndo() const noexcept { return undoSize?undoOrder[undoSize-1]:-1; }
@@ -401,6 +424,7 @@ private:
         std::atomic<std::uint32_t> leases{1};
         std::array<std::vector<float>,2> channels;
         std::uint32_t length = 0;
+        std::uint8_t sourceChannels = 2;
         std::uint64_t waveformId=0;
         std::array<float,waveformWidth> peaks{};
     };
@@ -589,6 +613,33 @@ private:
     double exportRate=48000;
     bool exportFloat=false; // Test-only exact float reference; WAV route stays default.
     WavExport exported;
+    struct LoadRequest {
+        std::uint32_t requestId=0,generation=0,track=0;
+        std::uint64_t clearEpoch=0;
+        std::uint64_t cancellation=0; // Audio-published revision pinned at admission.
+        double sampleRate=0; // Immutable admission rate; never recaptured as current.
+        // Owning lease until serviceLoadWorker transfers it to `owned`; afterwards
+        // this is a non-owning adoption alias for the audio owner.
+        Clip* clip=nullptr;
+    };
+    std::atomic<unsigned> loadState{0}; // 0 idle, 1 worker preparing, 2 worker terminal/ready.
+    std::atomic<bool> loadCancel{false};
+    // One monotonic cancellation barrier for every WAV-load stage. STOP ALL,
+    // clearance of the loop transport and audio reconfiguration publish here;
+    // admission pins the value and every handoff compares against it. It is
+    // never reset, so an old pin cannot become valid again.
+    std::atomic<std::uint64_t> loadCancellation{0};
+    std::atomic<bool> loadRegistrationFailure{false}; // Test-only allocation-failure seam.
+    LoadRequest* loadClaim=nullptr;
+    LoadStatus loadWorkerStatus=LoadStatus::failed;
+    SpscQueue<LoadRequest*,4> loadReturns;   // audio -> worker: terminal request deletion.
+    SpscQueue<LoadRequest*,4> loadDisposals; // audio -> worker: request rejected before worker ownership.
+    SpscQueue<LoadResult,8> loadResults;     // audio -> message owner.
+    void beginLoad(LoadRequest*) noexcept;
+    void rejectLoad(LoadRequest*,LoadStatus) noexcept;
+    void serviceLoad() noexcept;
+    void serviceLoadWorker() noexcept;
+    void finishLoad(LoadRequest*,LoadStatus) noexcept;
     double rate = 48000;
     std::uint64_t frame=0;
     SyncClock sync;

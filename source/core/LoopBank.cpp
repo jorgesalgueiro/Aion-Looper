@@ -2,6 +2,7 @@
 #include "core/ReferenceDsp.h"
 #include <cmath>
 #include <chrono>
+#include <new>
 namespace aion {
 namespace {
 float safe(float value) noexcept { return std::isfinite(value) ? std::clamp(value,-8.0f,8.0f) : 0.0f; }
@@ -27,6 +28,25 @@ void LoopBank::shutdown(){
     arpStorage->releaseStopped();
     delayStorage->releaseStopped();pendingDelays={};pendingDelayBank->active=false;bankDelayResult={};
     reverbStorage->releaseStopped();pendingReverbs={};
+    // The worker has joined. Retire only requests it did not own; an accepted
+    // ready clip is registered in `owned` and cleared with the bank below.
+    if(loadClaim){
+        const auto state=loadState.load(std::memory_order_acquire);
+        // State 2 means the worker either transferred ownership to `owned` or
+        // already destroyed the rejected lease; only pre-terminal work still owns
+        // a clip here.
+        std::unique_ptr<Clip> orphan(state==2?nullptr:loadClaim->clip);
+        loadClaim->clip=nullptr;
+        delete loadClaim;
+        loadClaim=nullptr;
+    }
+    LoadRequest* request=nullptr;
+    while(loadDisposals.pop(request)){delete request->clip;delete request;}
+    while(loadReturns.pop(request))delete request;
+    LoadResult ignored{};
+    while(loadResults.pop(ignored)){}
+    loadState.store(0,std::memory_order_release);loadCancel.store(false,std::memory_order_release);
+    loadWorkerStatus=LoadStatus::failed;
     owned.clear();
     Clip* discarded=nullptr;while(retired.pop(discarded)){}
     result=nullptr;jobState.store(0,std::memory_order_relaxed);
@@ -68,6 +88,7 @@ void LoopBank::releaseOnWorker(Clip* clip) noexcept {
 void LoopBank::workerLoop() noexcept {
     // Drain a pinned export even during prepare/shutdown before destroying clips.
     while(!stopping.load(std::memory_order_acquire)||exportState.load(std::memory_order_acquire)==1){
+        serviceLoadWorker();
         if(exportState.load(std::memory_order_acquire)==1){
             try {
                 exported.sampleRate=exportRate;
@@ -154,6 +175,9 @@ void LoopBank::workerLoop() noexcept {
         while(retired.pop(garbage)){
             releaseOnWorker(garbage);
         }
+        LoadRequest* request=nullptr;
+        while(loadDisposals.pop(request)){delete request->clip;delete request;}
+        while(loadReturns.pop(request))delete request;
         arpStorage->serviceWorker();
         delayStorage->serviceWorker();
         reverbStorage->serviceWorker();
@@ -175,6 +199,161 @@ bool LoopBank::popExport(WavExport& output) noexcept {
     output.sampleRate=exported.sampleRate;output.waveformId=exported.waveformId;
     exported.floatLeft.clear();exported.floatRight.clear();
     exportState.store(0,std::memory_order_release);return true;
+}
+bool LoopBank::popLoadResult(LoadResult& output) noexcept {
+    return loadResults.pop(output);
+}
+void LoopBank::rejectLoad(LoadRequest* request,LoadStatus status) noexcept {
+    if(!request)return;
+    LoadResult result{request->requestId,request->generation,request->track,0,
+        request->clearEpoch,0,2,status};
+    (void)loadResults.push(result);
+    // The audio callback must never delete or free; the worker owns disposal.
+    (void)loadDisposals.push(request);
+}
+void LoopBank::finishLoad(LoadRequest* request,LoadStatus status) noexcept {
+    if(!request)return;
+    LoadResult result{request->requestId,request->generation,request->track,0,
+        request->clearEpoch,0,2,status};
+    if(request->clip){
+        result.length=request->clip->length;
+        result.sourceChannels=request->clip->sourceChannels;
+        if(status==LoadStatus::accepted){
+            result.waveformId=request->clip->waveformId;
+            request->clip=nullptr;
+        } else {
+            retire(request->clip);request->clip=nullptr;
+        }
+    }
+    (void)loadResults.push(result);
+    (void)loadReturns.push(request);
+}
+void LoopBank::beginLoad(LoadRequest* request) noexcept {
+    if(!request)return;
+    if(!request->clip||!request->clip->length||request->track>=trackCount
+        ||request->clip->channels[0].size()!=request->clip->length
+        ||request->clip->channels[1].size()!=request->clip->length
+        ||request->clip->sourceChannels<1||request->clip->sourceChannels>2){
+        rejectLoad(request,LoadStatus::invalid);return;
+    }
+    if(loadState.load(std::memory_order_acquire)!=0){rejectLoad(request,LoadStatus::busy);return;}
+    if(!std::isfinite(request->sampleRate)||request->sampleRate!=rate){rejectLoad(request,LoadStatus::stale);return;}
+    // Reject at audio adoption if a STOP ALL barrier was published after the
+    // message owner pinned this request. The pin is never recaptured here.
+    if(request->cancellation!=loadCancellationValue()){rejectLoad(request,LoadStatus::cancelled);return;}
+    auto& track=tracks[request->track];
+    auto status=LoadStatus::accepted;
+    if(track.info.clearEpoch!=request->clearEpoch)status=LoadStatus::stale;
+    else if(track.clip||track.info.state!=LoopState::empty||track.queuedSourcePending
+        ||track.blockCount||track.captureLength||hasPreparedQueuedSource(track))status=LoadStatus::nonempty;
+    else if(finalizationPending()&&job.track==request->track)status=LoadStatus::busy;
+    else if(pendingArpBank.active&&includesLoopTrack(pendingArpBank.trackMask,request->track))status=LoadStatus::busy;
+    const auto blocks=(request->clip->length+blockFrames-1)/blockFrames;
+    if(status==LoadStatus::accepted&&blocks>freeCount)status=LoadStatus::outOfMemory;
+    if(status!=LoadStatus::accepted){rejectLoad(request,status);return;}
+    loadClaim=request;loadWorkerStatus=LoadStatus::failed;
+    loadCancel.store(false,std::memory_order_release);
+    loadState.store(1,std::memory_order_release);
+}
+void LoopBank::serviceLoadWorker() noexcept {
+    if(loadState.load(std::memory_order_acquire)!=1)return;
+    auto* request=loadClaim;
+    if(!request){loadState.store(0,std::memory_order_release);return;}
+    // One RAII owner crosses the registration boundary. On cancellation or a
+    // vector-growth bad_alloc the local owner deletes exactly once; after a
+    // successful transfer `owned` is the sole destructive owner and the request
+    // keeps only the non-owning adoption alias used by the audio thread.
+    std::unique_ptr<Clip> clip(request->clip);
+    request->clip=nullptr;
+    if(loadCancel.exchange(false,std::memory_order_acq_rel)
+        ||request->cancellation!=loadCancellationValue()||!clip){
+        loadWorkerStatus=LoadStatus::cancelled;
+        loadState.store(2,std::memory_order_release);return;
+    }
+    try {
+        const auto step=(clip->length+waveformWidth-1)/waveformWidth;
+        for(unsigned i=0;i<waveformWidth;++i)
+            for(unsigned j=0;j<step&&i*step+j<clip->length;++j)
+                for(unsigned c=0;c<2;++c)clip->peaks[i]=std::max(clip->peaks[i],std::abs(clip->channels[c][i*step+j]));
+        clip->waveformId=nextWaveformId++;
+        if(loadRegistrationFailure.exchange(false,std::memory_order_acq_rel))throw std::bad_alloc();
+        Clip* registered=clip.get();
+        owned.push_back(std::move(clip));
+        request->clip=registered;
+        loadWorkerStatus=LoadStatus::accepted;
+    } catch(...) {
+        // If push_back failed, `clip` still owns the lease and is destroyed when
+        // this scope exits. The request alias remains null; never delete twice.
+        loadWorkerStatus=LoadStatus::failed;
+    }
+    loadState.store(2,std::memory_order_release);
+}
+void LoopBank::serviceLoad() noexcept {
+    if(loadState.load(std::memory_order_acquire)!=2)return;
+    auto* request=loadClaim;
+    if(!request){loadState.store(0,std::memory_order_release);return;}
+    auto status=loadWorkerStatus;
+    // A panic/clear that raced the worker's publication still owns cancellation
+    // even though the target's clear epoch may not have changed yet. The pinned
+    // revision closes the same window for a STOP ALL barrier.
+    if(loadCancel.exchange(false,std::memory_order_acq_rel)
+        ||request->cancellation!=loadCancellationValue())status=LoadStatus::cancelled;
+    if(status==LoadStatus::accepted&&!request->clip)status=LoadStatus::failed;
+    if(status==LoadStatus::accepted&&request->clip){
+        auto& track=tracks[request->track];
+        const auto blocks=(request->clip->length+blockFrames-1)/blockFrames;
+        if(track.info.clearEpoch!=request->clearEpoch)status=LoadStatus::stale;
+        else if(track.clip||track.info.state!=LoopState::empty||track.queuedSourcePending
+            ||track.blockCount||track.captureLength||hasPreparedQueuedSource(track))status=LoadStatus::nonempty;
+        else if(blocks>freeCount)status=LoadStatus::outOfMemory;
+        if(status==LoadStatus::accepted){
+            auto* clip=request->clip;
+            const auto id=request->track;
+            track.clip=clip;request->clip=nullptr;
+            residentBlocks+=blocks;
+            ++track.storageVersion;++track.revision;++track.sourceRevision;++track.afxEpoch;++track.phaseEpoch;
+            track.info.state=LoopState::stopped;
+            track.info.length=clip->length;track.info.position=0;
+            track.info.sourceChannels=clip->sourceChannels;
+            track.info.startDelay=0;track.info.reverse=false;
+            track.info.captureStartFrame=0;track.info.dynamicRecorded=false;
+            track.info.originalBpm=sync.settings.bpm;
+            track.info.mergeSerial=0;track.info.mergeSource=20;
+            track.info.mergeSourceWaveform=track.info.mergeSourceClearEpoch=0;
+            track.info.finalizationFailed=false;track.info.stopPending=false;
+            track.info.queuedSourceReady=false;track.info.phaseApplyFrame=0;
+            track.info.clockProgress=0;track.info.stuttering=track.info.stutterClock=false;
+            track.info.stopTailLeft=track.info.stopTailRight=0;track.info.stopTailRemaining=0;
+            track.info.peak=0;track.info.undoCount=track.info.redoCount=0;
+            track.info.playbackRate=1;
+            track.queuedSourcePending=false;track.queuedSourceTicket=0;track.queuedGainAt=0;
+            track.startAt=track.endAt=0;track.plannedFrames=0;track.activeReverse=false;
+            track.historyClock=false;track.multiplyQueued=track.multiplySource=track.multiplyCaptureSource=false;
+            track.queuedStoredEdit=false;track.playWhileFinalizing=track.finalPlay=false;
+            track.blendRemaining=track.tailRemaining=0;track.last=track.tail=track.blendFrom={};
+            track.stoppedOutputRemaining=track.stoppedOutputLength=0;track.stoppedOutputFrom={};
+            track.presetFadeRemaining=track.presetFadeLength=0;track.presetFadeFrom={};
+            track.handoffDriveMask=0;track.handoffDriveOrderCount=0;track.handoffDriveRemaining=0;
+            track.phase=0;track.phaseRate=effectiveRateFor(track,clip->length);
+            track.rate=track.targetRate=static_cast<float>(track.phaseRate);
+            track.rateRemaining=0;track.rateIncrement=0;track.panRemaining=0;
+            track.undo.fill(nullptr);track.redo.fill(nullptr);
+            resetMeter(track);
+            publishMeterBuffer(static_cast<unsigned>(id));
+            if(freeCount)poolFull=false;
+        }
+    }
+    loadClaim=nullptr;loadState.store(0,std::memory_order_release);
+    if(status==LoadStatus::accepted&&request->clip==nullptr){
+        LoadResult result{request->requestId,request->generation,request->track,0,
+            request->clearEpoch,0,2,status};
+        if(request->requestId){
+            const auto& installed=tracks[request->track];
+            if(installed.clip){result.length=installed.clip->length;result.sourceChannels=installed.clip->sourceChannels;result.waveformId=installed.clip->waveformId;}
+        }
+        (void)loadResults.push(result);
+        (void)loadReturns.push(request);
+    } else finishLoad(request,status);
 }
 void LoopBank::submitQueuedMeterGraph(std::uint32_t id,std::uint32_t ticket,std::uint64_t queueId,std::uint64_t bufferId,std::uint32_t generation) noexcept {
     if(!meterGraphEvents->current(generation))return;
@@ -486,6 +665,9 @@ void LoopBank::cancelArmed(Track& track) noexcept {
     track.info.dusk=dusk;track.info.duskSettingsRevision=duskRevision;track.info.duskRequest=duskRequest;
 }
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
+    const auto pendingLoadTrack=loadClaim?loadClaim->track:trackCount;
+    if(loadState.load(std::memory_order_acquire)!=0&&pendingLoadTrack==static_cast<std::uint32_t>(&track-tracks.data()))
+        loadCancel.store(true,std::memory_order_release);
     startStoppedOutputTail(track);
     track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
     track.handoffDriveMask=0;track.handoffDriveOrderCount=0;track.handoffDriveRemaining=0;
@@ -538,7 +720,12 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     if(freeCount)poolFull=false;
 }
 bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
-    if(action==LoopAction::stopAll){cancelArpBank();for(unsigned next=0;next<trackCount;++next){
+    if(action==LoopAction::stopAll){
+        // Publish the load barrier before touching the in-flight adoption. A
+        // preparation admitted before this sample must never install later.
+        cancelLoads();
+        if(loadState.load(std::memory_order_acquire)!=0)loadCancel.store(true,std::memory_order_release);
+        cancelArpBank();for(unsigned next=0;next<trackCount;++next){
         // Pending message intent survives the audible grid. That transition is
         // not proof that the independent queued graph callback was delivered.
         if(meterQueuedIds[next])publishMeterQueueEnd(next,MeterGraphEventKind::queuedCancel);
@@ -880,7 +1067,7 @@ void LoopBank::completeOfflineEdits() noexcept {
     }
     acceptResult();
 }
-void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();for(auto& track:tracks)track.info.peak=0;}
+void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();serviceLoad();for(auto& track:tracks)track.info.peak=0;}
 bool LoopBank::schedulePhase(Track& track,std::uint32_t id,double target,bool master,bool replacePending,Clip* sourceBuffer,const SourceMetadata* metadata) noexcept {
     const auto deadline=SyncClock::deadline(target*rate);
     auto* source=sourceBuffer?sourceBuffer:track.clip;
@@ -1754,7 +1941,7 @@ bool LoopBank::copyWaveform(std::uint32_t id,std::uint64_t expected,std::array<f
 }
 std::array<LoopView,LoopBank::trackCount> LoopBank::view() const noexcept {
     std::array<LoopView,trackCount> views{};
-    for(std::uint32_t i=0;i<trackCount;++i){views[i]=tracks[i].info;views[i].waveformId=tracks[i].clip?tracks[i].clip->waveformId:0;views[i].solo=soloTrack==static_cast<int>(i);views[i].effectiveRate=static_cast<float>(tracks[i].phaseRate);
+    for(std::uint32_t i=0;i<trackCount;++i){views[i]=tracks[i].info;views[i].waveformId=tracks[i].clip?tracks[i].clip->waveformId:0;views[i].sourceChannels=tracks[i].clip?tracks[i].clip->sourceChannels:2;views[i].solo=soloTrack==static_cast<int>(i);views[i].effectiveRate=static_cast<float>(tracks[i].phaseRate);
         views[i].clearEpoch=tracks[i].clearEpoch;views[i].sourceRevision=tracks[i].sourceRevision;views[i].afxEpoch=tracks[i].afxEpoch;views[i].fxScalarSerial=fxSerials[i];views[i].scheduledFrame=tracks[i].startAt?tracks[i].startAt:tracks[i].endAt;
         views[i].stopTailLeft=tracks[i].stoppedOutputFrom.left;views[i].stopTailRight=tracks[i].stoppedOutputFrom.right;views[i].stopTailRemaining=tracks[i].stoppedOutputRemaining;
         const auto& t=tracks[i];auto& v=views[i];v.queuedSourceReady=hasPreparedQueuedSource(t);

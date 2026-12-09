@@ -263,6 +263,7 @@ inline bool sameLoopMeterCallback(const MeterWindowEvent& event,const EngineView
 class Engine {
 public:
     explicit Engine(MeterEventScope scope=MeterEventScope::rawWindows,QueuedStartMode queuedStart=QueuedStartMode::sampleGrid) :loops(scope,queuedStart){}
+    ~Engine();
     void prepare(double sampleRate, std::uint32_t poolFrames = LoopBank::defaultFrames,DeviceOutputLatency outputLatency = {});
     void configureSync(SyncSettings settings) noexcept {loops.configureSync(settings);}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
@@ -331,6 +332,28 @@ public:
         return requestedGeneration==generation();
     }
     bool enqueueExport(ExportRequest request) noexcept; // Message owner, separate from performance FIFO.
+    // D2b20: message owner supplies fully decoded PCM. `generation` and
+    // `sampleRate` are the immutable values admitted before preparation, never
+    // recaptured as current; submission and audio adoption reject a mismatch.
+    // `cancellation` is the audio-published load barrier pinned at the original
+    // admission. The legacy overload pins it at enqueue for direct core callers.
+    // Audio validates the captured clear epoch/nonempty state and adopts the
+    // immutable lease; the worker assigns the waveform identity. One
+    // outstanding load at a time.
+    bool enqueueLoad(std::uint32_t track,std::uint64_t clearEpoch,std::uint32_t generation,double sampleRate,
+                     unsigned channels,std::vector<float>&& left,std::vector<float>&& right,
+                     std::uint32_t requestId,std::uint64_t cancellation) noexcept;
+    bool enqueueLoad(std::uint32_t track,std::uint64_t clearEpoch,std::uint32_t generation,double sampleRate,
+                     unsigned channels,std::vector<float>&& left,std::vector<float>&& right,
+                     std::uint32_t requestId) noexcept {
+        return enqueueLoad(track,clearEpoch,generation,sampleRate,channels,std::move(left),
+            std::move(right),requestId,loops.loadCancellationValue());
+    }
+    std::uint64_t loadCancellation() const noexcept {return loops.loadCancellationValue();}
+    bool popLoadResult(LoopBank::LoadResult& result) noexcept {return loops.popLoadResult(result);}
+    double sampleRate() const noexcept {return preparedRate;}
+    std::uint32_t loadCapacityFrames() const noexcept {return loops.capacity();}
+    void failNextLoadRegistrationForTest() noexcept {loops.failNextLoadRegistrationForTest();}
     // AFX D1: sole message producer/consumer for the bounded file-defined effect
     // registry. One outstanding install including its unread receipt; the audio
     // owner validates generation/cancellation and installs all-or-nothing.
@@ -590,6 +613,8 @@ private:
     void serviceArpBank() noexcept;
     void cancelQueuedArpBank() noexcept; // stopped owner
     SpscQueue<ExportRequest,2> exportRequests;
+    SpscQueue<LoopBank::LoadRequest*,2> loadRequests; // Message owner -> audio adoption.
+    void clearPendingLoads() noexcept; // Stopped lifecycle only.
     bool exportOutstanding=false; // Message thread only, retained across prepare.
     ExportRequest outstandingExport{}; // Exact admitted identity for the published result.
     // AFX install transaction: fixed-capacity SPSC queues built at construction,

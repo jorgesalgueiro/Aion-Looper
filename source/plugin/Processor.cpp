@@ -4,8 +4,11 @@
 #include "core/DeviceCallbackScope.h"
 #include "plugin/DeviceOutputLatency.h"
 #include "ui/WebEditor.h"
+#include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <new>
+#include <vector>
 #include <juce_audio_utils/juce_audio_utils.h>
 #if JucePlugin_Build_Standalone
 #include "plugin/StandaloneHolder.h"
@@ -30,7 +33,33 @@ bool inputAvailable(const juce::AudioProcessor& processor){
 #endif
     return processor.getTotalNumInputChannels()>0;
 }
+constexpr juce::int64 maxLoadBytes=64ll*1024*1024;
+const char* loadDecodeMessage(aion::WavDecodeStatus status) noexcept {
+    switch(status){
+        case aion::WavDecodeStatus::sampleRateMismatch:return "WAV load rejected: sample rate must match the current audio rate";
+        case aion::WavDecodeStatus::unsupportedFormat:return "WAV load rejected: only RIFF/WAVE PCM is supported";
+        case aion::WavDecodeStatus::unsupportedBitDepth:return "WAV load rejected: only 16-bit PCM is supported";
+        case aion::WavDecodeStatus::unsupportedChannels:return "WAV load rejected: only mono or stereo is supported";
+        case aion::WavDecodeStatus::tooManyFrames:return "WAV load rejected: longer than the session audio pool";
+        case aion::WavDecodeStatus::emptyData:return "WAV load rejected: no audio frames";
+        case aion::WavDecodeStatus::cancelled:return "WAV load cancelled";
+        default:return nullptr;
+    }
 }
+}
+enum class LoadReadStatus : std::uint8_t {pending,ok,notFound,empty,tooLarge,readFailed,outOfMemory,cancelled};
+struct LoadPreparation {
+    std::uint32_t requestId=0,generation=0,track=0,capacityFrames=0;
+    std::uint64_t clearEpoch=0;
+    std::uint64_t cancellation=0; // Barrier revision pinned at admission, never recaptured.
+    double sampleRate=0;
+    juce::File file;
+    juce::String name;
+    std::vector<std::uint8_t> bytes;
+    aion::WavData decoded;
+    aion::WavDecodeStatus decodeStatus=aion::WavDecodeStatus::empty;
+    LoadReadStatus readStatus=LoadReadStatus::pending;
+};
 AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader latencyReader,ProcessorClockReader clockReader,aion::DeviceCallbackBinding* controlledOwner)
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
@@ -82,6 +111,11 @@ AionProcessor::~AionProcessor(){
     preparedGeneration.store(0,std::memory_order_release);
     engine.cancelDelayEdit();
     midiDeviceChanges.reset();stopTimer();exportLifetime.reset();exportWriter.removeAllJobs(true,-1);exportChooser.reset();
+    cancelLoadChooser();
+    loadWorkerCancel.store(true,std::memory_order_release);
+    joinLoadWorker();
+    loadPreparation.reset();loadWorkerState.store(0,std::memory_order_release);
+    loadLifetime.reset();loadChooser.reset();
 }
 bool AionProcessor::updateMidi(aion::MidiSettings next){
     std::lock_guard guard(midiSettingsMutex);
@@ -164,6 +198,357 @@ void AionProcessor::cancelExport(){
         if(!exportEncoding)exportBusy=false;
     }
 }
+void AionProcessor::serviceLoadResult(){
+    serviceLoadPreparation();
+    std::lock_guard guard(midiSettingsMutex);
+    aion::LoopBank::LoadResult result{};
+    while(engine.popLoadResult(result)){
+        if(result.requestId!=loadRequest||result.generation!=loadGeneration||result.track!=loadTrack)continue;
+        loadBusy=false;
+        switch(result.status){
+            case aion::LoopBank::LoadStatus::accepted:{
+                loadWaveformId=result.waveformId;loadLength=result.length;loadSourceChannels=result.sourceChannels;
+                const auto seconds=loadRate>0?static_cast<double>(result.length)/loadRate:0;
+                loadStatus="Loaded WAV: "+loadName+" ("+juce::String(seconds,2)+"s, "+
+                    juce::String(result.sourceChannels==1?"mono":"stereo")+")";
+                break;}
+            case aion::LoopBank::LoadStatus::cancelled:loadStatus="WAV load cancelled";break;
+            case aion::LoopBank::LoadStatus::stale:loadStatus="WAV load rejected: loop changed before completion";break;
+            case aion::LoopBank::LoadStatus::busy:loadStatus="WAV load unavailable: another operation owns the target";break;
+            case aion::LoopBank::LoadStatus::nonempty:loadStatus="WAV load rejected: loop is not empty";break;
+            case aion::LoopBank::LoadStatus::outOfMemory:loadStatus="WAV load failed: not enough session audio memory";break;
+            case aion::LoopBank::LoadStatus::invalid:loadStatus="WAV load failed: invalid prepared audio";break;
+            case aion::LoopBank::LoadStatus::failed:loadStatus="WAV load failed";break;
+        }
+    }
+}
+bool AionProcessor::beginLoadFile(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,const juce::String& path,std::optional<std::uint64_t> pinnedBarrier){
+    loadWaveformId=0;loadLength=0;loadRequest=0;
+    if(track>=aion::LoopBank::trackCount){loadBusy=false;loadStatus="WAV load failed: invalid loop";return false;}
+    if(generation==0||generation!=engine.generation()||engine.generation()==0){
+        loadBusy=false;loadStatus="WAV load failed: audio configuration changed";return false;
+    }
+    if(path.isEmpty()||path.getNumBytesAsUTF8()>4096){
+        loadBusy=false;loadStatus="WAV load failed: invalid file path";return false;
+    }
+    const juce::File file=juce::File::isAbsolutePath(path)?juce::File(path)
+        :juce::File::getCurrentWorkingDirectory().getChildFile(path);
+    // Existence, size and the capped read belong to the owned worker. Do not
+    // probe a (possibly slow or growing) file from the message owner.
+    double admittedRate=0;
+    std::uint32_t admittedCapacity=0;
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+        const auto current=engine.generation();
+        const bool currentTarget=current&&current==generation&&latest.generation==current
+            &&latest.tracks[track].clearEpoch==clearEpoch
+            &&latest.tracks[track].state==aion::LoopState::empty
+            &&!latest.tracks[track].length;
+        if(!currentTarget){loadBusy=false;loadStatus="WAV load rejected: loop changed or is not empty";return false;}
+        if(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending){
+            loadBusy=false;loadStatus="WAV load unavailable: wait for the effect state restore";return false;
+        }
+        // Pin the authority now. Preparation, submission and audio adoption all
+        // compare against these values instead of asking for the current rate
+        // or generation again after a possible reconfigure.
+        admittedRate=engine.sampleRate();
+        admittedCapacity=engine.loadCapacityFrames();
+        if(!(admittedRate>0)||!admittedCapacity){
+            loadBusy=false;loadStatus="WAV load failed: audio configuration changed";return false;
+        }
+    }
+    // The slot stays owned by a cancelling/completing preparation until its
+    // worker publishes a terminal state and the message timer reaps it. Never
+    // join a live read here: a new request is rejected promptly as busy.
+    if(loadWorkerState.load(std::memory_order_acquire)!=0){
+        loadWorkerCancel.store(true,std::memory_order_release);
+        loadBusy=false;
+        loadStatus="WAV load unavailable: previous preparation is still finishing";
+        return false;
+    }
+    // Pin the cancellation barrier at admission. A picker completion carries the
+    // revision captured when its intent opened; a direct CLI/GUI path pins now.
+    const auto cancellation=pinnedBarrier.value_or(engine.loadCancellation());
+    if(pinnedBarrier&&cancellation!=engine.loadCancellation()){
+        loadBusy=false;loadStatus="WAV load cancelled";
+        return false;
+    }
+    try {
+        loadPreparation=std::make_unique<LoadPreparation>();
+    } catch(...) {
+        loadBusy=false;loadStatus="WAV load failed: not enough memory to prepare the file";return false;
+    }
+    auto& preparation=*loadPreparation;
+    preparation.requestId=++loadRequestCounter;
+    preparation.generation=generation;
+    preparation.cancellation=cancellation;
+    preparation.sampleRate=admittedRate;
+    preparation.capacityFrames=admittedCapacity;
+    preparation.track=track;preparation.clearEpoch=clearEpoch;
+    preparation.file=file;preparation.name=file.getFileName();
+    preparation.bytes.clear();preparation.decoded={};preparation.decodeStatus=aion::WavDecodeStatus::empty;
+    preparation.readStatus=LoadReadStatus::pending;
+    loadPauseReached.store(false,std::memory_order_release);
+    loadHoldReached.store(false,std::memory_order_release);
+    loadWorkerCancel.store(false,std::memory_order_release);
+    loadWorkerStale.store(false,std::memory_order_release);
+    loadWorkerState.store(1,std::memory_order_release);
+    try {
+        loadWorker=std::thread([this]{runLoadPreparation();});
+    } catch(...) {
+        loadWorkerState.store(0,std::memory_order_release);
+        loadPreparation.reset();
+        loadBusy=false;loadStatus="WAV load failed: could not start preparation";return false;
+    }
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        loadBusy=true;loadRequest=preparation.requestId;loadGeneration=generation;loadTrack=track;
+        loadRate=admittedRate;loadWaveformId=0;loadLength=0;loadSourceChannels=2;
+        loadName=preparation.name;
+        loadStatus="Loading WAV: "+loadName;
+    }
+    startTimer(25); // Keep completion service moving even without another RPC.
+    return true;
+}
+void AionProcessor::joinLoadWorker() noexcept {
+    if(loadWorker.joinable())loadWorker.join();
+}
+void AionProcessor::readLoadPreparation(LoadPreparation& preparation){
+    preparation.readStatus=LoadReadStatus::readFailed;
+    juce::FileInputStream stream(preparation.file);
+    if(!stream.openedOk()){
+        preparation.readStatus=preparation.file.exists()?LoadReadStatus::readFailed:LoadReadStatus::notFound;
+        return;
+    }
+    const auto reported=stream.getTotalLength();
+    if(reported<=0){preparation.readStatus=LoadReadStatus::empty;return;}
+    if(reported>maxLoadBytes){preparation.readStatus=LoadReadStatus::tooLarge;return;}
+    constexpr std::size_t chunk=1u<<20;
+    auto& bytes=preparation.bytes;bytes.clear();
+    // Start with the observed size, then keep reading only while the file grows,
+    // never beyond the admitted cap. Cancellation is checked between chunks.
+    bytes.resize(static_cast<std::size_t>(reported));
+    std::size_t total=0;
+    for(;;){
+        if(loadWorkerCancel.load(std::memory_order_acquire)
+            ||preparation.cancellation!=engine.loadCancellation()){
+            preparation.readStatus=LoadReadStatus::cancelled;bytes.clear();return;
+        }
+        if(total==bytes.size()){
+            if(static_cast<std::size_t>(maxLoadBytes)+1u<=total)break;
+            const auto grow=std::min<std::size_t>(chunk,static_cast<std::size_t>(maxLoadBytes)+1u-total);
+            bytes.resize(total+grow);
+        }
+        const auto want=std::min<std::size_t>(chunk,bytes.size()-total);
+        const auto got=stream.read(bytes.data()+total,static_cast<int>(want));
+        if(got<=0)break;
+        total+=static_cast<std::size_t>(got);
+        if(stream.isExhausted())break;
+    }
+    bytes.resize(total);
+    if(total>static_cast<std::size_t>(maxLoadBytes)){
+        bytes.clear();preparation.readStatus=LoadReadStatus::tooLarge;return;
+    }
+    if(!total){preparation.readStatus=LoadReadStatus::empty;return;}
+    if(stream.getStatus().failed()){
+        bytes.clear();preparation.readStatus=LoadReadStatus::readFailed;return;
+    }
+    preparation.readStatus=LoadReadStatus::ok;
+}
+void AionProcessor::runLoadPreparation() noexcept {
+    auto* preparation=loadPreparation.get();
+    if(!preparation){loadWorkerState.store(2,std::memory_order_release);return;}
+    // Deterministic test gate: admission must never join while this is held.
+    if(loadHoldForTest.load(std::memory_order_acquire)){
+        loadHoldReached.store(true,std::memory_order_release);
+        while(loadHoldForTest.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    try {
+        if(loadFailAllocationForTest.exchange(false,std::memory_order_acq_rel))throw std::bad_alloc();
+        const auto cancelled=[&]{
+            return loadWorkerCancel.load(std::memory_order_acquire)
+                ||preparation->cancellation!=engine.loadCancellation();
+        };
+        readLoadPreparation(*preparation);
+        if(preparation->readStatus==LoadReadStatus::ok){
+            if(loadPauseForTest.load(std::memory_order_acquire)){
+                loadPauseReached.store(true,std::memory_order_release);
+                while(loadPauseForTest.load(std::memory_order_acquire)&&!cancelled())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if(!cancelled())
+                preparation->decodeStatus=aion::decodeWavPcm16(
+                    std::span<const std::uint8_t>(preparation->bytes.data(),preparation->bytes.size()),
+                    preparation->sampleRate,preparation->capacityFrames,preparation->decoded,
+                    &loadWorkerCancel);
+            else preparation->readStatus=LoadReadStatus::cancelled;
+        }
+    } catch(const std::bad_alloc&) {
+        preparation->readStatus=LoadReadStatus::outOfMemory;
+    } catch(...) {
+        preparation->readStatus=LoadReadStatus::readFailed;
+    }
+    loadWorkerState.store(2,std::memory_order_release);
+}
+void AionProcessor::serviceLoadPreparation(){
+    if(loadWorkerState.load(std::memory_order_acquire)==1&&loadPreparation
+        &&loadPreparation->cancellation!=engine.loadCancellation())
+        loadWorkerCancel.store(true,std::memory_order_release);
+    if(loadWorkerState.load(std::memory_order_acquire)!=2)return;
+    joinLoadWorker();
+    auto preparation=std::move(loadPreparation);
+    loadWorkerState.store(0,std::memory_order_release);
+    if(!preparation)return;
+    // prepareToPlay updates the message-visible load state under this same
+    // mutex, so the terminal reconciliation cannot interleave with it.
+    std::lock_guard guard(midiSettingsMutex);
+    const bool stale=loadWorkerStale.exchange(false,std::memory_order_acq_rel);
+    const bool cancelled=loadWorkerCancel.exchange(false,std::memory_order_acq_rel)
+        ||preparation->cancellation!=engine.loadCancellation();
+    if(stale||preparation->generation!=engine.generation()||preparation->sampleRate!=engine.sampleRate()){
+        loadBusy=false;loadRequest=0;loadWaveformId=0;loadLength=0;
+        loadStatus="WAV load cancelled: audio configuration changed";return;
+    }
+    if(cancelled){
+        loadBusy=false;loadRequest=0;loadWaveformId=0;loadLength=0;
+        loadStatus="WAV load cancelled";return;
+    }
+    if(preparation->readStatus!=LoadReadStatus::ok){
+        loadBusy=false;
+        switch(preparation->readStatus){
+            case LoadReadStatus::notFound:loadStatus="WAV load failed: file not found";break;
+            case LoadReadStatus::empty:loadStatus="WAV load failed: empty file";break;
+            case LoadReadStatus::tooLarge:loadStatus="WAV load failed: file is too large";break;
+            case LoadReadStatus::outOfMemory:loadStatus="WAV load failed: not enough memory to prepare the file";break;
+            case LoadReadStatus::cancelled:loadStatus="WAV load cancelled";break;
+            default:loadStatus="WAV load failed: could not read the file";break;
+        }
+        return;
+    }
+    if(preparation->decodeStatus!=aion::WavDecodeStatus::ok){
+        loadBusy=false;
+        if(const auto* message=loadDecodeMessage(preparation->decodeStatus))loadStatus=message;
+        else loadStatus=juce::String("WAV load rejected: ")+aion::wavDecodeStatusName(preparation->decodeStatus);
+        return;
+    }
+    {
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+        const auto current=engine.generation();
+        const auto& target=latest.tracks[preparation->track];
+        const bool currentTarget=current&&current==preparation->generation
+            &&preparation->sampleRate==engine.sampleRate()&&latest.generation==current
+            &&target.clearEpoch==preparation->clearEpoch
+            &&target.state==aion::LoopState::empty&&!target.length;
+        if(!currentTarget){
+            loadBusy=false;loadStatus="WAV load rejected: loop changed or is not empty";return;
+        }
+        if(eqRestorePending||compressorRestorePending||chainRestorePending||arpRestorePending||driveRestorePending){
+            loadBusy=false;loadStatus="WAV load unavailable: wait for the effect state restore";return;
+        }
+        if(preparation->cancellation!=engine.loadCancellation()){
+            loadBusy=false;loadRequest=0;loadWaveformId=0;loadLength=0;
+            loadStatus="WAV load cancelled";return;
+        }
+        const auto channels=preparation->decoded.channels;
+        const auto requestId=preparation->requestId;
+        if(!engine.enqueueLoad(preparation->track,preparation->clearEpoch,preparation->generation,
+                preparation->sampleRate,channels,std::move(preparation->decoded.left),
+                std::move(preparation->decoded.right),requestId,preparation->cancellation)){
+            loadBusy=false;loadStatus="WAV load failed: audio admission unavailable";return;
+        }
+        loadSourceChannels=static_cast<std::uint8_t>(channels);
+        loadRate=preparation->sampleRate;
+        loadStatus="Loading WAV: "+loadName;
+    }
+}
+unsigned AionProcessor::beginLoadChooserInternal(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,bool launch){
+    if(track>=aion::LoopBank::trackCount||loadBusy||loadChooserOpen||loadWorkerState.load(std::memory_order_acquire)!=0)return 0;
+    if(generation==0||generation!=engine.generation()||engine.generation()==0)return 0;
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+        const auto current=engine.generation();
+        if(!current||current!=generation||latest.generation!=current
+            ||latest.tracks[track].clearEpoch!=clearEpoch
+            ||latest.tracks[track].state!=aion::LoopState::empty
+            ||latest.tracks[track].length)return 0;
+    }
+    loadChooser.reset();
+    loadBusy=true;loadChooserOpen=true;
+    loadChooserTrack=track;loadChooserEpoch=clearEpoch;loadChooserGeneration=generation;
+    loadChooserCancellation=engine.loadCancellation();
+    loadRequest=0;loadWaveformId=0;loadLength=0;loadName.clear();
+    loadStatus="Choose a PCM16 WAV file";
+    if(!++loadChooserToken)++loadChooserToken;
+    ++loadSequence;
+    if(launch)launchLoadChooser(loadChooserToken);
+    return loadChooserToken;
+}
+void AionProcessor::launchLoadChooser(unsigned token){
+    const std::weak_ptr<int> lifetime=loadLifetime;
+    const auto sequence=loadSequence;
+    if(loadPickerPathForTest.isNotEmpty()){
+        // Test-host injection: deliver an explicit destination through the same
+        // chooser completion/admission after the pending RPC reply.
+        const auto path=loadPickerPathForTest;
+        juce::MessageManager::callAsync([this,lifetime,sequence,token,path]{
+            if(lifetime.expired()||sequence!=loadSequence)return;
+            completeLoadChooser(token,juce::File(path));
+        });
+        return;
+    }
+    loadChooser=std::make_unique<juce::FileChooser>(
+        "Load WAV into Loop "+juce::String(loadChooserTrack+1),
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),"*.wav");
+    loadChooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
+        [this,lifetime,sequence,token](const juce::FileChooser& chooser){
+            if(lifetime.expired()||sequence!=loadSequence)return;
+            completeLoadChooser(token,chooser.getResult());
+        });
+}
+void AionProcessor::completeLoadChooser(unsigned token,const juce::File& selected){
+    if(!token||token!=loadChooserToken||!loadChooserOpen)return;
+    loadChooserOpen=false;
+    if(selected==juce::File{}||selected.getFullPathName().isEmpty()){
+        loadBusy=false;loadStatus="WAV load cancelled";return;
+    }
+    if(loadChooserCancellation!=engine.loadCancellation()){
+        // A STOP ALL barrier after this picker opened owns its intent. The old
+        // completion must not start a fresh load from the current state.
+        loadBusy=false;loadRequest=0;loadWaveformId=0;loadLength=0;
+        loadStatus="WAV load cancelled";return;
+    }
+    const auto track=loadChooserTrack;
+    const auto epoch=loadChooserEpoch;
+    const auto generation=loadChooserGeneration;
+    (void)beginLoadFile(track,epoch,generation,selected.getFullPathName(),loadChooserCancellation);
+}
+void AionProcessor::cancelLoadChooser(){
+    if(loadChooserOpen){
+        loadChooserOpen=false;++loadSequence;++loadChooserToken;
+        loadChooser.reset();
+        loadBusy=false;loadStatus="WAV load cancelled";
+        return;
+    }
+    if(loadWorkerState.load(std::memory_order_acquire)!=0){
+        // Abandon preparation but let the owned worker finish its bounded read
+        // or decode check; service/join owns the terminal cleanup.
+        loadWorkerCancel.store(true,std::memory_order_release);
+        loadBusy=false;loadRequest=0;loadWaveformId=0;loadLength=0;
+        loadStatus="WAV load cancelled";
+    }
+}
+unsigned AionProcessor::beginLoadChooserForTest(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation){
+    return beginLoadChooserInternal(track,clearEpoch,generation,false);
+}
+void AionProcessor::completeLoadChooserForTest(unsigned token,const juce::String& path){
+    completeLoadChooser(token,juce::File(path));
+}
+bool AionProcessor::loadChooserOpenForTest(){
+    return loadChooserOpen;
+}
 void AionProcessor::timerCallback(){
    #if JucePlugin_Build_Standalone && ! JUCE_IOS && ! JUCE_ANDROID
     if(!cliServer)if(auto* holder=juce::StandalonePluginHolder::getInstance())if(holder->processor.get()==this)
@@ -172,6 +557,7 @@ void AionProcessor::timerCallback(){
     serviceMidi();
     serviceMeters(true);
     serviceEqualizer();
+    serviceLoadResult();
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
     // This shared service also owns meter generations. Keep it scheduled until
@@ -248,6 +634,13 @@ void AionProcessor::prepareToPlay(double rate, int) {
       for(unsigned id=0;id<aion::LoopBank::trackCount;++id)
        if(reverbOwner.track(id)->pending)reverbSettings[id]=reverbOwner.track(id)->committed;
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
+     // A reconfigure retires preparation/admission with the old generation. An
+     // open chooser stays message-owned and its completion will fail the
+     // generation check; the worker observes cancellation at its next check.
+     loadWorkerStale.store(true,std::memory_order_release);
+     loadWorkerCancel.store(true,std::memory_order_release);
+     if(loadBusy&&!loadChooserOpen){loadBusy=false;loadRequest=0;loadWaveformId=0;loadLength=0;
+         loadStatus="WAV load cancelled: audio configuration changed";}
      engine.prepareDuskBank(duskSettings);duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(true);duskRestorePending=duskRestoreFailed=false;
      bool pendingZigZ=zigZRestorePending;for(const auto& edit:zigZPending)pendingZigZ|=edit.request!=0;
      zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(true);
@@ -572,6 +965,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     serviceMidi();
     serviceMeters();
+    serviceLoadResult();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
@@ -669,6 +1063,12 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("rejected", latest.rejected); result->setProperty("poolFull", latest.poolFull);
         result->setProperty("audioReset", latest.audioReset);
         result->setProperty("exportBusy",exportBusy);result->setProperty("exportStatus",exportStatus);result->setProperty("exportFilename",exportFilename);
+        result->setProperty("loadBusy",loadBusy);result->setProperty("loadStatus",loadStatus);
+        result->setProperty("loadRequest",static_cast<juce::int64>(loadRequest));
+        result->setProperty("loadTrack",static_cast<int>(loadTrack));
+        result->setProperty("loadWaveformId",static_cast<juce::int64>(loadWaveformId));
+        result->setProperty("loadLength",static_cast<int>(loadLength));
+        result->setProperty("loadSourceChannels",static_cast<int>(loadSourceChannels));
         result->setProperty("nextUndo",latest.nextUndo);result->setProperty("nextRedo",latest.nextRedo);
         const char* names[] = {"empty", "recording", "playing", "stopped", "overdubbing", "substituting", "finalizing", "multiplying", "armed", "queued", "stopping"};
         const auto& timing=latest.sync;
@@ -695,6 +1095,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             object->setProperty("state", names[static_cast<unsigned>(t.state)]);
             object->setProperty("name", trackNames[static_cast<std::size_t>(&t-latest.tracks.data())]);
             object->setProperty("length", static_cast<int>(t.length)); object->setProperty("position", static_cast<int>(t.position));
+            object->setProperty("sourceChannels", static_cast<int>(t.sourceChannels));
             object->setProperty("undoCount",static_cast<int>(t.undoCount));object->setProperty("redoCount",static_cast<int>(t.redoCount));
             object->setProperty("reverse", t.reverse);
             object->setProperty("captureStartFrame",static_cast<juce::int64>(t.captureStartFrame));
@@ -902,6 +1303,47 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         if(!engine.enqueueExport({static_cast<unsigned>(static_cast<int>(id)),static_cast<unsigned>(static_cast<int>(generation)),static_cast<std::uint64_t>(static_cast<double>(waveform))}))return fail("WAV export unavailable");
         ++exportSequence;exportFilename=name;exportGeneration=engine.generation();exportAbandoned=false;exportBusy=exportEncoding=true;exportStatus="Preparing WAV";startTimer(25);
         result->setProperty("ok",true);
+    } else if (operation == "chooseLoopFile") {
+        const auto id=request.getProperty("track",{}),generation=request.getProperty("generation",{}),epoch=request.getProperty("clearEpoch",{});
+        if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid load track");
+        if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation()))return fail("Audio generation changed");
+        if(!(epoch.isInt()||epoch.isInt64()||epoch.isDouble())||!std::isfinite(static_cast<double>(epoch))
+            ||static_cast<double>(epoch)<0||static_cast<double>(epoch)>9007199254740991.0
+            ||std::floor(static_cast<double>(epoch))!=static_cast<double>(epoch))return fail("Invalid clear epoch");
+        const auto token=beginLoadChooserInternal(static_cast<unsigned>(static_cast<int>(id)),
+            static_cast<std::uint64_t>(static_cast<double>(epoch)),static_cast<std::uint32_t>(static_cast<int>(generation)),true);
+        if(!token)return fail(loadWorkerState.load(std::memory_order_acquire)!=0
+            ?"WAV load unavailable: previous preparation is still finishing"
+            :"WAV load unavailable: target is not empty, changed, or busy");
+        result->setProperty("ok",true);result->setProperty("chooserToken",static_cast<juce::int64>(token));
+        result->setProperty("loadBusy",loadBusy);result->setProperty("loadStatus",loadStatus);
+    } else if (operation == "loadLoop") {
+        const auto id=request.getProperty("track",{}),generation=request.getProperty("generation",{}),epoch=request.getProperty("clearEpoch",{});
+        const auto path=request.getProperty("path",{});
+        const auto expiration=request.getProperty("expiresAt",{});
+        if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid load track");
+        if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation()))return fail("Audio generation changed");
+        if(!(epoch.isInt()||epoch.isInt64()||epoch.isDouble())||!std::isfinite(static_cast<double>(epoch))
+            ||static_cast<double>(epoch)<0||static_cast<double>(epoch)>9007199254740991.0
+            ||std::floor(static_cast<double>(epoch))!=static_cast<double>(epoch))return fail("Invalid clear epoch");
+        if(!path.isString()||path.toString().isEmpty()||path.toString().getNumBytesAsUTF8()>4096)return fail("Expected a WAV file path");
+        const auto now=static_cast<double>(juce::Time::currentTimeMillis());
+        if(!(expiration.isInt()||expiration.isInt64()||expiration.isDouble())||!std::isfinite(static_cast<double>(expiration))
+            ||static_cast<double>(expiration)<now||static_cast<double>(expiration)>now+5000.0)return fail("Command expired; refresh state before retrying");
+        if(loadBusy)return fail("A WAV load is already in progress");
+        const auto track=static_cast<unsigned>(static_cast<int>(id));
+        const auto clearEpoch=static_cast<std::uint64_t>(static_cast<double>(epoch));
+        if(latest.generation!=engine.generation()||latest.tracks[track].clearEpoch!=clearEpoch
+            ||latest.tracks[track].state!=aion::LoopState::empty||latest.tracks[track].length)
+            return fail("Loop is not empty or changed");
+        if(!beginLoadFile(track,clearEpoch,static_cast<std::uint32_t>(static_cast<int>(generation)),path.toString()))
+            return fail(loadStatus.toRawUTF8());
+        result->setProperty("ok",true);result->setProperty("queued",true);
+        result->setProperty("requestId",static_cast<juce::int64>(loadRequest));
+        result->setProperty("status","loading");result->setProperty("loadStatus",loadStatus);
+    } else if (operation == "cancelLoad") {
+        cancelLoadChooser();result->setProperty("ok",true);
+        result->setProperty("loadBusy",loadBusy);result->setProperty("loadStatus",loadStatus);
     } else if (operation == "renameLoop") {
         const auto id = request.getProperty("track", {});
         const auto name = request.getProperty("name", {});

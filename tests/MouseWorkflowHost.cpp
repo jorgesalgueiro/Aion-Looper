@@ -30,6 +30,7 @@ public:
         (void)pcmDirectory.getChildFile("pcm-reset").deleteFile();(void)pcmDirectory.getChildFile("pcm-stop").deleteFile();writePcmEvidence();
         (void)pcmDirectory.getChildFile("visibility-command.json").deleteFile();(void)pcmDirectory.getChildFile("visibility-ack").deleteFile();
         for(const auto* name:{"state-save","state-load","state-save-ack","state-load-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
+        for(const auto* name:{"load-picker.json","load-picker-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
         AionProcessor::ExportDestination picker=[this,exportDirectory](const juce::String& filename,std::function<void(juce::File)> done){
             choices.push_back({exportDirectory,filename,std::move(done)});
         };
@@ -396,6 +397,14 @@ private:
             if(token){processor->completeAfxChooserForTest(token,path);
                 (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("1");}
             else (void)pcmDirectory.getChildFile("afx-decision-ack").replaceWithText("0");
+        }
+        // Test-host-only destination injection for the real LOAD click: the
+        // production chooser completion/admission and worker still run unchanged.
+        const auto loadPicker=pcmDirectory.getChildFile("load-picker.json");
+        if(loadPicker.existsAsFile()){
+            const auto data=juce::JSON::parse(loadPicker.loadFileAsString());(void)loadPicker.deleteFile();
+            processor->setLoadPickerPathForTest(data.getProperty("path",{}).toString());
+            (void)pcmDirectory.getChildFile("load-picker-ack").replaceWithText("1");
         }
         // Test-only exact committed float reference. The production WAV export
         // route is unchanged; this uses the same pinned worker ownership and is

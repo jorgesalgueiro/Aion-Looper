@@ -14,9 +14,11 @@
 #include "plugin/LoopMeterClearDispatcher.h"
 #include "plugin/ProcessorMessageLifetime.h"
 #include <mutex>
+#include <thread>
 static_assert(std::atomic<float>::is_always_lock_free, "Audio parameter loads must be lock-free");
 static_assert(std::atomic<bool>::is_always_lock_free, "MIDI input readiness must be lock-free");
 namespace aion {class DeviceCallbackBinding;class LocalCommandServer;}
+struct LoadPreparation;
 struct DevicePlaybackObservation {
     aion::CallbackClockStamp callback{};
     aion::CallbackAudibleTime time{};
@@ -63,6 +65,25 @@ public:
     void setStateInformation(const void*, int) override;
     void releaseStutter() noexcept {engine.cancelStutter();}
     void cancelExport(); // Editor close cancels an unchosen destination.
+    void cancelLoadChooser(); // Editor close cancels an unchosen WAV import.
+    // D2b20 native picker lifetime hooks. They drive the same completion path as
+    // the OS dialog and never replace a dialog-visible test.
+    unsigned beginLoadChooserForTest(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation);
+    void completeLoadChooserForTest(unsigned token,const juce::String& path);
+    bool loadChooserOpenForTest();
+    // Deterministic pause point after the bounded file read, before decode. It
+    // proves the message owner keeps serving while preparation is in flight.
+    void pauseLoadPreparationForTest(bool pause) noexcept {loadPauseForTest.store(pause,std::memory_order_release);}
+    bool loadPreparationPausedForTest() const noexcept {return loadPauseReached.load(std::memory_order_acquire);}
+    // A test-only gate that holds the worker (even across cancellation) before
+    // its read, proving ordinary admission never joins a live preparation.
+    void holdLoadPreparationForTest(bool hold) noexcept {loadHoldForTest.store(hold,std::memory_order_release);}
+    bool loadPreparationHeldForTest() const noexcept {return loadHoldReached.load(std::memory_order_acquire);}
+    bool loadPreparationIdleForTest() const noexcept {return loadWorkerState.load(std::memory_order_acquire)==0;}
+    // Deterministic preparation allocation-failure boundary; consumed once.
+    void failNextLoadAllocationForTest() noexcept {loadFailAllocationForTest.store(true,std::memory_order_release);}
+    // Test-host-only destination for the same native chooser completion/admission.
+    void setLoadPickerPathForTest(const juce::String& path) {loadPickerPathForTest=path;}
     // Test-only exact committed float PCM reference for the connected AFX
     // acceptance fixture. Message thread only; bounded worker copy through the
     // same pinned-export ownership as the product WAV route. No RPC/UI surface.
@@ -155,6 +176,38 @@ private:
     std::uint32_t exportGeneration=0;
     std::uint64_t exportSequence=0;
     juce::String exportFilename,exportStatus;
+    // D2b20 WAV import. The chooser and admission are message-owned. Bounded
+    // file reading/decoding/allocation run on one owned worker; completion is
+    // revalidated against the immutable admitted generation/rate/epoch before
+    // the single Engine admission. Feedback is presentation only.
+    std::shared_ptr<int> loadLifetime=std::make_shared<int>(0);
+    std::unique_ptr<juce::FileChooser> loadChooser;
+    bool loadBusy=false,loadChooserOpen=false;
+    std::uint32_t loadChooserToken=0,loadChooserGeneration=0,loadChooserTrack=0,loadRequestCounter=0;
+    std::uint64_t loadChooserEpoch=0,loadSequence=0,loadChooserCancellation=0;
+    std::uint32_t loadRequest=0,loadGeneration=0,loadTrack=0;
+    std::uint64_t loadWaveformId=0;
+    std::uint32_t loadLength=0;
+    double loadRate=0;
+    std::uint8_t loadSourceChannels=2;
+    juce::String loadStatus,loadName;
+    std::unique_ptr<LoadPreparation> loadPreparation; // Message owner; worker sees a stable raw pointer.
+    std::thread loadWorker;
+    std::atomic<unsigned> loadWorkerState{0}; // 0 idle, 1 preparing, 2 terminal.
+    std::atomic<bool> loadWorkerCancel{false},loadWorkerStale{false};
+    std::atomic<bool> loadPauseForTest{false},loadPauseReached{false};
+    std::atomic<bool> loadHoldForTest{false},loadHoldReached{false},loadFailAllocationForTest{false};
+    juce::String loadPickerPathForTest; // Message-thread-only native test destination.
+    bool beginLoadFile(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,const juce::String& path,
+        std::optional<std::uint64_t> pinnedBarrier=std::nullopt);
+    unsigned beginLoadChooserInternal(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,bool launch);
+    void launchLoadChooser(unsigned token);
+    void completeLoadChooser(unsigned token,const juce::File& selected);
+    void runLoadPreparation() noexcept;
+    void readLoadPreparation(LoadPreparation& preparation);
+    void joinLoadWorker() noexcept;
+    void serviceLoadPreparation();
+    void serviceLoadResult();
     aion::Engine engine{aion::MeterEventScope::acceptedPlayback,aion::QueuedStartMode::messageCallback};
     using MeterOwners=std::array<std::optional<aion::LoopMeterLifecycle>,aion::LoopBank::trackCount>;
     std::unique_ptr<MeterOwners> meterOwners; // Construction heap; owners outlive timers and dispatcher.

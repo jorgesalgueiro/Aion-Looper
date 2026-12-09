@@ -133,7 +133,10 @@ cards=context.window.AionLoopMarkup(snapshot,'overdub');assert(cards[0].includes
 cards=context.window.AionLoopMarkup(snapshot,'substitute');assert(cards[0].includes('Loop 1: REPLACE'));
 snapshot.tracks[0].state='recording';cards=context.window.AionLoopMarkup(snapshot,'normal');assert(cards[0].includes('Loop 1: FINISH'));
 for(const file of ['bridge.js','looper.js'])new vm.Script(fs.readFileSync(path.join(root,'resources/native',file),'utf8'),{filename:file});
-console.log('PASS: original loop markup retained, 20 cards, record/finish/overdub/substitute presentation, native script syntax');
+const looperSource=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+assert(looperSource.includes('loop-load-button')&&looperSource.includes("operation:'chooseLoopFile'"),
+    'Native empty-loop LOAD control uses the shared picker admission path');
+console.log('PASS: original loop markup retained, 20 cards, record/finish/overdub/substitute presentation, native LOAD wiring and script syntax');
 
 const callbacks=new Map(),events=[];
 const keyboardContext={window:{},setTimeout,clearTimeout};

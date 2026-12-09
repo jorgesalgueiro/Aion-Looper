@@ -2,8 +2,121 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <stdexcept>
 namespace aion {
+namespace {
+std::uint32_t read32(const std::uint8_t* data) noexcept {
+    return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1])<<8)
+        | (static_cast<std::uint32_t>(data[2])<<16) | (static_cast<std::uint32_t>(data[3])<<24);
+}
+std::uint16_t read16(const std::uint8_t* data) noexcept {
+    return static_cast<std::uint16_t>(data[0]) | static_cast<std::uint16_t>(data[1]<<8);
+}
+bool tag(const std::uint8_t* data,const char* expected) noexcept {
+    for(unsigned i=0;i<4;++i)if(data[i]!=static_cast<std::uint8_t>(expected[i]))return false;
+    return true;
+}
+}
+const char* wavDecodeStatusName(WavDecodeStatus status) noexcept {
+    switch(status) {
+        case WavDecodeStatus::ok: return "ok";
+        case WavDecodeStatus::empty: return "empty_file";
+        case WavDecodeStatus::truncated: return "truncated";
+        case WavDecodeStatus::notRiff: return "not_riff";
+        case WavDecodeStatus::notWave: return "not_wave";
+        case WavDecodeStatus::malformedChunk: return "malformed_chunk";
+        case WavDecodeStatus::missingFormat: return "missing_format";
+        case WavDecodeStatus::missingData: return "missing_data";
+        case WavDecodeStatus::unsupportedFormat: return "unsupported_format";
+        case WavDecodeStatus::unsupportedBitDepth: return "unsupported_bit_depth";
+        case WavDecodeStatus::unsupportedChannels: return "unsupported_channels";
+        case WavDecodeStatus::invalidSampleRate: return "invalid_sample_rate";
+        case WavDecodeStatus::sampleRateMismatch: return "sample_rate_mismatch";
+        case WavDecodeStatus::emptyData: return "empty_data";
+        case WavDecodeStatus::dataMisaligned: return "data_misaligned";
+        case WavDecodeStatus::tooManyFrames: return "too_many_frames";
+        case WavDecodeStatus::allocationFailure: return "allocation_failure";
+        case WavDecodeStatus::cancelled: return "cancelled";
+    }
+    return "invalid";
+}
+WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requiredSampleRate,
+                               std::uint32_t maxFrames,WavData& output,
+                               const std::atomic<bool>* cancel) noexcept {
+    output = {};
+    if(bytes.empty())return WavDecodeStatus::empty;
+    if(bytes.size()<12)return WavDecodeStatus::truncated;
+    if(!tag(bytes.data(),"RIFF"))return WavDecodeStatus::notRiff;
+    if(!tag(bytes.data()+8,"WAVE"))return WavDecodeStatus::notWave;
+    const auto riffSize=read32(bytes.data()+4);
+    if(riffSize<4)return WavDecodeStatus::truncated;
+    const auto riffEnd=static_cast<std::size_t>(riffSize)+8u;
+    if(riffEnd>bytes.size())return WavDecodeStatus::truncated;
+    bool haveFormat=false,haveData=false;
+    std::uint16_t channels=0,bits=0,blockAlign=0,format=0;
+    std::uint32_t sampleRate=0,byteRate=0,dataBytes=0;
+    std::size_t dataOffset=0;
+    for(std::size_t position=12;position<riffEnd;) {
+        if(riffEnd-position<8)return WavDecodeStatus::truncated;
+        const auto* header=bytes.data()+position;
+        const auto size=read32(header+4);
+        const auto payload=position+8u;
+        if(static_cast<std::size_t>(size)>riffEnd-payload)return WavDecodeStatus::truncated;
+        if((size&1u)&&payload+size>=riffEnd)return WavDecodeStatus::truncated;
+        if(tag(header,"fmt ")) {
+            if(haveFormat||size<16)return WavDecodeStatus::malformedChunk;
+            haveFormat=true;
+            const auto* formatChunk=bytes.data()+payload;
+            format=read16(formatChunk);
+            channels=read16(formatChunk+2);
+            sampleRate=read32(formatChunk+4);
+            byteRate=read32(formatChunk+8);
+            blockAlign=read16(formatChunk+12);
+            bits=read16(formatChunk+14);
+            if(format!=1)return WavDecodeStatus::unsupportedFormat;
+            if(bits!=16)return WavDecodeStatus::unsupportedBitDepth;
+            if(channels<1||channels>2)return WavDecodeStatus::unsupportedChannels;
+            if(!sampleRate||blockAlign!=channels*2u||byteRate!=sampleRate*blockAlign)
+                return WavDecodeStatus::malformedChunk;
+            if(requiredSampleRate<=0||!std::isfinite(requiredSampleRate)
+                ||static_cast<double>(sampleRate)!=requiredSampleRate)
+                return WavDecodeStatus::sampleRateMismatch;
+        } else if(tag(header,"data")) {
+            if(haveData)return WavDecodeStatus::malformedChunk;
+            haveData=true;dataOffset=payload;dataBytes=size;
+        }
+        position=payload+size+(size&1u);
+    }
+    if(!haveFormat)return WavDecodeStatus::missingFormat;
+    if(!haveData)return WavDecodeStatus::missingData;
+    if(!channels||!blockAlign)return WavDecodeStatus::malformedChunk;
+    if(dataBytes%blockAlign)return WavDecodeStatus::dataMisaligned;
+    const auto frames=dataBytes/blockAlign;
+    if(!frames)return WavDecodeStatus::emptyData;
+    if(frames>maxFrames)return WavDecodeStatus::tooManyFrames;
+    try {
+        output.channels=channels;
+        output.sampleRate=static_cast<double>(sampleRate);
+        output.left.resize(frames);
+        if(channels==2)output.right.resize(frames);
+        const auto* data=bytes.data()+dataOffset;
+        for(std::uint32_t i=0;i<frames;++i) {
+            if(cancel&&(i&0xffffu)==0&&cancel->load(std::memory_order_acquire)){
+                output={};
+                return WavDecodeStatus::cancelled;
+            }
+            const auto* frame=data+static_cast<std::size_t>(i)*blockAlign;
+            output.left[i]=static_cast<float>(static_cast<std::int16_t>(read16(frame)))/32768.0f;
+            if(channels==2)output.right[i]=static_cast<float>(static_cast<std::int16_t>(read16(frame+2)))/32768.0f;
+        }
+    } catch(const std::bad_alloc&) {
+        output={};
+        return WavDecodeStatus::allocationFailure;
+    }
+    return WavDecodeStatus::ok;
+}
+
 std::vector<std::uint8_t> encodeWav(std::span<const float> left,std::span<const float> right,double sampleRate,unsigned channels) {
     if(channels<1||channels>2||(channels==2&&right.size()!=left.size())||left.size()>(std::numeric_limits<std::uint32_t>::max()-36u)/(2u*channels))
         throw std::length_error("WAV exceeds RIFF capacity");

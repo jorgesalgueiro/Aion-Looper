@@ -14,7 +14,7 @@
             <label><input id="native-monitor" type="checkbox"> MONITOR</label>
             <p>Standalone: choose device/ASIO driver and buffer in Options, then Unmute Input. Plugins use the host's audio routing.</p>
             <p id="native-status" role="status">Waiting for audio...</p>
-            <p>Click a recorded loop waveform to export WAV. Session audio and names are temporary; project saving is not ported. Changing sample rate clears session audio and names.</p></div>`;
+            <p>Use LOAD on an empty loop to import a mono/stereo PCM16 WAV at the current sample rate. Click a recorded loop waveform to export WAV. Session audio and names are temporary; project saving is not ported. Changing sample rate clears session audio and names.</p></div>`;
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
@@ -374,6 +374,15 @@
         monitor.addEventListener('change', () => setParameter('inputMonitor',monitor.checked?1:0));
         autoPlay.addEventListener('change',()=>setParameter('autoPlayAfterRecord',autoPlay.checked?1:0));
         const releaseStutter=track=>{if(snapshot)rpc({operation:'releaseStutter',track,generation:snapshot.generation}).catch(e=>notify(e.message));};
+        const chooseLoad=async track=>{
+            const t=snapshot?.tracks[track];
+            if(!enabled()||!t||t.state!=='empty'||t.length||snapshot.loadBusy)return;
+            error='';
+            try {
+                const reply=await rpc({operation:'chooseLoopFile',track,generation:snapshot.generation,clearEpoch:t.clearEpoch});
+                if(!reply.ok)throw Error(reply.error||'WAV load unavailable');
+            } catch(e) {notify(e.message);}
+        };
         const exportLoop=track=>{
             const t=snapshot?.tracks[track];if(!enabled()||!t?.length||!t.waveformId)return;
             const filename=window.AionExportName(rows[track]?.name.value??t.name,track,Date.now());
@@ -508,6 +517,14 @@
                 const mult=bind([...row.querySelectorAll('button')].find(e=>e.textContent.trim()==='MULT'),()=>multiply(i));
                 mult.title='Multiply [\\] — press to capture, press again to extend. No input = double.';
                 const normalize=bind([...row.querySelectorAll('button')].find(e=>e.textContent.trim()==='NORM'),()=>command('normalize',i));
+                // Compact native import control. Kept out of the unchanged
+                // reference markup so its copied method identity stays intact.
+                const loadButton=document.createElement('button');
+                loadButton.type='button';loadButton.className='small loop-load-button';loadButton.textContent='LOAD';
+                loadButton.title='Load a PCM16 WAV into this empty loop';loadButton.setAttribute('aria-label',`Loop ${i+1}: load WAV`);
+                const deleteButton=row.querySelector('.loop-track-delete');
+                deleteButton.parentElement.insertBefore(loadButton,deleteButton);
+                bind(loadButton,()=>chooseLoad(i));loadButton.disabled=true;
                 const mergeSource=bind(row.querySelector(`#merge-src-${i}`),()=>{},'change');
                 const mergeGo=bind([...row.querySelectorAll('button')].find(e=>e.textContent.trim()==='GO'),()=>merge(i,mergeSource.value));
                 mergeGo.title='Merge selected source into this loop';
@@ -515,7 +532,7 @@
                 row.addEventListener('pointerdown',()=>{selected=i;});
                 const canvas=row.querySelector('canvas');canvas.title='Click to Export WAV';
                 canvas.addEventListener('click',e=>{e.stopPropagation();exportLoop(i);});
-                rows.push({row,main,name,volume,feedback,pan,volumeMidi,panMidi,start,quantize,speed,half,reset,mute,solo,retrigger,stut,normalize,mergeSource,mergeGo,mult,reverse,undo,redo,canvas,vu:row.querySelector(`#loop-ascii-vu-${i}`)});wrapper.append(row);container.append(wrapper);
+                rows.push({row,main,name,volume,feedback,pan,volumeMidi,panMidi,start,quantize,speed,half,reset,mute,solo,retrigger,stut,normalize,load:loadButton,mergeSource,mergeGo,mult,reverse,undo,redo,canvas,vu:row.querySelector(`#loop-ascii-vu-${i}`)});wrapper.append(row);container.append(wrapper);
             }
         }
         function createLiveMixer(s) {
@@ -634,6 +651,7 @@
                 r.reverse.checked=!!t.reverse;
                 r.mult.disabled=!active||!t.length||!['playing','stopped','stopping','multiplying','queued'].includes(t.state)||snapshot.tracks.some((other,id)=>id!==i&&['armed','recording','overdubbing','substituting','multiplying','finalizing'].includes(other.state));
                 r.normalize.disabled=!active||!t.length||!['playing','stopped','queued','stopping'].includes(t.state)||snapshot.tracks.some(t=>['armed','recording','overdubbing','substituting','multiplying','finalizing'].includes(t.state));
+                r.load.disabled=!active||t.state!=='empty'||!!t.length||!!snapshot.loadBusy;
                 const mergeBusy=snapshot.tracks.some(t=>['armed','recording','overdubbing','substituting','multiplying','finalizing'].includes(t.state));
                 r.mergeSource.disabled=!active||mergeBusy;
                 r.mergeGo.disabled=!active||mergeBusy||!['empty','playing','stopped','queued','stopping'].includes(t.state)||!sources.includes(Number(r.mergeSource.value))||r.mergeSource.value==='';
@@ -690,6 +708,7 @@
                 snapshot.audioReset?'Session audio cleared after a sample-rate change.':
                 `INPUT ${db(snapshot.inputPeak)} | OUTPUT ${db(snapshot.outputPeak)} | ${(snapshot.freeFrames/snapshot.sampleRate).toFixed(1)}s recording capacity remaining${busy?' | applying...':''}`);
             if(snapshot.exportStatus)status.textContent+=` | ${snapshot.exportStatus}`;
+            if(snapshot.loadStatus)status.textContent+=` | ${snapshot.loadStatus}`;
         }
         async function poll() {
             try {

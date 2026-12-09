@@ -19,7 +19,18 @@ float Engine::softLimit(float value) noexcept {
     const float limited=knee+width*excess/(excess+width);
     return std::copysign(limited,value);
 }
+Engine::~Engine() {clearPendingLoads();}
+void Engine::clearPendingLoads() noexcept {
+    LoopBank::LoadRequest* request=nullptr;
+    while(loadRequests.pop(request)){delete request->clip;delete request;}
+}
 void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLatency reportedOutputLatency) {
+    // Requests not yet visible to audio are message-side allocations; the
+    // stopped prepare owner can retire them before the generation changes.
+    clearPendingLoads();
+    // A configuration change retires every preparation admitted before it,
+    // including one that has not reached this audio owner yet.
+    loops.cancelLoads();
     enableDuskMidi(false);
     cancelAllArpPreparations();
     cancelAllDelayEdits();
@@ -212,6 +223,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     ExportRequest exportRequest{};
     if(exportRequests.pop(exportRequest))
         (void)loops.requestExport(exportRequest.generation==generation()?exportRequest.track:LoopBank::trackCount,exportRequest.waveformId,exportRequest.floatPcm);
+    LoopBank::LoadRequest* loadRequest=nullptr;
+    if(loadRequests.pop(loadRequest)) {
+        if(loadRequest&&loadRequest->generation==generation()
+            &&loadRequest->sampleRate==preparedRate)loops.beginLoad(loadRequest);
+        else loops.rejectLoad(loadRequest,LoopBank::LoadStatus::stale);
+    }
     for(unsigned id=0;id<LoopBank::trackCount;++id){const auto revision=stutterRevisions[id].load(std::memory_order_acquire);
         if(revision!=seenStutterRevisions[id]){loops.apply(LoopAction::stutterStop,id);seenStutterRevisions[id]=revision;}
     }
@@ -372,6 +389,31 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack,lastAppliedFrame});
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
+}
+bool Engine::enqueueLoad(std::uint32_t track,std::uint64_t clearEpoch,std::uint32_t generation,
+                         double sampleRate,unsigned channels,std::vector<float>&& left,
+                         std::vector<float>&& right,std::uint32_t requestId,
+                         std::uint64_t cancellation) noexcept {
+    if(!generation||generation!=this->generation()||!requestId||track>=LoopBank::trackCount
+        ||channels<1||channels>2||!std::isfinite(sampleRate)||preparedRate<=0
+        ||sampleRate!=preparedRate||left.empty()||left.size()>loops.capacity()
+        ||(channels==2&&right.size()!=left.size())||(channels==1&&!right.empty()))return false;
+    try {
+        auto request=std::make_unique<LoopBank::LoadRequest>();
+        auto clip=std::make_unique<LoopBank::Clip>();
+        clip->length=static_cast<std::uint32_t>(left.size());
+        clip->sourceChannels=static_cast<std::uint8_t>(channels);
+        clip->channels[0]=std::move(left);
+        if(channels==2)clip->channels[1]=std::move(right);
+        else clip->channels[1]=clip->channels[0];
+        if(clip->channels[0].size()!=clip->length||clip->channels[1].size()!=clip->length)return false;
+        request->requestId=requestId;request->generation=generation;request->sampleRate=sampleRate;
+        request->track=track;request->clearEpoch=clearEpoch;request->cancellation=cancellation;
+        request->clip=clip.release();
+        if(!loadRequests.push(request.get())){delete request->clip;return false;}
+        (void)request.release();
+        return true;
+    } catch(...) {return false;}
 }
 bool Engine::enqueueExport(ExportRequest request) noexcept {
     if(exportOutstanding||request.generation!=generation()||!request.generation||request.track>=LoopBank::trackCount||!request.waveformId)return false;

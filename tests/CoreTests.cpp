@@ -67,6 +67,8 @@ void countInTests();
 void startPhaseTests();
 void stutterTests();
 void exportTests();
+void wavLoadTests();
+void loadCoreTests();
 void mergeTests();
 void queuedMergeSourceTests();
 void queuedMergeDestinationTests();
@@ -74,6 +76,15 @@ void stoppingMergeTests();
 void midiTests();
 void waveformTests();
 void liveInputTests();
+// The protected CMake test source list is frozen for this repair. Compile the
+// focused WAV decoder/adoption units into the existing aggregate target without
+// duplicating their bodies; each unit defines a local `check` helper.
+#define check loadWavCheck
+#include "WavLoadTests.cpp"
+#undef check
+#define check loadCoreCheck
+#include "LoadCoreTests.cpp"
+#undef check
 static void hostTransportTests() {
     aion::Transport good;good.hostValid=true;good.playing=good.recording=good.looping=true;good.callbackFrame=64;
     good.hasBpm=good.hasPpq=good.hasSamples=good.hasSeconds=good.hasTimeSignature=good.hasBarStart=good.hasLoopPoints=true;
@@ -133,6 +144,7 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--meter-queued"){meterQueuedTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--callback-clock"){callbackClockTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--export"){exportTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--load"){wavLoadTests();loadCoreTests();return 0;}
     deviceCallbackScopeTests();
     hostTransportTests();
     callbackAudibleTimeTests();
@@ -184,6 +196,8 @@ int main(int argc,char** argv) {
     startPhaseTests();
     stutterTests();
     exportTests();
+    wavLoadTests();
+    loadCoreTests();
     mergeTests();
     midiTests();
     waveformTests();

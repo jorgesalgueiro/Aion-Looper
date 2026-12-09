@@ -222,6 +222,8 @@ def main(argv=None):
         commands.add_parser(name)
     export = commands.add_parser('export')
     export.add_argument('track', type=track); export.add_argument('filename')
+    load = commands.add_parser('load', help='Load a PCM16 mono/stereo RIFF/WAVE file into an empty loop')
+    load.add_argument('track', type=track); load.add_argument('path')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)
     args = parser.parse_args(argv)
@@ -240,6 +242,14 @@ def main(argv=None):
     elif args.command == 'tap':
         # No client timestamp: the native message owner timestamps every tap.
         request = {'operation': 'tapTempo'}
+    elif args.command == 'load':
+        status = invoke(endpoint, {'operation': 'snapshot'})
+        if not status.get('ok'):
+            return status
+        target = status['tracks'][args.track]
+        request = {'operation': 'loadLoop', 'track': args.track,
+                   'path': str(Path(args.path).resolve()), 'generation': status['generation'],
+                   'clearEpoch': target['clearEpoch'], 'expiresAt': int(time.time() * 1000) + 4000}
     elif args.command in ('loop', 'export'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):
