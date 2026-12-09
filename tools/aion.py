@@ -222,6 +222,8 @@ def main(argv=None):
         commands.add_parser(name)
     export = commands.add_parser('export')
     export.add_argument('track', type=track); export.add_argument('filename')
+    export.add_argument('--format', choices=('pcm16', 'float32'), default='pcm16',
+                        help='WAV sample encoding: PCM16 (default) or 32-bit IEEE float')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
@@ -284,6 +286,8 @@ def main(argv=None):
             request.update(action=args.action, value=args.value, expiresAt=int(time.time() * 1000) + 4000)
         else:
             request.update(waveformId=status['tracks'][args.track]['waveformId'], filename=args.filename)
+            if args.format == 'float32':
+                request['format'] = 'float32'
     elif args.command == 'fullpreset':
         if args.action == 'list':
             request = {'operation': 'fullPreset', 'action': 'list'}

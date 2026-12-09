@@ -99,7 +99,7 @@ void LoopBank::workerLoop() noexcept {
                     // clip; no audio-thread allocation or access is involved.
                     exported.floatLeft=exportClip->channels[0];
                     exported.floatRight=exportClip->channels[1];
-                } else if(exportClip)exported.bytes=encodeWav(exportClip->channels[0],exportClip->channels[1],exportRate);
+                } else if(exportClip)exported.bytes=encodeWav(exportClip->channels[0],exportClip->channels[1],exportRate,2,exportEncoding);
             }
             catch(...){exported.bytes.clear();exported.floatLeft.clear();exported.floatRight.clear();}
             releaseOnWorker(exportClip);exportClip=nullptr;
@@ -184,12 +184,12 @@ void LoopBank::workerLoop() noexcept {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
-bool LoopBank::requestExport(std::uint32_t id,std::uint64_t waveformId,bool floatPcm) noexcept {
+bool LoopBank::requestExport(std::uint32_t id,std::uint64_t waveformId,bool floatPcm,WavEncoding encoding) noexcept {
     if(exportState.load(std::memory_order_acquire)!=0)return false;
     exportClip=id<trackCount?tracks[id].clip:nullptr;
     if(exportClip&&(!waveformId||exportClip->waveformId!=waveformId))exportClip=nullptr;
     if(exportClip)exportClip->leases.fetch_add(1,std::memory_order_relaxed);
-    exportFloat=floatPcm;
+    exportFloat=floatPcm;exportEncoding=encoding;
     exportRate=rate;exportState.store(1,std::memory_order_release);return true;
 }
 bool LoopBank::popExport(WavExport& output) noexcept {

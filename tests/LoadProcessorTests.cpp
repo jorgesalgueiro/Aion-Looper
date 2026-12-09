@@ -123,7 +123,10 @@ struct AionLoadProcessorTestAccess {
 };
 int loadProcessorTests(int block){
     loadCheck(block==64||block==128,"64/128 only");
-    auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
+    auto exportDirectory=std::make_shared<juce::File>();
+    auto p=std::make_unique<AionProcessor>([exportDirectory](const juce::String& filename,std::function<void(juce::File)> choose){
+        choose(exportDirectory->getChildFile(filename));
+    });p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
     juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(2048);
     auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
     auto pump=[&]{
@@ -668,7 +671,7 @@ int loadProcessorTests(int block){
     aion::WavExport mono;for(unsigned n=0;n<4000&&mono.floatLeft.empty();++n){pump();if(p->takeClipFloatForTest(2,mono))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     loadCheck(mono.floatLeft.size()==5&&mono.floatRight==mono.floatLeft,"mono dual-mono playback values");
     // Actual external CLI: a real LocalCommandServer + tools/aion.py load.
-    const auto cliRoot=temp.getChildFile("cli");loadCheck(cliRoot.createDirectory().wasOk(),"CLI root");
+    const auto cliRoot=temp.getChildFile("cli");loadCheck(cliRoot.createDirectory().wasOk(),"CLI root");*exportDirectory=cliRoot;
     const auto cliScript=loadCliScript();loadCheck(cliScript.existsAsFile(),"LoadCliTests.py present");
     {
         aion::LocalCommandServer server([&](const juce::var& value){return p->request({value});},cliRoot);
@@ -682,6 +685,14 @@ int loadProcessorTests(int block){
         timer.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();timer.stopTimer();
         if(child.isRunning())child.kill();std::cout<<child.readAllProcessOutput();
         loadCheck(child.getExitCode()==0,"external load CLI acceptance");
+    }
+    state=pump();
+    {
+        const auto waveform=static_cast<double>(state["tracks"][4]["waveformId"]);
+        const auto invalid=send(object({{"operation",juce::var("exportLoop")},{"track",juce::var(4)},
+            {"waveformId",juce::var(waveform)},{"filename",juce::var("Bad.wav")},{"format",juce::var("pcm24")}}));
+        loadCheck(!invalid["ok"]&&invalid["error"].toString().contains("format"),"invalid WAV export format rejected");
+        loadCheck(!static_cast<bool>(snapshot()["exportBusy"]),"invalid WAV format starts no export");
     }
     state=pump();
     loadCheck(state["tracks"][3]["state"].toString()=="stopped"&&static_cast<int>(state["tracks"][3]["length"])==8,"actual CLI loaded target");

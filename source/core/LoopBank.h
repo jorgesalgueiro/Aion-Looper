@@ -255,7 +255,8 @@ public:
     bool copyWaveform(std::uint32_t,std::uint64_t,std::array<float,waveformWidth>&) const noexcept;
     // Audio pins one immutable clip; worker encodes it; message thread takes bytes.
     // One outstanding request, including failures, until popExport consumes it.
-    bool requestExport(std::uint32_t track,std::uint64_t waveformId,bool floatPcm=false) noexcept;
+    bool requestExport(std::uint32_t track,std::uint64_t waveformId,bool floatPcm=false,
+                       WavEncoding encoding=WavEncoding::pcm16) noexcept;
     bool popExport(WavExport&) noexcept;
     // D2b20 bounded WAV adoption. The message-owned preparation worker decodes
     // and allocates the complete immutable clip; audio admits only while the
@@ -612,6 +613,7 @@ private:
     Clip* exportClip=nullptr;
     double exportRate=48000;
     bool exportFloat=false; // Test-only exact float reference; WAV route stays default.
+    WavEncoding exportEncoding=WavEncoding::pcm16;
     WavExport exported;
     struct LoadRequest {
         std::uint32_t requestId=0,generation=0,track=0;

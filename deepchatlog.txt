@@ -11362,3 +11362,103 @@ FAILURES / UNRUN LIMITS
 Not independently audited. No physical listening, OS file-picker, hardware,
 DAW/host, Linux GUI or release validation was run. Slow-editor/other-platform
 GUI behavior is covered only by the cited checks.
+From: Codex audit - 9 December 2026 UTC
+Source checkpoint: main 14ec2a9 plus accepted D2b23/D2b23-1; supervisor commit
+contains float32 WAV import and authoritative Track::clearEpoch reload repair.
+Receipt 98804d7f054c406cb50773d625642c34; audit 621d454c6f7b4750957d50c0a5e727be.
+
+ACCEPTED OUTCOME / EVIDENCE
+Finite format-3 float32 mono/stereo import preserves exact bits through +/-16;
+nonfinite/out-of-range files reject whole. PCM16/24 unchanged. DEL/clearAll then
+reload works; stale old identities remain rejected, with new waveform/name.
+Independently reviewed source and ran core --load, actual processor64+CLI, and
+Linux tracked-core adoption: PASS. Unique full logs under
+build/agent-automation/runs/audit-621d454c6f7b4750957d50c0a5e727be/.
+Reviewed worker processor128 and actual GUI64 clear/reload evidence under
+build/d2b23-1/; reuse unchanged D2b23 decoder Linux evidence. Earlier failed logs
+remain there and build/d2b23/. No physical listening/device/OS-picker validation.
+No package/release. Owner/private/protected dirt remains untouched.
+
+ACTIVE ASSIGNMENT D2b24 - optional float32 WAV export preserving headroom
+Product benefit: imported/recorded float audio currently clips/quantizes on
+PCM16 export. Add an explicit optional format-3 IEEE float32 export through the
+same bounded native export ownership, GUI and CLI path. Default export remains
+byte-identical PCM16; stable existing requests/IDs/projects stay compatible.
+Use a validated optional export format, default pcm16, accepting float32 only
+as the new option. CLI: export TRACK filename.wav --format float32. GUI: Shift
+click the existing waveform to request float32; ordinary click remains PCM16.
+Explain both gestures in the waveform tooltip and EN/ES/PT manuals as applicable.
+Preserve gesture ordering, click-time name/source identity, busy/cancel/chooser
+lifetime checks, background atomic file writing and failure cleanup. Do not
+repurpose test-only raw float exports or execute encoding/copies on audio.
+Encode canonical little-endian format-3 WAV with valid fact/data sizes and
+RIFF overflow bounds. Preserve finite sample bits incl signed zero, subnormals,
+stereo asymmetry and >1 headroom without normalization/clamping. Reject nonfinite
+whole; no import amplitude cap is needed on export. State/channel policy must be
+explicit and retain ordinary export's existing stereo behavior.
+Independent expected-byte fixtures and actual GUI/CLI exported-file inspection
+must prove the new format, values and identity; keep original PCM16 byte tests.
+Run directly affected encoder/core/processor64/128 and one actual GUI64 Shift
+click plus ordinary-click compatibility. Narrow Linux encoder check suffices
+if ownership is unchanged; do not repeat broad unchanged suites. Use tracked
+sources only and unique temp directories for Linux; never compile private files.
+Keep CMake/protected/private files untouched; no resampling/new deps/packages.
+Save full unique logs via run_logged.py in build/d2b24/. Targeted short reads,
+concise output, reused valid evidence; quality/safety never waived. Finish only
+this slice. Raw-byte archive this handoff before compact outcome replacement.
+Supervisor owns audit/commit/push, and cost-window/fresh-session dispatch.
+From: DeepSeek implementation - 9 December 2026 UTC
+Source checkpoint: main c5021be plus this uncommitted slice (D2b24).
+Old handoff archived to deepchatlog.txt by raw-byte append; preserved prefix
+1,199,348 bytes, appended 3,237 bytes, SHA256 suffix matches old deepchat.txt.
+
+CHECKPOINT / OUTCOME
+D2b24 optional format-3 IEEE float32 WAV export implemented through the existing
+bounded native export ownership. Default remains byte-identical PCM16. No
+requests/IDs/projects changed; reference UI assets and manifest untouched.
+
+- Core: WavEncoding {pcm16,float32}; canonical little-endian RIFF/WAVE with fmt,
+  fact (frames) and data sizes; RIFF overflow bound; finite sample bits preserved
+  (signed zero, subnormal, stereo asymmetry, >1 headroom); whole nonfinite reject.
+  Float encoding stays on the worker; no audio callback work.
+- Processor: optional `format` accepts only `pcm16`/`float32`; absent defaults to
+  pcm16. Bounded export request carries the encoding; raw test float reference
+  remains separate.
+- CLI: `export TRACK filename.wav [--format pcm16|float32]`; default request shape
+  unchanged when pcm16.
+- GUI: ordinary waveform click = PCM16; Shift+click = float32. Tooltip and native
+  EN/ES/PT manual addendum explain both. Click-time filename/format and ordering
+  retained.
+- Files: source/core/Wav.*, Engine.*, LoopBank.*, source/plugin/Processor.cpp,
+  resources/native/looper.js, tools/aion.py, docs/CLI.md, tests/ExportTests.cpp,
+  ExportWorkflow.cjs, FrontendTests.cjs, LoadCliTests.py, LoadProcessorTests.cpp,
+  WavProbe.cpp.
+
+VERIFICATION (all current build, full logs in build/d2b24/)
+- Full aion_core_tests: exit 0; export PASS line 84 includes independent expected
+  bytes, Engine 64/128 and zero callback allocation. Log:
+  core-tests-20261209T232052739077Z-1e96367e.log
+- aion_dusk_processor_tests --load 64 and 128: exit 0; actual LocalCommandServer +
+  tools/aion.py float32 export file bytes equal imported source bits; default
+  PCM16 file inspected; invalid format rejected. Logs:
+  processor-load-64-20261209T233600992708Z-581e76f1.log,
+  processor-load-128-20261209T233608791018Z-2e00d695.log
+- Actual GUI64 TestMouseWorkflow -ExportOnly: exit 0; real Shift+click float32
+  file/header/values vs ordinary-click PCM16 same clip, plus retained cancel/
+  replacement/overwrite/DEL/navigation cases. Log:
+  gui64-export2-20261209T233646112518Z-f3fe4c25.log
+- WavParity (unchanged PCM16 bytes, 86 cases): 0 differences. Log:
+  wav-parity3-20261209T234431170614Z-4c85e51d.log
+- FrontendTests: exit 0 (ordinary omission, float32 latch). Linux narrow encoder:
+  exit 0 (copied tracked sources, unique temp). Logs:
+  frontend-tests-20261209T234014087870Z-38afe2bc.log,
+  linux-float32-encode2-20261209T234414650296Z-53bfa627.log
+
+FAILURES / LIMITS
+First GUI64 run failed only a test -0-vs-0 strict assertion; product bytes were
+correct. Test normalized expected -0 to 0; failed log retained
+(gui64-export-20261209T233621621519Z-a941635e.log). Initial CMake reconfigure
+failed on malformed harness GIT_CONFIG_COUNT env; sanitized per-command, not a
+product failure. No physical listening, OS save-dialog interaction, Linux GUI,
+128 GUI shift, DAW/host, package or release validation. Supervisor owns audit/
+commit/push and dispatch.

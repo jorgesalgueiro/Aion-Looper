@@ -107,9 +107,9 @@
         holdManual.en.push('Start: drag the original slider to choose a playback phase; release applies it after 50 ms while playing. Dragging alone keeps the current source running. The recorded audio is preserved. STOP ALL keeps the chosen phase and cancels pending restarts; DEL resets it. Q snaps Start to the nearest sixteenth-note division of the recorded duration using the current BPM; during playback it applies after 50 ms. Clips shorter than half a sixteenth stay unchanged. The < and > buttons nudge Start by 1/64 note at the current BPM and apply after 50 ms while playing. Tiny clips wrap across multiple cycles safely; stopped loops stay stopped.');
         holdManual.es.push('Start: arrastra el deslizador para elegir la fase; al soltar se aplica tras 50 ms durante la reproducción. Mientras arrastras continúa la fuente actual. El audio grabado se conserva. STOP ALL conserva la fase y cancela los reinicios pendientes; DEL la restablece. Q ajusta Start a la división de semicorchea más cercana según la duración grabada y el BPM actual; durante la reproducción se aplica tras 50 ms. Los clips menores que media semicorchea no cambian. Los botones < y > ajustan Start en 1/64 de nota al BPM actual y se aplican tras 50 ms durante la reproducción. Los clips muy cortos se envuelven entre varios ciclos; los loops detenidos no empiezan.');
         holdManual.pt.push('Start: arrasta o controlo para escolher a fase; ao soltar aplica-se após 50 ms durante a reprodução. Enquanto arrastas, a fonte atual continua. O áudio gravado é preservado. STOP ALL mantém a fase e cancela os reinícios pendentes; DEL repõe a fase. Q ajusta Start à divisão de semicolcheia mais próxima usando a duração gravada e o BPM atual; durante a reprodução aplica-se após 50 ms. Clips menores que meia semicolcheia não mudam. Os botões < e > ajustam Start em 1/64 de nota ao BPM atual e aplicam-se após 50 ms durante a reprodução. Clips muito curtos dão a volta a vários ciclos em segurança; loops parados continuam parados.');
-        holdManual.en.push('WAV: click a recorded loop waveform and choose the filename and folder in the native save dialog. Exports use the stored take at its capture sample rate in stereo PCM16. Volume, pan, reverse, speed and STUT control playback; exporting reads the stored samples. Cancel keeps the loop. Closing or reloading the editor cancels an unchosen destination; a selected background write completes.');
-        holdManual.es.push('WAV: haz clic en la forma de onda de un loop grabado y elige el nombre y la carpeta en el diálogo nativo. Se exporta la toma almacenada a su frecuencia de captura en PCM16 estéreo. Volumen, panorama, reverse, velocidad y STUT controlan la reproducción; la exportación lee las muestras almacenadas. Cancel conserva el loop. Cerrar o recargar el editor cancela un destino pendiente; una escritura ya elegida termina en segundo plano.');
-        holdManual.pt.push('WAV: clica na forma de onda de um loop gravado e escolhe o nome e a pasta no diálogo nativo. A exportação usa a tomada guardada à frequência de captura em PCM16 estéreo. Volume, panorama, reverse, velocidade e STUT controlam a reprodução; a exportação lê as amostras guardadas. Cancel mantém o loop. Fechar ou recarregar o editor cancela um destino por escolher; uma escrita já escolhida termina em segundo plano.');
+        holdManual.en.push('WAV: click a recorded loop waveform and choose the filename and folder in the native save dialog. An ordinary click exports the stored take at its capture sample rate in stereo PCM16; Shift+click exports format-3 32-bit IEEE float WAV, preserving finite sample values and headroom above 0 dBFS without clipping or normalization. Volume, pan, reverse, speed and STUT control playback; exporting reads the stored samples. Cancel keeps the loop. Closing or reloading the editor cancels an unchosen destination; a selected background write completes.');
+        holdManual.es.push('WAV: haz clic en la forma de onda de un loop grabado y elige el nombre y la carpeta en el diálogo nativo. Un clic normal exporta la toma almacenada a su frecuencia de captura en PCM16 estéreo; Mayús+clic exporta WAV de coma flotante IEEE de 32 bits (formato 3), conservando las muestras finitas y el margen por encima de 0 dBFS sin recortar ni normalizar. Volumen, panorama, reverse, velocidad y STUT controlan la reproducción; la exportación lee las muestras almacenadas. Cancel conserva el loop. Cerrar o recargar el editor cancela un destino pendiente; una escritura ya elegida termina en segundo plano.');
+        holdManual.pt.push('WAV: clica na forma de onda de um loop gravado e escolhe o nome e a pasta no diálogo nativo. Um clique normal exporta a tomada guardada à frequência de captura em PCM16 estéreo; Shift+clique exporta WAV de vírgula flutuante IEEE de 32 bits (formato 3), preservando as amostras finitas e a margem acima de 0 dBFS sem cortar nem normalizar. Volume, panorama, reverse, velocidade e STUT controlam a reprodução; a exportação lê as amostras guardadas. Cancel mantém o loop. Fechar ou recarregar o editor cancela um destino por escolher; uma escrita já escolhida termina em segundo plano.');
         for(const [language,copy] of Object.entries(holdManual)){
             const note=document.createElement('div');note.id=`native-hold-manual-${language}`;
             for(const [index,text] of copy.entries()){const line=document.createElement(index?'p':'h4');line.textContent=text;note.append(line);}
@@ -170,7 +170,7 @@
                 if(c.action==='signalChainPreset')return sendChainPreset(c.track,c.preset,c.intent);
                 if(c.action==='fullPreset')return sendFullPreset(c);
                 if(c.action==='exportLoop'){
-                    const reply=await rpc({operation:'exportLoop',track:c.track,generation:c.generation,waveformId:c.waveformId,filename:c.filename});
+                    const reply=await rpc({operation:'exportLoop',track:c.track,generation:c.generation,waveformId:c.waveformId,filename:c.filename,format:c.format});
                     if(!reply.ok&&!reply.exportBusy)throw Error(reply.error||'WAV export unavailable');
                     if(reply.ok)error='';return;
                 }
@@ -383,13 +383,16 @@
                 if(!reply.ok)throw Error(reply.error||'WAV load unavailable');
             } catch(e) {notify(e.message);}
         };
-        const exportLoop=track=>{
+        const exportLoop=(track,format='pcm16')=>{
             const t=snapshot?.tracks[track];if(!enabled()||!t?.length||!t.waveformId)return;
             const filename=window.AionExportName(rows[track]?.name.value??t.name,track,Date.now());
             scheduler.enqueue(()=>{
                 const current=snapshot.tracks[track];
                 if(current.state==='finalizing')return window.AionCommandQueue.wait;
-                return current.length&&current.waveformId?{action:'exportLoop',track,generation:snapshot.generation,waveformId:current.waveformId,filename}:null;
+                if(!current.length||!current.waveformId)return null;
+                const command={action:'exportLoop',track,generation:snapshot.generation,waveformId:current.waveformId,filename};
+                if(format==='float32')command.format='float32';
+                return command;
             },{track});
         };
         const stutter=new window.AionStutter({
@@ -530,8 +533,8 @@
                 mergeGo.title='Merge selected source into this loop';
                 feedback.addEventListener('dblclick',()=>queueControl('feedback',i,0.8));
                 row.addEventListener('pointerdown',()=>{selected=i;});
-                const canvas=row.querySelector('canvas');canvas.title='Click to Export WAV';
-                canvas.addEventListener('click',e=>{e.stopPropagation();exportLoop(i);});
+                const canvas=row.querySelector('canvas');canvas.title='Click: export PCM16 WAV. Shift+click: export 32-bit float WAV.';
+                canvas.addEventListener('click',e=>{e.stopPropagation();exportLoop(i,e.shiftKey?'float32':'pcm16');});
                 rows.push({row,main,name,volume,feedback,pan,volumeMidi,panMidi,start,quantize,speed,half,reset,mute,solo,retrigger,stut,normalize,load:loadButton,mergeSource,mergeGo,mult,reverse,undo,redo,canvas,vu:row.querySelector(`#loop-ascii-vu-${i}`)});wrapper.append(row);container.append(wrapper);
             }
         }

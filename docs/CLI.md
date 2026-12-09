@@ -357,9 +357,9 @@ python tools/aion.py request '{"operation":"midiDevices"}'
 python tools/aion.py request '{"operation":"midiConfig","action":"enable","enabled":false}'
 ```
 
-`release-stutter`, `cancel-export`, and `export TRACK FILENAME.wav` expose the
+`release-stutter`, `cancel-export`, and `export TRACK FILENAME.wav [--format pcm16|float32]` expose the
 corresponding existing operations. Export retains the native save picker and
-current stored-clip identity validation; it is not unattended rendering. Raw loop
+current stored-clip identity validation; it is not unattended rendering. Export defaults to PCM16; `--format float32` writes format-3 IEEE float. Raw loop
 requests retain the native generation/expiry requirements. The named `loop`
 command obtains a current generation, submits once and waits for that exact
 native request outcome. It fails if the audio owner rejects it or a concurrent
@@ -376,9 +376,9 @@ pool. Imported audio is stored as float; float samples are preserved exactly,
 including signed zero and finite headroom above 1, but the supported headroom is
 limited to |sample| <= 16.0. Any nonfinite sample or |sample| > 16.0 rejects the
 whole import as a terminal error without partial installation, never by silently
-normalizing or clamping. A later WAV export is always the existing 16-bit PCM
-encoder, so a 24-bit or float import is not a byte-identical roundtrip (24-bit and
-float imports are quantized to PCM16 on export). The target must be empty and the saved clear
+normalizing or clamping. A later WAV export defaults to the existing 16-bit PCM
+encoder, so a 24-bit or float import is not a byte-identical PCM16 roundtrip; use
+--format float32 to preserve float bits and headroom. The target must be empty and the saved clear
 epoch must still match. Import is stopped/start0,
 preserves the target's FX and mixer settings, and returns admission (inspect
 `status` for `loadBusy`, `loadStatus` and the committed waveform identity). The

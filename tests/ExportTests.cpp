@@ -1,9 +1,14 @@
 #include "core/Engine.h"
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
+#include <span>
+#include <stdexcept>
 #include <thread>
+#include <vector>
 extern thread_local bool watch;
 extern std::atomic<int> allocations;
 extern std::atomic<bool> failWorkerAllocation;
@@ -12,9 +17,49 @@ void check(bool ok,const char* why){if(!ok){std::cerr<<why<<'\n';std::exit(1);}}
 void wait(aion::LoopBank& bank){for(unsigned n=0;bank.finalizationPending()&&n<10000;++n){watch=true;bank.beginBlock();watch=false;std::this_thread::sleep_for(std::chrono::milliseconds(1));}check(!bank.finalizationPending(),"export fixture finalization timeout");}
 aion::WavExport take(aion::LoopBank& bank){aion::WavExport out;for(unsigned n=0;n<10000;++n){if(bank.popExport(out))return out;std::this_thread::sleep_for(std::chrono::milliseconds(1));}check(false,"export worker timeout");return out;}
 void seed(aion::LoopBank& bank,unsigned length){watch=true;check(bank.apply(aion::LoopAction::record,0),"seed export");for(unsigned i=0;i<length;++i)bank.tick({0.2f*std::sin(i*0.11f),0.3f*std::cos(i*0.09f)});bank.apply(aion::LoopAction::finish,0);watch=false;wait(bank);}
+// Independent expected-byte fixture for the optional format-3 encoder.
+std::vector<std::uint8_t> expectedFloatWav(unsigned channels,std::uint32_t rate,const std::vector<std::uint32_t>& bits){
+    std::vector<std::uint8_t> bytes;
+    const auto put16=[&](std::uint32_t value){bytes.push_back(static_cast<std::uint8_t>(value));bytes.push_back(static_cast<std::uint8_t>(value>>8));};
+    const auto put32=[&](std::uint32_t value){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(value>>(i*8)));};
+    const auto tag=[&](const char* value){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(value[i]));};
+    const auto dataLength=static_cast<std::uint32_t>(bits.size()*4),frames=static_cast<std::uint32_t>(bits.size()/channels);
+    tag("RIFF");put32(48+dataLength);tag("WAVE");
+    tag("fmt ");put32(16);put16(3);put16(channels);put32(rate);put32(rate*channels*4);put16(channels*4);put16(32);
+    tag("fact");put32(4);put32(frames);
+    tag("data");put32(dataLength);
+    for(const auto value:bits)put32(value);
+    return bytes;
+}
 }
 void exportTests(){
  using namespace aion;using A=LoopAction;
+ {
+  const std::vector<std::uint32_t> stereoBits{
+      0x00000000u,0x80000000u,0x3F800000u,0xBF800000u,
+      0x40800000u,0xC0800000u,0x00000001u,0x80000001u,
+      0x00800000u,0x80800000u,0x3DCCCCCDu,0x40200000u,
+      0x7F7FFFFFu,0xFF7FFFFFu,0x00000002u,0x80000002u};
+  std::vector<float> left,right;
+  for(std::size_t i=0;i<stereoBits.size();i+=2){left.push_back(std::bit_cast<float>(stereoBits[i]));right.push_back(std::bit_cast<float>(stereoBits[i+1]));}
+  const auto floatBytes=encodeWav(left,right,48000,2,WavEncoding::float32);
+  check(floatBytes==expectedFloatWav(2,48000,stereoBits),"float32 canonical bytes, fact/data sizes and exact finite bits");
+  const std::vector<std::uint32_t> monoBits{0x80000000u,0x40800000u,0x00000001u};
+  std::vector<float> monoLeft,monoRight;
+  for(const auto bits:monoBits)monoLeft.push_back(std::bit_cast<float>(bits));
+  const auto monoBytes=encodeWav(monoLeft,monoRight,44100,1,WavEncoding::float32);
+  check(monoBytes==expectedFloatWav(1,44100,monoBits),"float32 mono channels/data/fact and bits");
+  check(monoBytes.size()==56+monoBits.size()*4,"float32 mono RIFF extent");
+  for(const float bad:{std::numeric_limits<float>::quiet_NaN(),std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()}){
+   bool rejected=false;
+   try{(void)encodeWav(std::span<const float>(&bad,1),{},48000,1,WavEncoding::float32);}catch(const std::domain_error&){rejected=true;}
+   check(rejected,"float32 encoder rejects nonfinite whole");
+  }
+  const float good=1.0f,badRight=std::numeric_limits<float>::quiet_NaN();
+  bool rejectedRight=false;
+  try{(void)encodeWav(std::span<const float>(&good,1),std::span<const float>(&badRight,1),48000,2,WavEncoding::float32);}catch(const std::domain_error&){rejectedRight=true;}
+  check(rejectedRight,"float32 encoder rejects nonfinite right channel whole");
+ }
  auto bank=std::make_unique<LoopBank>();bank->prepare(4096,0,48000);
  watch=true;check(bank->requestExport(0,0),"empty export produces a result");watch=false;check(take(*bank).bytes.empty(),"empty export cannot fabricate PCM");
  seed(*bank,4096);auto before=bank->view()[0];
@@ -47,7 +92,7 @@ void exportTests(){
  check(bank->view()[0].waveformId==before.waveformId&&bank->view()[0].length==512,"OOM keeps current PCM/history");
  watch=true;bank->requestExport(0,before.waveformId);watch=false;check(take(*bank).bytes.size()==44+512*4,"export recovers after OOM");
  // Independent request FIFO: a future performance command must not block export.
- std::vector<std::uint8_t> reference;
+ std::vector<std::uint8_t> reference,floatReference;
  for(const int block:{64,128}){
   auto engine=std::make_unique<Engine>();engine->prepare(48000,8192);engine->setMonitoring(false);
   engine->enqueueLoop({A::record,0,1,engine->generation(),0,0});
@@ -73,6 +118,19 @@ void exportTests(){
    const auto expectedCode=static_cast<std::int16_t>(static_cast<double>(value)*(value<0?32768.0:32767.0));
    check(expectedCode==code,"Engine float export is the same conditioned clip");
   }
+  check(engine->enqueueExport({0,engine->generation(),latest.tracks[0].waveformId,false,WavEncoding::float32}),"Engine float32 WAV export accepted");
+  watch=true;engine->process(nullptr,0,0);watch=false;
+  WavExport floatWavOut;ready=false;for(unsigned n=0;n<10000&&!ready;++n){ready=engine->popExport(floatWavOut);if(!ready)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+  check(ready&&floatWavOut.bytes.size()==56+512*8,"Engine float32 WAV extent/header");
+  check(floatWavOut.bytes[20]==3&&floatWavOut.bytes[34]==32&&floatWavOut.bytes[36]=='f'&&floatWavOut.bytes[37]=='a'&&floatWavOut.bytes[38]=='c'&&floatWavOut.bytes[39]=='t',"Engine float32 format/fact");
+  for(unsigned i=0;i<512;++i)for(unsigned c=0;c<2;++c){
+   const auto offset=56+(i*2+c)*4,value=static_cast<std::uint32_t>(floatWavOut.bytes[offset])
+       |(static_cast<std::uint32_t>(floatWavOut.bytes[offset+1])<<8)
+       |(static_cast<std::uint32_t>(floatWavOut.bytes[offset+2])<<16)
+       |(static_cast<std::uint32_t>(floatWavOut.bytes[offset+3])<<24);
+   check(value==std::bit_cast<std::uint32_t>(c?floatOut.floatRight[i]:floatOut.floatLeft[i]),"Engine float32 export carries exact stored bits");
+  }
+  if(floatReference.empty())floatReference=floatWavOut.bytes;else check(floatReference==floatWavOut.bytes,"float32 exact 64/128 connected capture bytes");
   check(engine->enqueueExport({0,engine->generation(),latest.tracks[0].waveformId}),"request before prepare");engine->prepare(48000,8192);watch=true;engine->process(nullptr,0,0);watch=false;
   ready=false;for(unsigned n=0;n<10000&&!ready;++n){ready=engine->popExport(exported);if(!ready)std::this_thread::sleep_for(std::chrono::milliseconds(1));}check(ready&&exported.bytes.empty(),"generation reset rejects queued old export");
  }

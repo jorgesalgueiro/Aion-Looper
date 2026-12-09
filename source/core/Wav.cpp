@@ -176,7 +176,36 @@ WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requir
     return decodeWavPcmImpl(bytes,requiredSampleRate,maxFrames,output,cancel,true);
 }
 
-std::vector<std::uint8_t> encodeWav(std::span<const float> left,std::span<const float> right,double sampleRate,unsigned channels) {
+static std::vector<std::uint8_t> encodeWavFloat32(std::span<const float> left,std::span<const float> right,
+                                                  double sampleRate,unsigned channels) {
+    if(channels<1||channels>2||(channels==2&&right.size()!=left.size())
+        ||left.size()>(std::numeric_limits<std::uint32_t>::max()-48u)/(4u*channels))
+        throw std::length_error("WAV exceeds RIFF capacity");
+    for(std::size_t i=0;i<left.size();++i){
+        if(!std::isfinite(left[i])||(channels==2&&!std::isfinite(right[i])))
+            throw std::domain_error("WAV float export requires finite samples");
+    }
+    if(!std::isfinite(sampleRate))sampleRate=44100;
+    // DataView.setUint32 truncates and wraps, rather than rounding.
+    const auto uint32=[](double n){if(!std::isfinite(n))return std::uint32_t{0};double value=std::fmod(std::trunc(n),4294967296.0);if(value<0)value+=4294967296.0;return static_cast<std::uint32_t>(value);};
+    const auto dataLength=static_cast<std::uint32_t>(left.size()*channels*4);
+    const auto frames=static_cast<std::uint32_t>(left.size());
+    std::vector<std::uint8_t> bytes(56ull+dataLength);
+    const auto put=[&](std::size_t offset,std::uint32_t value,unsigned count){for(unsigned i=0;i<count;++i)bytes[offset+i]=static_cast<std::uint8_t>(value>>(i*8));};
+    const auto text=[&](unsigned offset,const char* value){for(unsigned i=0;i<4;++i)bytes[offset+i]=static_cast<std::uint8_t>(value[i]);};
+    text(0,"RIFF");put(4,48+dataLength,4);text(8,"WAVE");
+    text(12,"fmt ");put(16,16,4);put(20,3,2);put(22,channels,2);
+    put(24,uint32(sampleRate),4);put(28,uint32(sampleRate*channels*4),4);put(32,channels*4,2);put(34,32,2);
+    text(36,"fact");put(40,4,4);put(44,frames,4);
+    text(48,"data");put(52,dataLength,4);
+    std::size_t offset=56;
+    for(std::size_t i=0;i<left.size();++i)for(unsigned c=0;c<channels;++c){
+        put(offset,std::bit_cast<std::uint32_t>(c?right[i]:left[i]),4);offset+=4;
+    }
+    return bytes;
+}
+std::vector<std::uint8_t> encodeWav(std::span<const float> left,std::span<const float> right,double sampleRate,unsigned channels,WavEncoding encoding) {
+    if(encoding==WavEncoding::float32)return encodeWavFloat32(left,right,sampleRate,channels);
     if(channels<1||channels>2||(channels==2&&right.size()!=left.size())||left.size()>(std::numeric_limits<std::uint32_t>::max()-36u)/(2u*channels))
         throw std::length_error("WAV exceeds RIFF capacity");
     if(!std::isfinite(sampleRate))sampleRate=44100;

@@ -1382,14 +1382,21 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         cancelExport();result->setProperty("ok",true);
     } else if (operation == "exportLoop") {
         const auto id=request.getProperty("track",{}),generation=request.getProperty("generation",{}),waveform=request.getProperty("waveformId",{});
-        const auto filename=request.getProperty("filename",{});
+        const auto filename=request.getProperty("filename",{}),format=request.getProperty("format",{});
         if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid export track");
         if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation()))return fail("Audio generation changed");
         if(!(waveform.isInt()||waveform.isInt64()||waveform.isDouble())||!std::isfinite(static_cast<double>(waveform))||static_cast<double>(waveform)<1||static_cast<double>(waveform)>9007199254740991.0||std::floor(static_cast<double>(waveform))!=static_cast<double>(waveform))return fail("Invalid clip identity");
+        aion::WavEncoding encoding=aion::WavEncoding::pcm16;
+        if(!format.isVoid()){
+            if(!format.isString())return fail("Invalid WAV format");
+            const auto value=format.toString();
+            if(value=="float32")encoding=aion::WavEncoding::float32;
+            else if(value!="pcm16")return fail("Invalid WAV format");
+        }
         const auto name=filename.toString();
         if(!filename.isString()||name.length()>4096||!name.endsWith(".wav")||!name.dropLastCharacters(4).containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")||name.length()<=4)return fail("Invalid WAV filename");
         if(exportBusy){result->setProperty("exportBusy",true);return fail("A WAV export is already in progress");}
-        if(!engine.enqueueExport({static_cast<unsigned>(static_cast<int>(id)),static_cast<unsigned>(static_cast<int>(generation)),static_cast<std::uint64_t>(static_cast<double>(waveform))}))return fail("WAV export unavailable");
+        if(!engine.enqueueExport({static_cast<unsigned>(static_cast<int>(id)),static_cast<unsigned>(static_cast<int>(generation)),static_cast<std::uint64_t>(static_cast<double>(waveform)),false,encoding}))return fail("WAV export unavailable");
         ++exportSequence;exportFilename=name;exportGeneration=engine.generation();exportAbandoned=false;exportBusy=exportEncoding=true;exportStatus="Preparing WAV";startTimer(25);
         result->setProperty("ok",true);
     } else if (operation == "chooseLoopFile") {

@@ -13,10 +13,12 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));let socket;
  const rpc=async request=>evaluate(`AionNative.request(${JSON.stringify(request)})`),snapshot=()=>rpc({operation:'snapshot'});
  const wait=async(predicate,label)=>{let s;for(let n=0;n<150;++n){s=await snapshot();if(predicate(s))return s;await delay(40);}assert.fail(label+': '+JSON.stringify({state:s.tracks[0].state,exportBusy:s.exportBusy,exportStatus:s.exportStatus}));};
  const choose=filename=>fs.writeFileSync(path.join(directory,filename+'.choose'),'');
- const click=async selector=>{const r=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);const down=call('Input.dispatchMouseEvent',{type:'mousePressed',...r,button:'left',clickCount:1});await delay(20);const up=call('Input.dispatchMouseEvent',{type:'mouseReleased',...r,button:'left',clickCount:1});await Promise.all([down,up]);};
+ const click=async(selector,modifiers=0)=>{const r=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);const down=call('Input.dispatchMouseEvent',{type:'mousePressed',...r,button:'left',clickCount:1,modifiers});await delay(20);const up=call('Input.dispatchMouseEvent',{type:'mouseReleased',...r,button:'left',clickCount:1,modifiers});await Promise.all([down,up]);};
  await call('Runtime.enable');await call('Page.enable');await call('Emulation.setFocusEmulationEnabled',{enabled:true});
  for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
  let s=await wait(s=>s.audioReady&&s.inputAvailable,'Synthetic audio ready');
+ const manualText=await evaluate(`['en','es','pt'].map(l=>document.getElementById('manual-'+l).textContent).join('\\n')`);
+ assert(manualText.includes('Shift+click')&&manualText.includes('Mayús+clic')&&manualText.includes('Shift+clique')&&manualText.includes('32-bit IEEE float'),'EN/ES/PT manuals explain PCM16 click and float32 Shift+click');
  for(const [id,value] of [['syncMode',0],['metronomeEnabled',0],['masterGain',0],['autoPlayAfterRecord',1]])assert((await rpc({operation:'setParameter',id,value})).ok);
  assert((await rpc({operation:'loop',action:'clearAll',track:0,generation:s.generation,expiresAt:Date.now()+3000,value:0})).ok);
  await wait(s=>s.tracks.every(t=>t.state==='empty'),'clear export fixture');await delay(150);
@@ -27,10 +29,24 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));let socket;
  // Export must use the name typed in this task, before the next state poll.
  await evaluate(`(()=>{const e=document.querySelector('#loop-0 .track-name');e.value='Fresh ✨';e.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('loop-wave-0').click();})()`);
  const fresh=await wait(s=>s.exportBusy,'fresh name export');assert(fresh.exportFilename.startsWith('Fresh___'),'Latest typed UTF-16 name, not stale telemetry');choose(fresh.exportFilename);await wait(s=>!s.exportBusy,'fresh name saved');
+ const pcmBefore=fs.readFileSync(path.join(directory,fresh.exportFilename));
+ // Shift+click must request the optional format-3 float32 WAV of this same clip.
+ await click('#loop-wave-0',8);
+ const floatStarted=await wait(s=>s.exportBusy,'shift float export');
+ assert.equal(floatStarted.tracks[0].waveformId,identity,'Shift export keeps the committed identity');
+ choose(floatStarted.exportFilename);
+ const floatDone=await wait(s=>!s.exportBusy,'shift float saved');assert.equal(floatDone.exportStatus,'WAV saved');
+ const floatWav=fs.readFileSync(path.join(directory,floatStarted.exportFilename));
+ assert.equal(floatWav.length,56+length*8,'float32 RIFF extent');assert.equal(floatWav.toString('ascii',0,4),'RIFF');assert.equal(floatWav.toString('ascii',8,12),'WAVE');
+ assert.equal(floatWav.readUInt32LE(4),floatWav.length-8);assert.equal(floatWav.readUInt32LE(16),16);assert.equal(floatWav.readUInt16LE(20),3,'format-3 IEEE float');
+ assert.equal(floatWav.readUInt16LE(22),2);assert.equal(floatWav.readUInt32LE(24),48000);assert.equal(floatWav.readUInt32LE(28),48000*2*4);assert.equal(floatWav.readUInt16LE(32),8);assert.equal(floatWav.readUInt16LE(34),32);
+ assert.equal(floatWav.toString('ascii',36,40),'fact');assert.equal(floatWav.readUInt32LE(40),4);assert.equal(floatWav.readUInt32LE(44),length);
+ assert.equal(floatWav.toString('ascii',48,52),'data');assert.equal(floatWav.readUInt32LE(52),length*8);
+ for(let i=0;i<length*2;++i){const value=floatWav.readFloatLE(56+i*4),code=pcmBefore.readInt16LE(44+i*2),expected=Math.trunc(Math.max(-1,Math.min(1,value))*(value<0?32768:32767))+0;assert.equal(code,expected,'float32 values match the same clip PCM16 export at sample '+i);}
  for(const name of ['Bass / 1','Cancel','Fail','AfterCancel']){
   assert((await rpc({operation:'renameLoop',track:0,name})).ok);await wait(s=>s.tracks[0].name===name,'name');await delay(120);
   await click('#loop-wave-0');const started=await wait(s=>s.exportBusy,'mouse export');
-  assert((await evaluate(`document.getElementById('loop-wave-0').title`)).includes('Export WAV'));
+  const title=await evaluate(`document.getElementById('loop-wave-0').title`);assert(title.includes('PCM16')&&title.includes('Shift+click')&&title.includes('float'),'Waveform tooltip explains both export gestures');
   const duplicate=await rpc({operation:'exportLoop',track:0,generation:s.generation,waveformId:identity,filename:'Duplicate.wav'});assert(!duplicate.ok&&duplicate.exportBusy,'Second export rejected while chooser active');
   await click('#loop-wave-0');assert(!(await evaluate(`document.getElementById('native-status').textContent`)).includes('already in progress'),'Repeated waveform click preserves the active export status');
   choose(started.exportFilename);

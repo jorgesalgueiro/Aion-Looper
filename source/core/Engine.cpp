@@ -222,7 +222,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     std::size_t midiRead=0;
     ExportRequest exportRequest{};
     if(exportRequests.pop(exportRequest))
-        (void)loops.requestExport(exportRequest.generation==generation()?exportRequest.track:LoopBank::trackCount,exportRequest.waveformId,exportRequest.floatPcm);
+        (void)loops.requestExport(exportRequest.generation==generation()?exportRequest.track:LoopBank::trackCount,exportRequest.waveformId,exportRequest.floatPcm,exportRequest.encoding);
     LoopBank::LoadRequest* loadRequest=nullptr;
     if(loadRequests.pop(loadRequest)) {
         if(loadRequest&&loadRequest->generation==generation()

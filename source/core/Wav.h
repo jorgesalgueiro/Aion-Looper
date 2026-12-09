@@ -5,8 +5,14 @@
 #include <string>
 #include <vector>
 namespace aion {
-// Worker/message thread only. Matches the original AudioEngine.bufferToWAV encoder.
-std::vector<std::uint8_t> encodeWav(std::span<const float> left, std::span<const float> right, double sampleRate, unsigned channels=2);
+// Worker/message thread only. PCM16 matches the original AudioEngine.bufferToWAV
+// encoder byte-for-byte. Float32 is canonical little-endian format-3 RIFF/WAVE
+// with a fact chunk and preserves finite sample bits, including signed zero,
+// subnormals, stereo asymmetry and headroom above 1.0 without normalization.
+// A nonfinite sample rejects the whole request instead of writing partial bytes.
+enum class WavEncoding : std::uint8_t {pcm16, float32};
+std::vector<std::uint8_t> encodeWav(std::span<const float> left, std::span<const float> right, double sampleRate,
+                                     unsigned channels=2, WavEncoding encoding=WavEncoding::pcm16);
 struct WavExport {
     std::vector<std::uint8_t> bytes;
     // Test-only exact committed float PCM reference (bounded worker copy). The
@@ -23,7 +29,8 @@ struct WavExport {
 // long decodes abandon promptly. Float samples are preserved exactly, but the
 // first slice caps supported headroom at finite |sample| <= 16.0: nonfinite or
 // larger values are rejected whole rather than normalized or clamped. Product
-// WAV export remains the unchanged 16-bit PCM encoder.
+// WAV export defaults to the unchanged 16-bit PCM encoder; the optional float32
+// encoder above is an explicit export format.
 enum class WavDecodeStatus : std::uint8_t {
     ok, empty, truncated, notRiff, notWave, malformedChunk, missingFormat, missingData,
     unsupportedFormat, unsupportedBitDepth, unsupportedChannels, invalidSampleRate,
