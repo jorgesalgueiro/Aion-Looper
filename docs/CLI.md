@@ -367,11 +367,13 @@ controller advances past its outcome before it can be observed. `applied:true`
 means the engine accepted the action, not that recording/finalization/export has
 finished. Inspect `status` for those longer workflows.
 
-`load TRACK FILE.wav` imports an empty loop's PCM. The first native slice accepts
-only RIFF/WAVE PCM16, mono or stereo, at the current engine sample rate (8 kHz
-through 384 kHz; older/newer file rates are not resampled). It rejects other
+`load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
+RIFF/WAVE signed PCM16 or PCM24, mono or stereo, at the current engine sample rate
+(8 kHz through 384 kHz; older/newer file rates are not resampled). It rejects other
 formats, bit depths, channel counts and sample rates, files whose raw length
-exceeds 64 MiB, and decoded audio longer than the session pool. The target must
+exceeds 64 MiB, and decoded audio longer than the session pool. Imported audio is
+stored as normalized float; a later WAV export is always the existing 16-bit PCM
+encoder, so a 24-bit import is not a byte-identical roundtrip. The target must
 be empty and the saved clear epoch must still match. Import is stopped/start0,
 preserves the target's FX and mixer settings, and returns admission (inspect
 `status` for `loadBusy`, `loadStatus` and the committed waveform identity). The

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// D2b20 production-processor contract for loading a PCM16 WAV into an empty
-// loop. Preparation runs on the owned worker; the same native operation serves
-// the GUI picker and the external CLI, and audio only adopts a validated
-// immutable lease. This unit is compiled into an existing processor test target
-// because the CMake test source list is protected for this repair.
+// D2b20/D2b22 production-processor contract for loading a PCM16 or PCM24 WAV
+// into an empty loop. Preparation runs on the owned worker; the same native
+// operation serves the GUI picker and the external CLI, and audio only adopts a
+// validated immutable lease. This unit is compiled into an existing processor
+// test target because the CMake test source list is protected for this repair.
 #include "plugin/Processor.h"
 #include "plugin/LocalCommandServer.h"
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -33,6 +33,10 @@ void operator delete[](void* p,std::size_t)noexcept{::operator delete(p);}
 namespace {
 void loadCheck(bool ok,const char* why){if(!ok){std::cerr<<"FAIL: "<<why<<'\n';std::exit(1);}}
 void put16(std::vector<std::uint8_t>& bytes,std::uint16_t value){bytes.push_back(static_cast<std::uint8_t>(value));bytes.push_back(static_cast<std::uint8_t>(value>>8));}
+void put24(std::vector<std::uint8_t>& bytes,std::int32_t value){
+    const auto raw=static_cast<std::uint32_t>(value)&0xFFFFFFu;
+    bytes.push_back(static_cast<std::uint8_t>(raw));bytes.push_back(static_cast<std::uint8_t>(raw>>8));bytes.push_back(static_cast<std::uint8_t>(raw>>16));
+}
 void put32(std::vector<std::uint8_t>& bytes,std::uint32_t value){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(value>>(i*8)));}
 void tag(std::vector<std::uint8_t>& bytes,const char* text){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(text[i]));}
 std::vector<std::uint8_t> wav(unsigned channels,std::uint32_t rate,const std::vector<std::int16_t>& samples){
@@ -40,6 +44,15 @@ std::vector<std::uint8_t> wav(unsigned channels,std::uint32_t rate,const std::ve
     put32(body,rate);put32(body,rate*channels*2);put16(body,static_cast<std::uint16_t>(channels*2));put16(body,16);
     tag(body,"data");put32(body,static_cast<std::uint32_t>(samples.size()*2));
     for(const auto value:samples)put16(body,static_cast<std::uint16_t>(value));
+    std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
+    bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
+}
+std::vector<std::uint8_t> wav24(unsigned channels,std::uint32_t rate,const std::vector<std::int32_t>& samples){
+    std::vector<std::uint8_t> body;tag(body,"fmt ");put32(body,16);put16(body,1);put16(body,static_cast<std::uint16_t>(channels));
+    put32(body,rate);put32(body,rate*channels*3);put16(body,static_cast<std::uint16_t>(channels*3));put16(body,24);
+    tag(body,"data");put32(body,static_cast<std::uint32_t>(samples.size()*3));
+    for(const auto value:samples)put24(body,value);
+    if((samples.size()*3u)&1u)body.push_back(0);
     std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
     bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
 }
@@ -137,10 +150,12 @@ int loadProcessorTests(int block){
     const auto unicodeFile=temp.getChildFile(juce::String::fromUTF8("Música Ñandú.wav"));writeFile(unicodeFile,wav(2,48000,stereo));
     const auto rateFile=temp.getChildFile("rate.wav");writeFile(rateFile,wav(2,44100,stereo));
     const auto rate441File=temp.getChildFile("rate441.wav");
-    writeFile(rate441File,wav(2,44100,{-16384,8192,0,-8192,4096,-4096,16384,-16384,
-        1000,-1000,2000,-2000,3000,-3000,4000,-4000}));
+    std::vector<std::int32_t> stereo24;
+    for(const auto value:stereo)stereo24.push_back(static_cast<std::int32_t>(value)*256);
+    // The external CLI acceptance intentionally loads this PCM24 fixture.
+    writeFile(rate441File,wav24(2,44100,stereo24));
     const auto bitFile=temp.getChildFile("bits.wav");
-    {auto bytes=wav(2,48000,stereo);bytes[34]=24;writeFile(bitFile,bytes);}
+    {auto bytes=wav(2,48000,stereo);bytes[34]=8;writeFile(bitFile,bytes);}
     const auto truncatedFile=temp.getChildFile("truncated.wav");
     {auto bytes=wav(2,48000,stereo);bytes.resize(30);writeFile(truncatedFile,bytes);}
     // GUI/CLI shared admission: async preparation then stopped, start0 install.
@@ -198,7 +213,7 @@ int loadProcessorTests(int block){
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(0)},
         {"path",juce::var(monoFile.getFullPathName())},{"clearEpoch",juce::var(epoch)}}));
     loadCheck(!reply["ok"]&&reply["error"].toString().contains("not empty"),"nonempty target rejected");
-    const std::pair<juce::File,const char*> badFiles[]={{rateFile,"sample rate"},{bitFile,"16-bit"},{truncatedFile,"WAV load rejected"}};
+    const std::pair<juce::File,const char*> badFiles[]={{rateFile,"sample rate"},{bitFile,"16- or 24-bit"},{truncatedFile,"WAV load rejected"}};
     for(const auto& bad:badFiles){
         const auto epoch1=static_cast<double>(snapshot()["tracks"][1]["clearEpoch"]);
         reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
@@ -244,6 +259,25 @@ int loadProcessorTests(int block){
     loadCheck(state["tracks"][5]["state"].toString()=="empty","different-rate reset installs nothing");
     loadCheck(state["tracks"][5]["name"].toString().isEmpty(),"different-rate reset leaves the default label unchanged");
     state=pump();
+    // PCM24 import uses the same worker/prepared float lease and exact /8388608
+    // normalization; exported float identity proves the installed PCM values.
+    const std::vector<std::int32_t> adopted24{-8388608,8388607,-1,1,0,123457,-123457,4194304};
+    const auto pcm24File=temp.getChildFile("pcm24.wav");writeFile(pcm24File,wav24(2,44100,adopted24));
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(5)},
+        {"path",juce::var(pcm24File.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][5]["clearEpoch"])}}));
+    loadCheck(reply["ok"]&&reply["queued"],"PCM24 preparation admitted");
+    state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&s["tracks"][5]["state"].toString()=="stopped";},"PCM24 load completes");
+    loadCheck(static_cast<int>(state["tracks"][5]["length"])==4,"PCM24 exact length");
+    loadCheck(static_cast<int>(state["tracks"][5]["sourceChannels"])==2,"PCM24 stereo identity");
+    loadCheck(p->exportClipFloatForTest(5),"PCM24 export admitted");
+    aion::WavExport adopted;
+    for(unsigned n=0;n<4000&&adopted.floatLeft.empty();++n){pump();if(p->takeClipFloatForTest(5,adopted))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    loadCheck(adopted.floatLeft.size()==4&&adopted.floatRight.size()==4,"PCM24 exported length");
+    for(unsigned i=0;i<4;++i){
+        loadCheck(adopted.floatLeft[i]==static_cast<float>(adopted24[i*2])/8388608.0f,"PCM24 exact decoded left");
+        loadCheck(adopted.floatRight[i]==static_cast<float>(adopted24[i*2+1])/8388608.0f,"PCM24 exact decoded right");
+    }
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(6)},
         {"path",juce::var(rate441File.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][6]["clearEpoch"])}}));
     loadCheck(reply["ok"]&&reply["queued"],"fresh 44.1k preparation admitted");
@@ -627,7 +661,7 @@ int loadProcessorTests(int block){
         loadCheck(juce::Time::getMillisecondCounterHiRes()-closeStart<2000.0,"destruction cancels and joins preparation");
     }
     temp.deleteRecursively();
-    std::cout<<"PASS load processor "<<block<<": async worker admission, exact PCM/length/channels, stopped start0, preserved mixer/FX, held cancel/busy admission/no-join, missing/allocation/over-limit/grown-file terminal statuses with fresh recovery, STOP/MIDI Stop/CC panic/picker cancellation barrier, malformed/rate/nonempty, actual CLI and zero callback allocation\n";
+    std::cout<<"PASS load processor "<<block<<": async worker admission, exact PCM16/PCM24 PCM/length/channels, stopped start0, preserved mixer/FX, held cancel/busy admission/no-join, missing/allocation/over-limit/grown-file terminal statuses with fresh recovery, STOP/MIDI Stop/CC panic/picker cancellation barrier, malformed/rate/nonempty, actual PCM24 CLI and zero callback allocation\n";
     return 0;
 }
 #ifndef AION_LOAD_PROCESSOR_EMBEDDED

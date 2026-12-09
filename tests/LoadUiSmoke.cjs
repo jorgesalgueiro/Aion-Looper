@@ -1,22 +1,22 @@
-// D2b20.2 actual WebView2 LOAD acceptance on the hardware-free 64-sample host.
-// The test host injects one explicit destination; the real LOAD click still
-// travels through the native chooser completion, preparation worker and Engine
-// admission. The OS file dialog itself remains a separate, unrun gate.
+// D2b22 actual WebView2 LOAD acceptance on the hardware-free 64-sample host:
+// a PCM24 fixture still travels through the native chooser completion,
+// preparation worker and Engine admission.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const block=Number(process.argv[2]||64);
 const directory=path.resolve(__dirname,`../build/windows/Release/wav-export-${block}`);
 const port=Number(process.env.AION_LOAD_UI_PORT||9235);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-const samples=[-32768,32767,-16384,16384,-1,1,0,0,1111,-2222,3333,-4444,5555,-6666,7777,-8888];
+const samples=[-8388608,8388607,-4194304,4194304,-1,1,0,0,1111,-2222,3333,-4444,5555,-6666,7777,-8888];
 function fixture(){
- const frames=samples.length/2,dataBytes=frames*4;
+ const frames=samples.length/2,dataBytes=frames*6;
  const buffer=Buffer.alloc(44+dataBytes);
  buffer.write('RIFF',0,'ascii');buffer.writeUInt32LE(36+dataBytes,4);buffer.write('WAVE',8,'ascii');
  buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(1,20);
- buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(48000,24);buffer.writeUInt32LE(48000*4,28);
- buffer.writeUInt16LE(4,32);buffer.writeUInt16LE(16,34);
+ buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(48000,24);buffer.writeUInt32LE(48000*6,28);
+ buffer.writeUInt16LE(6,32);buffer.writeUInt16LE(24,34);
  buffer.write('data',36,'ascii');buffer.writeUInt32LE(dataBytes,40);
- samples.forEach((value,index)=>buffer.writeInt16LE(value,44+index*2));
+ samples.forEach((value,index)=>{const raw=value>>>0,offset=44+index*3;
+  buffer[offset]=raw&255;buffer[offset+1]=(raw>>8)&255;buffer[offset+2]=(raw>>16)&255;});
  return buffer;
 }
 (async()=>{
@@ -114,8 +114,8 @@ function fixture(){
  const copy=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.length);
  const planes=new Float32Array(copy);
  for(let i=0;i<8;++i){
-  assert.equal(planes[i],samples[i*2]/32768,'exact decoded left PCM '+i);
-  assert.equal(planes[8+i],samples[i*2+1]/32768,'exact decoded right PCM '+i);
+  assert.equal(planes[i],samples[i*2]/8388608,'exact decoded PCM24 left '+i);
+  assert.equal(planes[8+i],samples[i*2+1]/8388608,'exact decoded PCM24 right '+i);
  }
  const populated=await evaluate(`(()=>{const b=document.querySelector('#loop-0 .loop-load-button');
   return {disabled:b.disabled,text:b.textContent,aria:b.getAttribute('aria-label')};})()`);
@@ -132,6 +132,6 @@ function fixture(){
  assert.equal(named.tracks[0].name,'Loaded Take','later user rename owns the loaded label');
  assert.equal(named.tracks[0].waveformId,loaded.tracks[0].waveformId,'rename preserves loaded identity');
  await evaluate(`__JUCE__.backend.emitEvent=window.__loadOriginalEmit;delete window.__loadOriginalEmit;delete window.__loadCalls;`);
- console.log(`PASS: actual WebView2 ${block}-sample LOAD click drove the injected native picker completion/admission to exact stopped stereo PCM, stable waveform identity and disabled LOAD (OS dialog not opened)`);
+ console.log(`PASS: actual WebView2 ${block}-sample LOAD click drove the injected native PCM24 picker completion/admission to exact stopped stereo PCM, stable waveform identity and disabled LOAD (OS dialog not opened)`);
  ws.close();
 })().catch(error=>{console.error('FAIL:',error);process.exit(1);});

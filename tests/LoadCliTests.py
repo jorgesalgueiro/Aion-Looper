@@ -1,4 +1,4 @@
-"""External development CLI, actual production WAV load admission/receipt."""
+"""External development CLI, actual production PCM24 WAV load admission/receipt."""
 import json
 from pathlib import Path
 import subprocess
@@ -33,4 +33,4 @@ assert track['startDelay'] == 0, track
 assert track['name'] == 'rate441', track
 assert status['loadRequest'] == reply['requestId'], status
 assert status['loadStatus'].startswith('Loaded WAV'), status
-print('PASS external WAV CLI: exact admission receipt, settled stopped/start0 stereo target and native status')
+print('PASS external PCM24 WAV CLI: exact admission receipt, settled stopped/start0 stereo target and native status')

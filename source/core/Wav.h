@@ -16,10 +16,10 @@ struct WavExport {
     std::uint64_t waveformId = 0;
     std::uint32_t generation = 0;
 };
-// First native import slice: canonical RIFF/WAVE PCM16, mono or stereo, at the
-// admission sample rate. Decoding runs on the owned preparation worker before
-// any audio admission; the engine never reads a file from its callback. A
-// non-null cancellation flag makes long decodes abandon promptly.
+// Native import: canonical RIFF/WAVE signed little-endian PCM16 or PCM24, mono
+// or stereo, at the admission sample rate. Decoding runs on the owned preparation
+// worker before any audio admission; the engine never reads a file from its
+// callback. A non-null cancellation flag makes long decodes abandon promptly.
 enum class WavDecodeStatus : std::uint8_t {
     ok, empty, truncated, notRiff, notWave, malformedChunk, missingFormat, missingData,
     unsupportedFormat, unsupportedBitDepth, unsupportedChannels, invalidSampleRate,
@@ -33,6 +33,12 @@ struct WavData {
     double sampleRate = 0;
     std::uint32_t length() const noexcept {return static_cast<std::uint32_t>(left.size());}
 };
+// General PCM decoder. PCM24 is normalized by 8388608 (exact signed
+// sign-extension; no undefined signed shifts).
+WavDecodeStatus decodeWavPcm(std::span<const std::uint8_t> bytes, double requiredSampleRate,
+                             std::uint32_t maxFrames, WavData& output,
+                             const std::atomic<bool>* cancel = nullptr) noexcept;
+// Strict PCM16-only wrapper retained for the original decoder contract.
 WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes, double requiredSampleRate,
                                std::uint32_t maxFrames, WavData& output,
                                const std::atomic<bool>* cancel = nullptr) noexcept;

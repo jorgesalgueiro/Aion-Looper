@@ -80,7 +80,9 @@ void liveInputTests();
 // focused WAV decoder/adoption units into the existing aggregate target without
 // duplicating their bodies; each unit defines a local `check` helper.
 #define check loadWavCheck
+#define AION_CORE_TEST_ALLOCATION_HOOK
 #include "WavLoadTests.cpp"
+#undef AION_CORE_TEST_ALLOCATION_HOOK
 #undef check
 #define check loadCoreCheck
 #include "LoadCoreTests.cpp"

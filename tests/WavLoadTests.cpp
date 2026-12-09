@@ -9,9 +9,16 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#ifdef AION_CORE_TEST_ALLOCATION_HOOK
+extern std::atomic<bool> failWorkerAllocation;
+#endif
 namespace {
 void check(bool ok,const char* why){if(!ok){std::cerr<<"FAIL: "<<why<<'\n';std::exit(1);}}
 void put16(std::vector<std::uint8_t>& bytes,std::uint16_t value){bytes.push_back(static_cast<std::uint8_t>(value));bytes.push_back(static_cast<std::uint8_t>(value>>8));}
+void put24(std::vector<std::uint8_t>& bytes,std::int32_t value){
+    const auto raw=static_cast<std::uint32_t>(value)&0xFFFFFFu;
+    bytes.push_back(static_cast<std::uint8_t>(raw));bytes.push_back(static_cast<std::uint8_t>(raw>>8));bytes.push_back(static_cast<std::uint8_t>(raw>>16));
+}
 void put32(std::vector<std::uint8_t>& bytes,std::uint32_t value){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(value>>(i*8)));}
 void tag(std::vector<std::uint8_t>& bytes,const char* text){for(unsigned i=0;i<4;++i)bytes.push_back(static_cast<std::uint8_t>(text[i]));}
 std::vector<std::uint8_t> wav(unsigned channels,std::uint32_t rate,const std::vector<std::int16_t>& samples,
@@ -24,6 +31,21 @@ std::vector<std::uint8_t> wav(unsigned channels,std::uint32_t rate,const std::ve
     for(const auto value:samples)put16(body,static_cast<std::uint16_t>(value));
     std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
     bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
+}
+std::vector<std::uint8_t> wav24(unsigned channels,std::uint32_t rate,const std::vector<std::int32_t>& samples,
+                                bool oddJunk=false,std::uint16_t format=1) {
+    std::vector<std::uint8_t> body;
+    tag(body,"fmt ");put32(body,16);put16(body,format);put16(body,static_cast<std::uint16_t>(channels));
+    put32(body,rate);put32(body,rate*channels*3);put16(body,static_cast<std::uint16_t>(channels*3));put16(body,24);
+    if(oddJunk){tag(body,"JUNK");put32(body,5);for(unsigned i=0;i<5;++i)body.push_back(static_cast<std::uint8_t>(0x5A+i));body.push_back(0);}
+    tag(body,"data");put32(body,static_cast<std::uint32_t>(samples.size()*3));
+    for(const auto value:samples)put24(body,value);
+    if((samples.size()*3u)&1u)body.push_back(0);
+    std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
+    bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
+}
+std::vector<std::uint8_t> patch16(std::vector<std::uint8_t> bytes,std::size_t offset,std::uint16_t value){
+    bytes[offset]=static_cast<std::uint8_t>(value);bytes[offset+1]=static_cast<std::uint8_t>(value>>8);return bytes;
 }
 std::vector<std::uint8_t> patch32(std::vector<std::uint8_t> bytes,std::size_t offset,std::uint32_t value){
     for(unsigned i=0;i<4;++i)bytes[offset+i]=static_cast<std::uint8_t>(value>>(i*8));return bytes;
@@ -51,6 +73,48 @@ void wavLoadTests(){
     decoded={};
     check(decodeWavPcm16(wav(2,48000,stereo,true),48000,100,decoded)==WavDecodeStatus::ok,"odd JUNK chunk skipped");
     check(decoded.length()==4&&decoded.left[0]==-1.0f,"JUNK does not shift data");
+    // PCM24: exact sign extension and /8388608 scaling for min/max/-1/0/+1,
+    // asymmetric stereo, mono, and an odd-sized padded chunk.
+    const std::vector<std::int32_t> stereo24{-8388608,8388607,-1,1,0,123457,-123457,4194304,5592405,-5592405};
+    decoded={};
+    check(decodeWavPcm(wav24(2,48000,stereo24),48000,100,decoded)==WavDecodeStatus::ok,"stereo PCM24 decodes");
+    check(decoded.channels==2&&decoded.sampleRate==48000&&decoded.length()==5,"PCM24 stereo identity");
+    for(unsigned i=0;i<5;++i)for(unsigned c=0;c<2;++c){
+        const auto expected=static_cast<float>(stereo24[i*2+c])/8388608.0f;
+        const auto actual=c?decoded.right[i]:decoded.left[i];
+        check(actual==expected,"PCM24 stereo sample exact /8388608");
+    }
+    const std::vector<std::int32_t> mono24{-8388608,-1,0,1,8388607};
+    decoded={};
+    check(decodeWavPcm(wav24(1,44100,mono24),44100,100,decoded)==WavDecodeStatus::ok,"mono PCM24 decodes");
+    check(decoded.channels==1&&decoded.right.empty()&&decoded.length()==5,"PCM24 mono storage stays mono");
+    for(unsigned i=0;i<mono24.size();++i)check(decoded.left[i]==static_cast<float>(mono24[i])/8388608.0f,"PCM24 mono sample exact");
+    decoded={};
+    check(decodeWavPcm(wav24(2,48000,stereo24,true),48000,100,decoded)==WavDecodeStatus::ok,"PCM24 odd JUNK chunk skipped");
+    check(decoded.length()==5&&decoded.left[0]==-1.0f,"PCM24 JUNK does not shift data");
+    const auto bytes24=wav24(2,48000,stereo24);
+    check(decodeWavPcm(bytes,48000,100,decoded)==WavDecodeStatus::ok,"general decoder accepts PCM16");
+    // PCM24 rejects unsupported format/bit depth/channel count/rate/pool/data
+    // alignment/byte rate and truncation with the existing error statuses.
+    expect(decodeWavPcm(wav24(2,48000,stereo24,false,3),48000,100,decoded),WavDecodeStatus::unsupportedFormat,"PCM24 format 3 rejected");
+    expect(decodeWavPcm(patch16(bytes24,34,20),48000,100,decoded),WavDecodeStatus::unsupportedBitDepth,"PCM20 rejected");
+    expect(decodeWavPcm(wav24(3,48000,stereo24),48000,100,decoded),WavDecodeStatus::unsupportedChannels,"PCM24 3 channels rejected");
+    expect(decodeWavPcm(wav24(2,44100,stereo24),48000,100,decoded),WavDecodeStatus::sampleRateMismatch,"PCM24 rate mismatch rejected");
+    expect(decodeWavPcm(wav24(1,48000,{}),48000,100,decoded),WavDecodeStatus::emptyData,"PCM24 empty data rejected");
+    expect(decodeWavPcm(bytes24,48000,2,decoded),WavDecodeStatus::tooManyFrames,"PCM24 pool frame bound enforced");
+    expect(decodeWavPcm(patch32(bytes24,40,29),48000,100,decoded),WavDecodeStatus::dataMisaligned,"PCM24 partial frame rejected");
+    expect(decodeWavPcm(patch32(bytes24,28,48000*6+1),48000,100,decoded),WavDecodeStatus::malformedChunk,"PCM24 byte-rate rejected");
+    expect(decodeWavPcm(patch16(bytes24,32,4),48000,100,decoded),WavDecodeStatus::malformedChunk,"PCM24 block-align rejected");
+    expect(decodeWavPcm(patch32(bytes24,40,31),48000,100,decoded),WavDecodeStatus::truncated,"PCM24 declared data truncation rejected");
+    expect(decodeWavPcm16(bytes24,48000,100,decoded),WavDecodeStatus::unsupportedBitDepth,"strict PCM16 helper rejects PCM24");
+    std::atomic<bool> cancelled24{true};
+    expect(decodeWavPcm(bytes24,48000,100,decoded,&cancelled24),WavDecodeStatus::cancelled,"PCM24 cancelled decode rejected promptly");
+    check(decoded.left.empty()&&decoded.right.empty(),"PCM24 cancellation clears partial output");
+#ifdef AION_CORE_TEST_ALLOCATION_HOOK
+    failWorkerAllocation.store(true,std::memory_order_release);
+    expect(decodeWavPcm(bytes24,48000,100,decoded),WavDecodeStatus::allocationFailure,"PCM24 allocation failure rejected");
+    check(decoded.left.empty()&&decoded.right.empty(),"PCM24 allocation failure clears partial output");
+#endif
     WavData untouched;untouched.channels=2;untouched.sampleRate=1;untouched.left={7};
     expect(decodeWavPcm16({},48000,100,untouched),WavDecodeStatus::empty,"empty file rejected");
     check(untouched.left.empty()&&untouched.channels==0,"rejection clears output");
@@ -74,5 +138,5 @@ void wavLoadTests(){
     // chunk bound must reject rather than decode a partial frame.
     misaligned=patch32(misaligned,40,17);
     expect(decodeWavPcm16(misaligned,48000,100,decoded),WavDecodeStatus::truncated,"misaligned/declared data truncation rejected");
-    std::cout<<"PASS: independent PCM16 mono/stereo decode, exact /32768 values, odd-chunk padding and strict malformed/format/rate/frame bounds\n";
+    std::cout<<"PASS: independent PCM16/PCM24 mono/stereo decode, exact /32768 and /8388608 values, odd-chunk padding and strict malformed/format/rate/frame bounds\n";
 }

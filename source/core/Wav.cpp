@@ -13,6 +13,16 @@ std::uint32_t read32(const std::uint8_t* data) noexcept {
 std::uint16_t read16(const std::uint8_t* data) noexcept {
     return static_cast<std::uint16_t>(data[0]) | static_cast<std::uint16_t>(data[1]<<8);
 }
+// Signed little-endian 24-bit value: assemble unsigned bytes, then subtract the
+// 2^24 radix for the negative half. No signed left shift or narrowing conversion.
+std::int32_t read24(const std::uint8_t* data) noexcept {
+    const auto raw=static_cast<std::uint32_t>(data[0])
+        |(static_cast<std::uint32_t>(data[1])<<8)
+        |(static_cast<std::uint32_t>(data[2])<<16);
+    auto value=static_cast<std::int32_t>(raw);
+    if(raw&0x800000u)value-=0x1000000;
+    return value;
+}
 bool tag(const std::uint8_t* data,const char* expected) noexcept {
     for(unsigned i=0;i<4;++i)if(data[i]!=static_cast<std::uint8_t>(expected[i]))return false;
     return true;
@@ -41,9 +51,9 @@ const char* wavDecodeStatusName(WavDecodeStatus status) noexcept {
     }
     return "invalid";
 }
-WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requiredSampleRate,
-                               std::uint32_t maxFrames,WavData& output,
-                               const std::atomic<bool>* cancel) noexcept {
+static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,double requiredSampleRate,
+                                 std::uint32_t maxFrames,WavData& output,
+                                 const std::atomic<bool>* cancel,bool pcm16Only) noexcept {
     output = {};
     if(bytes.empty())return WavDecodeStatus::empty;
     if(bytes.size()<12)return WavDecodeStatus::truncated;
@@ -75,9 +85,11 @@ WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requir
             blockAlign=read16(formatChunk+12);
             bits=read16(formatChunk+14);
             if(format!=1)return WavDecodeStatus::unsupportedFormat;
-            if(bits!=16)return WavDecodeStatus::unsupportedBitDepth;
+            if(bits!=16&&bits!=24)return WavDecodeStatus::unsupportedBitDepth;
+            if(pcm16Only&&bits!=16)return WavDecodeStatus::unsupportedBitDepth;
             if(channels<1||channels>2)return WavDecodeStatus::unsupportedChannels;
-            if(!sampleRate||blockAlign!=channels*2u||byteRate!=sampleRate*blockAlign)
+            const auto bytesPerSample=static_cast<unsigned>(bits/8u);
+            if(!sampleRate||blockAlign!=channels*bytesPerSample||byteRate!=sampleRate*blockAlign)
                 return WavDecodeStatus::malformedChunk;
             if(requiredSampleRate<=0||!std::isfinite(requiredSampleRate)
                 ||static_cast<double>(sampleRate)!=requiredSampleRate)
@@ -101,20 +113,40 @@ WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requir
         output.left.resize(frames);
         if(channels==2)output.right.resize(frames);
         const auto* data=bytes.data()+dataOffset;
-        for(std::uint32_t i=0;i<frames;++i) {
-            if(cancel&&(i&0xffffu)==0&&cancel->load(std::memory_order_acquire)){
-                output={};
-                return WavDecodeStatus::cancelled;
+        const auto bytesPerSample=static_cast<unsigned>(bits/8u);
+        const auto decodeFrames=[&](auto reader){
+            for(std::uint32_t i=0;i<frames;++i) {
+                if(cancel&&(i&0xffffu)==0&&cancel->load(std::memory_order_acquire)){
+                    output={};
+                    return false;
+                }
+                const auto* frame=data+static_cast<std::size_t>(i)*blockAlign;
+                output.left[i]=reader(frame);
+                if(channels==2)output.right[i]=reader(frame+bytesPerSample);
             }
-            const auto* frame=data+static_cast<std::size_t>(i)*blockAlign;
-            output.left[i]=static_cast<float>(static_cast<std::int16_t>(read16(frame)))/32768.0f;
-            if(channels==2)output.right[i]=static_cast<float>(static_cast<std::int16_t>(read16(frame+2)))/32768.0f;
-        }
+            return true;
+        };
+        const bool complete=bits==16
+            ?decodeFrames([](const std::uint8_t* sample){
+                return static_cast<float>(static_cast<std::int16_t>(read16(sample)))/32768.0f;})
+            :decodeFrames([](const std::uint8_t* sample){
+                return static_cast<float>(read24(sample))/8388608.0f;});
+        if(!complete)return WavDecodeStatus::cancelled;
     } catch(const std::bad_alloc&) {
         output={};
         return WavDecodeStatus::allocationFailure;
     }
     return WavDecodeStatus::ok;
+}
+WavDecodeStatus decodeWavPcm(std::span<const std::uint8_t> bytes,double requiredSampleRate,
+                             std::uint32_t maxFrames,WavData& output,
+                             const std::atomic<bool>* cancel) noexcept {
+    return decodeWavPcmImpl(bytes,requiredSampleRate,maxFrames,output,cancel,false);
+}
+WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requiredSampleRate,
+                               std::uint32_t maxFrames,WavData& output,
+                               const std::atomic<bool>* cancel) noexcept {
+    return decodeWavPcmImpl(bytes,requiredSampleRate,maxFrames,output,cancel,true);
 }
 
 std::vector<std::uint8_t> encodeWav(std::span<const float> left,std::span<const float> right,double sampleRate,unsigned channels) {
