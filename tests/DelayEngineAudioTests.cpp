@@ -63,6 +63,7 @@ static void run(double rate,unsigned block){
   check(a.length==b.length&&a.position==b.position&&a.state==b.state&&a.undoCount==b.undoCount&&a.waveformId==b.waveformId,"Delay command preserves PCM/transport/history");
  };
  const auto prepared=[&]{const auto c=command();
+  const bool wasEnabled=oracle.graph(0)&&oracle.graph(0)->settings().enabled;
   check(oracle.request(0,settings,120),"reference mode admission");oracle.serviceWorker();
   check(wet->enqueueDelayEdit(c,transaction),"ordered prepared Delay command");
   bool ready=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -70,7 +71,11 @@ static void run(double rate,unsigned block){
    if(wet->popDelayEdit(result)){
     check(!ready&&result.status==DelayEditStatus::ready&&result.transaction==transaction&&result.requestId==c.requestId
      &&result.frame==begin&&result.frame>c.frame,"prepared success only at a later callback adoption boundary");
-    {AudioScope scope;check(oracle.poll().installed==1,"reference adoption matches actual receipt boundary");}
+    {AudioScope scope;check(oracle.poll().installed==1,"reference adoption matches actual receipt boundary");
+     // A live disabled -> enabled adoption on a playing track fades the first
+     // echo in; model that product transition on the independent graph.
+     if(!wasEnabled&&settings.enabled&&wet->inspectAudioThread().track.state==LoopState::playing)
+      oracle.graph(0)->armFirstEchoFade();}
     ready=true;
    }
    compare(begin,0,false,false);check(std::chrono::steady_clock::now()<until,"prepared Engine PCM deadline");
