@@ -5587,3 +5587,148 @@ failures remain preserved. With the accepted chain correction and prior full-gli
 and in-flight evidence, the documented D2b8 software gates are closed for their
 stated scope. Listening/devices/Linux desktop/sanitizers and release readiness
 remain unverified. Next: one focused existing Drums (Punch) GUI/CLI preset slice.
+
+## D2b9: focused Drums (Punch) preset slice - 9 December 2026
+
+Implementer handoff. Source checkpoint: HEAD `682e826` plus this task's working
+tree (test/docs only). No product DSP, APVTS/schema, preset, GUI/CLI command,
+MIDI, wrapper or package change. The Codex supervisor owns review/commit.
+
+### Factory record and native availability
+
+The existing unchanged `.reference/Ascii-Looper/Modules/effects.js` record is
+`"Drums (Punch)"`, chain `CTQAFODBVKZG`; EQ, compressor, Reverb and distortion
+are active; Delay/Fuzz/Overdrive/Dusk/Machine/Arp/ZigZ/Griz/Harmony are inactive.
+The distortion controls are amount `8`, shape `0.5`, tone `6000`, volume `0.8`,
+mix `0.15`; compressor threshold `-20`, ratio `6`, knee `10`, attack `0.025`,
+release `0.08`, gain `4.5`, mix `1`; Reverb is medium, mix `0.12`, damp `5000`,
+predelay `0.01`. The connected test reads those values directly from the
+unchanged original file; the native focused oracle reads the unchanged embedded
+rawJson. Neither copies the product candidate/snapshot.
+
+### Focused selectors
+
+- Native: `aion_full_preset_audio_tests <64|128> drums-punch 48000` runs the
+  connected manual-adoption oracle and public full-preset path for targets 0 and
+  19, then four direct PCM negatives through the same `1e-6` direct predicate:
+  wrong chain `TCQAFODBVKZG`, bypassed distortion, compressor threshold `-40`,
+  and Reverb mix `+0.5`.
+- Connected: `tools/TestFullPresetConnectedAudio.ps1 -Blocks 64,128 -Selector
+  drums-punch` records a real synthetic stereo clip, clones the exact clip to
+  track 19 and one negative track, builds the independent manual reference on
+  track 2, adopts Drums (Punch) through real GUI track 0 and external
+  `tools/aion.py fullpreset apply` track 19, compares source-aligned captures,
+  rejects four wrong-state manual variants through the same quality predicate,
+  and runs live GUI Clean -> Drums (Punch) -> Clean on track 0. The full
+  Voice/Dub/Rock/Glue matrix is not run by this selector.
+
+### Verified (Windows, this checkpoint)
+
+- Build: `.toolchain/vs2022/.../cmake.exe --build build/windows --config Release
+  --target aion_full_preset_audio_tests --parallel 2` -> exit 0
+  (`.d2b9-build-native.log`).
+- Native 64/48000 PASS: targets 0/19 settings and direct PCM `maxError=0`; four
+  negative maxima `0.598465`, `1.02151`, `0.253179`, `0.535118`; log
+  `.d2b9-native-drums-64-48k.log`.
+- Native 128/48000 PASS: targets 0/19 settings and direct PCM `maxError=0`; four
+  negative maxima `0.240841`, `1.12406`, `0.278844`, `0.595159`; log
+  `.d2b9-native-drums-128-48k.log`.
+- Connected 64 PASS (`d2b9-drums-punch-64-1796790954825.f32/.json`, log
+  `.d2b9-connected-drums-64-run6.log`): GUI request `47`, CLI request `52`,
+  chain `CTQAFODBVKZG`, T `8/0.5/6000/0.8/0.15`; GUI/CLI/manual source-aligned
+  diagnostic maxima `0.00333792/0.00319350/0.00287026`, all within the retained
+  `0.01` maximum/`0.005` early/`0.002` early-RMS/`1.25` late-level bounds;
+  dry-versus-Drums `0.770501`; wrong chain/bypassed distortion/incorrect
+  compressor/wrong Reverb mix `0.0864196/0.302961/0.306909/0.575324`, all
+  rejected by the same predicate.
+- Connected 128 PASS (`d2b9-drums-punch-128-1796791072813.f32/.json`, log
+  `.d2b9-connected-drums-128-run2.log`): GUI/CLI/manual maxima
+  `0.00369823/0/0.00369823`; dry `0.769063`; negatives
+  `0.0863551/0.302518/0.308423/0.576156`, all rejected.
+- Live Clean<->Punch, 64: max adjacent delta `0.0585892` (pre `0.00989776`,
+  relative limit `0.0791821`), peak `0.748036`, max mute run `1`, settled Punch
+  peak/dry `0.716062/0.799795`, final Clean dry error `0`; completed incoming
+  compressor receipt `24000/24000`, request `143`, through-receipt max delta
+  `0.0548573`.
+- Live Clean<->Punch, 128: max adjacent delta `0.0589656` (pre `0.00989203`,
+  relative limit `0.0791363`), peak `0.749609`, max mute run `1`, settled Punch
+  peak/dry `0.708431/0.793742`, final Clean dry error `0`; completed incoming
+  receipt `24000/24000`, request `143`, through-receipt max delta
+  `0.0536097`. The test asserts the receipt start is within 50 ms of the admitted
+  commit and the receipt length equals `nominalTotal`.
+- Source/phase/WAV/history: source and CLI clone exact stored stereo PCM,
+  waveform identity and Undo count unchanged; the large live capture remains
+  inside one clip pass.
+- Directly affected regressions: existing native `Voice (Lead)` `1:0` 64/48000
+  PASS (`.d2b9-native-voice-64-48k.log`), and the existing connected
+  `in-flight-override` selector 64 PASS 5/5 (`.d2b9-connected-inflight-64.log`)
+  after the setup refactor.
+
+### Reused evidence
+
+D2b8.2/2a/3/4 Windows/Linux chain, compressor, full-preset processor/CLI/audio
+and in-flight evidence remains source-matched for its stated scope. No product
+code changed in D2b9, so those suites were not repeated. The focused connected
+selector is the new evidence for Drums (Punch); the native `2:0`/`2:19`
+baselines at 8000/48000 Hz also pass and are retained
+(`.d2b9-baseline-drums-*.log`).
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
+release/packaging remain unperformed. Software tests cannot certify musical
+quality. The connected 128 CLI/manual diagnostic maximum `0.00369823` is within
+the retained bounds but reflects the documented separate effect-state history;
+it is not treated as a product defect. The focused connected test uses the GUI
+track 0 and external CLI track 19 only; the broader preset matrix and all wrapper
+formats remain out of scope for this slice.
+
+### Retained failed evidence
+
+The following failed connected attempts are retained and were test-harness
+defects, not product-audio failures: `.d2b9-connected-drums-64-failed-name.log`
+(empty track name is named by the preset), `.d2b9-connected-drums-64-failed-cli-shadow.log`
+(local `cli` result shadowed the CLI helper), `.d2b9-connected-drums-64-failed-tdz.log`
+(quality helper used before initialization), and `.d2b9-connected-drums-64-failed-reverb-member.log`
+(live Reverb preparation legitimately publishes no scalar request identity).
+The earlier `.d2b9-connected-drums-64-128.log`, `run2..run5` and `128-run1` logs
+are also retained. No failed audio acceptance was relabelled or widened.
+### Final source-matched rerun (supersedes the two connected evidence paths above)
+
+After the first connected pass, the shared manual helper was tightened so only a
+recipe/variant that explicitly asks to retire distortion issues that disable
+command; unchanged Voice/Dub/Rock/Glue manual recovery commands are not altered.
+The final Drums connected runs for that exact working tree are:
+
+- 64 PASS: `build/d2b9-drums-punch-64-1796791275445.f32/.json`, log
+  `.d2b9-connected-drums-64-run7.log`. GUI/CLI/manual maxima
+  `1.19209e-07/1.19209e-07/1.19209e-07`; dry `0.769651`; negatives
+  `0.0859182/0.302742/0.309848/0.576520`; live maxDelta `0.0589088` (pre
+  `0.00989775`), peak `0.750428`, settled Punch peak/dry
+  `0.712745/0.794740`, final Clean dry `0`, completed receipt `24000/24000`
+  request `143`, through-receipt maxDelta `0.0548642`.
+- 128 PASS: `build/d2b9-drums-punch-128-1796791393604.f32/.json`, log
+  `.d2b9-connected-drums-128-run3.log`. GUI/CLI/manual maxima
+  `1.19209e-07/1.19209e-07/0.00266796`; dry `0.769557`; negatives
+  `0.0868665/0.302605/0.309237/0.578843`; live maxDelta `0.0590213` (pre
+  `0.00989775`), peak `0.746376`, settled Punch peak/dry
+  `0.713237/0.798912`, final Clean dry `0`, completed receipt `24000/24000`
+  request `143`, through-receipt maxDelta `0.0558554`.
+
+The native `drums-punch` source and its 64/128 PASS evidence are unchanged since
+the earlier run; this JS-only helper edit did not require rebuilding or rerunning
+the native target. The earlier connected paths and metrics remain retained as
+history and are explicitly superseded for source matching by the two runs above.
+
+### Codex independent D2b9 scoped acceptance - 9 December 2026
+
+Accepted the documented Drums (Punch) software slice: stopped GUI/CLI/manual
+adoption and native 0/19 plus live GUI Clean/Punch at 64/128. Independently
+scanned eight saved stereo branches and checked full-live continuity, headroom,
+completed receipts, GUI/CLI identities and same-predicate negative results.
+Strengthened scalar member ownership to equality with the admitted preset request;
+both final saved captures satisfy the new guard, and JS syntax passes. Evidence:
+`build/agent-automation/runs/audit-9e9b69fb50e2456ea04904d5a13c6476/`. Existing
+passing native/regression results are reused; no broad suite repeated. Dedicated
+live-CLI Drums switching, listening/devices/Linux rerun and other prior unrun
+coverage remain explicitly unverified. Next: focused existing Bass (Solid) slice.

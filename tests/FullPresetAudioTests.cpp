@@ -838,7 +838,7 @@ void captureRig(Harness& h,Rig& rig,unsigned track,unsigned frames,unsigned long
 // Each side is then advanced independently until its own commit, so both start
 // the recipe's free-running effect state on the same sample; the captured window
 // begins after A's exact ready receipt, so no adoption ramp is compared.
-double directCase(unsigned block,unsigned index,unsigned track,bool transitions,bool negativeControl=false,bool negativeDelay=false,bool negativeArp=false){
+double directCase(unsigned block,unsigned index,unsigned track,bool transitions,bool negativeControl=false,bool negativeDelay=false,bool negativeArp=false,int negativeStage=0){
  const auto& record=aion::fullPresetAt(index);
  Harness h(block);
  h.prepare();configure(h);
@@ -858,7 +858,31 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  // processing differs, and the PCM gate must reject it.
  Oracle reference=oracle;
  if(negativeControl){
-  if(negativeDelay){
+  if(negativeStage==1){
+   // A metadata-only or wrong-route Drum adoption must not pass: the reference
+   // intentionally leaves the factory's active distortion bypassed.
+   const auto kind=static_cast<unsigned>(aion::DriveKind::distortion);
+   check(oracle.fx.drives[kind].enabled,"distortion sensitivity control requires an enabled distortion");
+   reference.fx.drives[kind].enabled=false;
+  }else if(negativeStage==2){
+   // Wrong chain order: swap the leading compressor and distortion letters.
+   reference.fx.chain=aion::normalizedSignalChain("TCQAFODBVKZG");
+   check(reference.fx.chain.text()=="TCQAFODBVKZG",
+    "chain sensitivity control is a distinct, valid chain order");
+  }else if(negativeStage==3){
+   check(oracle.fx.compressor.enabled,"compressor sensitivity control requires an enabled compressor");
+   reference.fx.compressor.values[0]=oracle.fx.compressor.values[0]-12.0;
+   check(aion::validCompressorSettings(reference.fx.compressor),
+    "compressor sensitivity reference remains valid");
+  }else if(negativeStage==4){
+   check(oracle.fx.reverb.enabled,"reverb sensitivity control requires an enabled reverb");
+   const auto mix=indexOf(aion::reverbControls,"mix");
+   check(mix>=0,"reverb sensitivity mix control exists");
+   reference.fx.reverb.values[static_cast<unsigned>(mix)]=
+    std::min(0.9,static_cast<double>(oracle.fx.reverb.values[static_cast<unsigned>(mix)])+0.5);
+   check(aion::validReverbSettings(reference.fx.reverb),
+    "reverb sensitivity reference remains valid");
+  }else if(negativeDelay){
    check(oracle.fx.delay.enabled,"delay sensitivity control requires an enabled Delay");
    const auto time=indexOf(aion::delayControls,"time");
    check(time>=0,"delay sensitivity time control exists");
@@ -2258,6 +2282,36 @@ int main(int argc,char** argv){
   return 2;
  }
  const juce::String only=argc>=3?juce::String(argv[2]):juce::String();
+ if(only=="drums-punch"){
+  // Focused D2b9 slice: one existing factory full preset, GUI/CLI target matrix
+  // (0/19), plus the same direct PCM predicate rejecting wrong chain, bypassed
+  // distortion, wrong compressor and wrong reverb controls. No new DSP or preset.
+  const auto drums=recipeIndexByName("Drums (Punch)");
+  check(drums>=0,"Drums (Punch) factory recipe exists");
+  const auto& record=aion::fullPresetAt(static_cast<std::size_t>(drums));
+  check(std::string(record.chain)=="CTQAFODBVKZG","Drums (Punch) chain is CTQAFODBVKZG");
+  Oracle probe;
+  check(buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe),
+   "Drums (Punch) independent oracle is available: "+probe.error);
+  const auto distortion=static_cast<unsigned>(aion::DriveKind::distortion);
+  check(probe.fx.eq.enabled&&probe.fx.compressor.enabled&&probe.fx.reverb.enabled
+   &&probe.fx.drives[distortion].enabled,"Drums enables the expected Q/C/T/B stages");
+  check(!probe.fx.delay.enabled&&!probe.fx.drives[static_cast<unsigned>(aion::DriveKind::overdrive)].enabled
+   &&!probe.fx.drives[static_cast<unsigned>(aion::DriveKind::fuzz)].enabled,
+   "Drums leaves Delay/Overdrive/Fuzz inactive");
+  check(probe.fx.drives[distortion].values[0]==8.0&&probe.fx.drives[distortion].values[2]==6000.0
+   &&probe.fx.drives[distortion].values[4]==0.15,"Drums distortion values match the unchanged record");
+  for(const unsigned track:{0u,19u}){
+   runCase(block,static_cast<unsigned>(drums),track,true);
+   directCase(block,static_cast<unsigned>(drums),track,false);
+  }
+  for(const int stage:{2,1,3,4})
+   directCase(block,static_cast<unsigned>(drums),0,false,true,false,false,stage);
+  std::cout<<"PASS focused Drums (Punch) "<<block<<" samples at "<<fixture.rate
+   <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
+   <<" (wrong chain/distortion/compressor/reverb)\n";
+  return 0;
+ }
  if(only=="audit-collected-nonfinite"){
   Harness h(block);h.prepare();configure(h);Window probe;
   try{collect(h,1,probe,true);}
