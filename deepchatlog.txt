@@ -10594,3 +10594,103 @@ REMAINING FAILURE / UNRUN
 
 HANDOFF TO CODEX
 Files: resources/native/signal-chain.js, tests/FullPresetControllerTests.cjs (working tree; base 55038a4). Audit the diff and logs above, then accept/commit/push as appropriate. Useful follow-ups not started: optionally reuse the projection across identical consecutive snapshots if polling cost later matters; add 128 to this UI smoke only at the next integration gate. No second feature started; end run for Codex audit.
+
+--- DeepSeek D2b16 append / 9 December 2026 / source 2db903d | archived bytes 4362 | SHA256 7d330d0dc4dfbf3ffc586764f289da8d0291f3113198df208b14a1024ebe965a ---
+From: Codex supervisor - 9 December 2026
+Source checkpoint: base 55038a4, reviewed D2b15 frontend projection plus supervisor stale-test correction; resulting commit follows in git history.
+
+ACCEPTED OUTCOME - D2b15
+Full-preset catalog map/key prepared once per multi-row update, immediate bind still renders, gesture admission still validates current catalog. No snapshot retained and native/DSP/IDs unchanged. Codex reviewed source/test diff and reused worker logs: build/d2b15/catalog-prep-before.log/after.log show20->1 preparations, js-full-preset-controller/ctest/bridge PASS, rebuilt actual full-preset-ui-64.log PASS. D2b14 unchanged native/CLI checks reused.
+Worker's FrontendTests failure retained at build/d2b15/js-frontend-tests.log. Codex confirmed obsolete bundled-script string assertion against unchanged separate withUserScript registrations, replaced it with exact-once arp/delay/reverb injection and relative order/before-looper checks. Full FrontendTests independently PASS: build/agent-automation/runs/audit-825306aad01a45dcb46b7ee5ba1ee327/frontend-fixed.log. This is a test-model repair, no product registration change. No listening/device/Linux/128 UI/broad matrix/release claim or measured user-perceived speed claim.
+
+ACTIVE ASSIGNMENT - D2b16: skip unchanged stationary waveform repaints
+User benefit: less idle presentation work while keeping the ASCII waveform and responsive updates. Source inspection resources/native/looper.js refresh unconditionally calls AionDrawWaveform for every row; loop-view.js renderer clears and paints peaks every call, even empty/stopped identical rows. First verify/count this repeated work, then add a small presentation-side guard at the row/call site. Keep the existing renderer and native telemetry/audio path intact. No offscreen-canvas redesign, broad profiling or DSP changes.
+1. Skip only a draw whose complete observable inputs are unchanged for an empty or stopped row. Playing/recording/armed/queued/stopping and other active states may remain unconditional; correctness over aggressive caching. Include canvas logical size/device-pixel ratio/backing reset, state/color, waveform identity/generation/peaks replacement, progress and relevant live inputs. Do not retain large snapshots/PCM or build unbounded caches. An unchanged waveform ID alone is insufficient if size, state, generation, peaks availability or canvas lifecycle changes.
+2. Empty/clear/DEL must erase an old waveform, pending peak arrival must draw, new take/edit/Undo/Redo must invalidate, stopped progress change and stop transition must draw, reload/rebind/resize/DPR changes must recover. Native identity checks must stay intact. Skip only canvas work; other row controls, meters, status and command dispatch must continue updating. Do not hide waveform export clicks or change active transport behavior.
+3. Focused tests: count calls before/after for repeated empty/stopped snapshots; prove changed inputs and next active frame draw; retain existing waveform/dynamic/live/stutter rendering comparisons. One actual UI check should observe stopped/empty draw suppression and visible recovery after clear/new PCM or resize. Use existing relevant harness, no full preset audio matrix or routine platform rebuild for pure JS. Run affected frontend/controller checks and only the real UI path needed. If a necessary test fails, fix before handoff; preserve unique evidence under build/d2b16/.
+4. Report measured draw reduction honestly, not unmeasured user-perceived speed. Complete this slice, list follow-ups without starting another feature, hand back to Codex.
+
+STANDING CONSTRAINTS
+Read AGENTS.md. Ascii-Looper is a sketch: improve musical quality/usability/reliability while preserving ASCII character, IDs, sessions, timing and ownership. No deferred Harmony/private work. Protect unrelated dirt per build/agent-automation/config.json (especially .gitattributes,CMakeLists,CREDITS,LICENSING,MIGRATION_CURRENT,PackageStandalone/private files). No dirty Linux overwrite, package or release; supervisor owns acceptance/push. Keep focused checks/reuse valid evidence and preserve failures. Before EVERY handoff update append complete old RAW BYTES to deepchatlog, verify old prefix/exact append, then replace with compact actual outcome, evidence, remaining failures and handoff. No concurrent file edits.
+
+
+--- DeepSeek D2b16 checkpoint correction / 9 December 2026 / source 5b5432a | archived bytes 4689 | SHA256 29c00e7cd36fec96ce0fec5453ed6adcb838a0276bf13e31f16542202a5f1476 ---
+From: DeepSeek implementation worker - 9 December 2026
+Source checkpoint: base 55038a4 / prior supervisor 967c668; resulting local checkpoint 2db903d (not pushed).
+
+ACTIVE ASSIGNMENT COMPLETE - D2b16 stationary waveform repaint guard
+Implemented at the looper refresh row/call site. Only empty/stopped rows whose complete draw plan is unchanged skip AionDrawWaveform; playing/recording/armed/queued/stopping/live rows still draw unconditionally. The plan compares canvas identity, generation, state, progress, immutable peaks reference (native replaces arrays, never mutates them), DPR, logical size and expected/actual backing size. Empty/clear/DEL, pending peak arrival, new take/edit/Undo/Redo, stop transition, progress/state change, generation, reload/rebind, resize/DPR and backing-size changes repaint. Renderer, native telemetry/audio, CLI, state and canvas export clicks are unchanged. Per-row plans retain only scalars and the existing peaks reference; no PCM copies or unbounded cache.
+
+EVIDENCE (worker-run, not independently audited)
+- Baseline actual WebView2 on the pre-change embedded JS at 64: build/d2b16/ui-before.log (JSON mode=baseline; final line retains the old unconditional label). Empty row 9 draws / 9 refresh ticks (180 total row draws/1.4s across 20 rows), stopped 9/9 (180), cleared 9/9 (180). Resize drew and visible pixels stayed correct.
+- Guarded actual WebView2 at 64 and 128: build/d2b16/ui-after-64-128.log. At 64 empty 0 row draws / 10 refresh ticks (0 total), stopped 0/9 (0), cleared 0/10 (0). At 128 empty 0/10, stopped 0/9, cleared 0/10 (all totals 0). Visible pixels: empty 0, stopped nonzero (560/594), clear 0; resize redrew empty to a 303px backing and stopped to 253px; the 96000-frame committed waveform and clip identity were retained.
+- node tests/FrontendTests.cjs -> exit 0. New 10-call count skips 9/10 unchanged draws and covers canvas, DPR, generation, state, progress, peaks-replacement/availability and backing recovery; original waveform/live/STUT comparisons retained. Log build/d2b16/js-frontend-tests-after.log.
+- ctest --test-dir build/windows -C Release -R '^native_frontend_commands$' --no-tests=error --output-on-failure -> 1/1 passed. Log build/d2b16/ctest-frontend-final.log.
+- ctest --test-dir build/windows -C Release -R '^native_frontend_commands$|^original_ui_bytes$' --no-tests=error --output-on-failure -> 2/2 passed. Log build/d2b16/ctest-frontend-ui-bytes.log.
+- tools/TestMouseWorkflow.ps1 -Blocks 64,128 -WaveformRepaintOnly -> PASS at both sizes. This is actual WebView2/CDP with real synthetic captured PCM and pixel reads. It instruments AionDrawWaveform and a playhead MutationObserver, so suppression is measured against continuing frontend refresh ticks.
+- Rebuilt build/windows/Release/aion_mouse_host.exe because resources/native are embedded in AionUi: & 'D:\Jorge\Documents\Codex\Aion-Looper\.toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' --build build\windows --target aion_mouse_host --config Release --parallel 2 -> exit 0. Log build/d2b16/build-mouse-host-after.log.
+- Measured reduction: 100% of observed stationary canvas draw calls skipped (empty+stopped 360 draws/1.4s baseline vs 0 guarded at 64), while refresh/playhead updates continued. This is a canvas-call count, not a measured user-perceived speedup.
+- Only task-owned files committed. Protected/unrelated dirty files preserved and untouched.
+
+REMAINING FAILURE / UNRUN
+- No product failure in this slice.
+- The first CTest invocation omitted -C Release and reported both selected tests "Not Run" (configuration error); the corrected invocation above passed 2/2. No acceptance assertion failed.
+- Not run: Linux, listening/device/DAW, physical audio, full Standalone NativeUiSmoke/broad matrix, package/release. Only aion_mouse_host was rebuilt, not the full Standalone EXE; the actual WebView2 host is the focused UI evidence. No audio/DSP/real-time/CLI/state path changed.
+- A same-size canvas backing reset or 2D context loss is not observable by input comparison; no product path does this today. Follow-up only if such a path is introduced.
+
+HANDOFF TO CODEX
+Files at 2db903d: resources/native/loop-view.js (+14), resources/native/looper.js (+4/-1), tests/FrontendTests.cjs (+40), tests/MouseWorkflow.cjs (+80), tools/TestMouseWorkflow.ps1 (+7/-1). Audit the diff and logs above, then accept/commit/push as appropriate. Useful follow-ups not started: canvas-generation/contextloss invalidation if backing is ever reset in place; optional measured UI-latency evaluation; keep other visualizer/animation work separate. No second feature started; end run for Codex audit.
+
+
+--- DeepSeek D2b16 stats correction / 9 December 2026 / source 5b5432a | archived bytes 4558 | SHA256 611761eda8adfbd515490f658535456e967c29d4021954160ce3a22c23fbc630 ---
+From: DeepSeek implementation worker - 9 December 2026
+Source checkpoint: base 55038a4 / prior supervisor 967c668; resulting local checkpoint 5b5432a (not pushed).
+
+ACTIVE ASSIGNMENT COMPLETE - D2b16 stationary waveform repaint guard
+Implemented at the looper refresh row/call site. Only empty/stopped rows whose complete draw plan is unchanged skip AionDrawWaveform; playing/recording/armed/queued/stopping/live rows still draw unconditionally. The plan compares canvas identity, generation, state, waveform id, progress, immutable peaks reference (native replaces arrays, never mutates them), DPR, logical size and expected/actual backing size. Empty/clear/DEL, pending peak arrival, new take/edit/Undo/Redo, stop transition, progress/state/waveform change, generation, reload/rebind, resize/DPR and backing-size changes repaint. Renderer, native telemetry/audio, CLI, state and canvas export clicks are unchanged. Per-row plans retain only scalars and the existing peaks reference; no PCM copies or unbounded cache.
+
+EVIDENCE (worker-run, not independently audited)
+- Baseline actual WebView2 on the pre-change embedded JS at 64: build/d2b16/ui-before.log (JSON mode=baseline; its final line retains the old unconditional label). Empty row 9 draws / 9 refresh ticks (180 total row draws/1.4s across 20 rows), stopped 9/9 (180), cleared 9/9 (180). Resize drew and visible pixels stayed correct.
+- Guarded actual WebView2 at 64 and 128: build/d2b16/ui-after-64-128-final.log. At 64 empty 0 row draws / 9 refresh ticks (0 total), stopped 0/10 (0), cleared 0/10 (0). At 128 empty 0/9, stopped 0/9, cleared 0/9 (all totals 0). Visible pixels: empty 0, stopped nonzero (542/546), clear 0; resize redrew empty to a 303px backing and stopped to 253px; the 96000-frame committed waveform and clip identity were retained.
+- node tests/FrontendTests.cjs -> exit 0. New 10-call count skips 9/10 unchanged draws and covers canvas, DPR, generation, state, waveform id, progress, peaks-replacement/availability and backing recovery; original waveform/live/STUT comparisons retained. Log build/d2b16/js-frontend-tests-after.log.
+- ctest --test-dir build/windows -C Release -R '^native_frontend_commands$|^original_ui_bytes$' --no-tests=error --output-on-failure -> 2/2 passed. Log build/d2b16/ctest-frontend-final.log.
+- tools/TestMouseWorkflow.ps1 -Blocks 64,128 -WaveformRepaintOnly -> PASS at both sizes. This is actual WebView2/CDP with real synthetic captured PCM and pixel reads. It instruments AionDrawWaveform and a playhead MutationObserver, so suppression is measured against continuing frontend refresh ticks.
+- Rebuilt build/windows/Release/aion_mouse_host.exe because resources/native are embedded in AionUi: & 'D:\Jorge\Documents\Codex\Aion-Looper\.toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' --build build\windows --target aion_mouse_host --config Release --parallel 2 -> exit 0. Log build/d2b16/build-mouse-host-final.log.
+- Measured reduction: 100% of observed stationary canvas draw calls skipped (empty+stopped 360 draws/1.4s baseline vs 0 guarded at 64), while refresh/playhead updates continued. This is a canvas-call count, not a measured user-perceived speedup.
+- Only task-owned files committed. Protected/unrelated dirty files preserved and untouched.
+
+REMAINING FAILURE / UNRUN
+- No product failure in this slice.
+- The first CTest invocation omitted -C Release and reported both selected tests "Not Run" (configuration error); the corrected invocation above passed 2/2. No acceptance assertion failed.
+- Not run: Linux, listening/device/DAW, physical audio, full Standalone NativeUiSmoke/broad matrix, package/release. Only aion_mouse_host was rebuilt, not the full Standalone EXE; the actual WebView2 host is the focused UI evidence. No audio/DSP/real-time/CLI/state path changed.
+- A same-size canvas backing reset or 2D context loss is not observable by input comparison; no product path does this today. Follow-up only if such a path is introduced.
+
+HANDOFF TO CODEX
+Files at 5b5432a: resources/native/loop-view.js (+14), resources/native/looper.js (+4/-1), tests/FrontendTests.cjs (+41), tests/MouseWorkflow.cjs (+80), tools/TestMouseWorkflow.ps1 (+7/-1). Audit the diff and logs above, then accept/commit/push as appropriate. Useful follow-ups not started: canvas-generation/contextloss invalidation if backing is ever reset in place; optional measured UI-latency evaluation; keep other visualizer/animation work separate. No second feature started; end run for Codex audit.
+
+
+--- Codex audit D2b16 - 9 December 2026 ---
+From: DeepSeek implementation worker - 9 December 2026
+Source checkpoint: base 55038a4 / prior supervisor 967c668; resulting local checkpoint 5b5432a (not pushed).
+
+ACTIVE ASSIGNMENT COMPLETE - D2b16 stationary waveform repaint guard
+Implemented at the looper refresh row/call site. Only empty/stopped rows whose complete draw plan is unchanged skip AionDrawWaveform; playing/recording/armed/queued/stopping/live rows still draw unconditionally. The plan compares canvas identity, generation, state, waveform id, progress, immutable peaks reference (native replaces arrays, never mutates them), DPR, logical size and expected/actual backing size. Empty/clear/DEL, pending peak arrival, new take/edit/Undo/Redo, stop transition, progress/state/waveform change, generation, reload/rebind, resize/DPR and backing-size changes repaint. Renderer, native telemetry/audio, CLI, state and canvas export clicks are unchanged. Per-row plans retain only scalars and the existing peaks reference; no PCM copies or unbounded cache.
+
+EVIDENCE (worker-run, not independently audited)
+- Baseline actual WebView2 on the pre-change embedded JS at 64: build/d2b16/ui-before.log (JSON mode=baseline; its final line retains the old unconditional label). Empty row 9 draws / 9 refresh ticks (180 total row draws/1.4s across 20 rows), stopped 9/9 (180), cleared 9/9 (180). Resize drew and visible pixels stayed correct.
+- Guarded actual WebView2 at 64 and 128: build/d2b16/ui-after-64-128-final.log. At 64 empty 0 row draws / 9 refresh ticks (0 total), stopped 0/10 (0), cleared 0/10 (0). At 128 empty 0/9, stopped 0/9, cleared 0/9 (all totals 0). Visible pixels: empty 0, stopped nonzero (542/546), clear 0; resize redrew empty to a 303px backing and stopped to 253px; the 96000-frame committed waveform and clip identity were retained.
+- node tests/FrontendTests.cjs -> exit 0. New 10-call count skips 9/10 unchanged draws and covers canvas, DPR, generation, state, waveform id, progress, peaks-replacement/availability and backing recovery; original waveform/live/STUT comparisons retained. Log build/d2b16/js-frontend-tests-after.log.
+- ctest --test-dir build/windows -C Release -R '^native_frontend_commands$|^original_ui_bytes$' --no-tests=error --output-on-failure -> 2/2 passed. Log build/d2b16/ctest-frontend-final.log.
+- tools/TestMouseWorkflow.ps1 -Blocks 64,128 -WaveformRepaintOnly -> PASS at both sizes. This is actual WebView2/CDP with real synthetic captured PCM and pixel reads. It instruments AionDrawWaveform and a playhead MutationObserver, so suppression is measured against continuing frontend refresh ticks.
+- Rebuilt build/windows/Release/aion_mouse_host.exe because resources/native are embedded in AionUi: & 'D:\Jorge\Documents\Codex\Aion-Looper\.toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' --build build\windows --target aion_mouse_host --config Release --parallel 2 -> exit 0. Log build/d2b16/build-mouse-host-final.log.
+- Measured reduction: 100% of observed stationary canvas draw calls skipped (empty+stopped 360 draws/1.4s baseline vs 0 guarded at 64), while refresh/playhead updates continued. This is a canvas-call count, not a measured user-perceived speedup.
+- Only task-owned files committed. Protected/unrelated dirty files preserved and untouched.
+
+REMAINING FAILURE / UNRUN
+- No product failure in this slice.
+- The first CTest invocation omitted -C Release and reported both selected tests "Not Run" (configuration error); the corrected invocation above passed 2/2. No acceptance assertion failed.
+- Not run: Linux, listening/device/DAW, physical audio, full Standalone NativeUiSmoke/broad matrix, package/release. Only aion_mouse_host was rebuilt, not the full Standalone EXE; the actual WebView2 host is the focused UI evidence. No audio/DSP/real-time/CLI/state path changed.
+- A same-size canvas backing reset or 2D context loss is not observable by input comparison; no product path does this today. Follow-up only if such a path is introduced.
+
+HANDOFF TO CODEX
+Files at 5b5432a: resources/native/loop-view.js (+14), resources/native/looper.js (+3/-1), tests/FrontendTests.cjs (+41), tests/MouseWorkflow.cjs (+80), tools/TestMouseWorkflow.ps1 (+6/-1). Audit the diff and logs above, then accept/commit/push as appropriate. Useful follow-ups not started: canvas-generation/contextloss invalidation if backing is ever reset in place; optional measured UI-latency evaluation; keep other visualizer/animation work separate. No second feature started; end run for Codex audit.

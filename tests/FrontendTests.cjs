@@ -479,6 +479,16 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   for(const nextState of ['playing','stopped','stopped','stopped']){const next=plan(cvs,{...loop,state:nextState},0.5,null,7,transitionCache);if(next!==transitionCache||next===null){transitionCache=next;++transitionDraws;}}
   assert.equal(transitionDraws,2,'stop transition draws once, then repeated stopped snapshots are skipped');
  }
+ // Logical CSS dimensions differ from backing dimensions on HiDPI displays.
+ // Repeated stationary frames must remain cacheable there too.
+ for(const dpr of [1.25,1.5,2,3]){
+  const {plan}=load(dpr),cvs={clientWidth:126,clientHeight:26,width:Math.round(126*dpr),height:Math.round(26*dpr)};
+  for(const state of ['empty','stopped']){
+   const loop={state,waveformId:state==='stopped'?1:0,wavePeaks:state==='stopped'?peaks:null};
+   const first=plan(cvs,loop,0,null,7,null);
+   assert.equal(plan(cvs,loop,0,null,7,first),first,`stationary ${state} reuses plan at DPR ${dpr}`);
+  }
+ }
  console.log('PASS: stationary empty/stopped repaint guard skips 9 of 10 unchanged draws while canvas, DPR, generation, state, waveform id, progress, peaks and backing recovery invalidate it');
 }
 
