@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 bool AionProcessor::admitFullPreset(unsigned track,std::string_view name,double bpm,std::uint32_t seed,aion::ArpVoicing voicing){
  // Shared admission for a user command and for a validated host-state intent: same
  // owner receipt, same single-track D1 transaction, same terminal/naming path.
@@ -29,6 +30,43 @@ bool AionProcessor::applyFullPresetTrack(unsigned track,std::string_view name){
  // A newer user command owns the target: an obsolete restored intent is dropped.
  restoredFullPreset={};
  return true;
+}
+juce::var AionProcessor::buildFullPresetCatalogArray(const aion::FullPresetAvailabilityEntry* entries,std::size_t count){
+ juce::Array<juce::var> full;full.ensureStorageAllocated(static_cast<int>(count));
+ for(std::size_t i=0;i<count;++i){
+  const auto& entry=entries[i];if(entry.record==nullptr)continue;
+  auto* o=new juce::DynamicObject;
+  o->setProperty("name",juce::String::fromUTF8(entry.record->name.data(),static_cast<int>(entry.record->name.size())));
+  o->setProperty("available",entry.status==aion::FullPresetStatus::ready);
+  o->setProperty("status",entry.status==aion::FullPresetStatus::ready?"ready":entry.status==aion::FullPresetStatus::needsDecision?"needsDecision":"invalid");
+  o->setProperty("reason",juce::String::fromUTF8(entry.reason.data(),static_cast<int>(entry.reason.size())));
+  full.add(juce::var(o));
+ }
+ return juce::var(full);
+}
+juce::var AionProcessor::fullPresetCatalogArray(){
+ // The listing uses only BPM; seed/voicing remain the documented snapshot
+ // defaults, exactly as the original inline loop did. Admission never uses this
+ // projection: it compiles the requested name with that track's actual
+ // BPM/seed/voicing at admission time.
+ aion::FullPresetCompileInput input;input.bpm=latest.sync.settings.bpm;
+ if(!fullPresetCatalogCache.refresh(input)){
+  // Defensive fallback for a future catalog larger than the fixed cache. It
+  // compiles on every call just like the old path instead of truncating entries.
+  std::vector<aion::FullPresetAvailabilityEntry> entries;
+  entries.reserve(aion::fullPresetCount());
+  for(std::size_t i=0;i<aion::fullPresetCount();++i){
+   const auto& record=aion::fullPresetAt(i);
+   const auto compiled=aion::compileFullPreset(record.name,input);
+   entries.push_back({&record,compiled.status,compiled.reason});
+  }
+  return buildFullPresetCatalogArray(entries.data(),entries.size());
+ }
+ if(fullPresetCatalogJson.isVoid()||fullPresetCatalogJsonRefresh!=fullPresetCatalogCache.refreshCount()){
+  fullPresetCatalogJson=buildFullPresetCatalogArray(fullPresetCatalogCache.data(),fullPresetCatalogCache.size());
+  fullPresetCatalogJsonRefresh=fullPresetCatalogCache.refreshCount();
+ }
+ return fullPresetCatalogJson;
 }
 void AionProcessor::serviceRestoredFullPreset(){
  // Deferred admission of a host-state intent. Waits for the restored banks and

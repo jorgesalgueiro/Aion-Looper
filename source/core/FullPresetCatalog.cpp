@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "FullPresetCatalog.h"
 #include "core/ArpSettings.h"
+#include <bit>
 #include <cmath>
 namespace aion {
 #include "FullPresetCatalogData.inc"
@@ -96,5 +97,25 @@ FullPresetCompileResult compileFullPreset(std::string_view name,const FullPreset
  result.status=FullPresetStatus::ready;
  result.reason="selected audible controls mapped; inactive/deferred originals retained in source";
  return result;
+}
+bool FullPresetAvailabilityCache::refresh(const FullPresetCompileInput& input) noexcept {
+ // Bitwise BPM identity keeps the cache stable for a repeated value, including a
+ // NaN supplied by a malformed caller, without caching a dynamic preset for a
+ // different tempo. seed/voicing participate because compileFullPreset consumes
+ // them for Arp compilation and validation.
+ const bool sameInput=valid_
+  &&std::bit_cast<std::uint64_t>(input_.bpm)==std::bit_cast<std::uint64_t>(input.bpm)
+  &&input_.seed==input.seed&&input_.voicing==input.voicing;
+ if(sameInput)return true;
+ const auto count=fullPresetCount();
+ if(count>entries_.size()){valid_=false;count_=0;return false;}
+ for(std::size_t i=0;i<count;++i){
+  const auto& record=fullPresetAt(i);
+  const auto compiled=compileFullPreset(record.name,input);
+  entries_[i]={&record,compiled.status,compiled.reason};
+ }
+ input_=input;count_=count;valid_=true;++refreshCount_;
+ compileCount_+=static_cast<std::uint64_t>(count);
+ return true;
 }
 }

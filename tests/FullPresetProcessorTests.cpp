@@ -31,6 +31,8 @@ struct AionJointEffectsProcessorTestAccess {
  static const aion::LoopFxSettings& admittedCandidate(AionProcessor& p){return p.fullPreset.candidate;}
  static const aion::ArpOwnedSettings& admittedArp(AionProcessor& p){return p.fullPreset.arp;}
  static const aion::ArpOwnedSettings& arpCache(AionProcessor& p,unsigned track){return p.arpSettings[track];}
+ static std::uint64_t catalogCompileCount(AionProcessor& p){return p.fullPresetCatalogCache.compileCount();}
+ static std::uint64_t catalogRefreshCount(AionProcessor& p){return p.fullPresetCatalogCache.refreshCount();}
  // Deferred host-state intent plumbing, read-only.
  static juce::ValueTree savedTree(const void* data,int size){
   auto xml=AionProcessor::getXmlFromBinary(data,size);
@@ -2928,6 +2930,48 @@ static void auditPresetPreStageHandoff(int block,unsigned target,const char* bou
  std::cout<<"PASS pre-C handoff rapid overrides block "<<block<<" target "<<target<<" requests "
   <<glue<<"/"<<second<<"/"<<third<<"/"<<fourth<<" source "<<afterClean.length<<" frames\n";
 }
+// D2b14: the snapshot/CLI listing must reuse one prepared factory-availability
+// projection while the compile input is unchanged, rebuild exactly once on a BPM
+// change, and leave direct admission of the requested preset untouched.
+static void auditCatalogAvailabilityCache(int block){
+ AionProcessor p;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+ p.processBlock(audio,midi);p.serviceOwnersForTest();
+ const auto snap=[&]{return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+ auto first=snap();auto* firstList=first["fullPresets"].getArray();
+ check(firstList!=nullptr&&firstList->size()==21,"catalog cache snapshot size");
+ check(AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==21&&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==1,
+       "first snapshot builds the catalog once");
+ unsigned available=0;bool initReady=false,noiseDecision=false;
+ for(const auto& item:*firstList){const auto name=item.getProperty("name",{}).toString();const bool ready=static_cast<bool>(item.getProperty("available",false));
+  if(ready)++available;
+  if(name=="Init / Clean")initReady=ready;
+  if(name=="Guitar (Noise)")noiseDecision=!ready&&item.getProperty("status",{}).toString()=="needsDecision"
+   &&item.getProperty("reason",{}).toString().contains("Machine");}
+ check(available==18&&initReady&&noiseDecision,"catalog cache retains representative available/unavailable records");
+ auto second=snap();auto* secondList=second["fullPresets"].getArray();
+ check(secondList==firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==21
+   &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==1,"unchanged snapshot reuses prepared catalog projection");
+ auto listRequest=juce::JSON::parse(R"({"operation":"fullPreset","action":"list"})");
+ auto listReply=p.request({listRequest});
+ check(listReply["presets"].getArray()==firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==21
+   &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==1,"CLI list shares the prepared catalog projection");
+ setHostBpm(p,73.25);
+ for(int n=0;n<4;++n){p.processBlock(audio,midi);p.serviceOwnersForTest();}
+ auto refreshed=snap();auto* refreshedList=refreshed["fullPresets"].getArray();
+ check(refreshedList!=nullptr&&refreshedList!=firstList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==42
+   &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==2,"BPM change rebuilds catalog availability exactly once");
+ auto stable=snap();
+ check(stable["fullPresets"].getArray()==refreshedList&&AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==42
+   &&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==2,"repeated poll after BPM change reuses the rebuilt catalog");
+ check(p.applyFullPresetTrack(0,"Voice (Lead)"),"admission after catalog invalidation is still compiled directly");
+ for(unsigned n=0;n<4000&&p.fullPresetPending();++n){p.processBlock(audio,midi);p.serviceOwnersForTest();}
+ check(p.fullPresetAccepted()&&!p.fullPresetPending()&&p.fullPresetStatusText()=="ready",
+       "admission after catalog invalidation reaches ready");
+ check(AionJointEffectsProcessorTestAccess::catalogCompileCount(p)==42&&AionJointEffectsProcessorTestAccess::catalogRefreshCount(p)==2,
+       "snapshot during/after admission does not recompile the unchanged catalog");
+ std::cout<<"PASS catalog availability cache: unchanged snapshot/CLI polls reuse one prepared projection; BPM change rebuilds once; direct admission still compiles the requested preset\n";
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  // argv[2] is an optional diagnostic case filter. CTest registers only the
@@ -2935,6 +2979,7 @@ int main(int argc,char** argv){
  const int block=argc>1?std::atoi(argv[1]):64;
  const juce::String only=argc>2?juce::String(argv[2]):juce::String();
  const bool all=only.isEmpty();
+ if(all||only=="catalog"){auditCatalogAvailabilityCache(block);if(only=="catalog")return 0;}
  if(all||only=="glue-handoff"){
   for(unsigned target:{0u,19u}){
    for(const auto* action:{"stop","stop-all","clear"})

@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "core/Engine.h"
+#include "core/FullPresetCatalog.h"
 #include "core/ArpSettingsOwner.h"
 #include "core/DelaySettingsOwner.h"
 #include "core/ReverbSettingsOwner.h"
@@ -267,6 +268,17 @@ private:
     // Versioned, fully validated before any state is mutated.
     void saveFullPresetIntent(juce::ValueTree&) const;
     bool parseFullPresetIntent(const juce::ValueTree&,RestoredFullPreset&) const;
+    // Message-thread-only factory availability projection shared by snapshot()
+    // and the CLI "fullPreset list" action. compileFullPreset still runs for
+    // every admission; this bounded last-input cache only avoids rebuilding the
+    // UI/CLI availability array while the compile input is unchanged. The JSON
+    // projection is retained with it, so an unchanged poll does no catalog
+    // compilation or per-preset allocation.
+    juce::var fullPresetCatalogArray();
+    static juce::var buildFullPresetCatalogArray(const aion::FullPresetAvailabilityEntry*,std::size_t);
+    aion::FullPresetAvailabilityCache fullPresetCatalogCache{};
+    std::uint64_t fullPresetCatalogJsonRefresh=0;
+    juce::var fullPresetCatalogJson;
     // Captures the admitted preset's exact matched bank receipt while the sole Arp
     // consumer's current result still describes it. Message thread only, with
     // midiSettingsMutex held. It adds no consumer, queue or allocation.

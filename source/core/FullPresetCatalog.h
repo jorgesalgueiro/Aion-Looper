@@ -26,6 +26,38 @@ const FullPresetRecord& fullPresetAt(std::size_t index) noexcept;
 const FullPresetRecord* findFullPreset(std::string_view name) noexcept;
 FullPresetCompileResult compileFullPreset(std::string_view name,const FullPresetCompileInput&) noexcept;
 FullPresetFieldMapping classifyFullPresetField(const FullPresetField&) noexcept;
+// Factory availability projection for the message-thread UI/CLI listing path.
+// compileFullPreset still runs directly for admission; this cache only answers
+// "which factory names are ready at this compile input". The catalog, mapping
+// tables and schema are compile-time immutable, so the bounded last-input cache
+// needs no runtime catalog-revision key: a changed build starts with an empty
+// cache. refresh() rebuilds on any bitwise BPM change or seed/voicing change.
+struct FullPresetAvailabilityEntry {
+ const FullPresetRecord* record=nullptr;
+ FullPresetStatus status=FullPresetStatus::invalid;
+ std::string_view reason{};
+};
+class FullPresetAvailabilityCache {
+public:
+ // Bounded fixed storage. Production currently has 21 records; refresh()
+ // returns false rather than truncating if a future catalog exceeds this.
+ static constexpr std::size_t capacity=64;
+ bool refresh(const FullPresetCompileInput& input) noexcept;
+ void invalidate() noexcept {valid_=false;count_=0;}
+ bool valid() const noexcept {return valid_;}
+ const FullPresetAvailabilityEntry* data() const noexcept {return entries_.data();}
+ std::size_t size() const noexcept {return count_;}
+ // Test/diagnostic counters only; they never affect emitted availability.
+ std::uint64_t refreshCount() const noexcept {return refreshCount_;}
+ std::uint64_t compileCount() const noexcept {return compileCount_;}
+private:
+ std::array<FullPresetAvailabilityEntry,capacity> entries_{};
+ FullPresetCompileInput input_{};
+ std::size_t count_=0;
+ bool valid_=false;
+ std::uint64_t refreshCount_=0;
+ std::uint64_t compileCount_=0;
+};
 // Exact reference rule: only empty names or names starting with "Loop " may be replaced.
 constexpr bool shouldReplaceLoopName(std::string_view current) noexcept {return current.empty()||current.starts_with("Loop ");}
 }

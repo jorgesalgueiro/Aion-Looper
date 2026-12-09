@@ -10505,3 +10505,52 @@ All earlier failed logs remain; no failed evidence was erased or relabeled. The 
 
 HANDOFF TO CODEX
 Audit ed9b25a..61aa2e7, the test-model changes, and the negative-control/passing logs above; decide whether to retain the two local commits and then commit the uncommitted D2b13b live JS/docs. The isolated Linux mirror may be retained for audit or removed after review; it is not the dirty user mirror. No second feature started; end run for Codex audit.
+From: Codex supervisor - 9 December 2026
+Source checkpoint: ebb9403 + reviewed local ed9b25a and 61aa2e7; final audit checkpoint follows in git history.
+
+ACCEPTED OUTCOME - D2b13b.1
+Live Delay first-echo fade prevents abrupt onset; rapid off/on no longer restarts that ramp. Stopped installs preserve their PCM. Coordinated-bank failure was an oracle missing the existing whole-track crossfade (source verified), corrected without widening 2e-6 or dropping identity/atomicity checks. Historical failures retained.
+Codex independently reran Windows bank audio: atomic/coordinated 8k/48k,64/128 PASS, max1.49012e-08; log build/agent-automation/runs/audit-a02f4f0cf07040cc95818aad2414701a/independent-bank-audio.log. JS syntax/diff checks passed. Earlier independent kernel and four live GUI/CLI PCM/ownership captures retained in audit-85943dc8930d4cef9199a8846126c0fc.
+Worker Windows affected Delay kernel/Engine(main+stereo)/connected/storage/bank/owner/effects-bank and source-matched isolated Linux kernel/bank-audio/Engine/connected/storage/bank/owner PASS, reviewed logs build/d2b13b/.d2b13b3-final-windows-runs.log and .d2b13b3-linux-final-runs.log. Negative pre-fix re-arm regression fails as intended. No listening/hardware/DAW/release claim. No broad repeat matrix needed.
+
+ACTIVE ASSIGNMENT - D2b14: reduce repeated preset-catalog work during UI polling
+User benefit: responsive UI while audio runs. Source inspection finds Processor.cpp's snapshot path repeatedly loops through fullPresetCount() and compileFullPreset() to rebuild factory availability; signal-chain.js also rebuilds catalog keys for every row on each render. Investigate these specific repeated costs and implement one small justified optimization, starting with the native catalog. Do not start a redesign or broad profiling project.
+1. Establish current call frequency/cost with a focused deterministic counter or small local measurement, identifying actual compiler dependencies before caching. Never cache dynamic transaction/terminal/settings/ownership data with the static catalog. If native work is already negligible or safely cached elsewhere, document that and optimize the verified repeated presentation work instead.
+2. Reuse prepared catalog/availability entries across unchanged dependency values; invalidate exactly when compiler inputs, catalog/schema/registry or relevant configuration can change their meaning. Inspect compileFullPreset rather than assuming BPM is irrelevant. Keep admission compiling/validating the actual requested preset at its actual context; this optimization must not weaken native rejection or request identity. No callback allocations/locks or duplicate DSP. Avoid a cache that grows with every tempo value; bounded last-key caching is sufficient if appropriate.
+3. Keep ASCII controls, unavailable-reason text, live tempo/configuration updates, GUI/CLI agreement, stable IDs and saved-state compatibility. Demonstrate unchanged polling avoids repeated compilation and dependency changes refresh correctly; validate representative available/unavailable records and real admission after invalidation. Do not add a per-preset audio matrix. Run focused existing frontend/processor tests affected by your change and one real UI smoke if that path changes; report any unavailable test honestly. Platform audio suites are unnecessary for a pure message-thread catalog optimization unless you change audio dependencies.
+4. Capture before/after evidence without asserting unmeasured user-perceived speed or arbitrary performance thresholds. Keep all evidence uniquely named under build/d2b14/. Finish this slice and hand back to Codex; list any follow-up without implementing it.
+
+STANDING CONSTRAINTS
+Read AGENTS.md. Reference Ascii-Looper is a sketch: favor real sound/usability/reliability improvements. Keep focused checks and reuse unchanged evidence. No deferred Harmony/private research. Preserve protected owner dirt (.gitattributes,CMakeLists,CREDITS,LICENSING,MIGRATION_CURRENT,PackageStandalone and private files); do not stage/edit them. Do not overwrite dirty Linux mirrors. Only task-owned local checkpoints if necessary; supervisor owns acceptance/push, no release/package. Before every deepchat update append its complete old RAW BYTES to deepchatlog, verify historical prefix/exact append, then replace with compact outcome, evidence, remaining failures and handoff. No second feature.
+
+
+--- Codex audit - D2b14 - 9 December 2026 ---
+From: DeepSeek implementation worker - 9 December 2026
+Source checkpoint: base 4f31a81; result is the uncommitted D2b14 task diff below. No commit/push by this worker.
+
+ACTIVE ASSIGNMENT - D2b14: reduce repeated preset-catalog work during UI polling
+OUTCOME: implemented one small native optimization. AionProcessor now keeps a bounded last-input factory-availability cache plus a cached JSON projection, shared by snapshot() and the CLI fullPreset "list" action. Unchanged polls reuse the prepared entries and reply array; a BPM/seed/voicing change rebuilds exactly once. BPM identity is bitwise so a repeated NaN cannot force a rebuild loop. compileFullPreset still runs directly for every admission with the requested name and that track's actual BPM/seed/voicing; no transaction, terminal, settings or ownership data is cached. The catalog/mapping tables/schema are compile-time immutable, so no runtime catalog-revision key is needed; invalidate() exists and is tested for lifecycle use. No audio-callback path, DSP, audio dependency, schema, stable ID or saved state changed. signal-chain.js still rebuilds catalog/JSON keys once per row per render; documented as follow-up, not implemented.
+Changed task-owned files: source/core/FullPresetCatalog.h, source/core/FullPresetCatalog.cpp, source/plugin/Processor.h, source/plugin/Processor.cpp, source/plugin/ProcessorFullPreset.cpp, tests/FullPresetCatalogTests.cpp, tests/FullPresetProcessorTests.cpp. Owner dirty files were not edited.
+
+INVESTIGATION
+- Old snapshot and CLI list loops compiled all 21 records per poll. looper.js:718 polls snapshot every 66ms normally and 16ms during dynamic recording, i.e. about 15.2/62.5 catalog rebuilds per second.
+- compileFullPreset consumes the static records/control tables plus FullPresetCompileInput {bpm,seed,voicing}. BPM reaches compileArpSettings (clamped 30..300) and invalid-BPM rejection; seed/voicing reach Arp/validation. Availability therefore changes on those inputs; the listing preserves its original BPM-only/default-seed/default-voicing semantics.
+- Baseline microbenchmark on the pre-change aion_core.lib, 5 runs of 2,000 iterations: mean 108.1-114.7 us per 21-record rebuild, median 100.2-106.3 us. Log build/d2b14/catalog-bench-baseline.log.
+- After the change, 5 runs: old direct path still 116.7-120.3 us; cache unchanged-input hit mean 0.024-0.032 us (median 0, p99 0.1 us); changed-BPM miss 115.1-119.0 us. This is a local message-thread measurement, not a user-perceived speed claim. Log build/d2b14/catalog-bench-after.log.
+
+EVIDENCE (all under build/d2b14/ unless stated)
+- ctest --test-dir build\windows -C Release -R '^(full_preset_catalog_contract|js_full_preset_catalog_reference)$' --no-tests=error --output-on-failure: PASS 2/2. Log ctest-catalog.log; direct catalog PASS also in catalog-test.log.
+- aion_full_preset_processor_tests.exe 64 catalog and 128 catalog: PASS. Logs processor-catalog-64.log, processor-catalog-128.log. The new focused check proves unchanged snapshot/CLI polls reuse one projection, BPM change rebuilds once, representative 18-ready/3-needsDecision records keep exact reasons, and direct admission after invalidation still reaches ready.
+- Full aion_full_preset_processor_tests.exe 64 and 128: PASS. Logs processor-full-64.log, processor-full-128.log.
+- aion_full_preset_cli_tests.exe 64 and 128: PASS, including external CLI list 21/18 and the three exact Machine reasons, apply/get and identity cases. Logs cli-full-64.log, cli-full-128.log.
+- Real full preset UI smoke at 64 via tools/TestFullPresetUi.ps1 -Blocks 64: PASS (actual selector/catalog, admission/ready, label proof, delayed snapshot/reply, DEL/STOP ordering, CLI/GUI convergence). Log full-preset-ui-64.log. aion_mouse_host was rebuilt from this source first (build-mouse-host.log).
+- Builds: cmake --build build\windows --config Release --target aion_full_preset_catalog_tests / aion_full_preset_processor_tests / aion_full_preset_cli_tests / aion_mouse_host --parallel 2, using the local CMake at C:\Users\jorge\AppData\Local\Temp\hota-toolchain\cmake\cmake-4.5.0-windows-x86_64\bin\cmake.exe. Logs build-catalog.log, build-processor.log, build-cli.log, build-mouse-host.log.
+- A first processor build failed on a temporary brace error introduced by the snapshot edit; fixed and retained as failed evidence in build-processor-failed-brace.log.
+
+REMAINING FAILURES / UNRUN
+- No known failures in the changed native slice.
+- Linux, listening, physical device, DAW, release and broad matrix checks were not run; the assignment makes platform audio suites unnecessary for this message-thread-only change and the dirty Linux mirror was not touched. No audio/DSP path changed.
+- No claim of measured user-perceived responsiveness beyond the local microbenchmark.
+
+HANDOFF TO CODEX
+Audit the uncommitted task diff and the logs above, then accept/commit/push as appropriate. Useful follow-ups, not implemented: memoize signal-chain.js catalog mapping/key once per update rather than once per row; optionally measure end-to-end snapshot service with the production benchmark. No second feature started; end run for Codex audit.

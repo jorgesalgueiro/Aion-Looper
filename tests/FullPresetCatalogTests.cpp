@@ -44,5 +44,32 @@ int main(int argc,char** argv){
  check(shouldReplaceLoopName("")&&shouldReplaceLoopName("Loop 1")&&shouldReplaceLoopName("Loop "),"reference name replacement prefixes");
  check(!shouldReplaceLoopName("loop 1")&&!shouldReplaceLoopName("My Loop")&&!shouldReplaceLoopName("Looping"),"custom/lowercase names preserved");
  auto a=compileFullPreset("Ambient Pad",in),b=compileFullPreset("Ambient Pad",in);check(a.status==b.status&&a.settings.chain==b.settings.chain&&a.settings.reverb.engine==b.settings.reverb.engine,"deterministic compile");
- std::cout<<"PASS full preset catalog: 21 exact names/order/raw records, canonical chains, no H/dual reverb, pure compile statuses and name boundaries\n";
+ // D2b14: bounded last-input availability cache used by the message-thread
+ // listing path. Admission still calls compileFullPreset directly and is
+ // covered by the exact compile/name/status checks above and the processor suite.
+ check(FullPresetAvailabilityCache::capacity>=fullPresetCount(),"availability cache capacity covers current catalog");
+ FullPresetAvailabilityCache cache;FullPresetCompileInput cacheInput;
+ check(cache.refresh(cacheInput)&&cache.valid()&&cache.size()==21&&cache.refreshCount()==1&&cache.compileCount()==21,"availability cache builds all 21 entries");
+ const auto* first=cache.data();unsigned available=0;for(std::size_t i=0;i<cache.size();++i)if(cache.data()[i].status==FullPresetStatus::ready)++available;
+ check(available==18,"availability cache retains 18 ready records");
+ const auto findEntry=[&](std::string_view name)->const FullPresetAvailabilityEntry*{for(std::size_t i=0;i<cache.size();++i)if(cache.data()[i].record&&cache.data()[i].record->name==name)return &cache.data()[i];return nullptr;};
+ const auto* initEntry=findEntry("Init / Clean");const auto* noiseEntry=findEntry("Guitar (Noise)");
+ check(initEntry&&initEntry->status==FullPresetStatus::ready&&!initEntry->reason.empty(),"ready availability record");
+ check(noiseEntry&&noiseEntry->status==FullPresetStatus::needsDecision&&noiseEntry->reason.find("Machine")!=std::string_view::npos,"unavailable availability retains reason");
+ check(cache.refresh(cacheInput)&&cache.data()==first&&cache.refreshCount()==1&&cache.compileCount()==21,"unchanged input reuses prepared availability");
+ cacheInput.bpm=73.25;
+ check(cache.refresh(cacheInput)&&cache.data()==first&&cache.refreshCount()==2&&cache.compileCount()==42,"BPM dependency rebuilds availability");
+ cacheInput.bpm=0;
+ check(cache.refresh(cacheInput)&&cache.refreshCount()==3&&cache.compileCount()==63,"invalid BPM rebuilds availability");
+ for(std::size_t i=0;i<cache.size();++i)check(cache.data()[i].status==FullPresetStatus::invalid&&cache.data()[i].reason=="invalid BPM/seed/voicing","invalid BPM reason");
+ cacheInput.bpm=120;cacheInput.seed=0;
+ check(cache.refresh(cacheInput)&&cache.refreshCount()==4&&cache.compileCount()==84,"seed dependency rebuilds availability");
+ for(std::size_t i=0;i<cache.size();++i)check(cache.data()[i].status==FullPresetStatus::invalid&&cache.data()[i].reason=="invalid BPM/seed/voicing","invalid seed reason");
+ cacheInput.seed=1;cacheInput.voicing=static_cast<ArpVoicing>(255);
+ check(cache.refresh(cacheInput)&&cache.refreshCount()==5&&cache.compileCount()==105,"voicing dependency rebuilds availability");
+ for(std::size_t i=0;i<cache.size();++i)check(cache.data()[i].status==FullPresetStatus::invalid&&cache.data()[i].reason=="invalid BPM/seed/voicing","invalid voicing reason");
+ cache.invalidate();check(!cache.valid(),"explicit invalidation clears availability");
+ cacheInput=FullPresetCompileInput{};
+ check(cache.refresh(cacheInput)&&cache.valid()&&cache.size()==21&&cache.refreshCount()==6&&cache.compileCount()==126,"invalidated availability rebuilds");
+ std::cout<<"PASS full preset catalog: 21 exact names/order/raw records, canonical chains, no H/dual reverb, pure compile statuses, name boundaries and bounded availability-cache dependency invalidation\n";
 }
