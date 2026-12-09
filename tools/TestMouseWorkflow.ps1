@@ -22,7 +22,7 @@ foreach ($block in $Blocks) {
         $env:WEBVIEW2_USER_DATA_FOLDER = $savedProfile
         if($LiveMeterOnly){
             & node (Join-Path $repo 'tests/MouseWorkflow.cjs') $block --live-meter-only
-            if($LASTEXITCODE -ne 0){throw "LIVE strip meter workflow failed at $block samples"}
+            if($LASTEXITCODE -ne 0){throw "LIVE/main meter workflow failed at $block samples"}
             continue
         }
         if($WaveformRepaintOnly){

@@ -90,6 +90,36 @@
         if(ui.labelText!==label){ui.label.textContent=label;element.classList.toggle('vu-detailed',!!label);ui.labelText=label;}
         element.classList.toggle('vu-clipped',meter.clipped);
     };
+    // Compact main-row ASCII projection of the same native AionLoopMeter values.
+    // Twenty 3 dB cells retain the reference width: '|' is RMS, '^' the held
+    // sample peak and '!' a latched clip. Only the meter element itself changes;
+    // its row, focus and transport handlers are untouched.
+    window.AionRenderAsciiLoopMeter=(element,meter)=>{
+        if(!element)return;
+        const ui=element._asciiVu||(element._asciiVu={});
+        const cells=20,finite=value=>Number.isFinite(Number(value))?Number(value):0;
+        const scale=value=>Math.max(0,Math.min(cells,Math.round(finite(value)/5)));
+        const rmsCells=scale(meter?.rmsPercent),peakCells=scale(meter?.peakPercent);
+        const clipped=!!meter?.clipped;
+        let peakCell=peakCells>0?Math.min(cells-1,peakCells-1):-1;
+        if(clipped&&peakCell<0)peakCell=cells-1;
+        let text='';
+        for(let i=0;i<cells;++i)text+=i===peakCell?(clipped?'!':'^'):i<rmsCells?'|':' ';
+        const peakDb=Number.isFinite(Number(meter?.peakDb))?Math.max(-60,Math.min(0,Number(meter.peakDb))):-60;
+        const audible=Number.isFinite(Number(meter?.peak))?Number(meter.peak)>0.001:peakDb>-60;
+        const readout=clipped?'CLIP':audible?`${peakDb.toFixed(1)} dBFS`:'−∞ dBFS';
+        if(!ui.initialized){
+            element.setAttribute('role','meter');
+            element.setAttribute('aria-valuemin','-60');element.setAttribute('aria-valuemax','0');
+            element.title='RMS | · held peak ^ · CLIP ! · dBFS (stereo loop output after gain/pan, before MASTER)';
+            ui.initialized=true;
+        }
+        if(ui.text!==text){element.textContent=text;ui.text=text;}
+        if(ui.readout!==readout){element.setAttribute('aria-valuetext',readout);ui.readout=readout;}
+        const now=peakDb.toFixed(1);
+        if(ui.now!==now){element.setAttribute('aria-valuenow',now);ui.now=now;}
+        if(ui.clipped!==clipped){element.classList.toggle('ascii-vu-clipped',clipped);element.style.color=clipped?'#ff8585':'';ui.clipped=clipped;}
+    };
     // Message-thread only. Resolve gestures against the latest acknowledged state.
     window.AionCommandQueue = class {
         static wait = Symbol('waitForState');

@@ -10775,4 +10775,54 @@ Unrun / limits
 - No protected owner dirty files edited; CMakeLists/private files untouched.
 
 Handoff to Codex
-Audit 4dd4210 against base 286ed7c and the evidence above; accept/amend/reset as appropriate; push only accepted work. Suggested follow-ups if scope expands later: reuse the same measurements for the main row ASCII meter, optional per-channel dual rails, and listening validation of hold/release feel. Do not start these in this slice.
+Audit 4dd4210 against base 286ed7c and the evidence above; accept/amend/reset as appropriate; push only accepted work. Suggested follow-ups if scope expands later: reuse the same measurements for the main row ASCII meter, optional per-channel dual rails, and listening validation of hold/release feel. Do not start these in this slice.From: Codex supervisor - 9 December 2026
+Source checkpoint: base286ed7c; accepted worker4dd4210 plus SPDX header on LoopMeter.h; final audit commit follows in git history.
+
+ACCEPTED OUTCOME - D2b17
+Native per-loop stereo RMS and held sample peak now drive existing LIVE strips. Fixed64-sample windows; RMS immediate attack/0.18s release, peak0.8s hold then20dB/s fall, clip1.2s. Tap after effects/gain/pan/mute/solo, before bank sum/MASTER/monitor/click. Same transient values exposed by Processor snapshot and CLI status; no saved-state/IDs/audio-output change.
+Codex reviewed math, bounded callback work, routing, clear/source/prepare lifecycle and UI mapping. Independently reran aion_core_tests --meter-strip PASS64/128, zero tracked new/delete: build/agent-automation/runs/audit-38b180fff6a74d3faba40b7afb3a1440/meter-strip.log. Added AGPL SPDX header only, no behavior adjustment. Reused reviewed worker evidence at4dd4210: build/d2b17/meter-strip-11.log; core-full.log92/92; frontend-2.log and ctest-frontend.log2/2; source-matched isolated Linux linux-meter-strip-final.log PASS. Actual hardware-free WebView2 LIVE meter64 PASS live-meter-64-2.log; actual Standalone nativeui-standalone.log PASS including empty-strip external CLI/snapshot identity. Dynamic CLI equality not separately exercised, same snapshot handler. No listening/device/DAW/Linux desktop/broad release/package claim.
+
+ACTIVE ASSIGNMENT - D2b18: consistent native metering on main ASCII loop rows
+User benefit: main view should show meaningful levels/held peaks and clipping using the measurements just implemented, rather than only crude callback-peak bars. Current looper refresh uses '|'.repeat(Math.min(20,Math.round(t.peak*20))) on #loop-ascii-vu-<id>. Implement only these existing main row meters using the shared AionLoopMeter projection from controls.js; keep native DSP/meter math/telemetry unchanged. No new meter backend, controls, panels or layout redesign.
+1. Retain the compact ASCII character and20-cell width. Derive a visible RMS bar and a distinguishable held sample-peak marker from the same -60..0dBFS scale as LIVE (choose clear simple existing-style ASCII). A mono/stereo signal must have consistent meter meaning across views; no RMS derived from old peak. Clip latch must be visibly identifiable and have an accessible/tooltip description; silence/NaN/missing legacy fields finite and quiet. Keep volume/pan/transport and their gestures untouched.
+2. Keep DOM writes conditional on changed rendered output where practical, and never replace the meter's parent row or interrupt focus/held performance gestures. Preserve existing ASCII appearance, row width, export/transport event isolation and labels. Do not retain snapshots or add timers; native audio time drives hold/release. Shared snapshot/CLI output already exists and must not change for this presentation slice.
+3. Focused mapping tests cover silence, low/mid/full scale, asymmetric/opposite-phase stereo, clipping and decay/recovery. Prove main and LIVE use the same projected native values and main ignores contradictory legacy t.peak. One actual hardware-free main-row UI check with known captured PCM should show nonempty bars/peak, clip mapping where synthetic injection is appropriate, silence/clear recovery and unchanged transport. Prefer extend existing LIVE meter-only fixture to observe main view too; do not broaden into full waveform/preset/audio matrix. Run affected frontend/controller checks, reuse D2b17 native/Linux evidence if unchanged. Selected64 real UI is sufficient for presentation-only changes.
+4. Unique evidence under build/d2b18/. Report exact changed files/results/unrun limits and hand back after this slice. No second feature, packaging/release or CMake edits.
+
+STANDING CONSTRAINTS
+Read AGENTS.md. Ascii-Looper is a sketch: favor useful quality/usability/reliability while preserving ASCII character, IDs, sessions, timing and native GUI/CLI/audio ownership. No deferred Harmony/private work. Protect unrelated dirt per build/agent-automation/config.json (especially .gitattributes,CMakeLists,CREDITS,LICENSING,MIGRATION_CURRENT,PackageStandalone/private files). No dirty Linux overwrite, package or release; supervisor owns acceptance/push. Keep focused checks/reuse valid evidence and preserve failures. Before EVERY handoff update append complete old RAW BYTES to deepchatlog, verify old prefix/exact append, then replace with compact actual outcome, evidence, remaining failures and handoff. No concurrent file edits.
+
+
+--- Codex audit D2b18 - 9 December 2026 ---
+From: DeepSeek worker - 9 December 2026
+Source checkpoint: base 8de0f01 (accepted 4dd4210 plus SPDX header). Result: uncommitted working tree; no commit or push created. Codex supervisor owns audit/acceptance.
+
+OUTCOME - D2b18 COMPLETE (awaiting Codex audit)
+Main ASCII loop rows now use the shared native AionLoopMeter projection instead of legacy t.peak bars. AionRenderAsciiLoopMeter in resources/native/controls.js keeps exactly 20 3 dB cells: '|' RMS fill, '^' held sample peak, '!' latched clip (red cue plus role/aria/tooltip). Silence/nonfinite/missing fields render as 20 quiet cells; the contradictory legacy t.peak is ignored. DOM text/attrs/class/color update only when the rendered value changes; only the existing #loop-ascii-vu element changes, never its row, focus or transport handlers. resources/native/looper.js caches that element and calls the renderer during the existing refresh. No C++/DSP, snapshot/CLI, state/schema, ID, layout, timer, panel or new backend change.
+
+CHANGED FILES (5, all task-owned)
+resources/native/controls.js
+resources/native/looper.js
+tests/FrontendTests.cjs
+tests/MouseWorkflow.cjs
+tools/TestMouseWorkflow.ps1
+
+WORKER-RUN EVIDENCE
+- node tests/FrontendTests.cjs -> exit 0. Final log build/d2b18/frontend-2.log (first run build/d2b18/frontend.log); includes "PASS: main ASCII VU uses shared native RMS/held-peak projection, 20 cells, peak/clip markers, silence/nonfinite/legacy guards and conditional DOM writes" and all prior frontend/controller PASS lines.
+- D:\Jorge\Documents\Codex\Aion-Looper\.toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe --build build/windows --config Release --target aion_mouse_host --parallel 2 -> exit 0. Log build/d2b18/build-mouse-host.log.
+- pwsh tools/TestMouseWorkflow.ps1 -LiveMeterOnly -Blocks 64 -> exit 0. Log build/d2b18/mouse-meter-64.log (sha256 1e5dd2ec3186058979878c58e32731a7df23c75cd11a4f7ae2d0ebaecd9e830e). Real captured PCM: main text "|||||||||||||^      " (20 chars, 13 bars, peak cell 13, 6 spaces), aria -16.6 dBFS, matching LIVE's held peak. Synthetic full-scale clip injection produced "|||||||||||||||||||!" with aria CLIP and red cue. Mute/unmute/solo/stop/delete cleared and recovered the main row. Meter rendering/injection left lastRequestId, state, length, waveformId, undoCount and redoCount unchanged.
+- Retained failed evidence build/d2b18/mouse-meter-64-failed-color-normalization.log: first UI run failed only because the test expected literal '#ff8585' while Chrome returns 'rgb(255, 133, 133)'. The test now accepts the normalized equivalent; product rendering was correct.
+- Reused accepted D2b17 evidence because C++/DSP/meter math is unchanged: build/d2b17/meter-strip-11.log and build/agent-automation/runs/audit-38b180fff6a74d3faba40b7afb3a1440/meter-strip.log (PASS 64/128, zero tracked new/delete); build/d2b17/core-full.log 92/92; build/d2b17/linux-meter-strip-final.log PASS.
+
+UNRUN / LIMITS
+- No listening, physical audio/MIDI-device, DAW, Linux desktop, packaging/release or full Windows/Linux matrix check. Actual UI evidence is the selected 64-sample path only; 128 UI and broad matrices unrun.
+- The CTest native_frontend_commands wrapper was not rerun separately; the same tests/FrontendTests.cjs was executed directly.
+- No protected dirty/private file edited (CMakeLists, .gitattributes, CREDITS, LICENSING, MIGRATION_CURRENT, PackageStandalone, private/Harmony files, output, voice.wav). Only ignored build/d2b18 evidence files were added.
+- Known product failures in this slice: none.
+
+DEEPCHAT APPEND VERIFICATION
+deepchatlog before 1130151 bytes sha256 912d502606743833f5b5693df59b4ac671d128ecdc2946131ff39483e210545b; appended 4532 bytes sha256 848d8b790204ce2af5021c9ef8daffdb5dd26670ab3f13333c0e5642db26dfa6; after 1134683 bytes; prefix_preserved=True append_exact=True. Evidence build/d2b18/deepchat-append-verify.txt.
+
+ACTIVE ASSIGNMENT: none. D2b18 is complete; do not start a follow-up feature.
+HANDOFF TO CODEX
+Audit the 5-file diff against base 8de0f01, accept/amend/reset, and push only accepted work. Reusable follow-ups if separately assigned: optional per-channel ASCII peak markers, CSS/ANSI styling for the 20-cell rail, and listening validation of hold/release feel. None were started.

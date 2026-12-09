@@ -1,3 +1,17 @@
+# Owner agent cost efficiency - 9 December 2026
+
+Minimize unnecessary model input/output without compromising code quality.
+Use targeted retrieval and narrow source ranges; expand when correctness needs
+context. Do not reread supplied instructions or load the historical handoff log
+for routine orientation. Keep assignments/handoffs concise and reference exact
+evidence paths. Save complete build/test output locally and return exit status
+plus relevant excerpts; inspect failures fully when needed. Reuse unchanged
+passing evidence and avoid duplicated suites. Keep idiomatic readable code,
+required acceptance tests, failure evidence and independent audit. Do not impose
+hard token cutoffs or downgrade reasoning to save cost. Automatic dispatch uses
+the local coordinator's verified UTC off-peak policy; never interrupt active
+work merely because the billing period changes.
+
 # Owner product direction - 9 December 2026
 
 Reference: https://github.com/jorgesalgueiro/Ascii-Looper . The owner considers

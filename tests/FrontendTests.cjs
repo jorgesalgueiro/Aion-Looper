@@ -952,6 +952,44 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert.equal(fixture.props['--vu-rms'],'0.0%');assert.equal(fixture.props['--vu-peak'],'0.0%');assert.equal(fixture.peak.hidden,true);assert.equal(fixture.readout.textContent,'−∞ dBFS');assert.equal(fixture.attrs['aria-valuenow'],'-60.0');assert.equal(fixture.attrs.role,'meter');assert(!fixture.classes.has('vu-clipped'));
  fixture=makeElement();render(fixture.el,stereo);
  assert.equal(fixture.props['--vu-rms'],'90.0%');assert.equal(fixture.props['--vu-peak'],'100.0%');assert.equal(fixture.readout.textContent,'CLIP');assert.equal(fixture.attrs['aria-valuenow'],'0.0');assert(fixture.classes.has('vu-clipped'));
+ const ascii=native.window.AionRenderAsciiLoopMeter;
+ const makeAscii=()=>{
+  const attrs={},classes=new Set(),style={color:''};let text='',writes=0;
+  const el={style,classList:{toggle:(name,on)=>on?classes.add(name):classes.delete(name)},setAttribute:(name,value)=>{attrs[name]=value;},getAttribute:name=>attrs[name]};
+  Object.defineProperty(el,'textContent',{get:()=>text,set:value=>{text=String(value);++writes;}});
+  return {el,attrs,classes,style,text:()=>text,writes:()=>writes};
+ };
+ const quiet=' '.repeat(20),cellsFor=percent=>Math.max(0,Math.min(20,Math.round(percent/5)));
+ const renderBoth=(source,label)=>{
+  const projected=meter(source),live=makeElement(),main=makeAscii();
+  render(live.el,projected);ascii(main.el,projected);
+  assert.equal(main.text().length,20,label+' keeps the twenty-cell width');
+  assert.equal(main.attrs['aria-valuenow'],live.attrs['aria-valuenow'],label+' main/LIVE share the projected held peak');
+  assert.equal(main.attrs['aria-valuetext'],live.readout.textContent,label+' main/LIVE share the readable level');
+  return {projected,text:main.text(),main};
+ };
+ let main=makeAscii();ascii(main.el,silence);
+ assert.equal(main.text(),quiet);assert.equal(main.attrs['aria-valuetext'],'−∞ dBFS');assert.equal(main.attrs['aria-valuenow'],'-60.0');assert.equal(main.attrs.role,'meter');assert(main.el.title.includes('RMS')&&main.el.title.includes('held peak')&&main.el.title.includes('CLIP'));assert.equal(main.style.color,'');
+ main=makeAscii();ascii(main.el,invalid);assert.equal(main.text(),quiet,'nonfinite fields stay quiet');assert.equal(main.attrs['aria-valuetext'],'−∞ dBFS');
+ const low=renderBoth({meterRmsLeft:.01,meterRmsRight:.01,meterPeakLeft:.02,meterPeakRight:.02},'low');
+ const mid=renderBoth({meterRmsLeft:.1,meterRmsRight:.1,meterPeakLeft:.2,meterPeakRight:.2},'mid');
+ const full=renderBoth({meterRmsLeft:1,meterRmsRight:1,meterPeakLeft:1,meterPeakRight:1},'full');
+ const barCount=text=>[...text].filter(character=>character==='|').length;
+ assert(barCount(low.text)>0&&barCount(low.text)<barCount(mid.text)&&barCount(mid.text)<barCount(full.text),'RMS cells grow with the projected level');
+ assert(low.text.indexOf('^')<mid.text.indexOf('^')&&mid.text.indexOf('^')<full.text.indexOf('^'),'peak marker tracks the projected peak');
+ assert.equal(full.text[19],'^');assert.equal(barCount(full.text),19);assert(!full.text.includes(' '),'full scale fills all cells');
+ assert.equal(barCount(low.text),cellsFor(low.projected.rmsPercent));assert.equal(low.text.indexOf('^'),Math.max(0,Math.min(19,cellsFor(low.projected.peakPercent)-1)));
+ const clipped=renderBoth({meterRmsLeft:.5,meterRmsRight:.5,meterPeakLeft:1,meterPeakRight:.25,meterClipped:true},'opposite-phase stereo clip');
+ assert.equal(clipped.text[19],'!');assert.equal(clipped.main.attrs['aria-valuetext'],'CLIP');assert(clipped.main.classes.has('ascii-vu-clipped'));assert.equal(clipped.main.style.color,'#ff8585');
+ assert.equal(clipped.main.text(),[...clipped.main.text()].map((character,index)=>index===19?'!':index<18?'|':' ').join(''),'stereo energy never cancels and clip fills the rail');
+ ascii(clipped.main.el,silence);assert.equal(clipped.main.style.color,'');assert(!clipped.main.classes.has('ascii-vu-clipped'),'clip cue clears with the latched state');
+ const asymmetric=renderBoth({meterRmsLeft:.8,meterRmsRight:.2,meterPeakLeft:.9,meterPeakRight:.1},'asymmetric stereo');
+ near(asymmetric.projected.rms,Math.sqrt((.8*.8+.2*.2)/2),'asymmetric stereo RMS keeps both channels');near(asymmetric.projected.peak,.9,'asymmetric stereo uses the louder held peak');assert(asymmetric.text.includes('^'),'asymmetric stereo still shows a peak marker');
+ const decay=makeAscii();ascii(decay.el,full.projected);const writes=decay.writes();ascii(decay.el,full.projected);assert.equal(decay.writes(),writes,'unchanged meter skips DOM text writes');ascii(decay.el,silence);assert.equal(decay.text(),quiet,'decay clears the ASCII rail');assert.equal(decay.writes(),writes+1);
+ const legacy=meter({peak:1,meterRmsLeft:0,meterRmsRight:0,meterPeakLeft:0,meterPeakRight:0,meterClipped:false});
+ main=makeAscii();ascii(main.el,legacy);assert.equal(main.text(),quiet,'main ASCII meter ignores the contradictory legacy peak field');
+ main=makeAscii();ascii(main.el,{peak:1,clipped:false});assert.equal(main.text(),quiet,'legacy-only track data cannot invent RMS');
+ console.log('PASS: main ASCII VU uses shared native RMS/held-peak projection, 20 cells, peak/clip markers, silence/nonfinite/legacy guards and conditional DOM writes');
  console.log('PASS: native LIVE strip meter maps real stereo RMS/held peak, silence/nonfinite guards and original ASCII VU DOM without fake peak-derived RMS');
 }
 

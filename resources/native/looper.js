@@ -488,7 +488,7 @@
                 row.addEventListener('pointerdown',()=>{selected=i;});
                 const canvas=row.querySelector('canvas');canvas.title='Click to Export WAV';
                 canvas.addEventListener('click',e=>{e.stopPropagation();exportLoop(i);});
-                rows.push({row,main,name,volume,feedback,pan,volumeMidi,panMidi,start,quantize,speed,half,reset,mute,solo,retrigger,stut,normalize,mergeSource,mergeGo,mult,reverse,undo,redo,canvas});wrapper.append(row);container.append(wrapper);
+                rows.push({row,main,name,volume,feedback,pan,volumeMidi,panMidi,start,quantize,speed,half,reset,mute,solo,retrigger,stut,normalize,mergeSource,mergeGo,mult,reverse,undo,redo,canvas,vu:row.querySelector(`#loop-ascii-vu-${i}`)});wrapper.append(row);container.append(wrapper);
             }
         }
         function createLiveMixer(s) {
@@ -621,7 +621,7 @@
                 const waveLoop={state:t.state,waveformId:t.waveformId,graph:recording?{startTime:t.captureStartFrame/snapshot.sampleRate}:null,wavePeaks:r.waveformId===t.waveformId?r.wavePeaks:null};
                 const drawPlan=window.AionWaveformRepaintPlan(r.canvas,waveLoop,progress,live,snapshot.generation,r.waveformRepaint);
                 if(drawPlan!==r.waveformRepaint||drawPlan===null){r.waveformRepaint=drawPlan;window.AionDrawWaveform(r.canvas,waveLoop,progress,live);}
-                r.row.querySelector(`#loop-ascii-vu-${i}`).textContent='|'.repeat(Math.min(20,Math.round(t.peak*20)));
+                window.AionRenderAsciiLoopMeter(r.vu,window.AionLoopMeter(t));
             });
             liveRows.forEach((r,i)=>{
                 const t=snapshot.tracks[i],view=window.AionLiveLoopStatus(t,i);

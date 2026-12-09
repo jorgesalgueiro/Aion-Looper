@@ -118,6 +118,9 @@ let socket;
     if(process.argv.includes('--live-meter-only')){
         const meterValues=t=>[t.meterRmsLeft,t.meterRmsRight,t.meterPeakLeft,t.meterPeakRight];
         const meterDom=()=>evaluate(`(()=>{const e=document.getElementById('live_mm_vu_l_0');return {rms:e.style.getPropertyValue('--vu-rms'),peak:e.style.getPropertyValue('--vu-peak'),role:e.getAttribute('role'),disabled:e.getAttribute('aria-disabled'),now:e.getAttribute('aria-valuenow'),text:e.querySelector('.vu-readout')?.textContent};})()`);
+        const mainMeterDom=()=>evaluate(`(()=>{const e=document.getElementById('loop-ascii-vu-0');return {text:e.textContent,role:e.getAttribute('role'),now:e.getAttribute('aria-valuenow'),alt:e.getAttribute('aria-valuetext'),title:e.title,clipped:e.classList.contains('ascii-vu-clipped'),color:e.style.color};})()`);
+        const bothMeters=()=>evaluate(`(()=>{const main=document.getElementById('loop-ascii-vu-0'),live=document.getElementById('live_mm_vu_l_0');return {main:{text:main.textContent,role:main.getAttribute('role'),now:main.getAttribute('aria-valuenow'),alt:main.getAttribute('aria-valuetext'),title:main.title,clipped:main.classList.contains('ascii-vu-clipped'),color:main.style.color},live:{rms:live.style.getPropertyValue('--vu-rms'),peak:live.style.getPropertyValue('--vu-peak'),role:live.getAttribute('role'),now:live.getAttribute('aria-valuenow'),text:live.querySelector('.vu-readout')?.textContent}};})()`);
+        const waitMain=async(predicate,label,timeout=7000)=>{const end=Date.now()+timeout;let value;while(Date.now()<end){value=await mainMeterDom();if(predicate(value))return value;await delay(25);}assert.fail(label+': '+JSON.stringify(value));};
         await mode('off');
         if(!(await snapshot()).autoPlayAfterRecord){await click('#autoPlayAfterRecord');await wait(s=>s.autoPlayAfterRecord,'LIVE meter auto-play fixture');}
         await click('.main-tab-btn:nth-child(4)');
@@ -130,22 +133,47 @@ let socket;
         let ui=await meterDom();
         assert.equal(ui.role,'meter');assert.equal(ui.disabled,null,'Native LIVE meter is enabled');assert(parseFloat(ui.rms)>0,'LIVE meter fill follows native RMS');assert(parseFloat(ui.peak)>0,'LIVE meter held peak is visible');assert(Number.isFinite(Number(ui.now)),'LIVE meter exposes a finite dB readout');
         console.log('LIVE meter evidence '+JSON.stringify({block:process.argv[2],frame:measured.frame,rms:[measured.tracks[0].meterRmsLeft,measured.tracks[0].meterRmsRight],peak:[measured.tracks[0].meterPeakLeft,measured.tracks[0].meterPeakRight],dom:ui}));
+        // The main ASCII row is the same native projection in its original
+        // twenty-cell text form; observe it on the visible main view.
+        await click('.main-tab-btn:nth-child(1)');
+        const visibleMain=await waitMain(value=>/[|]/.test(value.text)&&/[\^!]/.test(value.text),'Main ASCII meter shows captured PCM bars and a held peak');
+        assert.equal(visibleMain.text.length,20,'Main ASCII meter keeps the twenty-cell width');
+        assert.equal(visibleMain.role,'meter');assert(Number.isFinite(Number(visibleMain.now)),'Main ASCII meter exposes a finite dB readout');assert(visibleMain.title.includes('RMS')&&visibleMain.title.includes('held peak')&&visibleMain.title.includes('CLIP'),'Main ASCII meter describes the RMS/peak/clip markers');
+        let both;const parityDeadline=Date.now()+3000;
+        do{both=await bothMeters();if(both.main.now===both.live.now)break;await delay(25);}while(Date.now()<parityDeadline);
+        assert.equal(both.main.now,both.live.now,'Main and LIVE meters project the same native held peak');
+        const transport=await snapshot();
+        assert.equal(transport.tracks[0].state,'playing');
+        const clip=await evaluate(`(()=>{const e=document.getElementById('loop-ascii-vu-0');AionRenderAsciiLoopMeter(e,{rmsPercent:100,peakPercent:100,peakDb:0,peak:1,clipped:true});const injected={text:e.textContent,alt:e.getAttribute('aria-valuetext'),clipped:e.classList.contains('ascii-vu-clipped'),color:e.style.color,title:e.title};AionRenderAsciiLoopMeter(e,{rmsPercent:0,peakPercent:0,peakDb:-60,peak:0,clipped:false});return {injected,recovered:e.textContent};})()`);
+        assert.equal(clip.injected.text.length,20);assert.equal(clip.injected.text[19],'!','Synthetic full-scale injection shows the latched clip marker');assert.equal(clip.injected.alt,'CLIP');assert(clip.injected.clipped);assert(['#ff8585','rgb(255, 133, 133)'].includes(clip.injected.color),'Clip marker uses the existing red cue: '+clip.injected.color);assert(clip.injected.title.includes('CLIP'));
+        assert.equal(clip.recovered,' '.repeat(20),'Main ASCII meter recovers after the clip injection');
+        const afterMeter=await snapshot();
+        assert.equal(afterMeter.lastRequestId,transport.lastRequestId,'Meter rendering and injection never send a transport command');
+        for(const field of ['state','length','waveformId','undoCount','redoCount'])assert.equal(afterMeter.tracks[0][field],transport.tracks[0][field],'Meter rendering preserves '+field);
+        console.log('Main ASCII meter evidence '+JSON.stringify({block:process.argv[2],frame:transport.frame,native:[transport.tracks[0].meterRmsLeft,transport.tracks[0].meterRmsRight,transport.tracks[0].meterPeakLeft,transport.tracks[0].meterPeakRight],main:both.main,live:both.live,clip:clip.injected}));
+        await click('.main-tab-btn:nth-child(4)');
         await exactlyOne(()=>click('#live_mm_mute_l_0'),'LIVE meter mute');await wait(s=>s.tracks[0].muted,'LIVE meter mute reaches native audio owner');
         await wait(s=>{const t=s.tracks[0],v=meterValues(t);return v.every(value=>value===0);},'LIVE meter RMS and held peak decay after mute',7000);
         ui=await meterDom();assert.equal(ui.rms,'0.0%');assert.equal(ui.peak,'0.0%');assert.equal(ui.now,'-60.0');
+        const mutedMain=await waitMain(value=>value.text===' '.repeat(20)&&value.now==='-60.0'&&value.alt==='−∞ dBFS','Main ASCII meter clears after mute');
+        assert.equal(mutedMain.text.length,20);
         await exactlyOne(()=>click('#live_mm_mute_l_0'),'LIVE meter unmute');await wait(s=>!s.tracks[0].muted,'LIVE meter unmute reaches native audio owner');
         await wait(s=>Math.max(s.tracks[0].meterRmsLeft,s.tracks[0].meterRmsRight)>0.001,'LIVE meter recovers after unmute');
+        await waitMain(value=>/[|]/.test(value.text),'Main ASCII meter recovers after unmute');
         await exactlyOne(()=>click('#live_mm_solo_l_1'),'LIVE meter solo empty loop');await wait(s=>s.tracks[1].solo,'LIVE meter solo reaches native audio owner');
         await wait(s=>{const t=s.tracks[0],v=meterValues(t);return v.every(value=>value===0);},'LIVE meter follows per-loop solo routing',7000);
+        await waitMain(value=>value.text===' '.repeat(20),'Main ASCII meter follows per-loop solo routing');
         await exactlyOne(()=>click('#live_mm_solo_l_1'),'LIVE meter release solo');await wait(s=>!s.tracks[1].solo,'LIVE meter solo release reaches native audio owner');
         await wait(s=>Math.max(s.tracks[0].meterRmsLeft,s.tracks[0].meterRmsRight)>0.001,'LIVE meter recovers after solo release');
         await exactlyOne(()=>click('#live-loop-0 .loop-header'),'LIVE meter stop');await state('stopped');
         await wait(s=>{const t=s.tracks[0],v=meterValues(t);return v.every(value=>value===0);},'LIVE meter clears after stop',7000);
         ui=await meterDom();assert.equal(ui.rms,'0.0%');assert.equal(ui.peak,'0.0%');
+        await waitMain(value=>value.text===' '.repeat(20),'Main ASCII meter clears after stop');
         await click('.main-tab-btn:nth-child(1)');await exactlyOne(()=>click('#loop-0 .loop-track-delete'),'LIVE meter clear source');await state('empty');
         const cleared=await snapshot();assert.deepEqual(meterValues(cleared.tracks[0]),[0,0,0,0],'Clear resets the transient strip meter immediately');
+        assert.equal((await waitMain(value=>value.text===' '.repeat(20),'Main ASCII meter clears with the deleted source')).alt,'−∞ dBFS');
         assert.deepEqual(await evaluate('window.mouseErrors'),[]);assert.deepEqual(runtimeErrors,[]);
-        console.log('PASS: actual LIVE strip meter renders native stereo RMS/held peak and real silence/recovery on mute/solo, stop decay and clear/reset at '+process.argv[2]);
+        console.log('PASS: actual LIVE/main meters render native stereo RMS/held peak, 20-cell ASCII, clip/silence/recovery, shared projection and unchanged transport at '+process.argv[2]);
         ws.close();return;
     }
     if(process.argv.includes('--waveform-repaint-only')){
