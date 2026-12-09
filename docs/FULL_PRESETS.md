@@ -5520,3 +5520,70 @@ ran aion_signal_chain_tests: PASS, including 64/128 rate/live-state cases. Evide
 DSP changed. Existing JS/processor and prior GUI/CLI/Linux results are reused.
 Historical .597696 diagnostic failures are preserved. Compressor live-control
 smoothing remains unresolved and is the next separate small assignment.
+
+## D2b8.4 compressor live-control contract diagnosis - 9 December 2026
+
+Implementer diagnosis; source checkpoint HEAD `8b14fe1` (base `1cc5518` plus the
+accepted D2b8.3 test/docs changes). No product DSP/state/preset path changed. The
+Codex supervisor owns independent review and commit.
+
+### Causal finding
+
+The retained failure was reproduced first (`compressor_connected_contract`, exit 1)
+in `.d2b8.4-work/repro-current-head.log`, then instrumented. The first mismatch is
+in the first compared block after live enable, sample 5184: wet 0.979513466 vs the
+independent oracle 1.0 (hard `std::clamp`), with dry pre-pan input -0.100767732.
+Every later block is the same class of error. The fixture starts at the hot
+parallel-crush preset (and later preset 10); its compressor output exceeds the
+Engine output safety knee. The production callback ends with the accepted
+`Engine::softLimit`, but the test oracles re-applied pan and then a bare -1/+1
+clamp. That is a different output graph, not a compressor smoothing/control/owner
+defect. Applying the actual `Engine::softLimit` to the independent oracles reduced
+the peak error to 1.19209e-07 (block 64 and 128, all OD/SUB/MULT/STOP states),
+within the retained 1e-6 bound. `persistentChain` had the same latent hard-clamp
+model and now uses the same safety stage; its peak error is also 1.19209e-07.
+
+### Change and acceptance
+
+- `tests/CompressorConnectedTests.cpp`: the live-control and persistent-chain
+  independent oracles now apply the accepted production output soft limiter after
+  the equal-power pan; the live-control fixture asserts it actually reaches that
+  safety knee (797/805/792 soft-limited samples in the final runs). The 1e-6 exact
+  bound, audible-edit >.001, bypass-exactness, STOP-deadline, export identity,
+  MIDI/offset/learn, state and no-callback-new/delete checks are unchanged.
+- No product source, APVTS/schema, GUI/CLI or preset was changed.
+
+### Verified
+
+- `aion_compressor_connected_tests.exe`: PASS exit 0 at 64/128, all live
+  OD/SUB/MULT/STOP, MIDI, persistent chain, restore/epoch/mask and zero new/delete.
+  Log: `.d2b8.4-work/final-connected.log`; CTest `compressor_connected_contract` 1/1 PASS
+  (`.d2b8.4-work/final-connected-ctest.log`).
+- `aion_compressor_tests.exe`: PASS exit 0 (`compressor_realtime_contract`).
+  Log: `.d2b8.4-work/final-realtime.log`.
+- `aion_compressor_scalar_tests.exe`: PASS exit 0 (`compressor_scalar_contract`).
+  Log: `.d2b8.4-work/final-scalar.log`.
+- `aion_compressor_processor_tests.exe 64` and `128`: PASS exit 0.
+  Logs: `.d2b8.4-work/final-processor-{64,128}.log`.
+- `original_compressor_contract` (unchanged JS reference): PASS 1/1.
+  Log: `.d2b8.4-work/final-original-contract.log`.
+- Reused unchanged accepted D2b8.2/2a GUI/CLI/Windows/Linux and chain evidence;
+  no product code changed, so those suites were not repeated.
+
+Unrun: listening/device checks, Linux rerun, broad matrices, sanitizers.
+`compressor_connected_contract` now passes for this model-correction scope; the
+supervisor still decides overall D2b8 completion. No new preset/feature is
+started by this evidence.
+
+### Codex D2b8.4 audit and scoped software closure - 9 December 2026
+
+Accepted the test-only compressor output-model correction after reviewing the
+current Engine softLimit output path and exact diff. The original 1e-6 bound and
+audible/control/state/ownership contracts remain; no product DSP changed. Reused
+recorded connected/kernel/scalar/original-contract/processor 64/128 passes without
+repeating the 214.59-second connected check. Reviewed source/log hashes are in
+`build/agent-automation/runs/audit-ee75b58fb7204a63b50d9ee20c968182/`. Historical
+failures remain preserved. With the accepted chain correction and prior full-glide
+and in-flight evidence, the documented D2b8 software gates are closed for their
+stated scope. Listening/devices/Linux desktop/sanitizers and release readiness
+remain unverified. Next: one focused existing Drums (Punch) GUI/CLI preset slice.

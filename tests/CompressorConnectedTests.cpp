@@ -60,7 +60,7 @@ static void liveStateControls(unsigned block,aion::LoopAction action){
     check(oracle.prepare(48000,settings.values,origin)&&frozen.prepare(48000,settings.values,origin),"live compressor independent render oracles");
     primeOracle(oracle);primeOracle(frozen);
     const auto expected=action==LoopAction::overdub?LoopState::overdubbing:action==LoopAction::substitute?LoopState::substituting:action==LoopAction::multiply?LoopState::multiplying:LoopState::stopping;
-    double error=0,changed=0;std::uint64_t deadline=0;
+    double error=0,changed=0;std::uint64_t deadline=0;unsigned softLimited=0;
     for(unsigned offset=0;offset<2304;offset+=block){
         if(offset==256){settings.preset=0;settings.values[0]=-36;settings.values[5]=6;eq.compressor=settings;eq.compressorMask=(1u<<0)|(1u<<5);eq.requestId=6;check(wet->enqueueLoop(eq)&&oracle.setTarget(0,-36)&&oracle.setTarget(5,6),"live XY controls");}
         if(offset==1024||offset==1280){settings.enabled=offset==1280;eq.compressor=settings;eq.compressorMask=0;eq.requestId=offset;check(wet->enqueueLoop(eq),"live bypass/re-enable");if(settings.enabled){check(oracle.prepare(48000,settings.values,frame),"live re-enable uses current global clock");primeOracle(oracle);}}
@@ -71,23 +71,29 @@ static void liveStateControls(unsigned block,aion::LoopAction action){
         if(action==LoopAction::stop){if(!deadline)deadline=actual.scheduledFrame;check(deadline>frame&&actual.scheduledFrame==deadline,"compressor retains pending STOP deadline");}
         std::array<float,128> ol{},orr{},fl{},fr{};
         // The compressor precedes the equal-power centre pan. Recover the mono
-        // pre-pan input, then reapply pan to the independent output oracle.
+        // pre-pan input, then reapply pan to the independent output oracle. The
+        // production callback ends with the accepted Engine output softLimit, so a
+        // hot preset (this fixture starts at parallel-crush) must be modelled by
+        // that same safety stage; a bare -1/+1 clamp is a different graph and
+        // diverges before the controls under test (D2b8.4).
         constexpr float centre=.7071067811865475f;
         std::array<float,128> il{},ir{};for(unsigned i=0;i<block;++i)il[i]=ir[i]=dl[i]/centre;
         frozen.process(il.data(),ir.data(),2,fl.data(),fr.data(),block);
-        for(unsigned i=0;i<block;++i){fl[i]=std::clamp(fl[i]*centre,-1.f,1.f);fr[i]=std::clamp(fr[i]*centre,-1.f,1.f);}
-        if(settings.enabled){oracle.process(il.data(),ir.data(),2,ol.data(),orr.data(),block);for(unsigned i=0;i<block;++i){ol[i]=std::clamp(ol[i]*centre,-1.f,1.f);orr[i]=std::clamp(orr[i]*centre,-1.f,1.f);}}
+        for(unsigned i=0;i<block;++i){fl[i]=Engine::softLimit(fl[i]*centre);fr[i]=Engine::softLimit(fr[i]*centre);}
+        if(settings.enabled){oracle.process(il.data(),ir.data(),2,ol.data(),orr.data(),block);for(unsigned i=0;i<block;++i){const float l=ol[i]*centre,r=orr[i]*centre;const float limitedL=Engine::softLimit(l),limitedR=Engine::softLimit(r);if(limitedL!=l||limitedR!=r)++softLimited;ol[i]=limitedL;orr[i]=limitedR;}}
         else {ol=dl;orr=dr;}
         for(unsigned i=0;i<block;++i){
-            error=std::max({error,std::abs(static_cast<double>(wl[i])-ol[i]),std::abs(static_cast<double>(wr[i])-orr[i])});
+            const double sampleError=std::max(std::abs(static_cast<double>(wl[i])-ol[i]),std::abs(static_cast<double>(wr[i])-orr[i]));
+            error=std::max(error,sampleError);
             if(!settings.enabled)check(wl[i]==dl[i]&&wr[i]==dr[i],"live bypass is exact, without extra gain dip");
             if(offset>=256&&offset<1024)changed=std::max({changed,std::abs(static_cast<double>(wl[i])-fl[i]),std::abs(static_cast<double>(wr[i])-fr[i])});
         }
     }
+    check(softLimited>0,"live control fixture reaches the accepted output safety knee");
     check(error<=1e-6&&changed>.001,"live controls affect nonzero PCM with correct smoothing, not merely metadata");
     if(action==LoopAction::stop){
         while(frame<deadline+512){
-            render(false);std::array<float,128> il{},ir{},ol{},orr{};constexpr float centre=.7071067811865475f;for(unsigned i=0;i<block;++i)il[i]=ir[i]=dl[i]/centre;oracle.process(il.data(),ir.data(),2,ol.data(),orr.data(),block);for(unsigned i=0;i<block;++i){ol[i]=std::clamp(ol[i]*centre,-1.f,1.f);orr[i]=std::clamp(orr[i]*centre,-1.f,1.f);}
+            render(false);std::array<float,128> il{},ir{},ol{},orr{};constexpr float centre=.7071067811865475f;for(unsigned i=0;i<block;++i)il[i]=ir[i]=dl[i]/centre;oracle.process(il.data(),ir.data(),2,ol.data(),orr.data(),block);for(unsigned i=0;i<block;++i){ol[i]=Engine::softLimit(ol[i]*centre);orr[i]=Engine::softLimit(orr[i]*centre);}
             for(unsigned i=0;i<block;++i){
                 const auto at=frame-block+i;
                 if(at<deadline)check(std::abs(wl[i]-ol[i])<=1e-6&&std::abs(wr[i]-orr[i])<=1e-6,"live compressor playback continues until the original scheduled STOP sample");
@@ -109,7 +115,7 @@ static void liveStateControls(unsigned block,aion::LoopAction action){
     };
     const auto dryBytes=exported(*dry),wetBytes=exported(*wet);
     check(dryBytes==wetBytes,"live compressor edits/toggles/presets never enter stored PCM or capture feedback");
-    std::cout<<"live compressor state "<<static_cast<unsigned>(expected)<<" / "<<block<<": peak error "<<error<<", audible edit "<<changed<<'\n';
+    std::cout<<"live compressor state "<<static_cast<unsigned>(expected)<<" / "<<block<<": peak error "<<error<<", audible edit "<<changed<<", soft-limited samples "<<softLimited<<'\n';
 }
 static void midiCompressorControls(unsigned block,unsigned parameter){
     using namespace aion;
@@ -196,7 +202,7 @@ static void persistentChain(unsigned block){
   constexpr float centre=.7071067811865475f;std::array<float,128> il{},ir{},ol{},orr{};
   for(unsigned i=0;i<block;++i)il[i]=ir[i]=dl[i]/centre;
   oracle.process(il.data(),ir.data(),2,ol.data(),orr.data(),block);
-  for(unsigned i=0;i<block;++i){const bool stoppedGate=offset+i>=5120+240&&offset+i<6144;const float expected=stoppedGate?0:std::clamp(ol[i]*centre,-1.f,1.f);error=std::max(error,std::abs(double(wl[i])-expected));check(wl[i]==wr[i],"mono fixture retains equal stereo output");peak=std::max(peak,std::abs(wl[i]));}
+  for(unsigned i=0;i<block;++i){const bool stoppedGate=offset+i>=5120+240&&offset+i<6144;const float expected=stoppedGate?0:Engine::softLimit(ol[i]*centre);error=std::max(error,std::abs(double(wl[i])-expected));check(wl[i]==wr[i],"mono fixture retains equal stereo output");peak=std::max(peak,std::abs(wl[i]));}
   const auto a=dry->inspectAudioThread().track,b=wet->inspectAudioThread().track;
   check(a.state==b.state&&a.waveformId==b.waveformId&&a.length==b.length&&a.position==b.position&&a.undoCount==b.undoCount&&a.redoCount==b.redoCount,"compressor leaves source/history/clock unchanged");
  }

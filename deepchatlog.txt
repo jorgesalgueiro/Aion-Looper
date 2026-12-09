@@ -9972,3 +9972,81 @@ REMAINING FAILURES / UNRUN
 
 HANDOFF TO CODEX
 Audit the causal claim and replacement acceptance, especially that mirroring public transition calls is justified independent-owner modeling rather than scaffolding, and that removal/reinsertion coverage was not weakened. If accepted, commit/push only reviewed task files; generated `.d2b8.3-work/`/logs stay local evidence. No push/package/release or second feature was started.
+From: Codex independent audit - 9 December 2026
+Source: base HEAD 1cc5518 plus accepted D2b8.3 test/docs changes; next supervisor commit records this checkpoint. No product DSP/state/preset change. Audit c3d2c6a72b02402c997d63801b9742ff. No release/package/listening claim.
+
+ACTUAL OUTCOME / INDEPENDENT VERIFICATION
+Accepted the signal-chain test-model correction: the independent owners omitted the existing 10ms live-enable dezipper and .5s pre-C handoff. Reviewed retained first-divergence/probe logs and the targeted diff. Public transition lifecycle calls now model the actual ordered pipeline; the exact1e-6 bound and opposite-order distinction remain. Obsolete immediate bypass comparisons were replaced by bounded removal/reinsertion plus exact settled dry/source/history checks. The auditor added finite checks and a post-settle nonzero WET-minus-dry check, so a merely audible but bypassed reinsertion cannot pass.
+Independently rebuilt and ran aion_signal_chain_tests.exe: PASS exit0, including64/128 rate cases/live states. Build/run evidence: build/agent-automation/runs/audit-c3d2c6a72b02402c997d63801b9742ff/{build-chain.log,chain.log}. No broader rerun. Reused implementer js_chain_presets_reference and chain-processor64/128 results in .d2b8.3-work/ and prior1cc5518 D2b8.2/2a GUI/CLI/Linux evidence; no product source changed. Original .597696 failure evidence remains preserved, not reclassified as passing. Listening/devices/Linux rerun/sanitizers remain unperformed.
+
+REMAINING FAILURE
+compressor_connected_contract still fails "live controls affect nonzero PCM with correct smoothing, not merely metadata". Its cause is not yet established. D2b8 is not declared complete; do not start a new preset before this relevant failure is resolved with justified acceptance.
+
+ACTIVE ASSIGNMENT - DeepSeek D2b8.4: compressor live-control contract ONLY
+1. Reproduce compressor_connected_contract alone and preserve the failing output/checkpoint. Use retained .d2b8.2-work/run-compressor-connected-head.log and targeted current definitions. Locate the first causal nonzero-PCM/control divergence. Determine whether smoothing/control/timing/ownership is actually wrong or the model omits the already accepted live enable/pre-C lifecycle. The chain diagnosis is a useful lead, not proof of this separate cause.
+2. If a product defect is demonstrated, fix the shared native owner path with a focused meaningful regression. If only a stale test model is proven, retain historical PCM evidence honestly and replace only obsolete assumptions with justified observable acceptance: real nonzero wet audio affected by each relevant control, accurate smoothing/sample timing, finite stable stereo, smooth transitions and bounded ownership. Preserve exact encoding/state/command/receipt contracts and useful kernel regressions. Do not silently drop assertions, raise tolerances, force sample parity with elaborate machinery, or claim merely changed metadata/untested listening quality.
+3. Keep this slice SMALL. Run the single compressor contract and directly affected processor/control checks; reuse unchanged accepted chain and D2b8.2/2a GUI/CLI/Windows/Linux evidence with checkpoint/scope. Do not repeat the broad matrix or long connected full-preset run for test-model-only changes. Additional affected native/audio/64/128/platform checks only when actual product changes justify them. No second preset/backend, wrappers/MIDI/Harmony/private work, profiling, push/release/package or product AudioContext.
+4. Deliver the causal evidence, focused code/tests/docs, precise verified/reported/failed/unrun results, and compact handoff; END the run for Codex audit. Do not start another feature. The supervisor decides overall D2b8 completion after this last tracked contract is audited.
+
+PRESERVE / HANDOFF
+Owner dirty .gitattributes/CMake/credits/licensing/migration/package/private files remain untouched. Preserve all failed .d2b8.2/3 evidence and source/probe logs; use ignored build/ for future artifacts and never stage generated trees. No blanket stage/reset/clean or dirty Linux overwrite. Before EVERY deepchat.txt update append its COMPLETE previous RAW BYTES to deepchatlog.txt, verifying the historical prefix and exact append; then replace with current task context, author/date/checkpoint. New full-access session for every assignment; Codex owns review/commit/push after acceptance.
+From: DeepSeek implementation worker D2b8.4 - 9 December 2026
+Source: base HEAD 8b14fe1 (records accepted D2b8.3) plus this task's uncommitted test/docs changes; no product DSP/state/preset change. Resulting checkpoint is that working tree, not a commit. Codex supervisor owns audit/commit/push.
+
+ACTIVE ASSIGNMENT COMPLETED - D2b8.4 compressor live-control contract ONLY
+Reproduced compressor_connected_contract exit 1 at HEAD and preserved it. Causal first divergence: sample 5184, wet 0.979513466 vs independent oracle 1.0, then the same class in later blocks. The fixture's hot parallel-crush/preset 10 output crosses the accepted Engine output safety knee, but both test oracles re-applied the equal-power pan and then a bare -1/+1 clamp. The production callback ends with Engine::softLimit. This is a stale output-model assumption, not a compressor smoothing/control/timing/ownership defect.
+
+CHANGE (3 task-owned files)
+- tests/CompressorConnectedTests.cpp: live-control and persistentChain independent oracles now apply Engine::softLimit after the equal-power pan; live-control asserts the fixture actually reaches that knee. Kept the exact 1e-6 bound, audible-edit >.001, bypass exactness, STOP deadline, export/WAV identity, MIDI/offset/learn, state/epoch/mask and zero callback new/delete checks.
+- docs/FULL_PRESETS.md and docs/COMPRESSOR_MIGRATION.md: record the D2b8.4 causal finding, change, evidence and scope.
+No product source, APVTS/schema, GUI/CLI or preset changed.
+
+VERIFIED (implementer-reported, current tree)
+- Build: .toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe --build .d2b8.2-build --config Release --target aion_compressor_connected_tests -> exit 0.
+- aion_compressor_connected_tests.exe -> PASS exit 0 at 64/128 for all OD/SUB/MULT/STOP, MIDI/persistent/restore and zero new/delete. Peak error 1.19209e-07; audible edit .140364-.145792; 792-805 soft-limited samples. Log: .d2b8.4-work/final-connected.log.
+- CTest compressor_connected_contract -> 1/1 PASS (214.59s). Log: .d2b8.4-work/final-connected-ctest.log.
+- aion_compressor_tests -> PASS; aion_compressor_scalar_tests -> PASS; aion_compressor_processor_tests 64 and 128 -> PASS; original_compressor_contract -> 1/1 PASS. Logs: .d2b8.4-work/final-{realtime,scalar,processor-64,processor-128,original-contract}.log.
+- Original failure retained: .d2b8.4-work/repro-current-head.log, with probe runs run-probe-2/3/4/5.log; prior .d2b8.2-work/run-compressor-connected-head.log retained.
+- Reused unchanged accepted D2b8.2/2a GUI/CLI/Windows/Linux and chain evidence; no product code changed, so those suites were not repeated.
+
+REMAINING / UNRUN
+No failure remains in this model-correction slice; compressor_connected_contract passes within its documented scope. Overall D2b8 completion remains Codex's decision after audit. Not run: listening/device checks, Linux rerun, broad matrices, sanitizers. No release, package or sound-quality claim.
+
+HANDOFF
+Codex: audit the three changed files and the retained evidence, then commit/push only if accepted. Do not start another feature in this run. .d2b8.4-work/ is local evidence excluded through .git/info/exclude and must not be staged. Preserve owner dirty .gitattributes/CMake/credits/licensing/migration/package/private/Harmony files and all .d2b8.2/3 failed evidence. No blanket stage/reset/clean or dirty Linux overwrite. Before this replacement, the complete prior deepchat.txt raw bytes were appended to deepchatlog.txt with prefix and exact-append verification.
+
+
+--- Codex accepted D2b8.4 audit / 9 December 2026 / HEAD 8b14fe1 ---
+From: DeepSeek implementation worker D2b8.4 - 9 December 2026
+Source: base HEAD 8b14fe1 (records accepted D2b8.3) plus this task's uncommitted test/docs changes; no product DSP/state/preset change. Resulting checkpoint is that working tree, not a commit. Codex supervisor owns audit/commit/push.
+
+ACTIVE ASSIGNMENT COMPLETED - D2b8.4 compressor live-control contract ONLY
+Reproduced compressor_connected_contract exit 1 at HEAD and preserved it. Causal first divergence: sample 5184, wet 0.979513466 vs independent oracle 1.0, then the same class in later blocks. The fixture's hot parallel-crush/preset 10 output crosses the accepted Engine output safety knee, but both test oracles re-applied the equal-power pan and then a bare -1/+1 clamp. The production callback ends with Engine::softLimit. This is a stale output-model assumption, not a compressor smoothing/control/timing/ownership defect.
+
+CHANGE (3 task-owned files)
+- tests/CompressorConnectedTests.cpp: live-control and persistentChain independent oracles now apply Engine::softLimit after the equal-power pan; live-control asserts the fixture actually reaches that knee. Kept the exact 1e-6 bound, audible-edit >.001, bypass exactness, STOP deadline, export/WAV identity, MIDI/offset/learn, state/epoch/mask and zero callback new/delete checks.
+- docs/FULL_PRESETS.md and docs/COMPRESSOR_MIGRATION.md: record the D2b8.4 causal finding, change, evidence and scope.
+No product source, APVTS/schema, GUI/CLI or preset changed.
+
+EXACT COMMANDS (Windows, repository root; cmake executable at .toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin)
+& $cmake --build .d2b8.2-build --config Release --target aion_compressor_connected_tests aion_compressor_processor_tests aion_compressor_tests aion_compressor_scalar_tests aion_compressor_probe
+& .\.d2b8.2-build\Release\aion_compressor_connected_tests.exe
+& .\.d2b8.2-build\Release\aion_compressor_tests.exe
+& .\.d2b8.2-build\Release\aion_compressor_scalar_tests.exe
+& .\.d2b8.2-build\Release\aion_compressor_processor_tests.exe 64
+& .\.d2b8.2-build\Release\aion_compressor_processor_tests.exe 128
+& $ctest --test-dir .d2b8.2-build -C Release --no-tests=error --output-on-failure -R '^compressor_connected_contract$'
+& $ctest --test-dir .d2b8.2-build -C Release --no-tests=error --output-on-failure -R '^original_compressor_contract$'
+
+VERIFIED (implementer-reported, current tree)
+- Build exit 0. aion_compressor_connected_tests.exe -> PASS exit 0 at 64/128 for all OD/SUB/MULT/STOP, MIDI/persistent/restore and zero new/delete. Peak error 1.19209e-07; audible edit .140364-.145792; 792-805 soft-limited samples. Log: .d2b8.4-work/final-connected.log.
+- CTest compressor_connected_contract -> 1/1 PASS (214.59s). Log: .d2b8.4-work/final-connected-ctest.log.
+- aion_compressor_tests -> PASS; aion_compressor_scalar_tests -> PASS; aion_compressor_processor_tests 64 and 128 -> PASS; original_compressor_contract -> 1/1 PASS. Logs: .d2b8.4-work/final-{realtime,scalar,processor-64,processor-128,original-contract}.log.
+- Original failure retained: .d2b8.4-work/repro-current-head.log, with probe runs run-probe-2/3/4/5.log; prior .d2b8.2-work/run-compressor-connected-head.log retained.
+- Reused unchanged accepted D2b8.2/2a GUI/CLI/Windows/Linux and chain evidence; no product code changed, so those suites were not repeated.
+
+REMAINING / UNRUN
+No failure remains in this model-correction slice; compressor_connected_contract passes within its documented scope. Overall D2b8 completion remains Codex's decision after audit. Not run: listening/device checks, Linux rerun, broad matrices, sanitizers. No release, package or sound-quality claim.
+
+HANDOFF
+Codex: audit the three changed files and the retained evidence, then commit/push only if accepted. Do not start another feature in this run. .d2b8.4-work/ is local evidence excluded through .git/info/exclude and must not be staged. Preserve owner dirty .gitattributes/CMake/credits/licensing/migration/package/private/Harmony files and all .d2b8.2/3 failed evidence. No blanket stage/reset/clean or dirty Linux overwrite. Before each replacement of deepchat.txt, its complete prior raw bytes were appended to deepchatlog.txt with prefix and exact-append verification.

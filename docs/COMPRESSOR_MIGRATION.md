@@ -307,3 +307,30 @@ Inventory original A (Arp Delay) behavior before implementing its smallest compl
 shared GUI/CLI slice. Preserve the accepted compressor cases above. Remaining
 effects/full-chain/wet SAVE stay disabled. Separate platform/hardware/listening
 and release checks listed above remain pending; software gates are not release acceptance.
+
+## D2b8.4 connected live-control model correction - 9 December 2026
+
+Implementer diagnosis at HEAD `8b14fe1`; test-only change, no product DSP/state
+path changed. The connected contract's independent oracles re-applied the
+equal-power centre pan and then a bare -1/+1 clamp, while the production callback
+ends with the accepted `Engine::softLimit`. The retained hot parallel-crush/preset
+10 fixture crosses that knee, so the model diverged on output safety, not on
+compressor smoothing or control timing. The first probe mismatch was wet
+0.979513466 vs oracle 1.0 at sample 5184; applying `Engine::softLimit` after pan
+reduced peak error to 1.19209e-07 at 64/128 for OD/SUB/MULT/STOP. `persistentChain`
+had the same latent clamp and now uses the same safety stage.
+
+`tests/CompressorConnectedTests.cpp` also asserts the fixture reaches the safety
+knee, so this model path cannot silently lose coverage. The exact 1e-6 bound,
+audible-edit >.001, bypass-exactness, STOP-deadline, export/WAV identity, MIDI,
+state/epoch/mask and no-callback-new/delete checks are unchanged.
+
+Verified: connected PASS exit 0 direct and CTest 1/1; `aion_compressor_tests` PASS;
+`aion_compressor_scalar_tests` PASS; production processor 64/128 PASS;
+`original_compressor_contract` 1/1 PASS. Logs are in `.d2b8.4-work/`
+(`final-connected.log`, `final-connected-ctest.log`, `final-realtime.log`,
+`final-scalar.log`, `final-processor-{64,128}.log`,
+`final-original-contract.log`). Historical failed evidence remains in
+`.d2b8.2-work/` and `.d2b8.4-work/repro-current-head.log`. Unrun: listening/devices,
+Linux rerun, broad matrices, sanitizers. The supervisor still decides overall D2b8
+completion; no new preset/feature is started here.
