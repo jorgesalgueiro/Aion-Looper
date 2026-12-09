@@ -457,6 +457,11 @@ private:
         // then changes smoothly and dropping the dry drive is seamless. Audio-owned,
         // bounded and never persisted.
         std::uint8_t handoffDriveMask=0;
+        // Original pre-compressor drive order, preserved for the bounded handoff so
+        // a multi-drive removal is not silently reordered to the built-in T/O/F
+        // order. Entries are drive indexes 0..2; only bits still in the mask tick.
+        std::array<std::uint8_t,3> handoffDriveOrder{};
+        std::uint8_t handoffDriveOrderCount=0;
         std::uint32_t handoffDriveRemaining=0;
 
     };

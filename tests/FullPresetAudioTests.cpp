@@ -81,9 +81,14 @@ bool selectRate(const juce::String& text){
 bool connectedQuietInput=false;
 float fixtureInput(unsigned long long index,bool right){
  if(connectedQuietInput){
-  const auto n=static_cast<float>(index%48000);
-  return right?0.17f*static_cast<float>(std::sin(n*0.079848813f))
-              :0.25f*static_cast<float>(std::sin(n*0.057595865f));
+  // The WebView host input is a true one-second period at the prepared rate:
+  // 440 Hz left .25 / 610 Hz right .17. The earlier fixture reused the 48 kHz
+  // sample period at 44.1 kHz; keep the exact 48 kHz phase but make the rate and
+  // frequency metadata truthful by deriving the period from fixture.rate.
+  const auto n=static_cast<double>(index%static_cast<unsigned long long>(fixture.rate));
+  constexpr double tau=6.283185307179586;
+  return right?static_cast<float>(0.17*std::sin(n*tau*610.0/fixture.rate))
+              :static_cast<float>(0.25*std::sin(n*tau*440.0/fixture.rate));
  }
  if(!fixture.broadbandInput){
   // Retained original 8000 Hz expression, unchanged operation order.
@@ -103,6 +108,11 @@ float fixtureInput(unsigned long long index,bool right){
 
 void check(bool value,const std::string& why){if(!value){std::cerr<<why<<'\n';std::exit(1);}}
 std::string text(const juce::String& s){return s.toStdString();}
+// Request IDs are 32-bit audio-owned identities. A direct static_cast<int64> on a
+// const juce::var is ambiguous on GCC because var exposes several numeric
+// conversions; parse the decimal text instead and keep the Windows/Linux result
+// identical.
+std::int64_t integerValue(const juce::var& value){return value.toString().getLargeIntValue();}
 void checkPreparedRate(const AionProcessor& p,const char* side){
  const auto actual=p.getSampleRate();
  check(std::abs(actual-fixture.rate)<0.5,
@@ -315,6 +325,10 @@ juce::var issue(Harness& h,AionProcessor& p,juce::var request){
   const auto reply=p.request({copy});
   if(static_cast<bool>(reply["ok"]))return reply;
   const auto error=reply["error"].toString();
+  std::cerr<<"AUDIT refused: "<<text(error)<<" pending="<<p.fullPresetPending()
+   <<" presetStatus="<<p.fullPresetStatusText()<<" ownerStatus="<<static_cast<int>(p.fullPresetOwnerStatus())
+   <<" ownerRestoring="<<p.fullPresetOwnerRestoring()<<" request="<<p.fullPresetRequestId()
+   <<" receipt="<<p.fullPresetReceiptRequest()<<'\n';
   ++admissionRefusals;
   check(transientRefusal(error),("manual command refused: "+text(error)+" for "+text(juce::JSON::toString(request))).c_str());
   ++admissionRetries;
@@ -934,7 +948,7 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  check(static_cast<bool>(terminal["present"])&&terminal["status"].toString()=="ready"
   &&static_cast<bool>(terminal["accepted"])&&static_cast<bool>(terminal["audioReady"]),
   "direct full preset did not reach the exact ready terminal: "+text(juce::JSON::toString(terminal)));
- check(static_cast<juce::int64>(terminal["request"])==static_cast<juce::int64>(admitted["requestId"])
+ check(integerValue(terminal["request"])==integerValue(admitted["requestId"])
   &&static_cast<int>(terminal["target"])==static_cast<int>(track)
   &&static_cast<juce::int64>(terminal["generation"])==static_cast<juce::int64>(admittedGeneration),
   "direct ready terminal must carry this request's own request/target/generation identity");
@@ -1579,6 +1593,10 @@ struct GlueTransitionResult {
  double preMaxDelta=0,postMaxDelta=0,postSeconds=0;
  std::size_t postIndex=0;
  double preTailPeak=0,settledPeak=0;
+ double glideMaxDelta=0,glideSeconds=0,postGlideMaxDelta=0,postGlidePeak=0,postGlideRms=0;
+ std::size_t glideIndex=0;
+ juce::int64 glideStartFrame=0,glideEndFrame=0,settledStartFrame=0,settledEndFrame=0;
+ bool receiptCompleted=false,receiptCancelled=false;
 };
 GlueTransitionResult runGlueTransition(unsigned block,bool quiet,bool handoff,unsigned preRollBlocks,const char* tag,bool requireLiveBound){
  Harness h(block);h.prepare();configure(h);
@@ -1593,70 +1611,122 @@ GlueTransitionResult runGlueTransition(unsigned block,bool quiet,bool handoff,un
   h.pump(false);
   for(unsigned i=0;i<h.block;++i){left.push_back(h.a.audio.getSample(0,static_cast<int>(i)));right.push_back(h.a.audio.getSample(1,static_cast<int>(i)));}
  };
+ const juce::var liveStartState=snapshot(h.A());
+ const auto liveStartFrame=static_cast<juce::int64>(liveStartState["frame"]);
  for(unsigned n=0;n<preRollBlocks;++n)record();
  const std::size_t preFrames=left.size();
  GlueTransitionResult result;
  for(std::size_t n=1;n<preFrames;++n)
   result.preMaxDelta=std::max(result.preMaxDelta,std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1])));
  const juce::var applyState=snapshot(h.A());
- const juce::int64 applyFrame=static_cast<juce::int64>(applyState["frame"]);
+ const auto applyFrame=static_cast<juce::int64>(applyState["frame"]);
  const auto admitted=issue(h,h.A(),object({{"operation",juce::var("fullPreset")},{"action",juce::var("apply")},
   {"track",juce::var(0)},{"name",juce::var("Master (Glue)")}}));
  check(static_cast<bool>(admitted["ok"]),"live Glue transition admitted");
- const auto admittedRequest=static_cast<juce::int64>(admitted["requestId"]);
+ const auto admittedRequest=integerValue(admitted["requestId"]);
  const auto admittedGeneration=static_cast<juce::int64>(applyState["generation"]);
- bool ready=false;unsigned postBlocks=0;juce::var readyState;
- for(unsigned n=0;n<20000;++n){
+ bool ready=false;juce::var readyState;
+ for(unsigned n=0;n<20000&&!ready;++n){
   record();
-  if(!ready&&!h.A().fullPresetPending()){
+  if(!h.A().fullPresetPending()){
    const auto state=snapshot(h.A());
    const auto terminal=state["fullPresetTerminal"];
    ready=static_cast<bool>(terminal["present"])&&terminal["status"].toString()=="ready"
     &&static_cast<bool>(terminal["accepted"])&&static_cast<bool>(terminal["audioReady"]);
    if(ready)readyState=state;
   }
-  if(ready&&++postBlocks*h.block>0.25*fixture.rate)break;
  }
  check(ready,"live Glue transition reached its ready terminal");
- check(static_cast<juce::int64>(readyState["fullPresetTerminal"]["request"])==admittedRequest,
-  "live Glue terminal carries the admitted request id");
- check(static_cast<juce::int64>(readyState["fullPresetTerminal"]["generation"])==admittedGeneration,
-  "live Glue terminal carries the admitted generation");
- check(static_cast<int>(readyState["fullPresetTerminal"]["target"])==0,
-  "live Glue terminal carries the own target track");
- check(left.size()>preFrames+block,"live Glue transition captured post-apply samples");
+ // The handoff receipt is audio-owned. Its start is the application frame and its
+ // end is the exact sample where the 0.5 s pre-stage tap glide completes. The
+ // audio callback serial may be one callback after that frame, so never infer the
+ // glide endpoint from the terminal callback alone.
+ const juce::var readyComp=readyState["tracks"][0]["compressorTransitions"][0];
+ const auto readyReceiptStart=static_cast<juce::int64>(readyComp["startFrame"]);
+ const auto readyReceiptEnd=static_cast<juce::int64>(readyComp["endFrame"]);
+ const auto readyNominal=static_cast<juce::int64>(readyComp["nominalTotal"]);
+ // Exact ownership, not a permissive window: the audio owner stamps the receipt
+ // with the admitted request and the application sample, its nominal length is the
+ // established 0.5 s structural glide at this prepared rate, and the endpoint must
+ // be one real interval ahead. A missing/wrong receipt must fail the positive path.
+ const auto expectedNominal=static_cast<juce::int64>(.5*fixture.rate);
+ const bool receiptOwnsHandoff=handoff&&static_cast<int>(readyComp["direction"])==1
+  &&static_cast<juce::int64>(readyComp["request"])==admittedRequest
+  &&readyNominal==expectedNominal&&readyReceiptStart==applyFrame
+  &&readyReceiptEnd-readyReceiptStart==readyNominal;
+ const auto glideStart=receiptOwnsHandoff?readyReceiptStart:applyFrame;
+ const auto glideEnd=receiptOwnsHandoff?readyReceiptEnd:applyFrame+static_cast<juce::int64>(.5*fixture.rate);
+ const auto settleStart=glideEnd+static_cast<juce::int64>(.10*fixture.rate);
+ const auto settleEnd=glideEnd+static_cast<juce::int64>(.70*fixture.rate);
+ const auto captureTarget=glideEnd+static_cast<juce::int64>(.80*fixture.rate)+static_cast<juce::int64>(block);
+ unsigned postBlocks=0;
+ while(liveStartFrame+static_cast<juce::int64>(left.size())<captureTarget&&++postBlocks<200000)record();
+ result.glideStartFrame=glideStart;result.glideEndFrame=glideEnd;
+ result.settledStartFrame=settleStart;result.settledEndFrame=settleEnd;
+ const auto after=snapshot(h.A());
+ const juce::var track0=after["tracks"][0];
+ const juce::var compTransition=track0["compressorTransitions"][0];
+ result.receiptCompleted=static_cast<bool>(compTransition["completed"]);
+ result.receiptCancelled=static_cast<bool>(compTransition["cancelled"]);
+ const auto applyLocal=static_cast<std::size_t>(applyFrame-liveStartFrame);
+ double postGlideSum=0;std::size_t postGlideCount=0;
+ bool finite=true;
  for(std::size_t n=preFrames;n<left.size();++n){
+  if(!std::isfinite(left[n])||!std::isfinite(right[n]))finite=false;
+  const auto absoluteFrame=liveStartFrame+static_cast<juce::int64>(n);
   const double delta=std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1]));
   if(delta>result.postMaxDelta){result.postMaxDelta=delta;result.postIndex=n;}
+  if(absoluteFrame>=glideStart&&absoluteFrame<=glideEnd+1){
+   if(delta>result.glideMaxDelta){result.glideMaxDelta=delta;result.glideIndex=n;}
+  }
   if(n<preFrames+static_cast<std::size_t>(0.05*fixture.rate))
    result.preTailPeak=std::max(result.preTailPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+  if(absoluteFrame>=settleStart&&absoluteFrame<=settleEnd){
+   if(n>preFrames&&absoluteFrame>settleStart)
+    result.postGlideMaxDelta=std::max(result.postGlideMaxDelta,delta);
+   result.postGlidePeak=std::max(result.postGlidePeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+   postGlideSum+=double(left[n])*left[n]+double(right[n])*right[n];postGlideCount+=2;
+  }
  }
  for(std::size_t n=left.size()-static_cast<std::size_t>(0.2*fixture.rate);n<left.size();++n)
   result.settledPeak=std::max(result.settledPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
- result.postSeconds=static_cast<double>(result.postIndex-preFrames)/fixture.rate;
- const juce::var after=snapshot(h.A());
- const juce::var track0=after["tracks"][0];
- const juce::var compTransition=track0["compressorTransitions"][0];
- // Complete float evidence is written before any transition-bound assertion.
+ result.postGlideRms=postGlideCount?std::sqrt(postGlideSum/postGlideCount):0;
+ result.postSeconds=glideStart>=applyFrame?static_cast<double>(result.postIndex-applyLocal)/fixture.rate:0;
+ result.glideSeconds=result.glideIndex?static_cast<double>(result.glideIndex-applyLocal)/fixture.rate:0;
+ // Complete float evidence is written before any transition/receipt assertion.
  {
   const auto directory=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
-  const auto name="d2b81-native-glue-"+juce::String(tag)+"-"+juce::String(block)+"-"+juce::String(static_cast<int>(fixture.rate))+".f32";
+  const auto name="d2b81-native-glue-"+juce::String(tag)+"-"+juce::String(block)+"-"+juce::String(static_cast<int>(fixture.rate))+"-"+juce::Uuid().toString()+".f32";
   juce::FileOutputStream stream(directory.getChildFile(name));
-  if(stream.openedOk()){
-   for(std::size_t n=0;n<left.size();++n){stream.writeFloat(left[n]);stream.writeFloat(right[n]);}
-   stream.flush();
-  }
+  bool wrote=stream.openedOk();
+  if(wrote)for(std::size_t n=0;n<left.size();++n){wrote=stream.writeFloat(left[n])&&wrote;wrote=stream.writeFloat(right[n])&&wrote;}
+  if(wrote)stream.flush();
+  wrote=wrote&&!stream.getStatus().failed();
+  check(wrote,"complete live Glue float evidence was written: "+text(directory.getChildFile(name).getFullPathName()));
   auto* meta=new juce::DynamicObject();
   meta->setProperty("tag",tag);meta->setProperty("block",static_cast<int>(block));
   meta->setProperty("rate",fixture.rate);meta->setProperty("handoff",handoff);
-  meta->setProperty("quietInput","host 0.25/0.17 1 s stereo period");
+  meta->setProperty("quietInput","host-equivalent stereo period at fixture rate: left 440 Hz .25, right 610 Hz .17");
+  meta->setProperty("inputPeriodFrames",static_cast<juce::int64>(fixture.rate));
+  meta->setProperty("inputLeftHz",440.0);meta->setProperty("inputRightHz",610.0);
   meta->setProperty("frames",static_cast<juce::int64>(left.size()));
   meta->setProperty("preFrames",static_cast<juce::int64>(preFrames));
+  meta->setProperty("startFrame",liveStartFrame);
   meta->setProperty("applyFrame",applyFrame);
+  meta->setProperty("glideStartFrame",glideStart);
+  meta->setProperty("glideEndFrame",glideEnd);
+  meta->setProperty("settledStartFrame",settleStart);
+  meta->setProperty("settledEndFrame",settleEnd);
   meta->setProperty("preMaxDelta",result.preMaxDelta);
   meta->setProperty("postMaxDelta",result.postMaxDelta);
   meta->setProperty("postIndex",static_cast<juce::int64>(result.postIndex));
   meta->setProperty("postSeconds",result.postSeconds);
+  meta->setProperty("glideMaxDelta",result.glideMaxDelta);
+  meta->setProperty("glideIndex",static_cast<juce::int64>(result.glideIndex));
+  meta->setProperty("glideSeconds",result.glideSeconds);
+  meta->setProperty("postGlideMaxDelta",result.postGlideMaxDelta);
+  meta->setProperty("postGlidePeak",result.postGlidePeak);
+  meta->setProperty("postGlideRms",result.postGlideRms);
   meta->setProperty("preTailPeak",result.preTailPeak);
   meta->setProperty("settledPeak",result.settledPeak);
   meta->setProperty("chain",track0["signalChain"].toString());
@@ -1672,10 +1742,53 @@ GlueTransitionResult runGlueTransition(unsigned block,bool quiet,bool handoff,un
   receipt->setProperty("remaining",static_cast<int>(compTransition["remaining"]));
   receipt->setProperty("nominalTotal",static_cast<int>(compTransition["nominalTotal"]));
   receipt->setProperty("active",static_cast<bool>(compTransition["active"]));
+  receipt->setProperty("completed",static_cast<bool>(compTransition["completed"]));
+  receipt->setProperty("cancelled",static_cast<bool>(compTransition["cancelled"]));
+  receipt->setProperty("direction",static_cast<int>(compTransition["direction"]));
+  receipt->setProperty("request",static_cast<juce::int64>(compTransition["request"]));
   meta->setProperty("compressorReceipt",juce::var(receipt));
   meta->setProperty("encoding","interleaved stereo float32 little-endian");
-  directory.getChildFile(name+".json").replaceWithText(juce::JSON::toString(juce::var(meta)));
+  check(directory.getChildFile(name+".json").replaceWithText(juce::JSON::toString(juce::var(meta))),
+   "live Glue metadata was written");
  }
+ // PCM/JSON above are complete, so a terminal/receipt/continuity failure still
+ // leaves the exact evidence behind for diagnosis.
+ check(liveStartFrame+static_cast<juce::int64>(left.size())>=captureTarget,
+  "live Glue transition captured through the receipt endpoint and settled output");
+ check(applyLocal<=left.size(),"live Glue apply frame is inside the captured output");
+ check(left.size()>preFrames+block,"live Glue transition captured post-apply samples");
+ check(static_cast<juce::int64>(readyState["fullPresetTerminal"]["request"])==admittedRequest,
+  "live Glue terminal carries the admitted request id");
+ check(static_cast<juce::int64>(readyState["fullPresetTerminal"]["generation"])==admittedGeneration,
+  "live Glue terminal carries the admitted generation");
+ check(static_cast<int>(readyState["fullPresetTerminal"]["target"])==0,
+  "live Glue terminal carries the own target track");
+ check(finite,"live Glue transition output is finite");
+ if(handoff)
+  check(receiptOwnsHandoff,"live Glue transition published its own complete compressor handoff receipt: "
+   +text(juce::JSON::toString(readyComp)));
+ if(receiptOwnsHandoff){
+  check(!result.receiptCancelled,"live Glue handoff receipt was not cancelled");
+  check(result.receiptCompleted,"live Glue handoff receipt completed");
+  check(static_cast<int>(compTransition["remaining"])==0,"live Glue handoff receipt reports zero remaining frames");
+  check(!static_cast<bool>(compTransition["active"]),"live Glue handoff receipt is inactive at completion");
+  check(static_cast<juce::int64>(compTransition["endFrame"])==readyReceiptEnd,
+   "live Glue handoff receipt endpoint is stable at completion");
+  check(static_cast<juce::int64>(compTransition["request"])==admittedRequest,
+   "live Glue handoff receipt carries the admitted member request");
+ }
+ // The single full-preset transaction must reach every member with the SAME
+ // admitted request. A stale/doubled/scalar member edit would break this identity
+ // even when the audible glide happened to look continuous.
+ check(static_cast<juce::int64>(track0["eqRequest"])==admittedRequest,
+  "live Glue EQ member carries the admitted request");
+ check(static_cast<juce::int64>(track0["compressorRequest"])==admittedRequest,
+  "live Glue compressor member carries the admitted request");
+ check(static_cast<juce::int64>(track0["driveRequest"])==admittedRequest,
+  "live Glue drive member carries the admitted request");
+ check(static_cast<juce::int64>(track0["chainRequest"])==admittedRequest,
+  "live Glue chain member carries the admitted request");
+ check(track0["signalChain"].toString()=="QCG","live Glue adopted the exact QCG chain");
  std::cout<<"AUDIT Glue members tag="<<tag<<" block="<<block<<" rate="<<fixture.rate
   <<" terminalRequest="<<static_cast<juce::int64>(readyState["fullPresetTerminal"]["request"])
   <<" terminalTarget="<<static_cast<int>(readyState["fullPresetTerminal"]["target"])
@@ -1686,10 +1799,17 @@ GlueTransitionResult runGlueTransition(unsigned block,bool quiet,bool handoff,un
   <<" compTransEnd="<<static_cast<juce::int64>(compTransition["endFrame"])
   <<" compTransRemaining="<<static_cast<int>(compTransition["remaining"])
   <<" compTransNominal="<<static_cast<int>(compTransition["nominalTotal"])
-  <<" compTransActive="<<static_cast<bool>(compTransition["active"])<<'\n';
+  <<" compTransActive="<<static_cast<bool>(compTransition["active"])
+  <<" compTransCompleted="<<static_cast<bool>(compTransition["completed"])
+  <<" compTransCancelled="<<static_cast<bool>(compTransition["cancelled"])<<'\n';
  std::cout<<"AUDIT Glue transition tag="<<tag<<" block="<<block<<" rate="<<fixture.rate
   <<" frames="<<left.size()<<" preFrames="<<preFrames
+  <<" glideStart="<<glideStart<<" glideEnd="<<glideEnd<<" settledStart="<<settleStart<<" settledEnd="<<settleEnd
   <<" preMaxDelta="<<result.preMaxDelta<<" postMaxDelta="<<result.postMaxDelta
+  <<" glideMaxDelta="<<result.glideMaxDelta<<" glideIndex="<<result.glideIndex
+  <<" glideSeconds="<<result.glideSeconds
+  <<" postGlideMaxDelta="<<result.postGlideMaxDelta<<" postGlidePeak="<<result.postGlidePeak
+  <<" postGlideRms="<<result.postGlideRms
   <<" postIndex="<<result.postIndex<<" postSeconds="<<result.postSeconds
   <<" preTailPeak="<<result.preTailPeak<<" settledPeak="<<result.settledPeak<<'\n';
  if(requireLiveBound){
@@ -1697,9 +1817,389 @@ GlueTransitionResult runGlueTransition(unsigned block,bool quiet,bool handoff,un
    +std::to_string(result.postMaxDelta));
   check(result.postMaxDelta<=std::max(0.05,result.preMaxDelta*8),
    "quiet connected Rock->Glue transition respects the live relative continuity bound");
+  check(result.glideMaxDelta<=0.25,"quiet connected Rock->Glue full-glide maximum respects the 0.25 absolute bound: "
+   +std::to_string(result.glideMaxDelta));
+  check(result.glideMaxDelta<=std::max(0.05,result.preMaxDelta*8),
+   "quiet connected Rock->Glue full-glide maximum respects the live relative bound");
+  check(result.postGlideMaxDelta<=0.25,"post-glide settled output respects the 0.25 absolute bound: "
+   +std::to_string(result.postGlideMaxDelta));
+  check(result.postGlideMaxDelta<=std::max(0.05,result.preMaxDelta*8),
+   "post-glide settled output respects the live relative bound");
+  check(result.postGlidePeak>=0.02,"post-glide settled output remains a nonzero program");
  }
  connectedQuietInput=false;
  return result;
+}
+// D2b8.2: rapid production full-preset overrides DURING the new 0.5 s pre-C
+// compressor handoff. Each step is an ordinary admitted fullPreset request after
+// the preceding ready terminal, so these are overrides of the in-flight glide, not
+// a second pending transaction (which the owner correctly refuses as busy).
+struct RapidHandoffResult {
+ double preMaxDelta=0,maxDelta=0,finalDryMax=0,finalPeak=0;
+ std::size_t maxIndex=0;
+ bool finite=true;
+};
+void glueRapidCheck(unsigned block){
+ Harness h(block);h.prepare();configure(h);
+ h.A().setCompressorHandoffForTest(true);
+ connectedQuietInput=true;
+ capture(h,0,fixture.delayedCapFrames);
+ const auto capturedState=snapshot(h.A());
+ const auto clipLength=static_cast<juce::int64>(capturedState["tracks"][0]["length"]);
+ check(clipLength>0,"rapid handoff fixture has a committed source");
+ // Exact dry oracle from the SAME production dry playback path, not a
+ // reimplementation of the fixture: play one full loop with every effect
+ // bypassed and index it by source phase. The final Clean output must match this
+ // reference at the same phase, proving source ownership/phase was not reset.
+ std::vector<float> dryLeft(static_cast<std::size_t>(clipLength)),dryRight(static_cast<std::size_t>(clipLength));
+ issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(0)}}));
+ for(juce::int64 phase=0;phase<clipLength;phase+=static_cast<juce::int64>(h.block)){
+  h.pump(false);
+  for(unsigned i=0;i<h.block&&phase+static_cast<juce::int64>(i)<clipLength;++i){
+   const auto index=static_cast<std::size_t>(phase+static_cast<juce::int64>(i));
+   dryLeft[index]=h.a.audio.getSample(0,static_cast<int>(i));
+   dryRight[index]=h.a.audio.getSample(1,static_cast<int>(i));
+  }
+ }
+ issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("stop")},{"track",juce::var(0)}}));
+ for(unsigned n=0;n<2000;++n){h.pump(false);if(snapshot(h.A())["tracks"][0]["state"].toString()=="stopped")break;}
+ applyPreset(h,0,"Style: Rock");
+ issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(0)}}));
+ for(unsigned n=0;n<8;++n)h.pump(false);
+ std::vector<float> left,right;
+ auto record=[&](){
+  h.pump(false);
+  for(unsigned i=0;i<h.block;++i){left.push_back(h.a.audio.getSample(0,static_cast<int>(i)));right.push_back(h.a.audio.getSample(1,static_cast<int>(i)));}
+ };
+ const auto startState=snapshot(h.A());
+ const auto startFrame=static_cast<juce::int64>(startState["frame"]);
+ const auto startPosition=static_cast<juce::int64>(startState["tracks"][0]["position"]);
+ const auto sourceWaveform=static_cast<juce::int64>(startState["tracks"][0]["waveformId"]);
+ const auto sourceUndo=static_cast<int>(startState["tracks"][0]["undoCount"]);
+ const auto witnessBefore=startState["tracks"][1];
+ check(sourceWaveform>0,"rapid handoff fixture keeps its committed waveform identity");
+ for(unsigned n=0;n<20;++n)record();
+ const std::size_t preFrames=left.size();
+ RapidHandoffResult result;
+ for(std::size_t n=1;n<preFrames;++n)
+  result.preMaxDelta=std::max(result.preMaxDelta,std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1])));
+ struct Step {const char* name;double delaySeconds;};
+ // Different points of the half-second handoff, including immediately after the
+ // ready terminal and just before completion. The final Clean disables C without
+ // removing it from the chain, so its terminal must cancel the in-flight receipt.
+ const Step steps[]={{"Master (Glue)",0.0},{"Style: Rock",0.12},{"Master (Glue)",0.30},
+  {"Style: Rock",0.46},{"Init / Clean",0.0}};
+ std::int64_t previousRequest=0;bool previousHadCompressor=false;
+ for(const auto& step:steps){
+  // The audio owner publishes the ready terminal before every message-side
+  // storage/restore owner has necessarily cleared. Wait the normal bounded
+  // readiness interval, recording every callback so an override during the glide
+  // is still captured; the *full preset pending* busy window remains prohibited.
+  juce::var admitted;unsigned waitBlocks=0;
+  for(;waitBlocks<4000;++waitBlocks){
+   auto command=object({{"operation",juce::var("fullPreset")},{"action",juce::var("apply")},
+    {"track",juce::var(0)},{"name",juce::var(step.name)}});
+   auto* o=command.getDynamicObject();
+   o->setProperty("generation",generation(h.A()));
+   o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+   admitted=h.A().request({command});
+   if(static_cast<bool>(admitted["ok"]))break;
+   check(admitted["error"].toString()=="Full preset unavailable or busy",
+    "rapid handoff refusal is the documented bounded busy state: "+text(admitted["error"].toString()));
+   record();
+  }
+  check(static_cast<bool>(admitted["ok"]),"rapid handoff admission "+std::string(step.name));
+  const auto request=integerValue(admitted["requestId"]);
+  bool ready=false;juce::var readyState;
+  for(unsigned n=0;n<20000&&!ready;++n){
+   record();
+   if(!h.A().fullPresetPending()){
+    const auto state=snapshot(h.A());
+    const auto terminal=state["fullPresetTerminal"];
+    if(static_cast<bool>(terminal["present"])&&integerValue(terminal["request"])==request){
+     ready=terminal["status"].toString()=="ready"&&static_cast<bool>(terminal["accepted"])
+      &&static_cast<bool>(terminal["audioReady"]);
+     check(ready,"rapid handoff terminal "+std::string(step.name)+": "+text(juce::JSON::toString(terminal)));
+     readyState=state;
+    }
+   }
+  }
+  check(ready,"rapid handoff reached its ready terminal");
+  const auto track=readyState["tracks"][0];
+  check(static_cast<int>(readyState["fullPresetTerminal"]["target"])==0,
+   "rapid handoff terminal keeps its own target");
+  check(static_cast<juce::int64>(readyState["fullPresetTerminal"]["generation"])
+   ==static_cast<juce::int64>(startState["generation"]),"rapid handoff terminal keeps the admitted generation");
+  check(static_cast<juce::int64>(track["eqRequest"])==request
+   &&static_cast<juce::int64>(track["compressorRequest"])==request
+   &&static_cast<juce::int64>(track["driveRequest"])==request
+   &&static_cast<juce::int64>(track["chainRequest"])==request,
+   "rapid handoff members carry the exact admitted request");
+  const auto current=track["compressorTransitions"][0];
+  const auto previous=track["compressorTransitions"][1];
+  std::cerr<<"AUDIT rapid step "<<step.name<<" req="<<request
+   <<" compEnabled="<<static_cast<bool>(track["compressor"]["enabled"])
+   <<" chain="<<track["signalChain"].toString()
+   <<" currentRequest="<<static_cast<juce::int64>(current["request"])
+   <<" start="<<static_cast<juce::int64>(current["startFrame"])
+   <<" remaining="<<static_cast<int>(current["remaining"])
+   <<" nominal="<<static_cast<int>(current["nominalTotal"])
+   <<" direction="<<static_cast<int>(current["direction"])
+   <<" active="<<static_cast<bool>(current["active"])
+   <<" completed="<<static_cast<bool>(current["completed"])
+   <<" cancelled="<<static_cast<bool>(current["cancelled"])
+   <<" previousRequest="<<static_cast<juce::int64>(previous["request"])
+   <<" previousCancelled="<<static_cast<bool>(previous["cancelled"])<<'\n';
+  check(!static_cast<bool>(previous["active"]),"rapid handoff never leaves a stale active receipt");
+  const bool compressorRemains=std::string(step.name)!="Init / Clean";
+  if(compressorRemains){
+   check(static_cast<int>(current["direction"])==1&&static_cast<juce::int64>(current["request"])==request,
+    "rapid handoff owns a fresh insertion receipt");
+   check(static_cast<int>(current["nominalTotal"])==static_cast<int>(.5*fixture.rate),
+    "rapid handoff receipt keeps the established 0.5 s structural length");
+   check(static_cast<bool>(current["active"])&&static_cast<int>(current["remaining"])>0
+    &&static_cast<int>(current["remaining"])<=static_cast<int>(current["nominalTotal"]),
+    "rapid handoff receipt is genuinely in flight after its ready terminal");
+   check(!static_cast<bool>(current["cancelled"]),"the current rapid receipt is not cancelled");
+   // When the preceding glide was still in flight, the audio owner closes it at
+   // the exact new start sample instead of losing or reviving it.
+   if(previousHadCompressor&&static_cast<int>(previous["direction"])!=0){
+    check(static_cast<bool>(previous["cancelled"])&&static_cast<int>(previous["remaining"])==0,
+     "rapid handoff closes the superseded receipt at the new handoff");
+    check(static_cast<juce::int64>(previous["endFrame"])==static_cast<juce::int64>(current["startFrame"]),
+     "rapid handoff previous endpoint equals the new start sample");
+   }
+   check(static_cast<juce::int64>(current["startFrame"])>=startFrame,
+    "rapid handoff receipt uses the audio sample clock");
+  }else{
+   // Clean keeps C in the chain but disables it, so it does not stamp a new
+   // insertion. Depending on admission latency the previous handoff may be
+   // cancelled in flight or may already have completed; either way it must be
+   // closed with no active/stale receipt.
+   check(!static_cast<bool>(current["active"])&&static_cast<int>(current["remaining"])==0,
+    "Clean terminal leaves no active compressor receipt: "+text(juce::JSON::toString(current)));
+   check(!static_cast<bool>(track["compressor"]["enabled"]),
+    "Clean terminal leaves the compressor disabled");
+  }
+  const unsigned delaySamples=static_cast<unsigned>(std::llround(step.delaySeconds*fixture.rate));
+  for(unsigned done=0;done<delaySamples;done+=h.block)record();
+  previousRequest=request;previousHadCompressor=compressorRemains;
+ }
+ // Let the final Clean output settle fully (compressor disable, EQ bypass and the
+ // bounded removed-drive masks) before the exact dry comparison.
+ for(unsigned done=0;done<static_cast<unsigned>(1.5*fixture.rate);done+=h.block)record();
+ const auto after=snapshot(h.A());
+ const auto track=after["tracks"][0];
+ std::cerr<<"AUDIT rapid phase start="<<startPosition<<" end="<<static_cast<juce::int64>(track["position"])
+  <<" expectedEnd="<<((startPosition+static_cast<std::int64_t>(left.size()))%clipLength)
+  <<" frames="<<left.size()<<" rate="<<static_cast<double>(track["effectiveRate"])
+  <<" playbackRate="<<static_cast<double>(track["playbackRate"])<<'\n';
+ check(!h.A().fullPresetPending(),"rapid handoff leaves no pending preset owner");
+ check(static_cast<int>(after["fullPresetTerminal"]["target"])==0
+  &&after["fullPresetTerminal"]["status"].toString()=="ready"
+  &&static_cast<bool>(after["fullPresetTerminal"]["audioReady"]),
+  "rapid handoff retains the final ready terminal identity");
+ check(static_cast<juce::int64>(track["length"])==clipLength
+  &&static_cast<juce::int64>(track["waveformId"])==sourceWaveform
+  &&static_cast<int>(track["undoCount"])==sourceUndo,
+  "rapid handoff preserves source identity, length and Undo");
+ check(track["state"].toString()=="playing","rapid handoff keeps playing");
+ check(track["signalChain"].toString()=="QCATFODBVKZG","rapid handoff ends on the Clean chain");
+ check(!static_cast<bool>(track["compressor"]["enabled"]),"rapid handoff ends with C disabled");
+ if(const auto* transitions=track["compressorTransitions"].getArray())
+  for(const auto& transition:*transitions)
+   check(!static_cast<bool>(transition["active"]),"rapid handoff leaves no revived compressor transition");
+ const auto witness=after["tracks"][1];
+ check(static_cast<juce::int64>(witness["length"])==static_cast<juce::int64>(witnessBefore["length"])
+  &&static_cast<juce::int64>(witness["waveformId"])==static_cast<juce::int64>(witnessBefore["waveformId"])
+  &&witness["signalChain"].toString()==witnessBefore["signalChain"].toString()
+  &&static_cast<juce::int64>(witness["eqRequest"])==static_cast<juce::int64>(witnessBefore["eqRequest"])
+  &&static_cast<juce::int64>(witness["driveRequest"])==static_cast<juce::int64>(witnessBefore["driveRequest"]),
+  "rapid handoff preserves the non-target track");
+ // Undo/Redo are audio-history operations, not preset FX commits. They must not
+ // resurrect a preset receipt or strand the handoff when there is no history.
+ const auto beforeUndo=snapshot(h.A());
+ const auto undo=issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("undo")},{"track",juce::var(0)}}));
+ const auto redo=issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("redo")},{"track",juce::var(0)}}));
+ for(unsigned n=0;n<8;++n)h.pump(false);
+ const auto afterUndo=snapshot(h.A());
+ check(static_cast<bool>(undo["ok"])&&static_cast<bool>(redo["ok"]),"Undo/Redo remain bounded admitted requests");
+ check(!static_cast<bool>(afterUndo["fullPresetPending"]),"Undo/Redo leaves no pending preset owner");
+ check(static_cast<juce::int64>(beforeUndo["fullPresetTerminal"]["request"])
+  ==static_cast<juce::int64>(afterUndo["fullPresetTerminal"]["request"]),
+  "Undo/Redo does not rewrite the accepted terminal identity");
+ check(static_cast<juce::int64>(beforeUndo["tracks"][0]["length"])==static_cast<juce::int64>(afterUndo["tracks"][0]["length"])
+  &&beforeUndo["tracks"][0]["signalChain"].toString()==afterUndo["tracks"][0]["signalChain"].toString()
+  &&static_cast<juce::int64>(beforeUndo["tracks"][0]["waveformId"])==static_cast<juce::int64>(afterUndo["tracks"][0]["waveformId"])
+  &&static_cast<juce::int64>(beforeUndo["tracks"][0]["eqRequest"])==static_cast<juce::int64>(afterUndo["tracks"][0]["eqRequest"])
+  &&static_cast<juce::int64>(beforeUndo["tracks"][0]["compressorRequest"])==static_cast<juce::int64>(afterUndo["tracks"][0]["compressorRequest"]),
+  "rapid handoff Undo/Redo does not disturb source or preset ownership");
+ if(const auto* transitions=afterUndo["tracks"][0]["compressorTransitions"].getArray())
+  for(const auto& transition:*transitions)
+   check(!static_cast<bool>(transition["active"]),"Undo/Redo does not revive the handoff receipt");
+ // Analyse the whole override span for every stereo adjacent sample.
+ for(std::size_t n=preFrames;n<left.size();++n){
+  if(!std::isfinite(left[n])||!std::isfinite(right[n]))result.finite=false;
+  const double delta=std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1]));
+  if(delta>result.maxDelta){result.maxDelta=delta;result.maxIndex=n;}
+ }
+ const std::size_t finalStart=left.size()>static_cast<std::size_t>(.2*fixture.rate)
+  ?left.size()-static_cast<std::size_t>(.2*fixture.rate):0;
+
+ for(std::size_t n=finalStart;n<left.size();++n){
+  const auto phase=static_cast<std::size_t>((startPosition+static_cast<std::int64_t>(n))%clipLength);
+  result.finalDryMax=std::max(result.finalDryMax,std::max(std::abs(double(left[n])-dryLeft[phase]),
+   std::abs(double(right[n])-dryRight[phase])));
+  result.finalPeak=std::max(result.finalPeak,std::max(std::abs(double(left[n])),std::abs(double(right[n]))));
+ }
+ {
+  const auto directory=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+  const auto name="d2b82-native-rapid-glue-"+juce::String(block)+"-"+juce::String(static_cast<int>(fixture.rate))+"-"+juce::Uuid().toString()+".f32";
+  juce::FileOutputStream stream(directory.getChildFile(name));
+  bool wrote=stream.openedOk();
+  if(wrote)for(std::size_t n=0;n<left.size();++n){wrote=stream.writeFloat(left[n])&&wrote;wrote=stream.writeFloat(right[n])&&wrote;}
+  if(wrote)stream.flush();wrote=wrote&&!stream.getStatus().failed();
+  check(wrote,"rapid handoff complete float evidence was written: "+text(directory.getChildFile(name).getFullPathName()));
+  auto* meta=new juce::DynamicObject();
+  meta->setProperty("tag","rapid-pre-C-overrides");meta->setProperty("block",static_cast<int>(block));
+  meta->setProperty("rate",fixture.rate);meta->setProperty("frames",static_cast<juce::int64>(left.size()));
+  meta->setProperty("startFrame",startFrame);meta->setProperty("startPosition",startPosition);
+  meta->setProperty("clipLength",clipLength);meta->setProperty("preFrames",static_cast<juce::int64>(preFrames));
+  meta->setProperty("preMaxDelta",result.preMaxDelta);meta->setProperty("maxDelta",result.maxDelta);
+  meta->setProperty("maxIndex",static_cast<juce::int64>(result.maxIndex));
+  meta->setProperty("finalDryMax",result.finalDryMax);meta->setProperty("finalPeak",result.finalPeak);
+  meta->setProperty("quietInput","host-equivalent stereo period at fixture rate: left 440 Hz .25, right 610 Hz .17");
+  meta->setProperty("inputPeriodFrames",static_cast<juce::int64>(fixture.rate));
+  meta->setProperty("steps","Glue, Rock, Glue, Rock, Clean at 0/.12/.30/.46/0 s after each ready");
+  meta->setProperty("encoding","interleaved stereo float32 little-endian");
+  check(directory.getChildFile(name+".json").replaceWithText(juce::JSON::toString(juce::var(meta))),
+   "rapid handoff metadata was written");
+ }
+ const double relativeLimit=std::max(0.05,result.preMaxDelta*8);
+ std::cout<<"AUDIT rapid pre-C handoff block="<<block<<" rate="<<fixture.rate
+  <<" frames="<<left.size()<<" preMaxDelta="<<result.preMaxDelta<<" maxDelta="<<result.maxDelta
+  <<" maxIndex="<<result.maxIndex<<" relativeLimit="<<relativeLimit
+  <<" finalDryMax="<<result.finalDryMax<<" finalPeak="<<result.finalPeak<<'\n';
+ check(result.finite,"rapid pre-C handoff output is finite");
+ check(result.maxDelta<=0.25,"rapid pre-C handoff respects the 0.25 absolute continuity bound: "
+  +std::to_string(result.maxDelta));
+ check(result.maxDelta<=relativeLimit,"rapid pre-C handoff respects the relative continuity bound");
+ check(result.finalDryMax<=1e-6,"rapid pre-C handoff returns exact dry after Clean: "
+  +std::to_string(result.finalDryMax));
+ check(result.finalPeak>=0.02,"rapid pre-C handoff final program is nonzero");
+ connectedQuietInput=false;
+ std::cout<<"PASS rapid pre-C handoff block="<<block<<" rate="<<fixture.rate
+  <<": five overrides including near completion, final dry "<<result.finalDryMax
+  <<", worst adjacent step "<<result.maxDelta<<'\n';
+}
+// D2b8.2 review lead: a shared (non-preset) native chain edit that removes TWO
+// pre-C drives must keep their original prefix order, reuse an in-flight filter on
+// reinsertion, and drop the bounded dry retention without a step.
+void sharedChainHandoffCheck(unsigned block){
+ Harness h(block);h.prepare();configure(h);
+ h.A().setCompressorHandoffForTest(true);
+ connectedQuietInput=true;
+ capture(h,0,fixture.delayedCapFrames);
+ applyPreset(h,0,"Style: Rock");
+ issue(h,h.A(),object({{"operation",juce::var("loop")},{"action",juce::var("play")},{"track",juce::var(0)}}));
+ for(unsigned n=0;n<8;++n)h.pump(false);
+ std::vector<float> left,right;
+ auto record=[&](){
+  h.pump(false);
+  for(unsigned i=0;i<h.block;++i){left.push_back(h.a.audio.getSample(0,static_cast<int>(i)));right.push_back(h.a.audio.getSample(1,static_cast<int>(i)));}
+ };
+ auto awaitChain=[&](const char* order){
+  for(unsigned n=0;n<4000;++n){
+   record();
+   if(snapshot(h.A())["tracks"][0]["signalChain"].toString()==juce::String(order))return true;
+  }
+  return false;
+ };
+ auto setChain=[&](const char* order){
+  const auto reply=issue(h,h.A(),object({{"operation",juce::var("signalChain")},{"action",juce::var("set")},
+   {"track",juce::var(0)},{"order",juce::var(order)}}));
+  check(static_cast<bool>(reply["ok"]),"shared chain edit admitted "+std::string(order));
+  check(awaitChain(order),"shared chain edit becomes audio-owned "+std::string(order));
+ };
+ // Isolate the two pre-C drives while keeping Q before C in both chains, so the
+ // only moving pre-C stages are the drives under review.
+ setChain("QCA");
+ for(unsigned n=0;n<8;++n)record();
+ std::cerr<<"AUDIT shared-chain after QCA frames="<<left.size()<<'\n';
+ const auto startState=snapshot(h.A());
+ const auto startFrame=static_cast<juce::int64>(startState["frame"]);
+ const auto startPosition=static_cast<juce::int64>(startState["tracks"][0]["position"]);
+ const auto clipLength=static_cast<juce::int64>(startState["tracks"][0]["length"]);
+ for(const char* effect:{"distortion","fuzz"}){
+  const auto reply=issue(h,h.A(),object({{"operation",juce::var("drive")},{"action",juce::var("enable")},
+   {"effect",juce::var(effect)},{"enabled",juce::var(true)},{"track",juce::var(0)}}));
+  check(static_cast<bool>(reply["ok"]),"shared chain drive enabled "+std::string(effect));
+ }
+ setChain("QFTVCA");
+ for(unsigned n=0;n<static_cast<unsigned>(.10*fixture.rate);n+=h.block)record();
+ std::cerr<<"AUDIT shared-chain after QFTVCA frames="<<left.size()<<'\n';
+ const std::size_t preFrames=left.size();
+ double preMaxDelta=0;
+ for(std::size_t n=1;n<preFrames;++n)
+  preMaxDelta=std::max(preMaxDelta,std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1])));
+ // Original prefix order is F then T; the bounded handoff must preserve it rather
+ // than replaying the built-in T/O/F order.
+ setChain("QCA");
+ for(unsigned n=0;n<static_cast<unsigned>(.05*fixture.rate);n+=h.block)record();
+ std::cerr<<"AUDIT shared-chain after remove frames="<<left.size()<<'\n';
+ setChain("QFTVCA");
+ for(unsigned n=0;n<static_cast<unsigned>(.70*fixture.rate);n+=h.block)record();
+ std::cerr<<"AUDIT shared-chain after reinsert frames="<<left.size()<<'\n';
+ double maxDelta=0;std::size_t maxIndex=0;bool finite=true;
+ for(std::size_t n=preFrames;n<left.size();++n){
+  if(!std::isfinite(left[n])||!std::isfinite(right[n]))finite=false;
+  const double delta=std::max(std::abs(double(left[n])-left[n-1]),std::abs(double(right[n])-right[n-1]));
+  if(delta>maxDelta){maxDelta=delta;maxIndex=n;}
+ }
+ const auto after=snapshot(h.A());
+ const auto track=after["tracks"][0];
+ const auto relativeLimit=std::max(0.05,preMaxDelta*8);
+ {
+  const auto directory=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+  const auto name="d2b82-native-shared-chain-"+juce::String(block)+"-"+juce::String(static_cast<int>(fixture.rate))+"-"+juce::Uuid().toString()+".f32";
+  juce::FileOutputStream stream(directory.getChildFile(name));
+  bool wrote=stream.openedOk();
+  if(wrote)for(std::size_t n=0;n<left.size();++n){wrote=stream.writeFloat(left[n])&&wrote;wrote=stream.writeFloat(right[n])&&wrote;}
+  if(wrote)stream.flush();wrote=wrote&&!stream.getStatus().failed();
+  check(wrote,"shared chain handoff complete float evidence was written: "+text(directory.getChildFile(name).getFullPathName()));
+  auto* meta=new juce::DynamicObject();
+  meta->setProperty("tag","shared-chain-FT-order-reinsert");meta->setProperty("block",static_cast<int>(block));
+  meta->setProperty("rate",fixture.rate);meta->setProperty("frames",static_cast<juce::int64>(left.size()));
+  meta->setProperty("startFrame",startFrame);meta->setProperty("startPosition",startPosition);
+  meta->setProperty("clipLength",clipLength);meta->setProperty("preFrames",static_cast<juce::int64>(preFrames));
+  meta->setProperty("preMaxDelta",preMaxDelta);meta->setProperty("maxDelta",maxDelta);
+  meta->setProperty("maxIndex",static_cast<juce::int64>(maxIndex));
+  meta->setProperty("chain",track["signalChain"].toString());
+  meta->setProperty("inputPeriodFrames",static_cast<juce::int64>(fixture.rate));
+  meta->setProperty("encoding","interleaved stereo float32 little-endian");
+  check(directory.getChildFile(name+".json").replaceWithText(juce::JSON::toString(juce::var(meta))),
+   "shared chain handoff metadata was written");
+ }
+ std::cout<<"AUDIT shared-chain handoff block="<<block<<" rate="<<fixture.rate
+  <<" frames="<<left.size()<<" preMaxDelta="<<preMaxDelta<<" maxDelta="<<maxDelta
+  <<" maxIndex="<<maxIndex<<" relativeLimit="<<relativeLimit<<'\n';
+ check(finite,"shared-chain handoff output is finite");
+ check(track["signalChain"].toString()=="QFTVCA","shared-chain handoff ends on the reinserted chain");
+ check(static_cast<juce::int64>(track["chainRequest"])>0&&static_cast<juce::int64>(track["driveRequest"])>0,
+  "shared-chain handoff keeps coherent member requests");
+ if(const auto* transitions=track["compressorTransitions"].getArray())
+  for(const auto& transition:*transitions)
+   check(!static_cast<bool>(transition["active"]),"shared-chain handoff leaves no active compressor transition");
+ // This deliberately driven F/T chain has legitimate ~0.5 adjacent slopes of its
+ // own. The live 0.25 absolute bound is calibrated for the quiet clean/Glue
+ // source, not a high-drive waveform; use the same relative continuity predicate
+ // against the unchanged pre-window slope and retain the absolute value as
+ // diagnostic evidence. A one-sample click would still exceed the 8x ratio.
+ check(maxDelta<=relativeLimit,"shared-chain multi-drive removal/reinsertion respects the relative continuity bound: "
+  +std::to_string(maxDelta));
+ connectedQuietInput=false;
+ std::cout<<"PASS shared-chain F/T order and reinsertion block="<<block<<" rate="<<fixture.rate
+  <<": worst adjacent step "<<maxDelta<<" within "<<relativeLimit<<'\n';
 }
 void glueTransitionCheck(unsigned block){
  auto result=runGlueTransition(block,false,true,150,"broadband",false);
@@ -1769,6 +2269,8 @@ int main(int argc,char** argv){
  if(only=="glue-transition"){glueTransitionCheck(block);return 0;}
  if(only=="glue-transition-quiet"){glueTransitionQuietCheck(block);return 0;}
  if(only=="glue-transition-quiet-before"){glueTransitionQuietBeforeCheck(block);return 0;}
+ if(only=="glue-rapid"){glueRapidCheck(block);return 0;}
+ if(only=="glue-shared-chain"){sharedChainHandoffCheck(block);return 0;}
  if(only=="audit-nonfinite"){auditFiniteComparator();return 0;}
  if(only=="audit-delay"){
   const auto dub=recipeIndexByName("Style: Dub");check(dub>=0,"Dub recipe exists");
@@ -1816,7 +2318,11 @@ int main(int argc,char** argv){
    directCase(block,static_cast<unsigned>(pulse),0,false,true,false,true);
    accountingCheck(block);
    coverageCheck();
-   if(fixture.rate>=44100)glueTransitionQuietCheck(block);
+   if(fixture.rate>=44100){
+    glueTransitionQuietCheck(block);
+    glueRapidCheck(block);
+    sharedChainHandoffCheck(block);
+   }
   }
   std::cout<<"PASS direct factory adoption: "<<executed<<" recipe-target cases at "<<block
    <<" samples, requested/executed rate="<<fixture.rate<<" Hz ("

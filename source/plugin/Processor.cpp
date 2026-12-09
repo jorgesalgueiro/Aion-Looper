@@ -707,6 +707,14 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             object->setProperty("effectiveRate",t.effectiveRate);object->setProperty("dynamicRecorded",t.dynamicRecorded);
             object->setProperty("stopTailLeft",t.stopTailLeft);object->setProperty("stopTailRight",t.stopTailRight);
             object->setProperty("stopTailRemaining",static_cast<int>(t.stopTailRemaining));
+            // Audio-owned member request identities. A full-preset transaction
+            // commits its EQ/compressor/drive/chain members together; publishing
+            // these transient requests lets acceptance correlate each member edit
+            // with the exact admitted full-preset request and receipt frame.
+            object->setProperty("eqRequest",static_cast<juce::int64>(t.eqRequest));
+            object->setProperty("compressorRequest",static_cast<juce::int64>(t.compressorRequest));
+            object->setProperty("driveRequest",static_cast<juce::int64>(t.driveRequest));
+            object->setProperty("chainRequest",static_cast<juce::int64>(t.chainRequest));
             // Audio-owned live C insertion/removal receipts for exact GUI/CLI
             // transition capture correlation. [0] is current/last, [1] the one it
             // interrupted/replaced; transient evidence, never session state.

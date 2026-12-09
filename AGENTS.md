@@ -1,3 +1,21 @@
+# Owner testing cadence - 8 December 2026
+
+Keep assignments small and validation proportional to the actual change. During
+fixes, run the reproducer and directly affected tests. Before accepting/pushing a
+task, run focused regressions protecting affected audio, timing, state and
+real-time ownership contracts. Reuse valid passing evidence from unchanged code;
+name its source checkpoint and scope. Rerun only when changed dependencies, a new
+finding, a failure or unresolved risk invalidates that evidence. Do not have both
+agents routinely repeat the same passing suites.
+
+Reserve broad Windows/Linux matrices and full suites for relevant integration or
+release gates, rather than every small task. Affected platform/block-size checks
+still apply where needed; failed acceptance remains under repair. Preserve failed
+evidence and report unrun/listening/device checks honestly. Do not loosen bounds
+or remove regressions merely to shorten validation. This cadence supersedes
+historical blanket demands to repeat unchanged suites on each task. Do not impose
+an arbitrary time cutoff on a check that is actually necessary.
+
 # Owner sound-quality priority - 5 December 2026
 
 Prioritize musical sound quality over sample-for-sample fidelity to Ascii-Looper
@@ -25,6 +43,24 @@ command/receipt identity, timing and ownership/safety contracts. Preserve failed
 comparison evidence; do not erase it, raise tolerances to claim it passed, or
 relabel untested behavior. Explicitly document any replacement quality/correctness
 acceptance and retain historical sample comparisons as diagnostics where useful.
+
+# Code retrieval with xerj (token budget) - 8 December 2026
+
+Use the local xerj MCP server before reading whole files or running broad greps.
+It returns the matching definition/passage plus `file:line`, so read only that
+range. Use `xerj_def` for a symbol and `xerj_search` for prose; `xerj_map` lists
+fields when a structured query is needed.
+
+- Docs/UI index prefix: `p55668c17129fa3e8`; native source prefix: `pa1017e8f69392918`.
+- Example: `xerj_def(symbol="LoopBank", prefix="pa1017e8f69392918")`,
+  `xerj_search(prefix="p55668c17129fa3e8", query="full preset Glue handoff")`.
+- Cite `path:line` from the result; read the cited range only when the passage is
+  insufficient. Do not pre-read whole files, dumps or broad recursive greps.
+- Refresh after large edits: `xerj autoindex <folder> --prefix <prefix> --url
+  http://127.0.0.1:9390` (reuse the project's existing prefix).
+
+This is a retrieval aid, not a product dependency: keep the repository build and
+tests independent of xerj.
 
 # Owner agent handoff protocol — 4 December 2026
 

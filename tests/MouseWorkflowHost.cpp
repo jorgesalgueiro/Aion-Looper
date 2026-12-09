@@ -34,7 +34,7 @@ public:
             choices.push_back({exportDirectory,filename,std::move(done)});
         };
         (void)pcmDirectory.getChildFile("early-source-start").deleteFile();
-        for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused","pause-after-bank","pause-after-bank-armed","bank-paused","step-bank-audio"})(void)pcmDirectory.getChildFile(name).deleteFile();
+        for(const auto* name:{"pause-after-finalizing","resume-audio","audio-paused","pause-after-bank","pause-after-bank-armed","bank-paused","step-bank-audio","pause-after-handoff","handoff-armed","handoff-paused","step-audio","step-paused"})(void)pcmDirectory.getChildFile(name).deleteFile();
         (void)pcmDirectory.getChildFile("input-channels").deleteFile();(void)pcmDirectory.getChildFile("input-channels-ack").deleteFile();
         (void)pcmDirectory.getChildFile("input-pulse").deleteFile();
         // Connected imported-effect acceptance: the rendered output of the real
@@ -119,6 +119,27 @@ public:
                 outputCapture.append(buffer.getReadPointer(0),buffer.getReadPointer(1),
                                      static_cast<std::size_t>(blockSize),renderedClock.beginFrame,renderedClock.generation,
                                      renderedClock.serial);
+                // Focused D2b8.2a in-flight override observation. The audio owner
+                // freezes itself on the exact callback whose real pre-C compressor
+                // handoff satisfies the armed track/remaining condition. No product
+                // DSP, timing or request path is changed; the test then admits the
+                // replacement through the ordinary UI/CLI path while no sample
+                // advances and steps real callbacks to observe the application.
+                const int handoffTrack=handoffPauseTrack.load(std::memory_order_acquire);
+                if(handoffTrack>=0){
+                    const auto inspection=processor->inspectAudioThread(static_cast<unsigned>(handoffTrack));
+                    const auto& transition=inspection.track.compressorTransitions[0];
+                    if(transition.active&&transition.direction==1&&transition.remaining>0&&
+                       transition.remaining<=handoffPauseRemaining.load(std::memory_order_acquire)){
+                        handoffPauseFrame.store(inspection.frame,std::memory_order_release);
+                        handoffPauseRequest.store(transition.request,std::memory_order_release);
+                        handoffPauseRemainingAtFreeze.store(transition.remaining,std::memory_order_release);
+                        handoffPauseStart.store(transition.startFrame,std::memory_order_release);
+                        handoffPauseEnd.store(transition.endFrame,std::memory_order_release);
+                        handoffPauseTrack.store(-1,std::memory_order_release);
+                        audioPauseRequested.store(true,std::memory_order_release);
+                    }
+                }
                 const int bankTrack=bankPauseTrack.load(std::memory_order_acquire);
                 if(bankTrack>=0){
                     const auto inspected=processor->inspectAudioThread(static_cast<unsigned>(bankTrack));
@@ -133,7 +154,10 @@ public:
                     }
                 }
                 if(bankPauseStep.exchange(false,std::memory_order_acq_rel)){
-                    bankPauseFrame.store(processor->inspectAudioThread().frame,std::memory_order_release);
+                    const auto inspection=processor->inspectAudioThread();
+                    bankPauseFrame.store(inspection.frame,std::memory_order_release);
+                    genericStepFrame.store(inspection.frame,std::memory_order_release);
+                    if(genericStepState.load(std::memory_order_acquire)==1)genericStepState.store(2,std::memory_order_release);
                     audioPauseRequested.store(true,std::memory_order_release);
                 }
                 if(pauseAfterFinalizing.load(std::memory_order_acquire)&&processor->inspectAudioThread().track.state==aion::LoopState::finalizing){
@@ -192,7 +216,10 @@ private:
     juce::File pcmDirectory;
     // Fixed rendered-output evidence storage. Eight seconds of stereo float32 is
     // allocated before the audio thread starts; capture never grows it.
-    aion::test::RenderedOutputCapture outputCapture{48000*8};
+    // Twelve seconds covers the longest connected preset sequences (rapid
+    // full-preset overrides while a handoff is in flight) without changing the
+    // production processor or its capture path.
+    aion::test::RenderedOutputCapture outputCapture{48000*12};
     bool outputCaptureStartReported=false;
     int pendingClipFloatTrack=-1;
     std::uint32_t pendingClipFloatSerial=0;
@@ -253,6 +280,51 @@ private:
         if(stepBank.existsAsFile()){
             (void)stepBank.deleteFile();(void)pcmDirectory.getChildFile("audio-paused").deleteFile();
             bankPauseStep.store(true,std::memory_order_release);audioPauseRequested.store(false,std::memory_order_release);
+        }
+        // Focused in-flight override control. Arming is acknowledged before the
+        // caller admits the first preset, so the audio thread cannot miss the
+        // intended handoff. A step resumes exactly one real callback and freezes
+        // again; its audio-owned end frame is published for the caller's boundary.
+        const auto armHandoff=pcmDirectory.getChildFile("pause-after-handoff");
+        if(armHandoff.existsAsFile()){
+            const auto words=juce::StringArray::fromTokens(armHandoff.loadFileAsString()," ","");
+            (void)armHandoff.deleteFile();
+            if(words.size()==2){
+                const int track=words[0].getIntValue();
+                const auto remaining=static_cast<unsigned>(words[1].getIntValue());
+                if(track>=0&&track<static_cast<int>(aion::LoopBank::trackCount)&&remaining>0){
+                    handoffPauseRequest.store(0,std::memory_order_release);
+                    handoffPauseRemaining.store(remaining,std::memory_order_release);
+                    handoffPauseTrack.store(track,std::memory_order_release);
+                    (void)pcmDirectory.getChildFile("handoff-armed").replaceWithText(
+                        juce::String(track)+" "+juce::String(static_cast<juce::int64>(remaining)));
+                }
+            }
+        }
+        const auto stepAudio=pcmDirectory.getChildFile("step-audio");
+        if(stepAudio.existsAsFile()){
+            (void)stepAudio.deleteFile();
+            (void)pcmDirectory.getChildFile("step-paused").deleteFile();
+            genericStepState.store(1,std::memory_order_release);
+            bankPauseStep.store(true,std::memory_order_release);
+            audioPauseRequested.store(false,std::memory_order_release);
+        }
+        if(genericStepState.load(std::memory_order_acquire)==2&&audioPaused.load(std::memory_order_acquire)){
+            (void)pcmDirectory.getChildFile("step-paused").replaceWithText(
+                juce::String(static_cast<juce::int64>(genericStepFrame.load(std::memory_order_acquire))));
+            genericStepState.store(0,std::memory_order_release);
+        }
+        if(handoffPauseRequest.load(std::memory_order_acquire)!=0&&audioPaused.load(std::memory_order_acquire)){
+            const auto handoffFrame=handoffPauseFrame.load(std::memory_order_acquire);
+            if(handoffFrame!=reportedHandoffPauseFrame){
+                reportedHandoffPauseFrame=handoffFrame;
+                (void)pcmDirectory.getChildFile("handoff-paused").replaceWithText(
+                    juce::String(static_cast<juce::int64>(handoffPauseRequest.load()))+" "+
+                    juce::String(static_cast<juce::int64>(handoffFrame))+" "+
+                    juce::String(static_cast<juce::int64>(handoffPauseRemainingAtFreeze.load()))+" "+
+                    juce::String(static_cast<juce::int64>(handoffPauseStart.load()))+" "+
+                    juce::String(static_cast<juce::int64>(handoffPauseEnd.load())));
+            }
         }
         const auto resume=pcmDirectory.getChildFile("resume-audio");
         if(resume.existsAsFile()){(void)resume.deleteFile();audioPauseRequested.store(false,std::memory_order_release);(void)pcmDirectory.getChildFile("audio-paused").deleteFile();}
@@ -466,6 +538,16 @@ private:
     std::atomic<int> bankPauseTrack{-1};
     std::atomic<std::uint32_t> bankPauseBaseline{0},bankPauseRequest{0};
     std::atomic<std::uint64_t> bankPauseFrame{0};
+    // Focused in-flight override evidence. Every value below is produced by the
+    // audio owner (or armed once by the message owner) and never forged from a
+    // wall clock; the caller correlates them with the production snapshot.
+    std::atomic<int> handoffPauseTrack{-1};
+    std::atomic<unsigned> handoffPauseRemaining{0},handoffPauseRemainingAtFreeze{0};
+    std::atomic<std::uint32_t> handoffPauseRequest{0};
+    std::atomic<std::uint64_t> handoffPauseFrame{0},handoffPauseStart{0},handoffPauseEnd{0};
+    std::atomic<int> genericStepState{0}; // 0 idle, 1 requested, 2 completed by audio.
+    std::atomic<std::uint64_t> genericStepFrame{0};
+    std::uint64_t reportedHandoffPauseFrame=0;
     std::atomic<bool> running{false},audioPauseRequested{false},audioPaused{false},pauseAfterFinalizing{false};
     // Test-only one-shot pulse input for delay/repeat observation. The marker is
     // armed on the message thread; the audio callback only decrements fixed state.

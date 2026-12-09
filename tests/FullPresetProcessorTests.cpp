@@ -2763,6 +2763,171 @@ static void auditPresetCompressorInsertion(int block,unsigned target,const char*
  std::cout<<"PASS missing-C full preset insertion/replacement "<<block<<" track "<<target<<" requests "<<first<<"/"<<second
           <<" insertion "<<(receipt.endFrame-receipt.startFrame)<<"/"<<receipt.total<<" frames\n";
 }
+// D2b8.2: the new pre-C compressor handoff is a distinct half-second lifecycle
+// from the missing-C insertion/removal suite above. Exercise the production
+// Rock->Glue transaction, rapid Rock/Glue overrides while that glide is in flight,
+// and STOP/STOP ALL/DEL at the admission, active-glide and near-completion points.
+static void auditPresetPreStageHandoff(int block,unsigned target,const char* boundary=nullptr,unsigned point=1){
+ auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(4096);
+ std::uint64_t frame=0;int generation=0;
+ auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+ auto invoke=[&](const char* text,unsigned track){auto request=juce::JSON::parse(text);auto* o=request.getDynamicObject();
+  o->setProperty("track",static_cast<int>(track));o->setProperty("generation",generation);
+  o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));return p->request({request});};
+ auto pump=[&](bool input=false){for(int n=0;n<block;++n){const double phase=2*3.141592653589793*375.0*double(frame+n)/48000.0;
+   audio.setSample(0,n,input?float(.13*std::sin(phase)):0);audio.setSample(1,n,input?float(.09*std::cos(phase)):0);}
+  p->processBlock(audio,midi);midi.clear();p->serviceOwnersForTest();frame+=block;
+  for(int n=0;n<block;++n)for(unsigned ch=0;ch<2;++ch)check(std::isfinite(audio.getSample(ch,n)),"pre-C handoff finite stereo output");};
+ pump();generation=static_cast<int>(snap()["generation"]);
+ for(const auto* text:{R"({"operation":"setParameter","id":"masterGain","value":1})",
+                      R"({"operation":"setParameter","id":"syncMode","value":0})",
+                      R"({"operation":"setParameter","id":"inputMonitor","value":0})",
+                      R"({"operation":"setParameter","id":"autoPlayAfterRecord","value":0})"})
+  check(static_cast<bool>(invoke(text,target)["ok"]),"pre-C handoff fixture parameter");
+ const unsigned witness=target==0?1u:0u;
+ auto record=[&](unsigned track){check(static_cast<bool>(invoke(R"({"operation":"loop","action":"record"})",track)["ok"]),"pre-C handoff record");
+  for(unsigned n=0;n<98304u/unsigned(block);++n)pump(true);
+  check(static_cast<bool>(invoke(R"({"operation":"loop","action":"finish"})",track)["ok"]),"pre-C handoff finish");
+  for(unsigned n=0;n<4000;++n){pump();if(p->inspectAudioThread(track).track.state==aion::LoopState::stopped)break;}
+  check(p->inspectAudioThread(track).track.length==98304,"pre-C handoff stored clip length");};
+ record(target);record(witness);
+ auto apply=[&](const char* name){
+  for(unsigned attempt=0;attempt<40000;++attempt){
+   auto request=juce::JSON::parse(R"({"operation":"fullPreset","action":"apply"})");auto* o=request.getDynamicObject();
+   o->setProperty("name",name);o->setProperty("track",static_cast<int>(target));o->setProperty("generation",generation);
+   o->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+   const auto reply=p->request({request});
+   if(static_cast<bool>(reply["ok"]))return static_cast<std::uint32_t>(static_cast<juce::int64>(reply["requestId"]));
+   check(reply["error"].toString()=="Full preset unavailable or busy",
+    "pre-C handoff admission is the documented bounded busy state");
+   pump();
+  }
+  check(false,"pre-C handoff full preset was never admitted");return 0u;};
+ auto await=[&](std::uint32_t request){juce::var state;
+  for(unsigned n=0;n<40000;++n){pump();state=snap();const auto terminal=state["fullPresetTerminal"];
+   if(static_cast<juce::int64>(terminal["request"])==request&&terminal["status"].toString()=="ready"){
+    check(static_cast<bool>(terminal["audioReady"])&&static_cast<bool>(terminal["settingsMatch"]),"pre-C handoff audio-ready identity");
+    check(static_cast<int>(terminal["target"])==static_cast<int>(target)&&static_cast<int>(terminal["generation"])==generation,"pre-C handoff target/generation identity");return state;}}
+  check(false,"pre-C handoff reached terminal");return state;};
+ // Establish a real live Rock state, then measure the Glue pre-C handoff.
+ const auto rock=apply("Style: Rock");await(rock);
+ check(static_cast<bool>(invoke(R"({"operation":"loop","action":"play"})",target)["ok"]),"pre-C handoff playback");
+ for(unsigned n=0;n<1024u/unsigned(block);++n)pump();
+ const auto source=p->inspectAudioThread(target).track,other=p->inspectAudioThread(witness).track;
+ check(source.signalChain.text()=="OCQATFDBVKZG","pre-C handoff starts from the factory Rock chain");
+ auto activeReceipt=[&]{const auto t=p->inspectAudioThread(target).track;
+  return t.compressorTransitions[0].active&&t.compressorTransitions[0].direction==1;};
+ // Rapid replacement with no transport boundary. The first handoff must be
+ // stamped by the admitted Glue request and be genuinely in flight after ready.
+ const auto glue=apply("Master (Glue)");
+ if(boundary&&point==0){
+  const auto before=p->inspectAudioThread(target).track;check(!before.compressorTransitions[0].active,"pre-C admission boundary has no stale receipt yet");
+ }
+ if(!boundary||point!=0)await(glue);
+ if(boundary){
+  const std::string_view kind(boundary);
+  if(point==1)check(activeReceipt(),"pre-C boundary genuinely intersects the adopted glide");
+  // Point 3 retains the original midpoint coverage (half of the half-second
+  // handoff). Point 4 is the true endpoint neighbourhood: within two audio
+  // blocks of the advertised receipt end, with the receipt still in flight.
+  if(point==3){for(unsigned n=0;n<12000u;n+=unsigned(block))pump();check(activeReceipt(),"midpoint boundary still owns the glide");}
+  if(point==4){
+   for(unsigned n=0;n<40000;++n){const auto tr=p->inspectAudioThread(target).track.compressorTransitions[0];
+    if(tr.active&&tr.direction==1&&tr.remaining>0&&tr.remaining<=2u*unsigned(block))break;
+    pump();}
+   const auto tr=p->inspectAudioThread(target).track.compressorTransitions[0];
+   check(tr.active&&tr.direction==1&&tr.remaining>0&&tr.remaining<=2u*unsigned(block),
+    "near-end boundary is within two audio blocks of the handoff endpoint");
+  }
+  const auto before=p->inspectAudioThread(target).track;
+  const auto receiptEndBefore=before.compressorTransitions[0].endFrame;
+  const auto receiptRemainingBefore=before.compressorTransitions[0].remaining;
+  const std::array<float,2> stopFrom{audio.getSample(0,block-1),audio.getSample(1,block-1)};
+  if(kind=="clear")check(static_cast<bool>(invoke(R"({"operation":"loop","action":"clear"})",target)["ok"]),"pre-C clear admitted");
+  else if(kind=="stop-all")check(static_cast<bool>(invoke(R"({"operation":"loop","action":"stopAll"})",target)["ok"]),"pre-C STOP ALL admitted");
+  else check(static_cast<bool>(invoke(R"({"operation":"loop","action":"stop"})",target)["ok"]),"pre-C STOP admitted");
+  pump();
+  if(point==4){
+   const auto closed=p->inspectAudioThread(target).track.compressorTransitions[0];
+   if(kind=="stop-all"||kind=="clear"){
+    // STOP ALL and DEL are reset paths: they retire the whole compressor stage at
+    // the command callback, so the receipt itself is reset rather than closed.
+    check(!closed.active&&closed.request==0&&closed.endFrame==0,
+     "near-end boundary resets the in-flight handoff before its endpoint");
+   }else{
+    check(!closed.active&&closed.cancelled&&closed.endFrame<receiptEndBefore,
+     "near-end boundary closes the in-flight handoff before its advertised endpoint");
+    check(receiptRemainingBefore>0&&receiptEndBefore>closed.endFrame,
+     "near-end boundary had remaining frames when the command applied");
+   }
+   std::cout<<"PASS pre-C handoff near-end "<<kind<<" block "<<block<<" target "<<target
+    <<" remaining "<<receiptRemainingBefore<<"/"<<before.compressorTransitions[0].nominalTotal
+    <<" receipt end "<<closed.endFrame<<" of "<<receiptEndBefore<<" active "<<closed.active<<'\n';
+  }
+  for(unsigned n=0;n<40000&&p->fullPresetPending();++n)pump();
+  check(!p->fullPresetPending(),"pre-C boundary leaves no stranded preset owner");
+  for(unsigned done=0;done<25024;done+=unsigned(block)){pump();if(kind!="clear"&&done>=1024)for(int n=0;n<block;++n)for(unsigned ch=0;ch<2;++ch)
+   check(audio.getSample(ch,n)==0,"pre-C STOP/clear must not revive PCM after the bounded tail");}
+  const auto after=p->inspectAudioThread(target).track;
+  check(after.state==(kind=="clear"?aion::LoopState::empty:aion::LoopState::stopped),"pre-C boundary transport state");
+  if(kind=="clear")check(after.length==0&&after.waveformId==0&&after.undoCount==0&&!after.compressor.enabled,"pre-C DEL cannot resurrect source or effects");
+  else check(after.length==source.length&&after.waveformId==source.waveformId&&after.undoCount==source.undoCount,"pre-C STOP preserves source/history");
+  for(const auto& tr:after.compressorTransitions)check(!tr.active,"pre-C boundary leaves no revived compressor transition");
+  const auto untouched=p->inspectAudioThread(witness).track;
+  check(untouched.length==other.length&&untouched.waveformId==other.waveformId&&untouched.undoCount==other.undoCount
+    &&untouched.equalizer==other.equalizer&&untouched.compressor==other.compressor&&untouched.signalChain==other.signalChain
+    &&untouched.drives==other.drives&&untouched.delay==other.delay&&untouched.reverb==other.reverb,
+    "pre-C boundary preserves non-target ownership");
+  (void)stopFrom;
+  std::cout<<"PASS pre-C handoff boundary "<<kind<<" point "<<point<<" block "<<block<<" target "<<target
+   <<" request "<<glue<<" receipt "<<before.compressorTransitions[0].remaining<<"/"<<before.compressorTransitions[0].nominalTotal<<'\n';
+  return;
+ }
+ // Boundary-free rapid replacement: Rock interrupts Glue, then Glue returns, then
+ // Clean disables C. Verify request identity, superseded receipt closure, no
+ // active stale transition, source/Undo identity and non-target ownership.
+ const auto adopted=await(glue);
+ const auto glueReceipt=p->inspectAudioThread(target).track.compressorTransitions[0];
+ check(glueReceipt.request==glue&&glueReceipt.active&&glueReceipt.direction==1&&glueReceipt.nominalTotal==24000&&glueReceipt.remaining>0,
+  "pre-C Glue owns a fresh active 0.5 s handoff receipt");
+ check(glueReceipt.startFrame>0,"pre-C handoff receipt is on the audio sample clock");
+ const auto second=apply("Style: Rock");await(second);
+ const auto afterSecond=p->inspectAudioThread(target).track;
+ check(afterSecond.compressorTransitions[0].request==second,"pre-C Rock owns the latest handoff request");
+ check(afterSecond.compressorTransitions[0].cancelled||afterSecond.compressorTransitions[0].completed
+   ||afterSecond.compressorTransitions[0].active,"pre-C Rock receipt is closed, completed or in flight");
+ check(!afterSecond.compressorTransitions[1].active,"pre-C Rock never leaves a stale active predecessor");
+ check(afterSecond.eqRequest==second&&afterSecond.compressorRequest==second
+   &&afterSecond.driveRequest==second&&afterSecond.chainRequest==second,"pre-C members share the admitted request");
+ const auto third=apply("Master (Glue)");await(third);
+ const auto afterThird=p->inspectAudioThread(target).track;
+ check(afterThird.compressorTransitions[0].request==third,"pre-C second Glue owns its own handoff request");
+ check(!afterThird.compressorTransitions[1].active,"pre-C second Glue predecessor is inactive");
+ const auto fourth=apply("Init / Clean");await(fourth);
+ const auto afterClean=p->inspectAudioThread(target).track;
+ check(!afterClean.compressor.enabled,"pre-C Clean terminal disables C");
+ for(const auto& tr:afterClean.compressorTransitions)check(!tr.active,"pre-C Clean leaves no active compressor receipt");
+ check(afterClean.length==source.length&&afterClean.waveformId==source.waveformId&&afterClean.undoCount==source.undoCount,
+  "pre-C rapid overrides preserve source identity/history");
+ check(afterClean.signalChain.text()=="QCATFODBVKZG"&&afterClean.eqRequest==fourth&&afterClean.compressorRequest==fourth
+   &&afterClean.driveRequest==fourth&&afterClean.chainRequest==fourth,"pre-C Clean owns coherent Q/C/drive/chain requests");
+ const auto undo=invoke(R"({"operation":"loop","action":"undo"})",target);
+ const auto redo=invoke(R"({"operation":"loop","action":"redo"})",target);
+ for(unsigned n=0;n<8;++n)pump();
+ check(static_cast<bool>(undo["ok"])&&static_cast<bool>(redo["ok"]),"pre-C Undo/Redo remain admitted");
+ const auto afterUndo=p->inspectAudioThread(target).track;
+ check(afterUndo.length==afterClean.length&&afterUndo.waveformId==afterClean.waveformId
+   &&afterUndo.signalChain.text()==afterClean.signalChain.text()&&afterUndo.compressorRequest==afterClean.compressorRequest,
+  "pre-C Undo/Redo does not rewrite source or preset ownership");
+ const auto untouched=p->inspectAudioThread(witness).track;
+ check(untouched.length==other.length&&untouched.waveformId==other.waveformId&&untouched.undoCount==other.undoCount
+   &&untouched.equalizer==other.equalizer&&untouched.compressor==other.compressor&&untouched.signalChain==other.signalChain
+   &&untouched.drives==other.drives&&untouched.delay==other.delay&&untouched.reverb==other.reverb,
+  "pre-C rapid overrides preserve non-target source/effect ownership");
+ std::cout<<"PASS pre-C handoff rapid overrides block "<<block<<" target "<<target<<" requests "
+  <<glue<<"/"<<second<<"/"<<third<<"/"<<fourth<<" source "<<afterClean.length<<" frames\n";
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  // argv[2] is an optional diagnostic case filter. CTest registers only the
@@ -2770,6 +2935,14 @@ int main(int argc,char** argv){
  const int block=argc>1?std::atoi(argv[1]):64;
  const juce::String only=argc>2?juce::String(argv[2]):juce::String();
  const bool all=only.isEmpty();
+ if(all||only=="glue-handoff"){
+  for(unsigned target:{0u,19u}){
+   for(const auto* action:{"stop","stop-all","clear"})
+    for(unsigned point:{0u,1u,3u,4u})auditPresetPreStageHandoff(block,target,action,point);
+   auditPresetPreStageHandoff(block,target);
+  }
+ }
+ if(only=="glue-handoff")return 0;
  if(all||only=="compressor-insertion"){auditPresetCompressorInsertion(block,0);auditPresetCompressorInsertion(block,19);}
  if(only=="compressor-insertion")return 0;
  if(all||only=="glide-boundary"){

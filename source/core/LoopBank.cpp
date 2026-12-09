@@ -436,7 +436,7 @@ void LoopBank::stop(Track& track) noexcept {
     // raw source tail may have a different phase, gain or effect history.
     startStoppedOutputTail(track);
     track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
-    track.handoffDriveMask=0;track.handoffDriveRemaining=0;
+    track.handoffDriveMask=0;track.handoffDriveOrderCount=0;track.handoffDriveRemaining=0;
     clearRetained(track);
     // STOP keeps its intentional output tail, but a later live enable must not
     // prime from obsolete pre-stop input, and any live transition is cancelled.
@@ -485,7 +485,7 @@ void LoopBank::cancelArmed(Track& track) noexcept {
 void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     startStoppedOutputTail(track);
     track.presetFadeRemaining=0;track.presetFadeLength=0;track.presetFadeFrom={};
-    track.handoffDriveMask=0;track.handoffDriveRemaining=0;
+    track.handoffDriveMask=0;track.handoffDriveOrderCount=0;track.handoffDriveRemaining=0;
     cancelArpBank(static_cast<unsigned>(&track-tracks.data()));
     // DEL/clear invalidates every control edit queued against the old take.
     ++track.afxEpoch;
@@ -1156,24 +1156,46 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     auto& t=tracks[id];const auto previous=t.info.signalChain;
     const auto previousText=previous.text(),nextText=settings.text();
     const auto previousCompressor=previousText.find('C'),nextCompressor=nextText.find('C');
+    std::uint8_t reinsertedDriveMask=0; // Reused in-flight filters must not be re-prepared below.
     if(previousCompressor!=std::string_view::npos&&nextCompressor!=std::string_view::npos){
         auto& driveBank=(*drives)[id];
         for(unsigned k=0;k<3;++k){
             const char code=driveCodes[k];
             const auto oldPosition=previousText.find(code);
+            const auto bit=static_cast<std::uint8_t>(1u<<k);
             if(previous.contains(code)&&!settings.contains(code)&&oldPosition!=std::string_view::npos
                &&oldPosition<previousCompressor&&driveBank.prepared){
                 // Keep this pre-compressor drive in the runtime path while its own
                 // bypass ramp reaches dry; see Track::handoffDriveMask.
-                t.handoffDriveMask|=static_cast<std::uint8_t>(1u<<k);
+                t.handoffDriveMask|=bit;
                 t.handoffDriveRemaining=std::max(t.handoffDriveRemaining,fadeLength*24);
                 auto bypass=t.info.drives[k];bypass.enabled=false;(void)driveBank.filters[k].set(bypass);
             }else if(settings.contains(code)){
-                t.handoffDriveMask&=static_cast<std::uint8_t>(~(1u<<k));
+                // A drive re-added while its bounded handoff is still running must
+                // reverse the same prepared filter from its current ramp position,
+                // not prepare a fresh instance (which would step to full wet).
+                const bool wasHandoff=(t.handoffDriveMask&bit)!=0;
+                t.handoffDriveMask&=static_cast<std::uint8_t>(~bit);
+                if(wasHandoff){reinsertedDriveMask|=bit;if(driveBank.prepared)(void)driveBank.filters[k].set(t.info.drives[k]);}
             }
         }
+        // Rebuild the bounded handoff order from the ORIGINAL pre-C prefix so a
+        // multi-drive removal keeps its T/O/F-vs-anything original ordering. Masked
+        // drives no longer present in that prefix (from an earlier in-flight edit)
+        // keep their prior relative order after it.
+        std::array<std::uint8_t,3> order{};std::uint8_t orderCount=0;
+        const auto append=[&](unsigned k){
+            if(!(t.handoffDriveMask&(1u<<k)))return;
+            for(unsigned i=0;i<orderCount;++i)if(order[i]==k)return;
+            if(orderCount<order.size())order[orderCount++]=static_cast<std::uint8_t>(k);
+        };
+        for(const char code:previousText.substr(0,previousCompressor)){
+            for(unsigned k=0;k<driveCodes.size();++k)if(code==driveCodes[k])append(k);
+        }
+        for(unsigned i=0;i<t.handoffDriveOrderCount;++i)append(t.handoffDriveOrder[i]);
+        t.handoffDriveOrder=order;t.handoffDriveOrderCount=orderCount;
     }else{
-        t.handoffDriveMask=0;t.handoffDriveRemaining=0;
+        t.handoffDriveMask=0;t.handoffDriveOrderCount=0;t.handoffDriveRemaining=0;
     }
     const bool hadCompressor=previous.contains('C'),hasCompressor=settings.contains('C');
     // A removed compressor has no current pre-stage signal any more. Its captured
@@ -1221,7 +1243,8 @@ bool LoopBank::setSignalChain(std::uint32_t id,const SignalChain& settings,std::
     if(settings.contains('D')&&!previous.contains('D'))resetDelay(id,true);
     if(settings.contains('B')&&!previous.contains('B'))resetReverb(id);
     if(settings.contains('K')&&!previous.contains('K'))resetDusk(id);
-    for(unsigned k=0;k<3;++k)if(settings.contains(driveCodes[k])&&!previous.contains(driveCodes[k])){
+    for(unsigned k=0;k<3;++k)if(settings.contains(driveCodes[k])&&!previous.contains(driveCodes[k])
+       &&!(reinsertedDriveMask&(1u<<k))){
         auto& bank=(*drives)[id];(void)bank.filters[k].prepare(rate,static_cast<DriveKind>(k),t.info.drives[k]);
     }
     // A change to any stage before C changes the compressor's input while its
@@ -1536,8 +1559,15 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
             // A removed pre-compressor drive stays audible only while its own
             // bypass ramp reaches dry. Once dry it is identity, so dropping it is
             // seamless and the compressor lookahead has seen the ramp, not a step.
-            for(unsigned k=0;k<3;++k)if(t.handoffDriveMask&(1u<<k))equalized=tickDrive(id,k,equalized,eqSource);
-            if(!--t.handoffDriveRemaining)t.handoffDriveMask=0;
+            // Tick in the original pre-C order; the fallback only covers defensive
+            // state (a mask without an order never occurs after setSignalChain).
+            if(t.handoffDriveOrderCount){
+                for(unsigned i=0;i<t.handoffDriveOrderCount;++i){
+                    const auto k=t.handoffDriveOrder[i];
+                    if(t.handoffDriveMask&(1u<<k))equalized=tickDrive(id,k,equalized,eqSource);
+                }
+            }else for(unsigned k=0;k<3;++k)if(t.handoffDriveMask&(1u<<k))equalized=tickDrive(id,k,equalized,eqSource);
+            if(!t.handoffDriveRemaining||!--t.handoffDriveRemaining)t.handoffDriveMask=0,t.handoffDriveOrderCount=0;
         }
         const auto& driveBank=(*drives)[id];
         // A removed C keeps its wet stage processing at the old chain position for

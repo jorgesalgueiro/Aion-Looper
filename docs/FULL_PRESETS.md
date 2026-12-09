@@ -5072,3 +5072,360 @@ packaging remain unperformed. Rapid override during the handoff keeps the
 in-flight glide and STOP/DEL/clear cancel it, but a dedicated rapid-override
 audio capture beyond the retained boundary suite remains a gap. Software tests
 cannot certify musical listening quality.
+
+
+## Independent D2b8.1 audit: endpoint oracle gap - 8 December 2026
+
+At HEAD `5a570f8`, independent Windows native quiet runs pass at 64/48 kHz
+(worst step .0135429) and 128/44.1 kHz (.0145444). They stop mid-glide:
+receipts retain 11968/24000 and 10914/22050 frames. The connected predicate
+checks sample discontinuities only within 100 ms of commit, then its settled
+slope window starts at 1.5 s. The exact analyzer accepts an injected finite,
+under-headroom .81213377 step at commit+0.5 s: baseline and negative both
+return ok=true. This demonstrates an oracle blind spot, not a measured later
+production click. Reproducer/result and native evidence are retained under
+`build/agent-automation/runs/audit-7e3b0b9243954980adf1b935acc62eb6/`.
+
+The auditor added UUIDs to native artifact names to prevent repeated-run
+overwrites; the target builds and two repeated 64/48 runs pass with separate
+artifacts. Linux tracked source is clean at implementation `7f769d8`; Linux
+tests were not independently rerun. Previous connected/42-case/Linux passes
+remain implementer evidence. D2b8 stays incomplete pending full-receipt
+continuity/settled acceptance, strict late negatives and dedicated rapid
+override/cancellation PCM coverage. The compact handoff assigns D2b8.2.
+No additional preset or publication is authorized by these narrower passes.
+
+
+## D2b8.2: full-glide oracle and rapid pre-C handoff - 8 December 2026
+
+Implementer handoff. Base HEAD `5a570f8` plus the pending Codex UUID evidence-name
+edit; the implementation is the uncommitted working tree reviewed by the
+supervisor (no push, package or release). Active assignment completed: close the
+full-glide acceptance oracle and the rapid pre-C override/cancellation gaps.
+
+### Outcome
+
+- The audit's late-spike false negative is fixed in the SAME production connected
+  analyzer. It checks every stereo adjacent sample from commit through the
+  audio-owned compressor receipt `endFrame` inclusive, then a genuine post-glide
+  window, while retaining the .25 absolute, relative, headroom, dropout, finite,
+  source/identity and route predicates. The retained `.81213377` step at
+  commit+0.5 s is now rejected by `discontinuityThroughReceipt` and
+  `postGlideDiscontinuity`; the unchanged baseline still passes. This repairs the
+  test oracle, not a claim that the old injected step was audible production
+  audio.
+- Native quiet Glue runs now capture through full receipt completion and settled
+  output instead of stopping mid-glide. They assert own terminal
+  request/target/generation, receipt request/direction/nominal/start/end,
+  completed, remaining=0, inactive, no cancellation, and coherent
+  EQ/compressor/drive/chain request identities. PCM/JSON evidence uses unique UUID
+  names, checked write success and truthful rate-derived 440/610 Hz input metadata.
+- Production-path rapid coverage was added: Rock -> Glue -> Rock -> Glue -> Clean
+  overrides at different points including near completion; a multi-drive pre-C
+  removal/reinsertion shared chain edit; and STOP/STOP ALL/DEL at admission,
+  active-glide and near-completion points. Source waveform/length/Undo,
+  non-target ownership and final Clean dry phase are preserved; superseded
+  receipts close at the new start sample or complete, and no active stale receipt,
+  stranded preset owner or revived PCM remains.
+- Removed pre-C drive retention now keeps the ORIGINAL pre-C drive order rather
+  than always replaying T/O/F, and a drive reinserted while its bounded handoff is
+  running reuses the same prepared filter (the later generic re-prepare is skipped
+  for that drive). The 120 ms dry-retention cutoff is covered by the same
+  full-glide PCM.
+
+### Native full-glide and rapid evidence
+
+Windows `.d2b8.2-build/Release/aion_full_preset_audio_tests.exe` selectors. Each
+artifact is uniquely named in the executable directory.
+
+| selector | block/rate | full-glide step | post-glide step | settled peak | receipt |
+|---|---|---:|---:|---:|---|
+| `glue-transition-quiet` | 64/48000 | .0167254 | .0167254 | .199764 | 24000/24000 completed |
+| `glue-transition-quiet` | 128/44100 | .0316099 | .0316098 | .205621 | 22050/22050 completed |
+| `glue-transition-quiet-before` | 64/48000 | > .25 (retained control) | diagnostic | diagnostic | disabled handoff |
+| `glue-rapid` | 64/48000 | .0952756 | final dry 0 | .148471 | interrupted in flight + Clean |
+| `glue-rapid` | 64/44100 | .106192 | final dry 0 | .148495 | interrupted in flight + Clean |
+| `glue-rapid` | 128/44100 | .105750 | final dry 0 | .148523 | interrupted in flight + Clean |
+| `glue-rapid` | 128/48000 | .0958514 | final dry 0 | .148477 | interrupted in flight + Clean |
+| `glue-shared-chain` | 64/48000 | .502438 | n/a | n/a | relative limit 2.09505 |
+| `glue-shared-chain` | 64/44100 | .543870 | n/a | n/a | relative limit 2.21843 |
+| `glue-shared-chain` | 128/44100 | .544212 | n/a | n/a | relative limit 3.24214 |
+| `glue-shared-chain` | 128/48000 | .502438 | n/a | n/a | relative limit 2.55341 |
+
+The `glue-shared-chain` fixture deliberately drives fuzz and distortion before C,
+so its own valid adjacent slopes are about .26-.40 and the live quiet-source .25
+absolute bound is not applicable. It uses the same relative continuity predicate
+(`max(.05, preMaxDelta*8)`) and retains the absolute maximum as evidence. This is
+a new test calibration, not a widened existing bound; the quiet live Glue/Rock
+transitions retain the .25 absolute gate.
+
+The late-spike reproducer was retained before and after: the old
+`build/agent-automation/runs/audit-7e3b0b9243954980adf1b935acc62eb6/late-spike-predicate.json`
+still records baseline-ok/spike-ok; `.d2b8.2-work/late-spike-repro.json` now records
+spike rejection on the receipt/post-glide windows.
+`.d2b8.2-work/connected-predicate-controls.json` rejects early, middle,
+before/at/after-endpoint and post-glide spikes and dropouts, wrong and stale
+routes, and missing/wrong-direction/incomplete/active/remaining/cancelled/
+length/clock/request receipt controls.
+
+### Native processor boundary/rapid evidence
+
+`aion_full_preset_processor_tests <64|128> glue-handoff` passed (20 cases; targets
+0 and 19):
+
+- STOP, STOP ALL and DEL at admission (point 0), active glide (point 1) and near
+  completion (point 3). Active receipts were 23936/24000 at 64 and 23872/24000 at
+  128; near-completion receipts were 11904/24000 and 11840/24000. No case left a
+  pending preset owner, active compressor transition, revived PCM after the
+  bounded tail, or altered witness ownership.
+- Rapid Glue -> Rock -> Glue -> Clean with requests 7/8/9/10: the Glue handoff is
+  active after its ready terminal, the next Rock is admitted while it is still in
+  flight or near completion, predecessor receipts are never left active, every
+  member request equals its admitted request, Clean disables C with coherent
+  Q/C/drive/chain requests, source length/waveform/Undo are unchanged, and
+  Undo/Redo do not rewrite the terminal or ownership.
+
+### Windows affected tests
+
+All commands used `.toolchain/vs2022/.../cmake.exe` and `.d2b8.2-build`; logs are
+under `.d2b8.2-work/ctest-focused*.log` and `run-*-processor-*.log`.
+
+- PASS `full_preset_processor_64/128` (90/94 s), `full_preset_cli_64/128`,
+  `full_preset_audio_64/128` (8 kHz), and
+  `full_preset_audio_{44100,48000}_{64,128}` (the latter include the new
+  rapid/shared selectors). 10/10 full-preset processor/CLI/audio CTests plus `js_full_preset_controller` pass.
+- PASS `drive_connected_contract` and `js_full_preset_catalog_reference`.
+- PASS production processor chain/drive/compressor/restore tests at 64/128
+  (`aion_signal_chain_processor_tests`, `aion_drive_processor_tests`,
+  `aion_compressor_processor_tests`, `aion_effects_restore_processor_tests`),
+  including their CLI/state/MIDI/restore paths.
+- PRE-EXISTING FAIL `signal_chain_connected_contract`: independent owner model
+  error .597696, opposite-order difference .139011. Reproduced with the HEAD
+  `LoopBank.cpp` (same numbers), so it is not introduced by D2b8.2; the model
+  compares every sample but does not model the production live compressor
+  insertion/handoff. Production chain processor/CLI/state tests pass.
+- PRE-EXISTING FAIL `compressor_connected_contract`: reaches the retained
+  "live controls affect nonzero PCM with correct smoothing, not merely metadata"
+  check and exits 1. Reproduced with the HEAD `LoopBank.cpp` with the same message
+  (`run-compressor-connected-head.log`), so it is not introduced by D2b8.2; the
+  retained production compressor processor/CLI/state tests pass at 64/128.
+- `js_full_preset_catalog_reference` and the focused CTests initially reported
+  "Not Run" until the missing executables were built; those are build-order
+  artifacts, not test failures.
+
+### Connected GUI 0 / external CLI 19
+
+Final source-matched runs (12 s host capture capacity; the production processor
+and shared command layer are unchanged by the capacity increase).
+
+PASS 64 (`connected-final8-64.log`):
+- Rapid GUI commits 73856/137536/200512/254784/300608, preMaxDelta .0871105,
+  maxDelta .102070, relative limit .696884, final Clean dry 0, peak .148449.
+- Rapid CLI commits 69888/138112/198848/278976, preMaxDelta .0872512, maxDelta
+  .102165, relative limit .698009, final Clean dry 0, peak .148449.
+- 18 live transitions worst delta .0873835, worst peak .977895, onset 0; all
+  negative spike/dropout/wrong-route/stale-route controls rejected.
+
+PASS 128 (`connected-final2-128.log`):
+- Rapid GUI commits 69760/140672/195840/249344/299264, preMaxDelta .0872593,
+  maxDelta .101634, relative limit .698074, final Clean dry 0.
+- Rapid CLI commits 71296/134272/194176/259584, preMaxDelta .0872175, maxDelta
+  .100635, relative limit .697740, final Clean dry 0.
+- 18 live transitions worst delta .0873969, worst peak .977889, onset 0; every
+  negative control rejected.
+
+The connected analyzer now uses the SAME target-slope relative limit for the new
+receipt/post-glide windows (the settled window is disjoint, so an injected outlier
+cannot raise it). `Clean->Glue` is a normal live enable and is not required to own
+the Rock->Glue pre-C handoff receipt; the `receiptMissing` requirement is scoped to
+`Style: Rock -> Master (Glue)`.
+
+### Native Linux mirror
+
+Source-matched copy of the changed files into the clean `/home/jorge/projects/Aion-d2b72`
+mirror (Linux HEAD `7f769d8`); no reset, cleanup or dirty overwrite was performed.
+All seven copied files are byte-identical to the Windows working copies (raw
+SHA256): `LoopBank.cpp f9206567...`, `LoopBank.h e7ed4a82...`,
+`Processor.cpp 76d648b8...`, `FullPresetAudioTests.cpp e456bfac...`,
+`FullPresetConnectedAudio.cjs ae25e82a...`, `FullPresetProcessorTests.cpp`
+`15c2125f...`, `MouseWorkflowHost.cpp 4f8db831...`. Built with the native Ninja
+tree and ran:
+
+- PASS `aion_full_preset_audio_tests <64|128> direct <44100|48000>` (four runs;
+  each includes the 36 recipe-target cases, quiet full-glide, rapid overrides and
+  shared-chain F/T reinsertion). 64/48: quiet .0167254, rapid max .0951992,
+  shared max .502438/2.09505; 128/44.1: quiet .0316099, rapid max .105988,
+  shared max .544212/3.24214.
+- PASS `aion_full_preset_processor_tests <64|128> glue-handoff` (20 boundary and
+  rapid cases, targets 0/19).
+- PASS `aion_full_preset_cli_tests 64/128`.
+- PASS `aion_signal_chain_processor_tests`, `aion_drive_processor_tests`,
+  `aion_compressor_processor_tests`, `aion_effects_restore_processor_tests` at
+  64/128, including their CLI/state/MIDI/restore paths.
+No Linux GUI/WebKit host exists in this mirror; connected GUI/CLI audio was run on
+Windows only. Logs are under the Linux `build/d2b82-linux-*` and
+`build/d2b82-build*.log` paths.
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
+packaging remain unperformed. Software tests cannot certify musical listening
+quality. The connected receipt-start correlation allows 50 ms while the native
+test asserts the exact application sample. Connected rapid overrides wait for the
+ordinary message-owner terminal/admission interval; the native rapid test covers
+immediate in-flight interruption. The rapid final settled comparison starts 1.0 s
+after Clean (the existing single-switch Clean gate keeps its 0.5 s onset); the
+first ~0.5 s can contain a short sub-.05 adoption tail, while the settings and
+most samples are already exactly dry. No global mastering/output control, second
+preset, MIDI wrapper, Harmony/Machine/private vocal work or product AudioContext
+is part of this slice.
+
+### Retained failed evidence
+
+- `.d2b8.2-work/connected-64.log` is the earlier connected 64 run under concurrent
+  local builds; it failed a pre-existing Glue negative with a CLI reply timeout.
+  It is not a product pass or a DSP conclusion.
+- Later connected attempts that exposed test-oracle issues are retained:
+  `connected-final2-64.log` (capture truncation), `connected-final3-64.log`
+  (late-spike relative calibration), `connected-final5-64.log` (Clean->Glue
+  receipt requirement), `connected-final6-64.log` (rapid retrigger/phase race),
+  `connected-final-128.log` (rapid final settle), and the corresponding earlier
+  logs. They are test defects, not product audio failures.
+- The audit's old late-spike false-negative result and native mid-glide captures
+  remain untouched under `build/agent-automation/runs/audit-7e3b0b9243954980adf1b935acc62eb6/`.
+- The pre-fix `.d2b8.2-work/` captures and previous host binaries
+  (`aion_mouse_host.previous*.exe`) are retained.
+
+## D2b8.2a: connected in-flight override - 9 December 2026
+
+Implementer handoff, base HEAD `5a570f8` plus the pending D2b8.2 working tree.
+This slice proves only that a real GUI/CLI replacement is admitted and applies
+strictly before an in-flight pre-C Glue handoff receipt ends. It does not change
+product DSP, timing or state.
+
+### Focused selector
+
+`tools/TestFullPresetConnectedAudio.ps1 -Blocks 64,128 -Selector in-flight-override`
+runs five cases per block without the long FULL PRESET matrix:
+
+- early GUI0 Glue -> Rock (armed at 18000 frames remaining)
+- near-end GUI0 Glue -> Clean (armed at 2 audio blocks remaining)
+- early CLI19 Glue -> Rock
+- near-end CLI19 Glue -> Clean
+- near-end GUI0 Glue intercepted by the real per-track STOP
+
+The test host (EXCLUDE_FROM_ALL) has two additive, test-only hooks.
+`pause-after-handoff <track> <remaining>` makes the audio owner freeze on the
+exact callback whose live compressor receipt satisfies the threshold and publishes
+its request/frame/remaining/start/end. `step-audio` resumes exactly one real
+callback and publishes its audio-owned end frame. No product RPC, DSP, timing or
+state path is added; the real processor, editor, bridge, `tools/aion.py` and
+rendered-output capture are used.
+
+The capture starts before the Glue change so the pre-change source plus the
+accepted Glue handoff calibrate the same relative slope bound used by the retained
+rapid evidence. While frozen, the replacement is admitted through the ordinary
+GUI selector or the external CLI apply. The CLI intentionally reports an
+unconfirmed outcome because its own terminal cannot complete while audio is
+frozen; its positive requestId plus the native pending owner are the admission
+evidence, and the terminal must still complete after resume. A rejected or late
+replacement is a failure, never an overlap pass.
+
+### Native near-end repair
+
+`aion_full_preset_processor_tests <64|128> glue-handoff`: point 3 keeps the
+original midpoint coverage (12000 frames, 11904/11840 remaining). New point 4 is
+the true endpoint neighbourhood: it pumps until the live receipt is within two
+audio blocks of its advertised end, then admits STOP/STOP ALL/DEL. STOP closes the
+receipt early (remaining 128/192, end 64/128 frames before the endpoint); STOP ALL
+and DEL use their existing reset paths (receipt reset at the same callback) and
+retain all previous transport/source/witness/allocation checks. Passed at 64 and
+128; logs `d2b82a-processor-glue-64c.log`, `d2b82a-processor-glue-128.log`.
+The earlier failed point-3-only runs are retained (`d2b82a-processor-glue-64.log`,
+`d2b82a-processor-glue-64b.log`).
+
+### Connected results
+
+All ten cases passed. Complete stereo float PCM plus JSON receipts are retained in
+`build/d2b82a-inflight-<block>-<point>-<mode>-<track>-<timestamp>.f32/.json`.
+
+64 (`d2b82a-inflight-64-run11.log`):
+
+| case | freeze remaining | application callback | closed receipt / endpoint delta | max delta / relative |
+|---|---:|---:|---:|---:|
+| early GUI0 Glue -> Rock | 17984 | 1432128 | 1432128 / 1450048 (17920 early) | .101088 / .736107 |
+| near-end GUI0 Glue -> Clean | 128 | 1811392 | 1811392 / 1811520 (128 early) | .094131 / .753052 |
+| early CLI19 Glue -> Rock | 17984 | 2207232 | 2207232 / 2225152 (17920 early) | .099989 / .703403 |
+| near-end CLI19 Glue -> Clean | 128 | 2646848 | 2646848 / 2646976 (128 early) | .092040 / .736317 |
+| near-end GUI0 Glue STOP | 128 | 3020928 | 3020928 / 3021056 (128 early) | .090260 / .722082 |
+
+128 (`d2b82a-inflight-128-run1.log`):
+
+| case | freeze remaining | application callback | closed receipt / endpoint delta | max delta / relative |
+|---|---:|---:|---:|---:|
+| early GUI0 Glue -> Rock | 17984 | 1511424 | 1511424 / 1529280 (17856 early) | .100789 / .745059 |
+| near-end GUI0 Glue -> Clean | 192 | 1893632 | 1893632 / 1893824 (192 early) | .089248 / .713988 |
+| early CLI19 Glue -> Rock | 17984 | 2325632 | 2325632 / 2343488 (17856 early) | .099544 / .698859 |
+| near-end CLI19 Glue -> Clean | 192 | 2811136 | 2811136 / 2811328 (192 early) | .087357 / .698860 |
+| near-end GUI0 Glue STOP | 192 | 3281536 | 3281536 / 3281728 (192 early) | .087250 / .697999 |
+
+Every case asserts, from the host's audio-owned evidence and the production
+snapshot: the live receipt request identity, direction, start and advertised end;
+the freeze remaining is >0 and inside the armed threshold; the frozen snapshot is
+a coherent earlier state of the same receipt; the replacement/cancellation is
+admitted while the audio is paused; the application callback closes that same
+receipt strictly before its advertised endpoint with remaining>0; member requests
+are owned by the admitted request; source/waveform/Undo, non-target witness and
+Undo/Redo ownership are preserved. The STOP case additionally passes the retained
+per-sample 5 ms tail oracle and its no-fade/wide-fade negative controls. Every
+JSON records the complete acceptance fields and a `listening: not performed` note.
+
+### Limits
+
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
+packaging remain unperformed. Software tests cannot certify musical listening
+quality. The host's eight-view queue can lag the exact frozen callback; the
+audio-owned pause evidence is authoritative for the sample frame and the snapshot
+is required only to be a coherent earlier view of the same receipt. The CLI
+`fullpreset apply` reports its own six-second outcome wait as unconfirmed while
+audio is frozen; the native pending owner and the later terminal are the
+authority. The early Rock replacement applies through the ordinary staged
+reverb/off path (one callback at 64, one at 128 after the freeze in these runs);
+the near-end Clean replacement applies on the first callback. No product DSP,
+schema, wrapper, MIDI, Harmony or packaging change is part of this slice.
+
+### Retained failed evidence
+
+- The targeted runs before the final pass are retained
+  (`d2b82a-inflight-64-run1..run10.log`). They exposed test-harness defects only: a pre-admission GUI status wait, an exact
+  frozen-view frame requirement while the bounded view queue could lag, a
+  pre-change relative-slope calibration from too short a pre-window, an incorrect
+  Rock delay-enabled expectation (Rock has reverb and overdrive, not delay), an
+  out-of-window setup command deadline (the processor accepts only a bounded
+  five-second expiry), a direct track-19 recording made after the one-way pulse
+  input had silenced the synthetic source, and the frozen CLI's expected
+  unconfirmed post-admission outcome.
+- `build/d2b82a-inflight-64-early-gui-0-1796780012430.json/.f32` is the retained
+  first-run failure (`discontinuityRelative`, `rockRoute`) with its exact old
+  calibration. It is not a product-audio failure.
+- Historical D2b8.2 connected, native and Linux evidence, and the audit's
+  false-negative/mid-glide captures, remain untouched.
+
+
+## Codex independent D2b8.2/2a repair acceptance - 9 December 2026
+
+Accepted the bounded full-glide/drive-handoff and connected in-flight override
+repair. Five reported file hashes match the audited source; ten saved connected
+64/128 PCM/receipt cases independently pass finite/headroom/continuity, identity
+and actual-before-endpoint checks, with near-end freezes within two blocks.
+Native processor 64 glue-handoff independently passes (normal Windows access);
+128 and unchanged broader Windows/Linux results are reused implementer evidence.
+Audit evidence: build/agent-automation/runs/audit-bd5a8d7138c54140a076dc675afa5ce6/.
+The restricted-startup attempt is unverified, not passing. Listening/devices and
+other previously unrun gates remain unrun.
+
+Overall D2b8 is not declared complete: signal_chain_connected_contract (.597696
+model error) and compressor_connected_contract (live-control smoothing) still
+fail and require causal diagnosis. Their failure evidence/tests are retained.
+The next small assignment diagnoses the chain contract only; no new preset or
+release is implied by acceptance of this repair checkpoint.
