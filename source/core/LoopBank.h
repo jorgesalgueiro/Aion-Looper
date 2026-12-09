@@ -14,6 +14,7 @@
 #include "core/SyncClock.h"
 #include "core/Wav.h"
 #include "core/MeterWindow.h"
+#include "core/LoopMeter.h"
 #include "core/MeterGraphEvents.h"
 #include "core/EqSettings.h"
 #include "core/LoopTrackMask.h"
@@ -65,6 +66,11 @@ struct LoopView {
     bool dynamicRecorded = false, stopPending = false;
     bool queuedSourceReady = false; // Transient audio-owned readiness, never persisted.
     float volume = 1, feedback = 0.8f, peak = 0, pan = 5, playbackRate = 1;
+    // Transient audio-owned stereo strip meter. RMS and held sample peak are
+    // measured on the actual loop output after gain/pan and before MASTER,
+    // monitor and click. Never saved as project/parameter state.
+    float meterRmsLeft = 0, meterRmsRight = 0, meterPeakLeft = 0, meterPeakRight = 0;
+    bool meterClipped = false;
     bool muted = false, solo = false, finalizationFailed = false, reverse = false;
     EqSettings equalizer{};
     std::uint32_t eqRequest=0;
@@ -331,7 +337,7 @@ public:
     bool exhausted() const noexcept { return poolFull; }
     void configureSync(SyncSettings settings) noexcept;
     void resetEqualizers() noexcept;
-    void resetTimeline() noexcept { resetArps(0);resetEqualizers();deferredMultiplyGraph={};meterCallbackClock={};retiredSourceTickets.fill(0);for(auto& window:*meterWindows)window.reset();meterGraphTickets.fill(0);meterGraphHighWater.fill(0);meterImmediateTickets.fill(0);meterPanicKnown.fill(false);meterQueuedIds.fill(0);meterQueuedBufferIds.fill(0);meterQueuedWindowIds.fill(0);meterQueueHighWater=0;meterGraphFrames.fill(0);frame=0;sync.reset(rate);resetDelays();resetReverbs();while(phaseRead!=phaseWrite){retire(phaseEvents[phaseRead].reverseClip);retire(phaseEvents[phaseRead].forwardClip);phaseRead=(phaseRead+1)%phaseCapacity;}phaseRead=phaseWrite=0;for(auto& track:tracks){clearRetained(track);track.queuedSourceTicket=0;track.queuedGainAt=0;++track.phaseEpoch;++track.sourceRevision;track.info.phaseApplyFrame=0;} }
+    void resetTimeline() noexcept { resetArps(0);resetEqualizers();deferredMultiplyGraph={};meterCallbackClock={};retiredSourceTickets.fill(0);for(auto& window:*meterWindows)window.reset();meterGraphTickets.fill(0);meterGraphHighWater.fill(0);meterImmediateTickets.fill(0);meterPanicKnown.fill(false);meterQueuedIds.fill(0);meterQueuedBufferIds.fill(0);meterQueuedWindowIds.fill(0);meterQueueHighWater=0;meterGraphFrames.fill(0);frame=0;sync.reset(rate);resetDelays();resetReverbs();while(phaseRead!=phaseWrite){retire(phaseEvents[phaseRead].reverseClip);retire(phaseEvents[phaseRead].forwardClip);phaseRead=(phaseRead+1)%phaseCapacity;}phaseRead=phaseWrite=0;for(auto& track:tracks){clearRetained(track);resetMeter(track);track.queuedSourceTicket=0;track.queuedGainAt=0;++track.phaseEpoch;++track.sourceRevision;track.info.phaseApplyFrame=0;} }
     SyncView syncView() const noexcept {return sync.view(frame);}
     void setMeterCallbackClock(const CallbackClockStamp& callback) noexcept {meterCallbackClock=callback;}
     double armedStartSeconds(std::uint32_t id) const noexcept {return id<trackCount&&tracks[id].info.state==LoopState::armed?tracks[id].recordStartSeconds:-1;}
@@ -403,6 +409,7 @@ private:
     struct SourceMetadata {double startDelay=0;bool reverse=false;double rate=1,origin=0;bool master=false;};
     struct Track {
         LoopView info{};
+        LoopMeter meter{}; // Audio-owned transient strip meter; fixed storage, never persisted.
         Clip* clip = nullptr; // Immutable samples; one audio lease plus any in-flight job lease.
         std::array<Clip*,5> undo{},redo{}; // Immutable history leases, matching the reference depth.
         Clip* reverseHold = nullptr; // Independent reversed source snapshot.
@@ -504,6 +511,8 @@ private:
     std::array<unsigned,trackCount> retainedCounts{};
     void releaseRetained(unsigned slot) noexcept;
     void clearRetained(const Track&) noexcept;
+    void resetMeter(Track&) noexcept;
+    void publishMeter(Track&) noexcept;
     Stereo tickRetained(const Track&) noexcept;
 
     void invalidatePhase(Track&) noexcept;

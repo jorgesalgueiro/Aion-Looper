@@ -57,6 +57,39 @@
         color:({recording:'#f00',armed:'#ff0',playing:'#0f0',stopped:'#0ff',overdubbing:'#f0f',substituting:'#00cccc',multiplying:'#ffaa00',queued:'#0088aa'})[track.state]||'#555',
         name:(track.name||`Loop ${id+1}`).replace(/"/g,'&quot;')
     });
+    // Native transient loop-strip meter: linear stereo RMS and held sample peak
+    // measured by the audio owner after gain/pan, before MASTER/monitor/click.
+    // The GUI only maps the native values to the original -60..0 dBFS scale.
+    window.AionLoopMeter=track=>{
+        const level=value=>{const number=Number(value);return Number.isFinite(number)&&number>0?Math.min(number,8):0;};
+        const left=level(track?.meterRmsLeft),right=level(track?.meterRmsRight);
+        const peakLeft=level(track?.meterPeakLeft),peakRight=level(track?.meterPeakRight);
+        // Combined stereo RMS: no mono downmix cancellation for opposite-phase
+        // material. The single original rail shows the louder held channel peak.
+        const rms=Math.sqrt((left*left+right*right)/2);
+        const peak=Math.max(peakLeft,peakRight);
+        const toDb=value=>value>0.001?Math.max(-60,20*Math.log10(value)):-60;
+        const toPercent=db=>Math.max(0,Math.min(100,(db+60)/60*100));
+        const peakDb=toDb(peak);
+        return {rms,peak,peakDb,rmsPercent:toPercent(toDb(rms)),peakPercent:toPercent(peakDb),clipped:!!track?.meterClipped};
+    };
+    window.AionRenderLoopMeter=(element,meter,label='')=>{
+        if(!element)return;
+        if(!element._vu||!element._vu.rail||!element._vu.rail.isConnected){
+            element.innerHTML=`<span class="vu-label"></span><span class="vu-body"><span class="vu-rail"><span class="vu-fill"></span><span class="vu-peak"></span></span><span class="vu-scale" aria-hidden="true"><span style="left:0%">−60</span><span style="left:40%">−36</span><span style="left:70%">−18</span><span style="left:90%">−6</span><span style="left:100%">0</span></span></span><span class="vu-readout"></span><span class="vu-clip" aria-hidden="true"></span>`;
+            element._vu={rail:element.querySelector('.vu-rail'),peak:element.querySelector('.vu-peak'),label:element.querySelector('.vu-label'),readout:element.querySelector('.vu-readout')};
+            element.setAttribute('role','meter');element.setAttribute('aria-valuemin','-60');element.setAttribute('aria-valuemax','0');
+            element.title='RMS / held sample peak · dBFS (stereo loop output after gain/pan, before MASTER)';
+        }
+        const ui=element._vu;
+        const text=meter.clipped?'CLIP':meter.peak>0.001?`${meter.peakDb.toFixed(1)} dBFS`:'−∞ dBFS';
+        const rms=meter.rmsPercent.toFixed(1),peak=meter.peakPercent.toFixed(1);
+        if(ui.rms!==rms){element.style.setProperty('--vu-rms',`${rms}%`);ui.rms=rms;}
+        if(ui.peakValue!==peak){element.style.setProperty('--vu-peak',`${peak}%`);ui.peak.hidden=meter.peakPercent===0;ui.peakValue=peak;}
+        if(ui.text!==text){ui.readout.textContent=text;element.setAttribute('aria-valuenow',Math.max(-60,Math.min(0,meter.peakDb)).toFixed(1));element.setAttribute('aria-valuetext',text);ui.text=text;}
+        if(ui.labelText!==label){ui.label.textContent=label;element.classList.toggle('vu-detailed',!!label);ui.labelText=label;}
+        element.classList.toggle('vu-clipped',meter.clipped);
+    };
     // Message-thread only. Resolve gestures against the latest acknowledged state.
     window.AionCommandQueue = class {
         static wait = Symbol('waitForState');

@@ -32,6 +32,7 @@ void multiplyTests();
 void syncTests();
 void metronomeTests();
 void meterTests();
+void loopStripMeterTests();
 void meterWindowTests();
 void meterTransferTests();
 void meterSourceTests();
@@ -102,6 +103,7 @@ static void hostTransportTests() {
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-buffers"){meterBufferTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--meter-strip"){loopStripMeterTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-playback"){meterPlaybackTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-stops"){meterStopTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-panic"){meterPanicTests();return 0;}
@@ -165,6 +167,7 @@ int main(int argc,char** argv) {
     syncTests();
     metronomeTests();
     meterTests();
+    loopStripMeterTests();
     meterWindowTests();
     meterTransferTests();
     meterSourceTests();

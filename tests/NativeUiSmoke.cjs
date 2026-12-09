@@ -30,6 +30,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   const instances=cli('instances');assert.equal(instances.length,1,'Actual Standalone owns one CLI endpoint');
   const native=await evaluate(`window.AionNative.request({operation:'snapshot'})`),external=cli('status');
   assert(external.ok&&external.generation===native.generation,'External CLI and actual WebView share the same processor generation');
+  const meterFields=['meterRmsLeft','meterRmsRight','meterPeakLeft','meterPeakRight','meterClipped'];
+  assert.deepEqual(external.tracks.map(t=>meterFields.map(key=>t[key])),native.tracks.map(t=>meterFields.map(key=>t[key])),'External CLI status exposes the same transient strip meter measurements as the native snapshot');
+  assert(native.tracks.every(t=>meterFields.every(key=>key==='meterClipped'?t[key]===false:Number.isFinite(t[key])&&t[key]>=0)),'Empty native strips publish finite zero meter state');
   assert(cli('parameter','masterGain',String(native.masterGain)).ok,'External CLI reaches the actual Standalone parameter handler');
   console.log('PASS: actual Standalone automatic CLI registration, external instance/status/parameter roundtrip and shared WebView processor generation');
  }

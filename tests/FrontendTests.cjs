@@ -929,6 +929,32 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  console.log('PASS: original LIVE mixer '+cases+' complete markup cases / '+wheelCases+' production wheel clamp/disabled cases; original source retained');
 }
 
+// Native LIVE strip meter mapping: linear stereo RMS/held peak from the audio
+// owner becomes the original -60..0 dBFS rail; the GUI never invents RMS from
+// a block peak, and nonfinite/silence inputs stay finite and clear.
+{
+ const native={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/controls.js'),'utf8'),native);
+ const meter=native.window.AionLoopMeter,render=native.window.AionRenderLoopMeter;
+ const near=(a,b,label)=>{assert(Number.isFinite(a)&&Math.abs(a-b)<1e-9,label+': '+a+' vs '+b);};
+ const silence=meter({});near(silence.rms,0,'silence RMS');near(silence.peak,0,'silence peak');near(silence.peakDb,-60,'silence dBFS');near(silence.rmsPercent,0,'silence RMS percent');near(silence.peakPercent,0,'silence peak percent');assert.equal(silence.clipped,false);
+ const stereo=meter({meterRmsLeft:.5,meterRmsRight:.5,meterPeakLeft:1,meterPeakRight:.25,meterClipped:true});
+ near(stereo.rms,.5,'opposite-channel RMS never cancels');near(stereo.peak,1,'held peak takes the louder channel');near(stereo.peakDb,0,'unity peak dBFS');near(stereo.peakPercent,100,'unity peak percent');assert.equal(stereo.clipped,true);
+ const left=meter({meterRmsLeft:.5,meterRmsRight:0,meterPeakLeft:.5,meterPeakRight:0});
+ near(left.rms,Math.sqrt(.125),'stereo RMS energy average');near(left.peak,.5,'left peak');near(left.peakDb,20*Math.log10(.5),'half peak dBFS');near(left.peakPercent,(20*Math.log10(.5)+60)/60*100,'half peak percent');
+ const invalid=meter({meterRmsLeft:NaN,meterRmsRight:-1,meterPeakLeft:Infinity,meterPeakRight:'bad',meterClipped:false});
+ near(invalid.rms,0,'nonfinite RMS guard');near(invalid.peak,0,'nonfinite peak guard');near(invalid.peakDb,-60,'nonfinite peak dB');assert.equal(invalid.clipped,false);
+ const makeElement=()=>{
+  const peak={hidden:false},readout={textContent:''},label={textContent:''},rail={isConnected:false},props={},attrs={},classes=new Set();
+  const el={style:{setProperty:(name,value)=>{props[name]=value;}},classList:{toggle:(name,on)=>on?classes.add(name):classes.delete(name)},setAttribute:(name,value)=>{attrs[name]=value;},querySelector:selector=>selector==='.vu-rail'?rail:selector==='.vu-peak'?peak:selector==='.vu-readout'?readout:selector==='.vu-label'?label:null};
+  return {el,peak,readout,props,attrs,classes};
+ };
+ let fixture=makeElement();render(fixture.el,silence);
+ assert.equal(fixture.props['--vu-rms'],'0.0%');assert.equal(fixture.props['--vu-peak'],'0.0%');assert.equal(fixture.peak.hidden,true);assert.equal(fixture.readout.textContent,'−∞ dBFS');assert.equal(fixture.attrs['aria-valuenow'],'-60.0');assert.equal(fixture.attrs.role,'meter');assert(!fixture.classes.has('vu-clipped'));
+ fixture=makeElement();render(fixture.el,stereo);
+ assert.equal(fixture.props['--vu-rms'],'90.0%');assert.equal(fixture.props['--vu-peak'],'100.0%');assert.equal(fixture.readout.textContent,'CLIP');assert.equal(fixture.attrs['aria-valuenow'],'0.0');assert(fixture.classes.has('vu-clipped'));
+ console.log('PASS: native LIVE strip meter maps real stereo RMS/held peak, silence/nonfinite guards and original ASCII VU DOM without fake peak-derived RMS');
+}
+
 // Actual MIDI status renderer keeps main and LIVE aliases on one binding.
 {
  const source=fs.readFileSync(path.join(root,'resources/native/midi.js'),'utf8'),a=source.indexOf('        for(let i=0;i<20;++i)for(const [kind,base]'),b=source.indexOf('        for(let i=0;i<33;++i)',a);assert(a>=0&&b>a);

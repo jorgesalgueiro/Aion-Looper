@@ -750,6 +750,13 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             zigZSnapshot(*object,static_cast<unsigned>(trackIndex));
             grizSnapshot(*object,static_cast<unsigned>(trackIndex));
             object->setProperty("finalizationFailed", t.finalizationFailed); object->setProperty("solo", t.solo); object->setProperty("muted", t.muted); object->setProperty("peak", t.peak);
+            // Transient native strip meter, measured on the actual loop output
+            // after gain/pan and before MASTER/monitor/click. Stereo values are
+            // linear; the GUI maps them to dB/percent and the CLI reads the same
+            // snapshot fields. Never part of saved project/parameter state.
+            object->setProperty("meterRmsLeft", t.meterRmsLeft);object->setProperty("meterRmsRight", t.meterRmsRight);
+            object->setProperty("meterPeakLeft", t.meterPeakLeft);object->setProperty("meterPeakRight", t.meterPeakRight);
+            object->setProperty("meterClipped", t.meterClipped);
             tracks.add(juce::var(object));
         }
         result->setProperty("tracks", juce::var(tracks));

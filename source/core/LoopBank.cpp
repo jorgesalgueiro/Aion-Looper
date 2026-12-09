@@ -41,6 +41,7 @@ void LoopBank::prepare(std::uint32_t frames,std::uint32_t fadeFrames,double samp
     for(std::uint32_t i=0;i<totalBlocks;++i)freeBlocks[i]=static_cast<std::uint16_t>(i);
     fadeLength=std::min(fadeFrames,1920u);poolFull=false;soloTrack=-1;
     rate=std::isfinite(sampleRate)&&sampleRate>0?sampleRate:48000;
+    for(auto& track:tracks)track.meter.prepare(rate);
     prepareAfxKernels();
     (void)arpStorage->prepareStopped(rate);
     (void)delayStorage->prepareStopped(rate);
@@ -235,6 +236,7 @@ void LoopBank::acceptResult() noexcept {
                 track.reverseHold=track.clip; // Transfer the old audio lease.
             else retire(track.clip);
             track.clip=result;
+            resetMeter(track); // New/replaced take (record, merge, NORM/MULT) starts a fresh strip meter.
             // A recorded/replaced take is a new PCM identity: control edits
             // queued against the previous take must not land on this one. NORM
             // edits the same take and deliberately keeps the epoch.
@@ -419,6 +421,7 @@ bool LoopBank::restore(Track& track,std::uint32_t id,bool redo) noexcept {
     if(running||stopping)track.phaseRate=effectiveRateFor(track,track.clip->length);else updateRate(track);
     if(redo){if(remove(redoOrder,redoSize,id,true))append(undoOrder,undoSize,id);}
     else if(remove(undoOrder,undoSize,id,true))append(redoOrder,redoSize,id);
+    resetMeter(track); // Undo/Redo replaces the audible PCM source.
     publishMeterBuffer(id,prebirth);
     return true;
 }
@@ -530,6 +533,7 @@ void LoopBank::clear(Track& track,bool preserveArp) noexcept {
     if(soloTrack==static_cast<int>(id))soloTrack=-1;
     (void)apply(LoopAction::pan,id,5);
     const bool muted=track.info.muted;track.info=LoopView{};track.info.muted=muted;
+    resetMeter(track); // A cleared/reused strip must never retain a stale loud hold.
     track.phase=0;track.phaseRate=1;track.rate=track.targetRate=1;track.rateRemaining=0;track.playWhileFinalizing=track.queuedStoredEdit=track.multiplyQueued=track.multiplySource=track.multiplyCaptureSource=false;
     if(freeCount)poolFull=false;
 }
@@ -1008,6 +1012,18 @@ void LoopBank::releaseRetained(unsigned slot) noexcept {
 void LoopBank::clearRetained(const Track& track) noexcept {
     const auto id=static_cast<unsigned>(&track-tracks.data());
     for(unsigned at=0;at<phaseCapacity;++at)if(retainedSources[at].used&&retainedSources[at].track==id)releaseRetained(at);
+}
+void LoopBank::resetMeter(Track& track) noexcept {
+    track.meter.reset();
+    track.info.meterRmsLeft=track.info.meterRmsRight=0;
+    track.info.meterPeakLeft=track.info.meterPeakRight=0;
+    track.info.meterClipped=false;
+}
+void LoopBank::publishMeter(Track& track) noexcept {
+    const auto& reading=track.meter.value();
+    track.info.meterRmsLeft=reading.rmsLeft;track.info.meterRmsRight=reading.rmsRight;
+    track.info.meterPeakLeft=reading.peakLeft;track.info.meterPeakRight=reading.peakRight;
+    track.info.meterClipped=reading.clipped;
 }
 Stereo LoopBank::tickRetained(const Track& track) noexcept {
     Stereo mix{};const auto id=static_cast<unsigned>(&track-tracks.data());
@@ -1649,6 +1665,7 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         t.lastOutput=out;
         // Observe each loop after gain/pan, before MASTER/monitor/click mixing.
         (*meterWindows)[static_cast<unsigned>(&t-tracks.data())].pushStereo(out.left,out.right);
+        if(t.meter.push(out.left,out.right))publishMeter(t);
         v.peak=std::max(v.peak,std::max(std::abs(out.left),std::abs(out.right)));mix.left+=out.left;mix.right+=out.right;
     }
     olderInput=previousInput;previousInput=input;++frame;return mix;

@@ -511,8 +511,9 @@
                 bind(strip,'wheel',e=>{e.preventDefault();if(!enabled())return;volume.value=Math.max(0,Math.min(2,Number(volume.value)+(e.deltaY<0?0.05:-0.05)));queueControl('volume',i,Number(volume.value));});
                 strip.addEventListener('pointerdown',()=>{selected=i;});
                 const meter=document.getElementById(`live_mm_vu_l_${i}`);
-                meter.setAttribute('aria-disabled','true');meter.title='RMS / held-peak meter is not available in this preview';
-                liveMixerRows.push({strip,volume,edit,mute,solo,label:strip.querySelector('label'),value:document.getElementById(`live_mm_l_v_${i}`)});
+                meter.removeAttribute('aria-disabled');
+                meter.title='RMS / held sample peak · dBFS (stereo loop output after gain/pan, before MASTER)';
+                liveMixerRows.push({strip,volume,edit,mute,solo,meter,label:strip.querySelector('label'),value:document.getElementById(`live_mm_l_v_${i}`)});
             }
         }
         function createLiveRows(s) {
@@ -635,6 +636,7 @@
                 r.volume.disabled=r.mute.disabled=r.solo.disabled=!active;
                 r.mute.style.background=t.muted?'#f00':'#222';r.mute.style.color=t.muted?'#000':'#fff';r.mute.setAttribute('aria-pressed',String(t.muted));
                 r.solo.style.background=t.solo?'#ff0':'#222';r.solo.style.color=t.solo?'#000':'#fff';r.solo.setAttribute('aria-pressed',String(t.solo));
+                window.AionRenderLoopMeter(r.meter,window.AionLoopMeter(t));
             });
             window.AionLivePanelState(snapshot);
             document.getElementById('odModeIndicator').style.display=mode==='overdub'?'':'none';
