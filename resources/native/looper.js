@@ -617,7 +617,9 @@
                 const input=snapshot.liveInput,live=input?.track===i&&input.startFrame===t.captureStartFrame?{...input,syncMode:['off','static','dynamic'][snapshot.syncMode],now:snapshot.frame/snapshot.sampleRate,barDuration:snapshot.barLength}:null;
                 const recording=t.state==='recording'&&t.dynamicRecorded;
                 const progress=recording?Math.min(1,Math.max(0,(snapshot.frame-t.captureStartFrame)/snapshot.sampleRate/(snapshot.syncMode===0?10:snapshot.gridLength))):(t.stutterClock?t.clockProgress:(t.length?t.position/t.length:0));
-                window.AionDrawWaveform(r.canvas,{state:t.state,graph:recording?{startTime:t.captureStartFrame/snapshot.sampleRate}:null,wavePeaks:r.waveformId===t.waveformId?r.wavePeaks:null},progress,live);
+                const waveLoop={state:t.state,waveformId:t.waveformId,graph:recording?{startTime:t.captureStartFrame/snapshot.sampleRate}:null,wavePeaks:r.waveformId===t.waveformId?r.wavePeaks:null};
+                const drawPlan=window.AionWaveformRepaintPlan(r.canvas,waveLoop,progress,live,snapshot.generation,r.waveformRepaint);
+                if(drawPlan!==r.waveformRepaint||drawPlan===null){r.waveformRepaint=drawPlan;window.AionDrawWaveform(r.canvas,waveLoop,progress,live);}
                 r.row.querySelector(`#loop-ascii-vu-${i}`).textContent='|'.repeat(Math.min(20,Math.round(t.peak*20)));
             });
             liveRows.forEach((r,i)=>{

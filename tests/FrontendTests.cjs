@@ -441,6 +441,47 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  console.log('PASS: original live trace fills/line/colors, rolling four-bar markers and HiDPI operations');
 }
 
+// Stationary rows may skip AionDrawWaveform only when every observable input is
+// unchanged. Active/live frames always draw, and each recovery input invalidates
+// the plan: canvas identity/backing, generation, state, waveform id, progress, peaks, DPR and
+// logical size. Count the caller's simulated draws before/after the guard.
+{
+ const source=fs.readFileSync(path.join(root,'resources/native/loop-view.js'),'utf8');
+ const from=source.indexOf('window.AionWaveformRepaintPlan='),to=source.indexOf('// Original committed-waveform renderer',from);
+ assert(from>=0&&to>from,'Locate the stationary waveform repaint plan');
+ const load=dpr=>{const context={window:{devicePixelRatio:dpr}};return {window:context.window,plan:vm.runInNewContext(source.slice(from,to)+'\nwindow.AionWaveformRepaintPlan',context)};};
+ const peaks=Array.from({length:720},(_,i)=>Math.abs(Math.sin(i*0.19))*0.8);
+ for(const state of ['empty','stopped']){
+  const {window,plan}=load(1),cvs={clientWidth:126,clientHeight:26,width:126,height:26};
+  const loop={state,waveformId:state==='stopped'?1:0,wavePeaks:state==='stopped'?peaks:null};
+  let cache,draws=0;
+  for(let n=0;n<10;++n){const next=plan(cvs,loop,0.5,null,7,cache);if(next!==cache||next===null){cache=next;++draws;}}
+  assert.equal(draws,1,state+' repeated snapshot draws once, not every refresh');
+  assert.equal(plan(cvs,loop,0.5,null,7,cache),cache,state+' unchanged plan is reusable');
+  const invalid=[];
+  const check=(label,next)=>{if(next===cache||next===null)invalid.push(label);};
+  check('progress',plan(cvs,loop,0.75,null,7,cache));
+  check('generation',plan(cvs,loop,0.5,null,8,cache));
+  check('waveformId',plan(cvs,{...loop,waveformId:2},0.5,null,7,cache));
+  check('canvas',plan({...cvs},loop,0.5,null,7,cache));
+  cvs.width=99;check('backing',plan(cvs,loop,0.5,null,7,cache));cvs.width=126;
+  cvs.clientWidth=180;check('width',plan(cvs,loop,0.5,null,7,cache));cvs.clientWidth=126;
+  cvs.clientHeight=40;check('height',plan(cvs,loop,0.5,null,7,cache));cvs.clientHeight=26;
+  window.devicePixelRatio=2;check('dpr',plan(cvs,loop,0.5,null,7,cache));window.devicePixelRatio=1;
+  if(state==='stopped'){
+   check('peaks replacement',plan(cvs,{...loop,wavePeaks:peaks.slice()},0.5,null,7,cache));
+   check('peaks availability',plan(cvs,{...loop,wavePeaks:null},0.5,null,7,cache));
+  }
+  assert.deepEqual(invalid,[],state+' recovery inputs must repaint');
+  assert.equal(plan(cvs,{...loop,state:'playing'},0.5,null,7,cache),null,'active row always draws');
+  assert.equal(plan(cvs,{...loop,state:'recording'},0.5,{samples:[]},7,cache),null,'live row always draws');
+  let transitionCache=null,transitionDraws=0;
+  for(const nextState of ['playing','stopped','stopped','stopped']){const next=plan(cvs,{...loop,state:nextState},0.5,null,7,transitionCache);if(next!==transitionCache||next===null){transitionCache=next;++transitionDraws;}}
+  assert.equal(transitionDraws,2,'stop transition draws once, then repeated stopped snapshots are skipped');
+ }
+ console.log('PASS: stationary empty/stopped repaint guard skips 9 of 10 unchanged draws while canvas, DPR, generation, state, waveform id, progress, peaks and backing recovery invalidate it');
+}
+
 {
  const reference=fs.readFileSync(path.join(root,'resources/ui/Modules/loopTracks.js'),'utf8'),a=reference.indexOf('    getProgress(now) {',reference.indexOf('class Loop {')),method=reference.slice(a,reference.indexOf('\n    }',a)+6);assert(a>=0);
  const product=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8').split('\n').find(line=>line.includes('const progress=recording?'));assert(product);

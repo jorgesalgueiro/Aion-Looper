@@ -429,6 +429,20 @@ const effectColors = {
     };
 })();
 
+// Stationary-row repaint guard. The caller may skip AionDrawWaveform when the
+// returned plan is the same object it supplied. Active or live rows return null
+// so their animation is never cached. A plan stores only scalar inputs and the
+// current immutable peaks reference, never PCM or a copy; a different canvas,
+// generation, state, waveform id, progress, peaks, logical size, DPR or backing
+// size returns a fresh plan. The renderer itself is unchanged and still owns all drawing.
+window.AionWaveformRepaintPlan=(cvs,loop,progress,live,generation,previous)=>{
+    if(live||(loop.state!=='empty'&&loop.state!=='stopped'))return null;
+    const dpr=window.devicePixelRatio||1,w=Math.max(1,cvs.clientWidth),h=Math.max(1,cvs.clientHeight);
+    const width=Math.round(w*dpr),height=Math.round(h*dpr);
+    if(previous&&previous.canvas===cvs&&previous.generation===generation&&previous.state===loop.state&&previous.waveformId===loop.waveformId&&previous.progress===progress&&previous.peaks===loop.wavePeaks&&previous.dpr===dpr&&previous.width===w&&previous.height===h&&previous.backingWidth===width&&previous.backingHeight===height&&cvs.width===width&&cvs.height===height)return previous;
+    return {canvas:cvs,generation,state:loop.state,waveformId:loop.waveformId,progress,peaks:loop.wavePeaks,dpr,width,height,backingWidth:width,backingHeight:height};
+};
+
 // Original committed-waveform renderer; dimensions match the original HiDPI canvas.
 window.AionDrawWaveform=(cvs,loop,progress,live=null)=>{
     const state={syncMode:live?.syncMode,liveRecordAnalyser:live?{getFloatTimeDomainData:out=>out.set(live.samples)}:null,liveRecordAnalyserData:live?Float32Array.from(live.samples):null};

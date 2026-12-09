@@ -115,6 +115,86 @@ let socket;
     for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
     await wait(s=>s.audioReady&&s.inputAvailable&&s.inputPeak>0.1,'Synthetic native input active');
     await evaluate(`window.mouseErrors=[];window.addEventListener('error',e=>window.mouseErrors.push(e.message));document.documentElement.style.scrollBehavior='auto'`);
+    if(process.argv.includes('--waveform-repaint-only')){
+        const baseline=process.env.AION_WAVEFORM_BASELINE==='1';
+        const rpc=operation=>evaluate(`AionNative.request(${JSON.stringify(operation)})`);
+        for(const [id,value] of [['masterGain',0],['autoPlayAfterRecord',0],['countInAudio',0],['countInVisual',0],['metronomeVolume',0],['syncBpm',120],['syncBars',1],['syncNum',4],['syncMode',1]])assert((await rpc({operation:'setParameter',id,value})).ok,id);
+        await wait(s=>s.tracks.every(t=>t.state==='empty'),'Waveform repaint probe starts empty');
+        await evaluate(`(()=>{
+            const original=AionDrawWaveform;
+            window.waveRepaintProbe={draws:{},playheadChanges:0,original};
+            window.AionDrawWaveform=function(cvs){const draws=window.waveRepaintProbe.draws;draws[cvs.id]=(draws[cvs.id]||0)+1;return original.apply(this,arguments);};
+            window.waveRepaintProbe.observer=new MutationObserver(()=>{window.waveRepaintProbe.playheadChanges++;});
+            window.waveRepaintProbe.observer.observe(document.getElementById('playhead'),{attributes:true,attributeFilter:['style']});
+        })()`);
+        const probe=()=>evaluate('({draws:{...window.waveRepaintProbe.draws},playheadChanges:window.waveRepaintProbe.playheadChanges,playhead:document.getElementById("playhead").style.left})');
+        const pixels=id=>evaluate(`(()=>{const c=document.getElementById(${JSON.stringify(id)}),ctx=c.getContext('2d');const d=ctx.getImageData(0,0,c.width,c.height).data;let drawn=0;for(let i=3;i<d.length;i+=4)if(d[i])drawn++;return {drawn,total:d.length/4,width:c.width,height:c.height,clientWidth:c.clientWidth,clientHeight:c.clientHeight,dpr:devicePixelRatio};})()`);
+        const settle=async()=>{await delay(400);await evaluate('window.waveRepaintProbe.draws={};window.waveRepaintProbe.playheadChanges=0');};
+        const measure=async label=>{
+            const before=await probe();await delay(1400);const after=await probe();
+            return {label,rowDraws:(after.draws['loop-wave-0']||0)-(before.draws['loop-wave-0']||0),totalDraws:Object.keys(after.draws).reduce((sum,key)=>sum+(after.draws[key]||0),0),playheadChanges:after.playheadChanges,playhead:after.playhead,pixel:await pixels('loop-wave-0')};
+        };
+        const resized=async(width,previous,start)=>{
+            await call('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+            let observed;
+            for(let n=0;n<80;++n){observed=await pixels('loop-wave-0');const draws=(await probe()).draws['loop-wave-0']||0;if(observed.clientWidth!==previous.clientWidth&&observed.width===Math.round(observed.clientWidth*observed.dpr)&&draws>start)break;await delay(50);}
+            assert.notEqual(observed.clientWidth,previous.clientWidth,'Resize changed the canvas logical width');
+            assert.equal(observed.width,Math.round(observed.clientWidth*observed.dpr),'Resize redrew at the new backing width');
+            return observed;
+        };
+        await settle();
+        const empty=await measure('empty');
+        const emptyPixel=await pixels('loop-wave-0');
+        assert.equal(emptyPixel.drawn,0,'Empty canvas has no visible waveform');
+        const resizedEmpty=await resized(1000,emptyPixel,(await probe()).draws['loop-wave-0']||0);
+        assert.equal(resizedEmpty.drawn,0,'Resized empty canvas stays visibly clear');
+        await call('Emulation.clearDeviceMetricsOverride');await delay(300);
+
+        const started=await snapshot();
+        assert((await rpc({operation:'loop',action:'record',track:0,generation:started.generation,expiresAt:Date.now()+4000})).ok,'Native record accepted');
+        await wait(s=>s.tracks[0].state==='recording','Waveform probe records real synthetic PCM');
+        await delay(400);
+        const finishing=await snapshot();
+        const finishStart=(await probe()).draws['loop-wave-0']||0;
+        assert((await rpc({operation:'loop',action:'finish',track:0,generation:finishing.generation,expiresAt:Date.now()+4000})).ok,'Native finish accepted');
+        const captured=await wait(s=>s.tracks[0].state==='stopped'&&s.tracks[0].waveformId>0&&s.tracks[0].length>0,'Waveform probe stops with committed PCM');
+        let stoppedPixel;
+        for(let n=0;n<80;++n){stoppedPixel=await pixels('loop-wave-0');if(stoppedPixel.drawn>0&&((await probe()).draws['loop-wave-0']||0)>finishStart)break;await delay(50);}
+        assert(stoppedPixel.drawn>0,'New stopped PCM visibly repaints the canvas');
+        await settle();
+        const stopped=await measure('stopped');
+        assert(stopped.pixel.drawn>0,'Unchanged stopped waveform stays visibly painted');
+        const resizedStopped=await resized(900,stopped.pixel,(await probe()).draws['loop-wave-0']||0);
+        assert(resizedStopped.drawn>0,'Resize repaints the stopped waveform visibly');
+        await call('Emulation.clearDeviceMetricsOverride');await delay(300);
+
+        const clearing=await snapshot();
+        const clearStart=(await probe()).draws['loop-wave-0']||0;
+        assert((await rpc({operation:'loop',action:'clear',track:0,generation:clearing.generation,expiresAt:Date.now()+4000})).ok,'Native clear accepted');
+        await wait(s=>s.tracks[0].state==='empty','Waveform probe clears the stopped loop');
+        let clearedPixel;
+        for(let n=0;n<80;++n){clearedPixel=await pixels('loop-wave-0');if(clearedPixel.drawn===0&&((await probe()).draws['loop-wave-0']||0)>clearStart)break;await delay(50);}
+        assert.equal(clearedPixel.drawn,0,'Clear visibly erases the old waveform');
+        await settle();
+        const cleared=await measure('cleared');
+        console.log(JSON.stringify({block:process.argv[2],mode:baseline?'baseline':'guard',captured:{length:captured.tracks[0].length,waveformId:captured.tracks[0].waveformId},empty,stopped,cleared,resizedEmpty,resizedStopped},null,2));
+        if(baseline){
+            assert(empty.rowDraws>=empty.playheadChanges-1,'Baseline repeats the empty draw on every refresh');
+            assert(stopped.rowDraws>=stopped.playheadChanges-1,'Baseline repeats the stopped draw on every refresh');
+        }else{
+            assert.equal(empty.rowDraws,0,'Unchanged empty rows must skip canvas work');
+            assert(empty.playheadChanges>=8,'Frontend refresh continues while empty rows are skipped');
+            assert.equal(stopped.rowDraws,0,'Unchanged stopped rows must skip canvas work');
+            assert(stopped.playheadChanges>=8,'Frontend refresh continues while stopped rows are skipped');
+            assert.equal(cleared.rowDraws,0,'Cleared empty rows skip repaint again');
+            assert(cleared.playheadChanges>=8,'Frontend refresh continues after clear');
+        }
+        assert.deepEqual(await evaluate('window.mouseErrors'),[]);assert.deepEqual(runtimeErrors,[]);
+        console.log(baseline
+            ? 'BASELINE: actual WebView2 pre-guard repeated empty/stopped waveform draws on every refresh while visible clear/record/resize recovery stayed intact at '+process.argv[2]
+            : 'PASS: actual WebView2 waveform repaint guard skips unchanged empty/stopped rows while visible clear/new-PCM/resize recovery, refresh ticks, clip identity and native PCM remain intact at '+process.argv[2]);
+        ws.close();return;
+    }
     if(process.argv.includes('--early-speed-only')){
         for(const [id,value] of [['masterGain',1],['inputMonitor',0],['autoPlayAfterRecord',1],['metronomeVolume',0],['countInAudio',0],['countInVisual',0]])assert((await evaluate(`AionNative.request(${JSON.stringify({operation:'setParameter',id,value})})`)).ok);
         await parameter('#bpmInput',120);await parameter('#numBars',1);await parameter('#timeSigNum',4);await mode('static');

@@ -1,4 +1,4 @@
-param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly, [switch] $CoreOnly)
+param([int[]] $Blocks = @(64, 128), [switch] $ExportOnly, [switch] $MergeOnly, [switch] $MidiOnly, [switch] $SkipMidi, [switch] $QueuedNormOnly, [switch] $StoppingNormOnly, [switch] $StoppingHistoryOnly, [switch] $StoppingMultiplyOnly, [switch] $QueuedStopMultiplyOnly, [switch] $PendingRetriggerOnly, [switch] $QueuedStopHistoryOnly, [switch] $QueuedHistoryOnly, [switch] $QueuedMultiplyOnly, [switch] $PostbirthMultiplyOnly, [switch] $FinalizingControlsOnly, [switch] $EarlySpeedOnly, [switch] $WaveformRepaintOnly, [switch] $CoreOnly)
 $ErrorActionPreference = 'Stop'
 if ($CoreOnly -and ($PSBoundParameters.GetEnumerator() | Where-Object { $_.Key -like '*Only' -and $_.Key -ne 'CoreOnly' -and [bool]$_.Value })) { throw 'CoreOnly cannot be combined with a focused Only selector.' }
 if ($SkipMidi -and $MidiOnly) { throw 'SkipMidi cannot be combined with MidiOnly.' }
@@ -20,6 +20,11 @@ foreach ($block in $Blocks) {
         $preview = Start-Process -FilePath $hostPath -ArgumentList "$block" -WindowStyle Hidden -PassThru
         $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $savedArguments
         $env:WEBVIEW2_USER_DATA_FOLDER = $savedProfile
+        if($WaveformRepaintOnly){
+            & node (Join-Path $repo 'tests/MouseWorkflow.cjs') $block --waveform-repaint-only
+            if($LASTEXITCODE -ne 0){throw "Waveform repaint UI failed at $block samples"}
+            continue
+        }
         if($EarlySpeedOnly){
             & node (Join-Path $repo 'tests/MouseWorkflow.cjs') $block --early-speed-only
             if($LASTEXITCODE -ne 0){throw "Early speed workflow failed at $block samples"}
