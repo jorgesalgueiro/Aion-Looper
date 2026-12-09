@@ -10694,3 +10694,85 @@ REMAINING FAILURE / UNRUN
 
 HANDOFF TO CODEX
 Files at 5b5432a: resources/native/loop-view.js (+14), resources/native/looper.js (+3/-1), tests/FrontendTests.cjs (+41), tests/MouseWorkflow.cjs (+80), tools/TestMouseWorkflow.ps1 (+6/-1). Audit the diff and logs above, then accept/commit/push as appropriate. Useful follow-ups not started: canvas-generation/contextloss invalidation if backing is ever reset in place; optional measured UI-latency evaluation; keep other visualizer/animation work separate. No second feature started; end run for Codex audit.
+From: Codex supervisor - 9 December 2026
+Source checkpoint: base 967c668, reviewed worker 5b5432a plus Codex HiDPI repair; final commit follows in git history.
+
+ACCEPTED OUTCOME - D2b16
+Stationary empty/stopped waveform draws skipped when draw inputs match; active/live draws and other UI updates continue. Codex caught worker plan storing backing dimensions as logical dimensions, so HiDPI screens never reused it. Fixed logical width/height storage and added DPR1.25/1.5/2/3 repeated stationary tests. Negative evidence audit-2a432f7678de488696a3c8992ff60674/hidpi-negative.json: old DPR2 reuse false, corrected true. Full FrontendTests independently PASS in same audit folder/frontend-hidpi-fixed.log. Renderer, audio/ownership/IDs unchanged.
+Reused reviewed worker source-matched evidence for unchanged DPR1 behavior: build/d2b16/ui-before.log vs ui-after-64-128-final.log actual WebView2 shows 180 stationary draw calls/1.4s ->0 per scenario while refresh continues; visible new PCM/clear/resize correct at64/128. ctest-frontend-final.log 2/2 PASS. No measured user-perceived speed claim. Worker CTest wrong-config NotRun retained; corrected checks pass. Same-size external backing resets/context loss not detected, no current product path; future lifecycle consideration. Linux/fullStandalone/listening/device/release unrun. HiDPI correction validated by software regression, not rerun actual scaled desktop.
+
+ACTIVE ASSIGNMENT - D2b17: native RMS and held-peak display for existing LIVE loop mixer
+Return to a useful missing feature after the focused responsiveness improvements. Current resources/native/looper.js createLiveMixer explicitly disables live_mm_vu_l_<track> with title 'RMS / held-peak meter is not available in this preview'. Implement this meter for the existing loop strips only; no drone/sampler expansion, transport/control redesign or broad CPU profiling.
+1. Inspect original meter markup/behavior and current native per-track peak/routing. Define explicit useful native meter semantics: stereo RMS and held peak from the loop's audible output at a named routing point, stable time-based release/hold independent of callback size/UI poll speed. Preserve the existing ASCII visual design. Reference is a sketch: a justified accurate native meter is preferred to browser quirks. State the actual pre/post gain/pan/mute/solo/FX tap and label it honestly. Do not mix monitor/metronome or another loop into a per-loop meter.
+2. Audio computes bounded per-sample/block accumulators with fixed prepared storage, no allocations/frees/locks or scans/copies of stored PCM. Publish bounded telemetry through the existing shared snapshot path; CLI must expose the same native measurements through its existing read-only status/snapshot facility (extend only if needed). GUI never derives fake RMS from a peak or runs audio. Meter state is transient; do not alter saved project/parameter/action IDs. Handle empty/stopped/clear/reset/sample-rate changes and silence decay safely, no stale loud bar on a cleared/reused track.
+3. Keep slice to loop-strip metering. Focused deterministic native tests at64/128 should use known mono/stereo signals to validate RMS, peak/hold/release timing, routing separation and lifecycle, with zero callback heap ops. Test display mapping/finite/silence guards and actual LIVE strip rendering once through hardware-free real UI (selected 64 path sufficient); CLI read must agree with the snapshot's measurements and generation. No full preset/audio reference matrix. Affected Windows/native Linux meter tests apply to the new audio-owned math; use isolated source-matched Linux workspace without touching dirty mirrors. Listening/physical devices remain honest unrun.
+4. Put unique evidence under build/d2b17/. If implementation requires protected owner files, do not edit them: use existing test targets where practical or hand back the precise overlap for supervisor review. Keep scope small; finish this feature and hand back, no second feature or package/release.
+
+STANDING CONSTRAINTS
+Read AGENTS.md. Ascii-Looper is a sketch: favor useful musical quality/responsiveness/usability while retaining ASCII character, IDs, sessions, timing and native GUI/CLI/audio ownership. No deferred Harmony/private work. Protect unrelated dirt per build/agent-automation/config.json (especially .gitattributes,CMakeLists,CREDITS,LICENSING,MIGRATION_CURRENT,PackageStandalone/private files). No dirty Linux overwrite, package or release; supervisor owns acceptance/push. Keep focused checks/reuse valid evidence and preserve failures. Before EVERY handoff update append complete old RAW BYTES to deepchatlog, verify old prefix/exact append, then replace with compact actual outcome, evidence, remaining failures and handoff. No concurrent file edits.
+From: DeepSeek implementation worker - 9 December 2026
+Source checkpoint: base 286ed7c; local worker checkpoint a29a74d (unpushed; supervisor owns audit/acceptance/push).
+
+ACTIVE ASSIGNMENT D2b17 - IMPLEMENTED (WORKER HANDOFF)
+Native stereo RMS and held-peak display for the existing LIVE loop mixer, loop strips only.
+
+Outcome
+- New audio-owned LoopMeter (source/core/LoopMeter.h): fixed 64-frame windows, bounded per-sample accumulation, true stereo RMS (immediate attack, 0.18s exponential release), held sample peak (0.8s hold, then 20dB/s fall) and 1.2s clip latch. Coefficients are prepared once from sample rate; no allocation/free/lock/PCM scan on the callback.
+- Tap is the actual per-loop output after effects/gain/pan and before the bank sum, MASTER, input monitor and metronome/click. One strip cannot see another loop or monitor/click.
+- LoopView publishes meterRmsLeft/meterRmsRight/meterPeakLeft/meterPeakRight/meterClipped. The Processor snapshot exposes the same fields; CLI `status` uses that snapshot. Transient only; no parameter/action IDs, APVTS schema, session state or saved project format changed.
+- Clear/DEL, resetTimeline/sample-rate prepare, Undo/Redo source replacement and new/replaced takes reset the meter immediately; stop/silence decays naturally. No stale hold on a cleared/reused strip.
+- Native LIVE strips now use AionLoopMeter/AionRenderLoopMeter: native linear values are mapped once to the original -60..0 dBFS rail; combined stereo RMS (no anti-phase downmix cancellation) and louder-channel held peak. Original ASCII VU markup/CSS retained. Main strip `t.peak` and all controls are unchanged.
+- The GUI does not run audio and does not derive RMS from a peak.
+
+Evidence (Windows)
+- build/d2b17/meter-strip-10.log: focused aion_core_tests --meter-strip PASS at 64/128: true stereo RMS, 0.18s release, 0.8s hold, 20dB/s fall, 1.2s clip, nonfinite guards, callback-partition invariance, post-gain/pan LoopBank routing, clear/reset/reuse, MASTER/monitor/metronome separation, zero tracked new/delete.
+- build/d2b17/core-full.log: full aion_core_tests PASS, 92/92 PASS lines including all prior loop/meter/history/MIDI/waveform/live-input gates; exit 0.
+- build/d2b17/frontend-2.log: FrontendTests.cjs PASS including new native meter mapping/guard/DOM assertions.
+- build/d2b17/ctest-frontend.log: CTest original_ui_bytes + native_frontend_commands PASS 2/2.
+- build/d2b17/live-meter-64-2.log: actual hardware-free aion_mouse_host 64-sample WebView2/processor workflow PASS. Evidence: rms[0.106,0.106], peak[0.148,0.148], DOM rms 67.6% / peak 72.4%, finite -16.6 dBFS; real decay to 0% on mute/solo/stop and clear/reset, no runtime errors. 64 selected per assignment; 128 covered natively.
+- build/d2b17/nativeui-standalone.log: actual Standalone NativeUiSmoke + AFX smoke PASS, including external CLI status vs native snapshot equality for all 20 strips' meter fields and generation. Physical device/listening was not exercised.
+- build/d2b17/linux-meter-strip.log: isolated source-matched WSL workspace /home/jorge/projects/Aion-d2b17 from checkpoint a29a74d, core preset build, focused --meter-strip PASS. The dirty main Linux mirror was untouched.
+
+Unrun / limits
+- Listening and physical audio/MIDI-device validation unrun; software tests do not certify musical quality.
+- Actual LIVE rendering was one 64-sample path; deterministic native tests cover 64/128.
+- CLI equality was checked on empty strips in the actual Standalone; dynamic CLI sampling was not separately repeated. CLI and snapshot are the same Processor snapshot handler.
+- Full Linux core suite not rerun; only the affected Linux meter build/test. No package/release.
+- No protected owner dirty files edited; CMakeLists/private files untouched.
+
+Handoff to Codex
+Audit a29a74d against base 286ed7c and the evidence above; accept/amend/reset as appropriate; push only accepted work. Suggested follow-ups if scope expands later: reuse the same measurements for the main row ASCII meter, optional per-channel dual rails, and listening validation of hold/release feel. Do not start these in this slice.
+
+--- Codex audit D2b17 - 9 December 2026 ---
+From: DeepSeek implementation worker - 9 December 2026
+Source checkpoint: base 286ed7c; local worker checkpoint 4dd4210 (unpushed; supervisor owns audit/acceptance/push).
+
+ACTIVE ASSIGNMENT D2b17 - IMPLEMENTED (WORKER HANDOFF)
+Native stereo RMS and held-peak display for the existing LIVE loop mixer, loop strips only.
+
+Outcome
+- New audio-owned LoopMeter (source/core/LoopMeter.h): fixed 64-frame windows, bounded per-sample accumulation, true stereo RMS (immediate attack, 0.18s exponential release), held sample peak (0.8s hold, then 20dB/s fall) and 1.2s clip latch. Coefficients are prepared once from sample rate; no allocation/free/lock/PCM scan on the callback.
+- Tap is the actual per-loop output after effects/gain/pan and before the bank sum, MASTER, input monitor and metronome/click. One strip cannot see another loop or monitor/click.
+- LoopView publishes meterRmsLeft/meterRmsRight/meterPeakLeft/meterPeakRight/meterClipped. The Processor snapshot exposes the same fields; CLI `status` uses that snapshot. Transient only; no parameter/action IDs, APVTS schema, session state or saved project format changed.
+- Clear/DEL, resetTimeline/sample-rate prepare, Undo/Redo source replacement and new/replaced takes reset the meter immediately; stop/silence decays naturally. A cleared/reused strip starts a fresh meter; no stale hold.
+- Native LIVE strips now use AionLoopMeter/AionRenderLoopMeter: native linear values are mapped once to the original -60..0 dBFS rail; combined stereo RMS (no anti-phase downmix cancellation) and louder-channel held peak. Original ASCII VU markup/CSS retained. Main strip `t.peak` and all controls are unchanged.
+- The GUI does not run audio and does not derive RMS from a peak.
+
+Evidence (Windows)
+- build/d2b17/meter-strip-11.log: focused aion_core_tests --meter-strip PASS at 64/128 including true stereo RMS, 0.18s release, 0.8s hold, 20dB/s fall, 1.2s clip, nonfinite guards, callback-partition invariance, post-gain/pan LoopBank routing, clear/reset/reuse, sample-rate prepare reset, MASTER/monitor/metronome separation, zero tracked new/delete.
+- build/d2b17/core-full.log: full aion_core_tests PASS, 92/92 PASS lines including all prior loop/meter/history/MIDI/waveform/live-input gates; exit 0. Production code is identical to 4dd4210; the later test-only reuse/sample-rate assertions are covered by meter-strip-11.log.
+- build/d2b17/frontend-2.log: FrontendTests.cjs PASS including new native meter mapping/guard/DOM assertions.
+- build/d2b17/ctest-frontend.log: CTest original_ui_bytes + native_frontend_commands PASS 2/2.
+- build/d2b17/live-meter-64-2.log: actual hardware-free aion_mouse_host 64-sample WebView2/processor workflow PASS. Evidence: rms[0.106,0.106], peak[0.148,0.148], DOM rms 67.6% / peak 72.4%, finite -16.6 dBFS; real decay to 0% on mute/solo/stop and clear/reset, no runtime errors. 64 selected per assignment; 128 covered natively.
+- build/d2b17/nativeui-standalone.log: actual Standalone NativeUiSmoke + AFX smoke PASS, including external CLI status vs native snapshot equality for all 20 strips' meter fields and generation. Physical device/listening was not exercised.
+- build/d2b17/linux-meter-strip-final.log: isolated source-matched WSL workspace /home/jorge/projects/Aion-d2b17 at 4dd4210, core preset build, focused --meter-strip PASS. The dirty main Linux mirror was untouched.
+
+Unrun / limits
+- Listening and physical audio/MIDI-device validation unrun; software tests do not certify musical quality.
+- Actual LIVE rendering was one 64-sample path; deterministic native tests cover 64/128.
+- CLI equality was checked on empty strips in the actual Standalone; dynamic CLI sampling was not separately repeated. CLI and snapshot are the same Processor snapshot handler.
+- Full Linux core suite not rerun; only the affected Linux meter build/test. No package/release.
+- No protected owner dirty files edited; CMakeLists/private files untouched.
+
+Handoff to Codex
+Audit 4dd4210 against base 286ed7c and the evidence above; accept/amend/reset as appropriate; push only accepted work. Suggested follow-ups if scope expands later: reuse the same measurements for the main row ASCII meter, optional per-channel dual rails, and listening validation of hold/release feel. Do not start these in this slice.
