@@ -93,6 +93,7 @@ function fixture(){
  assert.equal(loaded.tracks[0].sourceChannels,2,'stereo stored channels');
  assert.equal(loaded.tracks[0].startDelay,0,'stopped start0 install');
  assert(loaded.loadStatus.startsWith('Loaded WAV'),'native loaded status');
+ assert.equal(loaded.tracks[0].name,'load-ui','loaded WAV basename labels the loop');
  assert(loaded.loadRequest>0,'native load receipt');
  // Exact committed floats through the fixture's existing production export
  // ownership: a waveform id alone would not prove the decoded PCM.
@@ -125,6 +126,11 @@ function fixture(){
  const stable=await evaluate(`AionNative.request({operation:'snapshot'})`);
  assert.equal(stable.tracks[0].waveformId,loaded.tracks[0].waveformId,'loaded identity is stable');
  assert.equal(stable.tracks[0].length,8);
+ const renamed=await evaluate(`AionNative.request({operation:'renameLoop',track:0,name:'Loaded Take'})`);
+ assert(renamed?.ok,'later native rename accepted');
+ const named=await evaluate(`AionNative.request({operation:'snapshot'})`);
+ assert.equal(named.tracks[0].name,'Loaded Take','later user rename owns the loaded label');
+ assert.equal(named.tracks[0].waveformId,loaded.tracks[0].waveformId,'rename preserves loaded identity');
  await evaluate(`__JUCE__.backend.emitEvent=window.__loadOriginalEmit;delete window.__loadOriginalEmit;delete window.__loadCalls;`);
  console.log(`PASS: actual WebView2 ${block}-sample LOAD click drove the injected native picker completion/admission to exact stopped stereo PCM, stable waveform identity and disabled LOAD (OS dialog not opened)`);
  ws.close();

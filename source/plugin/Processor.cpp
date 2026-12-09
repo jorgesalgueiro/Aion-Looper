@@ -46,6 +46,21 @@ const char* loadDecodeMessage(aion::WavDecodeStatus status) noexcept {
         default:return nullptr;
     }
 }
+// Loaded WAV filenames become loop labels only through this rule. The message
+// owner validates the label with the same UTF-8 byte bound as renameLoop; an
+// unsuitable basename simply leaves the existing label alone.
+juce::String loadLoopLabel(const juce::String& fileName){
+    // The admission path keeps the original filename string; deriving the label
+    // here must not construct a File from a bare relative name. Take the leaf
+    // from either separator and remove only one final, case-insensitive WAV
+    // suffix, so other dots/suffixes remain part of the label.
+    auto label=fileName.fromLastOccurrenceOf("/",false,false);
+    label=label.fromLastOccurrenceOf("\\",false,false);
+    if(label.endsWithIgnoreCase(".wav"))label=label.dropLastCharacters(4);
+    if(label.isEmpty()||label.getNumBytesAsUTF8()>4096
+        ||!juce::CharPointer_UTF8::isValidString(label.toRawUTF8(),label.getNumBytesAsUTF8()))return {};
+    return label;
+}
 }
 enum class LoadReadStatus : std::uint8_t {pending,ok,notFound,empty,tooLarge,readFailed,outOfMemory,cancelled};
 struct LoadPreparation {
@@ -208,6 +223,21 @@ void AionProcessor::serviceLoadResult(){
         switch(result.status){
             case aion::LoopBank::LoadStatus::accepted:{
                 loadWaveformId=result.waveformId;loadLength=result.length;loadSourceChannels=result.sourceChannels;
+                // Latch the name intent but do not apply it from this receipt: the
+                // matching view proves the source is still the one audio accepted.
+                // A newer rename is caught by the pinned serial at apply time.
+                pendingLoadName={};
+                if(result.waveformId&&result.length){
+                    pendingLoadName.active=true;
+                    pendingLoadName.request=result.requestId;
+                    pendingLoadName.generation=result.generation;
+                    pendingLoadName.track=result.track;
+                    pendingLoadName.length=result.length;
+                    pendingLoadName.clearEpoch=result.clearEpoch;
+                    pendingLoadName.waveformId=result.waveformId;
+                    pendingLoadName.nameSerial=loadNameSerial;
+                    pendingLoadName.name=loadName;
+                }
                 const auto seconds=loadRate>0?static_cast<double>(result.length)/loadRate:0;
                 loadStatus="Loaded WAV: "+loadName+" ("+juce::String(seconds,2)+"s, "+
                     juce::String(result.sourceChannels==1?"mono":"stereo")+")";
@@ -220,11 +250,62 @@ void AionProcessor::serviceLoadResult(){
             case aion::LoopBank::LoadStatus::invalid:loadStatus="WAV load failed: invalid prepared audio";break;
             case aion::LoopBank::LoadStatus::failed:loadStatus="WAV load failed";break;
         }
+        if(result.status!=aion::LoopBank::LoadStatus::accepted
+            &&pendingLoadName.active&&pendingLoadName.request==result.requestId)pendingLoadName={};
     }
 }
-bool AionProcessor::beginLoadFile(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,const juce::String& path,std::optional<std::uint64_t> pinnedBarrier){
+void AionProcessor::reconcileLoopNamesLocked(){
+    if(latest.generation!=nameGeneration){
+        if(latest.audioReset)trackNames.fill({});
+        nameGeneration=latest.generation;
+    }
+    for(std::size_t i=0;i<trackNames.size();++i){
+        if(nameClearEpochs[i]!=latest.tracks[i].clearEpoch){trackNames[i].clear();++nameSerials[i];}
+        nameClearEpochs[i]=latest.tracks[i].clearEpoch;
+    }
+}
+void AionProcessor::serviceLoadNameLocked(){
+    auto& pending=pendingLoadName;
+    if(!pending.active)return;
+    const auto track=static_cast<std::size_t>(pending.track);
+    if(track>=trackNames.size()||!pending.waveformId||!pending.length){pending={};return;}
+    const auto currentGeneration=engine.generation();
+    // A reconfigure or a clear after admission retires the intent. The clear
+    // epoch is the exact target identity pinned by the accepted receipt.
+    if(!currentGeneration||currentGeneration!=pending.generation||latest.generation!=pending.generation
+        ||latest.tracks[track].clearEpoch!=pending.clearEpoch){pending={};return;}
+    const auto& current=latest.tracks[track];
+    if(current.waveformId!=pending.waveformId||current.length!=pending.length
+        ||current.state==aion::LoopState::empty){
+        // A different committed source proves this intent cannot describe the
+        // current loop. An empty target may simply be waiting for the adopted
+        // source view, so retain the bounded intent until that view arrives.
+        if(current.waveformId||current.length||current.state!=aion::LoopState::empty)pending={};
+        return;
+    }
+    // Re-check the pinned authority only against the exact current source.
+    if(pending.nameSerial!=nameSerials[track]
+        ||!aion::shouldReplaceLoopName(trackNames[track].toStdString())){pending={};return;}
+    const auto label=loadLoopLabel(pending.name);
+    if(label.isNotEmpty()){trackNames[track]=label;++nameSerials[track];}
+    pending={};
+}
+void AionProcessor::serviceLoadNaming(){
+    std::lock_guard guard(midiSettingsMutex);
+    aion::EngineView view{};
+    for(unsigned n=0;n<8&&engine.popView(view);++n)latest=view;
+    reconcileLoopNamesLocked();
+    serviceLoadNameLocked();
+}
+juce::String AionProcessor::loadedLoopNameForTest(const juce::String& fileName){return loadLoopLabel(fileName);}
+bool AionProcessor::beginLoadFile(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,const juce::String& path,std::optional<std::uint64_t> pinnedBarrier,std::optional<std::uint64_t> pinnedNameSerial){
+    // Resolve any prior accepted-name intent from the available view, then make
+    // this admission the single owner of the pending slot.
+    serviceLoadNaming();
+    pendingLoadName={};
     loadWaveformId=0;loadLength=0;loadRequest=0;
     if(track>=aion::LoopBank::trackCount){loadBusy=false;loadStatus="WAV load failed: invalid loop";return false;}
+    const auto intentNameSerial=pinnedNameSerial.value_or(nameSerials[track]);
     if(generation==0||generation!=engine.generation()||engine.generation()==0){
         loadBusy=false;loadStatus="WAV load failed: audio configuration changed";return false;
     }
@@ -304,6 +385,7 @@ bool AionProcessor::beginLoadFile(unsigned track,std::uint64_t clearEpoch,std::u
     {
         std::lock_guard guard(midiSettingsMutex);
         loadBusy=true;loadRequest=preparation.requestId;loadGeneration=generation;loadTrack=track;
+        loadNameSerial=intentNameSerial;
         loadRate=admittedRate;loadWaveformId=0;loadLength=0;loadSourceChannels=2;
         loadName=preparation.name;
         loadStatus="Loading WAV: "+loadName;
@@ -469,6 +551,8 @@ unsigned AionProcessor::beginLoadChooserInternal(unsigned track,std::uint64_t cl
     {
         std::lock_guard guard(midiSettingsMutex);
         for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+        reconcileLoopNamesLocked();
+        serviceLoadNameLocked();
         const auto current=engine.generation();
         if(!current||current!=generation||latest.generation!=current
             ||latest.tracks[track].clearEpoch!=clearEpoch
@@ -479,6 +563,8 @@ unsigned AionProcessor::beginLoadChooserInternal(unsigned track,std::uint64_t cl
     loadBusy=true;loadChooserOpen=true;
     loadChooserTrack=track;loadChooserEpoch=clearEpoch;loadChooserGeneration=generation;
     loadChooserCancellation=engine.loadCancellation();
+    pendingLoadName={}; // This picker intent replaces any older completed-name slot.
+    loadNameSerial=nameSerials[track]; // Picker intent owns this name authority.
     loadRequest=0;loadWaveformId=0;loadLength=0;loadName.clear();
     loadStatus="Choose a PCM16 WAV file";
     if(!++loadChooserToken)++loadChooserToken;
@@ -523,12 +609,13 @@ void AionProcessor::completeLoadChooser(unsigned token,const juce::File& selecte
     const auto track=loadChooserTrack;
     const auto epoch=loadChooserEpoch;
     const auto generation=loadChooserGeneration;
-    (void)beginLoadFile(track,epoch,generation,selected.getFullPathName(),loadChooserCancellation);
+    (void)beginLoadFile(track,epoch,generation,selected.getFullPathName(),loadChooserCancellation,loadNameSerial);
 }
 void AionProcessor::cancelLoadChooser(){
     if(loadChooserOpen){
         loadChooserOpen=false;++loadSequence;++loadChooserToken;
         loadChooser.reset();
+        pendingLoadName={};
         loadBusy=false;loadStatus="WAV load cancelled";
         return;
     }
@@ -536,6 +623,7 @@ void AionProcessor::cancelLoadChooser(){
         // Abandon preparation but let the owned worker finish its bounded read
         // or decode check; service/join owns the terminal cleanup.
         loadWorkerCancel.store(true,std::memory_order_release);
+        pendingLoadName={};
         loadBusy=false;loadRequest=0;loadWaveformId=0;loadLength=0;
         loadStatus="WAV load cancelled";
     }
@@ -558,6 +646,7 @@ void AionProcessor::timerCallback(){
     serviceMeters(true);
     serviceEqualizer();
     serviceLoadResult();
+    serviceLoadNaming();
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
     // This shared service also owns meter generations. Keep it scheduled until
@@ -616,6 +705,8 @@ void AionProcessor::prepareToPlay(double rate, int) {
      // to the message Timer, including a device-thread prepare with no editor.
      tapTempo.reset();
      for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+     // Loop-name strings remain message-owned. Its next service observes the
+     // new generation and retires any unmatched pending load-name intent.
      (void)serviceEffectsRestore(); // Retire unread joint facts before changing generation; preparedGeneration=0 prevents new submission.
      // Latch an admitted full preset against the audio fact it actually reached
      // before the generation is replaced: a ready completion is adopted here (so
@@ -999,19 +1090,16 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     // Consume acknowledged clears before reading/editing labels. Only fixed-size
     // epochs cross from audio; string allocation and destruction stay here.
     aion::EngineView view{};
-    {std::lock_guard latestGuard(midiSettingsMutex);while (engine.popView(view)) latest = view;}
+    {
+        std::lock_guard latestGuard(midiSettingsMutex);
+        while (engine.popView(view)) latest = view;
+        reconcileLoopNamesLocked();
+        serviceLoadNameLocked();
+    }
     serviceEqualizer();
     aion::WaveformEvent waveform{};
     while(engine.popWaveform(waveform))waveformCache[waveform.track]=waveform;
     aion::LiveInputEvent live{};while(engine.popLiveInput(live))latestLiveInput=live;
-    if (latest.generation != nameGeneration) {
-        if (latest.audioReset) trackNames.fill({});
-        nameGeneration = latest.generation;
-    }
-    for (std::size_t i=0; i<trackNames.size(); ++i) {
-        if (nameClearEpochs[i] != latest.tracks[i].clearEpoch){trackNames[i].clear();++nameSerials[i];}
-        nameClearEpochs[i] = latest.tracks[i].clearEpoch;
-    }
     if (operation == "hello" || operation == "snapshot") {
         result->setProperty("ok", true); result->setProperty("stage", "native-loop-preview");
         result->setProperty("legacyAudioEnabled", false);

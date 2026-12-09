@@ -386,6 +386,11 @@ never install partial PCM. A successful admission is only the start of work; pol
 runs at a time; a new `loadLoop` while one is working is rejected as busy rather
 than joining it.
 
+A successfully loaded file names an empty/default `Loop ` label from its filename,
+removing only a final `.wav` suffix. Custom labels and names edited while loading
+are preserved. Naming waits for matching source telemetry; a stale completion
+cannot name a cleared or replacement loop.
+
 One audio-published cancellation barrier covers the picker intent, background
 read/decode, queued admission and audio adoption. GUI/CLI STOP ALL, native MIDI
 Stop (0xFC) and native CC120/123 panic publish it; audio reconfiguration also

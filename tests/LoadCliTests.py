@@ -30,6 +30,7 @@ else:
 assert track['length'] == 8, track
 assert track['sourceChannels'] == 2, track
 assert track['startDelay'] == 0, track
+assert track['name'] == 'rate441', track
 assert status['loadRequest'] == reply['requestId'], status
 assert status['loadStatus'].startswith('Loaded WAV'), status
 print('PASS external WAV CLI: exact admission receipt, settled stopped/start0 stereo target and native status')

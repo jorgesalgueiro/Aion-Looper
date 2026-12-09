@@ -84,6 +84,9 @@ public:
     void failNextLoadAllocationForTest() noexcept {loadFailAllocationForTest.store(true,std::memory_order_release);}
     // Test-host-only destination for the same native chooser completion/admission.
     void setLoadPickerPathForTest(const juce::String& path) {loadPickerPathForTest=path;}
+    // The same filename-to-label rule the native load receipt applies for GUI and
+    // CLI. Exposed for the bounded invalid/overlong fallback check only.
+    static juce::String loadedLoopNameForTest(const juce::String& fileName);
     // Test-only exact committed float PCM reference for the connected AFX
     // acceptance fixture. Message thread only; bounded worker copy through the
     // same pinned-export ownership as the product WAV route. No RPC/UI surface.
@@ -139,6 +142,7 @@ private:
     friend struct AionDelayProcessorTestAccess; // Native test access only; no RPC or product control.
     friend struct AionJointEffectsProcessorTestAccess;
     friend struct AionReverbStateTestAccess;
+    friend struct AionLoadProcessorTestAccess;
     OutputLatencyReader outputLatencyReader; // Never invoked in processBlock or IPC.
     ProcessorClockReader processorClockReader=nullptr;
     aion::DeviceCallbackBinding* controlledDeviceClockOwner=nullptr; // Immutable controlled IO seam; never IPC.
@@ -186,6 +190,20 @@ private:
     std::uint32_t loadChooserToken=0,loadChooserGeneration=0,loadChooserTrack=0,loadRequestCounter=0;
     std::uint64_t loadChooserEpoch=0,loadSequence=0,loadChooserCancellation=0;
     std::uint32_t loadRequest=0,loadGeneration=0,loadTrack=0;
+    // Name-intent serial captured when the import was admitted (picker opening or
+    // direct CLI/GUI admission). Never recaptured at audio completion.
+    std::uint64_t loadNameSerial=0;
+    // One bounded intent for an accepted source whose coherent telemetry has not
+    // arrived yet. It is consumed only by the matching generation/clear epoch/
+    // waveform/length; newer names, clears, reconfigures and replacements retire
+    // it instead of renaming another loop.
+    struct PendingLoadName {
+        bool active=false;
+        std::uint32_t request=0,generation=0,track=0,length=0;
+        std::uint64_t clearEpoch=0,waveformId=0,nameSerial=0;
+        juce::String name;
+    };
+    PendingLoadName pendingLoadName;
     std::uint64_t loadWaveformId=0;
     std::uint32_t loadLength=0;
     double loadRate=0;
@@ -199,7 +217,7 @@ private:
     std::atomic<bool> loadHoldForTest{false},loadHoldReached{false},loadFailAllocationForTest{false};
     juce::String loadPickerPathForTest; // Message-thread-only native test destination.
     bool beginLoadFile(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,const juce::String& path,
-        std::optional<std::uint64_t> pinnedBarrier=std::nullopt);
+        std::optional<std::uint64_t> pinnedBarrier=std::nullopt,std::optional<std::uint64_t> pinnedNameSerial=std::nullopt);
     unsigned beginLoadChooserInternal(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,bool launch);
     void launchLoadChooser(unsigned token);
     void completeLoadChooser(unsigned token,const juce::File& selected);
@@ -208,6 +226,11 @@ private:
     void joinLoadWorker() noexcept;
     void serviceLoadPreparation();
     void serviceLoadResult();
+    void serviceLoadNaming();
+    // Caller holds midiSettingsMutex. Reconciles clear/reconfigure epochs against
+    // the latest message-visible view without recapturing rename authority.
+    void reconcileLoopNamesLocked();
+    void serviceLoadNameLocked();
     aion::Engine engine{aion::MeterEventScope::acceptedPlayback,aion::QueuedStartMode::messageCallback};
     using MeterOwners=std::array<std::optional<aion::LoopMeterLifecycle>,aion::LoopBank::trackCount>;
     std::unique_ptr<MeterOwners> meterOwners; // Construction heap; owners outlive timers and dispatcher.

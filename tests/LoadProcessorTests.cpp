@@ -44,9 +44,12 @@ std::vector<std::uint8_t> wav(unsigned channels,std::uint32_t rate,const std::ve
     bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
 }
 void writeFile(const juce::File& file,const std::vector<std::uint8_t>& bytes){
-    std::ofstream output(file.getFullPathName().toRawUTF8(),std::ios::binary|std::ios::trunc);
-    output.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
-    loadCheck(output.good(),"fixture write");
+    file.deleteFile();
+    juce::FileOutputStream output(file);
+    loadCheck(output.openedOk(),"fixture write");
+    loadCheck(output.write(bytes.data(),bytes.size()),"fixture write");
+    output.flush();
+    loadCheck(!output.getStatus().failed(),"fixture write");
 }
 juce::var object(std::initializer_list<std::pair<const char*,juce::var>> fields){
     auto* value=new juce::DynamicObject();
@@ -59,6 +62,42 @@ juce::File loadCliScript(){
     return source.getSiblingFile("LoadCliTests.py");
 }
 }
+// Native test access for the accepted-name admission boundary. No RPC/UI surface
+// and no product behavior beyond the same message-owner service methods.
+struct AionLoadProcessorTestAccess {
+    static void serviceLoadResult(AionProcessor& processor){processor.serviceLoadResult();}
+    static void serviceLoadNaming(AionProcessor& processor){processor.serviceLoadNaming();}
+    static bool pending(AionProcessor& processor){
+        std::lock_guard<std::recursive_mutex> guard(processor.midiSettingsMutex);
+        return processor.pendingLoadName.active;
+    }
+    static juce::String name(AionProcessor& processor,unsigned track){
+        std::lock_guard<std::recursive_mutex> guard(processor.midiSettingsMutex);
+        return processor.trackNames[track];
+    }
+    static std::uint64_t nameSerial(AionProcessor& processor,unsigned track){
+        std::lock_guard<std::recursive_mutex> guard(processor.midiSettingsMutex);
+        return processor.nameSerials[track];
+    }
+    static void rename(AionProcessor& processor,unsigned track,const juce::String& name){
+        std::lock_guard<std::recursive_mutex> guard(processor.midiSettingsMutex);
+        processor.trackNames[track]=name;++processor.nameSerials[track];
+    }
+    static void discardViews(AionProcessor& processor){
+        std::lock_guard<std::recursive_mutex> guard(processor.midiSettingsMutex);
+        aion::EngineView view{};
+        while(processor.engine.popView(view)){}
+    }
+    static void installPending(AionProcessor& processor,unsigned track,std::uint32_t generation,
+        std::uint64_t clearEpoch,std::uint64_t waveformId,std::uint32_t length,
+        std::uint64_t nameSerial,const juce::String& name){
+        std::lock_guard<std::recursive_mutex> guard(processor.midiSettingsMutex);
+        auto& pending=processor.pendingLoadName;
+        pending.active=true;pending.request=1;pending.generation=generation;pending.track=track;
+        pending.length=length;pending.clearEpoch=clearEpoch;pending.waveformId=waveformId;
+        pending.nameSerial=nameSerial;pending.name=name;
+    }
+};
 int loadProcessorTests(int block){
     loadCheck(block==64||block==128,"64/128 only");
     auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
@@ -95,6 +134,7 @@ int loadProcessorTests(int block){
     const auto stereoFile=temp.getChildFile("stereo.wav");writeFile(stereoFile,wav(2,48000,stereo));
     const auto monoFile=temp.getChildFile("mono.wav");writeFile(monoFile,wav(1,48000,{-32768,-1,0,1,32767}));
     const auto mono441File=temp.getChildFile("mono441.wav");writeFile(mono441File,wav(1,44100,{-32768,-1,0,1,32767}));
+    const auto unicodeFile=temp.getChildFile(juce::String::fromUTF8("Música Ñandú.wav"));writeFile(unicodeFile,wav(2,48000,stereo));
     const auto rateFile=temp.getChildFile("rate.wav");writeFile(rateFile,wav(2,44100,stereo));
     const auto rate441File=temp.getChildFile("rate441.wav");
     writeFile(rate441File,wav(2,44100,{-16384,8192,0,-8192,4096,-4096,16384,-16384,
@@ -118,6 +158,7 @@ int loadProcessorTests(int block){
     loadCheck(std::abs(static_cast<double>(state["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6,"FX preserved");
     loadCheck(static_cast<juce::int64>(state["loadRequest"])==static_cast<juce::int64>(reply["requestId"]),"exact load receipt");
     loadCheck(state["loadStatus"].toString().startsWith("Loaded WAV"),"native loaded status");
+    loadCheck(state["tracks"][0]["name"].toString()=="stereo","default label comes from the loaded WAV basename");
     loadCheck(p->exportClipFloatForTest(0),"loaded clip export admitted");
     aion::WavExport exact;
     for(unsigned n=0;n<4000&&exact.floatLeft.empty();++n){pump();if(p->takeClipFloatForTest(0,exact))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
@@ -126,6 +167,31 @@ int loadProcessorTests(int block){
         loadCheck(exact.floatLeft[i]==static_cast<float>(stereo[i*2])/32768.0f,"exact decoded left");
         loadCheck(exact.floatRight[i]==static_cast<float>(stereo[i*2+1])/32768.0f,"exact decoded right");
     }
+    // The same native naming rule handles GUI and CLI labels: strip only the
+    // final extension, keep Unicode, and leave the label alone when unsuitable.
+    loadCheck(AionProcessor::loadedLoopNameForTest(juce::String::fromUTF8("Música Ñandú.wav"))
+        ==juce::String::fromUTF8("Música Ñandú"),"Unicode basename label");
+    loadCheck(AionProcessor::loadedLoopNameForTest("drums.WAV")=="drums","case-insensitive final WAV suffix");
+    loadCheck(AionProcessor::loadedLoopNameForTest("session.v1.take.wav")=="session.v1.take","inner dots are preserved");
+    loadCheck(AionProcessor::loadedLoopNameForTest("session.v1.take")=="session.v1.take","non-WAV suffix is preserved");
+    loadCheck(AionProcessor::loadedLoopNameForTest("session.wav.txt")=="session.wav.txt","only a final WAV suffix is removed");
+    loadCheck(AionProcessor::loadedLoopNameForTest("folder/Drums.wav")=="Drums","forward-separator path leaf");
+    loadCheck(AionProcessor::loadedLoopNameForTest("C:\\folder\\Drums.wav")=="Drums","backslash path leaf");
+    loadCheck(AionProcessor::loadedLoopNameForTest("").isEmpty(),"empty filename leaves the label alone");
+    juce::String overlong;for(int i=0;i<4097;++i)overlong+="a";
+    loadCheck(AionProcessor::loadedLoopNameForTest(overlong).isEmpty(),"overlong basename leaves the label alone");
+    state=pump();
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(14)},
+        {"path",juce::var(unicodeFile.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][14]["clearEpoch"])}}));
+    loadCheck(reply["ok"]&&reply["queued"],"Unicode filename load admitted");
+    for(unsigned n=0;n<4000;++n){state=pump();
+        if(!static_cast<bool>(state["loadBusy"])&&state["tracks"][14]["name"].toString()==juce::String::fromUTF8("Música Ñandú"))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    if(state["tracks"][14]["name"].toString()!=juce::String::fromUTF8("Música Ñandú"))
+        std::cerr<<"unicode name='"<<state["tracks"][14]["name"].toString().toRawUTF8()
+            <<"' file='"<<unicodeFile.getFullPathName().toRawUTF8()<<"' status='"<<state["loadStatus"].toString().toRawUTF8()<<'\n';
+    loadCheck(state["tracks"][14]["name"].toString()==juce::String::fromUTF8("Música Ñandú"),"Unicode basename names the stopped loop");
+    loadCheck(static_cast<int>(state["tracks"][14]["length"])==8,"Unicode-named load keeps exact PCM length");
     // Nonempty target still rejects synchronously; decoder-format failures are
     // terminal asynchronous preparation statuses and leave the target empty.
     const auto priorWave=static_cast<juce::int64>(state["tracks"][0]["waveformId"]);
@@ -142,6 +208,7 @@ int loadProcessorTests(int block){
         loadCheck(state["loadStatus"].toString().contains(bad.second),"exact asynchronous failure status");
         loadCheck(state["tracks"][1]["state"].toString()=="empty","rejected file leaves target empty");
     }
+    loadCheck(state["tracks"][1]["name"].toString().isEmpty(),"failed preparation leaves the default label unchanged");
     loadCheck(static_cast<juce::int64>(state["tracks"][0]["waveformId"])==priorWave,"rejected load keeps committed PCM");
     // Paused preparation proves message service and cancellation, then a
     // same-rate and a different-rate reconfigure must retire the admitted work.
@@ -162,6 +229,7 @@ int loadProcessorTests(int block){
     state=waitFor([&](const juce::var& s){return !static_cast<bool>(s["loadBusy"])&&p->loadPreparationIdleForTest();},"same-rate reset settles");
     loadCheck(state["loadStatus"].toString().contains("configuration changed"),"same-rate reset retires preparation");
     loadCheck(state["tracks"][4]["state"].toString()=="empty","same-rate reset installs nothing");
+    loadCheck(state["tracks"][4]["name"].toString().isEmpty(),"same-rate reset leaves the default label unchanged");
     pump();
     p->pauseLoadPreparationForTest(true);
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(5)},
@@ -174,6 +242,7 @@ int loadProcessorTests(int block){
     state=waitFor([&](const juce::var& s){return !static_cast<bool>(s["loadBusy"])&&p->loadPreparationIdleForTest();},"different-rate reset settles");
     loadCheck(state["loadStatus"].toString().contains("configuration changed"),"different-rate reset retires old-rate PCM");
     loadCheck(state["tracks"][5]["state"].toString()=="empty","different-rate reset installs nothing");
+    loadCheck(state["tracks"][5]["name"].toString().isEmpty(),"different-rate reset leaves the default label unchanged");
     state=pump();
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(6)},
         {"path",juce::var(rate441File.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][6]["clearEpoch"])}}));
@@ -195,6 +264,7 @@ int loadProcessorTests(int block){
     p->processBlock(audio,midi);
     state=snapshot();
     loadCheck(state["tracks"][7]["state"].toString()=="empty","cancelled preparation installs nothing");
+    loadCheck(state["tracks"][7]["name"].toString().isEmpty(),"cancelled preparation never names the loop");
     state=pump();
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(7)},
         {"path",juce::var(mono441File.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][7]["clearEpoch"])}}));
@@ -209,6 +279,7 @@ int loadProcessorTests(int block){
             <<" length="<<static_cast<int>(state["tracks"][7]["length"])<<'\n';
     loadCheck(!static_cast<bool>(state["loadBusy"])&&state["tracks"][7]["state"].toString()=="stopped","post-cancel load completes");
     loadCheck(static_cast<int>(state["tracks"][7]["length"])==5,"post-cancel fresh load exact length");
+    loadCheck(state["tracks"][7]["name"].toString()=="mono441","fresh load after cancellation uses its own basename");
     // A held worker proves ordinary admission never joins a live read: cancel
     // and the next request stay prompt, snapshot/STOP remain served, and a fresh
     // load only proceeds after the terminal reap. The watchdog releases the
@@ -247,6 +318,7 @@ int loadProcessorTests(int block){
     loadCheck(!heldReply["ok"]&&heldReply["error"].toString().contains("still finishing"),"held admission rejects promptly as busy");
     state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])&&s["loadStatus"].toString()=="WAV load cancelled";},"held preparation terminal");
     loadCheck(state["tracks"][8]["state"].toString()=="empty","held preparation installs nothing");
+    loadCheck(state["tracks"][8]["name"].toString().isEmpty(),"held cancellation leaves the default label unchanged");
     loadCheck(state["tracks"][9]["state"].toString()=="empty","busy-rejected target stays empty");
     state=pump();
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(9)},
@@ -269,6 +341,7 @@ int loadProcessorTests(int block){
     state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"]);},"missing file settles");
     loadCheck(state["loadStatus"].toString().contains("file not found"),"missing file terminal status");
     loadCheck(state["tracks"][10]["state"].toString()=="empty","missing file installs nothing");
+    loadCheck(state["tracks"][10]["name"].toString().isEmpty(),"missing file leaves the default label unchanged");
     state=pump();
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(13)},
         {"path",juce::var(temp.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][13]["clearEpoch"])}}));
@@ -276,6 +349,7 @@ int loadProcessorTests(int block){
     state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"]);},"unreadable path settles");
     loadCheck(state["loadStatus"].toString().contains("could not read the file"),"unreadable path terminal status");
     loadCheck(state["tracks"][13]["state"].toString()=="empty","unreadable path installs nothing");
+    loadCheck(state["tracks"][13]["name"].toString().isEmpty(),"unreadable path leaves the default label unchanged");
     state=pump();
     p->failNextLoadAllocationForTest();
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(11)},
@@ -307,6 +381,7 @@ int loadProcessorTests(int block){
     state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"]);},"grown file settles");
     loadCheck(state["loadStatus"].toString().contains("too large"),"grown file terminal size status");
     loadCheck(state["tracks"][12]["state"].toString()=="empty","grown file installs nothing");
+    loadCheck(state["tracks"][12]["name"].toString().isEmpty(),"grown file leaves the default label unchanged");
     // STOP ALL must cancel an import even before its prepared PCM reaches the
     // audio-owner load queue. A bank-only cancellation misses this worker phase.
     p->pauseLoadPreparationForTest(true);
@@ -322,6 +397,7 @@ int loadProcessorTests(int block){
     state=waitFor([&](const juce::var& s){return !static_cast<bool>(s["loadBusy"])&&p->loadPreparationIdleForTest();},"pre-admission STOP settles");
     loadCheck(state["tracks"][15]["state"].toString()=="empty"&&static_cast<int>(state["tracks"][15]["length"])==0,
         "STOP ALL prevents late WAV installation from a paused preparation");
+    loadCheck(state["tracks"][15]["name"].toString().isEmpty(),"STOP ALL cancellation leaves the default label unchanged");
     // The acknowledged barrier is not a permanent lock: a load admitted after
     // it is a fresh request with the new revision and recovers normally.
     state=pump();
@@ -331,6 +407,7 @@ int loadProcessorTests(int block){
     state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
         &&s["tracks"][15]["state"].toString()=="stopped"&&static_cast<int>(s["tracks"][15]["length"])==5;},"fresh load after STOP barrier completes");
     loadCheck(static_cast<int>(state["tracks"][15]["length"])==5,"fresh load after STOP barrier installs exact length");
+    loadCheck(state["tracks"][15]["name"].toString()=="mono441","fresh load after STOP barrier uses its own basename");
     // Native MIDI Stop (0xFC) shares the same cancellation authority.
     state=pump();
     reply=send(object({{"operation",juce::var("midiConfig")},{"action",juce::var("enable")},{"enabled",juce::var(true)}}));
@@ -348,6 +425,7 @@ int loadProcessorTests(int block){
     state=waitFor([&](const juce::var& s){return !static_cast<bool>(s["loadBusy"])&&p->loadPreparationIdleForTest();},"MIDI Stop barrier settles");
     loadCheck(state["tracks"][16]["state"].toString()=="empty"&&static_cast<int>(state["tracks"][16]["length"])==0,
         "MIDI Stop prevents late WAV installation from a paused preparation");
+    loadCheck(state["tracks"][16]["name"].toString().isEmpty(),"MIDI Stop cancellation leaves the default label unchanged");
     // Native CC120/123 panic publishes the same barrier.
     p->pauseLoadPreparationForTest(true);
     reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(18)},
@@ -362,6 +440,7 @@ int loadProcessorTests(int block){
     state=waitFor([&](const juce::var& s){return !static_cast<bool>(s["loadBusy"])&&p->loadPreparationIdleForTest();},"MIDI panic barrier settles");
     loadCheck(state["tracks"][18]["state"].toString()=="empty"&&static_cast<int>(state["tracks"][18]["length"])==0,
         "MIDI panic prevents late WAV installation from a paused preparation");
+    loadCheck(state["tracks"][18]["name"].toString().isEmpty(),"MIDI panic cancellation leaves the default label unchanged");
     // An open chooser intent pins the barrier too. Its pre-barrier completion
     // must not start a fresh load from the state that exists after STOP.
     state=pump();
@@ -375,6 +454,7 @@ int loadProcessorTests(int block){
     p->completeLoadChooserForTest(tokenStale,stereoFile.getFullPathName());
     state=pump();
     loadCheck(state["tracks"][17]["state"].toString()=="empty","stale picker completion after STOP installs nothing");
+    loadCheck(state["tracks"][17]["name"].toString().isEmpty(),"stale picker completion after STOP never names the loop");
     loadCheck(!static_cast<bool>(state["loadBusy"]),"stale picker completion clears busy");
     const auto tokenFresh=p->beginLoadChooserForTest(17,static_cast<std::uint64_t>(static_cast<double>(state["tracks"][17]["clearEpoch"])),
         static_cast<std::uint32_t>(static_cast<int>(state["generation"])));
@@ -383,6 +463,7 @@ int loadProcessorTests(int block){
     state=waitFor([](const juce::var& s){return s["tracks"][17]["state"].toString()=="stopped"
         &&static_cast<int>(s["tracks"][17]["length"])==5;},"post-barrier picker load completes");
     loadCheck(static_cast<int>(state["tracks"][17]["sourceChannels"])==1,"post-barrier picker preserves mono identity");
+    loadCheck(state["tracks"][17]["name"].toString()=="mono441","post-barrier picker names from its filename");
     // Native picker lifecycle: an obsolete completion cannot land after a newer
     // chooser is opened; the current completion uses the same admission path.
     state=pump();
@@ -396,10 +477,12 @@ int loadProcessorTests(int block){
     loadCheck(tokenB&&tokenB!=tokenA,"picker B opens with new token");
     p->completeLoadChooserForTest(tokenA,stereoFile.getFullPathName());
     state=pump();loadCheck(state["tracks"][1]["state"].toString()=="empty","obsolete picker completion ignored");
+    loadCheck(state["tracks"][1]["name"].toString().isEmpty(),"obsolete picker completion never names the loop");
     loadCheck(state["tracks"][2]["state"].toString()=="empty","new picker not consumed by obsolete token");
     p->completeLoadChooserForTest(tokenB,mono441File.getFullPathName());
     state=waitFor([](const juce::var& s){return s["tracks"][2]["state"].toString()=="stopped"&&static_cast<int>(s["tracks"][2]["length"])==5;},"current picker completion loads");
     loadCheck(static_cast<int>(state["tracks"][2]["sourceChannels"])==1,"mono stored channel count");
+    loadCheck(state["tracks"][2]["name"].toString()=="mono441","current picker completion names from its filename");
     loadCheck(p->exportClipFloatForTest(2),"mono export admitted");
     aion::WavExport mono;for(unsigned n=0;n<4000&&mono.floatLeft.empty();++n){pump();if(p->takeClipFloatForTest(2,mono))break;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
     loadCheck(mono.floatLeft.size()==5&&mono.floatRight==mono.floatLeft,"mono dual-mono playback values");
@@ -422,6 +505,108 @@ int loadProcessorTests(int block){
     state=pump();
     loadCheck(state["tracks"][3]["state"].toString()=="stopped"&&static_cast<int>(state["tracks"][3]["length"])==8,"actual CLI loaded target");
     loadCheck(static_cast<int>(state["tracks"][3]["sourceChannels"])==2,"actual CLI stereo identity");
+    loadCheck(state["tracks"][3]["name"].toString()=="rate441","actual CLI load uses the shared filename label");
+    // An explicit custom label set before admission is never replaced, while a
+    // newer rename during preparation owns the label for the matched completion.
+    state=pump();
+    reply=send(object({{"operation",juce::var("renameLoop")},{"track",juce::var(19)},{"name",juce::var("Custom Before Load")}}));
+    loadCheck(reply["ok"],"custom label before load accepted");
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(19)},
+        {"path",juce::var(mono441File.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][19]["clearEpoch"])}}));
+    loadCheck(reply["ok"]&&reply["queued"],"custom-named load admitted");
+    state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&s["tracks"][19]["state"].toString()=="stopped"&&static_cast<int>(s["tracks"][19]["length"])==5;},"custom-named load completes");
+    loadCheck(state["tracks"][19]["name"].toString()=="Custom Before Load","custom label survives a successful load");
+    p->pauseLoadPreparationForTest(true);
+    state=pump();
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(10)},
+        {"path",juce::var(mono441File.getFullPathName())},{"clearEpoch",juce::var(state["tracks"][10]["clearEpoch"])}}));
+    loadCheck(reply["ok"]&&reply["queued"],"rename-during-preparation load admitted");
+    for(unsigned n=0;n<2000&&!p->loadPreparationPausedForTest();++n)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    loadCheck(p->loadPreparationPausedForTest(),"rename-during-preparation fixture paused");
+    reply=send(object({{"operation",juce::var("renameLoop")},{"track",juce::var(10)},{"name",juce::var("Typed During Load")}}));
+    loadCheck(reply["ok"],"newer rename during preparation accepted");
+    p->pauseLoadPreparationForTest(false);
+    state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&s["tracks"][10]["state"].toString()=="stopped"&&static_cast<int>(s["tracks"][10]["length"])==5;},"rename-during-preparation load completes");
+    loadCheck(state["tracks"][10]["name"].toString()=="Typed During Load","newer rename during preparation survives completion");
+    // Accepted-receipt naming waits for the coherent view that proves the exact
+    // still-current source. A receipt alone never renames, the intent is consumed
+    // once, and clear/reconfigure/newer-name retire it instead of recapturing.
+    {
+        auto naming=std::make_unique<AionProcessor>();
+        naming->setPlayConfigDetails(2,2,48000,block);naming->prepareToPlay(48000,block);
+        audio.clear();naming->processBlock(audio,midi);midi.clear();
+        auto nSnap=[&]{return naming->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+        auto nState=nSnap();
+        loadCheck(nState["audioReady"],"naming processor prepared");
+        const auto namingGeneration=static_cast<std::uint32_t>(static_cast<int>(nState["generation"]));
+        auto nSend=[&](const juce::var& value){
+            auto request=value;auto* fields=request.getDynamicObject();
+            fields->setProperty("generation",static_cast<int>(namingGeneration));
+            fields->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return naming->request({request});
+        };
+        auto waitForPending=[&](const char* why){
+            for(unsigned n=0;n<4000&&!AionLoadProcessorTestAccess::pending(*naming);++n){
+                audio.clear();naming->processBlock(audio,midi);midi.clear();
+                AionLoadProcessorTestAccess::discardViews(*naming);
+                AionLoadProcessorTestAccess::serviceLoadResult(*naming);
+                if(!AionLoadProcessorTestAccess::pending(*naming))std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(AionLoadProcessorTestAccess::pending(*naming),why);
+        };
+        auto nReply=nSend(object({{"operation",juce::var("loadLoop")},{"track",juce::var(0)},
+            {"path",juce::var(stereoFile.getFullPathName())},{"clearEpoch",juce::var(nState["tracks"][0]["clearEpoch"])}}));
+        loadCheck(nReply["ok"]&&nReply["queued"],"deferred-name load admitted");
+        waitForPending("accepted receipt retains one pending name");
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,0).isEmpty(),"accepted receipt alone does not rename the loop");
+        // The matching view applies the filename exactly once.
+        audio.clear();naming->processBlock(audio,midi);midi.clear();
+        AionLoadProcessorTestAccess::serviceLoadNaming(*naming);
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,0)=="stereo","matching telemetry applies the filename label");
+        loadCheck(!AionLoadProcessorTestAccess::pending(*naming),"matching label intent is consumed");
+        AionLoadProcessorTestAccess::serviceLoadNaming(*naming);
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,0)=="stereo","consumed label intent never reapplies");
+        nState=nSnap();
+        const auto namingEpoch=static_cast<std::uint64_t>(static_cast<double>(nState["tracks"][0]["clearEpoch"]));
+        const auto namingWave=static_cast<std::uint64_t>(static_cast<juce::int64>(nState["tracks"][0]["waveformId"]));
+        const auto namingLength=static_cast<std::uint32_t>(static_cast<int>(nState["tracks"][0]["length"]));
+        const auto namingSerial=AionLoadProcessorTestAccess::nameSerial(*naming,0);
+        AionLoadProcessorTestAccess::installPending(*naming,0,namingGeneration,namingEpoch,namingWave+1,namingLength,namingSerial,"Wrong Source");
+        AionLoadProcessorTestAccess::serviceLoadNaming(*naming);
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,0)=="stereo","different waveform source keeps its label");
+        AionLoadProcessorTestAccess::installPending(*naming,0,namingGeneration,namingEpoch-1,namingWave,namingLength,namingSerial,"Wrong Epoch");
+        AionLoadProcessorTestAccess::serviceLoadNaming(*naming);
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,0)=="stereo","stale clear epoch keeps the current label");
+        AionLoadProcessorTestAccess::installPending(*naming,0,namingGeneration,namingEpoch,namingWave,namingLength,namingSerial,"Late Filename");
+        AionLoadProcessorTestAccess::rename(*naming,0,"User Take");
+        AionLoadProcessorTestAccess::serviceLoadNaming(*naming);
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,0)=="User Take","newer user name retires the pending filename");
+        // A clear arriving before the matching telemetry must never name the loop.
+        nState=nSnap();
+        nReply=nSend(object({{"operation",juce::var("loadLoop")},{"track",juce::var(1)},
+            {"path",juce::var(monoFile.getFullPathName())},{"clearEpoch",juce::var(nState["tracks"][1]["clearEpoch"])}}));
+        loadCheck(nReply["ok"]&&nReply["queued"],"clear-race load admitted");
+        waitForPending("clear-race receipt retains one pending name");
+        nReply=nSend(object({{"operation",juce::var("loop")},{"action",juce::var("clear")},{"track",juce::var(1)}}));
+        loadCheck(nReply["ok"],"clear after accepted receipt accepted");
+        audio.clear();naming->processBlock(audio,midi);midi.clear();
+        nState=nSnap();
+        loadCheck(!AionLoadProcessorTestAccess::pending(*naming),"clear retires the pending name");
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,1).isEmpty(),"cleared loop never inherits the loaded label");
+        // A reconfigure arriving before the matching telemetry retires it too.
+        const auto secondEpoch=static_cast<std::uint64_t>(static_cast<double>(nState["tracks"][2]["clearEpoch"]));
+        nReply=nSend(object({{"operation",juce::var("loadLoop")},{"track",juce::var(2)},
+            {"path",juce::var(stereoFile.getFullPathName())},{"clearEpoch",juce::var(static_cast<juce::int64>(secondEpoch))}}));
+        loadCheck(nReply["ok"]&&nReply["queued"],"reconfigure-race load admitted");
+        waitForPending("reconfigure-race receipt retains one pending name");
+        naming->prepareToPlay(48000,block);
+        audio.clear();naming->processBlock(audio,midi);midi.clear();
+        nState=nSnap();
+        loadCheck(!AionLoadProcessorTestAccess::pending(*naming),"reconfigure retires the pending name");
+        loadCheck(AionLoadProcessorTestAccess::name(*naming,2).isEmpty(),"reconfigured loop never inherits the loaded label");
+    }
     // Destruction while preparation is paused must cancel and join promptly,
     // matching editor-close cleanup rather than blocking on the message owner.
     {
