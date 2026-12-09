@@ -5887,3 +5887,330 @@ Evidence: `build/agent-automation/runs/audit-90ec426eafef4a4d999e80aaab7a64fc/`.
 JS syntax passes; valid native/Bass/Drums refactor results are reused without a
 broad rerun. Historical failures stay intact. Dedicated live-CLI Bass/Drums and
 listening/devices/Linux rerun remain unverified. Next: existing Guitar (Acoustic).
+
+## D2b11: focused Guitar (Acoustic) preset slice - 9 December 2026
+
+Implementer handoff. Source checkpoint: HEAD `89c14b5` plus this task's
+tests/docs changes. No product DSP, APVTS/schema, preset, GUI/CLI command,
+MIDI, wrapper or package change. The Codex supervisor owns review/commit.
+
+### Factory record and native availability
+
+The unchanged `.reference/Ascii-Looper/Modules/effects.js` record is
+`"Guitar (Acoustic)"`, chain `CQKATFODBVZG`; EQ, compressor, Reverb (Dusk-style
+K stage) and Dusk are active; Delay, Distortion, Fuzz, Overdrive, Machine,
+Arp, ZigZ, Griz and Harmony are inactive. Compressor threshold `-18`, ratio
+`3.5`, knee `10`, attack `0.015`, release `0.25`, gain `3`, mix `1`; EQ
+`lcFreq 70`, `p1Freq 350`, `p1Gain -2.5`, `p1Q 0.8`, `hsFreq 4000`,
+`hsGain 2.5`, `hcFreq 14000`; Dusk `time 1800`, `grainMix 0.02`,
+`grainSize 0.5`, `haunt 10`, `shimmer 0.15`, `verbMix 0.25`, `panSpeed 0`,
+`panDepth 0.8`; convolution Reverb `medium`, `mix 0.18`, `damp 6000`,
+`predelay 0.02`, `duration 1.2`, `decay 1.8`. The native focused oracle reads
+the unchanged embedded rawJson; the connected test reads the unchanged original
+file. Neither copies the product candidate/snapshot. The existing native
+catalog and `compileFullPreset` path already expose this record; no new effect
+backend or guitar instrument was added.
+
+### Focused selectors
+
+- Native: `aion_full_preset_audio_tests <64|128> guitar-acoustic 48000` runs the
+  connected manual-adoption oracle and public full-preset path for targets 0 and
+  19, then four direct PCM negatives through the same `1e-6` direct predicate:
+  wrong chain `KCQATFODBVZG` (Dusk before compressor/EQ), bypassed Dusk,
+  incorrect Reverb mix and compressor threshold `-40`.
+- Connected: `tools/TestFullPresetConnectedAudio.ps1 -Blocks 64,128 -Selector
+  guitar-acoustic` records a real synthetic stereo clip, clones the exact clip to
+  track 19, manual track 2, negative track 4 and non-target track 3, builds the
+  independent manual reference from the unchanged record, installs Dusk through
+  the existing public `dusk set`/`enable` commands, adopts Guitar (Acoustic)
+  through real GUI track 0 and external `tools/aion.py fullpreset apply` track
+  19, rejects four wrong-state manual variants, and runs live GUI
+  Clean -> Acoustic -> Clean on track 0. The full Voice/Dub/Rock/Glue matrix is
+  not run by this selector.
+- The focused runner is shared by `drums-punch`/`bass-solid`/`guitar-acoustic`;
+  each selector keeps its own assertions and evidence prefix. The Drums and Bass
+  selectors were rerun after this refactor.
+
+### Dusk-aware acceptance replacement
+
+Exact settings/chain/enables, terminal settingsMatch, receipt identity,
+request/target/generation ownership and source/WAV/history/non-target
+preservation remain hard checks. The only replacement is the connected audio
+comparison for a Dusk-active preset: Dusk legitimately reaches the same controls
+with a different multi-second grain/input history on the state-restored manual
+branch versus the two full-preset adoptions. The old `0.01` maximum, `0.005`
+early maximum and `0.002` early-RMS sample bounds are therefore retained as
+diagnostics, not as forced sample-fidelity gates, for this family only.
+Non-Dusk selectors keep the unchanged bounds.
+
+The replacement still requires finite stereo PCM, no full-scale rail, peak
+inside the exact headroom, nonzero output and an audible dry-versus-wet
+difference. It adds a settled late-level ratio bound of `1.05`, calibrated from
+independent correct branches (about `1.000-1.003`) and outside every wrong-state
+negative (`1.13` or worse). A test-only 50 ms RMS-envelope diagnostic is
+recorded in the evidence: correct branches stayed at or below `0.741 dB` maximum
+/ `0.698 dB` RMS at 64 and `0.499 dB` / `0.434 dB` at 128, while the four
+negatives were `1.13-5.83 dB` maximum / `1.09-5.28 dB` RMS. It supports the
+separation but is not used as a hard threshold.
+
+The connected selector also gives every measured branch a common state origin
+before capture: a production retrigger on the stopped source starts at source
+phase zero, then the enabled Reverb and Dusk stages receive the same production
+disable/enable pair and the exact adopted settings are re-asserted. This is a
+test-only state-alignment gesture on the measured branches, not a product DSP or
+settings change. The native selector separately uses its existing lockstep
+direct-adoption method and does not need the connected branch alignment.
+
+### Verified Windows (this checkpoint)
+
+- Build: `.toolchain/vs2022/.../cmake.exe --build build/windows --config Release
+  --target aion_full_preset_audio_tests --parallel 2` -> exit 0
+  (`build/d2b11/.d2b11-build-native.log`).
+- Native 64/48000 PASS (`build/d2b11/.d2b11-native-guitar-64-48k.log`): targets
+  0/19 connected manual adoption and direct PCM `maxError=0`; direct negative
+  maxima wrong chain/bypassed Dusk/Reverb/compressor
+  `0.0963135/0.194631/0.351534/0.191105`.
+- Native 128/48000 PASS (`build/d2b11/.d2b11-native-guitar-128-48k.log`):
+  targets 0/19 and direct PCM `maxError=0`; direct negative maxima
+  `0.140501/0.245051/0.364474/0.159476`.
+- Connected 64 PASS (`d2b11-guitar-acoustic-64-1796796545896-{gui,cli,manual,live}.f32 plus .json`, log
+  `build/d2b11/.d2b11-connected-guitar-64-run5.log`): GUI request `61`, CLI
+  request `70`, chain `CQKATFODBVZG`; GUI/CLI/manual peaks
+  `0.4305715/0.4290225/0.4301982`; diagnostic sample maxima
+  `0.0109664/0.1348506/0.1382062`; dry-vs-GUI `0.549762`; settled wet slope
+  `0.0297092`. Diagnostic envelopes: GUI/CLI `0.06892/0.03536 dB`, GUI/manual
+  `0.70920/0.66334 dB`, CLI/manual `0.74145/0.69794 dB`. Negatives all rejected
+  by the Dusk-aware gate: wrong chain late ratio `1.1327007`; bypassed Dusk
+  `1.2519026`; incorrect Reverb `1.2401652`; incorrect compressor `1.8355857`.
+- Connected 128 PASS (`d2b11-guitar-acoustic-128-1796796695461-{gui,cli,manual,live}.f32 plus .json`, log
+  `build/d2b11/.d2b11-connected-guitar-128.log`): GUI/CLI/manual peaks
+  `0.4292079/0.4350994/0.4362929`; diagnostic sample maxima
+  `0.0494922/0.0638071/0.1013464`; dry-vs-GUI `0.5490898`; settled wet slope
+  `0.0299103`. Diagnostic envelopes: GUI/CLI `0.29037/0.26894 dB`, GUI/manual
+  `0.34347/0.30094 dB`, CLI/manual `0.49872/0.43404 dB`. Negatives late ratios
+  `1.1333824/1.2510298/1.2408394/1.8374837`.
+- Live Clean <-> Acoustic, 64: max adjacent delta `0.0292698`, pre
+  `0.00989776`, transition `0.0290835` within `0.05`, commit
+  `2.7671e-5` within `0.0791821`, Clean commit `2.1718e-4` within `0.05`,
+  peak `0.4325207`, settled Acoustic peak/dry `0.4325207/0.5520189`, final
+  Clean dry `0`; completed compressor receipt `24000/24000` request `200`,
+  through-receipt max delta `0.0268149` (diagnostic).
+- Live Clean <-> Acoustic, 128: max adjacent delta `0.0294349`, pre
+  `0.00989776`, transition `0.0288460`, commit `1.5065e-5`, Clean commit
+  `2.8084e-4`, peak `0.4350950`, settled Acoustic peak/dry `0.4350950/0.5550566`,
+  final Clean dry `0`; completed receipt `24000/24000` request `200`,
+  through-receipt max delta `0.0266783` (diagnostic).
+- Source/phase/WAV/history/non-target: source and CLI clone exact stored stereo
+  PCM, waveform identity and Undo count unchanged; the live capture stays inside
+  one clip pass. Cloned non-target track 3 keeps its exact stored PCM, waveform
+  identity, Undo count, length, clean chain and every effect-enable state across
+  both GUI/CLI adoptions.
+- Directly affected regressions: native `guitar-acoustic` is the new case;
+  native `64/128 drums-punch 48000` and `64/128 bass-solid 48000` PASS
+  (`build/d2b11/.d2b11-native-drums-punch-*.log`,
+  `build/d2b11/.d2b11-native-bass-solid-*.log`). Connected `drums-punch` PASS at
+  64 (`GUI/CLI` max `1.19e-7`, manual `0.0032577`, live max `0.0589815`) and 128
+  (`GUI/CLI` `0.0036959`, manual `0.0036959`, live max `0.0589030`); connected
+  `bass-solid` PASS at 64 and 128 with all GUI/CLI/manual maxima `0` and live
+  maxima `0.0922164/0.0921884` (logs
+  `build/d2b11/.d2b11-connected-{drums,bass}-{64,128}-regression.log`).
+
+### Retained failed evidence and replacement rationale
+
+The first connected 64 run failed the old strict sample gate
+(`build/d2b11/.d2b11-connected-guitar-64.log`): GUI/CLI maximum `0.136568`,
+GUI/manual `0.080406`, CLI/manual `0.087372`. Source phase reset alone still
+failed (`...-run2.log`, `0.074847/0.130702/0.155313`); stopped-source retrigger
+alone still failed (`...-run3.log`, `0.106119/0.056983/0.063476`); adding a
+common Reverb/Dusk state reset reduced but did not satisfy the old sample bounds
+(`...-run4.log`, `0.010894/0.033302/0.039900`). The diagnostic run
+(`...-diag.log`) collected the correct-branch and wrong-state envelope/level
+data used for the replacement. All failed logs and the native stage-4
+diagnostic (`.d2b11-native-guitar-64-48k-diag.log`) are retained in
+`build/d2b11/`; the native diagnostic's computed `0.68` Reverb mix lost a low
+bit across the command JSON round-trip, so the permanent negative uses the
+literal `0.6` setting. No product defect was reproduced and no absolute/early
+bound was changed for non-Dusk presets.
+
+### Reused evidence and limits
+
+Unchanged D2b8.2/2a/3/4 and D2b9/D2b10 Windows/Linux chain, compressor,
+full-preset processor/CLI/audio and in-flight evidence remains source-matched
+for its stated scope. No product code changed in D2b11, so those suites were not
+repeated beyond the focused native/connected Drums/Bass regressions above.
+Listening, physical devices, DAW/wrappers, Linux desktop/WebKit, sanitizers and
+release/packaging remain unperformed. Software tests cannot certify musical
+quality. The only connected preset paths are GUI track 0 and external CLI track
+19; track 3 is a cloned non-target, not an independent live source. Dusk's
+separate effect-state histories are now explicitly represented by the
+Dusk-aware predicate and retained diagnostics rather than treated as forced
+sample fidelity.
+
+### Codex D2b11 audit: equal-level wrong-audio false negative - 9 December 2026
+
+D2b11 is not yet accepted. Dusk state history justifies retiring exact sample
+identity as an acceptance requirement, but the replacement level-only predicate
+is insufficient. The exact current qualityStats/qualityFailures accepts saved
+Bass manual output normalized to Acoustic manual settled RMS at both 64/128.
+Late ratios are effectively 1; differences are .397337/.407549, with finite
+under-headroom peaks .430198/.436293. This is a synthetic routing/acceptance
+negative, not a measured production audio failure. Reproducer/results are in
+`build/agent-automation/runs/audit-0be507259afc4038b2282894c9e705b6/`.
+The next small task adds justified history-tolerant quality discrimination and
+same-level negatives using saved positive evidence, without repeating broad
+suites or forcing waveform parity. All earlier evidence and partial work remain.
+
+## D2b11.1: Dusk-aware quality predicate replacement - 9 December 2026
+
+Implementer repair for the Codex D2b11 audit. Source checkpoint: HEAD `89c14b5`
+plus the pending D2b11 working-tree changes and this task's tests/docs edits. No
+product DSP, APVTS/schema, preset, GUI/CLI command, MIDI, wrapper or package
+change. The Codex supervisor owns review/commit.
+
+### Reproduced false negative
+
+The retained reproducer in
+`build/agent-automation/runs/audit-0be507259afc4038b2282894c9e705b6/` was
+re-evaluated: the old finite/peak/`lateLevelRatio <= 1.05` Dusk branch accepts
+the saved Wrong Bass (Solid) manual output normalized to the saved Acoustic
+manual settled RMS at both 64/128 (`equal-level-wrong-preset.json`, late ratios
+`1.00000000007/1.00000000018`). The new focused saved-evidence checker
+(`check-dusk-predicate.cjs`, log `predicate-regression.log`) confirms the
+historical acceptance and then rejects the same fixtures with the new predicate:
+max octave-band shape `26.664/26.793 dB`, RMS `18.317/18.361 dB`, crest
+`0.998/1.136 dB`. The six saved correct Acoustic branches pass: max shape
+`0.024-0.056 dB`, RMS `0.012-0.031 dB`, envelope dynamics
+`0.008-0.553 dB`, crest `0.007-0.141 dB`. The checker validates its inferred
+source positions against every recorded comparison start/end/frame triple.
+Results: `build/agent-automation/runs/d2b11-1/predicate-regression-summary.json`.
+
+### Replacement predicate
+
+`tests/FullPresetDuskQuality.cjs` is the single implementation, required by the
+connected test and by the saved-evidence checker. It measures only the settled
+tail of two source-aligned stereo captures (the later 40% of the overlap,
+`<=100000` frames), so a Dusk grain history cannot masquerade as a settings
+difference. The hard checks are:
+
+- **Tonal octave-band shape.** Hann-windowed 2048-point FFT, 50% hop, mean power
+  in octave bands `250-16000 Hz`; the overall gain is removed before comparison.
+  The synthetic program fundamentals are 440/610 Hz, so sub-250 Hz Dusk
+  modulation sidebands are deliberately excluded from the bound. Bounds: max
+  `<= 2.0 dB`, RMS `<= 1.0 dB`. The EQ P1 cut/high shelf, Reverb damp and Dusk
+  shimmer/grain are causal tone changes; a quiet or equal-loudness wrong chain
+  cannot hide. An independent self-check proves a phase-shifted identical tone
+  moves the statistic by `0.069 dB` while adding 6/7 kHz content moves it by
+  `89.0/40.7 dB` (`self-check.log`).
+- **Settled envelope dynamics.** Standard deviation of the 50 ms log-RMS
+  envelope; level-invariant and phase-insensitive. Bound `<= 1.0 dB`. A heavier
+  compressor/leveler changes settled level movement; independent grain phase
+  does not. The 50 ms log-envelope correlation remains recorded as a diagnostic
+  only: correct Acoustic branches legitimately reached `-0.9997` because Dusk's
+  independent grain history can anti-phase a steady synthetic source.
+- **Settled crest factor.** Peak-to-RMS difference; bound `<= 1.0 dB`. Heavy
+  compression cannot hide behind an equal RMS.
+- Finite stereo PCM, nonzero peak, exact headroom, the real late-level ratio
+  (`<= 1.05`) and the existing dry-versus-wet and live continuity/source/
+  identity/state contracts remain hard checks. Sample maxima and short-envelope
+  values remain printed/recorded as honest diagnostics, not gates.
+
+The bounds are fixed perceptual/measurement tolerances (about one octave-band
+step for tone, one dB for settled dynamics/crest), not values derived from the
+worst negative. Correct branches were one to two orders of magnitude inside
+them; the closest wrong state was incorrect Reverb at `2.81 dB` max /
+`1.99 dB` RMS. Negative captures are level-matched to the reference settled RMS
+only inside the test fixture, so rejection cannot come from loudness; product
+levels and every positive branch are never normalized.
+
+### Equal-level negatives through the same predicate (live connected runs)
+
+The focused Guitar (Acoustic) selector now renders five wrong-state variants on
+the same clip through the public manual path and level-matches each to the
+manual reference before applying the same predicate. The retained saved Bass artifact comes from a separate recording run, so the live case is the minimum extra focused case that establishes equal-level rejection with identical source phase. All were rejected at 64
+and 128:
+
+| negative | 64 shape max/RMS (dB) | 128 shape max/RMS (dB) | test-only gain |
+| --- | --- | --- | --- |
+| wrong preset Bass (Solid) | 26.631 / 18.303 | 26.689 / 18.325 | 0.4875 / 0.4869 |
+| wrong chain `KCQATFODBVZG` | 14.031 / 9.137 | 14.055 / 9.149 | 0.8824 / 0.8826 |
+| bypassed Dusk | 32.044 / 16.085 | 31.845 / 15.996 | 0.8000 / 0.7998 |
+| incorrect Reverb mix 0.6 | 2.838 / 1.994 | 2.811 / 1.991 | 1.2400 / 1.2392 |
+| incorrect compressor -40 dB | 10.095 / 5.299 | 10.090 / 5.294 | 1.8405 / 1.8369 |
+
+The 128 incorrect-compressor sample maximum is only `0.011795` and its
+level-matched late ratio is 1, yet the settled tone rejects it at `10.09 dB`:
+this is a second demonstrated case the old level-only gate would miss. Correct
+branches at 64 kept late ratios `1.00209/1.00128/1.00091`, max band shape
+`0.0376/0.0498/0.0378 dB`, crest `0.135/0.046/0.090 dB`; at 128 late ratios
+`1.00340/1.00142/1.00079`, max shape `0.0475/0.0244/0.0471 dB`, crest
+`0.025/0.140/0.092 dB`. Envelope dynamics stayed `<= 0.472 dB` live and
+`<= 0.553 dB` on the saved evidence, inside the 1.0 dB bound.
+
+### State-aligned versus unmodified adoption
+
+The stopped GUI/CLI/manual comparison is explicitly a **state-aligned**
+comparison: after full preset adoption the test asserts the exact adopted
+settings, then applies the same production disable/enable pair to the enabled
+Reverb/Dusk stages on every measured branch and re-asserts the settings before
+capture. This is not evidence that the reset repaired a broken preset: the
+settings/chain/enable checks run both before and after the reset, and the
+separate live `Clean -> Acoustic -> Clean` capture exercises unmodified
+adoption without that reset (settled maxima `0.0296417` at 64 and `0.0296019` at
+128, commit deltas `6.49e-5/1.01e-5`, final Clean dry `0`). Raw stopped
+adoption without a reset is therefore not claimed by the aligned comparison.
+
+### Verified checkpoint
+
+- `node --check tests/FullPresetConnectedAudio.cjs`,
+  `node --check tests/FullPresetDuskQuality.cjs` -> exit 0.
+- `node build/agent-automation/runs/d2b11-1/check-dusk-predicate.cjs` -> exit 0
+  (`predicate-regression.log`, `predicate-regression-summary.json`).
+- `node build/agent-automation/runs/d2b11-1/self-check-predicate.cjs` -> exit 0
+  (`self-check.log`).
+- Connected `guitar-acoustic` 64 PASS
+  (`build/d2b11/.d2b11.1-connected-guitar-64.log`, evidence
+  `d2b11-guitar-acoustic-64-1796798295238.{f32,json}`): GUI request 61, CLI
+  request 70, chain `CQKATFODBVZG`, peaks
+  `0.43015/0.43597/0.43290`, diagnostic sample maxima
+  `0.11578/0.15196/0.08695`, live max delta `0.0296417`, all five negatives
+  rejected.
+- Connected `guitar-acoustic` 128 PASS
+  (`build/d2b11/.d2b11.1-connected-guitar-128.log`, evidence
+  `d2b11-guitar-acoustic-128-1796798457162.{f32,json}`): peaks
+  `0.43700/0.43429/0.42940`, diagnostic sample maxima
+  `0.11404/0.10464/0.15656`, live max delta `0.0296019`, all five negatives
+  rejected.
+- Directly affected shared-runner regression: connected `bass-solid` 64 PASS
+  (`build/d2b11/.d2b11.1-connected-bass-64-regression.log`, evidence
+  `d2b10-bass-solid-64-1796798614017.{f32,json}`), GUI/CLI/manual maxima
+  `7.81e-4/4.48e-4/4.78e-4`, live max delta `0.0921884`, four negatives
+  rejected. The non-Dusk predicate code path is unchanged; prior Bass/Drums
+  64/128 evidence remains valid for its checkpoint.
+
+### Reused evidence and unrun checks
+
+No product code changed, so the accepted native Guitar 64/128 direct PCM
+evidence, the prior Drums/Bass connected 64/128 evidence and the unchanged live
+continuity contracts are reused at their stated checkpoints rather than rerun.
+Native direct PCM, sanitizers, Linux/WebKit, DAW/wrappers, physical devices,
+packaging/release and listening were not run here. Software tests cannot certify
+musical sound; listening remains `not performed`. The new `wrong preset Bass`
+negative applies a different unchanged factory preset to the same recorded clip
+through the public manual path; it is a synthetic routing/acceptance control,
+not a product defect report.
+
+
+### Codex independent D2b11/11.1 scoped acceptance - 9 December 2026
+
+Accepted the documented 48k-fixture Acoustic scope after repairing the equal-level
+wrong-audio blind spot. Reviewed the shared settled-tone/envelope-variation/crest
+module and its normal predicate integration; independently ran its saved-evidence
+regression successfully. Eight new saved stereo branches independently satisfy
+finite/headroom/live continuity and own terminal/member/completed receipt checks.
+Five equal-level negatives per block reject. Audit evidence:
+`build/agent-automation/runs/audit-6533e65c06cd4733867597ec93e9a7c7/`.
+Positive/product levels remain untouched; state-aligned stopped comparisons and
+raw live-GUI adoption have distinct documented scopes. Existing native/connected
+regressions are reused rather than rerun broadly. Historical failures remain
+preserved. Dedicated Acoustic live CLI, listening/devices/Linux rerun and other
+prior unrun coverage remain unverified. Next: existing Guitar (Rock), not Style: Rock.

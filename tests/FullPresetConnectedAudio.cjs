@@ -9,6 +9,7 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 const { execFileSync, execFile } = require('node:child_process');
 const { tailFailures, mutateTail, sharedOutput } = require('./StopTailOracle.cjs');
+const DuskQuality = require('./FullPresetDuskQuality.cjs');
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const block = Number(process.argv[2] || 64);
 const selector = process.argv[3] || '';
@@ -48,6 +49,7 @@ const eqControls = ['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq',
     'hsFreq','hsGain','hcFreq'];
 const compressorControls = ['threshold','ratio','knee','attack','release','gain','mix'];
 const reverbControls = ['volume','mix','duration','decay','damp','predelay'];
+const duskControls = ['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'];
 const delayControls = ['time','repetitions','damp','mix','panSpeed','panDepth','sync'];
 const distortionControls = ['amount','shape','tone','volume','mix'];
 const overdriveControls = ['drive','tone','volume','mix'];
@@ -60,11 +62,11 @@ const overdriveControls = ['drive','tone','volume','mix'];
 function manualRecipe(record) {
     const active = record.active;
     for (const key of ['eq','compressor']) assert(active[key], 'recipe uses ' + key);
-    for (const key of ['dusk','fuzz','machineReverb','arpDelay','zigZ','griz','harmony'])
+    for (const key of ['fuzz','machineReverb','arpDelay','zigZ','griz','harmony'])
         assert(!active[key], 'recipe leaves ' + key + ' inactive');
     const source = record.params;
     const recipe = { chain: record.chain, eq: {}, compressor: {}, reverb: null, delay: null,
-        distortion: null, overdrive: null };
+        dusk: null, distortion: null, overdrive: null };
     for (const name of eqControls) recipe.eq[name] = Math.fround(source.eq[name]);
     for (const name of compressorControls) recipe.compressor[name] = Math.fround(source.compressor[name]);
     if (active.distortion) {
@@ -82,6 +84,10 @@ function manualRecipe(record) {
             // numeric 0/1 and its `set` action accepts only a number.
             recipe.delay[name] = name === 'sync' ? (source.delay[name] ? 1 : 0) : source.delay[name];
         }
+    }
+    if (active.dusk) {
+        recipe.dusk = {};
+        for (const name of duskControls) recipe.dusk[name] = source.dusk[name];
     }
     if (active.overdrive) {
         recipe.overdrive = {};
@@ -259,7 +265,8 @@ function manualRecipe(record) {
     await untilSnapshot(s => s.tracks[0].state === 'stopped', 'first clip stopped');
     const focusedDrums = selector === 'drums-punch';
     const focusedBass = selector === 'bass-solid';
-    const focusedPreset = focusedDrums || focusedBass;
+    const focusedGuitar = selector === 'guitar-acoustic';
+    const focusedPreset = focusedDrums || focusedBass || focusedGuitar;
     const skipOptionalSources = selector === 'in-flight-override' || focusedPreset;
     const takeW = skipOptionalSources ? null : await record(1, 4.4);
     await click('#native-stop-all');
@@ -368,12 +375,16 @@ function manualRecipe(record) {
     const skipUnusedReferenceClones = skipReferenceClones || focusedPreset;
     const clip2 = skipReferenceClones ? clip0 : await cloneTrack(2, 'manual track');
     const clip3 = skipUnusedReferenceClones ? clip0 : await cloneTrack(3, 'manual dub track');
+    const focusedNegativeLabel = focusedBass ? 'bass negative track'
+        : focusedGuitar ? 'guitar negative track' : 'drums negative track';
     const clip4 = skipReferenceClones ? clip0 : await cloneTrack(4, focusedPreset
-        ? (focusedBass ? 'bass negative track' : 'drums negative track') : 'dub negative track');
-    // The focused Bass slice uses one additional cloned track that is never a
-    // target or manual/negative branch, so non-target PCM/settings/history can be
-    // checked exactly after both preset adoptions.
-    const focusNonTarget = focusedBass ? { track: 3, clip: await cloneTrack(3, 'bass non-target track') } : null;
+        ? focusedNegativeLabel : 'dub negative track');
+    // The focused Bass/Guitar slices use one additional cloned track that is
+    // never a target or manual/negative branch, so non-target PCM/settings/history
+    // can be checked exactly after both preset adoptions.
+    const focusNonTarget = (focusedBass || focusedGuitar)
+        ? { track: 3, clip: await cloneTrack(3, focusedGuitar ? 'guitar non-target track' : 'bass non-target track') }
+        : null;
     const clip6 = skipUnusedReferenceClones ? clip0 : await cloneTrack(6, 'manual rock track');
     const clip7 = skipUnusedReferenceClones ? clip0 : await cloneTrack(7, 'rock negative track');
     const clip8 = skipUnusedReferenceClones ? clip0 : await cloneTrack(8, 'manual glue track');
@@ -457,19 +468,29 @@ function manualRecipe(record) {
     const playAndCapture = async (track, label, clip, seconds, resetSource = false, settleSeconds = 0.25) => {
         await click('#native-stop-all');
         await untilSnapshot(s => s.tracks.every(t => t.state !== 'playing' && t.state !== 'recording'), 'all stopped for ' + label, 15000);
-        await click(`#loop-action-${track}`);
-        await untilSnapshot(s => s.tracks[track].state === 'playing' && s.outputPeak > 0.00005,
-            label + ': target playing', 20000);
-        // Optional production retrigger gives the clean case a fresh source pass so
-        // the bounded late window stays inside one clip revolution. It never edits
-        // PCM, settings or effect state.
         if (resetSource) {
-            const live = await snapshot();
-            const reset = raw({ operation: 'loop', action: 'retrigger', track, value: 0,
-                generation: live.generation, expiresAt: Date.now() + 3000 });
+            // Production retrigger on a stopped source is itself the play: with sync
+            // off it starts the track at source phase zero. Starting playback before
+            // the retrigger would feed a random source prefix into a long-history
+            // effect (Dusk) and make the subsequently compared window depend on
+            // transport latency rather than on the adopted settings.
+            let reset;
+            for (let attempt = 0; attempt < 20; ++attempt) {
+                const live = await snapshot();
+                reset = rawOutcome({ operation: 'loop', action: 'retrigger', track, value: 0,
+                    generation: live.generation, expiresAt: Date.now() + 3000 });
+                if (reset.ok) break;
+                assert(/Command expired|queue is full|Wait for/i.test(String(reset.error || '')),
+                    label + ': source reset refused for an unexpected reason ' + JSON.stringify(reset));
+                await wait(100);
+            }
             assert(reset.ok, label + ': source retrigger accepted ' + JSON.stringify(reset));
             await untilSnapshot(s => s.tracks[track].state === 'playing' && s.tracks[track].position < 48000,
-                label + ': source reset to the clip start', 15000);
+                label + ': source started at the clip start', 15000);
+        } else {
+            await click(`#loop-action-${track}`);
+            await untilSnapshot(s => s.tracks[track].state === 'playing' && s.outputPeak > 0.00005,
+                label + ': target playing', 20000);
         }
         await wait(settleSeconds * 1000);
         const owner = await snapshot();
@@ -1095,7 +1116,14 @@ function manualRecipe(record) {
         } else {
             assert.equal(track.reverb.enabled, false, label + ': Reverb bypassed');
         }
-        for (const key of ['dusk', 'zigZ', 'griz', 'arp']) assert.equal(track[key].enabled, false, label + ': ' + key + ' bypassed');
+        if (recipe.dusk) {
+            assert.equal(track.dusk.enabled, true, label + ': Dusk enabled');
+            for (const name of duskControls)
+                assert(closeNumber(track.dusk.values[name], recipe.dusk[name]), label + ': dusk.' + name);
+        } else {
+            assert.equal(track.dusk.enabled, false, label + ': Dusk bypassed');
+        }
+        for (const key of ['zigZ', 'griz', 'arp']) assert.equal(track[key].enabled, false, label + ': ' + key + ' bypassed');
     };
     const assertSameSettings = (a, b, label) => {
         assert.equal(a.signalChain, b.signalChain, label + ': chain');
@@ -1125,6 +1153,11 @@ function manualRecipe(record) {
             assert.equal(a.reverb.room, b.reverb.room, label + ': reverb room');
             for (const name of Object.keys(a.reverb.values))
                 assert(closeNumber(a.reverb.values[name], b.reverb.values[name]), label + ': reverb.' + name);
+        }
+        assert.equal(a.dusk.enabled, b.dusk.enabled, label + ': dusk enabled');
+        if (a.dusk.enabled) {
+            for (const name of Object.keys(a.dusk.values))
+                assert(closeNumber(a.dusk.values[name], b.dusk.values[name]), label + ': dusk.' + name);
         }
     };
     // Public per-effect reconstruction from the original factory record. This is
@@ -1175,11 +1208,22 @@ function manualRecipe(record) {
             // its stored IR/tail state, rather than merely removing B from the chain.
             await issueEffect({ operation: 'reverb', action: 'enable', track, enabled: false }, 'manual reverb disable');
         }
+        if (values.dusk) {
+            for (const name of duskControls)
+                await issueEffect({ operation: 'dusk', action: 'set', track, parameter: name, value: values.dusk[name] },
+                    'manual dusk ' + name);
+            await issueEffect({ operation: 'dusk', action: 'enable', track, enabled: true }, 'manual dusk enable');
+        } else {
+            await issueEffect({ operation: 'dusk', action: 'enable', track, enabled: false }, 'manual dusk disable');
+        }
         await settlePresetTarget(track, 'manual recipe settled');
     };
-    // No post-adoption state alignment is used on any measured branch. The old
-    // D2b3 disable/enable reset pairs were reset-aligned diagnostics, not untouched
-    // direct-adoption evidence; the owner quality gate measures the actual install.
+    // The full matrix does not use post-adoption state alignment: the old D2b3
+    // disable/enable reset pairs were reset-aligned diagnostics, not untouched
+    // direct-adoption evidence. The focused Guitar (Acoustic) selector adds one
+    // explicitly scoped exception, resetStatefulBranches(), because Dusk carries a
+    // multi-second grain/input history that cannot be compared sample-for-sample
+    // across independently installed branches without a common state origin.
     // D2b3 direct-adoption discipline for the independent manual side: serialize
     // the manually configured state and restore it through the production
     // host-state path so the prepared reverb bank is installed atomically.
@@ -1267,6 +1311,51 @@ function manualRecipe(record) {
             summary: recipe => `O drive/tone/mix ${recipe.overdrive.drive}/` +
                 `${recipe.overdrive.tone}/${recipe.overdrive.mix}`,
         },
+        'guitar-acoustic': {
+            name: 'Guitar (Acoustic)',
+            chain: 'CQKATFODBVZG',
+            title: 'D2b11 focused Guitar (Acoustic)',
+            evidencePrefix: 'd2b11-guitar-acoustic',
+            active: ['eq', 'compressor', 'reverb', 'dusk'],
+            inactive: ['delay', 'distortion', 'fuzz', 'overdrive', 'machineReverb', 'arpDelay', 'zigZ',
+                'griz', 'harmony'],
+            checkRecipe: recipe => {
+                assert.deepEqual(recipe.dusk,
+                    { time: 1800, grainMix: 0.02, grainSize: 0.5, haunt: 10, shimmer: 0.15,
+                        verbMix: 0.25, panSpeed: 0, panDepth: 0.8 }, 'Guitar Dusk controls');
+                assert.equal(recipe.compressor.threshold, -18, 'Guitar compressor threshold');
+                assert.equal(recipe.compressor.ratio, 3.5, 'Guitar compressor ratio');
+                assert.equal(recipe.reverb.mix, 0.18, 'Guitar reverb mix');
+                assert.equal(recipe.reverb.damp, 6000, 'Guitar reverb damp');
+                assert.equal(recipe.eq.p1Gain, -2.5, 'Guitar p1 gain');
+                assert.equal(recipe.eq.hsGain, 2.5, 'Guitar high-shelf gain');
+            },
+            negatives: [
+                // The audit's equal-level false negative: an independent wrong
+                // factory preset (Bass Solid) is rendered on the same clip and
+                // level-matched before the same Acoustic predicate sees it.
+                ['wrong preset Bass', null, () => manualRecipe(originalPreset('Bass (Solid)'))],
+                ['wrong chain', values => { values.chain = 'KCQATFODBVZG'; }],
+                ['bypassed Dusk', values => { values.dusk = null; }],
+                ['incorrect Reverb', values => { values.reverb.mix = 0.6; }],
+                ['incorrect compressor', values => { values.compressor.threshold = -40; }],
+            ],
+            liveReverb: true,
+            liveLabel: 'Acoustic',
+            // Dusk keeps a long input/grain history. Give every stopped branch
+            // the same deterministic source origin before its measured window so
+            // the source-aligned comparison measures settings, not arbitrary start
+            // phases left by the preceding branch.
+            sourceReset: true,
+            stateReset: true,
+            // Negatives are level-matched only inside the test fixture so the
+            // settled tone/dynamics predicate is exercised at equal loudness.
+            levelMatchedNegatives: true,
+            evidenceRecord: recipe => ({ eq: recipe.eq, compressor: recipe.compressor,
+                reverb: recipe.reverb, dusk: recipe.dusk }),
+            summary: recipe => `K time/mix/shimmer/verb ${recipe.dusk.time}/` +
+                `${recipe.dusk.grainMix}/${recipe.dusk.shimmer}/${recipe.dusk.verbMix}`,
+        },
     };
     const runFocusedPresetSlice = async (config, nonTarget) => {
         const record = originalPreset(config.name);
@@ -1317,20 +1406,81 @@ function manualRecipe(record) {
                 `lateLevelRatio=${lateLevelRatio} peak=${peak}`);
             return stats;
         };
-        const qualityFailures = stats => {
+        // A Dusk-active preset legitimately reaches the same controls with a
+        // different multi-second grain/input history on the state-restored manual
+        // branch versus the two full-preset adoptions. Its sample-by-sample PCM
+        // remains a diagnostic, but acceptance for that family requires the
+        // settled tone, dynamics and envelope properties above. A level-only
+        // comparison is insufficient: quiet/wrong-spectrum audio can be
+        // normalized to the same RMS, so the shape and crest bounds must reject it
+        // independently of level.
+        const duskActive = config.active.includes('dusk');
+        const qualityFailures = (stats, musical = null) => {
             const failures = [];
             if (!stats.finite) failures.push('non-finite PCM on a compared side');
             if (!(stats.peak > qualityBounds.minPeak)) failures.push('silent rendered output');
             if (!(stats.peak < qualityBounds.headroomPeak)) failures.push('headroom ' + stats.peak);
-            if (!(stats.maximum <= qualityBounds.maximum)) failures.push('gross divergence ' + stats.maximum);
-            if (!(stats.earlyMaximum <= qualityBounds.earlyMaximum)) failures.push('early divergence ' + stats.earlyMaximum);
-            if (!(stats.earlyRms <= qualityBounds.earlyRms)) failures.push('early RMS ' + stats.earlyRms);
-            if (!(stats.lateLevelRatio <= qualityBounds.lateLevelRatio)) failures.push('late level ratio ' + stats.lateLevelRatio);
+            if (!duskActive) {
+                if (!(stats.maximum <= qualityBounds.maximum)) failures.push('gross divergence ' + stats.maximum);
+                if (!(stats.earlyMaximum <= qualityBounds.earlyMaximum)) failures.push('early divergence ' + stats.earlyMaximum);
+                if (!(stats.earlyRms <= qualityBounds.earlyRms)) failures.push('early RMS ' + stats.earlyRms);
+                if (!(stats.lateLevelRatio <= qualityBounds.lateLevelRatio)) failures.push('late level ratio ' + stats.lateLevelRatio);
+            } else {
+                if (!(stats.lateLevelRatio <= DuskQuality.BOUNDS.lateLevelRatio))
+                    failures.push('late level ratio ' + stats.lateLevelRatio);
+                // Single-sourced settled tone/dynamics checks from the focused module.
+                failures.push(...DuskQuality.failures(musical));
+            }
             return failures;
         };
-        const requireQuality = (label, stats) => {
-            const failures = qualityFailures(stats);
+        const requireQuality = (label, stats, musical = null) => {
+            const failures = qualityFailures(stats, musical);
             assert.deepEqual(failures, [], label + ': ' + JSON.stringify(failures));
+        };
+        // Dusk's multi-second grain history can legitimately differ between a
+        // state-restored manual branch and two full-preset adoptions. This
+        // diagnostic measures 50 ms RMS-envelope agreement independently of the
+        // sample-by-sample waveform phase, so calibration comes from the rendered
+        // branches rather than from a discontinuity outlier.
+        const envelopeStats = (label, a, b, clip) => {
+            const start = Math.max(a.sourceAtStart, b.sourceAtStart);
+            const end = Math.min(a.sourceAtStart + a.left.length, b.sourceAtStart + b.left.length, clip.length);
+            const blockFrames = 2400;
+            let sum = 0, count = 0, maximum = 0;
+            for (let p = start; p + blockFrames <= end; p += blockFrames) {
+                let energyA = 0, energyB = 0;
+                for (let n = 0; n < blockFrames; ++n) {
+                    const ia = p - a.sourceAtStart + n, ib = p - b.sourceAtStart + n;
+                    energyA += a.left[ia] * a.left[ia] + a.right[ia] * a.right[ia];
+                    energyB += b.left[ib] * b.left[ib] + b.right[ib] * b.right[ib];
+                }
+                const rmsA = Math.sqrt(energyA / (blockFrames * 2)) + 1e-12;
+                const rmsB = Math.sqrt(energyB / (blockFrames * 2)) + 1e-12;
+                const logRatio = Math.abs(Math.log(rmsA / rmsB));
+                sum += logRatio * logRatio; ++count;
+                maximum = Math.max(maximum, logRatio);
+            }
+            const stats = { label, blocks: count, maxDb: maximum * 8.685889638065035,
+                rmsDb: count ? Math.sqrt(sum / count) * 8.685889638065035 : Infinity };
+            stage(label + ' envelope blocks=' + stats.blocks + ' maxDb=' + stats.maxDb + ' rmsDb=' + stats.rmsDb);
+            return stats;
+        };
+        // D2b11.1 history-tolerant musical predicate live in a focused module so
+        // this connected gate and the saved-evidence regression exercise exactly
+        // the same code. The settled tone, 50 ms envelope and crest properties
+        // replace forced sample identity for the Dusk family; sample maxima and
+        // the earlier envelope diagnostics below stay honest diagnostics.
+        const musicalStats = (label, a, b, clip) => {
+            const stats = { ...DuskQuality.stats(a, b, clip), label };
+            stage(`${label} settled musical maxBandDb=${stats.maxBandDb} rmsBandDb=${stats.rmsBandDb} ` +
+                `envelopeDynamics=${stats.envelopeVariationDb} envelopeCorr(diagnostic)=${stats.envelopeCorr} ` +
+                `crestDb=${stats.crestDb}`);
+            return stats;
+        };
+        const matchSettledLevel = (label, reference, capture, clip) => {
+            const matched = DuskQuality.matchSettledLevel(reference, capture, clip);
+            stage(label + ' test-only level match gain=' + matched.levelMatchGain);
+            return matched;
         };
         const qualityDifference = (label, a, b, clip) => {
             const start = Math.max(a.sourceAtStart, b.sourceAtStart);
@@ -1410,6 +1560,24 @@ function manualRecipe(record) {
             await settlePresetTarget(track, label + ': settings settled');
             return { terminal, request: terminal.fullPresetTerminal.request };
         };
+        // Dusk keeps a multi-second input/grain history. The three stopped branches
+        // may reach the same settings with different prior playback history (the
+        // manual reference is state-restored, the GUI/CLI tracks were cloned and
+        // previously auditioned). Apply the same production disable/enable pair to
+        // every enabled stateful stage on each measured branch, then re-assert the
+        // exact adopted settings, so the source-aligned audio comparison measures
+        // the recipe rather than arbitrary residual history. This is a state-alignment gesture
+        // on the measured branches, not a product DSP or settings change.
+        const resetStatefulBranches = async (track, values, label) => {
+            if (config.stateReset !== true) return;
+            for (const [operation, enabled] of [['reverb', !!values.reverb], ['dusk', !!values.dusk]]) {
+                if (!enabled) continue;
+                await issueEffect({ operation, action: 'enable', track, enabled: false }, label + ': ' + operation + ' reset disable');
+                await settlePresetTarget(track, label + ': ' + operation + ' reset disabled');
+                await issueEffect({ operation, action: 'enable', track, enabled: true }, label + ': ' + operation + ' reset enable');
+                await settlePresetTarget(track, label + ': ' + operation + ' reset enabled');
+            }
+        };
 
         // Independent manual reference, built from the unchanged record and
         // installed through public per-effect requests, then state-restored once
@@ -1422,10 +1590,13 @@ function manualRecipe(record) {
         const restoredManual = await snapshot();
         assertRecipeSettings(restoredManual.tracks[2], recipe, 'restored manual ' + config.name + ' settings');
         assert.equal(restoredManual.tracks[2].length, clip2.length, 'manual ' + config.name + ' keeps the cloned length');
+        await resetStatefulBranches(2, recipe, 'manual ' + config.name);
+        assertRecipeSettings((await snapshot()).tracks[2], recipe, 'state-reset manual ' + config.name + ' settings');
         // Baseline after the one global reference-state load, before any measured
         // preset adoption, so only the GUI/CLI target changes can affect it.
         const nonTargetBefore = nonTarget ? (await snapshot()).tracks[nonTarget.track] : null;
-        const manualWet = await playAndCapture(2, 'manual ' + config.name + ' wet', clip0, 2.5, false, 0.5);
+        const manualWet = await playAndCapture(2, 'manual ' + config.name + ' wet', clip0, 2.5,
+            config.sourceReset === true, 0.5);
 
         await untilSnapshot(s => s.tracks[0].state === 'stopped' && s.tracks[19].state === 'stopped',
             config.name + ' targets stopped before GUI adoption');
@@ -1448,7 +1619,10 @@ function manualRecipe(record) {
         assert.equal(gui.terminal.sampleRate, sampleRate, 'GUI ' + config.name + ' render rate');
         assert.equal(gui.terminal.syncBpm, 97.5, 'GUI ' + config.name + ' BPM pin');
         await settlePresetTarget(0, 'GUI ' + config.name + ' settled');
-        const guiWet = await playAndCapture(0, 'GUI ' + config.name + ' wet', clip0, 2.5, false, 0.5);
+        await resetStatefulBranches(0, recipe, 'GUI ' + config.name);
+        assertRecipeSettings((await snapshot()).tracks[0], recipe, 'state-reset GUI ' + config.name + ' settings');
+        const guiWet = await playAndCapture(0, 'GUI ' + config.name + ' wet', clip0, 2.5,
+            config.sourceReset === true, 0.5);
 
         const cliNameBefore = (await snapshot()).tracks[19].name;
         const cliTarget = await applyStopped(19, config.name, 'cli', 'CLI ' + config.name);
@@ -1466,7 +1640,10 @@ function manualRecipe(record) {
         assert.equal(cliTarget.terminal.tracks[0].waveformId, guiWaveBefore, 'CLI ' + config.name + ' leaves the GUI source identity');
         assert.equal(cliTarget.terminal.tracks[19].length, gui.terminal.tracks[0].length, 'CLI ' + config.name + ' clone length');
         await settlePresetTarget(19, 'CLI ' + config.name + ' settled');
-        const cliWet = await playAndCapture(19, 'CLI ' + config.name + ' wet', clip0, 2.5, false, 0.5);
+        await resetStatefulBranches(19, recipe, 'CLI ' + config.name);
+        assertRecipeSettings((await snapshot()).tracks[19], recipe, 'state-reset CLI ' + config.name + ' settings');
+        const cliWet = await playAndCapture(19, 'CLI ' + config.name + ' wet', clip0, 2.5,
+            config.sourceReset === true, 0.5);
 
         const guiMetric = renderMetric(guiWet), cliMetric = renderMetric(cliWet), manualMetric = renderMetric(manualWet);
         assert.deepEqual([guiMetric, cliMetric, manualMetric].map(metric => metric.rail), [0, 0, 0],
@@ -1475,9 +1652,18 @@ function manualRecipe(record) {
         const guiCli = qualityStats('GUI ' + config.name + ' vs CLI ' + config.name, guiWet, cliWet, clip0);
         const guiManual = qualityStats('GUI ' + config.name + ' vs manual ' + config.name, guiWet, manualWet, clip0);
         const cliManual = qualityStats('CLI ' + config.name + ' vs manual ' + config.name, cliWet, manualWet, clip0);
-        requireQuality('GUI ' + config.name + ' vs CLI ' + config.name, guiCli);
-        requireQuality('GUI ' + config.name + ' vs manual ' + config.name, guiManual);
-        requireQuality('CLI ' + config.name + ' vs manual ' + config.name, cliManual);
+        const guiCliEnvelope = envelopeStats('GUI vs CLI envelope', guiWet, cliWet, clip0);
+        const guiManualEnvelope = envelopeStats('GUI vs manual envelope', guiWet, manualWet, clip0);
+        const cliManualEnvelope = envelopeStats('CLI vs manual envelope', cliWet, manualWet, clip0);
+        const guiCliMusical = duskActive
+            ? musicalStats('GUI vs CLI settled musical', guiWet, cliWet, clip0) : null;
+        const guiManualMusical = duskActive
+            ? musicalStats('GUI vs manual settled musical', guiWet, manualWet, clip0) : null;
+        const cliManualMusical = duskActive
+            ? musicalStats('CLI vs manual settled musical', cliWet, manualWet, clip0) : null;
+        requireQuality('GUI ' + config.name + ' vs CLI ' + config.name, guiCli, guiCliMusical);
+        requireQuality('GUI ' + config.name + ' vs manual ' + config.name, guiManual, guiManualMusical);
+        requireQuality('CLI ' + config.name + ' vs manual ' + config.name, cliManual, cliManualMusical);
         const dryWetMaximum = qualityDifference('dry vs GUI ' + config.name, dry, guiWet, clip0);
         assert(dryWetMaximum > 0.01, config.name + ' is audibly wet versus the exact dry clip');
         const wetSlopeReference = Math.max(adjacentMaximum(guiWet), adjacentMaximum(cliWet),
@@ -1487,18 +1673,37 @@ function manualRecipe(record) {
         // The same quality predicate must reject every wrong-state variant on the
         // negative track. Each variant is reconstructed through the same public
         // manual path; no product preset/DSP state is shared with the reference.
+        // For the Dusk family the negative captures are level-matched to the
+        // independent manual reference in this test fixture only, so rejection
+        // cannot come from a quiet/loud shortcut: tone, envelope and crest must
+        // reject the wrong settings at equal settled RMS. Product levels and the
+        // positive branches are never normalized.
         const negativeResults = [];
-        for (const [label, mutate] of config.negatives) {
-            const values = JSON.parse(JSON.stringify(recipe));
-            mutate(values);
+        for (const [label, mutate, makeValues] of config.negatives) {
+            const values = makeValues ? makeValues() : JSON.parse(JSON.stringify(recipe));
+            if (mutate) mutate(values);
             await applyManual(4, values);
-            const capture = await playAndCapture(4, config.name + ' negative ' + label, clip0, 2.5, false, 0.5);
+            await resetStatefulBranches(4, values, config.name + ' negative ' + label);
+            const rawCapture = await playAndCapture(4, config.name + ' negative ' + label, clip0, 2.5,
+                config.sourceReset === true, 0.5);
+            const levelMatched = duskActive && config.levelMatchedNegatives === true;
+            const capture = levelMatched
+                ? matchSettledLevel(config.name + ' negative ' + label, manualWet, rawCapture, clip0)
+                : rawCapture;
             const difference = qualityDifference(config.name + ' negative ' + label, manualWet, capture, clip0);
             const stats = qualityStats(config.name + ' negative ' + label + ' same-gate', manualWet, capture, clip0);
-            const failures = qualityFailures(stats);
+            const musical = duskActive
+                ? musicalStats(config.name + ' negative ' + label + ' settled musical', manualWet, capture, clip0)
+                : null;
+            const failures = qualityFailures(stats, musical);
+            const envelope = envelopeStats(config.name + ' negative ' + label + ' envelope', manualWet, capture, clip0);
+            const rawLevelRatio = levelMatched
+                ? qualityStats(config.name + ' negative ' + label + ' before level match',
+                    manualWet, rawCapture, clip0).lateLevelRatio : null;
             assert(failures.length > 0,
                 config.name + ' negative ' + label + ' unexpectedly passes the quality predicate');
-            negativeResults.push({ label, difference, failures });
+            negativeResults.push({ label, difference, failures, envelope, musical,
+                levelMatchGain: capture.levelMatchGain ?? 1, rawLevelRatio });
             stage(config.name + ' negative ' + label + ' rejected by the same quality gate: ' + failures.join('; '));
         }
 
@@ -1541,6 +1746,8 @@ function manualRecipe(record) {
             'live ' + config.name + ' scalar members own the admitted preset request: ' + JSON.stringify(presetMembers));
         assert.equal(presetTerminal.tracks[0].reverb.enabled, config.liveReverb,
             'live ' + config.name + ' Reverb state');
+        assert.equal(presetTerminal.tracks[0].dusk.enabled, config.active.includes('dusk'),
+            'live ' + config.name + ' Dusk state');
         for (const effect of ['distortion', 'overdrive'])
             assert.equal(presetTerminal.tracks[0].drives[effect].enabled, config.active.includes(effect),
                 'live ' + config.name + ' ' + effect + ' state');
@@ -1768,7 +1975,10 @@ function manualRecipe(record) {
                 gui: { request: gui.request, target: 0, terminal: gui.terminal.fullPresetTerminal },
                 cli: { request: cliTarget.request, target: 19, terminal: cliTarget.terminal.fullPresetTerminal, get: cliGet },
             },
-            comparisons: { guiCli, guiManual, cliManual, dry: { maximum: dryWetMaximum } },
+            comparisons: { guiCli, guiManual, cliManual,
+                envelope: { guiCli: guiCliEnvelope, guiManual: guiManualEnvelope, cliManual: cliManualEnvelope },
+                musical: { guiCli: guiCliMusical, guiManual: guiManualMusical, cliManual: cliManualMusical },
+                dry: { maximum: dryWetMaximum } },
             negatives: negativeResults,
             live: { sourceAtStart: liveSourceAtStart, presetCommit, cleanCommit,
                 request: { serial: liveRequest.serial, startFrame: liveRequest.startFrame,

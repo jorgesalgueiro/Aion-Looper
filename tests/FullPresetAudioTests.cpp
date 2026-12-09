@@ -894,6 +894,27 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
    reference.fx.chain=aion::normalizedSignalChain("OCQATFDBVKZG");
    check(reference.fx.chain.text()=="OCQATFDBVKZG",
     "overdrive-order sensitivity control is a distinct, valid chain order");
+  }else if(negativeStage==7){
+   // Metadata-only or partially applied Dusk adoption must not pass: the
+   // reference leaves the factory's active Dusk stage bypassed.
+   check(oracle.fx.dusk.enabled,"Dusk sensitivity control requires an enabled Dusk");
+   reference.fx.dusk.enabled=false;
+  }else if(negativeStage==8){
+   // Wrong active-stage order: move the enabled Dusk ahead of the compressor and
+   // EQ. This is a distinct, canonical chain from the reference.
+   reference.fx.chain=aion::normalizedSignalChain("KCQATFODBVZG");
+   check(reference.fx.chain.text()=="KCQATFODBVZG",
+    "Dusk-order sensitivity control is a distinct, valid chain order");
+  }else if(negativeStage==9){
+   // Wrong Reverb mix for a preset with both Dusk and Reverb active. Use a
+   // literal value so the command's JSON round-trip preserves the exact test
+   // setting; this is sensitivity evidence, never a product setting.
+   check(oracle.fx.reverb.enabled,"reverb sensitivity control requires an enabled Reverb");
+   const auto mix=indexOf(aion::reverbControls,"mix");
+   check(mix>=0,"reverb sensitivity mix control exists");
+   reference.fx.reverb.values[static_cast<unsigned>(mix)]=0.6;
+   check(aion::validReverbSettings(reference.fx.reverb),
+    "reverb sensitivity reference remains valid");
   }else if(negativeDelay){
    check(oracle.fx.delay.enabled,"delay sensitivity control requires an enabled Delay");
    const auto time=indexOf(aion::delayControls,"time");
@@ -928,7 +949,8 @@ double directCase(unsigned block,unsigned index,unsigned track,bool transitions,
  // path, then serialized with the production state writer. Only its settings are
  // used; its audio state is irrelevant and is never compared.
  applyManual(h,track,reference,true);
- check(reachOracle(h,track,reference,false),"direct donor never reached the oracle settings");
+ check(reachOracle(h,track,reference,false),"direct donor never reached the oracle settings: "
+  +settingsDifference(reference.fx,h.B().inspectAudioThread(track).track));
  check(sameSettings(reference.fx,h.B().inspectAudioThread(track).track),"direct donor settings mismatch");
  juce::MemoryBlock bytes;h.b.p->getStateInformation(bytes);
  check(bytes.getSize()>0,"direct donor state is empty");
@@ -2359,6 +2381,50 @@ int main(int argc,char** argv){
   std::cout<<"PASS focused Bass (Solid) "<<block<<" samples at "<<fixture.rate
    <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
    <<" (wrong overdrive order/bypassed overdrive/compressor/EQ)\n";
+  return 0;
+ }
+ if(only=="guitar-acoustic"){
+  // Focused D2b11 slice: the unchanged Guitar (Acoustic) factory full preset
+  // through GUI/CLI targets 0/19, plus the same direct PCM predicate rejecting
+  // wrong Dusk order, bypassed Dusk, wrong Reverb mix and wrong compressor.
+  const auto guitar=recipeIndexByName("Guitar (Acoustic)");
+  check(guitar>=0,"Guitar (Acoustic) factory recipe exists");
+  const auto& record=aion::fullPresetAt(static_cast<std::size_t>(guitar));
+  check(std::string(record.chain)=="CQKATFODBVZG","Guitar (Acoustic) chain is CQKATFODBVZG");
+  Oracle probe;
+  check(buildOracle(record,97.5,123456789,aion::ArpVoicing::original,aion::LoopFxSettings{},probe),
+   "Guitar (Acoustic) independent oracle is available: "+probe.error);
+  const auto overdrive=static_cast<unsigned>(aion::DriveKind::overdrive);
+  const auto distortion=static_cast<unsigned>(aion::DriveKind::distortion);
+  const auto fuzz=static_cast<unsigned>(aion::DriveKind::fuzz);
+  check(probe.fx.eq.enabled&&probe.fx.compressor.enabled&&probe.fx.reverb.enabled
+   &&probe.fx.dusk.enabled,"Guitar enables the expected Q/C/K/B stages");
+  check(!probe.fx.delay.enabled&&!probe.fx.zigZ.enabled&&!probe.fx.griz.enabled&&!probe.arp.enabled
+   &&!probe.fx.drives[overdrive].enabled&&!probe.fx.drives[distortion].enabled
+   &&!probe.fx.drives[fuzz].enabled,
+   "Guitar leaves Delay/ZigZ/Griz/Arp/Distortion/Fuzz/Overdrive inactive");
+  check(probe.fx.chain.text()=="CQKATFODBVZG","Guitar oracle keeps the unchanged active-stage order");
+  check(probe.fx.compressor.values[0]==-18.0f&&probe.fx.compressor.values[1]==3.5f,
+   "Guitar compressor threshold/ratio match the unchanged record");
+  check(probe.fx.reverb.room==aion::ReverbRoom::medium&&probe.fx.reverb.values[1]==0.18
+   &&probe.fx.reverb.values[4]==6000.0&&probe.fx.reverb.values[5]==0.02,
+   "Guitar convolution Reverb room/mix/damp/predelay match the unchanged record");
+  check(probe.fx.dusk.values[0]==1800.0&&probe.fx.dusk.values[1]==0.02
+   &&probe.fx.dusk.values[2]==0.5&&probe.fx.dusk.values[3]==10.0
+   &&probe.fx.dusk.values[4]==0.15&&probe.fx.dusk.values[5]==0.25
+   &&probe.fx.dusk.values[6]==0.0&&probe.fx.dusk.values[7]==0.8,
+   "Guitar Dusk time/grain/haunt/shimmer/verb/pan values match the unchanged record");
+  check(probe.fx.eq.values[4]==-2.5f&&probe.fx.eq.values[22]==2.5f,
+   "Guitar EQ p1/high-shelf gains match the unchanged record");
+  for(const unsigned track:{0u,19u}){
+   runCase(block,static_cast<unsigned>(guitar),track,true);
+   directCase(block,static_cast<unsigned>(guitar),track,false);
+  }
+  for(const int stage:{8,7,9,3})
+   directCase(block,static_cast<unsigned>(guitar),0,false,true,false,false,stage);
+  std::cout<<"PASS focused Guitar (Acoustic) "<<block<<" samples at "<<fixture.rate
+   <<" Hz: targets 0/19 connected manual adoption, 4 direct PCM negatives"
+   <<" (wrong chain/bypassed Dusk/Reverb/compressor)\n";
   return 0;
  }
  if(only=="audit-collected-nonfinite"){
