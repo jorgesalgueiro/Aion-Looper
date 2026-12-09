@@ -1448,8 +1448,8 @@ function manualRecipe(record) {
                 `${recipe.overdrive.tone}/${recipe.overdrive.mix}`,
         },
         'guitar-psychedelic': {
-            // Stopped-adoption slice only. Live Clean <-> Psychedelic is a
-            // subsequent assignment and is explicitly not exercised here.
+            // D2b13b: stopped adoption plus focused live Clean -> Psychedelic ->
+            // Clean through both the real GUI track 1 and external CLI track 20.
             name: 'Guitar (Psychedelic)',
             chain: 'ZDAQCTFOBVKG',
             title: 'D2b13 focused Guitar (Psychedelic)',
@@ -1486,9 +1486,11 @@ function manualRecipe(record) {
                 // long-term level/envelope/octave statistic. Gating them here
                 // would be fake precision, not a stronger acceptance.
             ],
-            // This first slice is stopped adoption only. Live Clean<->Psychedelic
-            // remains a separate assignment and is not silently claimed.
-            skipLive: true,
+            // D2b13b live slice. The Compressor is inactive in this factory
+            // record, so the live acceptance must not require its handoff receipt;
+            // Delay/Reverb/Arp owner identities and the exact preset request carry
+            // the ownership evidence instead.
+            psychedelicLive: true,
             liveReverb: true,
             liveLabel: 'Psychedelic',
             // Convolution Reverb carries a multi-second tail history. Align the
@@ -2023,11 +2025,385 @@ function manualRecipe(record) {
                 failures: { exact: exactZFailures, bypassed: bypassZFailures, wrongRate: wrongZFailures } };
         }
 
-        // Live Clean <-> preset is a separate subsequent slice for the
-        // Psychedelic family. The stopped GUI/CLI/manual adoption above remains
-        // fully measured; this selector must not silently claim live switching.
-        let liveCapture = null, liveEvidence = null;
-        if (!config.skipLive) {
+        // ================= D2b13b live Clean -> Psychedelic -> Clean =================
+        // The focused Psychedelic slice is measured through both real product paths:
+        // the GUI on track 1 and the external tools/aion.py CLI on track 20. The
+        // recorded stereo source keeps playing from a production retrigger for the
+        // whole round trip. Every commit/window below is derived from the
+        // audio-owned callback serial, never from a wall-clock snapshot.
+        const writeLiveCapture = (name, capture) => {
+            const frames = capture.left.length;
+            const pcm = Buffer.alloc(frames * 8);
+            for (let n = 0; n < frames; ++n) {
+                pcm.writeFloatLE(capture.left[n], n * 8);
+                pcm.writeFloatLE(capture.right[n], n * 8 + 4);
+            }
+            fs.writeFileSync(path.join(repo, 'build', name + '.f32'), pcm);
+            const dataBytes = frames * 2 * 2;
+            const wav = Buffer.alloc(44 + dataBytes);
+            wav.write('RIFF', 0); wav.writeUInt32LE(36 + dataBytes, 4); wav.write('WAVE', 8);
+            wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+            wav.writeUInt16LE(2, 22); wav.writeUInt32LE(sampleRate, 24);
+            wav.writeUInt32LE(sampleRate * 4, 28); wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34);
+            wav.write('data', 36); wav.writeUInt32LE(dataBytes, 40);
+            let offset = 44;
+            for (let n = 0; n < frames; ++n) {
+                for (const channel of [capture.left, capture.right]) {
+                    const value = Math.max(-1, Math.min(1, channel[n]));
+                    wav.writeInt16LE(Math.round(value * 32767), offset); offset += 2;
+                }
+            }
+            fs.writeFileSync(path.join(repo, 'build', name + '.wav'), wav);
+        };
+        const analyzePsychedelicLiveAudio = (label, capture, context) => {
+            const frames = capture.left.length;
+            const presetCommit = Number(context.presetCommit);
+            const cleanCommit = Number(context.cleanCommit);
+            const sourceAtStart = Number(context.sourceAtStart);
+            const preStart = Math.max(0, presetCommit - Math.round(0.75 * sampleRate));
+            const settleOffset = Math.round(1.0 * sampleRate);
+            const presetSettleStart = presetCommit + settleOffset;
+            const presetSettleEnd = cleanCommit - Math.round(0.1 * sampleRate);
+            const cleanSettleStart = cleanCommit + settleOffset;
+            const failures = [];
+            const validCommits = Number.isSafeInteger(presetCommit) && presetCommit > 0 &&
+                Number.isSafeInteger(cleanCommit) && cleanCommit > presetCommit && cleanCommit < frames;
+            if (!validCommits) failures.push('invalidCommitWindow ' +
+                JSON.stringify({ presetCommit, cleanCommit, frames }));
+            if (sourceAtStart + frames >= clip0.length) failures.push('sourceWrap');
+            let finite = true, peak = 0, maxDelta = 0, maxDeltaIndex = -1, maxMuteRun = 0, run = 0;
+            let preMaxDelta = 0, presetIntervalMaxDelta = 0, cleanIntervalMaxDelta = 0;
+            let presetSettledMaxDelta = 0, cleanSettledMaxDelta = 0;
+            let presetPeak = 0, presetDry = 0, cleanDry = 0, cleanPeak = 0;
+            let cleanSideEnergy = 0, cleanMidEnergy = 0;
+            for (let n = 0; n < frames; ++n) {
+                const left = capture.left[n], right = capture.right[n];
+                if (!Number.isFinite(left) || !Number.isFinite(right)) finite = false;
+                peak = Math.max(peak, Math.abs(left), Math.abs(right));
+                const quiet = Math.min(Math.abs(left), Math.abs(right)) < 1e-4;
+                run = quiet ? run + 1 : 0;
+                maxMuteRun = Math.max(maxMuteRun, run);
+                if (n > 0) {
+                    const delta = Math.max(Math.abs(left - capture.left[n - 1]),
+                        Math.abs(right - capture.right[n - 1]));
+                    if (delta > maxDelta) { maxDelta = delta; maxDeltaIndex = n; }
+                    if (n >= preStart && n < presetCommit)
+                        preMaxDelta = Math.max(preMaxDelta, delta);
+                    if (n >= presetCommit && n < cleanCommit) {
+                        presetIntervalMaxDelta = Math.max(presetIntervalMaxDelta, delta);
+                        if (n >= presetSettleStart)
+                            presetSettledMaxDelta = Math.max(presetSettledMaxDelta, delta);
+                    }
+                    if (n >= cleanCommit) {
+                        cleanIntervalMaxDelta = Math.max(cleanIntervalMaxDelta, delta);
+                        if (n >= cleanSettleStart)
+                            cleanSettledMaxDelta = Math.max(cleanSettledMaxDelta, delta);
+                    }
+                }
+                if (n >= presetSettleStart && n < presetSettleEnd) {
+                    const p = (sourceAtStart + n) % clip0.length;
+                    const expected = Math.fround(scale * Math.fround(0.5 * (clip0.left[p] + clip0.right[p])));
+                    presetPeak = Math.max(presetPeak, Math.abs(left), Math.abs(right));
+                    presetDry = Math.max(presetDry, Math.abs(left - expected), Math.abs(right - expected));
+                }
+                if (n >= cleanSettleStart) {
+                    const p = (sourceAtStart + n) % clip0.length;
+                    const expected = Math.fround(scale * Math.fround(0.5 * (clip0.left[p] + clip0.right[p])));
+                    cleanPeak = Math.max(cleanPeak, Math.abs(left), Math.abs(right));
+                    cleanDry = Math.max(cleanDry, Math.abs(left - expected), Math.abs(right - expected));
+                    // The returned Clean signal is dry and centred, so a direct
+                    // side/mid ratio is valid over the bounded tail without needing
+                    // eight 50 ms pan blocks.
+                    cleanSideEnergy += 0.25 * (left - right) * (left - right);
+                    const cleanMid = 0.5 * (left + right);
+                    cleanMidEnergy += cleanMid * cleanMid;
+                }
+            }
+            // Stereo onset/modulation is measured only on audio-clock windows. The
+            // pre window is the dry, centred Clean source; the preset window is the
+            // settled ZigZ/Delay field; the final window is the returned exact dry
+            // Clean signal.
+            const stereoWindow = (name, start, end) => {
+                const a = Math.max(0, Math.min(frames, start));
+                const b = Math.max(a, Math.min(frames, end));
+                if (b - a < StereoQuality.BOUNDS.blockFrames * 8) {
+                    failures.push('shortStereoWindow ' + name + ' ' + (b - a));
+                    return null;
+                }
+                return StereoQuality.stats({ left: capture.left.subarray(a, b),
+                    right: capture.right.subarray(a, b) });
+            };
+            const preStereo = stereoWindow('pre', preStart, presetCommit);
+            const presetStereo = stereoWindow('preset', presetSettleStart, presetSettleEnd);
+            const cleanSideToMid = Math.sqrt(cleanSideEnergy / (cleanMidEnergy + 1e-30));
+            if (preStereo && !(preStereo.sideToMid <= 0.01))
+                failures.push('cleanNotCenteredBefore ' + preStereo.sideToMid);
+            if (presetStereo) {
+                failures.push(...StereoQuality.failures(presetStereo));
+                failures.push(...StereoQuality.routeFailures(presetStereo));
+                if (preStereo && !(presetStereo.sideToMid > preStereo.sideToMid + 0.1))
+                    failures.push('stereoOnset ' + presetStereo.sideToMid + ' vs ' + preStereo.sideToMid);
+            }
+            if (!(cleanSideToMid <= 0.01))
+                failures.push('cleanNotCenteredAfter ' + cleanSideToMid);
+            const adjacentAt = index => (index >= 1 && index < frames)
+                ? Math.max(Math.abs(capture.left[index] - capture.left[index - 1]),
+                    Math.abs(capture.right[index] - capture.right[index - 1])) : Infinity;
+            const commitDelta = adjacentAt(presetCommit);
+            const cleanCommitDelta = adjacentAt(cleanCommit);
+            const commitLimit = Math.max(0.05, preMaxDelta * 8);
+            const transitionLimit = Math.max(0.05, wetSlopeReference * 1.5);
+            const cleanLimit = Math.max(0.05, wetSlopeReference);
+            if (!finite) failures.push('nonfinite');
+            if (peak > 1.0) failures.push('headroom');
+            if (peak < 0.02) failures.push('silent');
+            if (maxMuteRun > 240) failures.push('muteGap ' + maxMuteRun);
+            if (maxDelta > 0.25) failures.push('discontinuity ' + maxDelta);
+            if (commitDelta > commitLimit) failures.push('commitStep ' + commitDelta);
+            if (presetIntervalMaxDelta > transitionLimit)
+                failures.push('transitionDiscontinuity ' + presetIntervalMaxDelta);
+            if (cleanCommitDelta > cleanLimit) failures.push('cleanCommitStep ' + cleanCommitDelta);
+            if (cleanIntervalMaxDelta > cleanLimit)
+                failures.push('cleanDiscontinuity ' + cleanIntervalMaxDelta);
+            if (!(presetPeak > 0.02)) failures.push('presetSilent');
+            if (!(presetDry > 0.01)) failures.push('presetEffectsInaudible');
+            if (cleanDry > 1e-6) failures.push('cleanNotDry ' + cleanDry);
+            if (!(cleanPeak > 0.02)) failures.push('cleanSilent');
+            const metrics = { label, finite, peak, maxDelta, maxDeltaIndex, maxMuteRun,
+                preMaxDelta, presetIntervalMaxDelta, presetSettledMaxDelta,
+                cleanIntervalMaxDelta, cleanSettledMaxDelta, commitDelta, cleanCommitDelta,
+                commitLimit, transitionLimit, cleanLimit, wetSlopeReference,
+                presetPeak, presetDry, cleanDry, cleanPeak, presetCommit, cleanCommit,
+                presetSettleStart, presetSettleEnd, cleanSettleStart, frames };
+            return { failures, metrics, stereo: { pre: preStereo, preset: presetStereo,
+                clean: { sideToMid: cleanSideToMid } } };
+        };
+        const applyPsychedelicLivePreset = async (track, mode, name, label, beforeRequest) => {
+            let terminal, request;
+            if (mode === 'gui') {
+                await choosePreset(track, name);
+                await untilDom(async () => (await guiPresetStatus(track)) === 'ready',
+                    label + ': GUI status ready');
+                terminal = await untilSnapshot(s => !s.fullPresetPending && s.fullPresetTerminal?.present &&
+                    s.fullPresetTerminal.request > beforeRequest && s.fullPresetTerminal.target === track &&
+                    s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
+                    s.fullPresetTerminal.settingsMatch, label + ': GUI terminal', 30000);
+                request = terminal.fullPresetTerminal.request;
+            } else {
+                let outcome;
+                for (let attempt = 0; attempt < 12; ++attempt) {
+                    outcome = cliOutcome('fullpreset', String(track + 1), 'apply', '--name', name);
+                    if (outcome.applied) break;
+                    assert(/Full preset unavailable or busy/.test(String(outcome.error ?? '')),
+                        label + ': CLI refused for an unexpected reason ' + JSON.stringify(outcome));
+                    await wait(200);
+                }
+                assert.equal(outcome.applied, true, label + ': CLI applied ' + JSON.stringify(outcome));
+                terminal = await untilSnapshot(s => !s.fullPresetPending &&
+                    s.fullPresetTerminal?.request === outcome.requestId && s.fullPresetTerminal.target === track &&
+                    s.fullPresetTerminal.status === 'ready' && s.fullPresetTerminal.audioReady &&
+                    s.fullPresetTerminal.settingsMatch, label + ': CLI terminal', 30000);
+                request = outcome.requestId;
+            }
+            assert(terminal.fullPresetTerminal.accepted, label + ': terminal accepted');
+            assert.equal(terminal.fullPresetTerminal.target, track, label + ': terminal target');
+            assert(Number(terminal.fullPresetTerminal.callbackSerial) > 0, label + ': terminal callback serial');
+            return { terminal, request };
+        };
+        const runPsychedelicLiveCase = async ({ track, mode }) => {
+            const caseLabel = `live ${mode} track ${track + 1} Clean-Psychedelic-Clean`;
+            const cleanBase = await applyStopped(track, 'Init / Clean', mode, caseLabel + ' Clean base');
+            assertClean(cleanBase.terminal.tracks[track], caseLabel + ' Clean base');
+            await click(`#loop-action-${track}`);
+            await untilSnapshot(s => s.tracks[track].state === 'playing' && s.outputPeak > 0.00005,
+                caseLabel + ' playing', 20000);
+            const liveOwner = await snapshot();
+            const liveReset = raw({ operation: 'loop', action: 'retrigger', track, value: 0,
+                generation: liveOwner.generation, expiresAt: Date.now() + 3000 });
+            assert(liveReset.ok, caseLabel + ' retrigger accepted ' + JSON.stringify(liveReset));
+            await untilSnapshot(s => s.tracks[track].state === 'playing' && s.tracks[track].position < 48000,
+                caseLabel + ' source restarted', 15000);
+            await wait(250);
+            const sourceOwner = await snapshot();
+            const request = await startCapture(caseLabel);
+            const sourceAtStart = ((sourceOwner.tracks[track].position +
+                (request.startFrame - sourceOwner.frame)) % clip0.length + clip0.length) % clip0.length;
+            await wait(750);
+            const beforePreset = (await snapshot()).fullPresetTerminal?.request ?? 0;
+            const livePreset = await applyPsychedelicLivePreset(track, mode, config.name,
+                caseLabel + ' preset', beforePreset);
+            assert.equal(livePreset.terminal.fullPresetTerminal.generation, request.generation,
+                caseLabel + ' preset generation');
+            assertRecipeSettings(livePreset.terminal.tracks[track], recipe, caseLabel + ' preset settings');
+            assert.equal(livePreset.terminal.tracks[track].compressor.enabled, false,
+                caseLabel + ' leaves the inactive Compressor bypassed');
+            assert.equal(livePreset.terminal.tracks[track].delay.enabled, true, caseLabel + ' Delay active');
+            assert.equal(livePreset.terminal.tracks[track].reverb.enabled, true, caseLabel + ' Reverb active');
+            assert.equal(livePreset.terminal.tracks[track].zigZ.enabled, true, caseLabel + ' ZigZ active');
+            // No Compressor handoff receipt exists for this record (C is inactive).
+            // Ownership is proven through the preset request and the member/owner
+            // identities that the exact adopted state committed.
+            const memberIds = {
+                eq: Number(livePreset.terminal.tracks[track].eqRequest),
+                chain: Number(livePreset.terminal.tracks[track].chainRequest),
+                delay: Number(livePreset.terminal.tracks[track].delayRequestId),
+                reverb: Number(livePreset.terminal.tracks[track].reverbRequestId),
+                arp: Number(livePreset.terminal.tracks[track].arpRequestId),
+            };
+            for (const [name, id] of Object.entries(memberIds))
+                assert.equal(id, Number(livePreset.request),
+                    caseLabel + ' ' + name + ' member owns the preset request ' + JSON.stringify(memberIds));
+            const presetCommit = (livePreset.terminal.fullPresetTerminal.callbackSerial -
+                request.startCallbackSerial) * block;
+            assert(presetCommit > 0, caseLabel + ' preset commit on the render clock ' + presetCommit);
+            // Bounded live observation: this keeps the whole round trip inside one
+            // recorded clip pass and still provides >1 s of settled preset stereo.
+            await wait(2000);
+            const settledPresetState = await snapshot();
+            const presetTransitions = settledPresetState.tracks[track].compressorTransitions ?? [];
+            assert(!presetTransitions.some(item => Number(item.request) === Number(livePreset.request)),
+                caseLabel + ' has no Compressor handoff receipt for an inactive Compressor: ' +
+                JSON.stringify(presetTransitions));
+            const beforeClean = settledPresetState.fullPresetTerminal?.request ?? 0;
+            const clean = await applyPsychedelicLivePreset(track, mode, 'Init / Clean',
+                caseLabel + ' Clean', beforeClean);
+            assert.equal(clean.terminal.fullPresetTerminal.generation, request.generation,
+                caseLabel + ' Clean generation');
+            assertClean(clean.terminal.tracks[track], caseLabel + ' Clean settings');
+            const cleanCommit = (clean.terminal.fullPresetTerminal.callbackSerial -
+                request.startCallbackSerial) * block;
+            await wait(1500);
+            const capture = await stopCapture(caseLabel, request);
+            const analysis = analyzePsychedelicLiveAudio(caseLabel, capture,
+                { presetCommit, cleanCommit, sourceAtStart });
+            // Complete uniquely named PCM/clock/settings/terminal evidence is
+            // written BEFORE any acceptance assertion, so a failure retains it.
+            const evidenceName = `${config.evidencePrefix}-${block}-${Date.now()}-live-${mode}-track${track + 1}`;
+            writeLiveCapture(evidenceName, capture);
+            fs.writeFileSync(path.join(repo, 'build', evidenceName + '.json'), JSON.stringify({
+                title: config.title, caseLabel, block, sampleRate, mode, track, sourceAtStart,
+                capture: capture.meta,
+                request: { serial: request.serial, startFrame: request.startFrame,
+                    startCallbackSerial: request.startCallbackSerial, generation: request.generation },
+                preset: { request: livePreset.request, terminal: livePreset.terminal.fullPresetTerminal,
+                    track: livePreset.terminal.tracks[track] },
+                clean: { request: clean.request, terminal: clean.terminal.fullPresetTerminal,
+                    track: clean.terminal.tracks[track] },
+                settledPresetTrack: settledPresetState.tracks[track],
+                presetCommit, cleanCommit,
+                presetCommitFrame: capture.meta.startFrame + presetCommit,
+                cleanCommitFrame: capture.meta.startFrame + cleanCommit,
+                memberIds, compressorTransitions: presetTransitions, analysis,
+                listening: 'not performed',
+            }, null, 2));
+            stage(`live ${mode} track ${track + 1} maxDelta=${analysis.metrics.maxDelta} ` +
+                `presetCommit=${presetCommit} cleanCommit=${cleanCommit} ` +
+                `presetSideMid=${analysis.stereo.preset?.sideToMid} ` +
+                `presetPan=[${analysis.stereo.preset?.panMinimum},${analysis.stereo.preset?.panMaximum}] ` +
+                `presetPanHz=${analysis.stereo.preset?.modulationHz} ` +
+                `cleanDry=${analysis.metrics.cleanDry} failures=${JSON.stringify(analysis.failures)}`);
+            assert(sourceAtStart + capture.meta.frames < clip0.length,
+                caseLabel + ' capture stays inside one clip pass');
+            assert.deepEqual(analysis.failures, [],
+                caseLabel + ' failures ' + JSON.stringify(analysis.failures));
+            const get = cli('fullpreset', String(track + 1), 'get');
+            assert.equal(get.fullPreset.outcome.request, clean.request,
+                caseLabel + ' CLI get names the Clean request');
+            assert.equal(get.fullPreset.outcome.target, track, caseLabel + ' CLI get target');
+            assert.equal(get.fullPreset.outcome.status, 'ready', caseLabel + ' CLI get ready');
+            assert.equal(get.fullPreset.outcome.audioReady, true, caseLabel + ' CLI get audio ready');
+            assert.equal(get.fullPreset.outcome.settingsMatch, true, caseLabel + ' CLI get settings match');
+            // One real STOP boundary on the same live track: STOP must settle the
+            // transport without leaving a pending preset or a later terminal.
+            await click('#native-stop-all');
+            const stopped = await untilSnapshot(s => s.tracks[track].state === 'stopped' && !s.fullPresetPending,
+                caseLabel + ' stopped boundary', 15000);
+            assert.equal(stopped.fullPresetTerminal?.request, clean.request,
+                caseLabel + ' STOP keeps the Clean terminal');
+            assert.equal(stopped.tracks[track].waveformId, liveOwner.tracks[track].waveformId,
+                caseLabel + ' STOP preserves source identity');
+            return { track, mode, capture, analysis, evidenceName, presetCommit, cleanCommit,
+                sourceAtStart, request, livePreset, clean, memberIds, presetTransitions, stopped };
+        };
+        let liveCapture = null, liveEvidence = null, liveCases = [];
+        if (config.psychedelicLive) {
+            const liveCaseResults = [];
+            for (const item of [{ track: 0, mode: 'gui' }, { track: 19, mode: 'cli' }])
+                liveCaseResults.push(await runPsychedelicLiveCase(item));
+            liveCases = liveCaseResults;
+            // Predicate sensitivity through the SAME live audio predicate. The
+            // mutations are test-only and never touch product PCM or bounds.
+            const base = liveCaseResults[0];
+            const cloneCapture = capture => ({ meta: { ...capture.meta },
+                left: capture.left.slice(), right: capture.right.slice() });
+            const context = { presetCommit: base.presetCommit, cleanCommit: base.cleanCommit,
+                sourceAtStart: base.sourceAtStart };
+            const failuresOf = capture =>
+                analyzePsychedelicLiveAudio('negative live mutation', capture, context).failures;
+            const spike = cloneCapture(base.capture);
+            const spikeAt = Math.min(spike.left.length - 1,
+                Math.max(1, base.presetCommit + Math.round(0.05 * sampleRate)));
+            const step = value => value >= 0 ? value - 0.8 : value + 0.8;
+            spike.left[spikeAt] = step(spike.left[spikeAt - 1]);
+            spike.right[spikeAt] = step(spike.right[spikeAt - 1]);
+            const spikeFailures = failuresOf(spike);
+            const dropout = cloneCapture(base.capture);
+            const dropAt = Math.min(dropout.left.length - 1,
+                Math.max(0, base.presetCommit + Math.round(0.5 * sampleRate)));
+            const dropEnd = Math.min(dropout.left.length, dropAt + Math.round(0.02 * sampleRate));
+            for (let n = dropAt; n < dropEnd; ++n) { dropout.left[n] = 0; dropout.right[n] = 0; }
+            const dropoutFailures = failuresOf(dropout);
+            const mono = cloneCapture(base.capture);
+            const monoStart = Math.max(0, base.presetCommit + Math.round(0.5 * sampleRate));
+            const monoEnd = Math.min(mono.left.length, Math.max(monoStart, base.cleanCommit - 1));
+            for (let n = monoStart; n < monoEnd; ++n) {
+                const mid = 0.5 * (mono.left[n] + mono.right[n]);
+                mono.left[n] = mid; mono.right[n] = mid;
+            }
+            const monoFailures = failuresOf(mono);
+            const dryFill = cloneCapture(base.capture);
+            const dryStart = Math.max(0, base.presetCommit);
+            const dryEnd = Math.min(dryFill.left.length, base.cleanCommit);
+            for (let n = dryStart; n < dryEnd; ++n) {
+                const p = (base.sourceAtStart + n) % clip0.length;
+                const expected = Math.fround(scale * Math.fround(0.5 * (clip0.left[p] + clip0.right[p])));
+                dryFill.left[n] = expected; dryFill.right[n] = expected;
+            }
+            const dryFillFailures = failuresOf(dryFill);
+            const sensitivity = { spike: spikeFailures, dropout: dropoutFailures,
+                monoRoute: monoFailures, dryFill: dryFillFailures };
+            const sensitivityName = `${config.evidencePrefix}-${block}-${Date.now()}-live-sensitivity`;
+            fs.writeFileSync(path.join(repo, 'build', sensitivityName + '.json'), JSON.stringify({
+                title: config.title, block, sampleRate, baseEvidence: base.evidenceName,
+                positions: { spikeAt, dropAt, dropEnd, monoStart, monoEnd, dryStart, dryEnd },
+                sensitivity, listening: 'not performed',
+            }, null, 2));
+            assert(spikeFailures.some(failure => failure === 'discontinuity' ||
+                failure.startsWith('discontinuity ') || failure.startsWith('transitionDiscontinuity') ||
+                failure.startsWith('cleanDiscontinuity') || failure.startsWith('commitStep')),
+                'live spike must be rejected by the same continuity predicate: ' + JSON.stringify(spikeFailures));
+            assert(dropoutFailures.some(failure => failure.startsWith('muteGap')),
+                'live dropout must be rejected by the same mute-gap predicate: ' + JSON.stringify(dropoutFailures));
+            assert(monoFailures.some(failure => failure.startsWith('side/mid energy') ||
+                failure.startsWith('pan range') || failure.startsWith('pan modulation strength')),
+                'mono route must be rejected by the same stereo predicate: ' + JSON.stringify(monoFailures));
+            assert(dryFillFailures.includes('presetEffectsInaudible'),
+                'dry-filled preset window must be rejected as inaudible: ' + JSON.stringify(dryFillFailures));
+            liveEvidence = {
+                skipped: false,
+                cases: liveCaseResults.map(result => ({ mode: result.mode, track: result.track,
+                    evidence: result.evidenceName, sourceAtStart: result.sourceAtStart,
+                    request: { serial: result.request.serial, startFrame: result.request.startFrame,
+                        startCallbackSerial: result.request.startCallbackSerial,
+                        generation: result.request.generation },
+                    presetRequest: result.livePreset.request, cleanRequest: result.clean.request,
+                    presetCommit: result.presetCommit, cleanCommit: result.cleanCommit,
+                    memberIds: result.memberIds,
+                    compressorTransitions: result.presetTransitions.length,
+                    analysis: result.analysis })),
+                sensitivity: { evidence: sensitivityName + '.json', failures: sensitivity },
+            };
+        } else if (!config.skipLive) {
         // Live Clean <-> preset on the real GUI track. The capture starts before the
         // first change and covers the preset adoption, its settled output, the Clean
         // adoption and the exact dry return at the same source phase.
@@ -2304,6 +2680,9 @@ function manualRecipe(record) {
             manual: writeBranch(evidenceName + '-manual', manualWet),
         };
         if (liveCapture) branches.live = writeBranch(evidenceName + '-live', liveCapture);
+        if (liveCases.length) branches.liveCases = Object.fromEntries(liveCases.map(item => [
+            `${item.mode}_track${item.track + 1}`,
+            writeBranch(`${evidenceName}-live-${item.mode}-track${item.track + 1}`, item.capture)]));
         const payload = {
             label: config.title, block, sampleRate,
             record: { name: record.name, chain: record.chain, active: record.active,
@@ -2326,10 +2705,15 @@ function manualRecipe(record) {
         };
         fs.writeFileSync(path.join(repo, 'build', evidenceName + '.json'), JSON.stringify(payload, null, 2));
         assert.deepEqual(pageErrors, [], 'no page exceptions');
-        const liveSummary = liveEvidence
-            ? `live Clean<->${config.liveLabel} maxDelta ${liveEvidence.metrics.maxDelta} ` +
-                `peak ${liveEvidence.metrics.peak} cleanDry ${liveEvidence.metrics.cleanDry}`
-            : `live Clean<->${config.liveLabel} not run (subsequent slice)`;
+        const liveSummary = Array.isArray(liveEvidence?.cases)
+            ? liveEvidence.cases.map(item => `live ${item.mode} track ${item.track + 1} ` +
+                `maxDelta ${item.analysis.metrics.maxDelta} peak ${item.analysis.metrics.peak} ` +
+                `presetSideMid ${item.analysis.stereo.preset?.sideToMid} ` +
+                `cleanDry ${item.analysis.metrics.cleanDry}`).join('; ')
+            : liveEvidence
+                ? `live Clean<->${config.liveLabel} maxDelta ${liveEvidence.metrics.maxDelta} ` +
+                    `peak ${liveEvidence.metrics.peak} cleanDry ${liveEvidence.metrics.cleanDry}`
+                : `live Clean<->${config.liveLabel} not run (subsequent slice)`;
         console.log(`PASS ${config.title} ${block}: GUI request ${gui.request}, CLI request ${cliTarget.request}, ` +
             `chain ${record.chain}, ${config.summary(recipe)}, ` +
             `GUI/CLI/manual peaks ${guiMetric.peak}/${cliMetric.peak}/${manualMetric.peak}, ` +

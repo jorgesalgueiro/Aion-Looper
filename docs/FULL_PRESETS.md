@@ -6573,3 +6573,196 @@ variants were insensitive and are not claimed as passing negatives. Their
 retained evidence has explicit native impulse replacement coverage. No broad
 rerun or product DSP change. Live switching remains untested and is the next
 small slice; listening/devices/Linux rerun and other prior limits remain.
+
+## D2b13b: focused Guitar (Psychedelic) live switching - 9 December 2026
+
+Implementer handoff. Source checkpoint: HEAD `ebb9403` plus this task's code/test/docs
+changes. The Codex supervisor owns review/commit/push. This slice adds the actual
+live Clean -> Psychedelic -> Clean path on the real GUI track 1 and the external
+`tools/aion.py` CLI track 20. It also fixes one shared-native Delay defect that the
+live reproducer exposed.
+
+### Reproduced shared-native defect: live first-echo step
+
+`tests/FullPresetConnectedAudio.cjs` initially captured the live GUI round trip
+with `transitionDiscontinuity 0.0563967` (retained log
+`build/d2b13b/.d2b13b-connected-psychedelic-64-run3.log`, evidence
+`build/d2b13-guitar-psychedelic-64-1796808679220-live-gui-track1.{json,f32,wav}`).
+The max step is at `presetCommit + 0.45 s`, the first Delay echo: an enabled-from-
+silence Delay starts with empty history, then the first delayed sample appears at
+full wet gain even though its source sample is nonzero. The stopped branch never
+shows this because it starts at source sample zero / reset state. This is a real
+audible edit step, not a fixture artifact.
+
+Repair: `Delay::armFirstEchoFade()` arms a bounded 20 ms wet fade at the first
+echo onset. The bundled/live owners arm it only for an audible disabled -> enabled
+Delay: the coordinated Arp/D bank path, the ordinary Delay bank path, the pending
+allocation path and the direct `setDelay` path. Stopped installs (including every
+existing reset/prepare path) never arm it, so stopped native PCM is unchanged.
+The fade is testable independently in `tests/DelayTests.cpp` and is modeled by the
+independent `DelayBankAudioTests.cpp` reference for its existing live-bank PCM
+comparison; that comparison still uses the exact `<2e-6` bound. No bound was
+widened.
+
+### Live acceptance design
+
+For both product paths the recorded nonzero stereo clip keeps playing from a
+production retrigger. The capture covers a dry pre-window, the live preset
+adoption, the settled preset, the live Clean adoption and the settled dry return.
+Commit locations are derived only from the audio-owned callback serial
+(`(terminal.callbackSerial - capture.startCallbackSerial) * block`), never from a
+wall-clock snapshot. The inactive Compressor is not held to a handoff receipt;
+instead acceptance proves the exact preset request, target, generation,
+audio-ready/settingsMatch terminal and the EQ/chain/Delay/Reverb/Arp prepared-owner
+identities all equal that request. Delay/Reverb/Arp owner IDs were `318` on the 64
+GUI case, `325` on the 64 CLI case and the corresponding exact values at 128.
+
+Every rendered stereo sample is checked for finite/headroom/silence and a
+`<=240`-sample mute run; the whole capture uses the unchanged absolute `.25`
+sample-step bound. The preset transition and settled windows use the unchanged
+focused `max(.05, wetSlopeReference*1.5)` relative bound, and the Clean adoption/
+settled interval uses the unchanged `max(.05, wetSlopeReference)` bound. Clean
+return is exact source-phase dry at `<=1e-6`. Stereo onset/modulation uses the
+unchanged `FullPresetStereoQuality` absolute/route bounds on the settled preset
+window: the dry pre-window and final Clean are centred (`side/mid = 0`), while the
+settled preset is nonzero and modulated. The full-chain pan rate remains a
+diagnostic (the 0.45 s Delay comb dominates it); the record's 1.0833 Hz ZigZ rate
+is still gated by the accepted stopped isolated-Z variation.
+
+Predicate sensitivity is exercised through the same live audio predicate on the
+real GUI capture: an injected +0.8 commit spike is rejected by the continuity
+checks, a 20 ms dropout by `muteGap`, a mono/route removal by the stereo predicate,
+and a dry-filled preset window by `presetEffectsInaudible`. These mutations are
+test-only and never touch product PCM or bounds.
+
+A real STOP boundary is checked on each live track after the CLI `get`: STOP keeps
+the Clean terminal, leaves no pending preset and preserves the source identity.
+The GUI and CLI cases also keep the exact source/CLI-clone stored PCM, waveform
+identity, Undo count and the cloned non-target track. The final `aion.py fullpreset
+get` reports the Clean request/target/status/audioReady/settingsMatch.
+
+### Windows verification (this checkpoint)
+
+- Build: `.toolchain/vs2022/.../cmake.exe --build build/windows --config Release
+  --target aion_delay_tests aion_delay_engine_tests aion_delay_connected_tests
+  aion_delay_bank_audio_tests aion_full_preset_audio_tests aion_mouse_host
+  --parallel 2` -> exit 0 (`build/d2b13b/.d2b13b-delay-build2.log`).
+- Native stopped/component 64/48000 PASS (`build/d2b13b/.d2b13b-native-psychedelic-64.log`):
+  identical component evidence to D2b13a (Delay onset 0.45 s, ZigZ 1.083 Hz,
+  Reverb decaying stereo tail); targets 0/19 manual adoption and direct PCM
+  negatives unchanged.
+- Native stopped/component 128/48000 PASS (`...-128.log`), identical
+  block-partition-independent component evidence.
+- Connected 64 PASS (`build/d2b13b/.d2b13b-connected-psychedelic-64-run4.log`):
+  GUI request `69`, CLI request `83`; live GUI `maxDelta 0.0240862`, preset peak
+  `0.399964`, side/mid `0.844354`, pan range `0.495393`, strength `0.129396`,
+  Clean dry `0`; live CLI `maxDelta 0.0243167`, peak `0.384387`, side/mid `0.859789`,
+  pan range `0.555068`, strength `0.128535`, Clean dry `0`. Pre/Clean side/mid `0`
+  in both. Live evidence: `build/d2b13-guitar-psychedelic-64-1796809772735-live-gui-track1.{json,f32,wav}`,
+  `...-1796809782008-live-cli-track20.{json,f32,wav}`; sensitivity
+  `...-1796809782875-live-sensitivity.json`; final connected payload
+  `build/d2b13-guitar-psychedelic-64-1796809783550.json`.
+- Connected 128 PASS (`build/d2b13b/.d2b13b-connected-psychedelic-128-run1.log`):
+  live GUI `maxDelta 0.0240205`, peak `0.398484`, side/mid `0.851879`, pan range
+  `0.494332`, strength `0.126032`, Clean dry `0`; live CLI `maxDelta 0.0242615`,
+  peak `0.397086`, side/mid `0.865756`, pan range `0.548272`, strength `0.126001`,
+  Clean dry `0`. Evidence `...-128-1796809995751-live-gui-track1.{json,f32,wav}`,
+  `...-1796810005485-live-cli-track20.{json,f32,wav}`, sensitivity
+  `...-1796810006283-live-sensitivity.json`, final payload
+  `build/d2b13-guitar-psychedelic-128-1796810006852.json`.
+- Directly affected native regressions: `aion_delay_tests` PASS including the new
+  live-wake fade regression (`build/d2b13b/.d2b13b-aion_delay_tests-run3.log`),
+  `aion_delay_engine_tests` PASS 64/128 (`...-final.log`), `aion_delay_connected_tests`
+  PASS 8k/48k 64/128 (`...-final.log`), and `aion_delay_bank_audio_tests` atomic
+  (non-coordinated) exact PCM PASS `7.45058e-09` (`...-final.log`).
+
+### Retained failed evidence and known unrelated failure
+
+- Retained connected construction failures: run1 `...-64-run1.log` (test-side
+  `assert.equal` misuse), run2 `...-64-run2.log` (capture crossed the variable-length
+  clip and exposed the source wrap) and run3 `...-64-run3.log` (the reproduced live
+  first-echo step above). Their PCM/JSON remains under `build/`.
+- `aion_delay_bank_audio_tests` coordinated Arp/D case still fails its exact PCM
+  oracle: `maximum 0.0613234` at 8 kHz/64 (`...-final.log`). This is pre-existing
+  and unrelated to this slice: the same coordinated case fails on the original
+  product sources (`build/d2b13b/.d2b13b-aion_delay_bank_audio_tests-baseline.log`,
+  maximum `0.0515043`) and with the fade absent on both product and reference
+  (`...-noarm-no-oracle.log`). It is retained, not waived. No attempt was made to
+  relax its bound or to fix that separate coordinated-bank issue here.
+
+### Playback/stereo interpretation and limits
+
+The live settled preset window is strongly left-biased in this capture (side/mid
+about 0.85, L/R about 10.8 dB) while the stopped reference is about 0.37 side/mid.
+This is the free-running Delay 0.3 Hz stereo panner phase around the live enable,
+combined with the left-heavy 440/610 Hz synthetic source; the window covers about
+1.5 ZigZ cycles but only part of the 3.3 s Delay pan cycle. It is not sample or
+stereo-phase parity, and the owner policy does not require free-running phase
+identity. The live gate therefore requires the observable stereo onset, width and
+modulation inside the unchanged route/strength bounds, while the exact native
+mapping and the stopped isolated-ZigZ 1.0833 Hz rate remain the stopped evidence.
+Listening was not performed; software tests cannot certify musical quality.
+
+Reused evidence: D2b13a stopped stereo adoption and component 64/128 remain valid
+for unchanged stopped behavior; no broad Windows/Linux suite, driver/device, DAW,
+wrapper, sanitizer, package or listening check was repeated or is claimed. Linux,
+physical devices, desktop WebView2 outside this owned host and other presets
+remain unverified for this slice. The D2b5 live Dub transitions were not rerun;
+the shared Delay fade is directly covered by the Delay native live-bank tests,
+the component fade regression and this connected live reproducer, while the
+previously accepted Dub live evidence remains historical for its checkpoint.
+
+### Codex D2b13b audit: first-echo improvement pending safety closure - 9 December 2026
+
+Independently ran the Delay kernel successfully and checked four saved live
+GUI/CLI 64/128 stereo captures for finite/headroom/continuity, full evidence sizes,
+own terminals/prepared-member identities and coherent render clocks. Evidence:
+`build/agent-automation/runs/audit-85943dc8930d4cef9199a8846126c0fc/`.
+The bounded first-echo fade addresses a real sound defect and is preserved.
+Acceptance/push is pending causal diagnosis of the coordinated Arp/D bank
+failure (.0613234; baseline .0515043) and focused native-Linux verification of
+the product change. Baseline reproduction does not establish harmlessness.
+Next assignment is this small sound/ownership closure, not another preset.
+The owner now treats Ascii-Looper as a sketch and prioritizes actual product
+improvements over literal fidelity. Historical failures and unrun claims remain.
+
+### D2b13b.1 coordinated-bank closure and first-echo re-arm repair - 9 December 2026
+
+Implementer follow-up to the audit above. Source checkpoint base `ebb9403` + local
+commits `ed9b25a` and `61aa2e7`. No push/package/listening claim.
+
+The coordinated Arp/D failure above was an obsolete independent-reference
+lifecycle, not a product bank timing/adoption/source/stereo-ownership defect.
+The product's coordinated bank commit has applied a bounded whole-track 20 ms
+crossfade to every audible member since `1b55591`; `DelayBankAudioTests` was
+written before that transition and compared the product against an oracle with
+no such ramp. The retained baseline log's first compared samples show the wet
+output still on the old-output side of the ramp (coord=1 req=101 i=0 wet
+0.0287601 vs expected 0.019537). Modeling the documented crossfade on the
+independent reference restores exact PCM: Windows max 7.45058e-09 (one
+1.49012e-08), Linux max 1.49012e-08; the 2e-6 bound was not widened.
+Request/receipt/revision/member/source and no-partial-commit assertions remain.
+
+The first-echo wake fade's re-arm lead was a real defect: rapid disable/re-enable
+during a fade restarted the ramp from zero (pre-fix mid-fade step 0.0522) and
+re-arming after completion dropped the audible echo to silence. Delay::armFirstEchoFade
+now arms only when no fade is in progress and no first echo is already in
+history. DelayTests retains regressions for mid-fade re-arm, post-completion
+re-arm, reset cancellation and bounded steps; a pre-fix negative-control build
+fails the regression (build/d2b13b/.d2b13b3-delay-tests-prefix-negative.log).
+aion_delay_engine_audio_tests also models the live enabled-from-silence
+transition on its pending/individual-delay oracle; it failed before that update
+(retained ...extra-delay-runs.log) and now passes exact PCM.
+
+Windows affected set PASS: aion_delay_tests, bank-audio atomic+coordinated
+8k/48k/64/128, Engine-audio main+stereo, connected, storage, bank, owner and
+effects-bank. Logs: build/d2b13b/.d2b13b3-final-windows-runs.log,
+...-delay-tests-fixed.log, ...-delay-engine-audio-fixed.log. Source-matched
+native Linux at 61aa2e7 in the isolated /home/jorge/projects/Aion-Looper-d2b13b1
+workspace (the dirty user mirror was untouched) PASSes the same Delay
+kernel/bank-audio/Engine-audio/connected/storage/bank/owner selection:
+build/d2b13b/.d2b13b3-linux-final-runs.log. Listening, physical devices, DAW/
+wrappers, desktop WebView2 outside prior evidence, sanitizers and packaging
+remain unperformed. The stale "still fails" text above is retained as historical
+evidence; this section supersedes its conclusion for checkpoint 61aa2e7.
+Codex audit 9 December 2026: accepted ed9b25a/61aa2e7 after source review and independent Windows atomic/coordinated bank audio 8k/48k,64/128 PASS (max 1.49012e-08); exact bounds retained. Reviewed focused worker Windows/Linux results and retained prior live PCM evidence. Listening/device checks unrun. Audit evidence: build/agent-automation/runs/audit-a02f4f0cf07040cc95818aad2414701a/independent-bank-audio.log. Next: reduce repeated preset-catalog polling work.

@@ -1,3 +1,28 @@
+# Owner product direction - 9 December 2026
+
+Reference: https://github.com/jorgesalgueiro/Ascii-Looper . The owner considers
+it a sketch of the desired application, not the finished specification or a
+ceiling on Aion. Proactively improve musical sound, timing, responsiveness,
+usability, reliability and useful functionality wherever justified. Preserve
+the useful musical workflows and ASCII character while improving interactions
+when they benefit the user. Preserve stable IDs and saved-project compatibility.
+
+Do not reproduce reference bugs, limitations, awkward interactions or internal
+topology merely for fidelity. A reference difference alone is not a defect.
+Judge improvements by explicit observable product acceptance and focused tests;
+retain honest historical comparisons as diagnostics where useful. Keep exact
+encoding/state/command identity, timing and real-time ownership/safety contracts.
+Never relabel a real failure or weaken a meaningful guard just to pass.
+
+Choose small assignments with demonstrable user benefit and finish the active
+slice before expanding scope. After the current repair/acceptance is resolved,
+prioritize actual product improvements over endlessly adding reference/preset
+comparison machinery to already-working paths. Reuse valid evidence and the
+focused testing cadence below. This direction supersedes older demands for
+unchanged reference sound, pixel-identical interactions or literal behavior
+where they conflict with a justified improvement. It does not resume explicitly
+deferred Harmony/private research or authorize unrelated sweeping rewrites.
+
 # Owner testing cadence - 8 December 2026
 
 Keep assignments small and validation proportional to the actual change. During
