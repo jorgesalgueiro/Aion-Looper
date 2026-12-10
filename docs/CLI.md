@@ -369,16 +369,21 @@ finished. Inspect `status` for those longer workflows.
 
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
-current engine sample rate (8 kHz through 384 kHz; older/newer file rates are not
-resampled). It rejects other formats, bit depths, channel counts and sample rates,
-files whose raw length exceeds 64 MiB, and decoded audio longer than the session
-pool. Imported audio is stored as float; float samples are preserved exactly,
-including signed zero and finite headroom above 1, but the supported headroom is
-limited to |sample| <= 16.0. Any nonfinite sample or |sample| > 16.0 rejects the
-whole import as a terminal error without partial installation, never by silently
-normalizing or clamping. A later WAV export defaults to the existing 16-bit PCM
-encoder, so a 24-bit or float import is not a byte-identical PCM16 roundtrip; use
---format float32 to preserve float bits and headroom. The target must be empty and the saved clear
+current engine sample rate (8 kHz through 384 kHz). Conversion between 44.1 and
+48 kHz is supported by offline band-limited preparation; other mismatched
+rates are not resampled. It rejects other formats, bit depths, channel counts and
+sample rates, files whose raw length exceeds 64 MiB, and decoded audio longer than
+the session pool. Imported audio is stored as float; same-rate float samples are
+preserved exactly, including signed zero and finite headroom above 1. Conversion
+filters the samples and rounds duration to the nearest output frame, half up;
+it uses a centred 161-tap Kaiser-windowed sinc with zero-padded edges, a passband
+through 90% of the lower Nyquist and a stopband from 98%. No clipping or amplitude
+normalization is applied. Supported input headroom is |sample| <= 16.0; filtering
+can produce transient overshoot. Any nonfinite input sample or |sample| > 16.0
+rejects the whole import as a terminal error without partial installation, never by
+silently normalizing or clamping. A later WAV export defaults to the existing 16-bit
+PCM encoder, so a 24-bit or float import is not a byte-identical PCM16 roundtrip;
+use --format float32 to preserve float bits and headroom. The target must be empty and the saved clear
 epoch must still match. Import is stopped/start0,
 preserves the target's FX and mixer settings, and returns admission (inspect
 `status` for `loadBusy`, `loadStatus` and the committed waveform identity). The

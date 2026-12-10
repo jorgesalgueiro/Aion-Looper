@@ -12,12 +12,12 @@ const scratch=new DataView(new ArrayBuffer(4));
 const samples=sampleBits.map(bits=>{scratch.setUint32(0,bits,true);return scratch.getFloat32(0,true);});
 const reloadBits=sampleBits.slice().reverse();
 const reloadSamples=reloadBits.map(bits=>{scratch.setUint32(0,bits,true);return scratch.getFloat32(0,true);});
-function fixture(bits){
+function fixture(bits,rate=48000){
  const frames=bits.length/2,dataBytes=frames*8;
  const buffer=Buffer.alloc(44+dataBytes);
  buffer.write('RIFF',0,'ascii');buffer.writeUInt32LE(36+dataBytes,4);buffer.write('WAVE',8,'ascii');
  buffer.write('fmt ',12,'ascii');buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(3,20);
- buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(48000,24);buffer.writeUInt32LE(48000*8,28);
+ buffer.writeUInt16LE(2,22);buffer.writeUInt32LE(rate,24);buffer.writeUInt32LE(rate*8,28);
  buffer.writeUInt16LE(8,32);buffer.writeUInt16LE(32,34);
  buffer.write('data',36,'ascii');buffer.writeUInt32LE(dataBytes,40);
  bits.forEach((value,index)=>buffer.writeUInt32LE(value,44+index*4));
@@ -29,6 +29,9 @@ function fixture(bits){
  fs.writeFileSync(wavPath,fixture(sampleBits));
  const reloadPath=path.join(directory,'load-ui-reload.wav');
  fs.writeFileSync(reloadPath,fixture(reloadBits));
+ const mismatchFrames=1470,mismatchBits=Array.from({length:mismatchFrames*2},()=>0x3E800000); // 0.25f
+ const mismatchPath=path.join(directory,'load-ui-mismatch.wav');
+ fs.writeFileSync(mismatchPath,fixture(mismatchBits,44100));
  let target;
  for(let n=0;n<100;++n){
   try{const list=await(await fetch(`http://127.0.0.1:${port}/json`)).json();
@@ -214,7 +217,79 @@ function fixture(bits){
   assert.equal(reloadPlanes[i],reloadSamples[i*2],'exact reloaded float32 left '+i);
   assert.equal(reloadPlanes[8+i],reloadSamples[i*2+1],'exact reloaded float32 right '+i);
  }
+ // A 44.1 kHz file loads through the same actual LOAD click on this 48 kHz
+ // host. Preparation converts it to the current rate: 1470 frames -> 1600.
+ const mismatchClearEpoch=reloaded.tracks[0].clearEpoch;
+ const mismatchClear=await evaluate(`AionNative.request({operation:'loop',action:'clear',track:0,value:0,generation:${reloaded.generation},expiresAt:Date.now()+4000})`);
+ assert(mismatchClear?.ok,'native clear before mismatched load accepted');
+ let mismatchEmpty;
+ for(let n=0;n<200;++n){
+  const s=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  if(!s.loadBusy&&s.tracks[0].state==='empty'&&s.tracks[0].length===0&&s.tracks[0].clearEpoch!==mismatchClearEpoch){mismatchEmpty=s;break;}
+  await delay(50);
+ }
+ assert(mismatchEmpty,'mismatched-load target is empty with a current epoch');
+ let mismatchButton;
+ for(let n=0;n<100;++n){
+  mismatchButton=await evaluate(`(()=>{const b=document.querySelector('#loop-0 .loop-load-button');
+   return {disabled:b.disabled,text:b.textContent};})()`);
+  if(!mismatchButton.disabled)break;
+  await delay(50);
+ }
+ assert.equal(mismatchButton.text,'LOAD');
+ assert.equal(mismatchButton.disabled,false,'cleared target re-enables LOAD for mismatched import');
+ for(const name of ['load-picker-ack','load-picker.json'])try{fs.unlinkSync(path.join(directory,name));}catch{}
+ fs.writeFileSync(path.join(directory,'load-picker.json'),JSON.stringify({path:mismatchPath}));
+ for(let n=0;n<100&&!fs.existsSync(path.join(directory,'load-picker-ack'));++n)await delay(20);
+ assert(fs.existsSync(path.join(directory,'load-picker-ack')),'test host accepted the mismatched destination');
+ await evaluate(`window.__loadCalls=[]`);
+ await call('Page.bringToFront');
+ const mismatchPoint=await evaluate(`(()=>{const e=document.querySelector('#loop-0 .loop-load-button');
+  e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();
+  return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+ const mismatchDown=call('Input.dispatchMouseEvent',{type:'mousePressed',...mismatchPoint,button:'left',clickCount:1});
+ await delay(20);
+ const mismatchUp=call('Input.dispatchMouseEvent',{type:'mouseReleased',...mismatchPoint,button:'left',clickCount:1});
+ await Promise.all([mismatchDown,mismatchUp]);
+ let mismatchCalls=[];
+ for(let n=0;n<100;++n){mismatchCalls=await evaluate(`window.__loadCalls`);if(mismatchCalls.length)break;await delay(50);}
+ assert.equal(mismatchCalls.length,1,'one native picker admission per mismatched LOAD click');
+ assert.equal(mismatchCalls[0].clearEpoch,mismatchEmpty.tracks[0].clearEpoch,'mismatched load pins the published clear epoch');
+ let mismatchLoaded,lastMismatchState;
+ for(let n=0;n<600;++n){
+  lastMismatchState=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  if(!lastMismatchState.loadBusy&&lastMismatchState.tracks[0].state==='stopped'
+    &&lastMismatchState.tracks[0].length===1600&&lastMismatchState.tracks[0].name==='load-ui-mismatch'){mismatchLoaded=lastMismatchState;break;}
+  await delay(50);
+ }
+ assert(mismatchLoaded,'mismatched 44.1 kHz load reaches stopped 1600-frame PCM: '+
+  JSON.stringify({loadBusy:lastMismatchState?.loadBusy,status:lastMismatchState?.loadStatus,track:lastMismatchState?.tracks?.[0]}));
+ assert.equal(mismatchLoaded.sampleRate,48000,'engine remains at 48 kHz');
+ assert.equal(mismatchLoaded.tracks[0].sourceChannels,2,'mismatched stereo identity');
+ assert.equal(mismatchLoaded.tracks[0].startDelay,0,'mismatched stopped start0');
+ assert(mismatchLoaded.loadStatus.startsWith('Loaded WAV'),'mismatched native loaded status');
+ assert(mismatchLoaded.tracks[0].waveformId>0,'mismatched waveform identity installed');
+ const mismatchSerial=Date.now()%900000+8765;
+ for(const name of ['clip-float.json','clip-float.bin'])try{fs.unlinkSync(path.join(directory,name));}catch{}
+ fs.writeFileSync(path.join(directory,'clip-float-request'),JSON.stringify({track:0,serial:mismatchSerial}));
+ let mismatchMeta;
+ for(let n=0;n<600&&!mismatchMeta;++n){
+  try{const candidate=JSON.parse(fs.readFileSync(path.join(directory,'clip-float.json'),'utf8'));
+   if(candidate.serial===mismatchSerial)mismatchMeta=candidate;}catch{}
+  if(!mismatchMeta)await delay(20);
+ }
+ assert(mismatchMeta?.wrote&&!mismatchMeta.rejected,'mismatched PCM exported');
+ assert.equal(mismatchMeta.frames,1600,'rounded mismatched frame count');
+ assert.equal(mismatchMeta.waveformId,mismatchLoaded.tracks[0].waveformId,'mismatched export identity matches');
+ const mismatchBytes=fs.readFileSync(path.join(directory,'clip-float.bin'));
+ assert.equal(mismatchBytes.length,1600*8,'mismatched stereo float byte count');
+ const mismatchCopy=mismatchBytes.buffer.slice(mismatchBytes.byteOffset,mismatchBytes.byteOffset+mismatchBytes.length);
+ const mismatchPlanes=new Float32Array(mismatchCopy);
+ for(let i=200;i<1400;++i){
+  assert(Math.abs(mismatchPlanes[i]-0.25)<1e-3,'converted interior left '+i);
+  assert(Math.abs(mismatchPlanes[1600+i]-0.25)<1e-3,'converted interior right '+i);
+ }
  await evaluate(`__JUCE__.backend.emitEvent=window.__loadOriginalEmit;delete window.__loadOriginalEmit;delete window.__loadCalls;`);
- console.log(`PASS: actual WebView2 ${block}-sample LOAD click drove the injected native float32 picker completion/admission to exact stopped stereo PCM, stable waveform identity and disabled LOAD, then cleared and reloaded through a second native picker to new identity/exact PCM (OS dialog not opened)`);
+ console.log(`PASS: actual WebView2 ${block}-sample LOAD click drove the injected native float32 picker completion/admission to exact stopped stereo PCM, stable waveform identity and disabled LOAD, then cleared and reloaded through a second native picker to new identity/exact PCM, and loaded a 44.1 kHz file into the 48 kHz engine as a converted 1600-frame stereo clip (OS dialog not opened)`);
  ws.close();
 })().catch(error=>{console.error('FAIL:',error);process.exit(1);});

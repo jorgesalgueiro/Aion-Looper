@@ -4,11 +4,14 @@
 #include "core/Wav.h"
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 #ifdef AION_CORE_TEST_ALLOCATION_HOOK
 extern std::atomic<bool> failWorkerAllocation;
@@ -59,6 +62,16 @@ std::vector<std::uint8_t> wavFloat(unsigned channels,std::uint32_t rate,
     if(dataBytes&1)body.push_back(0);
     std::vector<std::uint8_t> bytes;tag(bytes,"RIFF");put32(bytes,static_cast<std::uint32_t>(4+body.size()));tag(bytes,"WAVE");
     bytes.insert(bytes.end(),body.begin(),body.end());return bytes;
+}
+std::vector<std::uint8_t> wavFloatValues(unsigned channels,std::uint32_t rate,const std::vector<float>& samples){
+    std::vector<std::uint32_t> bits(samples.size());
+    for(std::size_t i=0;i<samples.size();++i)bits[i]=std::bit_cast<std::uint32_t>(samples[i]);
+    return wavFloat(channels,rate,bits);
+}
+double resampleRms(const std::vector<float>& values,std::size_t begin,std::size_t end){
+    double sum=0.0;
+    for(std::size_t i=begin;i<end;++i)sum+=double(values[i])*double(values[i]);
+    return std::sqrt(sum/double(end-begin));
 }
 std::vector<std::uint8_t> patch16(std::vector<std::uint8_t> bytes,std::size_t offset,std::uint16_t value){
     bytes[offset]=static_cast<std::uint8_t>(value);bytes[offset+1]=static_cast<std::uint8_t>(value>>8);return bytes;
@@ -218,5 +231,158 @@ void wavLoadTests(){
     // chunk bound must reject rather than decode a partial frame.
     misaligned=patch32(misaligned,40,17);
     expect(decodeWavPcm16(misaligned,48000,100,decoded),WavDecodeStatus::truncated,"misaligned/declared data truncation rejected");
-    std::cout<<"PASS: independent PCM16/PCM24/format-3 float32 mono/stereo decode, exact /32768, /8388608 and preserved float bits, +/-16.0 finite headroom cap with whole-import nonfinite/out-of-range rejection, fact/odd-chunk padding and strict malformed/format/rate/frame bounds\n";
+    // Preparation-time 44.1/48 kHz conversion. The decoder's same-rate contract
+    // above is unchanged; this wrapper adds the two documented ratios only.
+    auto converted=WavData{};
+    check(decodeWavPcmForRate(bytes,48000,100,converted)==WavDecodeStatus::ok,"same-rate fast path accepts PCM16");
+    check(converted.length()==4&&converted.channels==2,"same-rate fast path keeps the decode identity");
+    const std::vector<std::uint32_t> sameRateBits{
+        0x00000000u,0x80000000u,0x3F800000u,0xBF800000u,0x00000001u,0x00800000u,0x3FC00000u};
+    const auto sameRateBytes=wavFloat(1,44100,sameRateBits);
+    WavData strictSame,fastSame;
+    check(decodeWavPcm(sameRateBytes,44100,100,strictSame)==WavDecodeStatus::ok,"strict 44.1 decode");
+    check(decodeWavPcmForRate(sameRateBytes,44100,100,fastSame)==WavDecodeStatus::ok,"same-rate wrapper decode");
+    check(fastSame.channels==1&&fastSame.sampleRate==44100&&fastSame.length()==sameRateBits.size(),"same-rate wrapper identity");
+    for(std::size_t i=0;i<sameRateBits.size();++i)
+        check(std::bit_cast<std::uint32_t>(fastSame.left[i])==std::bit_cast<std::uint32_t>(strictSame.left[i]),
+            "same-rate wrapper preserves exact float bits");
+    constexpr double testPi=3.14159265358979323846264338327950288;
+    const auto makeSine=[&](double rate,double frequency,unsigned frames,double amplitude){
+        std::vector<float> samples(frames);
+        for(unsigned i=0;i<frames;++i)
+            samples[i]=static_cast<float>(amplitude*std::sin(2.0*testPi*frequency*double(i)/rate));
+        return samples;
+    };
+    // Duration is nearest-frame round half up. 8 input frames at 44.1 -> 48 is
+    // 8.707 -> 9; 8 at 48 -> 44.1 is 7.35 -> 7. 80 at 48 -> 44.1 is 73.5 -> 74.
+    const auto eightMono=wavFloatValues(1,44100,std::vector<float>(8,0.25f));
+    check(decodeWavPcmForRate(eightMono,48000,100,converted)==WavDecodeStatus::ok,"44.1 -> 48 admitted");
+    check(converted.channels==1&&converted.sampleRate==48000&&converted.length()==9,"44.1 -> 48 rounded duration/mono identity");
+    check(decodeWavPcmForRate(wavFloatValues(1,48000,std::vector<float>(8,0.25f)),44100,100,converted)==WavDecodeStatus::ok,
+        "48 -> 44.1 admitted");
+    check(converted.channels==1&&converted.sampleRate==44100&&converted.length()==7,"48 -> 44.1 rounded duration/mono identity");
+    check(decodeWavPcmForRate(wavFloatValues(1,44100,std::vector<float>(147,0.25f)),48000,1000,converted)==WavDecodeStatus::ok
+        &&converted.length()==160,"44.1 -> 48 aligned duration");
+    check(decodeWavPcmForRate(wavFloatValues(1,48000,std::vector<float>(80,0.25f)),44100,1000,converted)==WavDecodeStatus::ok
+        &&converted.length()==74,"48 -> 44.1 half-up duration");
+    check(decodeWavPcmForRate(wavFloatValues(1,44100,std::vector<float>(1,0.25f)),48000,1000,converted)==WavDecodeStatus::ok
+        &&converted.length()==1,"44.1 -> 48 one-frame duration");
+    check(decodeWavPcmForRate(wavFloatValues(1,48000,std::vector<float>(1,0.25f)),44100,1000,converted)==WavDecodeStatus::ok
+        &&converted.length()==1,"48 -> 44.1 one-frame duration");
+    // DC/interior gain stays unity (the kernel is not normalized or clipped).
+    const auto upDc=wavFloatValues(1,44100,std::vector<float>(4096,0.25f));
+    check(decodeWavPcmForRate(upDc,48000,100000,converted)==WavDecodeStatus::ok,"up DC conversion");
+    check(converted.length()==4458,"up DC duration");
+    double dcSum=0.0;
+    for(std::size_t i=512;i<converted.left.size()-512;++i)dcSum+=converted.left[i];
+    const auto upDcMean=dcSum/double(converted.left.size()-1024);
+    check(std::fabs(upDcMean-0.25)<1e-4,"up DC interior gain");
+    const auto downDc=wavFloatValues(1,48000,std::vector<float>(4096,0.25f));
+    check(decodeWavPcmForRate(downDc,44100,100000,converted)==WavDecodeStatus::ok,"down DC conversion");
+    check(converted.length()==3763,"down DC duration");
+    dcSum=0.0;
+    for(std::size_t i=512;i<converted.left.size()-512;++i)dcSum+=converted.left[i];
+    const auto downDcMean=dcSum/double(converted.left.size()-1024);
+    check(std::fabs(downDcMean-0.25)<1e-4,"down DC interior gain");
+    // Asymmetric stereo is processed independently with the same phase/coeffs.
+    const auto asymLeft=makeSine(44100,1000,2048,0.4);
+    const auto asymRight=makeSine(44100,700,2048,0.2);
+    std::vector<float> interleaved(asymLeft.size()*2);
+    for(std::size_t i=0;i<asymLeft.size();++i){interleaved[i*2]=asymLeft[i];interleaved[i*2+1]=asymRight[i];}
+    WavData upLeft,upRight,upStereo;
+    check(decodeWavPcmForRate(wavFloatValues(1,44100,asymLeft),48000,100000,upLeft)==WavDecodeStatus::ok,"left conversion");
+    check(decodeWavPcmForRate(wavFloatValues(1,44100,asymRight),48000,100000,upRight)==WavDecodeStatus::ok,"right conversion");
+    check(decodeWavPcmForRate(wavFloatValues(2,44100,interleaved),48000,100000,upStereo)==WavDecodeStatus::ok,"stereo conversion");
+    check(upStereo.channels==2&&upStereo.sampleRate==48000&&upStereo.length()==upLeft.length(),"stereo conversion identity");
+    for(std::size_t i=0;i<upStereo.left.size();++i){
+        check(upStereo.left[i]==upLeft.left[i],"stereo left stays aligned");
+        check(upStereo.right[i]==upRight.left[i],"stereo right stays aligned");
+    }
+    // Impulse timing: the centred kernel has no pre-roll, so an impulse at an
+    // exactly aligned input frame peaks at the aligned output frame.
+    std::vector<float> upImpulse(400,0.0f);upImpulse[147]=1.0f;
+    check(decodeWavPcmForRate(wavFloatValues(1,44100,upImpulse),48000,100000,converted)==WavDecodeStatus::ok,"up impulse conversion");
+    std::size_t upPeak=0;
+    for(std::size_t i=0;i<converted.left.size();++i)
+        if(std::fabs(converted.left[i])>std::fabs(converted.left[upPeak]))upPeak=i;
+    check(upPeak==160,"up impulse peak timing");
+    check(std::fabs(converted.left[upPeak])>0.9,"up impulse peak gain");
+    for(int d=1;d<=48;++d)
+        check(std::fabs(double(converted.left[160+d])-double(converted.left[160-d]))<1e-6,"up impulse symmetry");
+    std::vector<float> downImpulse(400,0.0f);downImpulse[160]=1.0f;
+    check(decodeWavPcmForRate(wavFloatValues(1,48000,downImpulse),44100,100000,converted)==WavDecodeStatus::ok,"down impulse conversion");
+    std::size_t downPeak=0;
+    for(std::size_t i=0;i<converted.left.size();++i)
+        if(std::fabs(converted.left[i])>std::fabs(converted.left[downPeak]))downPeak=i;
+    check(downPeak==147,"down impulse peak timing");
+    check(std::fabs(converted.left[downPeak])>0.85,"down impulse peak gain");
+    for(int d=1;d<=32;++d)
+        check(std::fabs(double(converted.left[147+d])-double(converted.left[147-d]))<1e-6,"down impulse symmetry");
+    // Passband through 0.90 of the lower Nyquist; stopband from 0.98.
+    const auto passUp=makeSine(44100,0.90*22050.0,16384,0.5);
+    check(decodeWavPcmForRate(wavFloatValues(1,44100,passUp),48000,100000,converted)==WavDecodeStatus::ok,"up passband conversion");
+    const auto upPassRms=resampleRms(converted.left,512,converted.left.size()-512);
+    check(std::fabs(upPassRms/(0.5/std::sqrt(2.0))-1.0)<0.01,"up passband gain");
+    const auto passDown=makeSine(48000,0.90*22050.0,16384,0.5);
+    check(decodeWavPcmForRate(wavFloatValues(1,48000,passDown),44100,100000,converted)==WavDecodeStatus::ok,"down passband conversion");
+    const auto downPassRms=resampleRms(converted.left,512,converted.left.size()-512);
+    check(std::fabs(downPassRms/(0.5/std::sqrt(2.0))-1.0)<0.01,"down passband gain");
+    const auto stopEdge=makeSine(48000,0.98*22050.0,16384,0.5);
+    check(decodeWavPcmForRate(wavFloatValues(1,48000,stopEdge),44100,100000,converted)==WavDecodeStatus::ok,"down stopband edge conversion");
+    const auto downStopEdgeRms=resampleRms(converted.left,512,converted.left.size()-512);
+    check(downStopEdgeRms/(0.5/std::sqrt(2.0))<0.001,"down declared stopband edge rejection >= 60 dB");
+    const auto stopDown=makeSine(48000,23000.0,16384,0.5);
+    check(decodeWavPcmForRate(wavFloatValues(1,48000,stopDown),44100,100000,converted)==WavDecodeStatus::ok,"down stopband conversion");
+    const auto downStopRms=resampleRms(converted.left,512,converted.left.size()-512);
+    check(downStopRms/(0.5/std::sqrt(2.0))<0.001,"down stopband rejection >= 60 dB");
+    // Other mismatches stay explicit; same-rate still uses the decoder contract.
+    expect(decodeWavPcmForRate(wavFloatValues(1,32000,{0.5f}),48000,100,converted),
+        WavDecodeStatus::sampleRateMismatch,"unsupported 32k -> 48k mismatch rejected");
+    expect(decodeWavPcmForRate(wavFloatValues(1,44100,{0.5f}),44101,100,converted),
+        WavDecodeStatus::sampleRateMismatch,"unsupported 44.1k -> 44.101k mismatch rejected");
+    for(const double invalidTarget:{1e300,4294967296.0,48000.5,-1.0,0.0,
+            std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}){
+        expect(decodeWavPcmForRate(eightMono,invalidTarget,100,converted),
+            WavDecodeStatus::sampleRateMismatch,"invalid target rejected without integer narrowing");
+        check(converted.left.empty()&&converted.right.empty(),"invalid target leaves no partial output");
+    }
+    expect(decodeWavPcmForRate(wavFloat(1,44100,{}),48000,100,converted),
+        WavDecodeStatus::emptyData,"conversion rejects empty data");
+    // Capacity is checked against the converted length before output allocation.
+    expect(decodeWavPcmForRate(wavFloatValues(1,44100,std::vector<float>(160,0.5f)),48000,173,converted),
+        WavDecodeStatus::tooManyFrames,"up converted pool bound enforced");
+    check(converted.left.empty(),"up capacity rejection clears output");
+    expect(decodeWavPcmForRate(wavFloatValues(1,48000,std::vector<float>(80,0.5f)),44100,73,converted),
+        WavDecodeStatus::tooManyFrames,"down converted pool bound enforced");
+    check(converted.left.empty(),"down capacity rejection clears output");
+#ifdef AION_CORE_TEST_ALLOCATION_HOOK
+    const auto oomBytes=wavFloatValues(1,44100,std::vector<float>(512,0.5f));
+    failWorkerAllocation.store(true,std::memory_order_release);
+    expect(decodeWavPcmForRate(oomBytes,48000,100000,converted),
+        WavDecodeStatus::allocationFailure,"conversion allocation failure rejected");
+    check(converted.left.empty()&&converted.right.empty(),"conversion allocation failure clears output");
+    check(decodeWavPcmForRate(oomBytes,48000,100000,converted)==WavDecodeStatus::ok,
+        "fresh conversion recovers after allocation failure");
+#endif
+    std::atomic<bool> cancelledConversion{true};
+    expect(decodeWavPcmForRate(upDc,48000,100000,converted,&cancelledConversion),
+        WavDecodeStatus::cancelled,"pre-cancelled conversion rejected");
+    check(converted.left.empty(),"cancelled conversion clears output");
+    // A mid-conversion flag must be observed before the whole buffer completes.
+    {
+        const auto largeBytes=wavFloatValues(1,44100,std::vector<float>(1000000,0.0f));
+        std::atomic<bool> middleCancel{false};
+        std::thread canceller([&middleCancel]{
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            middleCancel.store(true,std::memory_order_release);
+        });
+        const auto middleStatus=decodeWavPcmForRate(largeBytes,48000,2000000,converted,&middleCancel);
+        canceller.join();
+        expect(middleStatus,WavDecodeStatus::cancelled,"mid-conversion cancellation is responsive");
+        check(converted.left.empty(),"mid-conversion cancellation clears output");
+    }
+    check(decodeWavPcmForRate(eightMono,48000,100,converted)==WavDecodeStatus::ok,
+        "fresh conversion recovers after cancellation");
+    check(converted.length()==9,"fresh conversion after cancellation has exact duration");
+    std::cout<<"PASS: independent PCM16/PCM24/format-3 float32 mono/stereo decode, exact /32768, /8388608 and preserved float bits, +/-16.0 finite headroom cap with whole-import nonfinite/out-of-range rejection, fact/odd-chunk padding, strict malformed/format/rate/frame bounds, and 44.1/48 kHz windowed-sinc conversion with same-rate exact bits, both ratios, rounded duration, DC/passband gain, impulse timing, stopband rejection and capacity/cancellation recovery\n";
 }

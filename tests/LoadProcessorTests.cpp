@@ -165,6 +165,7 @@ int loadProcessorTests(int block){
     const auto mono441File=temp.getChildFile("mono441.wav");writeFile(mono441File,wav(1,44100,{-32768,-1,0,1,32767}));
     const auto unicodeFile=temp.getChildFile(juce::String::fromUTF8("Música Ñandú.wav"));writeFile(unicodeFile,wav(2,48000,stereo));
     const auto rateFile=temp.getChildFile("rate.wav");writeFile(rateFile,wav(2,44100,stereo));
+    const auto unsupportedRateFile=temp.getChildFile("rate32.wav");writeFile(unsupportedRateFile,wav(2,32000,stereo));
     const auto rate441File=temp.getChildFile("rate441.wav");
     std::vector<std::int32_t> stereo24;
     for(const auto value:stereo)stereo24.push_back(static_cast<std::int32_t>(value)*256);
@@ -209,6 +210,43 @@ int loadProcessorTests(int block){
         loadCheck(exact.floatLeft[i]==static_cast<float>(stereo[i*2])/32768.0f,"exact decoded left");
         loadCheck(exact.floatRight[i]==static_cast<float>(stereo[i*2+1])/32768.0f,"exact decoded right");
     }
+    // A 44.1 kHz file loads into this 48 kHz engine through the preparation-time
+    // converter. The installed clip has the converted length at the current rate,
+    // while its name, stereo identity and stopped start0 follow the normal path.
+    {
+        loadCheck(send(object({{"operation",juce::var("loop")},{"action",juce::var("volume")},{"track",juce::var(3)},{"value",juce::var(0.6)}}))["ok"],
+            "converted fixture volume set");
+        loadCheck(send(object({{"operation",juce::var("loop")},{"action",juce::var("pan")},{"track",juce::var(3)},{"value",juce::var(4)}}))["ok"],
+            "converted fixture pan set");
+        loadCheck(send(object({{"operation",juce::var("equalizer")},{"track",juce::var(3)},{"action",juce::var("set")},
+            {"values",juce::var(juce::JSON::parse(R"({"p1Gain":2})"))}}))["ok"],"converted fixture EQ set");
+        state=waitFor([](const juce::var& s){return std::abs(static_cast<double>(s["tracks"][3]["volume"])-0.6)<1e-6
+            &&std::abs(static_cast<double>(s["tracks"][3]["pan"])-4.0)<1e-6
+            &&std::abs(static_cast<double>(s["tracks"][3]["equalizer"]["values"]["p1Gain"])-2.0)<1e-6;},
+            "converted fixture mixer/FX commit");
+        const auto epoch3=static_cast<double>(snapshot()["tracks"][3]["clearEpoch"]);
+        reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(3)},
+            {"path",juce::var(rateFile.getFullPathName())},{"clearEpoch",juce::var(epoch3)}}));
+        loadCheck(reply["ok"]&&reply["queued"],"44.1 kHz preparation admitted at 48 kHz");
+        state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+            &&s["tracks"][3]["state"].toString()=="stopped"
+            &&static_cast<int>(s["tracks"][3]["length"])==9;},"44.1 kHz converted load completes");
+        loadCheck(static_cast<int>(state["tracks"][3]["length"])==9,"44.1 -> 48 converted duration");
+        loadCheck(static_cast<int>(state["tracks"][3]["sourceChannels"])==2,"44.1 -> 48 stereo identity");
+        loadCheck(static_cast<double>(state["tracks"][3]["startDelay"])==0,"44.1 -> 48 stopped start0");
+        loadCheck(state["tracks"][3]["name"].toString()=="rate","44.1 -> 48 naming");
+        loadCheck(state["loadStatus"].toString().startsWith("Loaded WAV"),"44.1 -> 48 loaded status");
+        loadCheck(static_cast<juce::int64>(state["tracks"][3]["waveformId"])>0,"44.1 -> 48 waveform identity");
+        loadCheck(std::abs(static_cast<double>(state["tracks"][3]["volume"])-0.6)<1e-6
+            &&std::abs(static_cast<double>(state["tracks"][3]["pan"])-4.0)<1e-6
+            &&std::abs(static_cast<double>(state["tracks"][3]["equalizer"]["values"]["p1Gain"])-2.0)<1e-6,
+            "44.1 -> 48 preserves mixer/FX");
+        const auto epochAfter=static_cast<juce::int64>(state["tracks"][3]["clearEpoch"]);
+        reply=send(object({{"operation",juce::var("loop")},{"action",juce::var("clear")},{"track",juce::var(3)}}));
+        loadCheck(reply["ok"],"converted target clear accepted");
+        state=waitFor([&](const juce::var& s){return static_cast<juce::int64>(s["tracks"][3]["clearEpoch"])!=epochAfter
+            &&s["tracks"][3]["state"].toString()=="empty";},"converted target clear settles");
+    }
     // The same native naming rule handles GUI and CLI labels: strip only the
     // final extension, keep Unicode, and leave the label alone when unsuitable.
     loadCheck(AionProcessor::loadedLoopNameForTest(juce::String::fromUTF8("Música Ñandú.wav"))
@@ -242,7 +280,7 @@ int loadProcessorTests(int block){
     loadCheck(!reply["ok"]&&reply["error"].toString().contains("not empty"),"nonempty target rejected");
     loadCheck(send(juce::JSON::parse(R"({"operation":"loop","action":"volume","track":1,"value":0.5})"))["ok"],"failure-target volume set");
     loadCheck(send(juce::JSON::parse(R"({"operation":"loop","action":"pan","track":1,"value":3})"))["ok"],"failure-target pan set");
-    const std::pair<juce::File,const char*> badFiles[]={{rateFile,"sample rate"},{bitFile,"16- or 24-bit"},
+    const std::pair<juce::File,const char*> badFiles[]={{unsupportedRateFile,"44.1/48 kHz"},{bitFile,"16- or 24-bit"},
         {floatNaNFile,"finite and within"},{floatRangeFile,"finite and within"},{truncatedFile,"WAV load rejected"}};
     for(const auto& bad:badFiles){
         const auto epoch1=static_cast<double>(snapshot()["tracks"][1]["clearEpoch"]);
@@ -617,6 +655,34 @@ int loadProcessorTests(int block){
     loadCheck(state["tracks"][18]["state"].toString()=="empty"&&static_cast<int>(state["tracks"][18]["length"])==0,
         "MIDI panic prevents late WAV installation from a paused preparation");
     loadCheck(state["tracks"][18]["name"].toString().isEmpty(),"MIDI panic cancellation leaves the default label unchanged");
+    // The same preparation-time converter also supports 48 kHz content on a
+    // 44.1 kHz engine. The installed clip is rounded to 7 frames, stays stereo
+    // and carries finite nonzero converted PCM through the normal export lease.
+    state=pump();
+    reply=send(object({{"operation",juce::var("loadLoop")},{"track",juce::var(18)},
+        {"path",juce::var(stereoFile.getFullPathName())},{"clearEpoch",juce::var(epochOf(18))}}));
+    loadCheck(reply["ok"]&&reply["queued"],"48 kHz preparation admitted at 44.1 kHz");
+    state=waitFor([](const juce::var& s){return !static_cast<bool>(s["loadBusy"])
+        &&s["tracks"][18]["state"].toString()=="stopped"
+        &&static_cast<int>(s["tracks"][18]["length"])==7;},"48 kHz converted load completes");
+    loadCheck(static_cast<int>(state["tracks"][18]["length"])==7,"48 -> 44.1 converted duration");
+    loadCheck(static_cast<int>(state["tracks"][18]["sourceChannels"])==2,"48 -> 44.1 stereo identity");
+    loadCheck(static_cast<double>(state["tracks"][18]["startDelay"])==0,"48 -> 44.1 stopped start0");
+    loadCheck(state["tracks"][18]["name"].toString()=="stereo","48 -> 44.1 naming");
+    loadCheck(p->exportClipFloatForTest(18),"48 -> 44.1 export admitted");
+    aion::WavExport convertedDown;
+    for(unsigned n=0;n<4000&&convertedDown.floatLeft.empty();++n){
+        pump();if(p->takeClipFloatForTest(18,convertedDown))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(convertedDown.floatLeft.size()==7&&convertedDown.floatRight.size()==7,"48 -> 44.1 exported length");
+    bool convertedNonzero=false;
+    for(unsigned i=0;i<7;++i){
+        loadCheck(std::isfinite(convertedDown.floatLeft[i])&&std::isfinite(convertedDown.floatRight[i]),
+            "48 -> 44.1 converted PCM is finite");
+        if(std::fabs(convertedDown.floatLeft[i])>1e-6f||std::fabs(convertedDown.floatRight[i])>1e-6f)convertedNonzero=true;
+    }
+    loadCheck(convertedNonzero,"48 -> 44.1 converted PCM is nonzero");
     // An open chooser intent pins the barrier too. Its pre-barrier completion
     // must not start a fresh load from the state that exists after STOP.
     state=pump();
@@ -678,7 +744,7 @@ int loadProcessorTests(int block){
         loadCheck(server.ready(),"CLI server");
         juce::ChildProcess child;
         loadCheck(child.start(juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),cliRoot.getFullPathName(),server.id(),
-            rate441File.getFullPathName(),float441File.getFullPathName()}),"external load CLI start");
+            rate441File.getFullPathName(),float441File.getFullPathName(),stereoFile.getFullPathName()}),"external load CLI start");
         const auto deadline=juce::Time::getMillisecondCounterHiRes()+40000;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{pump();if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>deadline)juce::MessageManager::getInstance()->stopDispatchLoop();};

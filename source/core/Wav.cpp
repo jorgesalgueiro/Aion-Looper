@@ -4,12 +4,17 @@
 #include <cmath>
 #include <limits>
 #include <new>
+#include <numeric>
 #include <stdexcept>
 namespace aion {
 static_assert(sizeof(float)==4&&std::numeric_limits<float>::is_iec559,
     "WAV IEEE float import requires 32-bit IEEE-754 binary32");
 namespace {
 constexpr float wavFloatAmplitudeLimit=16.0f;
+constexpr double pi=3.14159265358979323846264338327950288;
+constexpr unsigned rateConversionHalfWidth=80;
+constexpr double rateConversionKaiserBeta=8.0;
+constexpr double rateConversionCutoff=0.94;
 std::uint32_t read32(const std::uint8_t* data) noexcept {
     return static_cast<std::uint32_t>(data[0]) | (static_cast<std::uint32_t>(data[1])<<8)
         | (static_cast<std::uint32_t>(data[2])<<16) | (static_cast<std::uint32_t>(data[3])<<24);
@@ -30,6 +35,109 @@ std::int32_t read24(const std::uint8_t* data) noexcept {
 bool tag(const std::uint8_t* data,const char* expected) noexcept {
     for(unsigned i=0;i<4;++i)if(data[i]!=static_cast<std::uint8_t>(expected[i]))return false;
     return true;
+}
+struct RateRatio {std::uint32_t up=0,down=0;};
+bool rateConversionRatio(double sourceRate,double targetRate,RateRatio& ratio) noexcept {
+    // Validate the supported pair before narrowing: an arbitrary finite target
+    // can exceed uint32 range, where floating-to-integer conversion is undefined.
+    if(!((sourceRate==44100.0&&targetRate==48000.0)
+        ||(sourceRate==48000.0&&targetRate==44100.0)))return false;
+    const auto source=static_cast<std::uint32_t>(sourceRate);
+    const auto target=static_cast<std::uint32_t>(targetRate);
+    const auto divisor=std::gcd(source,target);
+    ratio.up=target/divisor;
+    ratio.down=source/divisor;
+    return true;
+}
+double besselI0(double value) noexcept {
+    const double squaredQuotient=value*value*0.25;
+    double sum=1.0,term=1.0;
+    for(unsigned order=1;order<128;++order){
+        term*=squaredQuotient/(double(order)*double(order));
+        sum+=term;
+        if(term<=sum*1e-17)break;
+    }
+    return sum;
+}
+double rateConversionKernel(double distance,double cutoff,double windowDenominator) noexcept {
+    if(std::fabs(distance)>double(rateConversionHalfWidth))return 0.0;
+    const double normalized=distance/double(rateConversionHalfWidth);
+    const double windowArgument=rateConversionKaiserBeta
+        *std::sqrt(std::max(0.0,1.0-normalized*normalized));
+    const double window=besselI0(windowArgument)/windowDenominator;
+    const double angle=pi*cutoff*distance;
+    const double sinc=std::fabs(angle)<1e-12?1.0:std::sin(angle)/angle;
+    return cutoff*sinc*window;
+}
+WavDecodeStatus resampleWav(const WavData& source,double targetRate,const RateRatio& ratio,
+                            std::uint32_t maxFrames,WavData& output,
+                            const std::atomic<bool>* cancel) noexcept {
+    output={};
+    const auto sourceFrames=source.left.size();
+    if(!sourceFrames||source.channels<1||source.channels>2
+        ||(source.channels==2&&source.right.size()!=sourceFrames)
+        ||!std::isfinite(source.sampleRate)||source.sampleRate<=0
+        ||!ratio.up||!ratio.down)return WavDecodeStatus::sampleRateMismatch;
+    // Nearest-frame duration: round(sourceFrames * target / source), half up.
+    // The converted length is bounded before either output channel is allocated.
+    const auto scaled=static_cast<std::uint64_t>(sourceFrames)*ratio.up+ratio.down/2u;
+    const auto outputFrames64=scaled/ratio.down;
+    if(!outputFrames64||outputFrames64>maxFrames
+        ||outputFrames64>std::numeric_limits<std::uint32_t>::max()
+        ||outputFrames64>std::numeric_limits<std::size_t>::max()/sizeof(float))
+        return WavDecodeStatus::tooManyFrames;
+    if(cancel&&cancel->load(std::memory_order_acquire))return WavDecodeStatus::cancelled;
+    const auto outputFrames=static_cast<std::uint32_t>(outputFrames64);
+    // Kaiser-windowed sinc through 0.90 of the lower Nyquist, with the declared
+    // stopband from 0.98. The cutoff is below the lower Nyquist for both ratios.
+    const double cutoff=rateConversionCutoff*std::min(1.0,targetRate/source.sampleRate);
+    const auto jMin=-static_cast<int>(rateConversionHalfWidth);
+    const auto jMax=static_cast<int>(rateConversionHalfWidth)+static_cast<int>(ratio.down);
+    const auto stride=static_cast<std::size_t>(jMax-jMin+1);
+    const double phaseStep=double(ratio.down)/double(ratio.up);
+    const double windowDenominator=besselI0(rateConversionKaiserBeta);
+    std::vector<double> coefficients;
+    try {
+        coefficients.resize(static_cast<std::size_t>(ratio.up)*stride);
+        for(std::uint32_t phase=0;phase<ratio.up;++phase){
+            const double fractional=double(phase)*phaseStep;
+            auto* row=coefficients.data()+static_cast<std::size_t>(phase)*stride;
+            for(int offset=jMin;offset<=jMax;++offset)
+                row[static_cast<std::size_t>(offset-jMin)]=
+                    rateConversionKernel(fractional-double(offset),cutoff,windowDenominator);
+        }
+        output.channels=source.channels;
+        output.sampleRate=targetRate;
+        output.left.resize(outputFrames);
+        if(source.channels==2)output.right.resize(outputFrames);
+        for(std::uint32_t frame=0;frame<outputFrames;++frame){
+            if(cancel&&(frame&0xfffu)==0&&cancel->load(std::memory_order_acquire)){
+                output={};
+                return WavDecodeStatus::cancelled;
+            }
+            const auto quotient=frame/ratio.up;
+            const auto phase=frame%ratio.up;
+            const auto inputBase=static_cast<std::int64_t>(quotient)
+                *static_cast<std::int64_t>(ratio.down)+jMin;
+            const auto* row=coefficients.data()+static_cast<std::size_t>(phase)*stride;
+            const auto first=std::max<std::int64_t>(0,-inputBase);
+            const auto last=std::min<std::int64_t>(static_cast<std::int64_t>(stride)-1,
+                static_cast<std::int64_t>(sourceFrames)-1-inputBase);
+            double left=0.0,right=0.0;
+            for(auto index=first;index<=last;++index){
+                const auto coefficient=row[static_cast<std::size_t>(index)];
+                const auto sample=static_cast<std::size_t>(inputBase+index);
+                left+=double(source.left[sample])*coefficient;
+                if(source.channels==2)right+=double(source.right[sample])*coefficient;
+            }
+            output.left[frame]=static_cast<float>(left);
+            if(source.channels==2)output.right[frame]=static_cast<float>(right);
+        }
+    } catch(const std::bad_alloc&) {
+        output={};
+        return WavDecodeStatus::allocationFailure;
+    }
+    return WavDecodeStatus::ok;
 }
 }
 const char* wavDecodeStatusName(WavDecodeStatus status) noexcept {
@@ -58,7 +166,8 @@ const char* wavDecodeStatusName(WavDecodeStatus status) noexcept {
 }
 static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,double requiredSampleRate,
                                  std::uint32_t maxFrames,WavData& output,
-                                 const std::atomic<bool>* cancel,bool pcm16Only) noexcept {
+                                 const std::atomic<bool>* cancel,bool pcm16Only,
+                                 bool acceptAnyRate=false) noexcept {
     output = {};
     if(bytes.empty())return WavDecodeStatus::empty;
     if(bytes.size()<12)return WavDecodeStatus::truncated;
@@ -105,7 +214,7 @@ static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,doub
             if(!sampleRate||blockAlign!=channels*bytesPerSample||byteRate!=sampleRate*blockAlign)
                 return WavDecodeStatus::malformedChunk;
             if(requiredSampleRate<=0||!std::isfinite(requiredSampleRate)
-                ||static_cast<double>(sampleRate)!=requiredSampleRate)
+                ||(!acceptAnyRate&&static_cast<double>(sampleRate)!=requiredSampleRate))
                 return WavDecodeStatus::sampleRateMismatch;
         } else if(tag(header,"data")) {
             if(haveData)return WavDecodeStatus::malformedChunk;
@@ -174,6 +283,21 @@ WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requir
                                std::uint32_t maxFrames,WavData& output,
                                const std::atomic<bool>* cancel) noexcept {
     return decodeWavPcmImpl(bytes,requiredSampleRate,maxFrames,output,cancel,true);
+}
+WavDecodeStatus decodeWavPcmForRate(std::span<const std::uint8_t> bytes,double requiredSampleRate,
+                                    std::uint32_t maxFrames,WavData& output,
+                                    const std::atomic<bool>* cancel) noexcept {
+    output={};
+    WavData source;
+    const auto status=decodeWavPcmImpl(bytes,requiredSampleRate,maxFrames,source,cancel,false,true);
+    if(status!=WavDecodeStatus::ok)return status;
+    if(source.sampleRate==requiredSampleRate){
+        output=std::move(source);
+        return WavDecodeStatus::ok;
+    }
+    RateRatio ratio{};
+    if(!rateConversionRatio(source.sampleRate,requiredSampleRate,ratio))return WavDecodeStatus::sampleRateMismatch;
+    return resampleWav(source,requiredSampleRate,ratio,maxFrames,output,cancel);
 }
 
 static std::vector<std::uint8_t> encodeWavFloat32(std::span<const float> left,std::span<const float> right,

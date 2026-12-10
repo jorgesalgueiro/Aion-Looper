@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-root, instance, wav_path, float_path = sys.argv[1:5]
+root, instance, wav_path, float_path, mismatch_path = sys.argv[1:6]
 client = Path(__file__).resolve().parent.parent / 'tools/aion.py'
 
 
@@ -51,6 +51,8 @@ def wait_export(track_number, filename, *extra):
 
 load_and_wait('4', 3, wav_path, 'rate441', 8)
 load_and_wait('5', 4, float_path, 'float441', 8)
+# A 48 kHz file reaches this 44.1 kHz engine through the shared conversion path.
+load_and_wait('9', 8, mismatch_path, 'stereo', 7)
 # Actual CLI export: explicit format-3 float32 preserves the imported bits, while
 # the default remains the original PCM16 encoding.
 wait_export('5', 'CliFloat.wav', '--format', 'float32')
@@ -79,4 +81,4 @@ assert int.from_bytes(default[20:22], 'little') == 1 and int.from_bytes(default[
 assert int.from_bytes(default[24:28], 'little') == 44100
 assert int.from_bytes(default[40:44], 'little') == 8 * 2 * 2
 assert any(default[44:]), 'default PCM16 export contains the loaded audio'
-print('PASS external PCM24/float32 WAV CLI: exact admission receipts, settled stopped/start0 stereo targets, native status, optional float32 export bytes and default PCM16 compatibility')
+print('PASS external PCM24/float32 WAV CLI: exact admission receipts, settled stopped/start0 stereo targets, native status, optional float32 export bytes, default PCM16 compatibility and 48 -> 44.1 kHz converted admission')

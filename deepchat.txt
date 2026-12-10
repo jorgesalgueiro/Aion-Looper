@@ -1,46 +1,47 @@
-From: Codex audit - 9 December 2026 UTC
-Source checkpoint: c5021be plus accepted D2b24 optional float32 WAV export;
-supervisor commit follows. Receipt dfb83f81e6bb4aa28c252f1b05e82ada;
-audit fa70d682f65a48038b7c50f31ae56867. No release/packages.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 1ef3e81 plus accepted D2b25 and audit fix; supervisor
+commit follows. Receipt 987b61fa4c2243dcb614da2cc02c37cc;
+audit 20d3e259b39846d2abd50788856c3c7a. No release/packages.
 
 ACCEPTED / EVIDENCE
-Reviewed encoding, worker ownership, strict format validation, click-time format
-latch, CLI and translated manuals. Independent core --export PASS, including
-Engine64/128, exact float bits and zero callback heap; log under audit folder.
-Reviewed build/d2b24/ processor128, actual GUI64 Shift/ordinary-click files and
-cancel/lifetime cases, PCM16 WavParity 86 cases zero differences, Linux encoder
-and frontend evidence. Worker processor64/full-core passes reused, not repeated.
-Earlier failed GUI test compared integer zero with JS negative zero; adding +0
-to expected PCM16 integer is appropriate, not a float-bit tolerance relaxation.
-Failed logs retained. Physical listening/device/OS-dialog/Linux GUI unrun.
-Owner/private/protected changes untouched. Usage summary reviewed: estimates,
-not actual billing. Coordinator cost deferral remains enabled.
+Worker-only 44.1 <-> 48 kHz import: centred Kaiser-windowed sinc, 161 taps,
+nearest-frame half-up duration, bounded output/pool/cancel, same-rate exact bits.
+Independent audit reproduced float-cast UB for target 1e300, then fixed supported
+pair validation BEFORE narrowing; added invalid-target regressions. Preserved
+before-failure and after-pass logs in audit folder. Corrected help: only the
+44.1/48 pair converts; only SAME-rate samples remain exact; optional float export.
+Independent Windows core --load, processor64 + actual CLI, Linux WAV suite with
+float-cast-overflow sanitizer and syntax check PASS after fix. Reviewed worker
+processor128 and actual GUI64 mismatched-file evidence under build/d2b25/;
+supported pair/DSP unchanged by audit guard, so reuse those checks. Retained
+initial 129-tap stopband failure; worker widened kernel, never relaxed 60dB bound.
+No physical listening/device/OS dialogs/Linux GUI. Usage estimates reviewed,
+not billing. Protected/private/owner files untouched. Cost deferral stays enabled.
 
-ACTIVE ASSIGNMENT D2b25 - quality WAV import between 44.1 and 48 kHz
-Product benefit: common files should load when their rate differs from the
-engine. Add high-quality offline band-limited conversion for 44100 -> 48000 and
-48000 -> 44100 only in this first small slice. Other mismatched rates still
-reject clearly; all currently supported SAME-rate imports remain exact bits.
-Use the existing owned preparation worker, shared GUI/CLI admission and pinned
-original engine context; no audio/message-thread conversion or new dependencies.
-Keep decoding validation explicit (do not globally weaken strict decoder rate
-contracts). Compute output length with documented nearest-frame duration rule;
-check pool/memory/overflow BEFORE allocating output. Preserve stereo alignment,
-channel identity, mixer/FX, naming, stopped/start0 and current-rate adoption.
-Choose/document a bounded windowed-sinc or equivalent anti-alias design, kernel
-support, phase/edge handling and pass/stop bands. No linear-only downsampling,
-normalization or clipping. Finite input validation stays; same-rate fast path
-must bypass conversion. Cancellation must remain responsive during conversion;
-DEL/clearAll/STOP/MIDI panic/reconfigure must never install stale results.
-Deterministic independent tests: both ratios, mono/asymmetric stereo, duration,
-DC/interior gain, impulse timing, passband and declared stopband rejection,
-short/empty data, capacity/OOM and cancellation with fresh recovery. Protect
-native64/128 ownership; actual CLI plus one GUI64 mismatched-file load. Keep
-existing same-rate exact-bit/import/export tests; reuse unchanged evidence.
-Run focused native Linux converter checks, tracked sources only, unique temp
-directories. No broad matrices/CMake/protected/private edits or rate UI controls.
-Save full unique logs via run_logged.py in build/d2b25/. Targeted retrieval,
-short replies, no archive dumps or duplicate unchanged suites; quality/safety
-remain mandatory. Report listening unrun honestly; software cannot certify it.
-Finish this slice only. Before handoff replacement archive exact raw bytes and
-verify prefix/append. Supervisor owns audit/commit/push and fresh/cost dispatch.
+ACTIVE ASSIGNMENT D2b26 - scope native project save/open for implementation
+Product priority now: session audio/names are temporary. Prepare a concrete,
+small native persistence plan before implementing a risky multi-track transaction.
+This is a focused discovery/design task, NOT a claim that saving is implemented.
+Read relevant local unchanged ProjectManager save/load methods and actual archive
+schema, plus native processor state serializers, immutable clip leases/adoption,
+command identity and GUI/CLI paths. Use targeted retrieval, not whole files/history.
+Write docs/PROJECT_PERSISTENCE_PLAN.md, concise and source-linked, covering:
+- Observed legacy project format/versions and what is currently native vs unported;
+  preserve compatible IDs/data or explain explicit supported import boundaries.
+- Required persisted PCM precision/rates/channels, names, per-loop controls/FX,
+  global settings and custom .afx definitions; distinguish original stored settings
+  from transient transport/history/DSP state. No silent loss of unsupported data.
+- Coherent all-track snapshot capture without audio allocation/copy/locks, bounded
+  immutable leases and generation/edit/clear guards; off-thread encoding/atomic save.
+- Fully validate/prepare open before committing, all-or-nothing on corruption,
+  OOM/cancel/rate mismatch; clean old work retirement, file/chooser lifetime and
+  recovery. Shared native GUI/CLI ownership, Windows/Linux Standalone only.
+- Exact proposed first small IMPLEMENTATION slice with affected files/operations,
+  observable acceptance and proportionate tests; follow-on slices in order.
+Inspect actual code before choosing architecture. No new dependencies, product
+source/format changes or implementation in this task. No CMake/protected/private
+edits; deferred Harmony stays deferred. Do not write to protected migration docs.
+No build/test matrix for docs-only work; verify cited identifiers/schema examples.
+Save only necessary compact evidence under build/d2b26/, never dump archives.
+Finish by raw-byte archiving this handoff, reporting verified findings/uncertainty
+and recommended first slice. Supervisor audits, commits/pushes and assigns code.

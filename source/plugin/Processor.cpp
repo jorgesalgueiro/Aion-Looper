@@ -36,7 +36,7 @@ bool inputAvailable(const juce::AudioProcessor& processor){
 constexpr juce::int64 maxLoadBytes=64ll*1024*1024;
 const char* loadDecodeMessage(aion::WavDecodeStatus status) noexcept {
     switch(status){
-        case aion::WavDecodeStatus::sampleRateMismatch:return "WAV load rejected: sample rate must match the current audio rate";
+        case aion::WavDecodeStatus::sampleRateMismatch:return "WAV load rejected: sample rate must match the current audio rate; conversion is supported only between 44.1/48 kHz";
         case aion::WavDecodeStatus::unsupportedFormat:return "WAV load rejected: only RIFF/WAVE PCM or IEEE float is supported";
         case aion::WavDecodeStatus::unsupportedBitDepth:return "WAV load rejected: only 16- or 24-bit PCM or 32-bit IEEE float is supported";
         case aion::WavDecodeStatus::floatOutOfRange:return "WAV load rejected: 32-bit float samples must be finite and within +/-16.0";
@@ -462,7 +462,7 @@ void AionProcessor::runLoadPreparation() noexcept {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             if(!cancelled())
-                preparation->decodeStatus=aion::decodeWavPcm(
+                preparation->decodeStatus=aion::decodeWavPcmForRate(
                     std::span<const std::uint8_t>(preparation->bytes.data(),preparation->bytes.size()),
                     preparation->sampleRate,preparation->capacityFrames,preparation->decoded,
                     &loadWorkerCancel);

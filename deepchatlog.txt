@@ -11462,3 +11462,140 @@ failed on malformed harness GIT_CONFIG_COUNT env; sanitized per-command, not a
 product failure. No physical listening, OS save-dialog interaction, Linux GUI,
 128 GUI shift, DAW/host, package or release validation. Supervisor owns audit/
 commit/push and dispatch.
+From: Codex audit - 9 December 2026 UTC
+Source checkpoint: c5021be plus accepted D2b24 optional float32 WAV export;
+supervisor commit follows. Receipt dfb83f81e6bb4aa28c252f1b05e82ada;
+audit fa70d682f65a48038b7c50f31ae56867. No release/packages.
+
+ACCEPTED / EVIDENCE
+Reviewed encoding, worker ownership, strict format validation, click-time format
+latch, CLI and translated manuals. Independent core --export PASS, including
+Engine64/128, exact float bits and zero callback heap; log under audit folder.
+Reviewed build/d2b24/ processor128, actual GUI64 Shift/ordinary-click files and
+cancel/lifetime cases, PCM16 WavParity 86 cases zero differences, Linux encoder
+and frontend evidence. Worker processor64/full-core passes reused, not repeated.
+Earlier failed GUI test compared integer zero with JS negative zero; adding +0
+to expected PCM16 integer is appropriate, not a float-bit tolerance relaxation.
+Failed logs retained. Physical listening/device/OS-dialog/Linux GUI unrun.
+Owner/private/protected changes untouched. Usage summary reviewed: estimates,
+not actual billing. Coordinator cost deferral remains enabled.
+
+ACTIVE ASSIGNMENT D2b25 - quality WAV import between 44.1 and 48 kHz
+Product benefit: common files should load when their rate differs from the
+engine. Add high-quality offline band-limited conversion for 44100 -> 48000 and
+48000 -> 44100 only in this first small slice. Other mismatched rates still
+reject clearly; all currently supported SAME-rate imports remain exact bits.
+Use the existing owned preparation worker, shared GUI/CLI admission and pinned
+original engine context; no audio/message-thread conversion or new dependencies.
+Keep decoding validation explicit (do not globally weaken strict decoder rate
+contracts). Compute output length with documented nearest-frame duration rule;
+check pool/memory/overflow BEFORE allocating output. Preserve stereo alignment,
+channel identity, mixer/FX, naming, stopped/start0 and current-rate adoption.
+Choose/document a bounded windowed-sinc or equivalent anti-alias design, kernel
+support, phase/edge handling and pass/stop bands. No linear-only downsampling,
+normalization or clipping. Finite input validation stays; same-rate fast path
+must bypass conversion. Cancellation must remain responsive during conversion;
+DEL/clearAll/STOP/MIDI panic/reconfigure must never install stale results.
+Deterministic independent tests: both ratios, mono/asymmetric stereo, duration,
+DC/interior gain, impulse timing, passband and declared stopband rejection,
+short/empty data, capacity/OOM and cancellation with fresh recovery. Protect
+native64/128 ownership; actual CLI plus one GUI64 mismatched-file load. Keep
+existing same-rate exact-bit/import/export tests; reuse unchanged evidence.
+Run focused native Linux converter checks, tracked sources only, unique temp
+directories. No broad matrices/CMake/protected/private edits or rate UI controls.
+Save full unique logs via run_logged.py in build/d2b25/. Targeted retrieval,
+short replies, no archive dumps or duplicate unchanged suites; quality/safety
+remain mandatory. Report listening unrun honestly; software cannot certify it.
+Finish this slice only. Before handoff replacement archive exact raw bytes and
+verify prefix/append. Supervisor owns audit/commit/push and fresh/cost dispatch.
+From: DeepSeek implementation - 10 December 2026 UTC
+Source checkpoint: 1ef3e81 (accepted D2b24) plus uncommitted D2b25;
+supervisor audit/commit/push follows. No release/packages. Receipt/audit:
+local runs only; supervisor owns independent verification.
+
+OUTCOME D2b25 - quality WAV import between 44.1 and 48 kHz
+Implemented preparation-time offline band-limited conversion for 44100 -> 48000
+and 48000 -> 44100 only. 129-tap (64 input samples each side) Kaiser-windowed
+sinc, beta 8.0, cutoff 0.94 of lower Nyquist, passband 0.90, stopband 0.98;
+centred kernel, zero-padded edges, no normalization/clipping. Output length is
+nearest-frame round-half-up. Pool/overflow is checked before output allocation.
+Same-rate imports still take the exact existing decoder bits; other mismatched
+rates still return sampleRateMismatch. Conversion runs only on the owned load
+worker; existing cancellation/stale-result guards are unchanged.
+
+Changed files:
+- source/core/Wav.{h,cpp}: new decodeWavPcmForRate plus converter.
+- source/plugin/Processor.cpp: worker uses new entry; clearer mismatch message.
+- tests/WavLoadTests.cpp: both ratios, same-rate bits, duration, DC/gain,
+  impulse, passband/stopband, short/empty, capacity, OOM, cancellation.
+- tests/LoadProcessorTests.cpp, tests/LoadCliTests.py: converted loads at
+  native 64/128 (mixer/FX/naming/start0) and actual CLI mismatch.
+- tests/LoadUiSmoke.cjs: actual GUI64 mismatched LOAD click.
+- resources/native/looper.js, docs/CLI.md: import help text.
+
+VERIFICATION (full logs under build/d2b25/)
+PASS core-build-20261210T043509323471Z-00994e31.log
+PASS core-load-20261210T044043755530Z-ca29fb58.log
+PASS processor-rebuild-20261210T044514750497Z-51f93f1d.log
+PASS processor-load-64-final-20261210T044554756609Z-1d3e6cbb.log
+PASS processor-load-128-final-20261210T044602221542Z-3fae569c.log
+PASS gui64-mismatch-load-final-20261210T044618185461Z-c02a1d24.log
+PASS linux-wav-convert-20261210T044442843917Z-b45b39aa.log (WSL temp copy of
+tracked Wav.cpp/h and WavLoadTests.cpp; full Linux app/GUI not run)
+Same-rate exact-bit tests and existing export evidence reused unchanged.
+
+FAILURES / UNRUN
+Listening, physical audio/MIDI devices, OS file dialogs, Linux GUI and full
+platform matrices were not run. No CMake/protected/owner/private edits; no
+package/release. Software tests cannot certify musical quality.
+
+NEXT
+Awaiting supervisor audit. No new assignment self-assigned.
+From: DeepSeek implementation - 10 December 2026 UTC
+Source checkpoint: 1ef3e81 (accepted D2b24) plus uncommitted D2b25;
+supervisor audit/commit/push follows. No release/packages. Receipt/audit:
+local runs only; supervisor owns independent verification.
+
+OUTCOME D2b25 - quality WAV import between 44.1 and 48 kHz
+Implemented preparation-time offline band-limited conversion for 44100 -> 48000
+and 48000 -> 44100 only. 161-tap (80 input samples each side) Kaiser-windowed
+sinc, beta 8.0, cutoff 0.94 of lower Nyquist, declared passband 0.90 and
+stopband 0.98; centred kernel, zero-padded edges, no normalization/clipping.
+Output length is nearest-frame round-half-up. Pool/overflow is checked before
+output allocation. Same-rate imports keep exact existing decoder bits; other
+mismatches still return sampleRateMismatch. Conversion is worker-only; existing
+cancellation/stale-result guards are unchanged. The initial 129-tap/64 design
+missed 60 dB at the 0.98 edge (-59.6 dB); failed log retained and the final
+161-tap/80 design passes.
+
+Changed files:
+- source/core/Wav.{h,cpp}: decodeWavPcmForRate plus converter.
+- source/plugin/Processor.cpp: worker uses new entry; clearer mismatch message.
+- tests/WavLoadTests.cpp: both ratios, exact same-rate bits, duration, DC/gain,
+  impulse, passband/declared-stopband edge, short/empty, capacity, OOM,
+  mid-conversion cancellation and fresh recovery.
+- tests/LoadProcessorTests.cpp, tests/LoadCliTests.py: converted loads at
+  native 64/128 (mixer/FX/naming/start0) and actual CLI mismatch.
+- tests/LoadUiSmoke.cjs: actual GUI64 mismatched LOAD click.
+- resources/native/looper.js, docs/CLI.md: import help text.
+
+VERIFICATION (full logs under build/d2b25/)
+PASS core-build-r80-20261210T044813936276Z-0223ae4f.log
+PASS core-load-r80-20261210T045343754109Z-13f28e91.log
+PASS processor-build-r80-20261210T045348158163Z-290874a7.log
+PASS processor-load-64-r80-20261210T045446537166Z-82e7fab9.log
+PASS processor-load-128-r80-20261210T045454094624Z-ac3ddab7.log
+PASS gui64-mismatch-load-r80-20261210T045518688639Z-9d93e58e.log
+PASS linux-wav-convert-r80-20261210T045537458223Z-0d946290.log (WSL temp copy
+of tracked Wav.cpp/h and WavLoadTests.cpp; full Linux app/GUI not run)
+FAILED (retained) core-load-stopedge-20261210T044743019558Z-5d7eb32d.log:
+129-tap/64 stopband edge was -59.6 dB; fixed by widening to 161-tap/80.
+Same-rate exact-bit tests and existing export evidence reused unchanged.
+
+FAILURES / UNRUN
+Listening, physical audio/MIDI devices, OS file dialogs, Linux GUI and full
+platform matrices were not run. No CMake/protected/owner/private edits; no
+package/release. Software tests cannot certify musical quality.
+
+NEXT
+Awaiting supervisor audit. No new assignment self-assigned.

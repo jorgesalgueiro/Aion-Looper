@@ -54,4 +54,17 @@ WavDecodeStatus decodeWavPcm(std::span<const std::uint8_t> bytes, double require
 WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes, double requiredSampleRate,
                                std::uint32_t maxFrames, WavData& output,
                                const std::atomic<bool>* cancel = nullptr) noexcept;
+// Preparation-time import for the current engine rate. Same-rate content keeps
+// the exact decoder bits and bypasses conversion. Only 44100 -> 48000 and
+// 48000 -> 44100 are converted; every other mismatch returns sampleRateMismatch.
+// The converter is an offline 161-tap (80 input samples each side) Kaiser-windowed
+// sinc: beta 8.0, cutoff 0.94 of the lower Nyquist, passband through 0.90 of that
+// Nyquist and stopband from 0.98. It zero-pads beyond each end, uses a centred
+// kernel with no pre-roll, and does not normalize or clip. Output frames follow
+// the nearest-frame duration rule round(inputFrames * target / source), half up.
+// The unfiltered input is decoded first; the output pool/overflow checks and
+// allocation happen only after that exact converted length is known.
+WavDecodeStatus decodeWavPcmForRate(std::span<const std::uint8_t> bytes, double requiredSampleRate,
+                                    std::uint32_t maxFrames, WavData& output,
+                                    const std::atomic<bool>* cancel = nullptr) noexcept;
 }
