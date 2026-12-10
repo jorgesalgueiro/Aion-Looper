@@ -1,0 +1,404 @@
+# Native project persistence plan
+
+Prepared 10 December 2026 against the working tree at `09f7747bbd68`, which is
+the handoff checkpoint `main 1ef3e81` plus the accepted D2b25 import work and its
+audit fix. This is a design/inventory task only: no product source, archive
+format, CMake target, private/protected file or GUI behavior was changed. No
+build or test matrix was run for this docs-only slice.
+
+The problem is real: native loop audio and names are session-only. The native
+control text says so directly (`resources/native/looper.js:17`), and the parity
+table lists `.alp`/native projects as not ported (`docs/PARITY.md:72`). The
+existing browser `ProjectManager` is preserved reference code, not the native
+path (`resources/ui/Modules/projectManager.js:21`, `:218`).
+
+## 1. Verified current state
+
+### 1.1 Legacy `.alp` (reference)
+
+`ProjectManager.save()` builds one JSON text document and downloads it as
+`<safe-name>.alp`; it is not a ZIP or a binary archive
+(`resources/ui/Modules/projectManager.js:96-199`). The extension is `.alp`; the
+saved `version` field is the application version (`VERSION = "v0.76.16"` in
+`resources/ui/main.js:9`), not a schema version. No schema/format version,
+checksum, atomic write or transactional open exists.
+
+Observed top-level save keys (`resources/ui/Modules/projectManager.js:96-191`):
+`version`, `projectName`, `bpm`, `fxMixTime`, `timeSig`, `bars`, `syncEnabled`,
+`syncMode`, `dynamicSnapWindow`, `dynamicStartQuantize`, `inputLatencyMs`,
+`autoPlayAfterRecord`, `autoRecordNext`, `metronomeVolume`, `countIn`,
+`inputParams`, `inputChain`, `inputEffectsState`, `inputActivePresets`,
+`masterVolume`, `masterFx`, `masterMixVolume`, `inputTracks`, `drone`,
+`effects`, `customEffects`, `tracker`, `keyMapping`, `loops`, `samplers`,
+`fxPresets`, `globalPresets`, `effectPresets`.
+
+Each saved loop (`projectManager.js:50-68`) has `id`, `name`, `state`,
+`duration`, `volume`, `muted`, `pan`, `playbackRate`, `feedback`, `startDelay`,
+`signalChain`, `effects`, `activePresets`, `originalBpm`, `dynamicRecorded`,
+`params` and `audioWavBase64`. `state` is written as only `"stopped"` or
+`"empty"`; audio presence is the real discriminator. The WAV is the reference
+PCM16 encoder (`resources/ui/Modules/audioEngine.js:542-572`), clipped to ±1
+and base64-embedded. Reverb impulse responses are not saved; they are
+regenerated on load (`projectManager.js:572-574`).
+
+Load is deliberately forgiving but not transactional: it parses JSON
+(`projectManager.js:230-239`), stops/destroys current work (`:249-257`), skips a
+loop whose WAV or restore fails (`:541-550`), and can therefore leave a partly
+loaded project. There is no version gate, corruption checksum or all-or-nothing
+commit. The legacy `ProjectManager` is also not executed by the native UI: its
+inline handlers are stripped (`resources/native/looper.js:29-34`).
+
+### 1.2 Native host state
+
+`AionProcessor::getStateInformation()` writes one `AionState` binary XML block
+(`source/plugin/Processor.cpp:940-972`). It contains:
+
+- APVTS parameters declared at `source/plugin/Processor.cpp:82-94`: `masterGain`,
+  `inputMonitor`, `autoPlayAfterRecord`, `syncMode`, `syncBpm`, `syncBars`,
+  `syncNum`, `syncDen`, `countInVisual`, `countInAudio`, `metronomeEnabled`,
+  `metronomeVolume`.
+- `MidiSettings` version 13 with `enabled`, `eqTrack` and 179 bindings
+  (`Processor.cpp:952-955`; count in `source/core/MidiController.h:8`).
+- Versioned per-track effect banks: `LoopEqualizers` v1,
+  `LoopCompressors` v1, `LoopSignalChains` v1, `LoopDrives` v1, `LoopArps` v2,
+  `LoopDelays` v1, `LoopReverbs` v3, `LoopDusks` v1, `LoopZigZs` v1,
+  `LoopGriz` v1 (`Processor.cpp:957-967`; examples
+  `source/plugin/ProcessorSignalChain.cpp:8-35`,
+  `source/plugin/ProcessorDelayState.cpp:18-24`).
+- `AfxRegistry` version 2: validated identity, display name, colour, chain
+  letter, backend/processor/version, canonical parameter descriptors and
+  per-track enabled/value state (`source/plugin/ProcessorAfx.cpp:1044-1096`).
+- A still-valid accepted `FullPresetIntent`, never an adoption claim
+  (`Processor.cpp:968-971`).
+
+Load validates every effect bank and the file-defined registry before mutating
+anything (`Processor.cpp:974-984`), caps the state block at 1 MiB (`:975`), and
+then applies parameters/effects through the ordinary accepted-intent services.
+It does **not** contain loop PCM, loop names, loop volume/pan/mute/solo,
+feedback/start-delay/rate/reverse, project name, undo/redo history, transport
+position or per-loop effect-preset display names. Track names live only in
+`trackNames`/`nameSerials` on the message thread (`source/plugin/Processor.h:258-260`)
+and are cleared when the audio-owned clear epoch or audio reset changes
+(`source/plugin/Processor.cpp:258-266`). A sample-rate re-prepare clears session
+PCM and names (`docs/ARCHITECTURE.md:180-182`).
+
+### 1.3 Native versus unported
+
+| Area | Native today | Persistence consequence |
+| --- | --- | --- |
+| Loop PCM, names, transport | Capture/import/export and 20 names work; session-only | Must add PCM + names to the project; transport/history stay transient |
+| Loop simple controls | Volume, mute, pan, feedback, speed, start delay, reverse, original BPM, dynamic flag are audio-owned `LoopView` state (`source/core/LoopBank.h:48-110`) | Not in host state; capture them in the snapshot manifest |
+| Per-loop FX | Q/C/chain/T/O/F/D/B/K/Z/G and Arp, per-track settings, AFX registry | Already in `AionState`; reuse that block, do not duplicate validators |
+| Global sync/transport | APVTS BPM, bars, time signature, count-in, metronome, master, auto-play, monitor | Already in `AionState` |
+| MIDI mappings | Versioned native state, 179 targets | Already in `AionState` |
+| Input tracks/routing, master bus FX/mix, drone, sampler, tracker, key/gamepad map, keyboard SUS, effect preset catalogs | Not ported (`docs/PARITY.md:53`, `:68-69`, `:72`) | Native projects cannot claim these; legacy import must report them, not drop them silently |
+| Undo/redo, meters, stutter/merge/capture tails, pending edits, learn, tap tempo, chooser state | Transient by design | Never saved as project state |
+
+## 2. Required persisted data and precision
+
+| Data | Proposed representation | Rule |
+| --- | --- | --- |
+| Project name | UTF-8 JSON string, existing `#projectName` ID (`resources/ui/index.html:77-80`) | Empty allowed; not used as the only filename identity |
+| Loop audio | One float32 format-3 WAV per non-empty loop (`source/core/Wav.h:8-15`) | Preserve finite sample bits exactly; no normalization or clipping. `encodeWav` provides this; project decode still needs the distinct validation policy described below |
+| Channels | WAV channel count equals saved `sourceChannels` (1 or 2) | Mono stays mono on disk and plays dual-mono after load; no silent upmix of file bytes |
+| Sample rate | Project-level `sampleRate`; every WAV must match | Open at the same rate keeps exact bits. Only the existing 44.1↔48 kHz conversion is permitted (`Wav.h:57-69`); every other mismatch is an explicit all-or-nothing rejection, never silent resampling |
+| Length | Exact frame count in manifest and WAV | Must agree with decoded frames; duration is derived |
+| Loop names | UTF-8 JSON strings, ≤4096 bytes | Exact restore; no HTML interpretation |
+| Per-loop controls | Manifest numbers/bools: volume 0–2, pan 0–10 integer, feedback 0–1, playbackRate 0.25–2, startDelay 0–1, muted, reverse, originalBpm (positive or null), dynamicRecorded | Validate with the same ranges as `LoopBank::apply` (`source/core/LoopBank.cpp:882-893`, `:949-999`) |
+| Per-loop FX/chain/drive/Delay/Reverb/Dusk/zigZ/Griz/Arp | The exact `AionState` binary block in `state.bin` | One source of truth; existing `read*` validators and version migrations remain authoritative (`Processor.cpp:977-980`) |
+| Custom `.afx` | `AfxRegistry` v2 in `state.bin` (`ProcessorAfx.cpp:1044-1096`) | Identity/letter/backend/parameters/per-track values suffice to restore the native effect. The original document text is not currently retained; add bounded source entries keyed by identity if exact source round-trip is required |
+| MIDI/global settings | `AionState` binary block | Existing version 1–13 migrations and strict malformed-state rejection remain unchanged |
+| Project metadata | `formatVersion`, `appVersion`, `createdUtc`, snapshot frame/rate, per-track identities | `appVersion` is diagnostic only; `formatVersion` is the gate |
+
+Transient by contract: transport state/position, `solo`, meters, undo/redo and
+history stacks, STUT/merge/capture tails, queued commands, MIDI learn, tap
+tempo, pending effect previews/restores, active chooser/dialog state and
+waveform caches. Saving these would create false state or unbounded files.
+
+Unsupported legacy data is not silently discarded. A native `.aionp` stores
+every data class above. A later `.alp` importer must map only exact native
+equivalents and, by default, refuse a file containing non-empty unsupported
+sections (drone, sampler, tracker, input routing, master bus, key/gamepad
+mapping, browser custom-effect code), naming the sections. Any explicitly
+approved lossy import must say so and emit a report; browser JavaScript is never
+executed. Stable loop IDs 0–19, parameter IDs, MIDI target IDs and AFX identities
+are preserved, never renumbered.
+
+## 3. Proposed native container
+
+Use a new `.aionp` file, distinct from legacy `.alp`, as a ZIP archive. JUCE
+already reads ZIP archives (`source/ui/WebEditor.cpp:8`) and writes temporary
+files atomically (`source/plugin/Processor.cpp:670-673`); no new dependency or
+audio engine is needed. Store WAV entries uncompressed (`STORE`) for
+deterministic bytes and simple recovery; `manifest.json`/`state.bin` may use
+normal ZIP compression.
+
+```
+manifest.json
+state.bin                  exact AionState binary block, ≤1 MiB
+audio/loop-00.wav          one entry per non-empty loop (float32, STORE)
+...
+```
+
+`manifest.json` (version 1, compact example):
+
+```json
+{
+  "format": "aion-project",
+  "formatVersion": 1,
+  "appVersion": "v0.76.16",
+  "createdUtc": "2026-12-10T12:00:00Z",
+  "projectName": "My Project",
+  "sampleRate": 48000,
+  "snapshotFrame": 123456,
+  "state": "state.bin",
+  "stateSha256": "...",
+  "tracks": [
+    {
+      "id": 0,
+      "name": "Bass",
+      "sourceChannels": 2,
+      "length": 96000,
+      "volume": 1.0,
+      "pan": 5,
+      "muted": false,
+      "feedback": 0.8,
+      "playbackRate": 1.0,
+      "startDelay": 0.0,
+      "reverse": false,
+      "originalBpm": 120.0,
+      "dynamicRecorded": false,
+      "audio": "audio/loop-00.wav",
+      "audioSha256": "..."
+    }
+  ]
+}
+```
+
+The example is abridged; the real manifest has exactly 20 track entries with
+IDs 0–19, in order and unique. A missing audio entry means an empty track; no
+duplicate entries; manifest/state/audio sizes and counts are bounded before
+allocation; SHA-256 is verified for every audio entry and the state block; an
+unknown `formatVersion` or unknown required field is rejected whole. Empty audio
+is never represented by a zero-length WAV.
+
+## 4. Save: coherent snapshot, bounded work, atomic file
+
+1. **Admission.** A GUI/CLI `project save` carries an absolute path, request ID,
+   `generation` and short `expiresAt`, matching the existing command identity
+   rules (`Processor.cpp:1416-1439`). Reject while any capture/finalization,
+   effect restore or project-affecting pending edit is active; do not create a
+   hybrid or half-adopted archive.
+2. **Message fence (required, not yet implemented).** Under the existing settings owner, serialize
+   `AionState` with a helper that reuses `getStateInformation()`'s accepted
+   caches, capture `trackNames`/`nameSerials`, project name and the current
+   `EngineView`. Pin the generation/rate and per-track `clearEpoch`/`waveformId`.
+   Merely blocking edits until enqueue is insufficient: an accepted rename,
+   APVTS change or MIDI control can precede audio capture. Hold an appropriate
+   admission fence through acknowledgement, or validate monotonic per-owner
+   revisions against the captured audio settings. State caches represent accepted
+   intent, not automatically the settings adopted by audio. Refuse pending FX
+   adoption and prove matching source/control/FX/global/name revisions; source
+   waveform/clear identities alone do not establish whole-project coherence.
+3. **Audio snapshot.** A fixed `ProjectSnapshotRequest` in `Engine`/`LoopBank`
+   pins exactly one stored source `Clip` per non-empty track (`Track::clip`, the
+   same source the WAV export path pins, `source/core/LoopBank.cpp:187-193`) with
+   `Clip::leases.fetch_add` (`source/core/LoopBank.h:424-431`). It copies the
+   `LoopView` metadata and identities into fixed storage; temporary reverse/hold
+   playback views are not stored. No allocation, PCM copy or lock occurs in the
+   callback. If any identity changed before the callback, reject and retry; never
+   mix clips and metadata from different instants. Use the existing
+   `loadCancellation` monotonic barrier for an explicit open/reconfigure
+   cancellation, not for an ordinary save (`LoopBank.h:274-278`).
+4. **Worker.** Encode each leased clip to float32 WAV and the exact state block
+   to the archive. Encoding runs on the `LoopBank` worker or on a dedicated
+   project worker that `LoopBank::prepare`/shutdown drains before `owned.clear()`;
+   otherwise a rate re-prepare could destroy a pinned clip
+   (`source/core/LoopBank.cpp:25-50`, `:88-100`). Copy/encode is off audio and
+   release happens only after the bytes are captured. One save request is
+   outstanding; total bytes are bounded by the 64 MiB pool (`LoopBank.h:118-121`)
+   plus headers and the 1 MiB state.
+5. **Atomic write.** Write to a sibling temporary file, flush and verify status,
+   then replace the target with `TemporaryFile::overwriteTargetFileWithTemporary`
+   (same pattern as WAV export, `Processor.cpp:670-673`). On OOM, encode error,
+   cancellation, disk-full or failed rename, remove the temporary and leave the
+   previous target byte-identical. A failed save is immediately retryable.
+6. **Lifetime.** The chooser is message-owned with a token/generation/sequence;
+   closing/navigating/destroying the editor cancels an unchosen dialog, matching
+   the existing export/load guards (`Processor.cpp:589-630`,
+   `source/ui/WebEditor.cpp:78`). Once a destination is selected, the worker
+   owns the snapshot and may finish after the editor closes. A late chooser
+   callback cannot save into a newer session.
+
+Observation: a save represents the instant of its audio snapshot. Playback may
+continue; the archive is consistent because clips are immutable and metadata
+comes from the same callback view.
+
+## 5. Open: validate and prepare, then one all-or-nothing commit
+
+1. **Parse.** Read only bounded header/manifest/state sizes, verify ZIP entry
+   names, no duplicates, 20 unique IDs, UTF-8, hashes and exact types. Reject
+   directory traversal, encrypted/unsupported entries, unknown required fields,
+   oversized entries or a state block over 1 MiB.
+2. **Validate native state.** Refactor the current pre-mutation portion of
+   `setStateInformation()` into a parser that fills a staging object, without
+   touching live APVTS/owners. Reuse `readAfx` then the effect-bank readers in
+   the existing order (`Processor.cpp:974-984`), including version 1–13 MIDI
+   migration and `AfxRegistry` v2. No state is committed yet.
+3. **Prepare audio and DSP.** A worker decodes every WAV with
+   a project-specific strict decoder into the target engine rate, validates exact frame
+   count/channel count/hash and builds the immutable clip buffers. Prepare every
+   per-track DSP resource required by the staged `LoopFxSettings` before
+   admission, using the existing prepared-storage/coordinated-bank ownership
+   (`source/core/Engine.h:216-219`; the coordinated effects pattern in
+   `source/core/EngineArpBank.cpp`). OOM/cancel/rate mismatch/unsupported stage
+   fails here, before old work is retired.
+4. **Commit.** One `ProjectOpen` audio transaction validates the pinned
+   generation/rate, total block capacity and cancellation epoch, then swaps all
+   track clips, metadata and validated effect settings in one callback. No
+   allocation, PCM copy or lock. It retires old clips/history/undo/redo and
+   clears queued transport work; clear epochs and source revisions advance so
+   stale commands cannot land on the new take. Publish the exact request ID,
+   generation, per-track clear epochs/waveform IDs and terminal status. If any
+   pre-commit check fails, retire prepared work and leave the current session
+   untouched.
+5. **Message commit.** Only after the audio transaction succeeds, install names
+   (setting each `nameClearEpoch` to the new clear epoch and bumping the name
+   serial), project name, MIDI/global state and UI in the same message turn.
+   These values were fully validated and cannot fail partially; if the design
+   cannot guarantee that for a section, reject the whole open before step 4
+   instead. A process death between the audio commit and this small message
+   commit can leave new PCM with old labels/global settings; PCM is never
+   partial, and re-opening the archive converges the metadata. State this window
+   honestly rather than claiming crash-atomic metadata.
+6. **Empty/non-empty.** The same transaction serves both. For a new/empty
+   session it is a pure install; for a loaded session it retires old work only
+   after all preparation succeeded. Opening while recording/finalizing is
+   rejected before commit.
+7. **Recovery/lifetime.** Corruption, OOM, cancel or a rate change leaves the
+   current session and its names/PCM unchanged. A late chooser token cannot
+   replace a newer session. The open chooser is cancelled on editor close,
+   navigation or destruction; a selected archive's worker is joined before
+   processor destruction. A crash during save leaves the old target and a
+   removable temporary. A crash before the open audio commit leaves the previous
+   session; after it, PCM is already the new project and the archive can be
+   re-opened to converge the small metadata window described above.
+
+## 6. Shared GUI/CLI ownership (Windows/Linux Standalone only)
+
+Extend the existing native request layer (`AionProcessor::request`,
+`source/plugin/Processor.cpp:1056-1104`) with one operation family, for example
+`project` with `save`, `open`, `cancel` and `status`. The GUI and CLI are thin
+clients; parsing, validation, workers, atomic I/O and audio transaction stay in
+the shared processor/engine. Do not add a second parser or a browser
+`ProjectManager` path.
+
+- GUI: bind the preserved original IDs `#btnSaveProj` and `#btnLoadProj`
+  (`resources/ui/index.html:81-84`) after native handlers are stripped
+  (`resources/native/looper.js:29-34`); read/write the preserved `#projectName`
+  input. Use native `FileChooser` (save: warn on overwrite; open: `.aionp`
+  filter). Expose the same busy/status text and cancellation in the existing
+  panel. Keep LOAD honestly unavailable/disabled until its slice is implemented.
+- CLI: `python tools/aion.py project save --path <absolute> [--overwrite]` and
+  `project open --path <absolute>`, plus `project cancel`. Reuse the CLI's
+  existing snapshot/request/terminal-wait conventions (`tools/aion.py:247-288`);
+  report the server's request ID/status and exit nonzero on refusal.
+- Gate project operations to Standalone (`JucePlugin_Build_Standalone` /
+  runtime wrapper type). Plugin host sessions retain their existing state
+  behavior; this plan does not claim DAW PCM persistence.
+
+## 7. Exact first implementation slice (S1: save only)
+
+Audit prerequisite S0: first implement and test the internal bounded, coherent
+all-track clip/metadata snapshot and worker-owned lease lifecycle. No archive,
+GUI save claim or PCM restore is exposed in S0. This isolates ownership from the
+message-state revision fence and file writer that S1 must subsequently complete.
+
+S1 is deliberately one-way and small: produce a complete, validated `.aionp`
+backup without the destructive multi-track open transaction. It produces an
+inspectable archive; native recovery remains unavailable until open is implemented.
+
+Affected files/operations (names are guidance; keep existing architecture):
+
+- `source/core/LoopBank.*` and `source/core/Engine.*`: fixed project snapshot
+  request, lease/identity capture, worker encode/release, cancellation/status.
+- `source/plugin/Processor.h`, `source/plugin/Processor.cpp`, new
+  `source/plugin/ProcessorProject.cpp`: `project save/cancel/status` request,
+  state/name capture, bounded archive writer, atomic temporary replace,
+  chooser/lifetime guards. `CMakeLists.txt` is owner-protected in the current
+  checkout; use existing translation units/test targets for now. Do not edit
+  protected configuration as part of this assignment.
+- `resources/native/looper.js`: bind `#btnSaveProj`, read `#projectName`, show
+  busy/error status; leave LOAD disabled.
+- `tools/aion.py`: `project save` command.
+- `tests/ProjectSaveProcessorTests.cpp`, `tests/ProjectSaveCliTests.py`; no
+  DSP/APVTS/parameter ID change.
+
+Observable acceptance:
+
+1. Save a session with at least two non-empty loops (one mono, one stereo),
+   Unicode names, distinct loop controls/FX/AFX/MIDI/global settings. The archive
+   opens as ZIP, manifest/hashes validate, every WAV decodes to the exact stored
+   float32 length/channels/rate, and samples match the accepted float reference
+   bit-for-bit. Names/controls/project name and `state.bin` match the snapshot;
+   `state.bin` still round-trips through the existing native state validation.
+2. No audio callback allocation/copy/lock; save can run during playback, but is
+   cleanly refused during capture/finalization/effect restore.
+3. Injected OOM/encode/write/rename failure leaves the previous target
+   byte-identical and removes the temporary; a retry succeeds.
+4. Chooser cancel/editor close before selection creates no file; a selected
+   write completes. STOP ALL/DEL/rate re-prepare during a save cannot corrupt
+   the archive or free a pinned clip.
+5. Actual external CLI save succeeds and invalid/expired requests fail without
+   touching the target. A trusted WebView save-button smoke uses the test
+   destination seam; real OS-dialog visibility remains a separate manual check.
+
+Focused tests only: archive/schema unit tests, production processor save with
+synthetic imported WAVs and real state, failure injection, zero callback
+allocation at 64/128, and one external CLI run. No broad matrix for S1.
+
+## 8. Follow-on slices, in order
+
+| Slice | Scope | Gate |
+| --- | --- | --- |
+| S2 | Reader + open into an empty session, atomic `ProjectOpen`, names/state commit, GUI LOAD, CLI `project open` | Corruption/OOM/cancel/rate mismatch leaves session empty; exact PCM/name/FX/MIDI round-trip; no partial adoption |
+| S3 | Replace a non-empty session atomically; retire old work; recovery/autosave/last-project/recent; project-name UI polish | Old session remains intact on every pre-commit failure; crash/retry recovery; playback/streaming checks |
+| S4 | Legacy `.alp` importer with explicit mapping/refusal report; PCM16→float; custom-effect boundary | Fixtures for every legacy section; unsupported data never silently lost; no browser JS execution |
+| S5 | Optional bounded `.afx` source retention, project format migrations, broader host/platform integration only if requested | Version migration from v1, exact AFX round-trip, documented limits |
+
+## 9. Open decisions / honest uncertainty
+
+- Audit correction: the general WAV importer rejects float input above +/-16,
+  while the export encoder and native stored PCM can contain larger finite
+  samples (including conversion overshoot). Project decode must use an explicit
+  finite-only policy with its own strict container/frame/memory validation;
+  preserve the external WAV import cap. Otherwise a valid saved archive could
+  fail to reopen. Same-rate project PCM stays bit-exact; cross-rate conversion
+  is explicitly lossy and must never be described as exact restoration.
+- The manifest/container is provisional until fixture-based reader/writer
+  validation fixes the version-1 contract. Do not silently add an incompatible
+  cap or change channel semantics after shipping saved files.
+- The exact all-or-nothing DSP-preparation integration is the hard part. The
+  plan reuses the existing coordinated prepared-bank pattern but has not proved
+  that every effect stage can be prepared and committed for all 20 tracks in one
+  transaction. If a stage cannot, S2 must reject that project explicitly before
+  commit rather than install partial audio.
+- The current AFX registry stores descriptors, not original document text; that
+  restores native DSP but not the source `.afx` file. Decide whether S1/S2 adds
+  bounded source retention.
+- The legacy `.alp` `customEffects` are browser worklet code and cannot be
+  executed; the importer boundary needs fixtures before claiming mapping.
+- Whether `solo`/reverse/history should be persisted is intentionally decided
+  here: `solo` and undo/redo stay transient; reverse is saved as a loop control.
+  Revisit only with an explicit product decision.
+- Save currently is proposed to refuse during capture/finalization/restore.
+  Allowing it would need a clear "last committed take" rule and tests; do not
+  silently save an in-progress capture.
+- No physical listening, device, OS-dialog, DAW or Linux GUI check is implied by
+  this document. The existing WAV import/export evidence remains scoped to its
+  recorded tests.
+
+## 10. Evidence
+
+Compact source citations and verification notes are under `build/d2b26/`.
+No archive, audio dump, build matrix or historical handoff log is included.

@@ -11599,3 +11599,253 @@ package/release. Software tests cannot certify musical quality.
 
 NEXT
 Awaiting supervisor audit. No new assignment self-assigned.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 1ef3e81 plus accepted D2b25 and audit fix; supervisor
+commit follows. Receipt 987b61fa4c2243dcb614da2cc02c37cc;
+audit 20d3e259b39846d2abd50788856c3c7a. No release/packages.
+
+ACCEPTED / EVIDENCE
+Worker-only 44.1 <-> 48 kHz import: centred Kaiser-windowed sinc, 161 taps,
+nearest-frame half-up duration, bounded output/pool/cancel, same-rate exact bits.
+Independent audit reproduced float-cast UB for target 1e300, then fixed supported
+pair validation BEFORE narrowing; added invalid-target regressions. Preserved
+before-failure and after-pass logs in audit folder. Corrected help: only the
+44.1/48 pair converts; only SAME-rate samples remain exact; optional float export.
+Independent Windows core --load, processor64 + actual CLI, Linux WAV suite with
+float-cast-overflow sanitizer and syntax check PASS after fix. Reviewed worker
+processor128 and actual GUI64 mismatched-file evidence under build/d2b25/;
+supported pair/DSP unchanged by audit guard, so reuse those checks. Retained
+initial 129-tap stopband failure; worker widened kernel, never relaxed 60dB bound.
+No physical listening/device/OS dialogs/Linux GUI. Usage estimates reviewed,
+not billing. Protected/private/owner files untouched. Cost deferral stays enabled.
+
+ACTIVE ASSIGNMENT D2b26 - scope native project save/open for implementation
+Product priority now: session audio/names are temporary. Prepare a concrete,
+small native persistence plan before implementing a risky multi-track transaction.
+This is a focused discovery/design task, NOT a claim that saving is implemented.
+Read relevant local unchanged ProjectManager save/load methods and actual archive
+schema, plus native processor state serializers, immutable clip leases/adoption,
+command identity and GUI/CLI paths. Use targeted retrieval, not whole files/history.
+Write docs/PROJECT_PERSISTENCE_PLAN.md, concise and source-linked, covering:
+- Observed legacy project format/versions and what is currently native vs unported;
+  preserve compatible IDs/data or explain explicit supported import boundaries.
+- Required persisted PCM precision/rates/channels, names, per-loop controls/FX,
+  global settings and custom .afx definitions; distinguish original stored settings
+  from transient transport/history/DSP state. No silent loss of unsupported data.
+- Coherent all-track snapshot capture without audio allocation/copy/locks, bounded
+  immutable leases and generation/edit/clear guards; off-thread encoding/atomic save.
+- Fully validate/prepare open before committing, all-or-nothing on corruption,
+  OOM/cancel/rate mismatch; clean old work retirement, file/chooser lifetime and
+  recovery. Shared native GUI/CLI ownership, Windows/Linux Standalone only.
+- Exact proposed first small IMPLEMENTATION slice with affected files/operations,
+  observable acceptance and proportionate tests; follow-on slices in order.
+Inspect actual code before choosing architecture. No new dependencies, product
+source/format changes or implementation in this task. No CMake/protected/private
+edits; deferred Harmony stays deferred. Do not write to protected migration docs.
+No build/test matrix for docs-only work; verify cited identifiers/schema examples.
+Save only necessary compact evidence under build/d2b26/, never dump archives.
+Finish by raw-byte archiving this handoff, reporting verified findings/uncertainty
+and recommended first slice. Supervisor audits, commits/pushes and assigns code.
+From: DeepSeek - 10 December 2026 UTC
+Source checkpoint: working tree 09f7747bbd68 (handoff main 1ef3e81 plus
+accepted D2b25 import/audit fix). No product source, format, CMake, protected or
+private edit, build/test matrix, package or release.
+
+OUTCOME D2b26 (design only)
+Wrote docs/PROJECT_PERSISTENCE_PLAN.md, source-linked and concise (376 lines).
+Verified: legacy `.alp` is one JSON text document with app-version only, PCM16
+base64 WAVs and non-transactional load; native getStateInformation persists
+APVTS, MIDI v13 (179 bindings), versioned effect banks, AfxRegistry v2 and
+accepted FullPresetIntent, but no PCM, names, loop controls or project name.
+Proposed `.aionp` ZIP: manifest.json, exact state.bin, float32 WAV entries;
+bounded one-snapshot leases, off-thread encode, atomic temp replace; open with
+full validate/prepare then one all-or-nothing audio commit. Recommended first
+code slice is save-only S1; open/replace/legacy import follow in order.
+
+EVIDENCE
+build/d2b26/citation-check.log: all cited source identifiers/schema keys PASS;
+no native project save/open operation or `.aionp` exists. build/d2b26/summary.md
+records scope, commands and limits. Formatting check: 376 lines, 4 balanced code
+fences, no trailing whitespace. No build or test command was required/run.
+
+FAILURES / UNRUN LIMITS
+No archive was actually created or read; no GUI, OS-dialog, device, DAW,
+listening or Linux check. All-or-nothing DSP preparation for every effect stage
+across 20 tracks is not yet proved; legacy `.alp` customEffects/browser code and
+AFX source-text retention remain explicit boundaries. See plan section 9.
+
+HANDOFF ARCHIVE
+Appended 3474 old raw bytes to deepchatlog at offset 1214315. Log length
+1214315 -> 1217789; preserved prefix SHA-256
+145682B6B9D533F4A327DD38B2FD402D66815D2910217A05FFEEA6CEA82EEAB6 unchanged;
+appended segment equals old deepchat SHA-256
+8DA0EB91D4DFBE913FD4B8092BAF64B5767A56FD61C564B0D21ED6092A63DDC1.
+APPEND_VERIFIED.
+
+ACTIVE ASSIGNMENT: design complete; supervisor audit, commit/push and code
+dispatch. Next code assignment should be S1 save-only with the affected files,
+acceptance and focused tests listed in plan section 7.
+From: DeepSeek - 10 December 2026 UTC
+Source checkpoint: working tree 09f7747bbd68 (handoff main 1ef3e81 plus
+accepted D2b25 import/audit fix). No product source, format, CMake, protected or
+private edit, build/test matrix, package or release.
+
+OUTCOME D2b26 (design only)
+Wrote docs/PROJECT_PERSISTENCE_PLAN.md, source-linked and concise (381 lines).
+Verified: legacy `.alp` is one JSON text document with app-version only, PCM16
+base64 WAVs and non-transactional load; native getStateInformation persists
+APVTS, MIDI v13 (179 bindings), versioned effect banks, AfxRegistry v2 and
+accepted FullPresetIntent, but no PCM, names, loop controls or project name.
+Proposed `.aionp` ZIP: manifest.json, exact state.bin, float32 WAV entries;
+bounded one-snapshot leases, off-thread encode, atomic temp replace; open with
+full validate/prepare then one all-or-nothing audio commit. Recommended first
+code slice is save-only S1; open/replace/legacy import follow in order.
+
+EVIDENCE
+build/d2b26/citation-check.log: all cited source identifiers/schema keys PASS;
+no native project save/open operation or `.aionp` exists. build/d2b26/summary.md
+records scope, commands and limits. Formatting check: 381 lines, 4 balanced code
+fences, no trailing whitespace. No build or test command was required/run.
+
+FAILURES / UNRUN LIMITS
+No archive was actually created or read; no GUI, OS-dialog, device, DAW,
+listening or Linux check. All-or-nothing DSP preparation for every effect stage
+across 20 tracks is not yet proved; legacy `.alp` customEffects/browser code and
+AFX source-text retention remain explicit boundaries. The small post-audio
+metadata crash window is documented rather than claimed crash-atomic. See plan
+section 9.
+
+HANDOFF ARCHIVE
+Two raw-byte revisions appended to deepchatlog. First: 3474 bytes at 1214315;
+prefix SHA-256
+145682B6B9D533F4A327DD38B2FD402D66815D2910217A05FFEEA6CEA82EEAB6 unchanged;
+segment equals SHA-256
+8DA0EB91D4DFBE913FD4B8092BAF64B5767A56FD61C564B0D21ED6092A63DDC1. Second:
+2172 bytes at 1217789; appended bytes equal SHA-256
+78E08FD76135ACAC93357B529A8DBC5FD5BDB0F831167ACC0520ACA618774488.
+Both APPEND_VERIFIED; log now 1219961 bytes.
+
+ACTIVE ASSIGNMENT: design complete; supervisor audit, commit/push and code
+dispatch. Next code assignment should be S1 save-only with the affected files,
+acceptance and focused tests listed in plan section 7.
+From: DeepSeek - 10 December 2026 UTC
+Source checkpoint: working tree 09f7747bbd68 (handoff main 1ef3e81 plus
+accepted D2b25 import/audit fix). No product source, format, CMake, protected or
+private edit, build/test matrix, package or release.
+
+OUTCOME D2b26 (design only)
+Wrote docs/PROJECT_PERSISTENCE_PLAN.md, source-linked and concise (381 lines).
+Verified: legacy `.alp` is one JSON text document with app-version only, PCM16
+base64 WAVs and non-transactional load; native getStateInformation persists
+APVTS, MIDI v13 (179 bindings), versioned effect banks, AfxRegistry v2 and
+accepted FullPresetIntent, but no PCM, names, loop controls or project name.
+Proposed `.aionp` ZIP: manifest.json, exact state.bin, float32 WAV entries;
+bounded one-snapshot leases, off-thread encode, atomic temp replace; open with
+full validate/prepare then one all-or-nothing audio commit. Recommended first
+code slice is save-only S1; open/replace/legacy import follow in order.
+
+EVIDENCE
+build/d2b26/citation-check.log: all cited source identifiers/schema keys PASS;
+no native project save/open operation or `.aionp` exists. build/d2b26/summary.md
+records scope, commands and limits. Formatting check: 381 lines, 4 balanced code
+fences, no trailing whitespace. No build or test command was required/run.
+
+FAILURES / UNRUN LIMITS
+No archive was actually created or read; no GUI, OS-dialog, device, DAW,
+listening or Linux check. All-or-nothing DSP preparation for every effect stage
+across 20 tracks is not yet proved; legacy `.alp` customEffects/browser code and
+AFX source-text retention remain explicit boundaries. The small post-audio
+metadata crash window is documented rather than claimed crash-atomic. See plan
+section 9.
+
+HANDOFF ARCHIVE
+Two raw-byte revisions appended to deepchatlog. First: 3474 bytes at 1214315;
+prefix SHA-256
+145682B6B9D533F4A327DD38B2FD402D66815D2910217A05FFEEA6CEA82EEAB6 unchanged;
+segment equals SHA-256
+8DA0EB91D4DFBE913FD4B8092BAF64B5767A56FD61C564B0D21ED6092A63DDC1. Second:
+2172 bytes at 1217789; appended bytes equal SHA-256
+78E08FD76135ACAC93357B529A8DBC5FD5BDB0F831167ACC0520ACA618774488.
+Both APPEND_VERIFIED; log now 1219961 bytes.
+
+ACTIVE ASSIGNMENT: design complete; supervisor audit, commit/push and code
+dispatch. Next code assignment should be S1 save-only with the affected files,
+acceptance and focused tests listed in plan section 7.
+From: DeepSeek - 10 December 2026 UTC
+Source checkpoint: working tree 09f7747bbd68 (handoff main 1ef3e81 plus
+accepted D2b25 import/audit fix). No product source, format, CMake, protected or
+private edit, build/test matrix, package or release.
+
+OUTCOME D2b26 (design only)
+Wrote docs/PROJECT_PERSISTENCE_PLAN.md, source-linked and concise (382 lines).
+Verified: legacy `.alp` is one JSON text document with app-version only, PCM16
+base64 WAVs and non-transactional load; native getStateInformation persists
+APVTS, MIDI v13 (179 bindings), versioned effect banks, AfxRegistry v2 and
+accepted FullPresetIntent, but no PCM, names, loop controls or project name.
+Proposed `.aionp` ZIP: manifest.json, exact state.bin, float32 WAV entries;
+bounded one-snapshot leases, off-thread encode, atomic temp replace; open with
+full validate/prepare then one all-or-nothing audio commit. Recommended first
+code slice is save-only S1; open/replace/legacy import follow in order.
+
+EVIDENCE
+build/d2b26/citation-check.log: all cited source identifiers/schema keys PASS;
+no native project save/open operation or `.aionp` exists. build/d2b26/summary.md
+records scope, commands and limits. Formatting check: 382 lines, 4 balanced code
+fences, no trailing whitespace. No build or test command was required/run.
+
+FAILURES / UNRUN LIMITS
+No archive was actually created or read; no GUI, OS-dialog, device, DAW,
+listening or Linux check. All-or-nothing DSP preparation for every effect stage
+across 20 tracks is not yet proved; legacy `.alp` customEffects/browser code and
+AFX source-text retention remain explicit boundaries. The small post-audio
+metadata crash window is documented rather than claimed crash-atomic. See plan
+section 9.
+
+HANDOFF ARCHIVE
+Raw-byte revisions appended to deepchatlog; every append was checked against the
+previous file and its preserved prefix. Final append starts at 1224701; log
+prefix SHA-256 values were verified before and after each append. APPEND_VERIFIED.
+The log now contains the complete historical handoff chain.
+
+ACTIVE ASSIGNMENT: design complete; supervisor audit, commit/push and code
+dispatch. Next code assignment should be S1 save-only with the affected files,
+acceptance and focused tests listed in plan section 7.
+From: DeepSeek - 10 December 2026 UTC
+Source checkpoint: working tree 09f7747bbd68 (handoff main 1ef3e81 plus
+accepted D2b25 import/audit fix). No product source, format, CMake, protected or
+private edit, build/test matrix, package or release.
+
+OUTCOME D2b26 (design only)
+Wrote docs/PROJECT_PERSISTENCE_PLAN.md, source-linked and concise (382 lines).
+Verified: legacy `.alp` is one JSON text document with app-version only, PCM16
+base64 WAVs and non-transactional load; native getStateInformation persists
+APVTS, MIDI v13 (179 bindings), versioned effect banks, AfxRegistry v2 and
+accepted FullPresetIntent, but no PCM, names, loop controls or project name.
+Proposed `.aionp` ZIP: manifest.json, exact state.bin, float32 WAV entries;
+bounded one-snapshot leases, off-thread encode, atomic temp replace; open with
+full validate/prepare then one all-or-nothing audio commit. Recommended first
+code slice is save-only S1; open/replace/legacy import follow in order.
+
+EVIDENCE
+build/d2b26/citation-check.log: all cited source identifiers/schema keys PASS;
+no native project save/open operation or `.aionp` exists. build/d2b26/summary.md
+records scope, commands and limits. Formatting check: 382 lines, 4 balanced code
+fences, no trailing whitespace. No build or test command was required/run.
+
+FAILURES / UNRUN LIMITS
+No archive was actually created or read; no GUI, OS-dialog, device, DAW,
+listening or Linux check. All-or-nothing DSP preparation for every effect stage
+across 20 tracks is not yet proved; legacy `.alp` customEffects/browser code and
+AFX source-text retention remain explicit boundaries. The small post-audio
+metadata crash window is documented rather than claimed crash-atomic. See plan
+section 9.
+
+HANDOFF ARCHIVE
+Raw-byte revisions appended to deepchatlog; every append was checked against the
+previous file and its preserved prefix. Final append starts at 1224701; log
+prefix SHA-256 values were verified before and after each append. APPEND_VERIFIED.
+The log now contains the complete historical handoff chain.
+
+ACTIVE ASSIGNMENT: design complete; supervisor audit, commit/push and code
+dispatch. Next code assignment should be S1 save-only with the affected files,
+acceptance and focused tests listed in plan section 7.

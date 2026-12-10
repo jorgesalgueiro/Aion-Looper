@@ -1,47 +1,45 @@
 From: Codex audit - 10 December 2026 UTC
-Source checkpoint: main 1ef3e81 plus accepted D2b25 and audit fix; supervisor
-commit follows. Receipt 987b61fa4c2243dcb614da2cc02c37cc;
-audit 20d3e259b39846d2abd50788856c3c7a. No release/packages.
+Source checkpoint: main 09f7747 plus accepted D2b26 design and audit corrections;
+supervisor commit follows. Receipt 4e43dd4b86274b2b9b18a160e512fd6c;
+audit c42f2f0c3885426f8057f7d56bee0ddb. No implementation/release claim.
 
-ACCEPTED / EVIDENCE
-Worker-only 44.1 <-> 48 kHz import: centred Kaiser-windowed sinc, 161 taps,
-nearest-frame half-up duration, bounded output/pool/cancel, same-rate exact bits.
-Independent audit reproduced float-cast UB for target 1e300, then fixed supported
-pair validation BEFORE narrowing; added invalid-target regressions. Preserved
-before-failure and after-pass logs in audit folder. Corrected help: only the
-44.1/48 pair converts; only SAME-rate samples remain exact; optional float export.
-Independent Windows core --load, processor64 + actual CLI, Linux WAV suite with
-float-cast-overflow sanitizer and syntax check PASS after fix. Reviewed worker
-processor128 and actual GUI64 mismatched-file evidence under build/d2b25/;
-supported pair/DSP unchanged by audit guard, so reuse those checks. Retained
-initial 129-tap stopband failure; worker widened kernel, never relaxed 60dB bound.
-No physical listening/device/OS dialogs/Linux GUI. Usage estimates reviewed,
-not billing. Protected/private/owner files untouched. Cost deferral stays enabled.
+ACCEPTED / VERIFIED
+docs/PROJECT_PERSISTENCE_PLAN.md inventories legacy JSON .alp and native host
+state, proposes a separate versioned native archive, and orders save/open work.
+Independent spot checks: legacy loop fields/JSON download, native get/set state,
+64MiB pool, clip shutdown ownership and AFX descriptors. No PCM/names persisted
+today. Audit corrected: WAV import +/-16 cap cannot be reused for unrestricted
+finite project PCM; save metadata needs revision coherence through audio ack,
+not just enqueue; CMake is protected; save-only is not yet native recovery.
+Container remains provisional until validated reader/writer contract. Docs-only:
+no build/test rerun needed, citations and formatting reviewed. Worker citation
+check build/d2b26/citation-check.log is identifier evidence, not runtime proof.
+Usage estimates reviewed, not billing. No protected/private edits.
 
-ACTIVE ASSIGNMENT D2b26 - scope native project save/open for implementation
-Product priority now: session audio/names are temporary. Prepare a concrete,
-small native persistence plan before implementing a risky multi-track transaction.
-This is a focused discovery/design task, NOT a claim that saving is implemented.
-Read relevant local unchanged ProjectManager save/load methods and actual archive
-schema, plus native processor state serializers, immutable clip leases/adoption,
-command identity and GUI/CLI paths. Use targeted retrieval, not whole files/history.
-Write docs/PROJECT_PERSISTENCE_PLAN.md, concise and source-linked, covering:
-- Observed legacy project format/versions and what is currently native vs unported;
-  preserve compatible IDs/data or explain explicit supported import boundaries.
-- Required persisted PCM precision/rates/channels, names, per-loop controls/FX,
-  global settings and custom .afx definitions; distinguish original stored settings
-  from transient transport/history/DSP state. No silent loss of unsupported data.
-- Coherent all-track snapshot capture without audio allocation/copy/locks, bounded
-  immutable leases and generation/edit/clear guards; off-thread encoding/atomic save.
-- Fully validate/prepare open before committing, all-or-nothing on corruption,
-  OOM/cancel/rate mismatch; clean old work retirement, file/chooser lifetime and
-  recovery. Shared native GUI/CLI ownership, Windows/Linux Standalone only.
-- Exact proposed first small IMPLEMENTATION slice with affected files/operations,
-  observable acceptance and proportionate tests; follow-on slices in order.
-Inspect actual code before choosing architecture. No new dependencies, product
-source/format changes or implementation in this task. No CMake/protected/private
-edits; deferred Harmony stays deferred. Do not write to protected migration docs.
-No build/test matrix for docs-only work; verify cited identifiers/schema examples.
-Save only necessary compact evidence under build/d2b26/, never dump archives.
-Finish by raw-byte archiving this handoff, reporting verified findings/uncertainty
-and recommended first slice. Supervisor audits, commits/pushes and assigns code.
+ACTIVE ASSIGNMENT D2b27 / persistence S0 - coherent all-loop core snapshot
+Implement the internal bounded ownership prerequisite in plan section 7 before
+the archive/UI writer. One audio boundary captures all 20 stored immutable clips
+and matching loop metadata/identities/frame/rate into prepare-time heap storage.
+Reject busy recording/overdub/substitute/multiply/finalization or unsafe pending
+source ownership; do not capture partial audio. Playback may continue.
+Bound requests/results to one outstanding snapshot, validate generation/rate and
+caller-pinned source/clear identities at capture, pin all leases or none. Worker
+copies exact finite float PCM off audio, preserving mono/stereo source identity,
+and returns matching fixed metadata + owned sample buffers outside callback.
+No raw clip lifetime escapes the bank's worker shutdown/join contract. Define
+explicit terminal statuses, cancel/release/drain on prepare/destruction; zero
+audio new/delete/locks/PCM scans, and no big stack frame. DEL/edit/history/STOP
+after capture must not produce mixed sources or free leases being copied.
+Do not yet claim message-owned FX/APVTS/name/project coherence; S1 must add the
+revision fence. No product save/open command/buttons, archive format or parser.
+Keep existing single-export and import behavior and state/IDs unchanged.
+Use LoopBank/Engine and existing core test targets (CMake protected). Focused
+deterministic native64/128 tests: two distinct mono/stereo clips and metadata,
+exact sample bits/headroom, empty/full pool, stale/busy/second request rejection,
+edit/DEL after capture, cancellation/prepare/destruction, worker OOM and fresh
+recovery; assert no callback new/delete. Narrow Linux ownership regression,
+tracked sources only and unique temp directories. Reuse unchanged passing DSP/
+GUI/processor suites; no broad matrix or packages. Save full unique logs via
+run_logged.py under build/d2b27/, short replies and targeted reads, no archives.
+Update plan status accurately. Finish only S0; supervisor audits/commits/pushes.
+Archive this file's exact old raw bytes before compact outcome replacement.
