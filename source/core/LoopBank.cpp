@@ -47,6 +47,24 @@ void LoopBank::shutdown(){
     while(loadResults.pop(ignored)){}
     loadState.store(0,std::memory_order_release);loadCancel.store(false,std::memory_order_release);
     loadWorkerStatus=LoadStatus::failed;
+    // The worker has joined. No audio boundary can admit a snapshot now, so the
+    // stopped prepare/destruction owner drains private requests and any pinned
+    // capture. A ready result's buffers are released with the bank.
+    ProjectSnapshotRequest* snapshot=nullptr;
+    while(projectSnapshotRequests.pop(snapshot))delete snapshot;
+    while(projectSnapshotDisposals.pop(snapshot))delete snapshot;
+    if(projectSnapshotReclaim){delete projectSnapshotReclaim;projectSnapshotReclaim=nullptr;}
+    projectSnapshotOutstanding.store(0,std::memory_order_release);
+    delete projectSnapshotClaim;projectSnapshotClaim=nullptr;
+    releaseProjectSnapshotCapture();
+    if(projectSnapshotCapture)*projectSnapshotCapture={};
+    if(projectSnapshotResult){
+        for(auto& channel:projectSnapshotResult->left)channel.clear();
+        for(auto& channel:projectSnapshotResult->right)channel.clear();
+        projectSnapshotResult->tracks={};
+    }
+    projectSnapshotState.store(0,std::memory_order_release);
+    projectSnapshotCancel.store(false,std::memory_order_release);
     owned.clear();
     Clip* discarded=nullptr;while(retired.pop(discarded)){}
     result=nullptr;jobState.store(0,std::memory_order_relaxed);
@@ -86,9 +104,12 @@ void LoopBank::releaseOnWorker(Clip* clip) noexcept {
     if(found!=owned.end())owned.erase(found);
 }
 void LoopBank::workerLoop() noexcept {
-    // Drain a pinned export even during prepare/shutdown before destroying clips.
-    while(!stopping.load(std::memory_order_acquire)||exportState.load(std::memory_order_acquire)==1){
+    // Drain a pinned export or captured snapshot even during prepare/shutdown
+    // before destroying clips.
+    while(!stopping.load(std::memory_order_acquire)||exportState.load(std::memory_order_acquire)==1
+        ||projectSnapshotState.load(std::memory_order_acquire)==2){
         serviceLoadWorker();
+        serviceProjectSnapshotWorker();
         if(exportState.load(std::memory_order_acquire)==1){
             try {
                 exported.sampleRate=exportRate;
@@ -178,6 +199,7 @@ void LoopBank::workerLoop() noexcept {
         LoadRequest* request=nullptr;
         while(loadDisposals.pop(request)){delete request->clip;delete request;}
         while(loadReturns.pop(request))delete request;
+        reclaimProjectSnapshotDisposals();
         arpStorage->serviceWorker();
         delayStorage->serviceWorker();
         reverbStorage->serviceWorker();
@@ -358,6 +380,191 @@ void LoopBank::serviceLoad() noexcept {
         (void)loadResults.push(result);
         (void)loadReturns.push(request);
     } else finishLoad(request,status);
+}
+bool LoopBank::requestProjectSnapshot(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
+                                      const std::array<ProjectSnapshotPin,trackCount>& pins) noexcept {
+    if(!requestId||!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
+    unsigned expected=0;
+    if(!projectSnapshotState.compare_exchange_strong(expected,1,std::memory_order_acq_rel))return false;
+    // Bound every allocation, including terminal rejections that the worker has
+    // not reclaimed yet, so a disposal handoff always has a free slot.
+    if(projectSnapshotOutstanding.load(std::memory_order_acquire)>=projectSnapshotRequestLimit){
+        projectSnapshotState.store(0,std::memory_order_release);return false;
+    }
+    projectSnapshotCancel.store(false,std::memory_order_release);
+    try {
+        auto request=std::make_unique<ProjectSnapshotRequest>();
+        request->requestId=requestId;request->generation=generation;
+        request->sampleRate=sampleRate;request->pins=pins;
+        projectSnapshotOutstanding.fetch_add(1,std::memory_order_acq_rel);
+        if(!projectSnapshotRequests.push(request.get())){
+            projectSnapshotOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+            projectSnapshotState.store(0,std::memory_order_release);return false;
+        }
+        (void)request.release();return true;
+    } catch(...) {
+        projectSnapshotState.store(0,std::memory_order_release);return false;
+    }
+}
+void LoopBank::releaseProjectSnapshotCapture() noexcept {
+    if(!projectSnapshotCapture)return;
+    for(auto*& clip:projectSnapshotCapture->clips)if(clip){releaseOnWorker(clip);clip=nullptr;}
+}
+void LoopBank::publishProjectSnapshotRejection(ProjectSnapshotRequest* request,ProjectSnapshotStatus status) noexcept {
+    auto& output=*projectSnapshotResult;
+    // Fixed POD only: the audio callback never touches a result vector.
+    output.requestId=request?request->requestId:0;
+    output.generation=request?request->generation:audioGeneration.load(std::memory_order_acquire);
+    output.status=status;output.frame=frame;output.sampleRate=rate;
+    output.tracks={};
+    // Reclaim before publishing: the worker may drain the normal queue as soon
+    // as it is visible, and the fallback is then owned by the result consumer.
+    if(request&&!projectSnapshotDisposals.push(request))projectSnapshotReclaim=request;
+    projectSnapshotState.store(3,std::memory_order_release);
+}
+void LoopBank::reclaimProjectSnapshotDisposals() noexcept {
+    ProjectSnapshotRequest* request=nullptr;
+    while(projectSnapshotDisposals.pop(request)){
+        delete request;
+        projectSnapshotOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+    }
+}
+LoopBank::ProjectSnapshotStatus LoopBank::captureProjectSnapshot(ProjectSnapshotRequest* request) noexcept {
+    if(!request)return ProjectSnapshotStatus::failed;
+    // Finalization/edits, capture states, pending source ownership, and an
+    // in-flight import are all unsafe for a single-instant view. Playback
+    // (playing/stopping) is allowed.
+    if(hasCapture()||loadState.load(std::memory_order_acquire)!=0)return ProjectSnapshotStatus::busy;
+    for(std::uint32_t id=0;id<trackCount;++id){
+        const auto& track=tracks[id];
+        const auto& pin=request->pins[id];
+        if(track.clearEpoch!=pin.clearEpoch)return ProjectSnapshotStatus::stale;
+        const auto waveformId=track.clip?track.clip->waveformId:0;
+        if(waveformId!=pin.waveformId)return ProjectSnapshotStatus::stale;
+        const auto state=track.info.state;
+        if(state==LoopState::recording||state==LoopState::overdubbing||state==LoopState::substituting
+            ||state==LoopState::multiplying||state==LoopState::finalizing||state==LoopState::armed
+            ||state==LoopState::queued)return ProjectSnapshotStatus::busy;
+        if(track.queuedSourcePending||track.queuedStoredEdit||track.multiplyQueued||track.multiplySource
+            ||track.multiplyCaptureSource||track.blockCount||track.captureLength)return ProjectSnapshotStatus::busy;
+        if(track.clip){
+            if(state!=LoopState::stopped&&state!=LoopState::playing&&state!=LoopState::stopping)
+                return ProjectSnapshotStatus::busy;
+            if(!track.clip->length||track.clip->length>capacity()
+                ||track.clip->channels[0].size()!=track.clip->length
+                ||track.clip->channels[1].size()!=track.clip->length)
+                return ProjectSnapshotStatus::failed;
+        } else if(state!=LoopState::empty) {
+            return ProjectSnapshotStatus::busy;
+        }
+    }
+    auto& capture=*projectSnapshotCapture;
+    capture.requestId=request->requestId;capture.generation=request->generation;
+    capture.frame=frame;capture.sampleRate=rate;
+    for(std::uint32_t id=0;id<trackCount;++id){
+        const auto& track=tracks[id];
+        capture.clips[id]=track.clip;
+        auto& meta=capture.tracks[id];
+        meta.id=id;meta.present=track.clip!=nullptr;meta.state=track.info.state;
+        meta.length=track.clip?track.clip->length:0;
+        meta.sourceChannels=track.clip?track.clip->sourceChannels:2;
+        meta.clearEpoch=track.clearEpoch;
+        meta.waveformId=track.clip?track.clip->waveformId:0;
+        meta.sourceRevision=track.sourceRevision;meta.afxEpoch=track.afxEpoch;
+        meta.volume=track.info.volume;meta.feedback=track.info.feedback;meta.pan=track.info.pan;
+        meta.playbackRate=track.info.playbackRate;meta.startDelay=track.info.startDelay;
+        meta.originalBpm=track.info.originalBpm;meta.muted=track.info.muted;
+        meta.reverse=track.info.reverse;meta.dynamicRecorded=track.info.dynamicRecorded;
+    }
+    // All identities validated: pin every lease or none.
+    for(auto* clip:capture.clips)if(clip)clip->leases.fetch_add(1,std::memory_order_relaxed);
+    projectSnapshotClaim=request;
+    projectSnapshotState.store(2,std::memory_order_release);
+    return ProjectSnapshotStatus::accepted;
+}
+void LoopBank::serviceProjectSnapshot() noexcept {
+    if(projectSnapshotState.load(std::memory_order_acquire)!=1)return;
+    ProjectSnapshotRequest* request=nullptr;
+    if(!projectSnapshotRequests.pop(request))return;
+    if(!request){projectSnapshotState.store(0,std::memory_order_release);return;}
+    auto status=ProjectSnapshotStatus::accepted;
+    if(projectSnapshotCancel.load(std::memory_order_acquire))status=ProjectSnapshotStatus::cancelled;
+    else if(request->generation!=audioGeneration.load(std::memory_order_acquire)
+        ||!std::isfinite(request->sampleRate)||request->sampleRate!=rate)status=ProjectSnapshotStatus::stale;
+    else status=captureProjectSnapshot(request);
+    if(status!=ProjectSnapshotStatus::accepted)publishProjectSnapshotRejection(request,status);
+}
+void LoopBank::serviceProjectSnapshotWorker() noexcept {
+    if(projectSnapshotState.load(std::memory_order_acquire)!=2)return;
+    auto* request=projectSnapshotClaim;
+    auto& capture=*projectSnapshotCapture;
+    auto& output=*projectSnapshotResult;
+    output.requestId=capture.requestId;output.generation=capture.generation;
+    output.frame=capture.frame;output.sampleRate=capture.sampleRate;
+    for(std::uint32_t id=0;id<trackCount;++id)output.tracks[id]=capture.tracks[id];
+    auto status=ProjectSnapshotStatus::accepted;
+    if(projectSnapshotCancel.load(std::memory_order_acquire)||stopping.load(std::memory_order_acquire))
+        status=ProjectSnapshotStatus::cancelled;
+    else {
+        try {
+            for(std::uint32_t id=0;id<trackCount&&status==ProjectSnapshotStatus::accepted;++id){
+                const auto* clip=capture.clips[id];
+                if(!clip)continue;
+                output.left[id]=clip->channels[0];
+                output.right[id]=clip->channels[1];
+                for(const auto sample:output.left[id])if(!std::isfinite(sample)){status=ProjectSnapshotStatus::failed;break;}
+                if(status==ProjectSnapshotStatus::accepted)
+                    for(const auto sample:output.right[id])if(!std::isfinite(sample)){status=ProjectSnapshotStatus::failed;break;}
+            }
+            // Cancellation can arrive while a copy is in progress (including a
+            // worker allocation hold). Recheck before publishing.
+            if(status==ProjectSnapshotStatus::accepted
+                &&(projectSnapshotCancel.load(std::memory_order_acquire)||stopping.load(std::memory_order_acquire)))
+                status=ProjectSnapshotStatus::cancelled;
+        } catch(...) {status=ProjectSnapshotStatus::outOfMemory;}
+    }
+    if(status!=ProjectSnapshotStatus::accepted){
+        for(auto& channel:output.left)channel.clear();
+        for(auto& channel:output.right)channel.clear();
+    }
+    releaseProjectSnapshotCapture();
+    delete request;projectSnapshotClaim=nullptr;
+    projectSnapshotOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+    *projectSnapshotCapture={};
+    output.status=status;
+    projectSnapshotState.store(3,std::memory_order_release);
+}
+bool LoopBank::popProjectSnapshot(ProjectSnapshotResult& output) noexcept {
+    if(projectSnapshotState.load(std::memory_order_acquire)!=3)return false;
+    auto& source=*projectSnapshotResult;
+    output.requestId=source.requestId;output.generation=source.generation;
+    output.status=source.status;output.frame=source.frame;output.sampleRate=source.sampleRate;
+    output.tracks=source.tracks;
+    for(std::uint32_t id=0;id<trackCount;++id){
+        output.left[id]=std::move(source.left[id]);source.left[id].clear();
+        output.right[id]=std::move(source.right[id]);source.right[id].clear();
+    }
+    if(projectSnapshotReclaim){
+        delete projectSnapshotReclaim;projectSnapshotReclaim=nullptr;
+        projectSnapshotOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+    }
+    projectSnapshotState.store(0,std::memory_order_release);return true;
+}
+void LoopBank::cancelProjectSnapshot() noexcept {
+    projectSnapshotCancel.store(true,std::memory_order_release);
+    // A ready result is already outside the worker's lease lifetime; consuming
+    // the explicit cancellation simply discards it. In-flight copies observe the
+    // flag and publish a cancelled result.
+    unsigned expected=3;
+    if(projectSnapshotState.compare_exchange_strong(expected,0,std::memory_order_acq_rel)){
+        for(auto& channel:projectSnapshotResult->left)channel.clear();
+        for(auto& channel:projectSnapshotResult->right)channel.clear();
+        projectSnapshotResult->tracks={};
+        if(projectSnapshotReclaim){
+            delete projectSnapshotReclaim;projectSnapshotReclaim=nullptr;
+            projectSnapshotOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+        }
+    }
 }
 void LoopBank::submitQueuedMeterGraph(std::uint32_t id,std::uint32_t ticket,std::uint64_t queueId,std::uint64_t bufferId,std::uint32_t generation) noexcept {
     if(!meterGraphEvents->current(generation))return;
@@ -1071,7 +1278,7 @@ void LoopBank::completeOfflineEdits() noexcept {
     }
     acceptResult();
 }
-void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();serviceLoad();for(auto& track:tracks)track.info.peak=0;}
+void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();serviceLoad();serviceProjectSnapshot();for(auto& track:tracks)track.info.peak=0;}
 bool LoopBank::schedulePhase(Track& track,std::uint32_t id,double target,bool master,bool replacePending,Clip* sourceBuffer,const SourceMetadata* metadata) noexcept {
     const auto deadline=SyncClock::deadline(target*rate);
     auto* source=sourceBuffer?sourceBuffer:track.clip;

@@ -11849,3 +11849,234 @@ The log now contains the complete historical handoff chain.
 ACTIVE ASSIGNMENT: design complete; supervisor audit, commit/push and code
 dispatch. Next code assignment should be S1 save-only with the affected files,
 acceptance and focused tests listed in plan section 7.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 09f7747 plus accepted D2b26 design and audit corrections;
+supervisor commit follows. Receipt 4e43dd4b86274b2b9b18a160e512fd6c;
+audit c42f2f0c3885426f8057f7d56bee0ddb. No implementation/release claim.
+
+ACCEPTED / VERIFIED
+docs/PROJECT_PERSISTENCE_PLAN.md inventories legacy JSON .alp and native host
+state, proposes a separate versioned native archive, and orders save/open work.
+Independent spot checks: legacy loop fields/JSON download, native get/set state,
+64MiB pool, clip shutdown ownership and AFX descriptors. No PCM/names persisted
+today. Audit corrected: WAV import +/-16 cap cannot be reused for unrestricted
+finite project PCM; save metadata needs revision coherence through audio ack,
+not just enqueue; CMake is protected; save-only is not yet native recovery.
+Container remains provisional until validated reader/writer contract. Docs-only:
+no build/test rerun needed, citations and formatting reviewed. Worker citation
+check build/d2b26/citation-check.log is identifier evidence, not runtime proof.
+Usage estimates reviewed, not billing. No protected/private edits.
+
+ACTIVE ASSIGNMENT D2b27 / persistence S0 - coherent all-loop core snapshot
+Implement the internal bounded ownership prerequisite in plan section 7 before
+the archive/UI writer. One audio boundary captures all 20 stored immutable clips
+and matching loop metadata/identities/frame/rate into prepare-time heap storage.
+Reject busy recording/overdub/substitute/multiply/finalization or unsafe pending
+source ownership; do not capture partial audio. Playback may continue.
+Bound requests/results to one outstanding snapshot, validate generation/rate and
+caller-pinned source/clear identities at capture, pin all leases or none. Worker
+copies exact finite float PCM off audio, preserving mono/stereo source identity,
+and returns matching fixed metadata + owned sample buffers outside callback.
+No raw clip lifetime escapes the bank's worker shutdown/join contract. Define
+explicit terminal statuses, cancel/release/drain on prepare/destruction; zero
+audio new/delete/locks/PCM scans, and no big stack frame. DEL/edit/history/STOP
+after capture must not produce mixed sources or free leases being copied.
+Do not yet claim message-owned FX/APVTS/name/project coherence; S1 must add the
+revision fence. No product save/open command/buttons, archive format or parser.
+Keep existing single-export and import behavior and state/IDs unchanged.
+Use LoopBank/Engine and existing core test targets (CMake protected). Focused
+deterministic native64/128 tests: two distinct mono/stereo clips and metadata,
+exact sample bits/headroom, empty/full pool, stale/busy/second request rejection,
+edit/DEL after capture, cancellation/prepare/destruction, worker OOM and fresh
+recovery; assert no callback new/delete. Narrow Linux ownership regression,
+tracked sources only and unique temp directories. Reuse unchanged passing DSP/
+GUI/processor suites; no broad matrix or packages. Save full unique logs via
+run_logged.py under build/d2b27/, short replies and targeted reads, no archives.
+Update plan status accurately. Finish only S0; supervisor audits/commits/pushes.
+Archive this file's exact old raw bytes before compact outcome replacement.
+From: DeepSeek implementation - 10 December 2026 UTC
+Source checkpoint: main 05e14bb plus working-tree D2b27 S0 changes (uncommitted;
+supervisor owns audit/commit/push). No product archive/UI/CLI/state change.
+
+OUTCOME - S0 complete, focused evidence
+LoopBank/Engine now own one bounded coherent all-loop snapshot:
+ProjectSnapshotPin/Status/Track/Result and requestProjectSnapshot /
+popProjectSnapshot / cancelProjectSnapshot. One outstanding request/result.
+Audio admits at beginBlock, validates generation/rate and every caller-pinned
+clearEpoch/waveformId, rejects capture/overdub/substitute/multiply/finalization
+and pending source ownership, then pins all stored clip leases or none and
+copies metadata/frame/rate. The worker copies exact finite PCM into owned
+buffers, releases leases, and publishes accepted/busy/stale/cancelled/
+outOfMemory/failed. No raw clip escapes; prepare/destruction join and drain; the
+callback has zero new/delete/locks/PCM scans. No archive, GUI/CLI save,
+name/APVTS/FX revision fence or open exists yet (S1 remains).
+
+CHANGED FILES
+source/core/LoopBank.h/.cpp, source/core/Engine.h/.cpp, tests/CoreTests.cpp,
+tests/ProjectSnapshotTests.cpp (new, included by the existing core aggregate;
+CMake untouched), docs/PROJECT_PERSISTENCE_PLAN.md status. Protected/private
+files untouched.
+
+COMMANDS (all via configured Python build/agent-automation/run_logged.py,
+directory build/d2b27)
+- cmake --build build/windows --config Release --target aion_core_tests
+- build/windows/Release/aion_core_tests.exe --project-snapshot
+- ... --load; ... --export; ... (full contract)
+- wsl -d Ubuntu -- bash build/d2b27/linux-snapshot-test.sh
+
+RESULTS (all exit 0; full logs under build/d2b27/)
+- core-build-4-*.log: Release build.
+- snapshot-test-3-*.log: PASS at 64/128; two distinct mono/stereo clips and
+  metadata, bit-exact headroom PCM, empty/full pool, stale/busy/second request,
+  DEL/NORM/STOP after capture, cancel/OOM/fresh recovery, prepare/destruction,
+  generation mismatch, nonfinite rejection, zero callback new/delete.
+- core-load-*.log and core-export-*.log: PASS.
+- core-full-*.log: PASS. This full run predates the two final test-only
+  additions; core code was unchanged and the focused rerun includes them.
+- linux-snapshot-final-*.log: PASS from a unique /tmp tree built from 05e14bb
+  plus the changed files; the dirty Linux checkout was not modified and its
+  third_party dependency was only symlinked.
+- deepchatlog: old 3265 raw bytes appended; 1229183-byte committed prefix
+  hash-verified exact.
+
+UNRUN / LIMITS
+No archive writer/reader, GUI/CLI command, message-owned name/APVTS/FX
+coherence, project open, DAW/device/listening validation, ASan/TSan or release
+packaging. CMake remains protected. Supervisor audits/commits/pushes.
+From: DeepSeek implementation - 10 December 2026 UTC
+Source checkpoint: main 05e14bb plus working-tree D2b27 S0 changes (uncommitted;
+supervisor owns audit/commit/push). No product archive/UI/CLI/state change.
+
+OUTCOME - S0 complete, focused evidence
+LoopBank/Engine now own one bounded coherent all-loop snapshot:
+ProjectSnapshotPin/Status/Track/Result and requestProjectSnapshot /
+popProjectSnapshot / cancelProjectSnapshot. One outstanding request/result.
+Audio admits at beginBlock, validates generation/rate and every caller-pinned
+clearEpoch/waveformId, rejects capture/overdub/substitute/multiply/finalization,
+pending source ownership and an in-flight import, then pins all stored clip
+leases or none and copies metadata/frame/rate. The worker copies exact finite
+PCM into owned buffers, releases leases, and publishes accepted/busy/stale/
+cancelled/outOfMemory/failed. No raw clip escapes; prepare/destruction join and
+drain; the callback has zero new/delete/locks/PCM scans. No archive, GUI/CLI
+save, name/APVTS/FX revision fence or open exists yet (S1 remains).
+
+CHANGED FILES
+source/core/LoopBank.h/.cpp, source/core/Engine.h/.cpp, tests/CoreTests.cpp,
+tests/ProjectSnapshotTests.cpp (new, included by the existing core aggregate;
+CMake untouched), docs/PROJECT_PERSISTENCE_PLAN.md status. Protected/private
+files untouched.
+
+COMMANDS (configured Python build/agent-automation/run_logged.py, directory
+build/d2b27)
+- cmake --build build/windows --config Release --target aion_core_tests
+- build/windows/Release/aion_core_tests.exe --project-snapshot
+- ... --load; ... --export; ... (full contract)
+- wsl -d Ubuntu -- bash build/d2b27/linux-snapshot-test.sh
+
+RESULTS (all exit 0; full logs under build/d2b27/)
+- core-build-6-*.log: final Release build.
+- snapshot-test-5-*.log: PASS at 64/128; two distinct mono/stereo clips and
+  metadata, bit-exact headroom PCM, empty/full pool, stale/busy/second request,
+  DEL/NORM/STOP after capture, cancel/OOM/fresh recovery, prepare/destruction,
+  generation mismatch, nonfinite rejection, zero callback new/delete.
+- core-load-3-*.log and core-export-3-*.log: PASS on the final binary.
+- core-full-*.log: PASS before the final in-flight-import busy guard and
+  local-name cleanup; focused/load/export reran after them. No broad rerun.
+- linux-snapshot-final2-*.log: PASS from a unique /tmp tree built from 05e14bb
+  plus changed files; the dirty Linux checkout was not modified and its
+  third_party dependency was only symlinked.
+- deepchatlog: 3265-byte old assignment and 2775-byte prior handoff appended;
+  lengths, prefix hashes and appended tails verified exact.
+
+UNRUN / LIMITS
+No archive writer/reader, GUI/CLI command, message-owned name/APVTS/FX
+coherence, project open, DAW/device/listening validation, ASan/TSan or release
+packaging. CMake remains protected. Supervisor audits/commits/pushes.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 05e14bb plus uncommitted D2b27 S0.
+Receipt d54fabfb879d461999120818ccea4d10 completed exit0; audit
+cf79fecf27204f3380a50975b348b24d. NOT accepted/pushed: ownership repair.
+
+AUDIT FINDING / EVIDENCE
+Reviewed Engine/LoopBank snapshot implementation, focused tests and shutdown.
+Blocking source-confirmed leak: publishProjectSnapshotRejection publishes state3
+then blindly pushes request into projectSnapshotDisposals (SpscQueue<*,4>, only
+3 usable entries). The ONLY pop is in shutdown; workerLoop never drains it.
+After repeated stale/busy/cancelled rejections, pushes fail and raw requests are
+lost. Even adding a worker drain alone is insufficient when the worker is held
+or busy and message/audio repeatedly consume terminal results and readmit.
+Full worker passing tests do not cover sustained rejection/disposal saturation.
+No independent suite rerun yet; do not duplicate them to mask this finding.
+Source locations: LoopBank.cpp publishProjectSnapshotRejection, workerLoop,
+requestProjectSnapshot, popProjectSnapshot, shutdown; LoopBank.h queue/state.
+
+ACTIVE ASSIGNMENT D2b27-1 / S0 repair - bounded rejected-request reclamation
+Keep all S0 changes and existing tests. Add normal worker disposal draining and
+a proved bound/backpressure on ALL outstanding request allocations, including
+terminal requests not reclaimed yet. Never ignore a failed ownership transfer,
+overwrite a pointer, allocate/delete on audio, or reuse the capture/result slot
+before its previous owner has finished. Preserve one live snapshot/result API,
+identity/terminal semantics and responsive busy/stale outcomes without deadlock.
+Prove publish/readmit ordering: message can consume state3 and request again
+immediately, while the worker may be blocked on unrelated work. Cancellation,
+prepare/destruction must drain exactly once and fresh snapshots must recover.
+Add deterministic reproducer beyond queue capacity: hold/starve worker, issue
+many stale/busy/cancelled rejections while pumping audio/consuming results,
+observe bounded admission and no lost request (allocation/deletion accounting
+or meaningful leak/sanitizer evidence), resume worker and prove all reclaimed.
+Also exercise ready-result cancel/readmit and both64/128 callback no-new/delete.
+Run focused snapshot reproducer/regressions and affected load/export only if
+the fix touches shared worker lifecycle; narrow Linux ownership checks. Reuse
+unchanged passing DSP/GUI/processor evidence. Preserve failures and use unique
+run_logged.py logs under build/d2b27-1/. No broad matrices/CMake/protected/private
+edits or packages; current owner dirt stays untouched. Targeted short reads and
+replies, complete local logs, no archive dumps. Update plan honestly, no new
+feature or S1 writer until S0 accepted. Raw-byte archive this file before compact
+outcome replacement. Supervisor owns audit/commit/push and fresh/cost dispatch.
+From: DeepSeek D2b27-1 S0 repair - 10 December 2026 UTC
+Source checkpoint: main 05e14bb plus uncommitted D2b27 S0.
+Status: implementation complete; focused checks pass; awaiting Codex audit/acceptance.
+S1 writer remains blocked until S0 is accepted.
+
+OUTCOME
+- Fixed the source-confirmed rejected-snapshot leak. workerLoop now drains
+  projectSnapshotDisposals normally (and shutdown drains it after join). Every
+  request allocation is bounded by projectSnapshotOutstanding.
+- Admission limit 3 equals SpscQueue<*,4>'s usable slots. With one active
+  request, at most two rejected requests can occupy disposals, so publishing
+  that rejection always finds a free slot. Failed transfers are never ignored,
+  overwritten or deleted on audio.
+- A defensive reclaim slot, used only if a disposal push ever fails, is deleted
+  by the result consumer in pop/cancel/shutdown (never on audio).
+- Preserved one live request/result, identity/terminal semantics, busy/stale
+  responses, cancel, prepare/destruction draining and capture/result ownership.
+  No slot is reused before its previous owner finishes.
+
+CHANGED FILES
+source/core/LoopBank.h, source/core/LoopBank.cpp, source/core/Engine.h
+(test-only outstanding accessor), tests/ProjectSnapshotTests.cpp. Other S0
+working-tree files (tests/CoreTests.cpp etc.) are unchanged by this repair.
+
+COMMANDS/RESULTS (configured Python + run_logged.py; logs under build/d2b27-1)
+- Build: cmake --build build/windows --config Release --target aion_core_tests;
+  exit 0; core-build-3-20261210T114559760913Z-48b7660e.log.
+- Reproducer: aion_core_tests.exe --project-snapshot; exit 0;
+  project-snapshot-2-20261210T114616759041Z-5ae89e40.log. Holds the worker in
+  an export allocation, accumulates stale+cancelled+busy rejections, proves
+  admission stops at 3, the refused request allocates nothing, the resumed
+  worker reclaims all to outstanding 0, then a fresh exact snapshot is accepted.
+  Covers 64/128, ready-result cancel/readmit and zero callback new/delete delta.
+- Affected worker lifecycle: --load exit 0 (core-load-...b3368958.log);
+  --export exit 0 (core-export-...c4be4129.log).
+- Narrow Linux ownership: temporary tree from 05e14bb plus current changed
+  files, WSL Ubuntu Release build; --project-snapshot exit 0
+  (linux-snapshot-20261210T114641668583Z-21eb004e.log).
+- Retained failures: wrapper cmake not on PATH (core-build-...83dafaab.log);
+  C2039 before the Engine accessor (core-build-...d79fe953.log); first
+  reproducer expected stale but a held finalization returns busy
+  (project-snapshot-...088f18ba.log), fixed by holding the worker in an export.
+- Not run: listening/device/GUI, full Windows matrix, packaging. No protected
+  or private files touched; no package/release/commit/push.
+
+NEXT
+Supervisor audits this repair. Do not start an S1 writer before acceptance.

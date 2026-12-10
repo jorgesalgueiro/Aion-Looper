@@ -40,6 +40,8 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     double rate = sampleRate;
     if (!std::isfinite(rate) || rate < 8000.0 || rate > 384000.0) rate = 48000.0;
     epoch.fetch_add(1, std::memory_order_acq_rel);
+    loops.cancelProjectSnapshot();
+    loops.setAudioGeneration(generation());
     for(auto& fence:reverbPresetFences)fence.store(0,std::memory_order_release);
     audioReset = preparedRate != 0 && preparedRate != rate;
     if (preparedRate != rate || loops.capacity() != std::clamp(poolFrames / LoopBank::blockFrames, 1u, LoopBank::maxBlocks) * LoopBank::blockFrames)
@@ -420,6 +422,11 @@ bool Engine::enqueueExport(ExportRequest request) noexcept {
     if(!exportRequests.push(request))return false;
     outstandingExport=request;
     exportOutstanding=true;return true;
+}
+bool Engine::requestProjectSnapshot(std::uint32_t requestId,
+                                    const std::array<LoopBank::ProjectSnapshotPin,LoopBank::trackCount>& pins) noexcept {
+    if(!generation()||preparedRate<=0)return false;
+    return loops.requestProjectSnapshot(requestId,generation(),preparedRate,pins);
 }
 bool Engine::popExport(WavExport& output) noexcept {
     if(!exportOutstanding||!loops.popExport(output))return false;

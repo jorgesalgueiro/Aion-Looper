@@ -351,6 +351,15 @@ public:
     }
     std::uint64_t loadCancellation() const noexcept {return loops.loadCancellationValue();}
     bool popLoadResult(LoopBank::LoadResult& result) noexcept {return loops.popLoadResult(result);}
+    // D2b27 persistence S0: the message owner pins the current generation/rate
+    // and supplies caller-captured clear/waveform identities. Audio captures the
+    // coherent all-loop snapshot and the worker returns owned PCM; no archive is
+    // written here. One outstanding request/result.
+    bool requestProjectSnapshot(std::uint32_t requestId,
+                                const std::array<LoopBank::ProjectSnapshotPin,LoopBank::trackCount>& pins) noexcept;
+    bool popProjectSnapshot(LoopBank::ProjectSnapshotResult& result) noexcept {return loops.popProjectSnapshot(result);}
+    void cancelProjectSnapshot() noexcept {loops.cancelProjectSnapshot();}
+    unsigned projectSnapshotOutstandingForTest() const noexcept {return loops.projectSnapshotOutstandingForTest();}
     double sampleRate() const noexcept {return preparedRate;}
     std::uint32_t loadCapacityFrames() const noexcept {return loops.capacity();}
     void failNextLoadRegistrationForTest() noexcept {loops.failNextLoadRegistrationForTest();}

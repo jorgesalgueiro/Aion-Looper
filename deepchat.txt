@@ -1,45 +1,50 @@
 From: Codex audit - 10 December 2026 UTC
-Source checkpoint: main 09f7747 plus accepted D2b26 design and audit corrections;
-supervisor commit follows. Receipt 4e43dd4b86274b2b9b18a160e512fd6c;
-audit c42f2f0c3885426f8057f7d56bee0ddb. No implementation/release claim.
+Source checkpoint: main 05e14bb plus accepted D2b27/S0 and D2b27-1 repair;
+supervisor commit follows. Receipt 15fd517e0dbb4c7cb66e978de8ba6aeb;
+audit af74e892aa4c4e0b9d987fbbd1a9aade. No archive/save/open product claim yet.
 
 ACCEPTED / VERIFIED
-docs/PROJECT_PERSISTENCE_PLAN.md inventories legacy JSON .alp and native host
-state, proposes a separate versioned native archive, and orders save/open work.
-Independent spot checks: legacy loop fields/JSON download, native get/set state,
-64MiB pool, clip shutdown ownership and AFX descriptors. No PCM/names persisted
-today. Audit corrected: WAV import +/-16 cap cannot be reused for unrestricted
-finite project PCM; save metadata needs revision coherence through audio ack,
-not just enqueue; CMake is protected; save-only is not yet native recovery.
-Container remains provisional until validated reader/writer contract. Docs-only:
-no build/test rerun needed, citations and formatting reviewed. Worker citation
-check build/d2b26/citation-check.log is identifier evidence, not runtime proof.
-Usage estimates reviewed, not billing. No protected/private edits.
+All-loop snapshot captures fixed metadata and immutable source leases at one
+audio boundary; worker copies exact PCM, no raw clip escapes. Request/rejection
+allocations bounded to three; normal worker drain, pre-publication ownership
+transfer and message-owned defensive reclaim close the leak found in prior audit.
+Independent --project-snapshot PASS: audit folder/snapshot-...f7812dea.log,
+including64/128, rejection saturation/reclamation/fresh recovery, ready cancel,
+edits after capture, OOM/prepare/destruction and no callback new/delete.
+Reviewed final worker build/d2b27-1/ Linux snapshot + load/export PASS; reused
+unchanged broader evidence. Failed build/reproducer attempts retained. Usage
+summary estimates reviewed, not billing. No listening/device/GUI/archive checks.
 
-ACTIVE ASSIGNMENT D2b27 / persistence S0 - coherent all-loop core snapshot
-Implement the internal bounded ownership prerequisite in plan section 7 before
-the archive/UI writer. One audio boundary captures all 20 stored immutable clips
-and matching loop metadata/identities/frame/rate into prepare-time heap storage.
-Reject busy recording/overdub/substitute/multiply/finalization or unsafe pending
-source ownership; do not capture partial audio. Playback may continue.
-Bound requests/results to one outstanding snapshot, validate generation/rate and
-caller-pinned source/clear identities at capture, pin all leases or none. Worker
-copies exact finite float PCM off audio, preserving mono/stereo source identity,
-and returns matching fixed metadata + owned sample buffers outside callback.
-No raw clip lifetime escapes the bank's worker shutdown/join contract. Define
-explicit terminal statuses, cancel/release/drain on prepare/destruction; zero
-audio new/delete/locks/PCM scans, and no big stack frame. DEL/edit/history/STOP
-after capture must not produce mixed sources or free leases being copied.
-Do not yet claim message-owned FX/APVTS/name/project coherence; S1 must add the
-revision fence. No product save/open command/buttons, archive format or parser.
-Keep existing single-export and import behavior and state/IDs unchanged.
-Use LoopBank/Engine and existing core test targets (CMake protected). Focused
-deterministic native64/128 tests: two distinct mono/stereo clips and metadata,
-exact sample bits/headroom, empty/full pool, stale/busy/second request rejection,
-edit/DEL after capture, cancellation/prepare/destruction, worker OOM and fresh
-recovery; assert no callback new/delete. Narrow Linux ownership regression,
-tracked sources only and unique temp directories. Reuse unchanged passing DSP/
-GUI/processor suites; no broad matrix or packages. Save full unique logs via
-run_logged.py under build/d2b27/, short replies and targeted reads, no archives.
-Update plan status accurately. Finish only S0; supervisor audits/commits/pushes.
-Archive this file's exact old raw bytes before compact outcome replacement.
+ACTIVE ASSIGNMENT D2b28 / persistence S1 - native project save-only archive
+Implement plan docs/PROJECT_PERSISTENCE_PLAN.md section7 using accepted S0.
+One bounded async save/cancel/status request shared by GUI #btnSaveProj and CLI
+project save --path PATH [--overwrite]. Keep project open visibly unavailable.
+Write a versioned .aionp ZIP with bounded manifest, exact native state block and
+float32 WAVs preserving stored channel identity/bits/headroom (not WAV import's
++/-16 cap). Exactly20 ordered track records; project/loop Unicode names, loop
+controls, FX/AFX/MIDI/global state must describe one coherent snapshot.
+Critical: prove message-owned names/accepted caches and audio metadata match.
+Use acknowledged owner revisions/fences; reject/retry stale or pending changes.
+Two equal serializations alone do not prove audio adoption. Include MIDI control
+changes, FX/full-preset/restore work, renames and reconfigure races; never silently
+save a hybrid. Reject capture/finalization or unprovable pending state clearly.
+Playback may continue. No audio allocation/locks/PCM scans or file I/O; no large
+stack frames. One worker-owned bounded save, explicit identity/terminal status,
+stale chooser token isolation and safe prepare/destruction drain. After snapshot
+acceptance ordinary later edits do not mutate saved bytes.
+Use sibling temp/write/flush/replace; explicit overwrite refusal/authorization,
+OOM/encode/disk/rename/cancel preserves existing target exactly and removes temp.
+No new deps, protected CMake/private edits, ID/schema-host-state changes, release
+or project open/legacy import implementation. New project format is separate
+from .alp. Existing WAV import/export remains unchanged. Use existing build TUs/
+targets; no protected migration doc edits. Update plan/CLI/manual status honestly:
+archive is inspectable, native recovery waits for open; no misleading save claim.
+Independent fixture inspection: two mono/stereo clips, Unicode names, distinct
+controls/FX/AFX/MIDI/global state, hashes/header/frame/rate/exact PCM, state parser
+round-trip, coherent race rejection, failure injection/retry and no callback heap
+at64/128. Actual CLI plus one trusted GUI64 SAVE with injected destination; OS
+dialog coverage reported separately. Focused Linux writer/archive check only;
+reuse unchanged suites, no broad matrices. Unique full logs run_logged.py under
+build/d2b28/, concise replies/targeted reads, no archive dumps. Finish only S1;
+preserve failures and raw-byte archive this handoff before compact replacement.
+Supervisor audits/commits/pushes. No new worker session reuse.

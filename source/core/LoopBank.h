@@ -271,6 +271,49 @@ public:
         LoadStatus status=LoadStatus::failed;
     };
     bool popLoadResult(LoadResult&) noexcept;
+    // D2b27 persistence S0: one coherent snapshot of every stored loop clip and
+    // its audio-owned metadata. A caller pins its expected generation, sample
+    // rate, and per-track clear/waveform identities. A single audio boundary
+    // validates every identity, rejects any capture/finalization/pending source
+    // ownership, then pins every stored clip lease before copying fixed metadata.
+    // The worker copies exact PCM into owned buffers outside the callback and
+    // releases the leases; no raw clip pointer is published. At most one request
+    // and result is outstanding; admission is refused while three unreclaimed
+    // rejections are still owned, so recovery cannot drop a request or overflow
+    // the worker disposal queue. Prepare/destruction cancel/release everything.
+    struct ProjectSnapshotPin {
+        std::uint64_t clearEpoch=0;
+        std::uint64_t waveformId=0; // Zero for an empty track.
+    };
+    enum class ProjectSnapshotStatus : std::uint8_t {
+        accepted,busy,stale,cancelled,outOfMemory,failed
+    };
+    struct ProjectSnapshotTrack {
+        std::uint32_t id=0,length=0;
+        std::uint8_t sourceChannels=2;
+        LoopState state=LoopState::empty; // Diagnostic only; never a saved transport state.
+        std::uint64_t clearEpoch=0,waveformId=0,sourceRevision=0,afxEpoch=0;
+        float volume=1,feedback=0.8f,pan=5,playbackRate=1;
+        double startDelay=0,originalBpm=0;
+        bool present=false,muted=false,reverse=false,dynamicRecorded=false;
+    };
+    struct ProjectSnapshotResult {
+        std::uint32_t requestId=0,generation=0;
+        ProjectSnapshotStatus status=ProjectSnapshotStatus::failed;
+        std::uint64_t frame=0;
+        double sampleRate=0;
+        std::array<ProjectSnapshotTrack,trackCount> tracks{};
+        std::array<std::vector<float>,trackCount> left,right;
+    };
+    bool requestProjectSnapshot(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
+                                const std::array<ProjectSnapshotPin,trackCount>& pins) noexcept;
+    bool popProjectSnapshot(ProjectSnapshotResult&) noexcept;
+    void cancelProjectSnapshot() noexcept;
+    // Test-only accounting: every request allocation retained between admission
+    // and reclamation. The admission bound below keeps a disposal slot free.
+    unsigned projectSnapshotOutstandingForTest() const noexcept {
+        return projectSnapshotOutstanding.load(std::memory_order_acquire);
+    }
     // Monotonic WAV-load cancellation barrier. Audio publishes a revision on
     // STOP ALL / MIDI panic / reconfigure; admission pins it and every load
     // handoff compares against the pinned value.
@@ -642,6 +685,42 @@ private:
     void serviceLoad() noexcept;
     void serviceLoadWorker() noexcept;
     void finishLoad(LoadRequest*,LoadStatus) noexcept;
+    struct ProjectSnapshotRequest {
+        std::uint32_t requestId=0,generation=0;
+        double sampleRate=0;
+        std::array<ProjectSnapshotPin,trackCount> pins{};
+    };
+    // Prepare/construction-time heap storage: the callback only writes fixed
+    // values, pins leases, and publishes state, never allocates.
+    struct ProjectSnapshotCapture {
+        std::uint32_t requestId=0,generation=0;
+        std::uint64_t frame=0;
+        double sampleRate=0;
+        std::array<Clip*,trackCount> clips{};
+        std::array<ProjectSnapshotTrack,trackCount> tracks{};
+    };
+    std::unique_ptr<ProjectSnapshotCapture> projectSnapshotCapture=std::make_unique<ProjectSnapshotCapture>();
+    std::unique_ptr<ProjectSnapshotResult> projectSnapshotResult=std::make_unique<ProjectSnapshotResult>();
+    std::atomic<std::uint32_t> audioGeneration{0};
+    std::atomic<unsigned> projectSnapshotState{0}; // 0 idle, 1 requested, 2 captured, 3 result ready.
+    std::atomic<bool> projectSnapshotCancel{false};
+    // SpscQueue<*,4> has three usable slots. Admission permits at most three
+    // live request allocations, so while one request is active at most two
+    // rejected requests can occupy disposals. Publishing that single rejection
+    // therefore always finds a free slot instead of dropping the pointer.
+    static constexpr unsigned projectSnapshotRequestLimit=3;
+    std::atomic<unsigned> projectSnapshotOutstanding{0}; // Message allocates, worker reclaims.
+    SpscQueue<ProjectSnapshotRequest*,4> projectSnapshotRequests;  // message -> audio
+    SpscQueue<ProjectSnapshotRequest*,4> projectSnapshotDisposals; // audio -> worker deletion
+    ProjectSnapshotRequest* projectSnapshotReclaim=nullptr; // Audio -> message, published under state 3.
+    ProjectSnapshotRequest* projectSnapshotClaim=nullptr; // Worker-owned after audio capture.
+    void setAudioGeneration(std::uint32_t value) noexcept {audioGeneration.store(value,std::memory_order_release);}
+    void serviceProjectSnapshot() noexcept;
+    void serviceProjectSnapshotWorker() noexcept;
+    ProjectSnapshotStatus captureProjectSnapshot(ProjectSnapshotRequest*) noexcept;
+    void publishProjectSnapshotRejection(ProjectSnapshotRequest*,ProjectSnapshotStatus) noexcept;
+    void reclaimProjectSnapshotDisposals() noexcept;
+    void releaseProjectSnapshotCapture() noexcept;
     double rate = 48000;
     std::uint64_t frame=0;
     SyncClock sync;

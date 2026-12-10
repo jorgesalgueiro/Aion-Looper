@@ -314,6 +314,20 @@ all-track clip/metadata snapshot and worker-owned lease lifecycle. No archive,
 GUI save claim or PCM restore is exposed in S0. This isolates ownership from the
 message-state revision fence and file writer that S1 must subsequently complete.
 
+**S0 status (10 December 2026).** Implemented in `LoopBank`/`Engine`:
+`requestProjectSnapshot`, `popProjectSnapshot` and `cancelProjectSnapshot` with
+one outstanding request/result, generation/rate validation, caller-pinned
+per-track clear/waveform identity validation, all-or-nothing stored-clip lease
+pinning, fixed prepare-time capture storage, worker PCM copy and lease release,
+and prepare/destruction drain. Terminal statuses are accepted, busy, stale,
+cancelled, outOfMemory and failed. Playback may continue; recording, overdub,
+substitute, multiply, finalization and unsafe pending source ownership are
+rejected as busy. No archive, GUI/CLI command, name/APVTS/FX revision fence,
+project open or product persistence path exists yet. Focused evidence:
+`tests/ProjectSnapshotTests.cpp` (compiled into the existing core aggregate
+target because CMake is owner-protected), native 64/128 and a narrow Linux core
+run from a unique temp tree, logs under `build/d2b27/`.
+
 S1 is deliberately one-way and small: produce a complete, validated `.aionp`
 backup without the destructive multi-track open transaction. It produces an
 inspectable archive; native recovery remains unavailable until open is implemented.
