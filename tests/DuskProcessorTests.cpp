@@ -10,6 +10,9 @@
 #define AION_LOAD_PROCESSOR_EMBEDDED
 #include "LoadProcessorTests.cpp"
 #undef AION_LOAD_PROCESSOR_EMBEDDED
+#define AION_PROJECT_SAVE_TESTS_EMBEDDED
+#include "ProjectSaveTests.cpp"
+#undef AION_PROJECT_SAVE_TESTS_EMBEDDED
 static void check(bool b, const char *why) {
     if (!b) {
         std::cerr << why << '\n';
@@ -20,6 +23,8 @@ int main(int argc, char **argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc >= 2 && juce::String(argv[1]) == "--load")
         return loadProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--project-save")
+        return projectSaveProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     const int block = argc == 2 ? juce::String(argv[1]).getIntValue() : 64;
     check(block == 64 || block == 128, "block");
     auto p = std::make_unique<AionProcessor>();

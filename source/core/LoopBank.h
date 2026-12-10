@@ -293,6 +293,15 @@ public:
         std::uint8_t sourceChannels=2;
         LoopState state=LoopState::empty; // Diagnostic only; never a saved transport state.
         std::uint64_t clearEpoch=0,waveformId=0,sourceRevision=0,afxEpoch=0;
+        // Exact audio-owned revision fence for every persisted per-loop FX/control
+        // cache. The message owner compares these with the view it pinned before
+        // requesting the snapshot, so an archive cannot silently combine
+        // pre-change state with post-change audio (or the reverse).
+        std::uint64_t fxSerial=0,arpRevision=0,delayRevision=0,reverbRevision=0;
+        std::uint64_t duskRevision=0,zigZRevision=0,grizRevision=0;
+        std::uint32_t eqRequest=0,compressorRequest=0,driveRequest=0,chainRequest=0;
+        std::uint32_t arpRequest=0,delayRequest=0,reverbRequest=0;
+        std::uint32_t duskRequest=0,zigZRequest=0,grizRequest=0;
         float volume=1,feedback=0.8f,pan=5,playbackRate=1;
         double startDelay=0,originalBpm=0;
         bool present=false,muted=false,reverse=false,dynamicRecorded=false;
@@ -308,7 +317,20 @@ public:
     bool requestProjectSnapshot(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
                                 const std::array<ProjectSnapshotPin,trackCount>& pins) noexcept;
     bool popProjectSnapshot(ProjectSnapshotResult&) noexcept;
+    // Ask the in-flight snapshot to terminate without discarding a result that a
+    // consumer has not popped yet. Service/prepare use the discarding form below.
+    void requestProjectSnapshotCancellation() noexcept {
+        projectSnapshotCancel.store(true,std::memory_order_release);
+    }
     void cancelProjectSnapshot() noexcept;
+    // True only when no request is pending, capturing or waiting to be consumed.
+    bool projectSnapshotIdle() const noexcept {
+        return projectSnapshotState.load(std::memory_order_acquire)==0;
+    }
+    // Test-only view of the ready-but-unconsumed terminal result.
+    bool projectSnapshotReadyForTest() const noexcept {
+        return projectSnapshotState.load(std::memory_order_acquire)==3;
+    }
     // Test-only accounting: every request allocation retained between admission
     // and reclamation. The admission bound below keeps a disposal slot free.
     unsigned projectSnapshotOutstandingForTest() const noexcept {

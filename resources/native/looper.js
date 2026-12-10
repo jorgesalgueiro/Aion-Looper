@@ -14,7 +14,7 @@
             <label><input id="native-monitor" type="checkbox"> MONITOR</label>
             <p>Standalone: choose device/ASIO driver and buffer in Options, then Unmute Input. Plugins use the host's audio routing.</p>
             <p id="native-status" role="status">Waiting for audio...</p>
-            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV. Same-rate float samples are kept exactly. Offline band-limited conversion is supported only between 44.1 and 48 kHz; other mismatched rates are rejected. Float input must be finite and within +/-16.0; larger or nonfinite values reject the whole file. Conversion filters samples without clipping or normalization. Click a recorded loop waveform to export PCM16 WAV; Shift+click exports 32-bit float WAV. Session audio and names are temporary; project saving is not ported. Changing sample rate clears session audio and names.</p></div>`;
+            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV. Same-rate float samples are kept exactly. Offline band-limited conversion is supported only between 44.1 and 48 kHz; other mismatched rates are rejected. Float input must be finite and within +/-16.0; larger or nonfinite values reject the whole file. Conversion filters samples without clipping or normalization. Click a recorded loop waveform to export PCM16 WAV; Shift+click exports 32-bit float WAV. SAVE PROJ writes an inspectable versioned .aionp archive; project opening, native recovery and project audio reload are not available yet. Changing sample rate clears session audio and names.</p></div>`;
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
@@ -81,6 +81,12 @@
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
         [master,monitor,autoPlay,metroButton,metroVolume].forEach(enable);
+        const saveProjectButton=document.getElementById('btnSaveProj');
+        const loadProjectButton=document.getElementById('btnLoadProj');
+        const projectNameInput=document.getElementById('projectName');
+        if(projectNameInput){enable(projectNameInput);projectNameInput.title='Project name saved in the .aionp manifest';}
+        if(saveProjectButton){enable(saveProjectButton);saveProjectButton.title='Save an inspectable .aionp project archive';}
+        if(loadProjectButton){loadProjectButton.disabled=true;loadProjectButton.title='Project open is not available yet';}
         const toggleMetronome=async()=>{try{const reply=await rpc({operation:'toggleMetronome'});if(!reply.ok)throw Error(reply.error||'Metronome unavailable');}catch(e){notify(e.message);}};
         metroButton.addEventListener('click',toggleMetronome);
         metroVolume.addEventListener('input',()=>{document.getElementById('metroVolDisplay').textContent=Number(metroVolume.value).toFixed(2);setParameter('metronomeVolume',Number(metroVolume.value));});
@@ -110,6 +116,9 @@
         holdManual.en.push('WAV: click a recorded loop waveform and choose the filename and folder in the native save dialog. An ordinary click exports the stored take at its capture sample rate in stereo PCM16; Shift+click exports format-3 32-bit IEEE float WAV, preserving finite sample values and headroom above 0 dBFS without clipping or normalization. Volume, pan, reverse, speed and STUT control playback; exporting reads the stored samples. Cancel keeps the loop. Closing or reloading the editor cancels an unchosen destination; a selected background write completes.');
         holdManual.es.push('WAV: haz clic en la forma de onda de un loop grabado y elige el nombre y la carpeta en el diálogo nativo. Un clic normal exporta la toma almacenada a su frecuencia de captura en PCM16 estéreo; Mayús+clic exporta WAV de coma flotante IEEE de 32 bits (formato 3), conservando las muestras finitas y el margen por encima de 0 dBFS sin recortar ni normalizar. Volumen, panorama, reverse, velocidad y STUT controlan la reproducción; la exportación lee las muestras almacenadas. Cancel conserva el loop. Cerrar o recargar el editor cancela un destino pendiente; una escritura ya elegida termina en segundo plano.');
         holdManual.pt.push('WAV: clica na forma de onda de um loop gravado e escolhe o nome e a pasta no diálogo nativo. Um clique normal exporta a tomada guardada à frequência de captura em PCM16 estéreo; Shift+clique exporta WAV de vírgula flutuante IEEE de 32 bits (formato 3), preservando as amostras finitas e a margem acima de 0 dBFS sem cortar nem normalizar. Volume, panorama, reverse, velocidade e STUT controlam a reprodução; a exportação lê as amostras guardadas. Cancel mantém o loop. Fechar ou recarregar o editor cancela um destino por escolher; uma escrita já escolhida termina em segundo plano.');
+        holdManual.en.push('Project save: SAVE PROJ writes one versioned .aionp ZIP with the project name, native state and float32 WAVs for every stored loop, while playback may continue. The archive is inspectable and is saved atomically; a failed or cancelled save keeps the previous file. Project opening, native recovery and reloading project audio are not available yet, so this is not a claim that a project can be reopened.');
+        holdManual.es.push('Guardar proyecto: SAVE PROJ escribe un ZIP .aionp versionado con el nombre del proyecto, el estado nativo y WAV float32 de cada loop guardado, mientras la reproducción puede continuar. El archivo es inspeccionable y se guarda de forma atómica; un guardado fallido o cancelado conserva el archivo anterior. Abrir proyectos, la recuperación nativa y recargar el audio del proyecto aún no están disponibles, así que esto no afirma que un proyecto pueda reabrirse.');
+        holdManual.pt.push('Guardar projeto: SAVE PROJ escreve um ZIP .aionp versionado com o nome do projeto, o estado nativo e WAV float32 de cada loop guardado, enquanto a reprodução pode continuar. O arquivo é inspecionável e é guardado atomicamente; um guardar falhado ou cancelado mantém o ficheiro anterior. Abrir projetos, a recuperação nativa e recarregar o áudio do projeto ainda não estão disponíveis, pelo que isto não afirma que um projeto possa ser reaberto.');
         for(const [language,copy] of Object.entries(holdManual)){
             const note=document.createElement('div');note.id=`native-hold-manual-${language}`;
             for(const [index,text] of copy.entries()){const line=document.createElement(index?'p':'h4');line.textContent=text;note.append(line);}
@@ -218,6 +227,20 @@
             : ['queued','stopping'].includes(t.state)?'stop'
             : t.state === 'playing' ? (mode === 'normal' ? 'stop' : mode) : 'finish';
         const notify = message => {error=String(message); status.textContent=error;};
+        if(saveProjectButton)saveProjectButton.addEventListener('click',async()=>{
+            if(!snapshot)return notify('Audio is not ready to save');
+            try{
+                if(snapshot.projectSaveBusy){
+                    const reply=await rpc({operation:'project',action:'cancel'});
+                    if(!reply.ok)throw Error(reply.error||'Project save cancellation unavailable');
+                    return;
+                }
+                const reply=await rpc({operation:'project',action:'save',
+                    projectName:projectNameInput?.value??'',generation:snapshot.generation,
+                    expiresAt:Date.now()+4000});
+                if(!reply.ok)throw Error(reply.error||'Project save unavailable');
+            }catch(e){notify(e.message);}
+        });
         let timingRequests=0,arpTempoFence=0n;
         const equalizer=window.AionEqualizerUI({rpc,current:()=>snapshot,notify,
             enqueue:(track,eq,key)=>scheduler.enqueue(()=>({action:'equalizer',track,eq}),{track,key:key?`${track}:${key}`:undefined})});
@@ -710,6 +733,8 @@
                 snapshot.poolFull?'Recording stopped: session audio memory is full. Clear a loop to free space.':
                 snapshot.audioReset?'Session audio cleared after a sample-rate change.':
                 `INPUT ${db(snapshot.inputPeak)} | OUTPUT ${db(snapshot.outputPeak)} | ${(snapshot.freeFrames/snapshot.sampleRate).toFixed(1)}s recording capacity remaining${busy?' | applying...':''}`);
+            if(saveProjectButton)saveProjectButton.textContent=snapshot.projectSaveBusy?'CANCEL SAVE':'SAVE PROJ';
+            if(snapshot.projectSaveStatus)status.textContent+=` | ${snapshot.projectSaveStatus}`;
             if(snapshot.exportStatus)status.textContent+=` | ${snapshot.exportStatus}`;
             if(snapshot.loadStatus)status.textContent+=` | ${snapshot.loadStatus}`;
         }

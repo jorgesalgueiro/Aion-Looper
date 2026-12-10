@@ -226,6 +226,15 @@ def main(argv=None):
                         help='WAV sample encoding: PCM16 (default) or 32-bit IEEE float')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
+    project = commands.add_parser('project', help='Save an inspectable .aionp archive; project open is not available yet')
+    project_commands = project.add_subparsers(dest='project_action', required=True)
+    project_save = project_commands.add_parser('save', help='Save the current session as a versioned .aionp archive')
+    project_save.add_argument('--path', required=True, help='Absolute .aionp destination path')
+    project_save.add_argument('--overwrite', action='store_true', help='Authorize replacing an existing destination')
+    project_save.add_argument('--name', default='', help='Project name stored in the manifest')
+    project_commands.add_parser('cancel', help='Cancel the active project save or chooser')
+    project_commands.add_parser('status', help='Report the native project save state')
+    project_commands.add_parser('open', help='Project open is not available yet')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)
     args = parser.parse_args(argv)
@@ -244,6 +253,28 @@ def main(argv=None):
     elif args.command == 'tap':
         # No client timestamp: the native message owner timestamps every tap.
         request = {'operation': 'tapTempo'}
+    elif args.command == 'project':
+        if args.project_action == 'open':
+            return {'ok': False, 'error': 'Project open is not available yet; the saved .aionp archive is inspectable but native recovery is not implemented'}
+        if args.project_action == 'status':
+            request = {'operation': 'project', 'action': 'status'}
+        elif args.project_action == 'cancel':
+            request = {'operation': 'project', 'action': 'cancel'}
+        else:
+            path = Path(args.path).expanduser()
+            if not path.is_absolute():
+                raise ValueError('project save --path must be absolute')
+            if path.suffix.lower() != '.aionp':
+                raise ValueError('project save --path must end in .aionp')
+            if path.exists() and not args.overwrite:
+                return {'ok': False, 'error': 'Project destination exists; pass --overwrite to authorize replacement'}
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            request = {'operation': 'project', 'action': 'save', 'path': str(path),
+                       'overwrite': bool(args.overwrite), 'projectName': args.name,
+                       'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
     elif args.command == 'load':
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):
@@ -415,6 +446,27 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
+    if args.command == 'project' and args.project_action == 'save' and reply.get('ok') and reply.get('queued'):
+        wanted = reply.get('requestId')
+        generation = request['generation']
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            if observed.get('generation') != generation:
+                return dict(reply, ok=False, error='Audio configuration changed before the project save completed')
+            if observed.get('projectSaveRequest', 0) > wanted:
+                return dict(reply, ok=False, error='Project save outcome was superseded by another save')
+            if observed.get('projectSaveRequest') == wanted and not observed.get('projectSaveBusy'):
+                state = str(observed.get('projectSaveState', ''))
+                if state == 'saved':
+                    return dict(reply, queued=False, applied=True, state=state,
+                                status=observed.get('projectSaveStatus', ''), path=str(Path(request['path'])))
+                return dict(reply, ok=False, queued=False, applied=False, state=state,
+                            error=observed.get('projectSaveStatus') or ('Project save ended as ' + (state or 'unknown')))
+            time.sleep(.01)
+        return dict(reply, ok=False, error='Project save outcome is unconfirmed; inspect status before retrying')
     if args.command == 'afx' and reply.get('ok') and reply.get('afxStatus') == 'no_change':
         # Already the accepted registry: no audio transaction is required and the
         # requested publication is the current state.

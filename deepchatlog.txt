@@ -12080,3 +12080,168 @@ COMMANDS/RESULTS (configured Python + run_logged.py; logs under build/d2b27-1)
 
 NEXT
 Supervisor audits this repair. Do not start an S1 writer before acceptance.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 05e14bb plus accepted D2b27/S0 and D2b27-1 repair;
+supervisor commit follows. Receipt 15fd517e0dbb4c7cb66e978de8ba6aeb;
+audit af74e892aa4c4e0b9d987fbbd1a9aade. No archive/save/open product claim yet.
+
+ACCEPTED / VERIFIED
+All-loop snapshot captures fixed metadata and immutable source leases at one
+audio boundary; worker copies exact PCM, no raw clip escapes. Request/rejection
+allocations bounded to three; normal worker drain, pre-publication ownership
+transfer and message-owned defensive reclaim close the leak found in prior audit.
+Independent --project-snapshot PASS: audit folder/snapshot-...f7812dea.log,
+including64/128, rejection saturation/reclamation/fresh recovery, ready cancel,
+edits after capture, OOM/prepare/destruction and no callback new/delete.
+Reviewed final worker build/d2b27-1/ Linux snapshot + load/export PASS; reused
+unchanged broader evidence. Failed build/reproducer attempts retained. Usage
+summary estimates reviewed, not billing. No listening/device/GUI/archive checks.
+
+ACTIVE ASSIGNMENT D2b28 / persistence S1 - native project save-only archive
+Implement plan docs/PROJECT_PERSISTENCE_PLAN.md section7 using accepted S0.
+One bounded async save/cancel/status request shared by GUI #btnSaveProj and CLI
+project save --path PATH [--overwrite]. Keep project open visibly unavailable.
+Write a versioned .aionp ZIP with bounded manifest, exact native state block and
+float32 WAVs preserving stored channel identity/bits/headroom (not WAV import's
++/-16 cap). Exactly20 ordered track records; project/loop Unicode names, loop
+controls, FX/AFX/MIDI/global state must describe one coherent snapshot.
+Critical: prove message-owned names/accepted caches and audio metadata match.
+Use acknowledged owner revisions/fences; reject/retry stale or pending changes.
+Two equal serializations alone do not prove audio adoption. Include MIDI control
+changes, FX/full-preset/restore work, renames and reconfigure races; never silently
+save a hybrid. Reject capture/finalization or unprovable pending state clearly.
+Playback may continue. No audio allocation/locks/PCM scans or file I/O; no large
+stack frames. One worker-owned bounded save, explicit identity/terminal status,
+stale chooser token isolation and safe prepare/destruction drain. After snapshot
+acceptance ordinary later edits do not mutate saved bytes.
+Use sibling temp/write/flush/replace; explicit overwrite refusal/authorization,
+OOM/encode/disk/rename/cancel preserves existing target exactly and removes temp.
+No new deps, protected CMake/private edits, ID/schema-host-state changes, release
+or project open/legacy import implementation. New project format is separate
+from .alp. Existing WAV import/export remains unchanged. Use existing build TUs/
+targets; no protected migration doc edits. Update plan/CLI/manual status honestly:
+archive is inspectable, native recovery waits for open; no misleading save claim.
+Independent fixture inspection: two mono/stereo clips, Unicode names, distinct
+controls/FX/AFX/MIDI/global state, hashes/header/frame/rate/exact PCM, state parser
+round-trip, coherent race rejection, failure injection/retry and no callback heap
+at64/128. Actual CLI plus one trusted GUI64 SAVE with injected destination; OS
+dialog coverage reported separately. Focused Linux writer/archive check only;
+reuse unchanged suites, no broad matrices. Unique full logs run_logged.py under
+build/d2b28/, concise replies/targeted reads, no archive dumps. Finish only S1;
+preserve failures and raw-byte archive this handoff before compact replacement.
+Supervisor audits/commits/pushes. No new worker session reuse.
+From: DeepSeek implementation - 10 December 2026 UTC
+Source checkpoint: main 1447733 plus working-tree D2b28/S1 (uncommitted; supervisor audit/commit pending). Old handoff raw bytes appended and hash-verified in deepchatlog.
+
+OUTCOME
+S1 save-only native .aionp archive implemented. The shared `project` request serves GUI #btnSaveProj and CLI `project save --path ... [--overwrite]`; LOAD stays visibly disabled/unavailable. One bounded async save captures the accepted native state and message names once, pins the accepted S0 audio snapshot, compares the audio-owned per-track FX/control revision fence with the message view, then re-serializes names/state and requires byte identity; pending FX/MIDI/restore/reconfigure/rename races refuse clearly instead of saving a hybrid. The worker writes a version-1 ZIP (manifest, exact state.bin, float32 WAVs, hashes), STORE entries, sibling temp/write/flush/replace. Overwrite refusal, injected OOM/encode/write/rename, cancel and editor-close chooser retirement preserve the old target and remove the temp. No audio allocation, locks, PCM scans or file I/O.
+
+CHANGED FILES
+source/core/LoopBank.h, source/core/LoopBank.cpp; source/plugin/Processor.h, source/plugin/Processor.cpp; source/ui/WebEditor.cpp; resources/native/looper.js; tools/aion.py; docs/PROJECT_PERSISTENCE_PLAN.md; tests/ProjectSaveTests.cpp, tests/ProjectSaveCliTests.py, tests/ProjectSaveUi.cjs, tests/DuskProcessorTests.cpp, tests/MouseWorkflowHost.cpp; tools/TestProjectSaveUi.ps1.
+
+VERIFICATION (logs under build/d2b28/)
+- build-final2-20261210T124123315964Z-92200cba.log exit 0; final2-save-64-...58b81a15.log and final2-save-128-...5e357528.log PASS: 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bits, actual external CLI save, overwrite/injected OOM/encode/write/rename/cancel/late chooser/coherence race, STOP ALL/DEL/re-prepare, zero callback allocation.
+- final-ui-64-...820786ab.log PASS: trusted WebView2 64, enabled #btnSaveProj/#projectName, disabled LOAD, injected destination, terminal status, independent archive/hash inspection.
+- final-s0-snapshot-...20a21fde.log PASS; final-load-64-...f48a675b.log PASS; Python/Node syntax checks pass. Earlier failing iteration logs retained.
+- linux-archive-...cc66956f.log PASS: WSL python3 archive/hash inspection of the GUI archive.
+
+LIMITS / UNRUN
+No OS save-dialog visibility test; GUI used the injected destination seam. Native Linux writer build not run because the WSL checkout is stale/dirty; Linux evidence is archive validation only. No physical listening/device/DAW, project open/recovery, or broad matrix. Project open is not implemented.
+
+NEXT
+S1 is complete. Supervisor audit/commit; do not start S2 open until audited.From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 1447733 plus uncommitted D2b28/S1 and Codex reproducer.
+Receipt 01260f6a0a9d46618b7659f57b0df31c completed exit0; audit
+ce30dda7d4a94c448f39cd5cbd9dc6b9. NOT accepted/pushed. S2 remains blocked.
+
+INDEPENDENT AUDIT / FAILURES
+Reviewed snapshot FX fences, message comparison, worker/archive and I/O paths.
+Reproduced capture-cancel hang with a new retained production regression in
+tests/ProjectSaveTests.cpp: save, cancel before first audio capture, pump, require
+terminal status. Current test FAILS: cancel before audio capture reaches terminal
+status. Full build/repro logs under audit folder; cancellation failure ends
+cancel-before-capture-20261210T124543863834Z-0e5347e6.log. Keep this assertion.
+Cause: serviceProjectSave capturing calls engine.cancelProjectSnapshot(), which
+discards a ready state3 result; then popProjectSnapshot returns false forever.
+Reconfigure can also discard the receipt; inspect every capture-phase exit.
+Second source-confirmed defect: writeProjectArchive checks target.exists BEFORE
+ZIP writing then always overwriteTargetFileWithTemporary. A destination created
+in between is overwritten despite overwriteAuthorized=false (TOCTOU).
+Worker Windows64/128/GUI and archive inspection passes are narrower evidence;
+Linux Python inspection does NOT validate the native Linux writer. Usage summary
+reviewed as estimates, not billing. No protected/private edits or releases.
+
+ACTIVE ASSIGNMENT D2b28-1 / S1 repair
+1. Make cancel before audio capture, ready-but-unconsumed snapshot cancel,
+validation pause cancel, and capture-phase prepare/reconfigure all reach one
+correct terminal result with exact request identity. Drain/release S0 work and
+permit fresh save recovery; no stale late result/worker reuse or lost receipt.
+Keep zero callback heap/locks and the accepted S0 bounded ownership contracts.
+2. Provide an ATOMIC no-replace commit when overwrite=false. A second exists
+check is still racy. Use suitable native/portable no-replace semantics, or fail
+clearly if unavailable; never silently replace a newly created destination.
+Preserve atomic replace for explicitly authorized overwrite. Add deterministic
+post-write/pre-commit hold: create destination then release; assert refusal,
+identical destination bytes, removed temp and fresh recovery. Document the
+commit point for cancellation vs successful publication; test both sides.
+3. Validate affected native Linux writer/no-replace behavior with a clean
+tracked-source temp workspace or narrow writer harness; dirty WSL checkout is
+not a reason to waive the affected platform check. Do not modify that checkout
+or copy Windows caches/private sources. Archive Python validation alone is not
+writer/platform evidence. No broad matrices.
+Also review global/MIDI/FX coherence fences: equal state bytes alone are not
+acknowledgement; retain the audio revision checks and pending-state refusal.
+Run the reproducer then focused save64/128, directly affected ownership checks
+and one GUI check if that path changes. Reuse unchanged passing evidence,
+preserve all failures, unique run_logged.py logs under build/d2b28-1/.
+No CMake/protected/private edits, S2/open implementation, packages or release.
+Update plan status honestly; minimal targeted reads/short replies/full local
+logs, no archive dumps. Before replacing handoff append exact old raw bytes
+and verify prefix/tail. Supervisor audits/commits/pushes only after repair.
+From: DeepSeek lead - 10 December 2026 UTC
+Source checkpoint: main 1447733 + uncommitted D2b28/S1 + this repair.
+NOT committed/pushed. S2 remains blocked.
+
+OUTCOME (verified this session)
+D2b28-1/S1 repaired:
+1. Cancellation no longer strands S0. cancelProjectSave signals without
+   discarding a ready receipt; LoopBank adds non-discarding
+   requestProjectSnapshotCancellation plus projectSnapshotIdle. serviceProjectSave
+   pops the exact request identity and settles pre-capture, ready-but-unconsumed,
+   paused-validation and capture-phase reconfigure cases. Reconfigure waits for or
+   drains the terminal S0 result before failing, so a fresh save recovers. Existing
+   buffer release/worker-drain contracts are unchanged.
+2. Unauthorized-overwrite commit is atomic no-replace: MoveFileExW without
+   replace on Windows; link() then unlink temporary on POSIX. A destination created
+   after admission is never replaced; unsupported filesystems fail clearly.
+   Authorized overwrite keeps the existing atomic TemporaryFile replacement.
+   The commit point and post-commit cancellation rule are documented in
+   Processor.cpp and docs/PROJECT_PERSISTENCE_PLAN.md. Deterministic pre-commit
+   destination-race and post-commit cancellation tests were added.
+3. FX/MIDI/global coherence fences, pending-state refusal and audio-revision
+   validation are retained and still exercised by the same suite.
+
+CHANGED FILES
+source/core/LoopBank.h, source/core/LoopBank.cpp, source/core/Engine.h,
+source/plugin/Processor.h, source/plugin/Processor.cpp,
+tests/ProjectSaveTests.cpp, docs/PROJECT_PERSISTENCE_PLAN.md.
+No protected/private or CMake edits.
+
+COMMANDS/RESULTS (full logs under build/d2b28-1/)
+- Reproducer before: exit1, FAIL "cancel before audio capture reaches terminal
+  status"; repro-before-20261210T124919058365Z-c09b81b8.log retained.
+- Windows build aion_dusk_processor_tests: exit0;
+  build-4-...e037f5d8.log.
+- Windows project save 64 and 128: PASS; repro-after3-64-...527bf8b7.log,
+  repro-after3-128-...8d9b7fc1.log.
+- Windows aion_core_tests --project-snapshot: PASS;
+  s0-snapshot-...ab279c6f.log.
+- Clean Linux temp workspace from tracked HEAD + current patch (pinned JUCE
+  symlinked, Faust off): configure/build exit0 linux-build-...247af3fe.log;
+  native --project-save 64 and 128 PASS linux-save-64-...8ccdcd79.log,
+  linux-save-128-...f8710c4.log. This validates POSIX writer/no-replace, not GUI.
+- GUI not rerun (no UI/JS path changed). OS-dialog, physical device and listening
+  checks were not run.
+
+ACTIVE ASSIGNMENT: none. Supervisor should audit this repair and commit/push only
+if accepted. S2 stays blocked.

@@ -471,6 +471,15 @@ LoopBank::ProjectSnapshotStatus LoopBank::captureProjectSnapshot(ProjectSnapshot
         meta.clearEpoch=track.clearEpoch;
         meta.waveformId=track.clip?track.clip->waveformId:0;
         meta.sourceRevision=track.sourceRevision;meta.afxEpoch=track.afxEpoch;
+        meta.fxSerial=fxSerials[id];
+        meta.arpRevision=track.info.arpSettingsRevision;meta.delayRevision=track.info.delaySettingsRevision;
+        meta.reverbRevision=track.info.reverbSettingsRevision;meta.duskRevision=track.info.duskSettingsRevision;
+        meta.zigZRevision=track.info.zigZSettingsRevision;meta.grizRevision=track.info.grizSettingsRevision;
+        meta.eqRequest=track.info.eqRequest;meta.compressorRequest=track.info.compressorRequest;
+        meta.driveRequest=track.info.driveRequest;meta.chainRequest=track.info.chainRequest;
+        meta.arpRequest=track.info.arpRequest;meta.delayRequest=track.info.delayRequest;
+        meta.reverbRequest=track.info.reverbRequest;meta.duskRequest=track.info.duskRequest;
+        meta.zigZRequest=track.info.zigZRequest;meta.grizRequest=track.info.grizRequest;
         meta.volume=track.info.volume;meta.feedback=track.info.feedback;meta.pan=track.info.pan;
         meta.playbackRate=track.info.playbackRate;meta.startDelay=track.info.startDelay;
         meta.originalBpm=track.info.originalBpm;meta.muted=track.info.muted;
@@ -551,7 +560,7 @@ bool LoopBank::popProjectSnapshot(ProjectSnapshotResult& output) noexcept {
     projectSnapshotState.store(0,std::memory_order_release);return true;
 }
 void LoopBank::cancelProjectSnapshot() noexcept {
-    projectSnapshotCancel.store(true,std::memory_order_release);
+    requestProjectSnapshotCancellation();
     // A ready result is already outside the worker's lease lifetime; consuming
     // the explicit cancellation simply discards it. In-flight copies observe the
     // flag and publish a cancelled result.

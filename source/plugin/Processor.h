@@ -41,6 +41,28 @@ struct MeterServiceStatus {
 class AionProcessor final : private aion::ProcessorMessageLifetime, public juce::AudioProcessor, public aion::vst3::OverflowSink, private juce::Timer {
 public:
     using ExportDestination = std::function<void(const juce::String&, std::function<void(juce::File)>)>;
+    // D2b28 save-only project archive status. The job is public so the archive
+    // helper functions can operate on the bounded worker-owned snapshot without
+    // adding another translation unit (CMake is owner-protected).
+    enum class ProjectSaveState : std::uint8_t {idle,choosing,capturing,writing,saved,cancelled,failed};
+    struct ProjectSaveJob {
+        juce::File target;
+        bool overwriteAuthorized=false;
+        juce::String projectName;
+        juce::MemoryBlock state;
+        std::array<juce::String,aion::LoopBank::trackCount> names{};
+        std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
+        aion::EngineView expectedView{};
+        aion::LoopBank::ProjectSnapshotResult snapshot{};
+        std::uint32_t request=0,generation=0;
+        std::uint64_t sequence=0;
+        bool validationPending=false;
+        std::atomic<bool> cancel{false},holdForTest{false},holdReached{false};
+        std::atomic<bool> commitHoldForTest{false},commitReached{false};
+        std::atomic<bool> publicationHoldForTest{false},publicationReached{false};
+        std::atomic<int> injectedFailure{0},writeResult{0}; // 0 pending, 1 success, 2 failure, 3 cancelled.
+        juce::String writeError;
+    };
     using OutputLatencyReader = std::function<aion::DeviceOutputLatency()>; // Optional controlled prepare-time IO.
     using ProcessorClockReader = double (*)() noexcept; // Immutable native test seam, never IPC.
     explicit AionProcessor(ExportDestination = {},OutputLatencyReader = {},ProcessorClockReader = nullptr,aion::DeviceCallbackBinding* controlledDeviceClockOwner = nullptr);
@@ -66,6 +88,57 @@ public:
     void releaseStutter() noexcept {engine.cancelStutter();}
     void cancelExport(); // Editor close cancels an unchosen destination.
     void cancelLoadChooser(); // Editor close cancels an unchosen WAV import.
+    // D2b28 project save-only archive. One bounded asynchronous save intent is
+    // shared by the GUI and CLI; the editor close only cancels an unchosen dialog.
+    void cancelProjectSave();
+    void cancelProjectSaveChooser();
+    void setProjectSaveDestinationForTest(std::function<void(const juce::String&,bool,std::function<void(juce::File)>)> destination) {
+        projectSaveDestination=std::move(destination);
+    }
+    enum class ProjectSaveInjectedFailure : int {none=0,outOfMemory=1,encode=2,write=3,rename=4};
+    void injectProjectSaveFailureForTest(ProjectSaveInjectedFailure failure) noexcept {
+        projectSaveFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
+    }
+    void holdProjectSaveWorkerForTest(bool hold) noexcept {
+        projectSaveHoldForTest.store(hold,std::memory_order_release);
+        if(!hold)projectSaveHoldReached.store(false,std::memory_order_release);
+        if(projectSaveJob){
+            projectSaveJob->holdForTest.store(hold,std::memory_order_release);
+            if(!hold)projectSaveJob->holdReached.store(false,std::memory_order_release);
+        }
+    }
+    bool projectSaveWorkerHeldForTest() const noexcept {
+        return projectSaveJob&&projectSaveJob->holdReached.load(std::memory_order_acquire);
+    }
+    // Deterministic no-replace race seam: hold after the archive is written to
+    // its temporary file and before the atomic publication point.
+    void holdProjectSaveCommitForTest(bool hold) noexcept {
+        projectSaveCommitHold.store(hold,std::memory_order_release);
+        if(projectSaveJob){
+            projectSaveJob->commitHoldForTest.store(hold,std::memory_order_release);
+            if(!hold)projectSaveJob->commitReached.store(false,std::memory_order_release);
+        }
+    }
+    bool projectSaveCommitHeldForTest() const noexcept {
+        return projectSaveJob&&projectSaveJob->commitReached.load(std::memory_order_acquire);
+    }
+    // Deterministic post-publication seam: cancellation here cannot undo success.
+    void holdProjectSavePublicationForTest(bool hold) noexcept {
+        projectSavePublicationHold.store(hold,std::memory_order_release);
+        if(projectSaveJob){
+            projectSaveJob->publicationHoldForTest.store(hold,std::memory_order_release);
+            if(!hold)projectSaveJob->publicationReached.store(false,std::memory_order_release);
+        }
+    }
+    bool projectSavePublicationHeldForTest() const noexcept {
+        return projectSaveJob&&projectSaveJob->publicationReached.load(std::memory_order_acquire);
+    }
+    bool projectSnapshotReadyForTest() const noexcept {return engine.projectSnapshotReadyForTest();}
+    void pauseProjectSaveValidationForTest(bool pause) noexcept {
+        projectSaveValidationPause.store(pause,std::memory_order_release);
+        if(!pause)projectSaveValidationReached.store(false,std::memory_order_release);
+    }
+    bool projectSaveValidationPausedForTest() const noexcept {return projectSaveValidationReached.load(std::memory_order_acquire);}
     // D2b20 native picker lifetime hooks. They drive the same completion path as
     // the OS dialog and never replace a dialog-visible test.
     unsigned beginLoadChooserForTest(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation);
@@ -173,6 +246,40 @@ private:
     juce::ThreadPool exportWriter{1};
     std::shared_ptr<std::atomic<int>> exportWriteResult=std::make_shared<std::atomic<int>>(0);
     bool exportBusy=false,exportEncoding=false,exportAbandoned=false;
+    // D2b28 native project save-only archive. The destination chooser and
+    // admission fence are message-owned; snapshot encode/ZIP/write run on one
+    // bounded worker. The audio callback only pins immutable clip leases and
+    // copies fixed metadata through the accepted S0 snapshot path.
+    using ProjectSaveDestination = std::function<void(const juce::String&,bool,std::function<void(juce::File)>)>;
+    ProjectSaveDestination projectSaveDestination; // Optional host/test picker, never exposed through IPC.
+    static const char* projectSaveStateName(ProjectSaveState) noexcept;
+    static bool projectSaveAvailable(ProjectSaveState) noexcept;
+    std::shared_ptr<ProjectSaveJob> projectSaveJob;
+    std::shared_ptr<int> projectSaveLifetime=std::make_shared<int>(0);
+    std::unique_ptr<juce::FileChooser> projectSaveChooser;
+    juce::ThreadPool projectWriter{1};
+    ProjectSaveState projectSaveState=ProjectSaveState::idle;
+    juce::String projectSaveStatus,projectSaveChooserName;
+    std::uint32_t projectSaveRequest=0,projectSaveGeneration=0,projectSaveChooserToken=0;
+    std::uint64_t projectSaveSequence=0;
+    bool projectSaveChooserOpen=false,projectSaveCancelRequested=false;
+    std::uint32_t projectSaveChooserGeneration=0;
+    std::atomic<int> projectSaveFailureInjection{0};
+    std::atomic<bool> projectSaveHoldForTest{false},projectSaveHoldReached{false};
+    std::atomic<bool> projectSaveCommitHold{false},projectSavePublicationHold{false};
+    std::atomic<bool> projectSaveValidationPause{false},projectSaveValidationReached{false};
+    bool projectRequest(const juce::var&,juce::DynamicObject&);
+    bool admitProjectSave(const juce::File&,bool overwriteAuthorized,const juce::String& projectName,juce::DynamicObject&);
+    unsigned beginProjectSaveChooser(const juce::String& suggestedName);
+    void launchProjectSaveChooser(unsigned token,const juce::String& suggestedName);
+    void completeProjectSaveChooser(unsigned token,const juce::File& selected);
+    void serviceProjectSave();
+    void finishProjectSave(ProjectSaveState,const juce::String&);
+    bool projectSavePendingReason(juce::String&);
+    bool captureProjectMessageState(juce::MemoryBlock&,std::array<juce::String,aion::LoopBank::trackCount>&,
+                                    std::array<std::uint64_t,aion::LoopBank::trackCount>&);
+    bool validateProjectSnapshot(const ProjectSaveJob&,juce::String&);
+    static void runProjectSaveWorker(std::shared_ptr<ProjectSaveJob>) noexcept;
     bool clipFloatBusy=false; // Test-only exact float reference request ownership.
     unsigned clipFloatTrack=0;
     std::uint32_t clipFloatGeneration=0;

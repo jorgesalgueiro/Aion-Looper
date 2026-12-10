@@ -357,6 +357,17 @@ python tools/aion.py request '{"operation":"midiDevices"}'
 python tools/aion.py request '{"operation":"midiConfig","action":"enable","enabled":false}'
 ```
 
+`project save --path ABSOLUTE_PATH.aionp [--name NAME] [--overwrite]` writes a
+versioned native archive containing loop audio, names, controls and native state.
+It waits for the matching save outcome; a timeout reports an unconfirmed outcome,
+so inspect `project status` before retrying. `project cancel` cancels an active
+chooser or save before publication; cancellation after atomic publication leaves
+the completed save intact. Existing destinations require `--overwrite`; without
+it, a competing file created during writing is also preserved. The GUI SAVE
+button uses the same native operation and a destination picker. Project opening
+is not implemented yet: these archives can be inspected, but native recovery is
+not available in this slice. Legacy `.alp` files are a separate format.
+
 `release-stutter`, `cancel-export`, and `export TRACK FILENAME.wav [--format pcm16|float32]` expose the
 corresponding existing operations. Export retains the native save picker and
 current stored-clip identity validation; it is not unattended rendering. Export defaults to PCM16; `--format float32` writes format-3 IEEE float. Raw loop

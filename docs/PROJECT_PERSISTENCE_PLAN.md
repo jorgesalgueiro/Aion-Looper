@@ -218,11 +218,17 @@ is never represented by a zero-length WAV.
    release happens only after the bytes are captured. One save request is
    outstanding; total bytes are bounded by the 64 MiB pool (`LoopBank.h:118-121`)
    plus headers and the 1 MiB state.
-5. **Atomic write.** Write to a sibling temporary file, flush and verify status,
-   then replace the target with `TemporaryFile::overwriteTargetFileWithTemporary`
-   (same pattern as WAV export, `Processor.cpp:670-673`). On OOM, encode error,
-   cancellation, disk-full or failed rename, remove the temporary and leave the
-   previous target byte-identical. A failed save is immediately retryable.
+5. **Atomic write.** Write to a sibling temporary file, flush and verify status.
+   The commit point is a single no-replace publication when overwrite is not
+   authorized: `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` on Windows, and
+   `link()` followed by unlinking the temporary name on POSIX. A destination
+   created after admission but before this point is never replaced; a filesystem
+   without the primitive fails clearly instead of falling back to a deleting
+   rename. An explicitly authorized overwrite keeps the atomic
+   `TemporaryFile::overwriteTargetFileWithTemporary` replacement. Cancellation
+   observed before the commit point removes the temporary and leaves any previous
+   or newly created destination byte-identical; cancellation after it cannot undo
+   the completed archive. A failed save is immediately retryable.
 6. **Lifetime.** The chooser is message-owned with a token/generation/sequence;
    closing/navigating/destroying the editor cancels an unchosen dialog, matching
    the existing export/load guards (`Processor.cpp:589-630`,
@@ -332,6 +338,26 @@ S1 is deliberately one-way and small: produce a complete, validated `.aionp`
 backup without the destructive multi-track open transaction. It produces an
 inspectable archive; native recovery remains unavailable until open is implemented.
 
+**S1 status (10 December 2026).** Implemented as a save-only Standalone slice:
+the shared `project` request serves GUI `#btnSaveProj` and
+`tools/aion.py project save`; `LoopBank`/`Engine` capture the accepted S0
+snapshot plus an audio-owned per-track revision fence; the Processor captures
+the accepted native state and message-owned Unicode names once, revalidates both
+after the audio boundary (and rejects any rename/FX/MIDI/global/reconfigure
+change), then writes one bounded worker-owned version-1 ZIP with exactly 20
+ordered track records, `state.bin` and float32 WAVs. Overwrite is explicit;
+a sibling no-replace publication (or the authorized atomic replacement) keeps a
+newly created destination intact on refusal, failure or cancellation. Project
+LOAD remains visibly disabled and no native recovery/import/open claim is made.
+Focused tests: `tests/ProjectSaveTests.cpp` (embedded in the existing
+production-processor target), independent `tests/ProjectSaveCliTests.py`
+archive/hash inspection, actual external CLI save, and a trusted WebView2 64 save
+with an injected test destination. The suite includes ready-receipt,
+pre-capture, paused-validation and reconfigure cancellation plus deterministic
+pre-commit/post-commit holds. OS-dialog visibility, physical devices, native
+project open and Linux GUI remain separate checks. Logs are under
+`build/d2b28-1/`.
+
 Affected files/operations (names are guidance; keep existing architecture):
 
 - `source/core/LoopBank.*` and `source/core/Engine.*`: fixed project snapshot
@@ -359,7 +385,9 @@ Observable acceptance:
 2. No audio callback allocation/copy/lock; save can run during playback, but is
    cleanly refused during capture/finalization/effect restore.
 3. Injected OOM/encode/write/rename failure leaves the previous target
-   byte-identical and removes the temporary; a retry succeeds.
+   byte-identical and removes the temporary; a retry succeeds. A destination
+   created during the deterministic post-write/pre-commit hold is refused with
+   identical bytes and no leftover temporary, and an authorized retry recovers.
 4. Chooser cancel/editor close before selection creates no file; a selected
    write completes. STOP ALL/DEL/rate re-prepare during a save cannot corrupt
    the archive or free a pinned clip.

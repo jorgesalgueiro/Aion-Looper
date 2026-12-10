@@ -6,10 +6,24 @@
 #include "ui/WebEditor.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <new>
+#include <stdexcept>
 #include <vector>
 #include <juce_audio_utils/juce_audio_utils.h>
+#if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <unistd.h>
+#endif
 #if JucePlugin_Build_Standalone
 #include "plugin/StandaloneHolder.h"
 #endif
@@ -63,6 +77,254 @@ juce::String loadLoopLabel(const juce::String& fileName){
     return label;
 }
 }
+namespace {
+// Bounded native project archive helpers. All work here is off the audio
+// callback; the project worker owns the snapshot PCM and encoded bytes.
+struct Sha256 {
+    Sha256(){reset();}
+    void reset() noexcept {
+        static constexpr std::uint32_t initial[8]{0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+            0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+        std::copy(std::begin(initial),std::end(initial),state);bitLength=0;used=0;
+    }
+    void update(const void* data,std::size_t size) noexcept {
+        const auto* bytes=static_cast<const std::uint8_t*>(data);
+        bitLength+=static_cast<std::uint64_t>(size)*8u;
+        while(size){
+            const auto take=std::min(size,sizeof(buffer)-used);
+            std::memcpy(buffer+used,bytes,take);bytes+=take;size-=take;used+=take;
+            if(used==sizeof(buffer)){transform(buffer);used=0;}
+        }
+    }
+    std::string hex() noexcept {
+        const auto totalBits=bitLength;
+        const std::uint8_t pad=0x80;update(&pad,1);
+        const std::uint8_t zero=0;while(used!=56)update(&zero,1);
+        std::uint8_t length[8]{};for(unsigned i=0;i<8;++i)length[7-i]=static_cast<std::uint8_t>(totalBits>>(i*8));
+        std::memcpy(buffer+used,length,8);transform(buffer);used=0;
+        static constexpr char digits[]="0123456789abcdef";
+        std::string text;text.resize(64);
+        for(unsigned i=0;i<8;++i)for(unsigned b=0;b<4;++b){
+            const auto value=static_cast<std::uint8_t>(state[i]>>(24-b*8));
+            text[(i*4+b)*2]=digits[value>>4];text[(i*4+b)*2+1]=digits[value&15];
+        }
+        return text;
+    }
+private:
+    static std::uint32_t rotr(std::uint32_t value,unsigned bits) noexcept {return (value>>bits)|(value<<(32-bits));}
+    void transform(const std::uint8_t* block) noexcept {
+        static constexpr std::uint32_t k[64]{
+            0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+            0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+            0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+            0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+            0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+            0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+            0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+            0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+        std::uint32_t w[64]{};
+        for(unsigned i=0;i<16;++i)w[i]=(static_cast<std::uint32_t>(block[i*4])<<24)
+            |(static_cast<std::uint32_t>(block[i*4+1])<<16)
+            |(static_cast<std::uint32_t>(block[i*4+2])<<8)|block[i*4+3];
+        for(unsigned i=16;i<64;++i){
+            const auto s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>3);
+            const auto s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>10);
+            w[i]=w[i-16]+s0+w[i-7]+s1;
+        }
+        auto a=state[0],b=state[1],c=state[2],d=state[3],e=state[4],f=state[5],g=state[6],h=state[7];
+        for(unsigned i=0;i<64;++i){
+            const auto s1=rotr(e,6)^rotr(e,11)^rotr(e,25);
+            const auto choose=(e&f)^(~e&g);
+            const auto t1=h+s1+choose+k[i]+w[i];
+            const auto s0=rotr(a,2)^rotr(a,13)^rotr(a,22);
+            const auto majority=(a&b)^(a&c)^(b&c);
+            const auto t2=s0+majority;
+            h=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+t2;
+        }
+        state[0]+=a;state[1]+=b;state[2]+=c;state[3]+=d;state[4]+=e;state[5]+=f;state[6]+=g;state[7]+=h;
+    }
+    std::uint32_t state[8]{};std::uint64_t bitLength=0;std::uint8_t buffer[64]{};std::size_t used=0;
+};
+std::string sha256Hex(const void* data,std::size_t size){
+    Sha256 hash;hash.update(data,size);return hash.hex();
+}
+std::string sha256Hex(const std::vector<std::uint8_t>& bytes){return sha256Hex(bytes.data(),bytes.size());}
+juce::String hexString(const std::string& hex){return juce::String::fromUTF8(hex.c_str());}
+juce::String projectAppVersion(){
+   #ifdef JucePlugin_VersionString
+    return juce::String(JucePlugin_VersionString);
+   #else
+    return "0.76.16";
+   #endif
+}
+juce::String projectSuggestedFilename(const juce::String& projectName){
+    auto stem=juce::File::createLegalFileName(projectName.trim());
+    if(stem.isEmpty())stem="project";
+    if(stem.getNumBytesAsUTF8()>180)stem=stem.substring(0,180);
+    return stem+".aionp";
+}
+struct ProjectArchiveEntry {
+    juce::String path;
+    std::vector<std::uint8_t> bytes;
+    juce::String sha256;
+};
+juce::var projectManifest(const AionProcessor::ProjectSaveJob& job,
+                          const std::vector<ProjectArchiveEntry>& audio,
+                          const juce::String& stateHash){
+    auto* root=new juce::DynamicObject();juce::var value(root);
+    root->setProperty("format","aion-project");
+    root->setProperty("formatVersion",1);
+    root->setProperty("appVersion",projectAppVersion());
+    root->setProperty("createdUtc",juce::Time::getCurrentTime().toISO8601(true));
+    root->setProperty("projectName",job.projectName);
+    root->setProperty("sampleRate",job.snapshot.sampleRate);
+    root->setProperty("snapshotFrame",static_cast<juce::int64>(job.snapshot.frame));
+    root->setProperty("state","state.bin");
+    root->setProperty("stateSha256",stateHash);
+    juce::Array<juce::var> tracks;
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+        const auto& track=job.snapshot.tracks[id];
+        auto* entry=new juce::DynamicObject();juce::var trackValue(entry);
+        entry->setProperty("id",static_cast<int>(id));
+        entry->setProperty("name",job.names[id]);
+        entry->setProperty("sourceChannels",static_cast<int>(track.present?track.sourceChannels:2));
+        entry->setProperty("length",static_cast<int>(track.present?track.length:0));
+        entry->setProperty("volume",track.volume);
+        entry->setProperty("pan",track.pan);
+        entry->setProperty("muted",track.muted);
+        entry->setProperty("feedback",track.feedback);
+        entry->setProperty("playbackRate",track.playbackRate);
+        entry->setProperty("startDelay",track.startDelay);
+        entry->setProperty("reverse",track.reverse);
+        if(track.originalBpm>0)entry->setProperty("originalBpm",track.originalBpm);
+        entry->setProperty("dynamicRecorded",track.dynamicRecorded);
+        if(track.present){
+            const auto path=juce::String("audio/loop-")+juce::String(id).paddedLeft('0',2)+".wav";
+            entry->setProperty("audio",path);
+            const auto found=std::find_if(audio.begin(),audio.end(),[&](const ProjectArchiveEntry& item){return item.path==path;});
+            entry->setProperty("audioSha256",found!=audio.end()?found->sha256:juce::String{});
+        }
+        tracks.add(trackValue);
+    }
+    root->setProperty("tracks",juce::var(tracks));
+    return value;
+}
+void projectWaveform(AionProcessor::ProjectSaveJob& job,unsigned id,ProjectArchiveEntry& entry){
+    const auto& track=job.snapshot.tracks[id];
+    const auto& left=job.snapshot.left[id];
+    const auto& right=job.snapshot.right[id];
+    if(!track.present||left.empty())throw std::runtime_error("empty project audio entry");
+    entry.path=juce::String("audio/loop-")+juce::String(id).paddedLeft('0',2)+".wav";
+    entry.bytes=aion::encodeWav(left,right,job.snapshot.sampleRate,track.sourceChannels,aion::WavEncoding::float32);
+    entry.sha256=sha256Hex(entry.bytes);
+}
+// Atomic no-replace publication for an unauthorized overwrite. The temporary
+// file is created in the destination directory, so linking or moving it is a
+// same-volume operation: either the new name appears with the complete archive
+// or it fails, but a destination created after our last existence check is
+// never replaced. Where the filesystem cannot provide this primitive the save
+// fails clearly rather than falling back to a deleting rename.
+bool publishProjectArchiveWithoutReplace(const juce::TemporaryFile& temporary,
+                                         const juce::File& target,juce::String& error){
+    const auto source=temporary.getFile();
+   #if JUCE_WINDOWS
+    if(MoveFileExW(source.getFullPathName().toWideCharPointer(),
+                   target.getFullPathName().toWideCharPointer(),0))return true;
+    const auto code=GetLastError();
+    if(code==ERROR_FILE_EXISTS||code==ERROR_ALREADY_EXISTS){
+        error="project save refused: destination already exists; authorize overwrite";return false;
+    }
+   #else
+    if(::link(source.getFullPathName().toRawUTF8(),target.getFullPathName().toRawUTF8())==0){
+        // The destination already names the complete archive; removing the
+        // temporary name cannot affect publication.
+        (void)temporary.deleteTemporaryFile();
+        return true;
+    }
+    const auto code=errno;
+    if(code==EEXIST){
+        error="project save refused: destination already exists; authorize overwrite";return false;
+    }
+   #endif
+    error="project save failed: destination cannot be published atomically without replacing a file";
+    return false;
+}
+// Returns false with a bounded message on every I/O, encode, rename or
+// cancellation failure. The caller additionally checks the injected failure
+// seam before opening any destination-visible temporary.
+bool writeProjectArchive(AionProcessor::ProjectSaveJob& job,
+                         std::vector<ProjectArchiveEntry>& allEntries,juce::String& error){
+    const auto injected=job.injectedFailure.load(std::memory_order_acquire);
+    if(injected==static_cast<int>(AionProcessor::ProjectSaveInjectedFailure::outOfMemory))
+        throw std::bad_alloc();
+    if(injected==static_cast<int>(AionProcessor::ProjectSaveInjectedFailure::encode)){
+        error="project save failed: injected encode failure";return false;
+    }
+    if(!job.overwriteAuthorized&&job.target.exists()){
+        error="project save refused: destination already exists; authorize overwrite";return false;
+    }
+    if(job.cancel.load(std::memory_order_acquire)){
+        error="project save cancelled";return false;
+    }
+    juce::TemporaryFile temporary(job.target);
+    try {
+        juce::ZipFile::Builder builder;
+        for(auto& entry:allEntries){
+            builder.addEntry(std::make_unique<juce::MemoryInputStream>(entry.bytes.data(),entry.bytes.size(),false),
+                             0,entry.path,juce::Time::getCurrentTime());
+        }
+        juce::FileOutputStream stream(temporary.getFile());
+        if(!stream.openedOk()){error="project save failed: could not open the temporary file";return false;}
+        if(!builder.writeToStream(stream,nullptr)){error="project save failed: could not build the archive";return false;}
+        stream.flush();
+        if(stream.getStatus().failed()){error="project save failed: could not write the archive";return false;}
+    } catch(const std::bad_alloc&) {
+        throw;
+    } catch(const std::exception& failure) {
+        error=juce::String("project save failed: ")+failure.what();return false;
+    } catch(...) {
+        error="project save failed: archive encoding error";return false;
+    }
+    if(job.cancel.load(std::memory_order_acquire)){
+        temporary.deleteTemporaryFile();error="project save cancelled";return false;
+    }
+    if(injected==static_cast<int>(AionProcessor::ProjectSaveInjectedFailure::write)){
+        temporary.deleteTemporaryFile();error="project save failed: injected write failure";return false;
+    }
+    if(injected==static_cast<int>(AionProcessor::ProjectSaveInjectedFailure::rename)){
+        temporary.deleteTemporaryFile();error="project save failed: injected rename failure";return false;
+    }
+    // Deterministic post-write/pre-commit hold. A destination created by another
+    // owner in this window must make the no-replace publication fail.
+    if(job.commitHoldForTest.load(std::memory_order_acquire)){
+        job.commitReached.store(true,std::memory_order_release);
+        while(job.commitHoldForTest.load(std::memory_order_acquire)
+              &&!job.cancel.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if(job.cancel.load(std::memory_order_acquire)){
+        temporary.deleteTemporaryFile();error="project save cancelled";return false;
+    }
+    // COMMIT POINT. Cancellation observed before this line leaves the
+    // destination and any previous archive untouched. After it, publication is
+    // atomic: a later cancellation cannot undo or partially replace the archive.
+    if(job.overwriteAuthorized){
+        if(!temporary.overwriteTargetFileWithTemporary()){
+            temporary.deleteTemporaryFile();error="project save failed: could not replace the destination";return false;
+        }
+    } else if(!publishProjectArchiveWithoutReplace(temporary,job.target,error)){
+        temporary.deleteTemporaryFile();return false;
+    }
+    // Deterministic post-publication hold: cancellation here is too late and
+    // must settle as a successful save of the already committed archive.
+    if(job.publicationHoldForTest.load(std::memory_order_acquire)){
+        job.publicationReached.store(true,std::memory_order_release);
+        while(job.publicationHoldForTest.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+} // namespace
 enum class LoadReadStatus : std::uint8_t {pending,ok,notFound,empty,tooLarge,readFailed,outOfMemory,cancelled};
 struct LoadPreparation {
     std::uint32_t requestId=0,generation=0,track=0,capacityFrames=0;
@@ -126,6 +388,10 @@ AionProcessor::~AionProcessor(){
     afxChooser.reset();
     preparedGeneration.store(0,std::memory_order_release);
     engine.cancelDelayEdit();
+    cancelProjectSaveChooser();
+    if(projectSaveJob)projectSaveJob->cancel.store(true,std::memory_order_release);
+    projectWriter.removeAllJobs(true,-1);
+    projectSaveJob.reset();projectSaveChooser.reset();projectSaveLifetime.reset();
     midiDeviceChanges.reset();stopTimer();exportLifetime.reset();exportWriter.removeAllJobs(true,-1);exportChooser.reset();
     cancelLoadChooser();
     loadWorkerCancel.store(true,std::memory_order_release);
@@ -638,6 +904,440 @@ void AionProcessor::completeLoadChooserForTest(unsigned token,const juce::String
 bool AionProcessor::loadChooserOpenForTest(){
     return loadChooserOpen;
 }
+void AionProcessor::cancelProjectSaveChooser(){
+    if(projectSaveState!=ProjectSaveState::choosing)return;
+    ++projectSaveChooserToken;projectSaveChooserOpen=false;projectSaveChooser.reset();
+    finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");
+}
+void AionProcessor::cancelProjectSave(){
+    if(projectSaveState==ProjectSaveState::choosing){cancelProjectSaveChooser();return;}
+    if(!projectSaveJob)return;
+    projectSaveCancelRequested=true;projectSaveJob->cancel.store(true,std::memory_order_release);
+    // Never discard a ready S0 receipt here: serviceProjectSave pops the exact
+    // request and settles cancellation. In-flight work observes the flag and
+    // publishes a terminal cancelled result with the same identity.
+    if(projectSaveState==ProjectSaveState::capturing)engine.requestProjectSnapshotCancellation();
+    if(projectSaveState==ProjectSaveState::capturing||projectSaveState==ProjectSaveState::writing)
+        projectSaveStatus="Cancelling project save";
+}
+bool AionProcessor::projectSavePendingReason(juce::String& reason){
+    std::lock_guard guard(midiSettingsMutex);
+    if(loadBusy||loadWorkerState.load(std::memory_order_acquire)!=0){
+        reason="Project save refused: a WAV load is still in progress";return true;
+    }
+    if(fullPreset.active||fullPresetOwnerRestoring()){
+        reason="Project save refused: a full-preset change is still being applied";return true;
+    }
+    if(effectsRestore.active||arpRestorePending||delayRestorePending||reverbRestorePending
+        ||duskRestorePending||zigZRestorePending||grizRestorePending||eqRestorePending
+        ||compressorRestorePending||chainRestorePending||driveRestorePending||afxRestorePending
+        ||afxPending()||afxValuesPending()||arpOwner.restoring()||delayOwner.restoring()
+        ||reverbOwner.restoring()){
+        reason="Project save refused: an effect change is still being applied; retry when settled";return true;
+    }
+    if(midiSettings.learnTarget>=0||pendingMidiLearn){
+        reason="Project save refused: MIDI learn is active; cancel it before saving";return true;
+    }
+    for(unsigned i=0;i<aion::LoopBank::trackCount;++i){
+        if(eqPending[i]||compressorPending[i]||chainPending[i]||drivePending[i]
+            ||duskPending[i].request||duskPending[i].clearing
+            ||zigZPending[i].request||zigZPending[i].clearing
+            ||grizPending[i].request||grizPending[i].clearing
+            ||pendingDelayClears[i].request||pendingReverbClears[i].request
+            ||pendingReverbShapes[i][0].active||pendingReverbShapes[i][1].active){
+            reason="Project save refused: an effect edit is still awaiting audio acknowledgement; retry";return true;
+        }
+    }
+    if(arpTempo.active){reason="Project save refused: a tempo edit is still awaiting audio acknowledgement; retry";return true;}
+    reason={};return false;
+}
+bool AionProcessor::captureProjectMessageState(
+        juce::MemoryBlock& state,std::array<juce::String,aion::LoopBank::trackCount>& names,
+        std::array<std::uint64_t,aion::LoopBank::trackCount>& serials){
+    getStateInformation(state);
+    if(state.getSize()==0||state.getSize()>1024u*1024u)return false;
+    std::lock_guard guard(midiSettingsMutex);
+    names=trackNames;serials=nameSerials;
+    return true;
+}
+void AionProcessor::finishProjectSave(ProjectSaveState state,const juce::String& status){
+    projectSaveState=state;projectSaveStatus=status;projectSaveCancelRequested=false;
+    projectSaveChooserOpen=false;
+    if(state!=ProjectSaveState::choosing)projectSaveChooser.reset();
+    if(state==ProjectSaveState::saved||state==ProjectSaveState::cancelled||state==ProjectSaveState::failed)
+        projectSaveJob.reset();
+}
+unsigned AionProcessor::beginProjectSaveChooser(const juce::String& suggestedName){
+    const auto token=++projectSaveChooserToken;
+    projectSaveChooserGeneration=engine.generation();
+    projectSaveChooserName=suggestedName;
+    projectSaveChooserOpen=true;projectSaveState=ProjectSaveState::choosing;
+    projectSaveStatus="Choose a project destination";
+    return token;
+}
+void AionProcessor::launchProjectSaveChooser(unsigned token,const juce::String& suggestedName){
+    const auto suggested=projectSuggestedFilename(suggestedName);
+    try {
+        if(projectSaveDestination){
+            const std::weak_ptr<int> lifetime=projectSaveLifetime;
+            projectSaveDestination(suggested,true,[this,lifetime,token,generation=projectSaveChooserGeneration](juce::File file){
+                if(lifetime.expired()||projectSaveState!=ProjectSaveState::choosing||token!=projectSaveChooserToken)return;
+                if(generation!=engine.generation()){
+                    finishProjectSave(ProjectSaveState::failed,
+                        "Project save cancelled: audio configuration changed while choosing");return;
+                }
+                completeProjectSaveChooser(token,file);
+            });
+            return;
+        }
+        projectSaveChooser=std::make_unique<juce::FileChooser>(
+            "Save Aion project",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(suggested),
+            "*.aionp");
+        const std::weak_ptr<int> lifetime=projectSaveLifetime;
+        projectSaveChooser->launchAsync(
+            juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::canSelectFiles
+                |juce::FileBrowserComponent::warnAboutOverwriting,
+            [this,lifetime,token,generation=projectSaveChooserGeneration](const juce::FileChooser& chooser){
+                if(lifetime.expired()||projectSaveState!=ProjectSaveState::choosing||token!=projectSaveChooserToken)return;
+                if(generation!=engine.generation()){
+                    finishProjectSave(ProjectSaveState::failed,
+                        "Project save cancelled: audio configuration changed while choosing");return;
+                }
+                completeProjectSaveChooser(token,chooser.getResult());
+            });
+    } catch(...) {
+        projectSaveChooser.reset();finishProjectSave(ProjectSaveState::failed,
+            "Project save failed: could not open the save dialog");
+    }
+}
+void AionProcessor::completeProjectSaveChooser(unsigned token,const juce::File& selected){
+    if(projectSaveState!=ProjectSaveState::choosing||token!=projectSaveChooserToken)return;
+    projectSaveChooserOpen=false;projectSaveChooser.reset();
+    if(selected==juce::File{}){finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");return;}
+    projectSaveState=ProjectSaveState::idle;projectSaveStatus={};
+    auto result=juce::DynamicObject{};
+    if(!admitProjectSave(selected,true,projectSaveChooserName,result)){
+        finishProjectSave(ProjectSaveState::failed,result.getProperty("error").toString());
+    }
+}
+bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuthorized,
+                                     const juce::String& projectName,juce::DynamicObject& result){
+    const auto fail=[&](const char* reason){result.setProperty("error",reason);return false;};
+    if(projectSaveState==ProjectSaveState::capturing||projectSaveState==ProjectSaveState::writing
+        ||projectSaveState==ProjectSaveState::choosing)return fail("A project save is already in progress");
+    juce::String refusal;
+    if(projectSavePendingReason(refusal))return fail(refusal.toRawUTF8());
+    if(!juce::File::isAbsolutePath(target.getFullPathName())||target.getFileName().isEmpty())
+        return fail("Project path must be absolute and name a file");
+    const auto parent=target.getParentDirectory();
+    if(!parent.isDirectory())return fail("Project destination folder does not exist");
+    if(target.isDirectory())return fail("Project destination is a directory");
+    if(target.existsAsFile()&&!overwriteAuthorized)
+        return fail("Project destination exists; authorize overwrite");
+    if(projectName.getNumBytesAsUTF8()>4096)
+        return fail("Project name exceeds 4096 UTF-8 bytes");
+    if(!projectName.isEmpty()&&!juce::CharPointer_UTF8::isValidString(projectName.toRawUTF8(),
+        projectName.getNumBytesAsUTF8()))return fail("Project name is not valid UTF-8");
+    // Refresh the accepted view first; getStateInformation does another bounded
+    // refresh and serializes the accepted caches without mutating audio.
+    for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+    auto job=std::make_shared<ProjectSaveJob>();
+    try {
+        if(!captureProjectMessageState(job->state,job->names,job->nameSerials))
+            return fail("Project state is unavailable or exceeds the 1 MiB limit");
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+    } catch(...) {return fail("Project save failed: out of memory while capturing state");}
+    if(!latest.generation||latest.generation!=engine.generation())
+        return fail("Project save unavailable: audio snapshot is not ready");
+    if(!std::isfinite(latest.sampleRate)||latest.sampleRate<=0)
+        return fail("Project save unavailable: invalid audio sample rate");
+    job->target=target;job->overwriteAuthorized=overwriteAuthorized;job->projectName=projectName;
+    job->expectedView=latest;job->generation=engine.generation();
+    job->request=++projectSaveRequest;
+    job->sequence=++projectSaveSequence;
+    job->injectedFailure.store(projectSaveFailureInjection.exchange(0,std::memory_order_acq_rel),
+                               std::memory_order_release);
+    job->holdForTest.store(projectSaveHoldForTest.load(std::memory_order_acquire),std::memory_order_release);
+    job->commitHoldForTest.store(projectSaveCommitHold.load(std::memory_order_acquire),std::memory_order_release);
+    job->publicationHoldForTest.store(projectSavePublicationHold.load(std::memory_order_acquire),std::memory_order_release);
+    std::array<aion::LoopBank::ProjectSnapshotPin,aion::LoopBank::trackCount> pins{};
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+        pins[id].clearEpoch=latest.tracks[id].clearEpoch;
+        pins[id].waveformId=latest.tracks[id].waveformId;
+    }
+    if(!engine.requestProjectSnapshot(job->request,pins))
+        return fail("Project save unavailable: snapshot request was refused; retry when settled");
+    projectSaveJob=std::move(job);
+    projectSaveGeneration=projectSaveJob->generation;
+    projectSaveChooserName=projectName;
+    projectSaveState=ProjectSaveState::capturing;
+    projectSaveStatus="Capturing project snapshot";
+    startTimer(25);
+    result.setProperty("queued",true);
+    result.setProperty("requestId",static_cast<juce::int64>(projectSaveRequest));
+    return true;
+}
+bool AionProcessor::validateProjectSnapshot(const ProjectSaveJob& job,juce::String& reason){
+    if(job.snapshot.status!=aion::LoopBank::ProjectSnapshotStatus::accepted){
+        switch(job.snapshot.status){
+            case aion::LoopBank::ProjectSnapshotStatus::busy:reason="Project save refused: capture or finalization is active";break;
+            case aion::LoopBank::ProjectSnapshotStatus::stale:reason="Project save refused: the session changed; retry";break;
+            case aion::LoopBank::ProjectSnapshotStatus::cancelled:reason="Project save cancelled";break;
+            case aion::LoopBank::ProjectSnapshotStatus::outOfMemory:reason="Project save failed: out of memory";break;
+            default:reason="Project save failed: snapshot unavailable";break;
+        }
+        return false;
+    }
+    if(job.snapshot.requestId!=job.request||job.snapshot.generation!=job.generation
+        ||job.snapshot.sampleRate!=job.expectedView.sampleRate){
+        reason="Project save refused: the audio snapshot changed; retry";return false;
+    }
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+        const auto& want=job.expectedView.tracks[id];
+        const auto& got=job.snapshot.tracks[id];
+        const bool same=got.clearEpoch==want.clearEpoch&&got.waveformId==want.waveformId
+            &&got.sourceRevision==want.sourceRevision&&got.afxEpoch==want.afxEpoch
+            &&got.fxSerial==want.fxScalarSerial&&got.arpRevision==want.arpSettingsRevision
+            &&got.delayRevision==want.delaySettingsRevision&&got.reverbRevision==want.reverbSettingsRevision
+            &&got.duskRevision==want.duskSettingsRevision&&got.zigZRevision==want.zigZSettingsRevision
+            &&got.grizRevision==want.grizSettingsRevision
+            &&got.eqRequest==want.eqRequest&&got.compressorRequest==want.compressorRequest
+            &&got.driveRequest==want.driveRequest&&got.chainRequest==want.chainRequest
+            &&got.arpRequest==want.arpRequest&&got.delayRequest==want.delayRequest
+            &&got.reverbRequest==want.reverbRequest&&got.duskRequest==want.duskRequest
+            &&got.zigZRequest==want.zigZRequest&&got.grizRequest==want.grizRequest
+            &&got.present==(want.waveformId!=0)&&got.sourceChannels==want.sourceChannels
+            &&got.length==want.length&&got.volume==want.volume&&got.feedback==want.feedback
+            &&got.pan==want.pan&&got.playbackRate==want.playbackRate&&got.startDelay==want.startDelay
+            &&got.originalBpm==want.originalBpm&&got.muted==want.muted&&got.reverse==want.reverse
+            &&got.dynamicRecorded==want.dynamicRecorded;
+        if(!same){reason="Project save refused: loop state changed during capture; retry";return false;}
+    }
+    juce::MemoryBlock after;
+    std::array<juce::String,aion::LoopBank::trackCount> names{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> serials{};
+    if(!captureProjectMessageState(after,names,serials)){reason="Project state changed during capture; retry";return false;}
+    if(after.getSize()!=job.state.getSize()
+        ||(after.getSize()&&std::memcmp(after.getData(),job.state.getData(),after.getSize())!=0)
+        ||names!=job.names||serials!=job.nameSerials){
+        reason="Project save refused: names or native state changed during capture; retry";return false;
+    }
+    if(engine.generation()!=job.generation){reason="Project save refused: audio configuration changed; retry";return false;}
+    juce::String pending;if(projectSavePendingReason(pending)){reason=pending;return false;}
+    reason={};return true;
+}
+void AionProcessor::runProjectSaveWorker(std::shared_ptr<ProjectSaveJob> job) noexcept {
+    try {
+        if(job->cancel.load(std::memory_order_acquire)){
+            job->writeError="Project save cancelled";
+            job->writeResult.store(3,std::memory_order_release);return;
+        }
+        std::vector<ProjectArchiveEntry> audio;
+        audio.reserve(aion::LoopBank::trackCount);
+        for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+            if(!job->snapshot.tracks[id].present)continue;
+            ProjectArchiveEntry entry;projectWaveform(*job,id,entry);audio.push_back(std::move(entry));
+        }
+        ProjectArchiveEntry stateEntry;
+        stateEntry.path="state.bin";
+        stateEntry.bytes.assign(static_cast<const std::uint8_t*>(job->state.getData()),
+                                static_cast<const std::uint8_t*>(job->state.getData())+job->state.getSize());
+        stateEntry.sha256=sha256Hex(stateEntry.bytes);
+        auto manifest=projectManifest(*job,audio,stateEntry.sha256);
+        const auto manifestText=juce::JSON::toString(manifest,false);
+        ProjectArchiveEntry manifestEntry;
+        manifestEntry.path="manifest.json";
+        const auto* utf8=manifestText.toRawUTF8();
+        const auto bytes=static_cast<std::size_t>(manifestText.getNumBytesAsUTF8());
+        manifestEntry.bytes.assign(reinterpret_cast<const std::uint8_t*>(utf8),
+                                   reinterpret_cast<const std::uint8_t*>(utf8)+bytes);
+        manifestEntry.sha256=sha256Hex(manifestEntry.bytes);
+        std::vector<ProjectArchiveEntry> entries;
+        entries.reserve(audio.size()+2);
+        entries.push_back(std::move(manifestEntry));
+        entries.push_back(std::move(stateEntry));
+        for(auto& entry:audio)entries.push_back(std::move(entry));
+        // Deterministic test gate: the snapshot PCM is already owned by this job,
+        // so STOP ALL/DEL/re-prepare during this hold cannot free it.
+        if(job->holdForTest.load(std::memory_order_acquire)){
+            job->holdReached.store(true,std::memory_order_release);
+            while(job->holdForTest.load(std::memory_order_acquire)
+                  &&!job->cancel.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        juce::String error;
+        if(job->cancel.load(std::memory_order_acquire)){
+            job->writeError="Project save cancelled";job->writeResult.store(3,std::memory_order_release);return;
+        }
+        if(!writeProjectArchive(*job,entries,error)){
+            job->writeError=error;
+            job->writeResult.store(job->cancel.load(std::memory_order_acquire)?3:2,std::memory_order_release);
+            return;
+        }
+        job->writeResult.store(1,std::memory_order_release);
+    } catch(const std::bad_alloc&) {
+        job->writeError="Project save failed: out of memory";
+        job->writeResult.store(2,std::memory_order_release);
+    } catch(...) {
+        job->writeError="Project save failed: archive worker error";
+        job->writeResult.store(2,std::memory_order_release);
+    }
+}
+void AionProcessor::serviceProjectSave(){
+    if(!projectSaveJob)return;
+    if(projectSaveState==ProjectSaveState::capturing){
+        auto& job=*projectSaveJob;
+        const bool cancelled=projectSaveCancelRequested
+            ||job.cancel.load(std::memory_order_acquire);
+        if(cancelled)engine.requestProjectSnapshotCancellation();
+        // Always consume an S0 terminal receipt, including a ready result that an
+        // earlier cancel raced. The response request id is the transaction
+        // identity; a mismatch is never adopted.
+        if(!job.validationPending){
+            aion::LoopBank::ProjectSnapshotResult snapshot;
+            if(engine.popProjectSnapshot(snapshot)){
+                if(snapshot.requestId!=job.request){
+                    finishProjectSave(ProjectSaveState::failed,
+                        "Project save failed: snapshot request identity mismatch");return;
+                }
+                job.snapshot=std::move(snapshot);
+                job.validationPending=true;
+            }
+        }
+        if(!job.validationPending){
+            // Prepare/destruction may retire a ready receipt or cancel in-flight
+            // work before this job consumes it. Only settle once no S0 result can
+            // strand the next save; otherwise wait for that result's identity.
+            if(engine.generation()!=job.generation){
+                engine.requestProjectSnapshotCancellation();
+                if(engine.projectSnapshotIdle()){
+                    finishProjectSave(ProjectSaveState::failed,
+                        "Project save cancelled: audio configuration changed");return;
+                }
+            }
+            return;
+        }
+        // The snapshot is now job-owned. Cancellation just drops those buffers;
+        // S0 is already idle, so a fresh save can be admitted immediately.
+        if(cancelled){
+            finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");return;
+        }
+        if(engine.generation()!=job.generation){
+            finishProjectSave(ProjectSaveState::failed,
+                "Project save cancelled: audio configuration changed");return;
+        }
+        if(projectSaveValidationPause.load(std::memory_order_acquire)){
+            projectSaveValidationReached.store(true,std::memory_order_release);return;
+        }
+        projectSaveValidationReached.store(false,std::memory_order_release);
+        juce::String reason;
+        if(!validateProjectSnapshot(job,reason)){
+            finishProjectSave(job.snapshot.status==aion::LoopBank::ProjectSnapshotStatus::cancelled
+                                  ?ProjectSaveState::cancelled:ProjectSaveState::failed,reason);
+            return;
+        }
+        projectSaveState=ProjectSaveState::writing;
+        projectSaveStatus="Writing project archive";
+        job.holdForTest.store(projectSaveHoldForTest.load(std::memory_order_acquire),
+                              std::memory_order_release);
+        auto writerJob=projectSaveJob;
+        try {
+            projectWriter.addJob([writerJob]{AionProcessor::runProjectSaveWorker(writerJob);});
+        } catch(...) {
+            finishProjectSave(ProjectSaveState::failed,"Project save failed: could not start the writer");
+        }
+        return;
+    }
+    if(projectSaveState==ProjectSaveState::writing){
+        const auto result=projectSaveJob->writeResult.load(std::memory_order_acquire);
+        if(result==0)return;
+        if(result==1)finishProjectSave(ProjectSaveState::saved,
+            "Project saved: "+projectSaveJob->target.getFileName());
+        else if(result==3)finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");
+        else finishProjectSave(ProjectSaveState::failed,
+            projectSaveJob->writeError.isNotEmpty()?projectSaveJob->writeError:"Project save failed");
+    }
+}
+const char* AionProcessor::projectSaveStateName(ProjectSaveState state) noexcept {
+    switch(state){
+        case ProjectSaveState::idle:return "idle";
+        case ProjectSaveState::choosing:return "choosing";
+        case ProjectSaveState::capturing:return "capturing";
+        case ProjectSaveState::writing:return "writing";
+        case ProjectSaveState::saved:return "saved";
+        case ProjectSaveState::cancelled:return "cancelled";
+        case ProjectSaveState::failed:return "failed";
+    }
+    return "failed";
+}
+bool AionProcessor::projectSaveAvailable(ProjectSaveState state) noexcept {
+    return state==ProjectSaveState::choosing||state==ProjectSaveState::capturing
+        ||state==ProjectSaveState::writing;
+}
+bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject& result){
+    const auto action=request.getProperty("action",{}).toString();
+    const auto publish=[&]{
+        result.setProperty("projectSaveState",projectSaveStateName(projectSaveState));
+        result.setProperty("projectSaveStatus",projectSaveStatus);
+        result.setProperty("projectSaveBusy",projectSaveAvailable(projectSaveState));
+        result.setProperty("projectSaveRequest",static_cast<juce::int64>(projectSaveRequest));
+        if(projectSaveJob&&projectSaveState==ProjectSaveState::writing)
+            result.setProperty("projectSaveFilename",projectSaveJob->target.getFileName());
+    };
+    if(action=="status"){publish();return true;}
+    if(action=="cancel"){
+        cancelProjectSave();publish();return true;
+    }
+    if(action!="save"){result.setProperty("error","Unknown project action; project open is not available yet");return false;}
+    const auto generation=request.getProperty("generation",{});
+    const auto expiration=request.getProperty("expiresAt",{});
+    const auto now=static_cast<double>(juce::Time::currentTimeMillis());
+    if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation())
+        ||engine.generation()==0){
+        result.setProperty("error","Audio snapshot is not ready");return false;
+    }
+    if(!(expiration.isInt()||expiration.isInt64()||expiration.isDouble())
+        ||!std::isfinite(static_cast<double>(expiration))||static_cast<double>(expiration)<now
+        ||static_cast<double>(expiration)>now+5000.0){
+        result.setProperty("error","Command expired; refresh state before retrying");return false;
+    }
+    const auto path=request.getProperty("path",{});
+    const auto nameValue=request.getProperty("projectName",{});
+    if(!nameValue.isVoid()&&!nameValue.isString()){
+        result.setProperty("error","Project name must be a string");return false;
+    }
+    const auto projectName=nameValue.isVoid()?juce::String{}:nameValue.toString();
+    if(projectName.getNumBytesAsUTF8()>4096
+        ||(!projectName.isEmpty()&&!juce::CharPointer_UTF8::isValidString(projectName.toRawUTF8(),
+            projectName.getNumBytesAsUTF8()))){
+        result.setProperty("error","Project name must be valid UTF-8 and at most 4096 bytes");return false;
+    }
+    if(!path.isVoid()){
+        if(!path.isString()||path.toString().getNumBytesAsUTF8()>4096)
+            {result.setProperty("error","Expected a project file path");return false;}
+        const juce::File target(path.toString());
+        if(!target.hasFileExtension("aionp"))
+            {result.setProperty("error","Project path must end in .aionp");return false;}
+        bool overwrite=false;
+        const auto overwriteValue=request.getProperty("overwrite",{});
+        if(!overwriteValue.isVoid()){
+            if(!overwriteValue.isBool()){result.setProperty("error","Invalid overwrite flag");return false;}
+            overwrite=static_cast<bool>(overwriteValue);
+        }
+        if(!admitProjectSave(target,overwrite,projectName,result))return false;
+    } else {
+        if(projectSaveAvailable(projectSaveState)){
+            result.setProperty("error","A project save is already in progress");return false;
+        }
+        if(projectSaveState==ProjectSaveState::choosing){
+            result.setProperty("error","A project save dialog is already open");return false;
+        }
+        const auto token=beginProjectSaveChooser(projectName);
+        launchProjectSaveChooser(token,projectName);
+    }
+    publish();
+    return true;
+}
 void AionProcessor::timerCallback(){
    #if JucePlugin_Build_Standalone && ! JUCE_IOS && ! JUCE_ANDROID
     if(!cliServer)if(auto* holder=juce::StandalonePluginHolder::getInstance())if(holder->processor.get()==this)
@@ -648,6 +1348,7 @@ void AionProcessor::timerCallback(){
     serviceEqualizer();
     serviceLoadResult();
     serviceLoadNaming();
+    serviceProjectSave();
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
     // This shared service also owns meter generations. Keep it scheduled until
@@ -1058,6 +1759,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceMidi();
     serviceMeters();
     serviceLoadResult();
+    serviceProjectSave();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
@@ -1152,6 +1854,12 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("rejected", latest.rejected); result->setProperty("poolFull", latest.poolFull);
         result->setProperty("audioReset", latest.audioReset);
         result->setProperty("exportBusy",exportBusy);result->setProperty("exportStatus",exportStatus);result->setProperty("exportFilename",exportFilename);
+        result->setProperty("projectSaveBusy",projectSaveAvailable(projectSaveState));
+        result->setProperty("projectSaveState",projectSaveStateName(projectSaveState));
+        result->setProperty("projectSaveStatus",projectSaveStatus);
+        result->setProperty("projectSaveRequest",static_cast<juce::int64>(projectSaveRequest));
+        if(projectSaveJob&&projectSaveState==ProjectSaveState::writing)
+            result->setProperty("projectSaveFilename",projectSaveJob->target.getFileName());
         result->setProperty("loadBusy",loadBusy);result->setProperty("loadStatus",loadStatus);
         result->setProperty("loadRequest",static_cast<juce::int64>(loadRequest));
         result->setProperty("loadTrack",static_cast<int>(loadTrack));
@@ -1378,6 +2086,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("ok",compressorRequest(request,*result));
     } else if(operation=="drive") {
         result->setProperty("ok",driveRequest(request,*result));
+    } else if (operation == "project") {
+        result->setProperty("ok",projectRequest(request,*result));
     } else if (operation == "cancelExport") {
         cancelExport();result->setProperty("ok",true);
     } else if (operation == "exportLoop") {

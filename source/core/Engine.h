@@ -358,7 +358,10 @@ public:
     bool requestProjectSnapshot(std::uint32_t requestId,
                                 const std::array<LoopBank::ProjectSnapshotPin,LoopBank::trackCount>& pins) noexcept;
     bool popProjectSnapshot(LoopBank::ProjectSnapshotResult& result) noexcept {return loops.popProjectSnapshot(result);}
+    void requestProjectSnapshotCancellation() noexcept {loops.requestProjectSnapshotCancellation();}
     void cancelProjectSnapshot() noexcept {loops.cancelProjectSnapshot();}
+    bool projectSnapshotIdle() const noexcept {return loops.projectSnapshotIdle();}
+    bool projectSnapshotReadyForTest() const noexcept {return loops.projectSnapshotReadyForTest();}
     unsigned projectSnapshotOutstandingForTest() const noexcept {return loops.projectSnapshotOutstandingForTest();}
     double sampleRate() const noexcept {return preparedRate;}
     std::uint32_t loadCapacityFrames() const noexcept {return loops.capacity();}

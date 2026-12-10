@@ -31,6 +31,7 @@ public:
         (void)pcmDirectory.getChildFile("visibility-command.json").deleteFile();(void)pcmDirectory.getChildFile("visibility-ack").deleteFile();
         for(const auto* name:{"state-save","state-load","state-save-ack","state-load-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
         for(const auto* name:{"load-picker.json","load-picker-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
+        (void)exportDirectory.getChildFile("project-ui.aionp").deleteFile();
         AionProcessor::ExportDestination picker=[this,exportDirectory](const juce::String& filename,std::function<void(juce::File)> done){
             choices.push_back({exportDirectory,filename,std::move(done)});
         };
@@ -47,6 +48,9 @@ public:
             "clip-float-request","clip-float.json","clip-float.bin"})
             (void)pcmDirectory.getChildFile(name).deleteFile();
         processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker));
+        processor->setProjectSaveDestinationForTest([exportDirectory](const juce::String&,bool,std::function<void(juce::File)> done){
+            done(exportDirectory.getChildFile("project-ui.aionp"));
+        });
         processor->setPlayConfigDetails(2, 2, 48000, blockSize);
         processor->prepareToPlay(48000, blockSize);
         // Owned external-CLI mailbox for the real editor tests. It is the SAME
