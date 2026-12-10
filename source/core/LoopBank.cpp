@@ -20,6 +20,26 @@ void forget(std::array<std::uint8_t,50>& order,std::uint32_t& size,std::uint32_t
     std::uint32_t out=0;for(std::uint32_t i=0;i<size;++i)if(order[i]!=id)order[out++]=order[i];size=out;
 }
 bool capturing(LoopState state) noexcept {return state==LoopState::recording||state==LoopState::overdubbing||state==LoopState::substituting||state==LoopState::multiplying;}
+// The project-open transaction installs PCM and the persisted loop controls.
+// Per-loop FX configuration, its acknowledgement revisions/requests and the
+// native DSP owners are not part of that transaction, so a reset here would
+// desynchronise the view from DSP that keeps running. Preserve them instead.
+void preservePerLoopFxMetadata(LoopView& target,const LoopView& previous) noexcept {
+    target.equalizer=previous.equalizer;target.eqRequest=previous.eqRequest;
+    target.compressor=previous.compressor;target.compressorRequest=previous.compressorRequest;
+    target.drives=previous.drives;target.driveRequest=previous.driveRequest;
+    target.signalChain=previous.signalChain;target.chainRequest=previous.chainRequest;
+    target.arp=previous.arp;target.arpSettingsRevision=previous.arpSettingsRevision;target.arpRequest=previous.arpRequest;
+    target.delay=previous.delay;target.delaySettingsRevision=previous.delaySettingsRevision;
+    target.delayRequest=previous.delayRequest;target.delayTransitioning=previous.delayTransitioning;
+    target.reverb=previous.reverb;target.reverbSettingsRevision=previous.reverbSettingsRevision;
+    target.reverbRequest=previous.reverbRequest;target.reverbTransitioning=previous.reverbTransitioning;
+    target.compressorTransitions=previous.compressorTransitions;
+    target.dusk=previous.dusk;target.duskSettingsRevision=previous.duskSettingsRevision;target.duskRequest=previous.duskRequest;
+    target.zigZ=previous.zigZ;target.zigZSettingsRevision=previous.zigZSettingsRevision;target.zigZRequest=previous.zigZRequest;
+    target.griz=previous.griz;target.grizSettingsRevision=previous.grizSettingsRevision;target.grizRequest=previous.grizRequest;
+    target.fxScalarSerial=previous.fxScalarSerial;
+}
 }
 LoopBank::~LoopBank(){shutdown();}
 void LoopBank::shutdown(){
@@ -65,6 +85,19 @@ void LoopBank::shutdown(){
     }
     projectSnapshotState.store(0,std::memory_order_release);
     projectSnapshotCancel.store(false,std::memory_order_release);
+    // The worker has joined. A queued/prepared/terminal project install is
+    // private work; release any registered clips before the bank storage below.
+    ProjectOpenRequest* open=nullptr;
+    while(projectOpenRequests.pop(open))delete open;
+    while(projectOpenDisposals.pop(open)){rollbackProjectOpenClips(open);delete open;}
+    while(projectOpenReclaims.pop(open)){rollbackProjectOpenClips(open);delete open;}
+    if(projectOpenClaim){rollbackProjectOpenClips(projectOpenClaim);delete projectOpenClaim;projectOpenClaim=nullptr;}
+    projectOpenOutstanding.store(0,std::memory_order_release);
+    *projectOpenResult={};
+    projectOpenState.store(0,std::memory_order_release);
+    projectOpenCancel.store(false,std::memory_order_release);
+    projectOpenAllocationFailure.store(0,std::memory_order_release);
+    projectOpenRegistrationFailure.store(0,std::memory_order_release);
     owned.clear();
     Clip* discarded=nullptr;while(retired.pop(discarded)){}
     result=nullptr;jobState.store(0,std::memory_order_relaxed);
@@ -107,8 +140,20 @@ void LoopBank::workerLoop() noexcept {
     // Drain a pinned export or captured snapshot even during prepare/shutdown
     // before destroying clips.
     while(!stopping.load(std::memory_order_acquire)||exportState.load(std::memory_order_acquire)==1
-        ||projectSnapshotState.load(std::memory_order_acquire)==2){
+        ||projectSnapshotState.load(std::memory_order_acquire)==2
+        ||projectOpenState.load(std::memory_order_acquire)==2
+        ||(stopping.load(std::memory_order_acquire)&&projectOpenState.load(std::memory_order_acquire)==3)){
+        if(stopping.load(std::memory_order_acquire)&&projectOpenState.load(std::memory_order_acquire)==3){
+            // Shutdown never publishes a prepared project into a torn-down bank.
+            ProjectOpenRequest* prepared=projectOpenClaim;
+            const bool ownedPrepared=prepared!=nullptr;
+            rollbackProjectOpenClips(prepared);
+            delete prepared;projectOpenClaim=nullptr;
+            if(ownedPrepared)projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+            projectOpenState.store(0,std::memory_order_release);
+        }
         serviceLoadWorker();
+        serviceProjectOpenWorker();
         serviceProjectSnapshotWorker();
         if(exportState.load(std::memory_order_acquire)==1){
             try {
@@ -200,6 +245,7 @@ void LoopBank::workerLoop() noexcept {
         while(loadDisposals.pop(request)){delete request->clip;delete request;}
         while(loadReturns.pop(request))delete request;
         reclaimProjectSnapshotDisposals();
+        reclaimProjectOpenDisposals();
         arpStorage->serviceWorker();
         delayStorage->serviceWorker();
         reverbStorage->serviceWorker();
@@ -574,6 +620,338 @@ void LoopBank::cancelProjectSnapshot() noexcept {
             projectSnapshotOutstanding.fetch_sub(1,std::memory_order_acq_rel);
         }
     }
+}
+bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
+                                  std::uint64_t cancellation,
+                                  const std::array<ProjectOpenPin,trackCount>& pins,
+                                  std::array<ProjectOpenTrack,trackCount>&& projectTracks) noexcept {
+    if(!requestId||!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
+    unsigned expected=0;
+    if(!projectOpenState.compare_exchange_strong(expected,1,std::memory_order_acq_rel))return false;
+    // A consumed rejection still owns its request allocation until the worker
+    // deletes it. Count that reservation here as well, so a storm of terminal
+    // results cannot grow allocations or fill both disposal paths.
+    if(projectOpenOutstanding.load(std::memory_order_acquire)>=projectOpenRequestLimit){
+        projectOpenState.store(0,std::memory_order_release);return false;
+    }
+    projectOpenCancel.store(false,std::memory_order_release);
+    try {
+        auto request=std::make_unique<ProjectOpenRequest>();
+        request->requestId=requestId;request->generation=generation;
+        request->sampleRate=sampleRate;request->cancellation=cancellation;
+        request->pins=pins;request->tracks=std::move(projectTracks);
+        projectOpenOutstanding.fetch_add(1,std::memory_order_acq_rel);
+        if(!projectOpenRequests.push(request.get())){
+            projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+            projectOpenState.store(0,std::memory_order_release);
+            return false;
+        }
+        (void)request.release();
+        return true;
+    } catch(...) {
+        projectOpenState.store(0,std::memory_order_release);
+        return false;
+    }
+}
+LoopBank::ProjectOpenStatus LoopBank::projectOpenTargetState() const noexcept {
+    if(hasCapture()||finalizationPending())return ProjectOpenStatus::busy;
+    if(loadState.load(std::memory_order_acquire)!=0
+        ||projectSnapshotState.load(std::memory_order_acquire)!=0)return ProjectOpenStatus::busy;
+    if(pendingArpBank.active||pendingDelayBank->active||pendingReverbBank->active)return ProjectOpenStatus::busy;
+    for(std::uint32_t id=0;id<trackCount;++id)
+        if(pendingDelays[id].active||pendingReverbs[id].active||pendingArpSettings[id].active)return ProjectOpenStatus::busy;
+    if(phaseRead!=phaseWrite)return ProjectOpenStatus::busy;
+    for(std::uint32_t id=0;id<trackCount;++id){
+        const auto& track=tracks[id];
+        if(track.clip)return ProjectOpenStatus::nonempty;
+        if(track.info.state!=LoopState::empty)return ProjectOpenStatus::busy;
+        if(track.undo[0]||track.redo[0]||track.reverseHold||track.forwardHold)return ProjectOpenStatus::busy;
+        if(track.blockCount||track.captureLength||track.queuedSourcePending||track.queuedStoredEdit
+            ||track.multiplyQueued||track.multiplySource||track.multiplyCaptureSource)return ProjectOpenStatus::busy;
+        if(track.tailRemaining||track.blendRemaining||track.stoppedOutputRemaining||track.presetFadeRemaining)return ProjectOpenStatus::busy;
+        if(track.info.stuttering||track.info.stopPending||retainedCounts[id])return ProjectOpenStatus::busy;
+    }
+    if(residentBlocks!=0||freeCount!=totalBlocks)return ProjectOpenStatus::nonempty;
+    return ProjectOpenStatus::accepted;
+}
+bool LoopBank::projectOpenPinsCurrent(const ProjectOpenRequest& request) const noexcept {
+    for(std::uint32_t id=0;id<trackCount;++id){
+        const auto& pin=request.pins[id];
+        if(pin.waveformId!=0)return false;
+        if(tracks[id].clearEpoch!=pin.clearEpoch)return false;
+        if((tracks[id].clip?tracks[id].clip->waveformId:0)!=pin.waveformId)return false;
+    }
+    return true;
+}
+LoopBank::ProjectOpenStatus LoopBank::prepareProjectOpen(ProjectOpenRequest* request) noexcept {
+    if(!request)return ProjectOpenStatus::failed;
+    if(projectOpenCancel.load(std::memory_order_acquire)||stopping.load(std::memory_order_acquire))
+        return ProjectOpenStatus::cancelled;
+    std::array<std::unique_ptr<Clip>,trackCount> built{};
+    std::uint32_t total=0;
+    try {
+        for(std::uint32_t id=0;id<trackCount;++id){
+            auto& input=request->tracks[id];
+            if(!std::isfinite(input.volume)||input.volume<0||input.volume>2
+                ||!std::isfinite(input.pan)||input.pan<0||input.pan>10
+                ||!std::isfinite(input.feedback)||input.feedback<0||input.feedback>1
+                ||!std::isfinite(input.playbackRate)||input.playbackRate<0.25f||input.playbackRate>2
+                ||!std::isfinite(input.startDelay)||input.startDelay<0||input.startDelay>1
+                ||!std::isfinite(input.originalBpm)||(input.originalBpm!=0&&(input.originalBpm<0||input.originalBpm>999)))
+                return ProjectOpenStatus::invalid;
+            if(!input.present){
+                if(input.length||!input.left.empty()||!input.right.empty())return ProjectOpenStatus::invalid;
+                continue;
+            }
+            if(!input.length||input.length>capacity()||input.sourceChannels<1||input.sourceChannels>2)
+                return ProjectOpenStatus::invalid;
+            if(input.left.size()!=input.length)return ProjectOpenStatus::invalid;
+            if(input.sourceChannels==2){if(input.right.size()!=input.length)return ProjectOpenStatus::invalid;}
+            else if(!input.right.empty())return ProjectOpenStatus::invalid;
+            const auto blocks=(input.length+blockFrames-1)/blockFrames;
+            if(total>=totalBlocks||blocks>totalBlocks-total)return ProjectOpenStatus::outOfMemory;
+            for(const auto value:input.left)if(!std::isfinite(value))return ProjectOpenStatus::invalid;
+            if(input.sourceChannels==2)
+                for(const auto value:input.right)if(!std::isfinite(value))return ProjectOpenStatus::invalid;
+            if(projectOpenAllocationFailure.load(std::memory_order_acquire)==id+1){
+                projectOpenAllocationFailure.store(0,std::memory_order_release);
+                throw std::bad_alloc();
+            }
+            auto clip=std::make_unique<Clip>();
+            clip->length=input.length;clip->sourceChannels=input.sourceChannels;
+            clip->channels[0]=std::move(input.left);
+            if(input.sourceChannels==2)clip->channels[1]=std::move(input.right);
+            else clip->channels[1]=clip->channels[0];
+            const auto step=(clip->length+waveformWidth-1)/waveformWidth;
+            for(unsigned i=0;i<waveformWidth;++i)
+                for(unsigned j=0;j<step&&i*step+j<clip->length;++j)
+                    for(unsigned c=0;c<2;++c)
+                        clip->peaks[i]=std::max(clip->peaks[i],std::abs(clip->channels[c][i*step+j]));
+            clip->waveformId=nextWaveformId++;
+            total+=blocks;
+            built[id]=std::move(clip);
+        }
+        if(projectOpenCancel.load(std::memory_order_acquire)||stopping.load(std::memory_order_acquire))
+            return ProjectOpenStatus::cancelled;
+        for(std::uint32_t id=0;id<trackCount;++id){
+            if(!built[id])continue;
+            if(projectOpenRegistrationFailure.load(std::memory_order_acquire)==id+1){
+                projectOpenRegistrationFailure.store(0,std::memory_order_release);
+                throw std::bad_alloc();
+            }
+            owned.push_back(std::move(built[id]));
+            request->clips[id]=owned.back().get();
+        }
+        if(projectOpenCancel.load(std::memory_order_acquire)||stopping.load(std::memory_order_acquire)){
+            rollbackProjectOpenClips(request);
+            return ProjectOpenStatus::cancelled;
+        }
+        request->totalBlocks=total;
+        return ProjectOpenStatus::accepted;
+    } catch(std::bad_alloc&) {
+        rollbackProjectOpenClips(request);
+        return ProjectOpenStatus::outOfMemory;
+    } catch(...) {
+        rollbackProjectOpenClips(request);
+        return ProjectOpenStatus::failed;
+    }
+}
+void LoopBank::rollbackProjectOpenClips(ProjectOpenRequest* request) noexcept {
+    if(!request)return;
+    for(auto*& clip:request->clips){
+        if(!clip)continue;
+        const auto found=std::find_if(owned.begin(),owned.end(),[clip](const auto& item){return item.get()==clip;});
+        if(found!=owned.end())owned.erase(found);
+        clip=nullptr;
+    }
+}
+void LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
+    undoSize=redoSize=0;
+    for(std::uint32_t id=0;id<trackCount;++id){
+        auto& track=tracks[id];
+        const auto& input=request.tracks[id];
+        auto* clip=request.clips[id];
+        // Advance every identity for every stable ID: an old pin, queued FX edit
+        // or source replacement cannot target the newly opened project.
+        ++track.storageVersion;++track.revision;++track.sourceRevision;++track.afxEpoch;++track.phaseEpoch;++track.clearEpoch;
+        const auto previousInfo=track.info;
+        track.info=LoopView{};
+        preservePerLoopFxMetadata(track.info,previousInfo);
+        track.info.volume=input.volume;track.info.feedback=input.feedback;track.info.pan=input.pan;
+        track.info.playbackRate=input.playbackRate;track.info.startDelay=input.startDelay;
+        track.info.originalBpm=input.originalBpm;track.info.dynamicRecorded=input.dynamicRecorded;
+        track.info.muted=input.muted;track.info.reverse=input.reverse;
+        track.info.position=0;
+        track.phase=0;track.phaseRate=1;track.rate=track.targetRate=1;
+        track.rateRemaining=0;track.rateIncrement=0;track.panRemaining=0;
+        const float angle=input.pan*0.15707963267948966f;
+        track.panTarget={input.pan==10?0.0f:std::cos(angle),input.pan==0?0.0f:std::sin(angle)};
+        track.panGain=track.panTarget;
+        if(clip){
+            const auto blocks=(clip->length+blockFrames-1)/blockFrames;
+            track.clip=clip;residentBlocks+=blocks;
+            track.info.state=LoopState::stopped;
+            track.info.length=clip->length;
+            track.info.sourceChannels=clip->sourceChannels;
+            track.phaseRate=effectiveRateFor(track,clip->length);
+            track.rate=track.targetRate=static_cast<float>(track.phaseRate);
+            resetMeter(track);
+            publishMeterBuffer(id);
+        } else {
+            track.info.state=LoopState::empty;
+            track.info.length=0;track.info.sourceChannels=2;
+            resetMeter(track);
+        }
+    }
+    if(freeCount)poolFull=false;
+    // Publish the install boundary after every clip/control write. Ordinary
+    // commands admitted earlier carry the previous value and are refused at
+    // dispatch; commands admitted from now on target the installed project.
+    projectOpenEpoch.fetch_add(1,std::memory_order_release);
+}
+void LoopBank::publishProjectOpenResult(ProjectOpenStatus status) noexcept {
+    auto* request=projectOpenClaim;
+    auto& output=*projectOpenResult;
+    output.requestId=request?request->requestId:0;
+    output.generation=request?request->generation:audioGeneration.load(std::memory_order_acquire);
+    output.status=status;output.frame=frame;output.sampleRate=rate;
+    output.clearEpochs.fill(0);output.waveformIds.fill(0);
+    if(status==ProjectOpenStatus::accepted){
+        for(std::uint32_t id=0;id<trackCount;++id){
+            output.clearEpochs[id]=tracks[id].clearEpoch;
+            output.waveformIds[id]=tracks[id].clip?tracks[id].clip->waveformId:0;
+        }
+    }
+}
+void LoopBank::reclaimProjectOpenDisposals() noexcept {
+    ProjectOpenRequest* request=nullptr;
+    while(projectOpenDisposals.pop(request)){
+        rollbackProjectOpenClips(request);
+        delete request;
+        projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+    }
+    // Bounded fallback ownership never overwrites a previous request. Its
+    // capacity is sufficient by construction: every request stays counted in
+    // projectOpenOutstanding, so a full primary queue leaves this queue empty.
+    while(projectOpenReclaims.pop(request)){
+        rollbackProjectOpenClips(request);
+        delete request;
+        projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+    }
+}
+void LoopBank::handOffProjectOpenDisposal(ProjectOpenRequest* request) noexcept {
+    if(!request)return;
+    if(projectOpenDisposals.push(request))return;
+    if(projectOpenReclaims.push(request))return;
+    // Unreachable while the admission bound holds: with four live allocations
+    // at most, three may occupy the primary queue and one the fallback, so a
+    // full primary always leaves fallback room. Retain ownership for the joined
+    // prepare/destruction drain instead of deleting on the audio thread.
+    projectOpenClaim=request;
+}
+void LoopBank::serviceProjectOpenWorker() noexcept {
+    if(projectOpenState.load(std::memory_order_acquire)!=2)return;
+    auto* request=projectOpenClaim;
+    auto status=prepareProjectOpen(request);
+    if(status==ProjectOpenStatus::accepted
+        &&!stopping.load(std::memory_order_acquire)
+        &&!projectOpenCancel.load(std::memory_order_acquire)){
+        projectOpenState.store(3,std::memory_order_release);
+        return;
+    }
+    if(status==ProjectOpenStatus::accepted){
+        rollbackProjectOpenClips(request);
+        status=ProjectOpenStatus::cancelled;
+    }
+    const bool ownedRequest=request!=nullptr;
+    if(stopping.load(std::memory_order_acquire)){
+        delete request;projectOpenClaim=nullptr;
+        if(ownedRequest)projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+        projectOpenState.store(0,std::memory_order_release);
+        return;
+    }
+    publishProjectOpenResult(status);
+    delete request;projectOpenClaim=nullptr;
+    if(ownedRequest)projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
+    projectOpenState.store(4,std::memory_order_release);
+}
+void LoopBank::serviceProjectOpen() noexcept {
+    const auto state=projectOpenState.load(std::memory_order_acquire);
+    if(state==1){
+        ProjectOpenRequest* request=nullptr;
+        if(!projectOpenRequests.pop(request))return;
+        if(!request){projectOpenState.store(0,std::memory_order_release);return;}
+        auto status=ProjectOpenStatus::accepted;
+        if(projectOpenCancel.load(std::memory_order_acquire))status=ProjectOpenStatus::cancelled;
+        else if(request->generation!=audioGeneration.load(std::memory_order_acquire)
+            ||!std::isfinite(request->sampleRate)||request->sampleRate!=rate)
+            status=ProjectOpenStatus::stale;
+        else if(request->cancellation!=loadCancellationValue())status=ProjectOpenStatus::cancelled;
+        else {
+            const auto target=projectOpenTargetState();
+            if(target==ProjectOpenStatus::nonempty)status=ProjectOpenStatus::nonempty;
+            else if(!projectOpenPinsCurrent(*request))status=ProjectOpenStatus::stale;
+            else status=target;
+        }
+        if(status==ProjectOpenStatus::accepted){
+            projectOpenClaim=request;
+            projectOpenState.store(2,std::memory_order_release);
+            return;
+        }
+        projectOpenClaim=request;
+        publishProjectOpenResult(status);
+        projectOpenClaim=nullptr;
+        handOffProjectOpenDisposal(request);
+        projectOpenState.store(4,std::memory_order_release);
+        return;
+    }
+    if(state!=3)return;
+    auto* request=projectOpenClaim;
+    auto status=ProjectOpenStatus::accepted;
+    if(!request)status=ProjectOpenStatus::failed;
+    else if(projectOpenCancel.load(std::memory_order_acquire))status=ProjectOpenStatus::cancelled;
+    else if(request->generation!=audioGeneration.load(std::memory_order_acquire)
+        ||!std::isfinite(request->sampleRate)||request->sampleRate!=rate)
+        status=ProjectOpenStatus::stale;
+    else if(request->cancellation!=loadCancellationValue())status=ProjectOpenStatus::cancelled;
+    else {
+        const auto target=projectOpenTargetState();
+        if(target==ProjectOpenStatus::nonempty)status=ProjectOpenStatus::nonempty;
+        else if(!projectOpenPinsCurrent(*request))status=ProjectOpenStatus::stale;
+        else status=target;
+        if(status==ProjectOpenStatus::accepted){
+            const auto used=residentBlocks;
+            if(used>=totalBlocks||request->totalBlocks>totalBlocks-used)status=ProjectOpenStatus::outOfMemory;
+        }
+        if(status==ProjectOpenStatus::accepted)
+            for(std::uint32_t id=0;id<trackCount;++id){
+                const auto* clip=request->clips[id];
+                if(request->tracks[id].present){
+                    if(!clip||clip->length!=request->tracks[id].length
+                        ||clip->sourceChannels!=request->tracks[id].sourceChannels)status=ProjectOpenStatus::failed;
+                } else if(clip) status=ProjectOpenStatus::failed;
+            }
+        if(status==ProjectOpenStatus::accepted)installProjectOpen(*request);
+    }
+    if(status==ProjectOpenStatus::accepted&&request)
+        for(auto*& clip:request->clips)clip=nullptr;
+    publishProjectOpenResult(status);
+    projectOpenClaim=nullptr;
+    if(request)handOffProjectOpenDisposal(request);
+    else projectOpenOutstanding.store(0,std::memory_order_release);
+    projectOpenState.store(4,std::memory_order_release);
+}
+bool LoopBank::popProjectOpen(ProjectOpenResult& output) noexcept {
+    if(projectOpenState.load(std::memory_order_acquire)!=4)return false;
+    const auto& source=*projectOpenResult;
+    output.requestId=source.requestId;output.generation=source.generation;
+    output.status=source.status;output.frame=source.frame;output.sampleRate=source.sampleRate;
+    output.clearEpochs=source.clearEpochs;output.waveformIds=source.waveformIds;
+    projectOpenState.store(0,std::memory_order_release);
+    return true;
+}
+void LoopBank::cancelProjectOpen() noexcept {
+    requestProjectOpenCancellation();
 }
 void LoopBank::submitQueuedMeterGraph(std::uint32_t id,std::uint32_t ticket,std::uint64_t queueId,std::uint64_t bufferId,std::uint32_t generation) noexcept {
     if(!meterGraphEvents->current(generation))return;
@@ -1287,7 +1665,7 @@ void LoopBank::completeOfflineEdits() noexcept {
     }
     acceptResult();
 }
-void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();serviceLoad();serviceProjectSnapshot();for(auto& track:tracks)track.info.peak=0;}
+void LoopBank::beginBlock() noexcept {pollArps();pollDelays();pollReverbs();acceptResult();serviceLoad();serviceProjectOpen();serviceProjectSnapshot();for(auto& track:tracks)track.info.peak=0;}
 bool LoopBank::schedulePhase(Track& track,std::uint32_t id,double target,bool master,bool replacePending,Clip* sourceBuffer,const SourceMetadata* metadata) noexcept {
     const auto deadline=SyncClock::deadline(target*rate);
     auto* source=sourceBuffer?sourceBuffer:track.clip;

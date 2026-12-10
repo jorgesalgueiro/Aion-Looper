@@ -88,6 +88,7 @@ void liveInputTests();
 #include "LoadCoreTests.cpp"
 #undef check
 #include "ProjectSnapshotTests.cpp"
+#include "ProjectOpenTests.cpp"
 static void hostTransportTests() {
     aion::Transport good;good.hostValid=true;good.playing=good.recording=good.looping=true;good.callbackFrame=64;
     good.hasBpm=good.hasPpq=good.hasSamples=good.hasSeconds=good.hasTimeSignature=good.hasBarStart=good.hasLoopPoints=true;
@@ -149,6 +150,7 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--export"){exportTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--load"){wavLoadTests();loadCoreTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--project-snapshot"){projectSnapshotTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--project-open"){projectOpenTests();return 0;}
     deviceCallbackScopeTests();
     hostTransportTests();
     callbackAudibleTimeTests();
@@ -203,6 +205,7 @@ int main(int argc,char** argv) {
     wavLoadTests();
     loadCoreTests();
     projectSnapshotTests();
+    projectOpenTests();
     mergeTests();
     midiTests();
     waveformTests();

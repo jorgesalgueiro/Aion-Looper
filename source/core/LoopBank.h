@@ -336,6 +336,76 @@ public:
     unsigned projectSnapshotOutstandingForTest() const noexcept {
         return projectSnapshotOutstanding.load(std::memory_order_acquire);
     }
+    // D2b30 persistence S2b: bounded all-loop install into an entirely empty,
+    // idle session. The message owner supplies already-prepared exact PCM and
+    // validated loop metadata for the stable IDs plus the pinned generation,
+    // rate, cancellation revision and current empty-session identities. Worker
+    // preparation builds and registers every immutable clip and waveform peak or
+    // none; one audio boundary revalidates the pins and installs every clip and
+    // persisted loop control together. It never replaces nonempty audio and does
+    // not expose APVTS/FX/names or claim full project restoration. At most one
+    // active request/result is exposed; terminal request storage is bounded
+    // separately until the worker reclaims it, and terminal results carry the
+    // exact request/generation identity.
+    struct ProjectOpenPin {
+        std::uint64_t clearEpoch=0;
+        std::uint64_t waveformId=0; // Must be zero: only empty tracks are targets.
+    };
+    enum class ProjectOpenStatus : std::uint8_t {
+        accepted,busy,stale,cancelled,nonempty,outOfMemory,invalid,failed
+    };
+    struct ProjectOpenTrack {
+        bool present=false;
+        std::uint32_t length=0;
+        std::uint8_t sourceChannels=2;
+        std::vector<float> left,right;
+        float volume=1,feedback=0.8f,pan=5,playbackRate=1;
+        double startDelay=0,originalBpm=0;
+        bool muted=false,reverse=false,dynamicRecorded=false;
+    };
+    struct ProjectOpenResult {
+        std::uint32_t requestId=0,generation=0;
+        ProjectOpenStatus status=ProjectOpenStatus::failed;
+        std::uint64_t frame=0;
+        double sampleRate=0;
+        std::array<std::uint64_t,trackCount> clearEpochs{},waveformIds{};
+    };
+    bool requestProjectOpen(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
+                            std::uint64_t cancellation,
+                            const std::array<ProjectOpenPin,trackCount>& pins,
+                            std::array<ProjectOpenTrack,trackCount>&& projectTracks) noexcept;
+    bool popProjectOpen(ProjectOpenResult&) noexcept;
+    void requestProjectOpenCancellation() noexcept {
+        projectOpenCancel.store(true,std::memory_order_release);
+    }
+    void cancelProjectOpen() noexcept;
+    bool projectOpenIdle() const noexcept {
+        return projectOpenState.load(std::memory_order_acquire)==0;
+    }
+    bool projectOpenReadyForTest() const noexcept {
+        return projectOpenState.load(std::memory_order_acquire)==4;
+    }
+    unsigned projectOpenOutstandingForTest() const noexcept {
+        return projectOpenOutstanding.load(std::memory_order_acquire);
+    }
+    // Audio-owned install boundary. Ordinary commands admitted before an install
+    // carry the previous value and can never mutate the newly opened project.
+    std::uint64_t projectOpenEpochValue() const noexcept {
+        return projectOpenEpoch.load(std::memory_order_acquire);
+    }
+    // Deterministic worker-prepare failure seams. `track` is the stable 0..19 ID;
+    // an out-of-range value leaves both seams clear.
+    void failNextProjectOpenAllocationForTest(unsigned track) noexcept {
+        projectOpenAllocationFailure.store(track<trackCount?track+1:0,std::memory_order_release);
+    }
+    void failNextProjectOpenRegistrationForTest(unsigned track) noexcept {
+        projectOpenRegistrationFailure.store(track<trackCount?track+1:0,std::memory_order_release);
+    }
+    // Direct-core tests need a non-zero adopted audio generation without an
+    // Engine wrapper. Product callers never use this; Engine owns the real value.
+    void setAudioGenerationForTest(std::uint32_t value) noexcept {
+        audioGeneration.store(value,std::memory_order_release);
+    }
     // Monotonic WAV-load cancellation barrier. Audio publishes a revision on
     // STOP ALL / MIDI panic / reconfigure; admission pins it and every load
     // handoff compares against the pinned value.
@@ -743,6 +813,44 @@ private:
     void publishProjectSnapshotRejection(ProjectSnapshotRequest*,ProjectSnapshotStatus) noexcept;
     void reclaimProjectSnapshotDisposals() noexcept;
     void releaseProjectSnapshotCapture() noexcept;
+    struct ProjectOpenRequest {
+        std::uint32_t requestId=0,generation=0,totalBlocks=0;
+        double sampleRate=0;
+        std::uint64_t cancellation=0;
+        std::array<ProjectOpenPin,trackCount> pins{};
+        std::array<ProjectOpenTrack,trackCount> tracks{};
+        // Non-owning adoption aliases after registration in `owned`; null means
+        // an empty track or already installed/rolled-back ownership.
+        std::array<Clip*,trackCount> clips{};
+    };
+    static_assert(std::atomic<ProjectOpenRequest*>::is_always_lock_free);
+    std::unique_ptr<ProjectOpenResult> projectOpenResult=std::make_unique<ProjectOpenResult>();
+    std::atomic<unsigned> projectOpenState{0}; // 0 idle, 1 requested, 2 worker, 3 prepared, 4 terminal.
+    std::atomic<bool> projectOpenCancel{false};
+    std::atomic<unsigned> projectOpenOutstanding{0};
+    std::atomic<unsigned> projectOpenAllocationFailure{0};
+    std::atomic<unsigned> projectOpenRegistrationFailure{0};
+    // Bound every live request allocation, including consumed terminal results
+    // whose worker disposal is still outstanding. SpscQueue<*,4> has three
+    // usable disposal slots, so the fourth rejected request uses the bounded
+    // fallback below. A refused admission therefore always leaves room for the
+    // handoff instead of overwriting or dropping an owned pointer.
+    static constexpr unsigned projectOpenRequestLimit=4;
+    SpscQueue<ProjectOpenRequest*,2> projectOpenRequests;   // message -> audio
+    SpscQueue<ProjectOpenRequest*,4> projectOpenDisposals;  // audio -> worker cleanup
+    SpscQueue<ProjectOpenRequest*,4> projectOpenReclaims;   // bounded audio -> worker cleanup fallback
+    ProjectOpenRequest* projectOpenClaim=nullptr;   // Audio during claim/install, worker during prepare.
+    std::atomic<std::uint64_t> projectOpenEpoch{0}; // Installed-project boundary for ordinary commands.
+    void serviceProjectOpen() noexcept;
+    void serviceProjectOpenWorker() noexcept;
+    ProjectOpenStatus projectOpenTargetState() const noexcept;
+    bool projectOpenPinsCurrent(const ProjectOpenRequest&) const noexcept;
+    ProjectOpenStatus prepareProjectOpen(ProjectOpenRequest*) noexcept;
+    void installProjectOpen(ProjectOpenRequest&) noexcept;
+    void rollbackProjectOpenClips(ProjectOpenRequest*) noexcept;
+    void publishProjectOpenResult(ProjectOpenStatus) noexcept;
+    void handOffProjectOpenDisposal(ProjectOpenRequest*) noexcept;
+    void reclaimProjectOpenDisposals() noexcept;
     double rate = 48000;
     std::uint64_t frame=0;
     SyncClock sync;

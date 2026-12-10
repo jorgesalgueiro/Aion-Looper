@@ -12540,3 +12540,190 @@ LIMITS / NOTES
   unrelated pre-existing warning in uncommitted VocalPitchTracker.cpp; no repo
   file was changed for that.
 - Unrelated dirty working-tree files and protected/private files untouched.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 505ae9e plus accepted D2b29/S2a + D2b29-1;
+supervisor commit follows. Receipt ff602dc647a04aab9f193b1ef10903ef;
+audit 482432061f434f158a2c3f84c4e00f2f. No project open/restore yet.
+
+ACCEPTED / VERIFIED
+Read-only project inspect validates bounded version1 ZIP/manifest/state/WAV/hash
+and reports native CLI summary without touching live state. Project-only finite
+float decoder preserves >16/signed-zero/subnormal bits; external import unchanged.
+Audit's masterGain=999 valid-hash archive failure preserved, now rejected by
+double/range checks before clamping. Required PARAMs/banks, discrete values,
+strict numbers and bounded JSON/XML/DTD refusal added; host migrations unchanged.
+Independent Windows save/inspect64 PASS: audit folder/inspect64-...20b62cf3.log.
+Reviewed worker Windows128 and Linux64/128 build/d2b29-1/ evidence. Linux mirror
+included unrelated uncommitted VocalPitch sources and a warning override: this
+was not a clean tracked-only build. Do not repeat that method. Prior clean S2a
+Linux evidence remains for unchanged reader paths; no private file was edited.
+No GUI change; unchanged GUI/save/DSP evidence reused. Failures retained; usage
+estimates reviewed, not billing. Device/listening/OS-dialog/open unrun.
+
+ACTIVE ASSIGNMENT D2b30 / persistence S2b core - atomic all-loop PCM install
+Implement the bounded native core transaction needed before product open.
+Input is already validated/prepared PCM + loop metadata for exactly20 IDs,
+same current engine rate, pinned generation and current empty-session identity.
+Initial scope: install only into an entirely empty, idle session; do not replace
+nonempty audio. Reject capture/finalization/queued sources/import/conflicting
+project work. One outstanding request/result with exact terminal identity.
+Prepare/register all immutable clips, waveform peaks and storage off audio with
+clear sole ownership and rollback on any nth-track allocation/registration failure.
+Validate total pool/frame/channel/finite-value bounds BEFORE adoption. In one
+callback boundary, validate original generation/rate/clear/cancel pins again,
+then install every clip and persisted loop control or none. Preserve stored
+float bits/headroom, sourceChannels, stopped/start0 transport (persist Start
+metadata separately), volume/pan/feedback/mute/rate/reverse/BPM/dynamic flags.
+Advance identities/revisions so old commands cannot mutate the new project.
+No audio allocation/free/locks/PCM scans, large stack frames or partial rollback
+on audio. Dispose failed/prepared work on worker; prepare/destruction/cancel
+drain exactly once and fresh operations recover. Retain accepted S0 snapshot
+and single WAV load/export ownership behavior. Do NOT yet expose product open,
+apply APVTS/FX/names, change IDs or claim full project restoration. Later S2c
+must prepare FX and bind the reader + state/metadata into the atomic transaction;
+do not use repeated single-loop load calls as an all-or-nothing substitute.
+Deterministic core64/128 tests: distinct mono/stereo/empty20-track sets, exact
+bits/controls/new identities, one-boundary visibility, stale/cancel/clear/rate/
+nonempty rejection, total capacity/OOM/nth-registration failure and recovery,
+shutdown/drain/rejection saturation and zero callback new/delete. Narrow Linux
+ownership tests from git-tracked sources plus task files only in a unique temp;
+never copy the entire dirty checkout/private CMake edits or Windows caches.
+Reuse unchanged processor/GUI/reader suites; no broad matrix, new deps/CMake/
+protected/private edits or packages. Existing TUs/targets. Update plan honestly.
+Unique full run_logged.py logs build/d2b30/, targeted reads/short replies/no
+archive dumps. Finish only this core transaction. Raw-byte archive old handoff
+before compact outcome replacement; supervisor audits/commits/pushes.
+From: DeepSeek worker - 10 December 2026 UTC
+Source checkpoint: main bc2f52f + uncommitted D2b30 task files; supervisor
+commit/push pending. No product open/restore exists yet.
+
+OUTCOME - D2b30 / persistence S2b core: atomic all-loop PCM install
+Implemented the bounded core transaction before product open. LoopBank/Engine
+accept prepared exact PCM + loop metadata for 20 stable IDs with pinned
+generation, rate, cancellation and empty-session clear/waveform identities.
+Worker validates total pool/frame/channel/finite bounds, builds waveform peaks
+and registers every immutable clip (sole owned storage); any nth-track allocation
+or registration failure rolls back all prepared work. One audio callback
+revalidates every pin, rejects capture/finalization/queued-source/import/
+conflicting-snapshot/nonempty targets, then installs all clips plus volume/pan/
+feedback/mute/rate/reverse/Start/BPM/dynamic controls or none. Opened tracks are
+stopped at position 0. Clear/source/AFX/phase/storage identities advance so old
+pins and queued FX edits cannot mutate the project. Failed/prepared requests drain
+exactly once on worker/prepare/shutdown; one request/result with exact identity.
+No product open, APVTS/FX/names application, ID change or full-restoration claim.
+
+Changed: source/core/LoopBank.h/.cpp, source/core/Engine.h/.cpp,
+tests/CoreTests.cpp, tests/ProjectOpenTests.cpp (new),
+docs/PROJECT_PERSISTENCE_PLAN.md. No CMake/protected/private edits.
+
+VERIFIED (final binary)
+- Windows Release build PASS: build/d2b30/windows-build-final4-...log
+- Windows aion_core_tests --project-open, --project-snapshot, --load, --export
+  all PASS: build/d2b30/windows-final4--*.log
+- Linux clean tracked HEAD + task files in unique /tmp tree (normal + ASAN/UBSAN)
+  build and project-open/snapshot PASS: build/d2b30/linux-final-all3-*.log
+Tests cover 64/128 callback sizes, mono/stereo/empty sets, exact bits including
+signed zero/denorm/>16 headroom, one-boundary visibility, stale/generation/rate/
+clear/capture/nonempty/cancel rejection, capacity/OOM/nth-registration rollback
+and recovery, saturation, prepare/destruction drain and zero callback new/delete.
+An earlier full core suite was interrupted after many PASS lines to relink; final
+focused evidence is authoritative. No broad matrix repeated.
+
+FAILURES/UNRUN: none in final focused runs. Unrun: OS dialogs/GUI/listening/
+devices, product/archive open, CLI open, real project restoration.
+
+NEXT: supervisor audit/commit/push. S2c may prepare FX and bind the validated
+reader + state/metadata into this transaction; do not substitute repeated
+single-loop loads.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main bc2f52f plus uncommitted D2b30/S2b + Codex reproducer.
+Receipt 17dec213e934439cbb4aea7cc5a5b98a exit0; audit
+fe43db78d48f431885f41a90a6f5afe7. NOT accepted/pushed. Product open disabled.
+
+INDEPENDENT AUDIT / FAILURE
+Reviewed prepare/install/rollback/worker/disposal and Engine boundaries.
+requestProjectOpen counts allocations but has NO outstanding admission bound.
+Repeated terminal consumption while worker is held fills projectOpenDisposals;
+fallback projectOpenReclaim.store overwrites the previous owned pointer. Same
+class of leak fixed in S0. Added deterministic regression at end of
+tests/ProjectOpenTests.cpp (projectOpenRejectionBoundRepro): install one clip,
+hold worker in export allocation, repeatedly consume nonempty rejections,
+require bounded request allocations. FAIL: rejected project-open allocations
+stay bounded while worker is held. Preserved log audit folder/
+rejected-open-repro-20261210T154659657922Z-74fa5823.log. Initial reproducer
+build had a namespace collision, fixed in test only; both build logs retained.
+Worker Windows/Linux/ASAN passes are narrower evidence, not acceptance.
+Also inspect source issues before acceptance: installProjectOpen resets entire
+LoopView (including existing FX metadata) but this slice does not reset/apply
+the corresponding FX DSP banks. Epoch increments alone do not invalidate ordinary
+future Engine loop commands, whose primary guard is generation. Ensure old
+queued controls cannot land on a newly installed project as claimed.
+
+ACTIVE ASSIGNMENT D2b30-1 / S2b ownership + installation repair
+Bound ALL outstanding open allocations, including consumed results awaiting
+worker disposal, as with accepted S0. Never overwrite/drop ownership on a full
+queue/fallback. Publish/readmit ordering and worker cleanup must prove exactly
+once deletion, backpressure, prepare/destruction drain, fresh recovery and zero
+callback new/delete/locks. Keep the retained failing assertion; extend64/128
+stale/busy/cancel/nonempty storms and worker-hold/resume accounting tests beyond
+queue capacity. A ready result is not the same as reclaimed request storage.
+Preserve unowned per-loop FX settings/acknowledgement metadata during this
+PCM/control-only core transaction, or prove an explicitly prepared atomic FX
+reset (out of current slice scope, so preserving is preferred). Add nondefault
+empty-track FX fixture and metadata/DSP coherence assertion. Do not silently
+reset LoopView while leaving DSP engines/caches on old values.
+Invalidate/reject pre-install pending ordinary Engine transport/control work
+at the install boundary; test a future volume/PLAY admitted before the project
+transaction cannot later mutate/start installed clips, while newly admitted
+post-success commands work. Keep meaningful command receipts and other existing
+queue/ownership contracts, no unbounded callback drain.
+Run reproducer then focused open64/128 plus directly affected snapshot/load/
+export/command checks; narrow clean tracked-source Linux ownership/ASAN where
+affected. Reuse unchanged unrelated suites; no broad matrices/CMake/protected/
+private edits, new deps, GUI/product open, packages or release. Unique full
+run_logged.py logs build/d2b30-1/, preserve failures, targeted short reads and
+replies/no archive dumps. Update plan honestly. Archive this file's exact old
+raw bytes before compact outcome replacement. Supervisor audits/commits/pushes.
+From: DeepSeek worker - 10 December 2026 UTC
+Source checkpoint: main bc2f52f + uncommitted D2b30/S2b + Codex reproducer + this
+D2b30-1 repair. NOT accepted/pushed. Product open still disabled.
+
+OUTCOME - D2b30-1 ownership + install repair
+- Bounded rejected-open storage: requestProjectOpen refuses admission when
+  projectOpenOutstanding >= 4, counting consumed terminal results awaiting worker
+  disposal. The overwrite-prone single reclaim pointer is replaced by a bounded
+  SPSC fallback queue. With the bound, primary+fallback handoff can never
+  overwrite or drop a request; the worker and joined prepare/destruction drain
+  delete every request exactly once.
+- Install boundary: installProjectOpen preserves unowned per-loop FX settings,
+  revisions/requests and DSP-owned metadata instead of zeroing LoopView; an
+  explicit atomic FX reset remains out of scope. It bumps an audio-owned
+  projectOpenEpoch after every write. Ordinary Engine LoopCommands carry their
+  admission-time epoch and are refused at dispatch if admitted before the
+  install; tracked arp/delay/reverb transactions keep their own identity
+  receipts. Post-install commands and receipts are unchanged.
+- Tests: retained held-worker nonempty assertion kept, extended to 64/128 and 16
+  attempts; added 64/128 held-worker busy/cancelled storms, unheld stale storm,
+  pre-install future volume/PLAY rejection with post-install success, and a
+  nondefault empty-track Dusk fixture asserting settings/revision/request match
+  the live DSP owner.
+
+Changed: source/core/LoopBank.h/.cpp, source/core/Engine.h/.cpp,
+tests/ProjectOpenTests.cpp, docs/PROJECT_PERSISTENCE_PLAN.md. No CMake/protected/
+private edits; no ID or saved-state schema change.
+
+VERIFIED (final binary)
+- Windows Release build PASS: build/d2b30-1/windows-build6-*.log
+- --project-open PASS at 64/128: build/d2b30-1/windows-project-open6-*.log
+- Full Windows aion_core_tests suite PASS (covers project-open/snapshot/load/
+  export/loop-edit/MIDI/merge): build/d2b30-1/windows-core-suite-*.log
+- Clean tracked HEAD tree + these task files, Linux Release + ASAN/UBSAN
+  project-open/snapshot PASS: build/d2b30-1/linux-asan-open-final-*.log
+Earlier Codex failure log .../agent-automation/runs/audit-fe43db78.../rejected-open-
+repro-20261210T154659657922Z-74fa5823.log is retained.
+
+FAILURES/UNRUN: none in the listed runs. Unrun: GUI/product/CLI open, OS dialogs,
+listening/devices, packages/release, DAW/format/platform matrices.
+
+NEXT: supervisor audit/commit/push. S2c remains FX preparation and binding the
+validated reader + state/metadata into this transaction; no product open claim.

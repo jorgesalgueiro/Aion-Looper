@@ -1,53 +1,55 @@
 From: Codex audit - 10 December 2026 UTC
-Source checkpoint: main 505ae9e plus accepted D2b29/S2a + D2b29-1;
-supervisor commit follows. Receipt ff602dc647a04aab9f193b1ef10903ef;
-audit 482432061f434f158a2c3f84c4e00f2f. No project open/restore yet.
+Source checkpoint: main bc2f52f plus accepted D2b30/S2b + D2b30-1 repair;
+supervisor commit follows. Receipt b7c693b75c4d49f88e1338bab71aa366;
+audit 1bd7a35f2afa442d9f4e51cc11e41d3d. No public project open yet.
 
 ACCEPTED / VERIFIED
-Read-only project inspect validates bounded version1 ZIP/manifest/state/WAV/hash
-and reports native CLI summary without touching live state. Project-only finite
-float decoder preserves >16/signed-zero/subnormal bits; external import unchanged.
-Audit's masterGain=999 valid-hash archive failure preserved, now rejected by
-double/range checks before clamping. Required PARAMs/banks, discrete values,
-strict numbers and bounded JSON/XML/DTD refusal added; host migrations unchanged.
-Independent Windows save/inspect64 PASS: audit folder/inspect64-...20b62cf3.log.
-Reviewed worker Windows128 and Linux64/128 build/d2b29-1/ evidence. Linux mirror
-included unrelated uncommitted VocalPitch sources and a warning override: this
-was not a clean tracked-only build. Do not repeat that method. Prior clean S2a
-Linux evidence remains for unchanged reader paths; no private file was edited.
-No GUI change; unchanged GUI/save/DSP evidence reused. Failures retained; usage
-estimates reviewed, not billing. Device/listening/OS-dialog/open unrun.
+Core all-loop PCM/control install into empty idle session is atomic and bounded.
+Audit rejection-storm leak now fixed: outstanding includes consumed terminal
+requests awaiting worker disposal, bounded queues cannot overwrite ownership.
+FX metadata/revisions are preserved, not reset separately from DSP. Engine
+ordinary loop commands pin installEpoch and old work rejects with receipts.
+Independent --project-open PASS64/128: audit folder/open-...1d21adbe.log.
+Reviewed final worker full Windows core and clean tracked Linux Release plus
+ASAN/UBSAN open/snapshot evidence build/d2b30-1/. Prior failure remains retained.
+No GUI/CLI/product open or APVTS/name/FX restoration claimed. No device/listening/
+OS dialogs/releases. Usage estimates reviewed, not billing. Owner dirt intact.
 
-ACTIVE ASSIGNMENT D2b30 / persistence S2b core - atomic all-loop PCM install
-Implement the bounded native core transaction needed before product open.
-Input is already validated/prepared PCM + loop metadata for exactly20 IDs,
-same current engine rate, pinned generation and current empty-session identity.
-Initial scope: install only into an entirely empty, idle session; do not replace
-nonempty audio. Reject capture/finalization/queued sources/import/conflicting
-project work. One outstanding request/result with exact terminal identity.
-Prepare/register all immutable clips, waveform peaks and storage off audio with
-clear sole ownership and rollback on any nth-track allocation/registration failure.
-Validate total pool/frame/channel/finite-value bounds BEFORE adoption. In one
-callback boundary, validate original generation/rate/clear/cancel pins again,
-then install every clip and persisted loop control or none. Preserve stored
-float bits/headroom, sourceChannels, stopped/start0 transport (persist Start
-metadata separately), volume/pan/feedback/mute/rate/reverse/BPM/dynamic flags.
-Advance identities/revisions so old commands cannot mutate the new project.
-No audio allocation/free/locks/PCM scans, large stack frames or partial rollback
-on audio. Dispose failed/prepared work on worker; prepare/destruction/cancel
-drain exactly once and fresh operations recover. Retain accepted S0 snapshot
-and single WAV load/export ownership behavior. Do NOT yet expose product open,
-apply APVTS/FX/names, change IDs or claim full project restoration. Later S2c
-must prepare FX and bind the reader + state/metadata into the atomic transaction;
-do not use repeated single-loop load calls as an all-or-nothing substitute.
-Deterministic core64/128 tests: distinct mono/stereo/empty20-track sets, exact
-bits/controls/new identities, one-boundary visibility, stale/cancel/clear/rate/
-nonempty rejection, total capacity/OOM/nth-registration failure and recovery,
-shutdown/drain/rejection saturation and zero callback new/delete. Narrow Linux
-ownership tests from git-tracked sources plus task files only in a unique temp;
-never copy the entire dirty checkout/private CMake edits or Windows caches.
-Reuse unchanged processor/GUI/reader suites; no broad matrix, new deps/CMake/
-protected/private edits or packages. Existing TUs/targets. Update plan honestly.
-Unique full run_logged.py logs build/d2b30/, targeted reads/short replies/no
-archive dumps. Finish only this core transaction. Raw-byte archive old handoff
-before compact outcome replacement; supervisor audits/commits/pushes.
+ACTIVE ASSIGNMENT D2b31 / S2c - native project open into empty idle session
+Bind accepted strict reader + core transaction into shared native project open
+and CLI project open --path PATH, plus original GUI #btnLoadProj native chooser.
+Initial complete product scope: entirely empty idle session, EXACT same engine
+sample rate. Nonempty/capture/finalization/pending work or rate mismatch refuses
+clearly before mutation; do not clear live work or resample in this slice.
+Read once into bounded staged data, retaining exact finite PCM (incl >16), names,
+controls and strictly validated FX/AFX/MIDI/APVTS state. Refactor parsing to return
+reusable staged banks; do not instantiate another product processor or browser
+audio. Prepare ALL required DSP storage/coefficients/registry off audio before
+admission. Extend the accepted transaction to atomically install prepared FX
+and clips/controls at one boundary with original generation/rate/clear/cancel pins.
+Do not implement repeated single-loop loads, pre-commit setStateInformation or
+post-commit resource allocation as an all-or-nothing substitute. Any unsupported
+or unpreparable stage must refuse BEFORE live PCM/state/names change; report
+incomplete acceptance honestly rather than silently dropping settings.
+Hold a bounded admission/revision fence through ack and prevalidated message
+metadata/MIDI/APVTS adoption. Install names against new clear identities, retire
+stale queued/MIDI/learn/held work safely, preserve post-success fresh commands.
+No failed/partial open on corruption/OOM/cancel/rate/config/chooser races, no
+audio heap/free/locks/PCM scans or large stack frames. Same-rate exact samples,
+source channels, persisted controls, new identities, stopped transport and saved
+Start metadata; no autoplay. One request/result, exact status, cancellation at
+read/prepare/ready/commit boundaries and fresh recovery; shutdown drains once.
+Save/inspect conflicts refuse; stale picker after editor reload/close cannot
+open a newer session. CLI terminal wait reports uncertainty honestly.
+Focused64/128 production roundtrip from S1 save: mono/stereo, Unicode names,
+distinct controls, nondefault FX/full preset/custom AFX/MIDI/global settings,
+exact sample/state/settings and meaningful rendered DSP checks. Inject nth-stage
+prepare failures, cancel/clear/reconfigure and verify old empty-session settings
+unchanged. Actual external CLI and one GUI64 LOAD via injected chooser; native
+Linux affected open checks, tracked files/task patch only in unique temp trees.
+Reuse unchanged suites; no broad matrices/CMake/protected/private/dependency/
+release changes. Existing TUs/targets. Update plan/CLI/manual status accurately.
+Unique full run_logged.py logs build/d2b31/, short replies/targeted reads/no
+archive dumps. Finish only empty-session same-rate open, not nonempty replace,
+legacy import/autosave. Archive exact old raw handoff before replacement.
+Supervisor audits/commits/pushes after all acceptance passes.

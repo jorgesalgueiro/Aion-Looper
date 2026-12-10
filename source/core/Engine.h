@@ -72,6 +72,10 @@ struct LoopCommand {
     std::uint64_t grizClearEpoch=0;
     bool grizCheckEpoch=true,grizMidi=false;
     std::uint16_t grizMask=0x3ff;
+    // Installed-project boundary captured at admission. A project-open install
+    // bumps it, so ordinary transport/control work admitted before that
+    // boundary is refused at dispatch instead of mutating the new clips.
+    std::uint64_t installEpoch=0;
 };
 // AFX D1: bounded file-defined effect registry transaction. The payload is a
 // fixed snapshot (no strings, no heap) so the audio owner can install or reject
@@ -363,6 +367,22 @@ public:
     bool projectSnapshotIdle() const noexcept {return loops.projectSnapshotIdle();}
     bool projectSnapshotReadyForTest() const noexcept {return loops.projectSnapshotReadyForTest();}
     unsigned projectSnapshotOutstandingForTest() const noexcept {return loops.projectSnapshotOutstandingForTest();}
+    // D2b30 persistence S2b: one bounded all-loop install into an entirely empty,
+    // idle session. The caller supplies prepared PCM/metadata plus the current
+    // empty-session pins; the worker prepares/registers all clips and the audio
+    // boundary installs all clips/controls or none. No APVTS/FX/names are
+    // applied here and a nonempty session is never replaced.
+    bool requestProjectOpen(std::uint32_t requestId,
+                            const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
+                            std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks) noexcept;
+    bool popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept {return loops.popProjectOpen(result);}
+    void requestProjectOpenCancellation() noexcept {loops.requestProjectOpenCancellation();}
+    void cancelProjectOpen() noexcept {loops.cancelProjectOpen();}
+    bool projectOpenIdle() const noexcept {return loops.projectOpenIdle();}
+    bool projectOpenReadyForTest() const noexcept {return loops.projectOpenReadyForTest();}
+    unsigned projectOpenOutstandingForTest() const noexcept {return loops.projectOpenOutstandingForTest();}
+    void failNextProjectOpenAllocationForTest(unsigned track) noexcept {loops.failNextProjectOpenAllocationForTest(track);}
+    void failNextProjectOpenRegistrationForTest(unsigned track) noexcept {loops.failNextProjectOpenRegistrationForTest(track);}
     double sampleRate() const noexcept {return preparedRate;}
     std::uint32_t loadCapacityFrames() const noexcept {return loops.capacity();}
     void failNextLoadRegistrationForTest() noexcept {loops.failNextLoadRegistrationForTest();}

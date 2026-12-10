@@ -379,6 +379,49 @@ unchanged, actual external CLI success/error identity, and native Windows 64/128
 Native Linux inspect also passes at 64/128 from an isolated worktree at the same
 committed base with only these changes applied. Logs are under `build/d2b29/`.
 
+**S2b core status (10 December 2026).** Implemented only the bounded core
+transaction that product open will later use; no archive reader binding, APVTS/
+FX/name adoption, GUI LOAD, CLI `project open` or full-restoration claim is
+exposed. `LoopBank`/`Engine` accept prepared float PCM and validated loop
+metadata for exactly 20 stable IDs with caller-pinned generation, rate,
+cancellation revision and empty-session clear/waveform identities. The worker
+validates total pool/frame/channel/finite bounds, builds waveform peaks and
+registers every immutable clip or rolls back every nth-track allocation/
+registration failure. One audio boundary revalidates all pins, rejects any
+capture/finalization/import/nonempty/conflicting-snapshot session, and installs
+all clips plus volume/pan/feedback/mute/rate/reverse/Start/BPM/dynamic controls
+or none. Opened tracks are stopped at source position zero; `startDelay` remains
+metadata for the next start. Clear/source/AFX/storage identities advance so old
+pins and queued FX edits cannot target the new project. Failed/disposed requests,
+prepared clips and cancellation drain exactly once on the worker/shutdown; no
+allocation, free, lock, PCM scan or large stack frame occurs on audio. Focused
+tests `tests/ProjectOpenTests.cpp` (compiled into the existing core aggregate
+target because CMake is owner-protected) cover 64/128 mono/stereo/empty sets,
+exact bits/headroom/controls/new identities, one-boundary visibility, stale pin/
+clear/generation/capture/nonempty/cancel/rate rejection, total-capacity and
+nth-track rollback/recovery, saturation and prepare/destruction drain with zero
+callback new/delete. FX preparation and binding the validated reader + state/
+metadata into this transaction remain S2c; no product open is claimed.
+
+**D2b30-1 ownership/install repair (10 December 2026).** The audit's retained
+held-worker rejection regression now passes at 64/128. Admission counts every
+live request allocation, including consumed terminal results awaiting disposal,
+so the storm cannot grow storage past four; a bounded SPSC fallback holds the
+fourth handoff when the primary disposal queue is full and both paths delete
+exactly once on the worker or the joined shutdown drain. Install now preserves
+the unowned per-loop FX settings/revision/request metadata instead of zeroing the
+view while the live DSP owners keep running; an explicit atomic FX reset remains
+out of this slice. Ordinary Engine loop commands carry the audio-owned install
+boundary and are refused if admitted before a project install, while newly
+admitted commands and their receipts behave normally. Focused tests add 64/128
+held-worker nonempty/busy/cancelled/stale storms beyond queue capacity,
+exactly-once reclamation, fresh readmission, pre-install volume/PLAY rejection,
+post-install control/PLAY, and a nondefault empty-track Dusk fixture kept
+coherent with its DSP owner. Windows Release project-open/snapshot/load/export/
+loop-edit suites and an isolated clean-tree Linux Release + ASAN/UBSAN
+project-open/snapshot run pass; logs are under `build/d2b30-1/`. No reader
+binding, product open, GUI/CLI open, full FX/name adoption or package follows.
+
 Affected files/operations (names are guidance; keep existing architecture):
 
 - `source/core/LoopBank.*` and `source/core/Engine.*`: fixed project snapshot

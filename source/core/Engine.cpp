@@ -41,6 +41,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     if (!std::isfinite(rate) || rate < 8000.0 || rate > 384000.0) rate = 48000.0;
     epoch.fetch_add(1, std::memory_order_acq_rel);
     loops.cancelProjectSnapshot();
+    loops.cancelProjectOpen();
     loops.setAudioGeneration(generation());
     for(auto& fence:reverbPresetFences)fence.store(0,std::memory_order_release);
     audioReset = preparedRate != 0 && preparedRate != rate;
@@ -104,15 +105,17 @@ bool Engine::enqueueLoop(LoopCommand command) noexcept {
     if((command.action==LoopAction::meterQueuedWindowStart||command.action==LoopAction::meterQueuedWindowRequest||command.action==LoopAction::meterQueuedGraphRequest)
         &&(command.frame||!command.meterQueueId||!command.meterBufferId))return false;
     if(command.action==LoopAction::stutterStart)command.stutterRevision=stutterRevisions[command.track].load(std::memory_order_acquire);
+    command.installEpoch=loops.projectOpenEpochValue();
     return loopCommands->push(command);
 }
 bool Engine::enqueueEqBank(const std::array<EqSettings,LoopBank::trackCount>& settings,std::uint32_t firstRequest) noexcept {
     if(!firstRequest||firstRequest>UINT32_MAX-LoopBank::trackCount||!generation())return false;
     std::array<LoopCommand,LoopBank::trackCount> batch{};
+    const auto installEpoch=loops.projectOpenEpochValue();
     for(unsigned i=0;i<settings.size();++i){
         if(!validEqSettings(settings[i]))return false;
         auto& c=batch[i];c.action=LoopAction::equalizer;c.track=i;c.requestId=firstRequest+i;
-        c.generation=generation();c.equalizer=settings[i];c.eqCheckEpoch=false;
+        c.generation=generation();c.equalizer=settings[i];c.eqCheckEpoch=false;c.installEpoch=installEpoch;
     }
     return loopCommands->pushBatch(batch);
 }
@@ -122,10 +125,11 @@ bool Engine::enqueueEffectsBank(const std::array<EqSettings,LoopBank::trackCount
     if(!firstRequest||firstRequest>UINT32_MAX-count*2||!generation())return false;
     std::array<LoopCommand,count*2> batch{};
     const auto current=generation();
+    const auto installEpoch=loops.projectOpenEpochValue();
     for(unsigned i=0;i<count;++i){
         if(!validEqSettings(eq[i])||!validCompressorSettings(comp[i]))return false;
-        auto& q=batch[i];q.action=LoopAction::equalizer;q.track=i;q.requestId=firstRequest+i;q.generation=current;q.equalizer=eq[i];q.eqCheckEpoch=false;
-        auto& c=batch[i+count];c.action=LoopAction::compressor;c.track=i;c.requestId=firstRequest+count+i;c.generation=current;c.compressor=comp[i];c.compressorCheckEpoch=false;
+        auto& q=batch[i];q.action=LoopAction::equalizer;q.track=i;q.requestId=firstRequest+i;q.generation=current;q.equalizer=eq[i];q.eqCheckEpoch=false;q.installEpoch=installEpoch;
+        auto& c=batch[i+count];c.action=LoopAction::compressor;c.track=i;c.requestId=firstRequest+count+i;c.generation=current;c.compressor=comp[i];c.compressorCheckEpoch=false;c.installEpoch=installEpoch;
     }
     return loopCommands->pushBatch(batch);
 }
@@ -136,12 +140,13 @@ bool Engine::enqueueEffectsBank(const std::array<EqSettings,LoopBank::trackCount
     if(!firstRequest||firstRequest>UINT32_MAX-count*3||!generation())return false;
     std::array<LoopCommand,count*3> batch{};
     const auto current=generation();
+    const auto installEpoch=loops.projectOpenEpochValue();
     const auto letters=admittedAfxLetterMask.load(std::memory_order_acquire);
     for(unsigned i=0;i<count;++i){
         if(!validEqSettings(eq[i])||!validCompressorSettings(comp[i])||!validSignalChain(chain[i],letters))return false;
-        auto& q=batch[i];q.action=LoopAction::equalizer;q.track=i;q.requestId=firstRequest+i;q.generation=current;q.equalizer=eq[i];q.eqCheckEpoch=false;
-        auto& c=batch[i+count];c.action=LoopAction::compressor;c.track=i;c.requestId=firstRequest+count+i;c.generation=current;c.compressor=comp[i];c.compressorCheckEpoch=false;
-        auto& r=batch[i+count*2];r.action=LoopAction::signalChain;r.track=i;r.requestId=firstRequest+count*2+i;r.generation=current;r.signalChain=chain[i];r.chainCheckEpoch=false;
+        auto& q=batch[i];q.action=LoopAction::equalizer;q.track=i;q.requestId=firstRequest+i;q.generation=current;q.equalizer=eq[i];q.eqCheckEpoch=false;q.installEpoch=installEpoch;
+        auto& c=batch[i+count];c.action=LoopAction::compressor;c.track=i;c.requestId=firstRequest+count+i;c.generation=current;c.compressor=comp[i];c.compressorCheckEpoch=false;c.installEpoch=installEpoch;
+        auto& r=batch[i+count*2];r.action=LoopAction::signalChain;r.track=i;r.requestId=firstRequest+count*2+i;r.generation=current;r.signalChain=chain[i];r.chainCheckEpoch=false;r.installEpoch=installEpoch;
     }
     return loopCommands->pushBatch(batch);
 }
@@ -297,7 +302,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                 lastAppliedTrack = static_cast<std::uint8_t>(pendingLoop.track);
                 lastAppliedFrame = frame;
                 const bool cancelledStutter=pendingLoop.action==LoopAction::stutterStart&&pendingLoop.stutterRevision!=stutterRevisions[pendingLoop.track].load(std::memory_order_acquire);
-                rejected = pendingLoop.generation != generation() || (!cancelledStutter&&
+                // Tracked FX edits carry their own never-reused transaction and
+                // clear/settings identity receipts; let those owners reject a
+                // pre-install edit instead of abandoning its preparation.
+                const bool trackedFx=pendingLoop.arpTransaction||pendingLoop.delayTransaction||pendingLoop.reverbTransaction;
+                rejected = pendingLoop.generation != generation()
+                    || (!trackedFx&&pendingLoop.installEpoch != loops.projectOpenEpochValue()) || (!cancelledStutter&&
                     !(pendingLoop.action==LoopAction::equalizer
                       ?loops.setEqualizer(pendingLoop.track,pendingLoop.equalizer,pendingLoop.eqMask,pendingLoop.requestId,pendingLoop.eqClearEpoch,pendingLoop.eqCheckEpoch)
                       :pendingLoop.action==LoopAction::arpDelay
@@ -427,6 +437,13 @@ bool Engine::requestProjectSnapshot(std::uint32_t requestId,
                                     const std::array<LoopBank::ProjectSnapshotPin,LoopBank::trackCount>& pins) noexcept {
     if(!generation()||preparedRate<=0)return false;
     return loops.requestProjectSnapshot(requestId,generation(),preparedRate,pins);
+}
+bool Engine::requestProjectOpen(std::uint32_t requestId,
+                                const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
+                                std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks) noexcept {
+    if(!generation()||preparedRate<=0)return false;
+    return loops.requestProjectOpen(requestId,generation(),preparedRate,loops.loadCancellationValue(),
+        pins,std::move(tracks));
 }
 bool Engine::popExport(WavExport& output) noexcept {
     if(!exportOutstanding||!loops.popExport(output))return false;
