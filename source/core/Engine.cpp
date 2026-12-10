@@ -450,7 +450,8 @@ bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation
                                 const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
                                 std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks,
                                 const LoopBank::ProjectOpenEffects* effects,
-                                const MidiSettings* midi) noexcept {
+                                const MidiSettings* midi,
+                                LoopBank::ProjectOpenPolicy policy) noexcept {
     if(!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
     LoopBank::ProjectOpenEffects prepared{};
     if(effects)prepared=*effects;
@@ -466,7 +467,7 @@ bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation
         prepared.midiRevision=0;prepared.midiLearnToken=0;
     }
     const bool admitted=loops.requestProjectOpen(requestId,generation,sampleRate,cancellation,
-        pins,std::move(tracks),(effects||midi)?&prepared:nullptr);
+        pins,std::move(tracks),(effects||midi)?&prepared:nullptr,policy);
     if(!admitted&&midi)projectOpenMidiPending=false;
     return admitted;
 }

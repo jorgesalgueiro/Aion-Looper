@@ -471,6 +471,37 @@ Two failed Linux setup attempts are retained there; the successful complete
 snapshot run is `linux-persistent-20261210T204145295668Z-3875facd.log`.
 No listening/device/OS-dialog/format-wrapper/package claim follows.
 
+**D2b32 core replacement status (10 December 2026, accepted).** Added the opt-in
+`ProjectOpenPolicy::replaceStopped` to the existing prepared transaction; the
+default `emptySession` policy still refuses nonempty sessions exactly as before.
+Replacement admits only same-rate, fully idle empty/stopped tracks and rejects
+playing/stopping/capture/overdub/substitute/finalizing/multiply, pending
+source/edit/export/save ownership, scratch blocks and inconsistent history
+stacks without stopping or clearing them. Pins now carry clear/waveform identity
+plus both undo/redo depths. The worker still prepares and registers every
+incoming clip off audio. At one audio boundary the install validates retirement
+room against a fixed 260-lease bound (512-slot queue), retires old current,
+history and reversed/forward leases, then installs all 20 tracks; incoming empty
+IDs clear old content. A failed retirement/capacity/pin/OOM/nth-registration
+check leaves live PCM, FX and MIDI untouched, and the deferred effects/MIDI
+commit hooks keep their existing order after the retirement reservation.
+Focused `--project-open` coverage includes exact old/new PCM, controls and
+identities, history retirement, mixed empty/stopped tracks, shorter/longer and
+full-pool cases, every rejection/failure plus fresh recovery, stale-command and
+FX preservation, 64/128 and zero callback new/delete. Windows core project-open/
+snapshot and processor project save/open 64/128 pass; a temp tracked-HEAD Linux
+tree with the task patch passes core project-open 64/128. Product GUI/CLI OPEN
+still refuses nonempty sessions; no listening, device, wrapper or package claim.
+Logs are under `build/d2b32/`.
+The independent audit reproduced missing old meter-lifecycle retirement, then
+added bounded window/ticket/queue cleanup and ordered `cleared` receipts before
+replacement buffer receipts, including incoming empty tracks. The regression
+uses the production accepted-playback scope and checks an actual old window
+ticket loses ownership. Final Windows/Linux core project-open 64/128 and Windows
+processor project save/open 64/128 pass after this repair; unchanged worker
+snapshot evidence is retained. The failed reproducer and passing final logs are
+under `build/agent-automation/runs/audit-baa580d009cb4a14aad491df11fe7a96/`.
+
 **D2b30-1 ownership/install repair (10 December 2026).** The audit's retained
 held-worker rejection regression now passes at 64/128. Admission counts every
 live request allocation, including consumed terminal results awaiting disposal,

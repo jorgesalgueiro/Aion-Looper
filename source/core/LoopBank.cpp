@@ -98,6 +98,7 @@ void LoopBank::shutdown(){
     projectOpenCancel.store(false,std::memory_order_release);
     projectOpenAllocationFailure.store(0,std::memory_order_release);
     projectOpenRegistrationFailure.store(0,std::memory_order_release);
+    projectOpenRetirementFailure.store(false,std::memory_order_release);
     owned.clear();
     Clip* discarded=nullptr;while(retired.pop(discarded)){}
     result=nullptr;jobState.store(0,std::memory_order_relaxed);
@@ -625,7 +626,8 @@ bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generati
                                   std::uint64_t cancellation,
                                   const std::array<ProjectOpenPin,trackCount>& pins,
                                   std::array<ProjectOpenTrack,trackCount>&& projectTracks,
-                                  const ProjectOpenEffects* effects) noexcept {
+                                  const ProjectOpenEffects* effects,
+                                  ProjectOpenPolicy policy) noexcept {
     if(!requestId||!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
     unsigned expected=0;
     if(!projectOpenState.compare_exchange_strong(expected,1,std::memory_order_acq_rel))return false;
@@ -641,6 +643,7 @@ bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generati
         request->requestId=requestId;request->generation=generation;
         request->sampleRate=sampleRate;request->cancellation=cancellation;
         request->pins=pins;request->tracks=std::move(projectTracks);
+        request->replace=policy==ProjectOpenPolicy::replaceStopped;
         if(effects){request->effects=*effects;request->hasEffects=effects->bankRequest!=0||effects->commitAfx||effects->commitMidi;}
         projectOpenOutstanding.fetch_add(1,std::memory_order_acq_rel);
         if(!projectOpenRequests.push(request.get())){
@@ -655,23 +658,58 @@ bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generati
         return false;
     }
 }
-LoopBank::ProjectOpenStatus LoopBank::projectOpenTargetState() const noexcept {
+LoopBank::ProjectOpenStatus LoopBank::projectOpenTargetState(bool replace) const noexcept {
     if(hasCapture()||finalizationPending())return ProjectOpenStatus::busy;
     if(loadState.load(std::memory_order_acquire)!=0
         ||projectSnapshotState.load(std::memory_order_acquire)!=0)return ProjectOpenStatus::busy;
+    // A replacement retires the admitted PCM, so an in-flight export lease or a
+    // not-yet-consumed WAV result is ownership we do not silently invalidate.
+    if(replace&&exportState.load(std::memory_order_acquire)!=0)return ProjectOpenStatus::busy;
     if((pendingArpBank.active&&!pendingArpBank.deferCommit)||pendingDelayBank->active||pendingReverbBank->active)return ProjectOpenStatus::busy;
     for(std::uint32_t id=0;id<trackCount;++id)
         if(pendingDelays[id].active||pendingReverbs[id].active||pendingArpSettings[id].active)return ProjectOpenStatus::busy;
     if(phaseRead!=phaseWrite)return ProjectOpenStatus::busy;
+    unsigned replacementResident=0;
     for(std::uint32_t id=0;id<trackCount;++id){
         const auto& track=tracks[id];
-        if(track.clip)return ProjectOpenStatus::nonempty;
-        if(track.info.state!=LoopState::empty)return ProjectOpenStatus::busy;
-        if(track.undo[0]||track.redo[0]||track.reverseHold||track.forwardHold)return ProjectOpenStatus::busy;
+        if(!replace){
+            if(track.clip)return ProjectOpenStatus::nonempty;
+            if(track.info.state!=LoopState::empty)return ProjectOpenStatus::busy;
+            if(track.undo[0]||track.redo[0]||track.reverseHold||track.forwardHold)return ProjectOpenStatus::busy;
+        }else{
+            // Replacement admits only genuinely idle stored takes. Empty IDs are
+            // valid replacement targets and clear any old content at commit.
+            if(track.info.state!=LoopState::empty&&track.info.state!=LoopState::stopped)return ProjectOpenStatus::busy;
+            if((track.info.state==LoopState::empty)!=!track.clip)return ProjectOpenStatus::busy;
+            if(track.startAt||track.endAt)return ProjectOpenStatus::busy;
+            // The admitted history stacks are LIFO and exactly counted. A stale
+            // slot outside the count would be a lease this transaction cannot pin
+            // or retire, so refuse rather than leak it.
+            const auto undoDecoded=std::min<std::uint32_t>(track.info.undoCount,
+                static_cast<std::uint32_t>(track.undo.size()));
+            const auto redoDecoded=std::min<std::uint32_t>(track.info.redoCount,
+                static_cast<std::uint32_t>(track.redo.size()));
+            for(std::uint32_t i=0;i<track.undo.size();++i)
+                if((i<undoDecoded)!=(track.undo[i]!=nullptr))return ProjectOpenStatus::busy;
+            for(std::uint32_t i=0;i<track.redo.size();++i)
+                if((i<redoDecoded)!=(track.redo[i]!=nullptr))return ProjectOpenStatus::busy;
+            if(track.clip)replacementResident+=(track.clip->length+blockFrames-1)/blockFrames;
+        }
         if(track.blockCount||track.captureLength||track.queuedSourcePending||track.queuedStoredEdit
             ||track.multiplyQueued||track.multiplySource||track.multiplyCaptureSource)return ProjectOpenStatus::busy;
-        if(track.tailRemaining||track.blendRemaining||track.stoppedOutputRemaining||track.presetFadeRemaining)return ProjectOpenStatus::busy;
+        if(track.tailRemaining||track.stoppedOutputRemaining||track.presetFadeRemaining)return ProjectOpenStatus::busy;
+        // A stored edit can leave a dormant boundary-blend ramp on a stopped
+        // track (the ramp only advances while audible). A replacement clears it
+        // together with the retired PCM instead of refusing an otherwise idle
+        // stopped session forever.
+        if(track.blendRemaining&&(!replace||track.info.state!=LoopState::stopped))return ProjectOpenStatus::busy;
         if(track.info.stuttering||track.info.stopPending||retainedCounts[id])return ProjectOpenStatus::busy;
+    }
+    if(replace){
+        // The block pool belongs to live capture scratch; stored PCM only affects
+        // residentBlocks. An inconsistent identity means someone else is mid-edit.
+        if(freeCount!=totalBlocks||replacementResident!=residentBlocks)return ProjectOpenStatus::busy;
+        return ProjectOpenStatus::accepted;
     }
     if(residentBlocks!=0||freeCount!=totalBlocks)return ProjectOpenStatus::nonempty;
     return ProjectOpenStatus::accepted;
@@ -679,11 +717,27 @@ LoopBank::ProjectOpenStatus LoopBank::projectOpenTargetState() const noexcept {
 bool LoopBank::projectOpenPinsCurrent(const ProjectOpenRequest& request) const noexcept {
     for(std::uint32_t id=0;id<trackCount;++id){
         const auto& pin=request.pins[id];
-        if(pin.waveformId!=0)return false;
+        const auto waveformId=tracks[id].clip?tracks[id].clip->waveformId:0;
         if(tracks[id].clearEpoch!=pin.clearEpoch)return false;
-        if((tracks[id].clip?tracks[id].clip->waveformId:0)!=pin.waveformId)return false;
+        if(waveformId!=pin.waveformId)return false;
+        if(!request.replace){
+            if(pin.waveformId!=0)return false;
+            continue;
+        }
+        if(tracks[id].info.undoCount!=pin.undoCount
+            ||tracks[id].info.redoCount!=pin.redoCount)return false;
     }
     return true;
+}
+unsigned LoopBank::projectOpenRetirementLeases(const Track& track) noexcept {
+    unsigned count=track.clip?1u:0u;
+    count+=track.reverseHold?1u:0u;
+    count+=track.forwardHold?1u:0u;
+    const auto undo=std::min<std::uint32_t>(track.info.undoCount,static_cast<std::uint32_t>(track.undo.size()));
+    const auto redo=std::min<std::uint32_t>(track.info.redoCount,static_cast<std::uint32_t>(track.redo.size()));
+    for(std::uint32_t i=0;i<undo;++i)count+=track.undo[i]?1u:0u;
+    for(std::uint32_t i=0;i<redo;++i)count+=track.redo[i]?1u:0u;
+    return count;
 }
 LoopBank::ProjectOpenStatus LoopBank::prepareProjectOpen(ProjectOpenRequest* request) noexcept {
     if(!request)return ProjectOpenStatus::failed;
@@ -768,6 +822,17 @@ void LoopBank::rollbackProjectOpenClips(ProjectOpenRequest* request) noexcept {
     }
 }
 bool LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
+    if(request.replace){
+        // Bound and reserve the retirement handoff before any live owner changes.
+        // This read is conservative: only the worker consumes `retired`, so room
+        // cannot shrink between this check and the pushes below.
+        if(projectOpenRetirementFailure.exchange(false,std::memory_order_acq_rel))return false;
+        unsigned required=0;
+        for(const auto& track:tracks)required+=projectOpenRetirementLeases(track);
+        constexpr unsigned retirementCapacity=511; // SpscQueue<Clip*,512> keeps one slot free.
+        if(required>projectOpenRetirementBound||required>retirementCapacity
+            ||retired.size()>retirementCapacity-required)return false;
+    }
     if(request.hasEffects){
         if(request.effects.commitAfx&&!afx::validSnapshot(request.effects.afx))return false;
         // Prepare all staged graphs first. This mutates no audible owner; a
@@ -784,13 +849,50 @@ bool LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
             &&!commitDeferredProjectBank(request.effects.bankRequest))return false;
     }
     undoSize=redoSize=0;
+    if(request.replace){soloTrack=-1;residentBlocks=0;}
     for(std::uint32_t id=0;id<trackCount;++id){
         auto& track=tracks[id];
         const auto& input=request.tracks[id];
         auto* clip=request.clips[id];
+        const auto removedBuffer=request.replace&&track.clip?track.clip->waveformId:0;
+        if(request.replace){
+            // Retire every admitted old lease at this boundary. A stopped track
+            // cannot be using these sources; empty incoming IDs therefore clear
+            // the old content exactly like a nonempty incoming ID replaces it.
+            retire(track.clip);
+            const auto undo=std::min<std::uint32_t>(track.info.undoCount,static_cast<std::uint32_t>(track.undo.size()));
+            const auto redo=std::min<std::uint32_t>(track.info.redoCount,static_cast<std::uint32_t>(track.redo.size()));
+            for(std::uint32_t i=0;i<undo;++i)retire(track.undo[i]);
+            for(std::uint32_t i=0;i<redo;++i)retire(track.redo[i]);
+            retire(track.reverseHold);retire(track.forwardHold);
+            track.clip=nullptr;track.undo.fill(nullptr);track.redo.fill(nullptr);
+            track.reverseHold=nullptr;track.forwardHold=nullptr;
+            track.activeReverse=false;track.historyClock=false;
+            track.queuedSourcePending=false;track.queuedSourceTicket=0;
+            track.queuedSourcePhase=track.queuedStartFraction=0;track.queuedSourceReverse=false;
+            track.queuedStoredEdit=track.multiplyQueued=track.multiplySource=track.multiplyCaptureSource=false;
+            track.finalPlay=track.playWhileFinalizing=false;
+            track.tailRemaining=track.blendRemaining=track.stoppedOutputRemaining=0;
+            track.presetFadeRemaining=track.presetFadeLength=0;
+            track.stoppedOutputLength=0;track.handoffDriveMask=0;track.handoffDriveOrderCount=0;
+            track.handoffDriveRemaining=0;
+            track.captureLength=track.captureOffset=track.blockCount=0;
+            track.startAt=track.endAt=0;track.plannedFrames=track.recordPrefix=0;
+            track.recordMode=SyncMode::off;track.recordBarFrames=track.recordOrigin=track.recordStartSeconds=0;
+            track.queuedGainAt=0;track.sourceStartFrame=track.sourceOffset=0;
+            track.last=track.tail=track.blendFrom=track.stoppedOutputFrom=track.presetFadeFrom={};
+        }
         // Advance every identity for every stable ID: an old pin, queued FX edit
         // or source replacement cannot target the newly opened project.
         ++track.storageVersion;++track.revision;++track.sourceRevision;++track.afxEpoch;++track.phaseEpoch;++track.clearEpoch;
+        if(request.replace){
+            // Retire the old analyser/window ownership before publishing any
+            // replacement buffer. Incoming empty tracks need this receipt too.
+            (*meterWindows)[id].reset();
+            meterGraphTickets[id]=meterImmediateTickets[id]=0;meterGraphFrames[id]=0;
+            meterPanicKnown[id]=false;meterQueuedIds[id]=meterQueuedBufferIds[id]=0;
+            meterGraphEvents->publish(MeterGraphEventKind::cleared,id,0,frame,track.clearEpoch,removedBuffer);
+        }
         const auto previousInfo=track.info;
         track.info=LoopView{};
         preservePerLoopFxMetadata(track.info,previousInfo);
@@ -801,6 +903,7 @@ bool LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
         track.info.position=0;
         track.phase=0;track.phaseRate=1;track.rate=track.targetRate=1;
         track.rateRemaining=0;track.rateIncrement=0;track.panRemaining=0;
+        if(request.replace){track.zigZRoute=0;track.gain=input.muted?0.0f:input.volume;}
         const float angle=input.pan*0.15707963267948966f;
         track.panTarget={input.pan==10?0.0f:std::cos(angle),input.pan==0?0.0f:std::sin(angle)};
         track.panGain=track.panTarget;
@@ -939,7 +1042,7 @@ void LoopBank::serviceProjectOpen() noexcept {
                 ||(request->effects.commitAfx&&!afx::validSnapshot(request->effects.afx))))
             status=ProjectOpenStatus::stale;
         else {
-            const auto target=projectOpenTargetState();
+            const auto target=projectOpenTargetState(request->replace);
             if(target==ProjectOpenStatus::nonempty)status=ProjectOpenStatus::nonempty;
             else if(!projectOpenPinsCurrent(*request))status=ProjectOpenStatus::stale;
             else status=target;
@@ -975,12 +1078,15 @@ void LoopBank::serviceProjectOpen() noexcept {
         &&!projectBankReady(request->effects.bankRequest))
         return; // Storage worker still preparing; keep the claim, retry next block.
     else {
-        const auto target=projectOpenTargetState();
+        const auto target=projectOpenTargetState(request->replace);
         if(target==ProjectOpenStatus::nonempty)status=ProjectOpenStatus::nonempty;
         else if(!projectOpenPinsCurrent(*request))status=ProjectOpenStatus::stale;
         else status=target;
         if(status==ProjectOpenStatus::accepted){
-            const auto used=residentBlocks;
+            // Empty-session installs draw from the whole pool. A replacement
+            // retires the admitted stored take at the same boundary, so only the
+            // incoming bound must fit; the old blocks are not double-counted.
+            const auto used=request->replace?0u:residentBlocks;
             if(used>=totalBlocks||request->totalBlocks>totalBlocks-used)status=ProjectOpenStatus::outOfMemory;
         }
         if(status==ProjectOpenStatus::accepted)

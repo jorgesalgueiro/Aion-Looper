@@ -361,9 +361,17 @@ public:
     // active request/result is exposed; terminal request storage is bounded
     // separately until the worker reclaims it, and terminal results carry the
     // exact request/generation identity.
+    // The default policy preserves the historical empty-session contract. The
+    // opt-in replacement policy replaces an entirely idle empty/stopped session
+    // and retires its current/history/transient clip leases at the same audio
+    // boundary; it never stops or clears a playing/scheduled session for us.
+    enum class ProjectOpenPolicy : std::uint8_t {emptySession,replaceStopped};
     struct ProjectOpenPin {
         std::uint64_t clearEpoch=0;
-        std::uint64_t waveformId=0; // Must be zero: only empty tracks are targets.
+        std::uint64_t waveformId=0; // Must be zero for emptySession; 0 for an empty replacement track.
+        // Replacement pins the admitted stored take and both history stacks. The
+        // stacks are LIFO, so count plus current identity fixes their contents.
+        std::uint32_t undoCount=0,redoCount=0;
     };
     enum class ProjectOpenStatus : std::uint8_t {
         accepted,busy,stale,cancelled,nonempty,outOfMemory,invalid,failed
@@ -418,7 +426,8 @@ public:
                             std::uint64_t cancellation,
                             const std::array<ProjectOpenPin,trackCount>& pins,
                             std::array<ProjectOpenTrack,trackCount>&& projectTracks,
-                            const ProjectOpenEffects* effects=nullptr) noexcept;
+                            const ProjectOpenEffects* effects=nullptr,
+                            ProjectOpenPolicy policy=ProjectOpenPolicy::emptySession) noexcept;
     bool popProjectOpen(ProjectOpenResult&) noexcept;
     void requestProjectOpenCancellation() noexcept {
         projectOpenCancel.store(true,std::memory_order_release);
@@ -445,6 +454,11 @@ public:
     }
     void failNextProjectOpenRegistrationForTest(unsigned track) noexcept {
         projectOpenRegistrationFailure.store(track<trackCount?track+1:0,std::memory_order_release);
+    }
+    // Deterministic seam for the replacement boundary's bounded retirement
+    // capacity check. A rejected replacement must leave the old session intact.
+    void failNextProjectOpenRetirementForTest() noexcept {
+        projectOpenRetirementFailure.store(true,std::memory_order_release);
     }
     // Direct-core tests need a non-zero adopted audio generation without an
     // Engine wrapper. Product callers never use this; Engine owns the real value.
@@ -866,6 +880,7 @@ private:
         std::array<ProjectOpenTrack,trackCount> tracks{};
         ProjectOpenEffects effects{};
         bool hasEffects=false;
+        bool replace=false;
         // Non-owning adoption aliases after registration in `owned`; null means
         // an empty track or already installed/rolled-back ownership.
         std::array<Clip*,trackCount> clips{};
@@ -877,6 +892,15 @@ private:
     std::atomic<unsigned> projectOpenOutstanding{0};
     std::atomic<unsigned> projectOpenAllocationFailure{0};
     std::atomic<unsigned> projectOpenRegistrationFailure{0};
+    std::atomic<bool> projectOpenRetirementFailure{false};
+    // A replacement retires at most one current clip, five undo and five redo
+    // leases plus the two independent reversed/forward source leases per stable
+    // ID. The 512-entry retirement queue therefore always has room after this
+    // compile-time bound; the install boundary still rechecks the live room so
+    // an unrelated in-flight retirement can never make the handoff lossy.
+    static constexpr unsigned projectOpenRetirementPerTrack=1+5+5+2;
+    static constexpr unsigned projectOpenRetirementBound=trackCount*projectOpenRetirementPerTrack;
+    static_assert(projectOpenRetirementBound<511);
     // Bound every live request allocation, including consumed terminal results
     // whose worker disposal is still outstanding. SpscQueue<*,4> has three
     // usable disposal slots, so the fourth rejected request uses the bounded
@@ -890,8 +914,9 @@ private:
     std::atomic<std::uint64_t> projectOpenEpoch{0}; // Installed-project boundary for ordinary commands.
     void serviceProjectOpen() noexcept;
     void serviceProjectOpenWorker() noexcept;
-    ProjectOpenStatus projectOpenTargetState() const noexcept;
+    ProjectOpenStatus projectOpenTargetState(bool replace=false) const noexcept;
     bool projectOpenPinsCurrent(const ProjectOpenRequest&) const noexcept;
+    static unsigned projectOpenRetirementLeases(const Track&) noexcept;
     ProjectOpenStatus prepareProjectOpen(ProjectOpenRequest*) noexcept;
     bool installProjectOpen(ProjectOpenRequest&) noexcept;
     void rollbackProjectOpenClips(ProjectOpenRequest*) noexcept;

@@ -388,7 +388,8 @@ public:
                             const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
                             std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks,
                             const LoopBank::ProjectOpenEffects* effects=nullptr,
-                            const MidiSettings* midi=nullptr) noexcept;
+                            const MidiSettings* midi=nullptr,
+                            LoopBank::ProjectOpenPolicy policy=LoopBank::ProjectOpenPolicy::emptySession) noexcept;
     bool popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept;
     void requestProjectOpenCancellation() noexcept {loops.requestProjectOpenCancellation();}
     // Cancellation must not withdraw the staged MIDI payload from an audio
@@ -404,6 +405,7 @@ public:
     unsigned projectOpenOutstandingForTest() const noexcept {return loops.projectOpenOutstandingForTest();}
     void failNextProjectOpenAllocationForTest(unsigned track) noexcept {loops.failNextProjectOpenAllocationForTest(track);}
     void failNextProjectOpenRegistrationForTest(unsigned track) noexcept {loops.failNextProjectOpenRegistrationForTest(track);}
+    void failNextProjectOpenRetirementForTest() noexcept {loops.failNextProjectOpenRetirementForTest();}
     double sampleRate() const noexcept {return preparedRate;}
     std::uint32_t loadCapacityFrames() const noexcept {return loops.capacity();}
     void failNextLoadRegistrationForTest() noexcept {loops.failNextLoadRegistrationForTest();}

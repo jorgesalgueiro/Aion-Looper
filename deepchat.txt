@@ -1,69 +1,74 @@
 From: Codex audit - 10 December 2026 UTC
-Source checkpoint: main ef5e323 + accepted D2b31/S2c and repairs, including
-this audit's MIDI cancellation/bounded-drain fixes. See git HEAD after publish.
+Source checkpoint: main d142788 plus accepted D2b32/S3a and audit meter repair;
+use published git HEAD as the next source checkpoint.
 
-ACCEPTED OUTCOME
-Native same-rate project OPEN into an empty idle session now stages all state
-off the live path, commits PCM/controls/FX/AFX/MIDI at one audio boundary, then
-adopts prevalidated message-owner state without fallible allocation/queue work.
-Core/audio ownership, exact stored PCM/state and cancellation guards retained.
-Audit fixed a staged-MIDI cancellation race (atomic reservation retained until
-terminal receipt) and bounded old-MIDI config draining to its boundary snapshot.
+ACCEPTED D2b32 / S3a (CORE ONLY)
+Opt-in ProjectOpenPolicy::replaceStopped atomically replaces idle empty/stopped
+tracks, retires old PCM/history leases with bounded capacity preflight and
+preserves the old session on pre-commit failures. Default emptySession refusal
+is retained. Product GUI/CLI OPEN still refuses nonempty sessions.
+Audit reproduced missing meter-lifecycle retirement; fixed old windows/tickets/
+queue ownership and ordered cleared receipts before replacement buffers,
+including incoming empty tracks. Added production accepted-playback regression
+with an actual old window ticket and zero callback new/delete checks.
 
-INDEPENDENT FINAL VERIFICATION
-Windows and clean tracked-source Linux: core --project-open and processor
---project-save 64/128 PASS, including no-allocation adoption, saturated MIDI,
-stale ownership, OOM/cancel/reconfigure, exact PCM/state and fresh recovery.
-Logs: build/agent-automation/runs/audit-9cc5b0809e4a49eaada94823018901a9/
-Windows final core/project64/project128 logs; Linux successful complete snapshot:
-linux-persistent-20261210T204145295668Z-3875facd.log. Failed intermediate Linux
-setup snapshots retained; not relabelled passing. Windows final up-to-date build
-also passes. Worker D2b31-2 Windows MIDI, AFX, effects restore, coordinated banks
-and every-sample Reverb transition evidence reused (build/d2b31-2/); unchanged
-WebView2 SAVE/LOAD evidence from D2b31-1 reused. Full core suite not completed;
-no listening, physical-device, OS-dialog, wrapper, release or packaging claim.
+EVIDENCE
+Independent final Windows/Linux core --project-open (64/128) PASS; Windows
+processor --project-save 64/128 PASS after repair. Logs and failed reproducer:
+build/agent-automation/runs/audit-baa580d009cb4a14aad491df11fe7a96/
+- meter-retirement-repro-20261210T214228616401Z-f2eb4951.log FAIL retained.
+- meter-fix-core-20261210T214354264424Z-5d541326.log PASS Windows.
+- linux-meter-fix-20261210T214443001665Z-6fe25c90.log PASS isolated Linux.
+- windows-processor64/128 logs PASS. Reused unchanged worker snapshot evidence
+  build/d2b32/win-final-core-snapshot-20261210T213626801409Z-a4d8f0ed.log.
+No full core suite, listening/device/OS-dialog/wrapper/release/package claim.
 
-ACTIVE ASSIGNMENT D2b32 / S3a: ATOMIC CORE REPLACEMENT OF STOPPED LOOPS
-User benefit: foundation for opening another project without manually deleting
-every existing loop. Keep this slice core-only; product OPEN still refuses
-nonempty sessions until a later explicit confirmation/processor slice.
+ACTIVE ASSIGNMENT D2b33 / S3b: CONFIRMED STOPPED-SESSION PROJECT REPLACEMENT
+Expose the accepted core replacement through the shared native processor path,
+GUI LOAD and CLI project open with an explicit --replace flag. Default API/CLI
+open must still refuse nonempty sessions. GUI must clearly confirm discarding
+the existing session before accepting replacement; Cancel preserves everything.
+Keep the ASCII style and existing empty-session workflow. No automatic clear,
+stop, compensating restore or silent replacement. Playing, queued, recording,
+finalizing, unsafe pending work and cross-rate files remain refused.
 
-Add an explicit opt-in replacement policy to the existing prepared ProjectOpen
-transaction. Default callers retain exact empty-session refusal. Replacement
-accepts only same-rate, fully idle empty/stopped tracks. Refuse playing/stopping,
-armed/queued/capture/overdub/substitute/finalizing/multiply and unsafe pending
-edits/history/source/export/save ownership; do not silently stop or clear them.
-Pin the entire admitted old session. Prepare/register ALL incoming clips off
-audio before mutation. At one validated boundary replace all 20 tracks, retiring
-old PCM/history/transient ownership safely with bounded queues and no callback
-new/delete/locks/full-buffer work. Incoming empty tracks clear old content.
-Preserve the complete old session on every pre-commit failure, including late
-stale generation/rate/clear/identity/cancellation, capacity/OOM/nth registration
-and retirement-capacity exhaustion. Do not clear first or use compensating
-restore. Keep existing deferred effects/MIDI commit hooks compatible, and never
-change live FX/MIDI when a replacement is rejected. Do not promise active-tail
-or seamless playing replacement in this slice. If safe capacity requires extra
-prepare-time reservation, bound it explicitly and fail without mutation.
+Use the existing detached staging/adoption pipeline and replaceStopped policy;
+thread actual current clear/waveform/undo/redo pins through admission and final
+commit, not zero pins or fabricated empty metadata. Preserve all old PCM,
+controls/FX/AFX/MIDI/APVTS/names/project metadata until the one audio commit.
+The confirmation authorizes only the pinned session: changes/new activity while
+the chooser/confirmation/read/preparation is pending must cancel or reject,
+never retarget another session or erase newer names/settings. Revalidate under
+the existing message-owner revision fences and audio generation/rate/ownership
+fences. Late chooser/confirmation callbacks after Cancel, STOP ALL, DEL, prepare,
+navigation or editor destruction must fail lifetime/request identity checks.
+Full new settings and PCM/MIDI/FX still commit through the accepted transaction;
+post-commit message adoption must remain allocation-free and non-failing.
+Incoming empty IDs must clear old names/PCM/history/meters correctly; saved
+state/float PCM stay exact and the installed session starts stopped at zero.
 
-Focused acceptance: exact stereo old/new PCM, IDs/controls/history ownership,
-mixed empty/stopped tracks, shorter/longer clips, full pools, held worker/leases,
-each rejection/failure plus fresh recovery, stale old commands cannot revive,
-default nonempty refusal retained, 64/128 and zero callback new/delete. Extend
-the existing core project-open filter; run directly affected tests during fixes.
-Before handoff run focused Windows/Linux core gates; reuse unchanged S2c
-processor/UI evidence rather than rerunning whole suites. Use tracked HEAD plus
-explicit task patch for Linux; preserve the dirty owner Linux checkout.
+Focused acceptance: stopped nonempty round-trip of PCM/controls/names/FX/AFX/
+MIDI/global state, mixed empty tracks, default refusal, explicit CLI opt-in,
+GUI confirm/Cancel, late/replaced chooser and confirm callbacks, edits/activity
+while held, STOP ALL/DEL/re-prepare, corrupt/OOM/nth failure with old-session
+preservation and fresh recovery; 64/128 and zero callback new/delete. Extend
+existing processor/core/UI fixtures. Run real WebView2 pointer confirmation
+flow on the hardware-free host; injected picker evidence is not OS validation.
+Keep the slice focused: no autosave, recent projects, legacy import, resampling,
+playing replacement, broad refactors or extra wrappers/packages.
 
-BOUNDARIES / EFFICIENCY
-Read AGENTS.md and docs/PROJECT_PERSISTENCE_PLAN.md targeted sections. Reference
-Ascii-Looper is a sketch: improve musical quality/reliability, preserve useful
-ASCII workflows/stable IDs/saved compatibility. Do not add fidelity machinery
-without an observable defect. No autosave, legacy import, resampling, public GUI
-replace, private Harmony, protected CMake, wrappers, releases or packages.
-Honor coordinator protectedPaths and unrelated owner dirt; stop on real overlap.
-Use targeted retrieval, short tool replies and unique full logs via run_logged.py;
-no repeated history reads/duplicated unchanged suites, no hard token cutoff or
-weakened bounds. Keep failures and report unrun/listening checks honestly.
-Before EVERY deepchat edit append its complete old RAW BYTES to deepchatlog,
-verify exact prefix+append, then replace with compact outcome/evidence/next task.
-Do not commit/push; supervisor audits first. Leave a concise completion handoff.
+CADENCE / BOUNDARIES
+Read AGENTS.md and targeted persistence/processor code. Run reproducer/directly
+affected tests during fixes, then focused regressions before handoff. Reuse
+unchanged passing evidence with checkpoint/scope; no repeated full matrices.
+Linux: isolated tracked HEAD + explicit task patch, never overwrite the dirty
+owner checkout or copy Windows caches/private sources. Honor coordinator
+protectedPaths (especially CMake and private Harmony); stop on necessary overlap.
+Reference Ascii-Looper is a sketch: improve musical quality/usability/reliability,
+preserve useful ASCII workflows, stable IDs/saved compatibility and bounded
+audio ownership. No fidelity machinery without an observable defect.
+Use targeted retrieval, short tool replies and unique full logs/run_logged.py;
+retain failures, no weakened bounds/hard token cutoff, report unrun checks.
+Before EVERY deepchat edit append old complete RAW BYTES to deepchatlog and
+verify exact prefix+append, then replace with compact outcome/evidence/task.
+Do not commit/push; supervisor audits first. Leave concise completion evidence.
