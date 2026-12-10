@@ -624,7 +624,8 @@ void LoopBank::cancelProjectSnapshot() noexcept {
 bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
                                   std::uint64_t cancellation,
                                   const std::array<ProjectOpenPin,trackCount>& pins,
-                                  std::array<ProjectOpenTrack,trackCount>&& projectTracks) noexcept {
+                                  std::array<ProjectOpenTrack,trackCount>&& projectTracks,
+                                  const ProjectOpenEffects* effects) noexcept {
     if(!requestId||!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
     unsigned expected=0;
     if(!projectOpenState.compare_exchange_strong(expected,1,std::memory_order_acq_rel))return false;
@@ -640,6 +641,7 @@ bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generati
         request->requestId=requestId;request->generation=generation;
         request->sampleRate=sampleRate;request->cancellation=cancellation;
         request->pins=pins;request->tracks=std::move(projectTracks);
+        if(effects){request->effects=*effects;request->hasEffects=effects->bankRequest!=0||effects->commitAfx||effects->commitMidi;}
         projectOpenOutstanding.fetch_add(1,std::memory_order_acq_rel);
         if(!projectOpenRequests.push(request.get())){
             projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
@@ -657,7 +659,7 @@ LoopBank::ProjectOpenStatus LoopBank::projectOpenTargetState() const noexcept {
     if(hasCapture()||finalizationPending())return ProjectOpenStatus::busy;
     if(loadState.load(std::memory_order_acquire)!=0
         ||projectSnapshotState.load(std::memory_order_acquire)!=0)return ProjectOpenStatus::busy;
-    if(pendingArpBank.active||pendingDelayBank->active||pendingReverbBank->active)return ProjectOpenStatus::busy;
+    if((pendingArpBank.active&&!pendingArpBank.deferCommit)||pendingDelayBank->active||pendingReverbBank->active)return ProjectOpenStatus::busy;
     for(std::uint32_t id=0;id<trackCount;++id)
         if(pendingDelays[id].active||pendingReverbs[id].active||pendingArpSettings[id].active)return ProjectOpenStatus::busy;
     if(phaseRead!=phaseWrite)return ProjectOpenStatus::busy;
@@ -765,7 +767,22 @@ void LoopBank::rollbackProjectOpenClips(ProjectOpenRequest* request) noexcept {
         clip=nullptr;
     }
 }
-void LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
+bool LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
+    if(request.hasEffects){
+        if(request.effects.commitAfx&&!afx::validSnapshot(request.effects.afx))return false;
+        // Prepare all staged graphs first. This mutates no audible owner; a
+        // failure cancels only the staged bank.
+        if(request.effects.bankRequest
+            &&!prepareDeferredProjectBank(request.effects.bankRequest))return false;
+        // The registry is installed before the chains that name its letters, but
+        // only after the prepared graphs are ready and the snapshot validated.
+        if(request.effects.commitAfx&&!setAfxRegistry(request.effects.afx)){
+            if(request.effects.bankRequest)cancelDeferredProjectBank();
+            return false;
+        }
+        if(request.effects.bankRequest
+            &&!commitDeferredProjectBank(request.effects.bankRequest))return false;
+    }
     undoSize=redoSize=0;
     for(std::uint32_t id=0;id<trackCount;++id){
         auto& track=tracks[id];
@@ -804,10 +821,17 @@ void LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
         }
     }
     if(freeCount)poolFull=false;
+    // The validated MIDI intent joins this exact commit and cancels stale held/
+    // learn work while the audio boundary still owns the new session. The hook
+    // is non-failing; every fallible preparation already happened off audio.
+    if(request.hasEffects&&request.effects.commitMidi)
+        request.effects.commitMidi(request.effects.midiContext,
+            request.effects.midiRevision,request.effects.midiLearnToken);
     // Publish the install boundary after every clip/control write. Ordinary
     // commands admitted earlier carry the previous value and are refused at
     // dispatch; commands admitted from now on target the installed project.
     projectOpenEpoch.fetch_add(1,std::memory_order_release);
+    return true;
 }
 void LoopBank::publishProjectOpenResult(ProjectOpenStatus status) noexcept {
     auto* request=projectOpenClaim;
@@ -816,10 +840,31 @@ void LoopBank::publishProjectOpenResult(ProjectOpenStatus status) noexcept {
     output.generation=request?request->generation:audioGeneration.load(std::memory_order_acquire);
     output.status=status;output.frame=frame;output.sampleRate=rate;
     output.clearEpochs.fill(0);output.waveformIds.fill(0);
+    output.arpRevisions.fill(0);output.delayRevisions.fill(0);output.reverbRevisions.fill(0);
+    output.duskRevisions.fill(0);output.zigZRevisions.fill(0);output.grizRevisions.fill(0);
+    output.fxSerials.fill(0);output.effectsRequest=0;
+    output.effectsCommitted=false;output.afxCommitted=false;output.afxRevision=0;output.afxLetterMask=0;
+    output.midiRevision=0;output.midiLearnToken=0;
     if(status==ProjectOpenStatus::accepted){
         for(std::uint32_t id=0;id<trackCount;++id){
             output.clearEpochs[id]=tracks[id].clearEpoch;
             output.waveformIds[id]=tracks[id].clip?tracks[id].clip->waveformId:0;
+            output.arpRevisions[id]=tracks[id].info.arpSettingsRevision;
+            output.delayRevisions[id]=tracks[id].info.delaySettingsRevision;
+            output.reverbRevisions[id]=tracks[id].info.reverbSettingsRevision;
+            output.duskRevisions[id]=tracks[id].info.duskSettingsRevision;
+            output.zigZRevisions[id]=tracks[id].info.zigZSettingsRevision;
+            output.grizRevisions[id]=tracks[id].info.grizSettingsRevision;
+            output.fxSerials[id]=fxSerials[id];
+        }
+        if(request&&request->hasEffects){
+            output.effectsRequest=request->effects.bankRequest;
+            output.effectsCommitted=request->effects.bankRequest!=0;
+            output.afxCommitted=request->effects.commitAfx;
+            output.afxRevision=afxRevision;
+            output.afxLetterMask=afxLetterMaskValue();
+            output.midiRevision=request->effects.midiRevision;
+            output.midiLearnToken=request->effects.midiLearnToken;
         }
     }
 }
@@ -887,6 +932,12 @@ void LoopBank::serviceProjectOpen() noexcept {
             ||!std::isfinite(request->sampleRate)||request->sampleRate!=rate)
             status=ProjectOpenStatus::stale;
         else if(request->cancellation!=loadCancellationValue())status=ProjectOpenStatus::cancelled;
+        else if(request->hasEffects
+            &&((request->effects.bankRequest
+                    &&(!pendingArpBank.active||!pendingArpBank.deferCommit
+                        ||pendingArpBank.request!=request->effects.bankRequest))
+                ||(request->effects.commitAfx&&!afx::validSnapshot(request->effects.afx))))
+            status=ProjectOpenStatus::stale;
         else {
             const auto target=projectOpenTargetState();
             if(target==ProjectOpenStatus::nonempty)status=ProjectOpenStatus::nonempty;
@@ -914,6 +965,15 @@ void LoopBank::serviceProjectOpen() noexcept {
         ||!std::isfinite(request->sampleRate)||request->sampleRate!=rate)
         status=ProjectOpenStatus::stale;
     else if(request->cancellation!=loadCancellationValue())status=ProjectOpenStatus::cancelled;
+    else if(request->hasEffects
+        &&request->effects.bankRequest
+        &&(!pendingArpBank.active||!pendingArpBank.deferCommit
+            ||pendingArpBank.request!=request->effects.bankRequest))
+        status=ProjectOpenStatus::stale;
+    else if(request->hasEffects
+        &&request->effects.bankRequest
+        &&!projectBankReady(request->effects.bankRequest))
+        return; // Storage worker still preparing; keep the claim, retry next block.
     else {
         const auto target=projectOpenTargetState();
         if(target==ProjectOpenStatus::nonempty)status=ProjectOpenStatus::nonempty;
@@ -931,7 +991,7 @@ void LoopBank::serviceProjectOpen() noexcept {
                         ||clip->sourceChannels!=request->tracks[id].sourceChannels)status=ProjectOpenStatus::failed;
                 } else if(clip) status=ProjectOpenStatus::failed;
             }
-        if(status==ProjectOpenStatus::accepted)installProjectOpen(*request);
+        if(status==ProjectOpenStatus::accepted&&!installProjectOpen(*request))status=ProjectOpenStatus::failed;
     }
     if(status==ProjectOpenStatus::accepted&&request)
         for(auto*& clip:request->clips)clip=nullptr;
@@ -943,10 +1003,10 @@ void LoopBank::serviceProjectOpen() noexcept {
 }
 bool LoopBank::popProjectOpen(ProjectOpenResult& output) noexcept {
     if(projectOpenState.load(std::memory_order_acquire)!=4)return false;
-    const auto& source=*projectOpenResult;
-    output.requestId=source.requestId;output.generation=source.generation;
-    output.status=source.status;output.frame=source.frame;output.sampleRate=source.sampleRate;
-    output.clearEpochs=source.clearEpochs;output.waveformIds=source.waveformIds;
+    // Publish the complete accepted receipt, including the audio-owned effect
+    // revisions and the MIDI transaction identity. The message owner adopts
+    // exactly these values instead of re-deriving or resubmitting them.
+    output=*projectOpenResult;
     projectOpenState.store(0,std::memory_order_release);
     return true;
 }

@@ -42,6 +42,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     epoch.fetch_add(1, std::memory_order_acq_rel);
     loops.cancelProjectSnapshot();
     loops.cancelProjectOpen();
+    projectOpenMidiPending=false;
     loops.setAudioGeneration(generation());
     for(auto& fence:reverbPresetFences)fence.store(0,std::memory_order_release);
     audioReset = preparedRate != 0 && preparedRate != rate;
@@ -441,9 +442,46 @@ bool Engine::requestProjectSnapshot(std::uint32_t requestId,
 bool Engine::requestProjectOpen(std::uint32_t requestId,
                                 const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
                                 std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks) noexcept {
-    if(!generation()||preparedRate<=0)return false;
-    return loops.requestProjectOpen(requestId,generation(),preparedRate,loops.loadCancellationValue(),
+    return requestProjectOpen(requestId,generation(),preparedRate,loops.loadCancellationValue(),
         pins,std::move(tracks));
+}
+bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
+                                std::uint64_t cancellation,
+                                const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
+                                std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks,
+                                const LoopBank::ProjectOpenEffects* effects,
+                                const MidiSettings* midi) noexcept {
+    if(!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
+    LoopBank::ProjectOpenEffects prepared{};
+    if(effects)prepared=*effects;
+    if(midi){
+        // The saved intent is validated and fixed before audio admission. The
+        // install callback cannot fail, so there is no capacity-limited push
+        // after the PCM/FX commit.
+        if(!MidiController::valid(*midi)||projectOpenMidiPending)return false;
+        projectOpenMidi=*midi;
+        projectOpenMidiPending=true;
+        prepared.commitMidi=&Engine::commitProjectOpenMidi;
+        prepared.midiContext=this;
+        prepared.midiRevision=0;prepared.midiLearnToken=0;
+    }
+    const bool admitted=loops.requestProjectOpen(requestId,generation,sampleRate,cancellation,
+        pins,std::move(tracks),(effects||midi)?&prepared:nullptr);
+    if(!admitted&&midi)projectOpenMidiPending=false;
+    return admitted;
+}
+void Engine::commitProjectOpenMidi(void* context,std::uint32_t& revision,std::uint32_t& learnToken) noexcept {
+    auto& engine=*static_cast<Engine*>(context);
+    if(!engine.projectOpenMidiPending){revision=0;learnToken=0;return;}
+    revision=engine.midi->adoptProjectOpen(engine.projectOpenMidi,learnToken);
+    engine.projectOpenMidiPending=false;
+}
+bool Engine::popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept {
+    if(!loops.popProjectOpen(result))return false;
+    // A rejected/cancelled request never runs the install callback; do not keep
+    // its intent for a later open.
+    projectOpenMidiPending=false;
+    return true;
 }
 bool Engine::popExport(WavExport& output) noexcept {
     if(!exportOutstanding||!loops.popExport(output))return false;

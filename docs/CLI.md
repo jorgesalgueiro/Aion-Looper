@@ -375,9 +375,21 @@ rate, frame, track/hash identity). The same-rate float32 project PCM is checked
 bit-for-bit, including signed zero, subnormals and headroom above 1.0. Files are
 never extracted to arbitrary archive paths and the live session is untouched on
 success or failure. `project status` exposes the inspect state/request/summary.
-Project opening is not implemented yet: these archives can be inspected, but
-native recovery is not available in this slice. Legacy `.alp` files are a separate
-format.
+`project open --path ABSOLUTE_PATH.aionp` restores a saved archive into an
+entirely empty, idle session at the exact current engine sample rate. It reads
+the archive once into detached staged PCM/names/controls/APVTS/MIDI/FX/AFX state,
+prepares the existing effect storage and deferred effects/AFX resources off
+audio, then one core boundary revalidates the admission pins and adopts prepared
+FX/AFX plus clips/controls together. Only after that audio receipt are names,
+global/MIDI and owner caches applied, with a short bounded confirmation before
+`opened` is published. Nonempty/capturing/finalizing/pending sessions, a rate
+mismatch, save/inspect conflicts, stale pickers and archive corruption/OOM/cancel
+refuse before the commit and leave the live session untouched; there is no
+compensating live restore. The command waits for the matching terminal state; a
+timeout reports an unconfirmed outcome, so inspect `project status` before
+retrying. The GUI LOAD button uses the same native operation and an `.aionp`
+destination picker. This slice does not replace a nonempty session, resample,
+import legacy `.alp` files or provide autosave/last-project recovery.
 
 `release-stutter`, `cancel-export`, and `export TRACK FILENAME.wav [--format pcm16|float32]` expose the
 corresponding existing operations. Export retains the native save picker and

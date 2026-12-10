@@ -28,6 +28,9 @@ public:
  bool enable(unsigned track,bool enabled,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool reset(unsigned track,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool restore(const Bank&,std::uint32_t request,std::uint64_t frame=0) noexcept;
+ // D2b31-1: adopt settings already installed by the one project audio boundary.
+ bool adoptCommitted(const Bank&,const LoopBank::ReverbEpochs& clearEpochs,
+                     const LoopBank::ReverbEpochs& revisions) noexcept;
  bool acceptEffectsRestore(const EngineView&,const Bank&,const ArpBankResult&,const LoopBank::ReverbEpochs& epochs,const LoopBank::ReverbEpochs& revisions) noexcept;
  bool canAcceptTrackRestore(const EngineView&,unsigned,const ReverbSettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) const noexcept;
  bool acceptTrackRestore(const EngineView&,unsigned,const ReverbSettings&,const ArpBankResult&,std::uint64_t epoch,std::uint64_t revision) noexcept;

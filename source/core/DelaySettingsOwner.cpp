@@ -8,6 +8,16 @@ bool DelaySettingsOwner::bind(const EngineView& view,const Bank& known) noexcept
  for(unsigned id=0;id<records.size();++id)records[id]={known[id],view.tracks[id].clearEpoch,view.tracks[id].delaySettingsRevision,0,DelayEditStatus::ready,false};
  generation=view.generation;attached=true;suspendMidi(midiSuspended);return true;
 }
+bool DelaySettingsOwner::adoptCommitted(const Bank& known,const LoopBank::DelayEpochs& clearEpochs,
+                                        const LoopBank::DelayEpochs& revisions) noexcept {
+ if(!engine.generation())return false;
+ for(unsigned id=0;id<records.size();++id)
+  if(!validDelaySettings(known[id])||revisions[id]==UINT64_MAX)return false;
+ bank={};pending={};
+ for(unsigned id=0;id<records.size();++id)
+  records[id]={known[id],clearEpochs[id],revisions[id],0,DelayEditStatus::ready,false};
+ generation=engine.generation();attached=true;suspendMidi(midiSuspended);return true;
+}
 bool DelaySettingsOwner::submit(unsigned id,const DelaySettings& candidate,std::uint32_t request,std::uint64_t frame) noexcept {
  if(!bound()||bank.active||id>=records.size()||records[id].pending||!request||!validDelaySettings(candidate))return false;
  const auto& old=records[id];std::uint64_t transaction=0;

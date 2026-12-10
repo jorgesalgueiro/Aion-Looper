@@ -36,18 +36,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     for(let n=0;n<120;++n){
         const ready=await evaluate(`({cards:document.querySelectorAll('#loopContainer > div').length,
             save:document.getElementById('btnSaveProj')?.disabled===false,
-            load:document.getElementById('btnLoadProj')?.disabled===true,
+            load:document.getElementById('btnLoadProj')?.disabled===false,
             name:document.getElementById('projectName')?.disabled===false})`);
         if(ready.cards===20&&ready.save&&ready.load&&ready.name)break;
         await delay(150);
     }
     const ready=await evaluate(`({cards:document.querySelectorAll('#loopContainer > div').length,
         save:document.getElementById('btnSaveProj')?.disabled===false,
-        load:document.getElementById('btnLoadProj')?.disabled===true,
+        load:document.getElementById('btnLoadProj')?.disabled===false,
         name:document.getElementById('projectName')?.disabled===false})`);
     assert.equal(ready.cards,20,JSON.stringify(ready));
     assert(ready.save,'SAVE PROJ must be enabled');
-    assert(ready.load,'LOAD PROJ must remain visibly disabled');
+    assert(ready.load,'LOAD PROJ must be enabled');
     assert(ready.name,'project name must be editable');
     await evaluate(`(()=>{const field=document.getElementById('projectName');
         field.value='GUI Proyecto';field.dispatchEvent(new Event('input',{bubbles:true}));
@@ -69,6 +69,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(await evaluate(`document.getElementById('btnSaveProj').textContent.trim()`),'SAVE PROJ');
     output=execFileSync(process.env.AION_CLI_PYTHON,[path.resolve(__dirname,'ProjectSaveCliTests.py'),archive],{encoding:'utf8',timeout:30000});
     assert(output.includes('PASS project archive'),output);
+    assert.equal(archive.includes('project-ui.aionp'),true);
+    await evaluate(`document.getElementById('btnLoadProj').click()`);
+    for(let n=0;n<600;++n){
+        status=await evaluate(`document.getElementById('native-status')?.textContent||''`);
+        if(status.includes('Project opened'))break;
+        await delay(100);
+    }
+    assert(status.includes('Project opened'),'GUI LOAD reports the terminal open; status='+status);
+    assert.equal(await evaluate(`document.getElementById('btnLoadProj').textContent.trim()`),'LOAD PROJ');
     ws.close();
-    console.log('PASS trusted WebView2 64 project SAVE: enabled #btnSaveProj/#projectName, disabled LOAD, injected destination, terminal status, independent archive/hash inspection');
+    console.log('PASS trusted WebView2 64 project SAVE/LOAD: enabled #btnSaveProj/#btnLoadProj/#projectName, injected destination, terminal save/open status, independent archive/hash inspection');
+    // The CDP WebSocket may keep Node's event loop alive after close; all
+    // assertions above are complete, so terminate the harness explicitly.
+    process.exit(0);
 })().catch(error=>{console.error(error);process.exitCode=1;});

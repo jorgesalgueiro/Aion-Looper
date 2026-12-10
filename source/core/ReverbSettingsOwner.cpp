@@ -8,6 +8,16 @@ bool ReverbSettingsOwner::bind(const EngineView& view,const Bank& known) noexcep
  for(unsigned id=0;id<records.size();++id)records[id]={known[id],view.tracks[id].clearEpoch,view.tracks[id].reverbSettingsRevision,0,ReverbEditStatus::ready,false};
  generation=view.generation;attached=true;suspendMidi(midiSuspended);return true;
 }
+bool ReverbSettingsOwner::adoptCommitted(const Bank& known,const LoopBank::ReverbEpochs& clearEpochs,
+                                         const LoopBank::ReverbEpochs& revisions) noexcept {
+ if(!engine.generation())return false;
+ for(unsigned id=0;id<records.size();++id)
+  if(!validReverbSettings(known[id])||revisions[id]==UINT64_MAX)return false;
+ bank={};pending={};
+ for(unsigned id=0;id<records.size();++id)
+  records[id]={known[id],clearEpochs[id],revisions[id],0,ReverbEditStatus::ready,false};
+ generation=engine.generation();attached=true;suspendMidi(midiSuspended);return true;
+}
 bool ReverbSettingsOwner::submit(unsigned id,const ReverbSettings& candidate,std::uint32_t request,std::uint64_t frame) noexcept {
  if(!bound()||bank.active||id>=records.size()||records[id].pending||!request||!validReverbSettings(candidate))return false;
  const auto& old=records[id];std::uint64_t transaction=0;

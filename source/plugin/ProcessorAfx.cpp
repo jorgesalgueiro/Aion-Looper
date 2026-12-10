@@ -260,7 +260,7 @@ void AionProcessor::serviceAfxImportLocked() {
     case aion::AfxInstallStatus::busy:
     case aion::AfxInstallStatus::failed:
         publishAfxImportLocked(AfxImportStage::refused, generation, request,
-                               juce::String::fromUTF8(afxOwner.lastFailure().c_str()), effect, letter);
+                               juce::String::fromUTF8(afxOwner.lastFailure().data(), static_cast<int>(afxOwner.lastFailure().size())), effect, letter);
         break;
     }
 }
@@ -740,7 +740,7 @@ void AionProcessor::afxSnapshot(juce::DynamicObject& object) {
     object.setProperty("afxRestoreFailed", afxRestoreFailed);
     object.setProperty("afxLastStatus", juce::String(afxInstallStatusText(afxOwner.lastAudioStatus())));
     object.setProperty("afxLastRequest", static_cast<juce::int64>(afxOwner.lastInstallRequest()));
-    object.setProperty("afxLastFailure", juce::String::fromUTF8(afxOwner.lastFailure().c_str()));
+    object.setProperty("afxLastFailure", juce::String::fromUTF8(afxOwner.lastFailure().data(), static_cast<int>(afxOwner.lastFailure().size())));
     object.setProperty("afxPickerMessage", afxPickerMessage);
     // D2.3 sequence-owned import feedback. The presenter renders these bounded
     // fields with textContent; `serial` changes exactly when a native stage does,

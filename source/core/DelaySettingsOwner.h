@@ -27,6 +27,11 @@ public:
  bool reset(unsigned track,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool repeats(unsigned track,DelayRepeatMode,unsigned count,std::uint32_t request,std::uint64_t frame=0) noexcept;
  bool restore(const Bank&,std::uint32_t request,std::uint64_t frame=0) noexcept;
+ // D2b31-1: adopt settings already installed by the one project audio boundary.
+ // Non-submitting and allocation-free; exact clear epochs/revisions come from
+ // the accepted ProjectOpenResult so later edits build on the new base.
+ bool adoptCommitted(const Bank&,const LoopBank::DelayEpochs& clearEpochs,
+                     const LoopBank::DelayEpochs& revisions) noexcept;
  // Enclosing sole restore owner must first match this Arp receipt to its own
  // admitted request/candidate. Validate the entire fact + fresh view before
  // rebinding D; never consume the Arp queue here or infer unknown originals.

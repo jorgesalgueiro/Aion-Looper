@@ -26,6 +26,8 @@ struct MidiView {
     int learnTarget=-1,mode=0;
     bool enabled=false,sustain=false;
     unsigned eqTrack=0;
+    // Diagnostic only: active held press owners after the latest callback.
+    std::uint32_t held=0;
 };
 class MidiController {
 public:
@@ -33,6 +35,10 @@ public:
     static bool valid(const MidiSettings&) noexcept;
     static int targetFor(const MidiSettings&,const MidiEvent&) noexcept;
     bool configure(const MidiSettings& value) noexcept {return valid(value)&&configs.push(value);}
+    // D2b31-2: the one project-audio boundary adopts a prevalidated intent.
+    // Drains older queued configurations and retires every held/learn owner at
+    // that same sample, then returns the exact revision the message owner uses.
+    std::uint32_t adoptProjectOpen(const MidiSettings& value,std::uint32_t& learnToken) noexcept;
     bool popLearn(MidiLearnResult& value) noexcept {return learned.pop(value);}
     bool learnCurrent(const MidiLearnResult& value) const noexcept {return value.cancellation==learnCancellation.load(std::memory_order_acquire);}
     void begin(Dispatch&) noexcept;
@@ -70,6 +76,7 @@ private:
     int mode=0;bool sustain=false,learnCaptured=false;
     int provisionalTarget=-1;std::uint16_t provisionalBinding=0;
     void push(Task,Dispatch&) noexcept;
+    void rebuildCcTargets() noexcept;
     void main(unsigned,int,Dispatch&) noexcept;
     void release(Press&,Dispatch&) noexcept;
     bool apply(LoopAction,unsigned,double,Dispatch&) noexcept;

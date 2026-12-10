@@ -226,7 +226,7 @@ def main(argv=None):
                         help='WAV sample encoding: PCM16 (default) or 32-bit IEEE float')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
-    project = commands.add_parser('project', help='Save or inspect an .aionp archive; project open is not available yet')
+    project = commands.add_parser('project', help='Save, inspect or open a versioned .aionp archive')
     project_commands = project.add_subparsers(dest='project_action', required=True)
     project_save = project_commands.add_parser('save', help='Save the current session as a versioned .aionp archive')
     project_save.add_argument('--path', required=True, help='Absolute .aionp destination path')
@@ -234,9 +234,10 @@ def main(argv=None):
     project_save.add_argument('--name', default='', help='Project name stored in the manifest')
     project_inspect = project_commands.add_parser('inspect', help='Validate a saved .aionp archive without restoring it')
     project_inspect.add_argument('--path', required=True, help='Absolute .aionp archive path')
-    project_commands.add_parser('cancel', help='Cancel the active project save, inspect or chooser')
-    project_commands.add_parser('status', help='Report the native project save/inspect state')
-    project_commands.add_parser('open', help='Project open is not available yet')
+    project_open = project_commands.add_parser('open', help='Open an .aionp archive into an entirely empty idle session at the exact current sample rate')
+    project_open.add_argument('--path', required=True, help='Absolute .aionp archive path')
+    project_commands.add_parser('cancel', help='Cancel the active project save, inspect, open or chooser')
+    project_commands.add_parser('status', help='Report the native project save/inspect/open state')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)
     args = parser.parse_args(argv)
@@ -256,19 +257,24 @@ def main(argv=None):
         # No client timestamp: the native message owner timestamps every tap.
         request = {'operation': 'tapTempo'}
     elif args.command == 'project':
-        if args.project_action == 'open':
-            return {'ok': False, 'error': 'Project open is not available yet; the saved .aionp archive is inspectable but native recovery is not implemented'}
         if args.project_action == 'status':
             request = {'operation': 'project', 'action': 'status'}
         elif args.project_action == 'cancel':
             request = {'operation': 'project', 'action': 'cancel'}
-        elif args.project_action == 'inspect':
+        elif args.project_action in ('inspect', 'open'):
             path = Path(args.path).expanduser()
             if not path.is_absolute():
-                raise ValueError('project inspect --path must be absolute')
+                raise ValueError('project ' + args.project_action + ' --path must be absolute')
             if path.suffix.lower() != '.aionp':
-                raise ValueError('project inspect --path must end in .aionp')
-            request = {'operation': 'project', 'action': 'inspect', 'path': str(path)}
+                raise ValueError('project ' + args.project_action + ' --path must end in .aionp')
+            if not path.exists():
+                return {'ok': False, 'error': 'Project archive does not exist'}
+            request = {'operation': 'project', 'action': args.project_action, 'path': str(path)}
+            if args.project_action == 'open':
+                status = invoke(endpoint, {'operation': 'snapshot'})
+                if not status.get('ok'):
+                    return status
+                request['generation'] = status['generation']
         else:
             path = Path(args.path).expanduser()
             if not path.is_absolute():
@@ -477,6 +483,30 @@ def main(argv=None):
             time.sleep(.01)
         return dict(reply, ok=False, queued=False,
                     error='Project inspect outcome is unconfirmed; inspect status before retrying')
+    if args.command == 'project' and args.project_action == 'open' and reply.get('ok') and reply.get('queued'):
+        wanted = reply.get('requestId')
+        generation = request.get('generation')
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            if generation is not None and observed.get('generation') != generation:
+                return dict(reply, ok=False, queued=False, applied=False,
+                            error='Audio configuration changed before the project open completed')
+            if observed.get('projectOpenRequest', 0) > wanted:
+                return dict(reply, ok=False, queued=False, applied=False,
+                            error='Project open outcome was superseded by another open')
+            if observed.get('projectOpenRequest') == wanted and not observed.get('projectOpenBusy'):
+                state = str(observed.get('projectOpenState', ''))
+                if state == 'opened':
+                    return dict(reply, queued=False, applied=True, state=state,
+                                status=observed.get('projectOpenStatus', ''), path=str(Path(request['path'])))
+                return dict(reply, ok=False, queued=False, applied=False, state=state,
+                            error=observed.get('projectOpenStatus') or ('Project open ended as ' + (state or 'unknown')))
+            time.sleep(.01)
+        return dict(reply, ok=False, queued=False, applied=False,
+                    error='Project open outcome is unconfirmed; inspect status before retrying')
     if args.command == 'project' and args.project_action == 'save' and reply.get('ok') and reply.get('queued'):
         wanted = reply.get('requestId')
         generation = request['generation']

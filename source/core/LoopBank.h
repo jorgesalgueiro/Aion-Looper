@@ -232,12 +232,26 @@ public:
         LoopTrackMask restoreMask=allLoopTracks;
         ArpEpochs scalarSerials{};
         bool scalarFence=false;
+        // D2b31-1: staged project chains may name letters installed by the same
+        // atomic commit. Zero keeps the historical live-registry alphabet.
+        std::uint32_t chainLetters=0;
         bool operator==(const EffectsBank&) const noexcept=default;
     };
     bool validEffectsBank(const EffectsBank&,LoopTrackMask mask=allLoopTracks) noexcept;
     enum class ArpBankStatus {none,pending,ready,failed,cancelled};
     struct ArpBankResult {std::uint32_t request=0;ArpBankStatus status=ArpBankStatus::none;};
-    bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr,LoopTrackMask tracks=allLoopTracks) noexcept;
+    bool requestArpBank(const ArpBank&,const ArpEpochs& clearEpochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects=nullptr,LoopTrackMask tracks=allLoopTracks,bool deferCommit=false) noexcept;
+    // D2b31-1 deferred project bank. Audio owner only; the bank was admitted by
+    // requestArpBank(deferCommit=true) and must still match the request identity.
+    // Nothing audible changes before commitDeferredProjectBank.
+    bool projectBankReady(std::uint32_t request) const noexcept;
+    bool prepareDeferredProjectBank(std::uint32_t request) noexcept;
+    bool commitDeferredProjectBank(std::uint32_t request) noexcept;
+    void cancelDeferredProjectBank() noexcept;
+    // Sole commit of an already-prepared coordinated Arp/effects bank. The
+    // non-deferred path is the ordinary pollArps commit; the deferred path is
+    // entered from the one project install boundary.
+    bool commitPreparedArpBank(std::uint32_t request) noexcept;
     std::uint64_t fxSerial(unsigned id) const noexcept {return id<trackCount?fxSerials[id]:UINT64_MAX;}
     bool fullPresetReady(unsigned id) const noexcept {return id<trackCount&&!pendingArpBank.active&&arpStorage->readyForTrack(id)&&delayStorage->readyForTrack(id)&&reverbStorage->readyForTrack(id);}
     std::uint64_t noteFxIntent(unsigned id) noexcept {return id<trackCount?++fxSerials[id]:0;} // Audio-only accepted queued control.
@@ -363,17 +377,48 @@ public:
         double startDelay=0,originalBpm=0;
         bool muted=false,reverse=false,dynamicRecorded=false;
     };
+    // D2b31-1: a deferred effects/Arp bank is prepared by the existing bounded
+    // owners before this install is admitted. The audio boundary commits that
+    // already-prepared bank together with the clip/control install; no live state
+    // is touched while preparation is still in flight.
+    struct ProjectOpenEffects {
+        std::uint32_t bankRequest=0;
+        afx::RegistrySnapshot afx{};
+        bool commitAfx=false;
+        // D2b31-2: the saved MIDI intent is validated before admission and
+        // committed by this non-failing callback inside the same audio boundary
+        // that installs the clips/FX. It returns the exact revision and learn
+        // token the message owner adopts without queueing another config.
+        void (*commitMidi)(void*,std::uint32_t&,std::uint32_t&) noexcept=nullptr;
+        void* midiContext=nullptr;
+        std::uint32_t midiRevision=0,midiLearnToken=0;
+    };
     struct ProjectOpenResult {
         std::uint32_t requestId=0,generation=0;
         ProjectOpenStatus status=ProjectOpenStatus::failed;
         std::uint64_t frame=0;
         double sampleRate=0;
         std::array<std::uint64_t,trackCount> clearEpochs{},waveformIds{};
+        // Immutable audio-owned identities of the settings adopted in the same
+        // boundary. The message owner uses these for its non-submitting
+        // AFX/Arp/Delay/Reverb adoption instead of inventing revisions.
+        ArpEpochs arpRevisions{},delayRevisions{},reverbRevisions{};
+        ArpEpochs duskRevisions{},zigZRevisions{},grizRevisions{};
+        std::array<std::uint64_t,trackCount> fxSerials{};
+        std::uint32_t effectsRequest=0;
+        bool effectsCommitted=false,afxCommitted=false;
+        std::uint64_t afxRevision=0;
+        std::uint32_t afxLetterMask=0;
+        // D2b31-2: exact MIDI identity committed by the same install, or zero
+        // when the request carried no MIDI intent. The message owner adopts it
+        // without an ordinary queue push.
+        std::uint32_t midiRevision=0,midiLearnToken=0;
     };
     bool requestProjectOpen(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
                             std::uint64_t cancellation,
                             const std::array<ProjectOpenPin,trackCount>& pins,
-                            std::array<ProjectOpenTrack,trackCount>&& projectTracks) noexcept;
+                            std::array<ProjectOpenTrack,trackCount>&& projectTracks,
+                            const ProjectOpenEffects* effects=nullptr) noexcept;
     bool popProjectOpen(ProjectOpenResult&) noexcept;
     void requestProjectOpenCancellation() noexcept {
         projectOpenCancel.store(true,std::memory_order_release);
@@ -732,7 +777,7 @@ private:
         bool active=false;
     };
     std::array<PendingArpSettings,trackCount> pendingArpSettings{}; // audio only
-    struct PendingArpBank {ArpBank settings{};ArpEpochs epochs{},revisions{};std::uint32_t request=0;bool active=false;EffectsBank effects{};bool restoreEffects=false;LoopTrackMask trackMask=allLoopTracks;};
+    struct PendingArpBank {ArpBank settings{};ArpEpochs epochs{},revisions{};std::uint32_t request=0;bool active=false;EffectsBank effects{};bool restoreEffects=false;LoopTrackMask trackMask=allLoopTracks;bool deferCommit=false;bool graphPrepared=false;};
     PendingArpBank pendingArpBank{}; // audio only; no graph ownership crosses queues
     ArpBankResult bankArpResult{};
     std::array<std::uint64_t,trackCount> fxSerials{};
@@ -819,6 +864,8 @@ private:
         std::uint64_t cancellation=0;
         std::array<ProjectOpenPin,trackCount> pins{};
         std::array<ProjectOpenTrack,trackCount> tracks{};
+        ProjectOpenEffects effects{};
+        bool hasEffects=false;
         // Non-owning adoption aliases after registration in `owned`; null means
         // an empty track or already installed/rolled-back ownership.
         std::array<Clip*,trackCount> clips{};
@@ -846,7 +893,7 @@ private:
     ProjectOpenStatus projectOpenTargetState() const noexcept;
     bool projectOpenPinsCurrent(const ProjectOpenRequest&) const noexcept;
     ProjectOpenStatus prepareProjectOpen(ProjectOpenRequest*) noexcept;
-    void installProjectOpen(ProjectOpenRequest&) noexcept;
+    bool installProjectOpen(ProjectOpenRequest&) noexcept;
     void rollbackProjectOpenClips(ProjectOpenRequest*) noexcept;
     void publishProjectOpenResult(ProjectOpenStatus) noexcept;
     void handOffProjectOpenDisposal(ProjectOpenRequest*) noexcept;

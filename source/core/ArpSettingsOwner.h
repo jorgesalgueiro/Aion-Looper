@@ -39,6 +39,11 @@ public:
  // commit original Arp settings on the exact receipt. Product state binding and
  // the legacy importer are separate; this method never parses session files.
  bool restore(const Bank&,std::uint32_t request,const LoopBank::EffectsBank* effects=nullptr) noexcept;
+ // D2b31-1: adopt controls already installed by the one project audio boundary.
+ // Compiles each known original and rejects the whole call before mutation if
+ // any row is invalid; no request or resource is created.
+ bool adoptCommitted(const Bank&,const LoopBank::ArpEpochs& clearEpochs,
+                     const LoopBank::ArpEpochs& revisions) noexcept;
  // One selected member through the audited Engine full-FX transaction. The
  // published view and original candidate are required; never reconstruct from
  // render floats. All nonmembers retain their pending/committed ownership.

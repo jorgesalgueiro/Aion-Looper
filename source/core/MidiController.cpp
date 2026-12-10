@@ -60,16 +60,46 @@ void MidiController::begin(Dispatch& d) noexcept {
         ccChanged|=next.bindings!=settings.bindings;settings=next;settings.modeOverride=-1;
         if(settings.learnGeneration!=d.generation)settings.learnTarget=-1;
     }
-    if(ccChanged){
-        // At most one fixed rebuild after the complete bounded config batch.
-        // Events retain their sample order; CC routing no longer scans every
-        // unrelated Note/PC/effect binding for each packet in a dense burst.
-        ccTargets.fill(-1);
-        for(unsigned target=0;target<settings.bindings.size();++target){const auto b=settings.bindings[target];if((b&3)!=2)continue;
-            const unsigned number=(b>>2)&127,channel=b>>9;
-            for(unsigned ch=1;ch<=16;++ch)if(!channel||channel==ch)ccTargets[(ch-1)*128+number]=static_cast<std::int16_t>(target);
-        }
+    if(ccChanged)rebuildCcTargets();
+}
+void MidiController::rebuildCcTargets() noexcept {
+    // At most one fixed rebuild after the complete bounded config batch.
+    // Events retain their sample order; CC routing no longer scans every
+    // unrelated Note/PC/effect binding for each packet in a dense burst.
+    ccTargets.fill(-1);
+    for(unsigned target=0;target<settings.bindings.size();++target){const auto b=settings.bindings[target];if((b&3)!=2)continue;
+        const unsigned number=(b>>2)&127,channel=b>>9;
+        for(unsigned ch=1;ch<=16;++ch)if(!channel||channel==ch)ccTargets[(ch-1)*128+number]=static_cast<std::int16_t>(target);
     }
+}
+std::uint32_t MidiController::adoptProjectOpen(const MidiSettings& value,std::uint32_t& learnToken) noexcept {
+    // Supersede every configuration queued before the install boundary. A
+    // message-owner push after this sample is a genuinely newer intent.
+    MidiSettings discarded;
+    const auto pendingConfigs=configs.size();
+    for(std::size_t n=0;n<pendingConfigs&&configs.pop(discarded);++n){}
+    auto nextRevision=settings.revision+1;if(!nextRevision)++nextRevision;
+    auto nextLearnToken=settings.learnToken+1;if(!nextLearnToken)++nextLearnToken;
+    settings=value;
+    settings.learnTarget=-1;
+    settings.modeOverride=-1;
+    settings.learnGeneration=0;
+    settings.learnChannel=0;
+    settings.learnToken=nextLearnToken;
+    settings.revision=nextRevision;
+    learnToken=settings.learnToken;
+    // The project install replaces all clip/session ownership. Discard stale
+    // presses, deferred tasks, pulse state and learn ownership instead of
+    // resolving them against the new session.
+    presses={};
+    read=write=0;
+    programPulses={};
+    nextDeadline=std::numeric_limits<std::uint64_t>::max();
+    mode=0;sustain=false;++modeRevision;
+    learnCaptured=false;provisionalTarget=-1;provisionalBinding=0;
+    learnCancellation.fetch_add(1,std::memory_order_release);
+    rebuildCcTargets();
+    return settings.revision;
 }
 void MidiController::push(Task task,Dispatch& d) noexcept {
     const auto next=(write+1)%tasks.size();if(next==read){overflow(d);return;}tasks[write]=task;write=static_cast<unsigned>(next);
@@ -258,5 +288,10 @@ void MidiController::tick(Dispatch& d, bool nonRealtime) noexcept {
         else if(task.kind==TaskKind::erase&&(t.state==LoopState::playing||t.state==LoopState::stopping||t.state==LoopState::stopped))apply(LoopAction::clear,task.track,0,d);
     }
 }
-MidiView MidiController::view() const noexcept {return {settings.bindings,settings.revision,modeRevision,messages,overflows,actions,rejections,recent,observed,settings.learnTarget,mode,settings.enabled,sustain,settings.eqTrack};}
+MidiView MidiController::view() const noexcept {
+    MidiView result{settings.bindings,settings.revision,modeRevision,messages,overflows,actions,rejections,
+        recent,observed,settings.learnTarget,mode,settings.enabled,sustain,settings.eqTrack,0};
+    for(const auto& press:presses)if(press.active)++result.held;
+    return result;
+}
 }

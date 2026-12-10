@@ -403,6 +403,74 @@ nth-track rollback/recovery, saturation and prepare/destruction drain with zero
 callback new/delete. FX preparation and binding the validated reader + state/
 metadata into this transaction remain S2c; no product open is claimed.
 
+**S2c product open status (10 December 2026, D2b31-1 repair).** The strict reader
+stages the validated state into a detached `ProjectOpenStaged` object: APVTS
+values, MIDI settings, names, every effect bank, the AFX registry and the
+deferred full-preset intent. It never calls the live host-state setter. The
+existing Arp/Delay/Reverb prepared-storage ownership builds the staged graphs off
+audio under an exclusive deferred bank; the AFX snapshot is validated but not
+installed. A deterministic test hold can stop after staging or after the prepared
+bank. While held, live APVTS, MIDI mappings, names, FX/AFX state and PCM remain
+exactly the admitted empty session.
+
+At the single core commit, `ProjectOpenRequest` revalidates generation, rate,
+cancellation, clear/waveform pins and the deferred bank identity, prepares the
+staged graphs, installs the AFX registry, commits the coordinated effects bank
+and installs every clip/loop control in one audio callback. No allocation, free
+or lock is added to that boundary. Rejection/cancel/OOM before it leaves the
+session untouched; there is no compensating live restore. Only after the accepted
+audio result does the message owner adopt the prevalidated APVTS values,
+names and owner caches, then wait for one audio view carrying the new
+MIDI revision before publishing `opened`. That small message acknowledgement
+window is documented rather than claimed crash-atomic; PCM and FX are already
+committed together. A failed/cancelled pre-commit stage cancels the deferred bank
+and reports the terminal state without touching live settings.
+
+Focused tests now cover the two preparation holds, unchanged APVTS/MIDI/names/FX/
+AFX/PCM while held, injected stage-two failure, exact stored `state.bin` identity
+after open, and a rendered comparison at 64/128 between the restored path and the
+same stored FX/AFX state applied through the existing host restore. Windows 64/128
+project save/open, core project-open, full-preset processor/audio, coordinated
+Delay/Reverb banks, normal Dusk processor suites and the trusted WebView2 64
+SAVE/LOAD check pass; Linux core project-open and 64/128 project save/open pass.
+Logs are under `build/d2b31-1/`. This slice does not replace a nonempty session,
+resample, import legacy `.alp`, autosave, or claim OS-dialog/physical-device/
+release validation.
+
+**D2b31-2 post-commit adoption repair (10 December 2026, accepted).**
+The audit's remaining post-success hazards are repaired. The
+validated saved MIDI intent joins the one audio install transaction: a
+non-failing callback inside `installProjectOpen` adopts the fixed settings,
+drains older bounded MIDI configuration entries and retires stale held presses,
+deferred tasks, learn ownership, SUS and performance mode at that sample. The
+accepted `ProjectOpenResult` carries the exact audio MIDI revision and learn
+token, so the message owner adopts its caches/APVTS/names/AFX/MIDI without the
+ordinary capacity-limited `configureMidi` push. The complete accepted result
+(including all audio-owned effect revisions and the MIDI identity) is copied to
+the message owner, and the deferred project bank has its own bounded result
+channel so unrelated Arp owner services cannot consume its receipt. A stale
+project bank is drained before recovery admission; the project request id stays
+monotonic across opens. `getParameters()` is read through an immutable reference,
+and `AfxRegistryOwner::adoptCommitted` uses a fixed bounded reason buffer instead
+of a post-commit string allocation. New focused checks pause between the accepted
+audio commit and adoption, arm a deterministic allocator fault (adoption must
+complete with zero heap new/delete), use nonempty custom AFX display strings,
+saturate the MIDI configuration queue while audio is paused and pre-hold
+MUTE/learn/SUS/mode work. Windows focused evidence now passes: project
+save/open 64/128, core project-open, MIDI processor, AFX/effects-restore
+processor, Reverb delayed-transition PCM and coordinated Delay/Reverb bank
+suites (logs under `build/d2b31-2/`). The full core suite was not completed in
+this session (the long-running suite was stopped after all directly relevant
+filters passed). Independent final audit checks pass on Windows and a clean
+tracked-source Linux snapshot: core project-open and project save/open at 64/128.
+The audit also made the staged MIDI reservation atomic, retained it across
+cancellation until the terminal receipt, and bounded the MIDI queue drain to
+entries published at the install boundary. Final logs are under
+`build/agent-automation/runs/audit-9cc5b0809e4a49eaada94823018901a9/`.
+Two failed Linux setup attempts are retained there; the successful complete
+snapshot run is `linux-persistent-20261210T204145295668Z-3875facd.log`.
+No listening/device/OS-dialog/format-wrapper/package claim follows.
+
 **D2b30-1 ownership/install repair (10 December 2026).** The audit's retained
 held-worker rejection regression now passes at 64/128. Admission counts every
 live request allocation, including consumed terminal results awaiting disposal,
@@ -467,7 +535,7 @@ allocation at 64/128, and one external CLI run. No broad matrix for S1.
 
 | Slice | Scope | Gate |
 | --- | --- | --- |
-| S2 | Reader + open into an empty session, atomic `ProjectOpen`, names/state commit, GUI LOAD, CLI `project open` | S2a bounded reader/inspect is implemented; S2b open remains gated on corruption/OOM/cancel/rate mismatch leaving the session empty and exact PCM/name/FX/MIDI round-trip with no partial adoption |
+| S2 | Reader + open into an empty session, atomic `ProjectOpen`, names/state commit, GUI LOAD, CLI `project open` | Accepted: exact PCM/name/FX/AFX/MIDI/global round-trip, empty/rate/metadata/chooser/conflict refusal, cancellation/restore recovery, external CLI and WebView2 64 SAVE/LOAD. D2b31-2 final core/open regressions pass on Windows/Linux at 64/128. Nonempty replacement remains S3 |
 | S3 | Replace a non-empty session atomically; retire old work; recovery/autosave/last-project/recent; project-name UI polish | Old session remains intact on every pre-commit failure; crash/retry recovery; playback/streaming checks |
 | S4 | Legacy `.alp` importer with explicit mapping/refusal report; PCM16→float; custom-effect boundary | Fixtures for every legacy section; unsupported data never silently lost; no browser JS execution |
 | S5 | Optional bounded `.afx` source retention, project format migrations, broader host/platform integration only if requested | Version migration from v1, exact AFX round-trip, documented limits |

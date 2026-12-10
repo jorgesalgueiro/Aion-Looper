@@ -10,6 +10,12 @@ template<class T, std::uint32_t N> class SpscQueue {
     static_assert(std::is_trivially_copyable_v<T>);
     static_assert(std::atomic<std::uint32_t>::is_always_lock_free);
 public:
+    // Sole consumer snapshot, useful for bounding a drain to entries already
+    // published at a transaction boundary. Later producer pushes stay queued.
+    std::uint32_t size() const noexcept {
+        const auto r=read.load(std::memory_order_relaxed);
+        return (write.load(std::memory_order_acquire)-r)&(N-1);
+    }
     // Sole producer only. With no competing producer, the consumer can only
     // increase available room after this check. Used for bounded dual publish.
     bool canPush() const noexcept {

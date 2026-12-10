@@ -41,9 +41,13 @@ bool Engine::enqueueArpBank(ArpBankRequest request) noexcept {
  if(!arpBankRequests->push(request)){coordinatedTransactionMask.store(0,std::memory_order_release);coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return false;}
  outstandingArpBank=true;return true;
 }
+bool Engine::popProjectArpBank(ArpBankResult& result) noexcept {
+ if(!projectArpBankResults->pop(result))return false;
+ outstandingArpBank=false;projectBankPreparedFlag.store(false,std::memory_order_release);coordinatedTransactionMask.store(0,std::memory_order_release);coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
+}
 bool Engine::popArpBank(ArpBankResult& result) noexcept {
  if(!arpBankResults->pop(result))return false;
- outstandingArpBank=false;coordinatedTransactionMask.store(0,std::memory_order_release);coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
+ outstandingArpBank=false;projectBankPreparedFlag.store(false,std::memory_order_release);coordinatedTransactionMask.store(0,std::memory_order_release);coordinatedGrizBank.store(false,std::memory_order_release);coordinatedZigZBank.store(false,std::memory_order_release);coordinatedDuskBank.store(false,std::memory_order_release);coordinatedDelayBank.store(false,std::memory_order_release);coordinatedReverbBank.store(false,std::memory_order_release);return true;
 }
 void Engine::cancelArpBank(unsigned track) noexcept {if(track==LoopBank::trackCount||transactionOwnsTrack(track))arpBankCancellation.fetch_add(1,std::memory_order_release);}
 void Engine::supersedeLoopFxEdit(unsigned track) noexcept {
@@ -70,7 +74,10 @@ void Engine::finishArpBank(ArpPreparationStatus status) noexcept {
   for(unsigned id=0;id<LoopBank::trackCount;++id){const auto view=loops.trackView(id);completion.clearEpochs[id]=view.clearEpoch;completion.settingsRevisions[id]=view.arpSettingsRevision;completion.delaySettingsRevisions[id]=view.delaySettingsRevision;completion.reverbSettingsRevisions[id]=view.reverbSettingsRevision;}
   pendingArpBank.finished=true;pendingArpBank.status=status;
  }
- if(arpBankResults->push(pendingArpBank.completion))pendingArpBank={};
+ const bool project=pendingArpBank.request.deferCommit;
+ const bool pushed=project?projectArpBankResults->push(pendingArpBank.completion)
+                          :arpBankResults->push(pendingArpBank.completion);
+ if(pushed)pendingArpBank={};
 }
 void Engine::cancelStaleArpBank() noexcept {
  if(!pendingArpBank.active)return;
@@ -87,6 +94,10 @@ void Engine::cancelStaleArpBank() noexcept {
  if(stale){loops.cancelArpBank();finishArpBank(ArpPreparationStatus::cancelled);}
 }
 void Engine::serviceArpBank() noexcept {
+ // Publish exact audio-owned readiness for the one deferred project bank. This
+ // is diagnostics/sequencing only; the install boundary revalidates the request.
+ projectBankPreparedFlag.store(pendingArpBank.active&&pendingArpBank.request.deferCommit
+     &&loops.projectBankReady(pendingArpBank.request.requestId),std::memory_order_release);
  if(pendingArpBank.active&&!pendingArpBank.finished&&pendingArpBank.started){
   const auto result=loops.arpBankResult();
   if(result.request==pendingArpBank.request.requestId&&result.status!=LoopBank::ArpBankStatus::pending){
@@ -108,10 +119,11 @@ void Engine::serviceArpBank() noexcept {
   if(r.restoreEffects&&r.effects.scalarFence&&r.effects.scalarSerials[id]!=loops.fxSerial(id)){finishArpBank(ArpPreparationStatus::stale);return;}
  }
  if(r.tempoOnly){finishArpBank(loops.applyArpTempoBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId)?ArpPreparationStatus::ready:ArpPreparationStatus::stale);return;}
- if(!loops.requestArpBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId,r.restoreEffects?&r.effects:nullptr,r.trackMask)){finishArpBank(ArpPreparationStatus::busy);return;}
+ if(!loops.requestArpBank(r.settings,r.clearEpochs,r.settingsRevisions,r.requestId,r.restoreEffects?&r.effects:nullptr,r.trackMask,r.deferCommit)){finishArpBank(ArpPreparationStatus::busy);return;}
  pendingArpBank.started=true;
- // An all-off bank requires no worker allocation and may already have adopted
- // inside requestArpBank. Publish that exact result before this callback ends.
+ // An all-off non-deferred bank requires no worker allocation and may already
+ // have adopted inside requestArpBank. A deferred bank stays pending until the
+ // project install boundary commits it.
  const auto completed=loops.arpBankResult();
  if(completed.request==r.requestId&&completed.status==LoopBank::ArpBankStatus::ready)finishArpBank(ArpPreparationStatus::ready);
 }

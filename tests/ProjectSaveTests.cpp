@@ -249,16 +249,26 @@ int projectSaveProcessorTests(int block){
     loadCheck(send(object({{"operation","loop"},{"track",0},{"action","feedback"},{"value",0.4}}))["ok"],"mono feedback");
     loadCheck(send(object({{"operation","loop"},{"track",0},{"action","mute"},{"value",1}}))["ok"],"mono mute");
     loadCheck(send(object({{"operation","loop"},{"track",0},{"action","reverse"},{"value",1}}))["ok"],"mono reverse");
+    loadCheck(send(object({{"operation","loop"},{"track",0},{"action","startDelay"},{"value",0.25}}))["ok"],"mono start metadata");
     loadCheck(send(object({{"operation","loop"},{"track",1},{"action","volume"},{"value",1.5}}))["ok"],"stereo volume");
     loadCheck(send(object({{"operation","loop"},{"track",1},{"action","pan"},{"value",2}}))["ok"],"stereo pan");
     loadCheck(send(object({{"operation","loop"},{"track",1},{"action","feedback"},{"value",0.9}}))["ok"],"stereo feedback");
     loadCheck(send(object({{"operation","equalizer"},{"track",0},{"action","set"},{"values",juce::JSON::parse(R"({"p1Gain":3})")}}))["ok"],"equalizer state");
+    loadCheck(send(object({{"operation","equalizer"},{"track",1},{"action","enable"},{"enabled",true}}))["ok"],"rendered EQ enable");
+    loadCheck(send(object({{"operation","equalizer"},{"track",1},{"action","set"},{"values",juce::JSON::parse(R"({"p1Gain":6})")}}))["ok"],"rendered EQ state");
+    waitFor([](const juce::var& value){
+        return static_cast<bool>(value["tracks"][1]["equalizer"]["enabled"])
+            &&std::abs(static_cast<double>(value["tracks"][1]["equalizer"]["values"]["p1Gain"])-6.0)<1e-6;
+    },"rendered EQ commits");
+    const std::string customAfxName="Custom Project Gain With A Deliberately Long Name";
     auto afx=juce::JSON::parse(R"({"operation":"afx","action":"import"})");
-    afx.getDynamicObject()->setProperty("document",juce::String(projectAfxDocument("Gain","E",0.8,-0.3)));
+    afx.getDynamicObject()->setProperty("document",juce::String(projectAfxDocument(customAfxName,"E",0.8,-0.3)));
     afx.getDynamicObject()->setProperty("letter",juce::String("E"));
     auto afxReply=send(afx);
     loadCheck(afxReply["ok"]&&afxReply["afxStatus"].toString()=="queued","AFX import queued");
     waitFor([](const juce::var& state){return static_cast<int>(state["afxCount"])==1;}, "AFX import commits");
+    loadCheck(send(object({{"operation","midiConfig"},{"action","enable"},{"enabled",true}}))["ok"],"MIDI enabled state");
+    loadCheck(send(object({{"operation","midiConfig"},{"action","clear"},{"target",0}}))["ok"],"MIDI learned mapping state");
     loadCheck(send(object({{"operation","midiConfig"},{"action","eqTrack"},{"track",3}}))["ok"],"MIDI control state");
     loadCheck(send(object({{"operation","setParameter"},{"id","masterGain"},{"value",1.25}}))["ok"],"global master state");
     loadCheck(send(object({{"operation","setParameter"},{"id","syncBpm"},{"value",97}}))["ok"],"global tempo state");
@@ -321,9 +331,16 @@ int projectSaveProcessorTests(int block){
         const auto cliTarget=root.getChildFile("cli-save.aionp");
         aion::LocalCommandServer server([&](const juce::var& value){return p->request({value});},cliRoot);
         loadCheck(server.ready(),"project CLI server");
-        juce::ChildProcess saveChild,inspectChild,missingChild;
+        const auto openRoot=root.getChildFile("cli-open");loadCheck(openRoot.createDirectory().wasOk(),"project open CLI root");
+        auto openP=std::make_unique<AionProcessor>();
+        openP->setPlayConfigDetails(2,2,48000,block);openP->prepareToPlay(48000,block);
+        juce::AudioBuffer<float> openAudio(2,block);juce::MidiBuffer openMidi;
+        openAudio.clear();openP->processBlock(openAudio,openMidi);
+        aion::LocalCommandServer openServer([&](const juce::var& value){return openP->request({value});},openRoot);
+        loadCheck(openServer.ready(),"project open CLI server");
+        juce::ChildProcess saveChild,inspectChild,missingChild,openChild;
         struct CliOutcome {int exitCode=0;juce::String output;bool timedOut=false;};
-        CliOutcome saveResult,inspectResult,missingResult;
+        CliOutcome saveResult,inspectResult,missingResult,openResult;
         const auto startCli=[&](juce::ChildProcess& process,const juce::StringArray& arguments){
             return process.start(arguments,juce::ChildProcess::wantStdOut|juce::ChildProcess::wantStdErr);
         };
@@ -332,11 +349,12 @@ int projectSaveProcessorTests(int block){
             "project","save","--path",cliTarget.getFullPathName(),"--name","CLI Project"}),
             "external project save CLI starts");
         const auto deadline=juce::Time::getMillisecondCounterHiRes()+60000;
-        bool saveSeen=false,inspectSeen=false,missingSeen=false;
+        bool saveSeen=false,inspectSeen=false,missingSeen=false,openSeen=false;
         int stage=0;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{
             pump();
+            openAudio.clear();openMidi.clear();openP->processBlock(openAudio,openMidi);
             const auto expired=juce::Time::getMillisecondCounterHiRes()>deadline;
             if(stage==0){
                 const bool running=saveChild.isRunning();
@@ -368,7 +386,7 @@ int projectSaveProcessorTests(int block){
                         "external project inspect error CLI starts");
                     stage=2;
                 }
-            }else{
+            }else if(stage==2){
                 const bool running=missingChild.isRunning();
                 if(running)missingSeen=true;
                 if((missingSeen&&!running)||expired){
@@ -376,6 +394,21 @@ int projectSaveProcessorTests(int block){
                     if(running)missingChild.kill();
                     missingResult.output=missingChild.readAllProcessOutput();
                     missingResult.exitCode=static_cast<int>(missingChild.getExitCode());
+                    if(missingResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(openChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",openRoot.getFullPathName(),"--instance",openServer.id(),
+                        "project","open","--path",target.getFullPathName()}),
+                        "external project open CLI starts");
+                    stage=3;
+                }
+            }else{
+                const bool running=openChild.isRunning();
+                if(running)openSeen=true;
+                if((openSeen&&!running)||expired){
+                    openResult.timedOut=running;
+                    if(running)openChild.kill();
+                    openResult.output=openChild.readAllProcessOutput();
+                    openResult.exitCode=static_cast<int>(openChild.getExitCode());
                     juce::MessageManager::getInstance()->stopDispatchLoop();
                 }
             }
@@ -399,6 +432,15 @@ int projectSaveProcessorTests(int block){
         loadCheck(!static_cast<bool>(missingJson["ok"])
             &&missingJson["error"].toString().contains("does not exist"),
             "external CLI inspect error identity");
+        loadCheck(!openResult.timedOut,"external project open CLI completed");
+        if(openResult.exitCode!=0)std::cerr<<openResult.output.toRawUTF8()<<'\n';
+        loadCheck(openResult.exitCode==0,"external project open CLI acceptance");
+        const auto openJson=juce::JSON::parse(openResult.output);
+        loadCheck(static_cast<bool>(openJson["applied"]),"external CLI open reports applied");
+        const auto openedState=openP->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        loadCheck(openedState["tracks"][0]["name"].toString()==monoName,"external CLI open restores names");
+        loadCheck(static_cast<int>(openedState["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
+            "external CLI open restores stereo PCM");
     }
 
     // D2b29 S2a read-only inspect: validate the accepted S1 archive, prove the
@@ -1118,7 +1160,589 @@ int projectSaveProcessorTests(int block){
     loadCheck(readArchiveEntry(configuredArchive,"manifest.json").size()>0,
         "fresh archive after reconfigure has a manifest");
 
-    std::cout<<"PASS project save/inspect "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, zero callback allocation\n";
+    // D2b31 S2c: product open into an entirely empty idle session. The archive
+    // above carries mono/stereo PCM, Unicode names, distinct controls, EQ/AFX,
+    // MIDI and global APVTS state. Reopen it in fresh production processors.
+    {
+        struct OpenHarness {
+            std::unique_ptr<AionProcessor> processor=std::make_unique<AionProcessor>();
+            juce::AudioBuffer<float> audio;
+            juce::MidiBuffer midi;
+            OpenHarness(int blockSize,double rate){
+                audio.setSize(2,blockSize);
+                processor->setPlayConfigDetails(2,2,rate,blockSize);
+                processor->prepareToPlay(rate,blockSize);
+                pump();
+            }
+            juce::var snapshot(){return processor->request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
+            juce::var pump(){
+                audio.clear();midi.clear();
+                const auto before=operations;watching=true;
+                processor->processBlock(audio,midi);watching=false;
+                loadCheck(operations==before,"project open zero callback allocation/free");
+                return snapshot();
+            }
+        };
+        const auto openReply=[&](OpenHarness& harness,const juce::File& archive){
+            auto request=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+            request.getDynamicObject()->setProperty("path",archive.getFullPathName());
+            return harness.processor->request({request});
+        };
+        const auto command=[&](OpenHarness& harness,juce::var request){
+            auto* value=request.getDynamicObject();
+            loadCheck(value!=nullptr,"open harness command object");
+            if(!value->hasProperty("generation"))
+                value->setProperty("generation",harness.snapshot()["generation"]);
+            value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return harness.processor->request({request});
+        };
+        const auto waitOpen=[&](OpenHarness& harness,const juce::var& reply,const char* why){
+            const auto wanted=static_cast<int>(reply["requestId"]);
+            for(unsigned n=0;n<12000;++n){
+                const auto state=harness.pump();
+                if(static_cast<int>(state["projectOpenRequest"])==wanted
+                    &&!static_cast<bool>(state["projectOpenBusy"]))return state;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,why);return harness.snapshot();
+        };
+        const auto waitPcm=[&](OpenHarness& harness,unsigned track,aion::WavExport& out,const char* why){
+            loadCheck(harness.processor->exportClipFloatForTest(track),why);
+            for(unsigned n=0;n<8000;++n){
+                if(harness.processor->takeClipFloatForTest(track,out))return;
+                harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,why);
+        };
+
+        OpenHarness reopened(block,48000);
+        auto reply=openReply(reopened,target);
+        loadCheck(reply["ok"]&&reply["queued"],"product project open admitted");
+        auto state=waitOpen(reopened,reply,"product project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="opened",
+            (juce::String("product project open: ")+state["projectOpenStatus"].toString()).toRawUTF8());
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==static_cast<int>(monoSamples.size()),
+            "open restores mono length");
+        loadCheck(static_cast<int>(state["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
+            "open restores stereo length");
+        loadCheck(static_cast<int>(state["tracks"][0]["sourceChannels"])==1,"open restores mono channels");
+        loadCheck(static_cast<int>(state["tracks"][1]["sourceChannels"])==2,"open restores stereo channels");
+        loadCheck(state["tracks"][0]["name"].toString()==monoName,"open restores mono Unicode name");
+        loadCheck(state["tracks"][1]["name"].toString()==stereoName,"open restores stereo Unicode name");
+        loadCheck(std::abs(static_cast<double>(state["tracks"][0]["volume"])-0.25)<1e-6,"open restores volume");
+        loadCheck(std::abs(static_cast<double>(state["tracks"][0]["pan"])-7.0)<1e-6,"open restores pan");
+        loadCheck(std::abs(static_cast<double>(state["tracks"][0]["feedback"])-0.4)<1e-6,"open restores feedback");
+        loadCheck(static_cast<bool>(state["tracks"][0]["muted"]),"open restores mute");
+        loadCheck(static_cast<bool>(state["tracks"][0]["reverse"]),"open restores reverse");
+        loadCheck(std::abs(static_cast<double>(state["tracks"][0]["startDelay"])-0.25)<1e-6,
+            "open restores saved Start metadata");
+        loadCheck(std::abs(static_cast<double>(state["tracks"][1]["volume"])-1.5)<1e-6,"open restores stereo volume");
+        loadCheck(state["tracks"][0]["state"].toString()=="stopped","open leaves clips stopped");
+        loadCheck(std::abs(static_cast<double>(state["masterGain"])-1.25)<1e-6,"open restores master gain");
+        loadCheck(static_cast<int>(state["midi"]["eqTrack"])==3,"open restores MIDI mapping");
+        loadCheck(static_cast<bool>(state["midi"]["enabled"]),"open restores saved MIDI enable");
+        loadCheck(static_cast<int>(state["midi"]["bindings"][0])==0,"open restores saved cleared binding");
+        loadCheck(static_cast<int>(state["midi"]["held"])==0,"open leaves no stale held MIDI work");
+        loadCheck(static_cast<int>(state["afxCount"])==1,"open restores AFX registry");
+        loadCheck(state["afx"][0]["name"].toString()==juce::String(customAfxName),
+            "open preserves the bounded custom AFX display string");
+        for(unsigned n=0;n<8000;++n){
+            if(std::abs(static_cast<double>(state["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6)break;
+            state=reopened.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(std::abs(static_cast<double>(state["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6,
+            "open restores prepared EQ state");
+        for(unsigned n=0;n<8000;++n){
+            if(static_cast<bool>(state["tracks"][1]["equalizer"]["enabled"])
+                &&std::abs(static_cast<double>(state["tracks"][1]["equalizer"]["values"]["p1Gain"])-6.0)<1e-6)break;
+            state=reopened.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(static_cast<bool>(state["tracks"][1]["equalizer"]["enabled"])
+            &&std::abs(static_cast<double>(state["tracks"][1]["equalizer"]["values"]["p1Gain"])-6.0)<1e-6,
+            "open restores enabled rendered EQ state");
+        {
+            juce::ZipFile targetArchive(target);
+            const auto expectedOpenState=readArchiveEntry(targetArchive,"state.bin");
+            juce::MemoryBlock afterOpenState;
+            reopened.processor->getStateInformation(afterOpenState);
+            loadCheck(afterOpenState.getSize()==expectedOpenState.size()
+                &&std::memcmp(afterOpenState.getData(),expectedOpenState.data(),expectedOpenState.size())==0,
+                "open restores the exact stored native state block");
+        }
+        aion::WavExport monoOut,stereoOut;
+        waitPcm(reopened,0,monoOut,"open mono PCM available");
+        loadCheck(monoOut.floatLeft.size()==monoSamples.size(),"open mono PCM length");
+        for(std::size_t i=0;i<monoSamples.size();++i){
+            const auto expected=static_cast<float>(monoSamples[i]/32768.0f);
+            loadCheck(std::bit_cast<std::uint32_t>(monoOut.floatLeft[i])
+                ==std::bit_cast<std::uint32_t>(expected),"open mono PCM bits exact");
+        }
+        waitPcm(reopened,1,stereoOut,"open stereo PCM available");
+        loadCheck(stereoOut.floatLeft.size()==stereoSamples.size()/2,"open stereo PCM length");
+        for(std::size_t i=0;i<stereoSamples.size();i+=2){
+            loadCheck(std::bit_cast<std::uint32_t>(stereoOut.floatLeft[i/2])
+                ==std::bit_cast<std::uint32_t>(static_cast<float>(stereoSamples[i]/32768.0f)),
+                "open stereo left bits exact");
+            loadCheck(std::bit_cast<std::uint32_t>(stereoOut.floatRight[i/2])
+                ==std::bit_cast<std::uint32_t>(static_cast<float>(stereoSamples[i+1]/32768.0f)),
+                "open stereo right bits exact");
+        }
+        // The restored clip and controls render through the normal graph after
+        // open; this is not a sample-for-sample reference/DSP parity claim.
+        loadCheck(reopened.processor->request({juce::JSON::parse(
+            R"({"operation":"setParameter","id":"syncMode","value":0})")})["ok"],
+            "open rendered check disables sync");
+        reopened.pump();
+        auto play=juce::JSON::parse(R"({"operation":"loop","track":1,"action":"play","value":0})");
+        play.getDynamicObject()->setProperty("generation",state["generation"]);
+        play.getDynamicObject()->setProperty("expiresAt",
+            static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        loadCheck(reopened.processor->request({play})["ok"],"open restored loop play admitted");
+        bool rendered=false;
+        for(unsigned n=0;n<400;++n){
+            const auto snapshotState=reopened.pump();
+            float peak=0;
+            for(int c=0;c<reopened.audio.getNumChannels();++c)
+                peak=std::max(peak,reopened.audio.getMagnitude(c,0,reopened.audio.getNumSamples()));
+            if(peak>1.0e-5f){rendered=true;break;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(rendered,"open restored loop renders nonzero audio");
+        // A second open into the now-nonempty session must refuse before mutation.
+        const auto beforeSecond=reopened.pump();
+        const auto second=openReply(reopened,target);
+        loadCheck(!second["ok"]&&second["error"].toString().containsIgnoreCase("empty"),
+            "open refuses a nonempty session before mutation");
+        const auto afterSecond=reopened.pump();
+        loadCheck(static_cast<int>(afterSecond["tracks"][0]["waveformId"])
+            ==static_cast<int>(beforeSecond["tracks"][0]["waveformId"]),
+            "nonempty refusal preserves clip identity");
+
+        // D2b31-1: every preparation stage is detached. While the staged state
+        // or the prepared effects bank is held before the one install boundary,
+        // live APVTS/MIDI/FX/names/PCM must be exactly the admitted session.
+        {
+            OpenHarness held(block,48000);
+            loadCheck(command(held,juce::JSON::parse(
+                R"({"operation":"setParameter","id":"masterGain","value":0.75})"))["ok"],
+                "held-session master set");
+            loadCheck(command(held,juce::JSON::parse(
+                R"({"operation":"equalizer","track":1,"action":"set","values":{"p2Gain":1.5}})") )["ok"],
+                "held-session EQ command");
+            loadCheck(command(held,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":5,"name":"held-session-name"})"))["ok"],
+                "held-session rename");
+            auto baseline=held.snapshot();
+            for(unsigned n=0;n<8000;++n){
+                baseline=held.pump();
+                if(std::abs(static_cast<double>(
+                    baseline["tracks"][1]["equalizer"]["values"]["p2Gain"])-1.5)<1e-6)break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(std::abs(static_cast<double>(
+                baseline["tracks"][1]["equalizer"]["values"]["p2Gain"])-1.5)<1e-6,
+                "held-session EQ settles");
+            held.processor->holdProjectOpenStageForTest(1);
+            reply=openReply(held,target);
+            loadCheck(reply["ok"]&&reply["queued"],"stage-one hold open admitted");
+            for(unsigned n=0;n<8000&&!held.processor->projectOpenStageHeldForTest();++n){held.pump();}
+            loadCheck(held.processor->projectOpenStageHeldForTest(),"stage-one hold reached");
+            auto live=held.pump();
+            loadCheck(std::abs(static_cast<double>(live["masterGain"])-0.75)<1e-6,
+                "stage-one hold keeps APVTS global state");
+            loadCheck(static_cast<int>(live["midi"]["eqTrack"])
+                ==static_cast<int>(baseline["midi"]["eqTrack"]),
+                "stage-one hold keeps MIDI mapping");
+            loadCheck(live["tracks"][5]["name"].toString()=="held-session-name",
+                "stage-one hold keeps names");
+            loadCheck(static_cast<int>(live["afxCount"])==0,"stage-one hold imports no AFX state");
+            loadCheck(static_cast<int>(live["tracks"][0]["length"])==0,
+                "stage-one hold adopts no PCM");
+            held.processor->cancelProjectOpen();held.processor->holdProjectOpenStageForTest(0);
+            state=waitOpen(held,reply,"stage-one cancel terminal");
+            loadCheck(state["projectOpenState"].toString()=="cancelled","stage-one hold cancels cleanly");
+            loadCheck(state["tracks"][5]["name"].toString()=="held-session-name",
+                "cancelled stage-one hold preserves names");
+            loadCheck(std::abs(static_cast<double>(state["masterGain"])-0.75)<1e-6,
+                "cancelled stage-one hold preserves global state");
+
+            OpenHarness prepared(block,48000);
+            loadCheck(command(prepared,juce::JSON::parse(
+                R"({"operation":"setParameter","id":"masterGain","value":0.8})"))["ok"],
+                "prepared-session master set");
+            loadCheck(command(prepared,juce::JSON::parse(
+                R"({"operation":"equalizer","track":1,"action":"set","values":{"p2Gain":1.5}})") )["ok"],
+                "prepared-session EQ command");
+            loadCheck(command(prepared,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":2,"name":"prepared-name"})"))["ok"],
+                "prepared-session rename");
+            auto preparedBaseline=prepared.snapshot();
+            for(unsigned n=0;n<8000;++n){
+                preparedBaseline=prepared.pump();
+                if(std::abs(static_cast<double>(
+                    preparedBaseline["tracks"][1]["equalizer"]["values"]["p2Gain"])-1.5)<1e-6)break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(std::abs(static_cast<double>(
+                preparedBaseline["tracks"][1]["equalizer"]["values"]["p2Gain"])-1.5)<1e-6,
+                "prepared-session EQ settles");
+            prepared.processor->injectProjectOpenFailureForTest(
+                AionProcessor::ProjectOpenInjectedFailure::prepare);
+            prepared.processor->holdProjectOpenStageForTest(2);
+            reply=openReply(prepared,target);
+            loadCheck(reply["ok"]&&reply["queued"],"stage-two hold open admitted");
+            for(unsigned n=0;n<12000&&!prepared.processor->projectOpenStageHeldForTest();++n){
+                prepared.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(prepared.processor->projectOpenStageHeldForTest(),"stage-two hold reached");
+            live=prepared.pump();
+            loadCheck(std::abs(static_cast<double>(live["masterGain"])-0.8)<1e-6,
+                "prepared effects hold keeps APVTS global state");
+            loadCheck(static_cast<int>(live["midi"]["eqTrack"])
+                ==static_cast<int>(preparedBaseline["midi"]["eqTrack"]),
+                "prepared effects hold keeps MIDI mapping");
+            loadCheck(std::abs(static_cast<double>(
+                live["tracks"][1]["equalizer"]["values"]["p2Gain"])-1.5)<1e-6,
+                "prepared effects hold keeps live FX");
+            loadCheck(static_cast<int>(live["afxCount"])==0,
+                "prepared effects hold imports no AFX state");
+            loadCheck(live["tracks"][2]["name"].toString()=="prepared-name",
+                "prepared effects hold keeps names");
+            loadCheck(static_cast<int>(live["tracks"][0]["length"])==0,
+                "prepared effects hold adopts no PCM");
+            prepared.processor->holdProjectOpenStageForTest(0);
+            state=waitOpen(prepared,reply,"stage-two prepare-failure terminal");
+            loadCheck(state["projectOpenState"].toString()=="failed","stage-two prepare failure is reported");
+            loadCheck(std::abs(static_cast<double>(
+                state["tracks"][1]["equalizer"]["values"]["p2Gain"])-1.5)<1e-6,
+                "stage-two failure preserves live FX");
+            loadCheck(static_cast<int>(state["midi"]["eqTrack"])
+                ==static_cast<int>(preparedBaseline["midi"]["eqTrack"]),
+                "stage-two failure preserves MIDI mapping");
+            loadCheck(static_cast<int>(state["afxCount"])==0,
+                "stage-two failure imports no AFX state");
+            loadCheck(state["tracks"][2]["name"].toString()=="prepared-name",
+                "stage-two failure preserves names");
+            loadCheck(std::abs(static_cast<double>(state["masterGain"])-0.8)<1e-6,
+                "stage-two failure preserves global state");
+            loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,
+                "stage-two failure adopts no PCM");
+        }
+
+        // D2b31-2: after the successful audio commit, message adoption must be
+        // allocation-free. Pause exactly between the accepted audio transaction
+        // and adoption, then arm the deterministic allocator fault.
+        {
+            OpenHarness allocGuard(block,48000);
+            allocGuard.processor->holdProjectOpenStageForTest(3);
+            reply=openReply(allocGuard,target);
+            loadCheck(reply["ok"]&&reply["queued"],"adoption-gate open admitted");
+            for(unsigned n=0;n<12000&&!allocGuard.processor->projectOpenStageHeldForTest();++n){
+                allocGuard.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(allocGuard.processor->projectOpenStageHeldForTest(),
+                "post-commit adoption hold reached");
+            loadCheck(allocGuard.snapshot()["projectOpenState"].toString()=="adopting",
+                "adoption hold pauses after the audio commit");
+            watching=true;operations=0;failAllocations=true;
+            bool adopted=false;
+            try{adopted=allocGuard.processor->adoptProjectOpenMessageStateForTest();}
+            catch(const std::bad_alloc&){adopted=false;}
+            failAllocations=false;watching=false;
+            loadCheck(adopted,"post-commit message adoption is allocation-free");
+            loadCheck(operations==0,"post-commit adoption performs no heap new/delete");
+            allocGuard.processor->holdProjectOpenStageForTest(0);
+            state=waitOpen(allocGuard,reply,"adoption-gate open terminal");
+            loadCheck(state["projectOpenState"].toString()=="opened","adoption-gate open completes");
+            loadCheck(static_cast<bool>(state["midi"]["enabled"])
+                &&static_cast<int>(state["midi"]["eqTrack"])==3,
+                "adoption-gate restores the saved MIDI intent");
+            loadCheck(static_cast<int>(state["midi"]["held"])==0,
+                "adoption-gate leaves no stale held MIDI work");
+            loadCheck(static_cast<int>(state["afxCount"])==1,
+                "adoption-gate restores AFX without a post-commit allocation");
+            loadCheck(state["afx"][0]["name"].toString()==juce::String(customAfxName),
+                "adoption-gate preserves the custom AFX string");
+        }
+
+        // D2b31-2: saved MIDI state must be committed by the audio boundary even
+        // when the ordinary configuration queue is saturated while audio is
+        // paused, and it must retire pre-existing held learn/SUS/mode/MUTE work.
+        {
+            OpenHarness heldMidi(block,48000);
+            const auto midiCommand=[&](const juce::var& request){return command(heldMidi,request);};
+            loadCheck(midiCommand(juce::JSON::parse(
+                R"({"operation":"midiConfig","action":"enable","enabled":true})"))["ok"],
+                "held-MIDI fixture enabled");
+            loadCheck(midiCommand(juce::JSON::parse(
+                R"({"operation":"midiConfig","action":"learn","target":90})"))["ok"],
+                "held-MIDI MUTE learn armed");
+            const auto sendMidi=[&](const juce::MidiMessage& message){
+                heldMidi.midi.addEvent(message,0);
+                heldMidi.audio.clear();
+                const auto before=operations;watching=true;
+                heldMidi.processor->processBlock(heldMidi.audio,heldMidi.midi);
+                watching=false;
+                loadCheck(operations==before,"held-MIDI callback performs no heap new/delete");
+                heldMidi.midi.clear();
+                return heldMidi.snapshot();
+            };
+            auto heldState=sendMidi(juce::MidiMessage::noteOn(1,60,juce::uint8{100}));
+            for(unsigned n=0;n<8000&&static_cast<int>(heldState["midi"]["bindings"][90])==0;++n){
+                heldMidi.pump();heldState=heldMidi.snapshot();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(static_cast<int>(heldState["midi"]["bindings"][90])
+                ==static_cast<int>(aion::midiBinding(1,60)),"held-MIDI MUTE binding learned");
+            heldState=sendMidi(juce::MidiMessage::noteOn(1,60,juce::uint8{100}));
+            heldState=sendMidi(juce::MidiMessage::noteOn(1,48,juce::uint8{100}));
+            heldState=sendMidi(juce::MidiMessage::noteOn(1,46,juce::uint8{100}));
+            loadCheck(static_cast<bool>(heldState["tracks"][17]["muted"]),
+                "held-MIDI MUTE changes the empty track before open");
+            loadCheck(static_cast<int>(heldState["midi"]["held"])>0,
+                "held-MIDI press is owned before open");
+            loadCheck(static_cast<bool>(heldState["midi"]["sustain"]),
+                "held-MIDI SUS is latched before open");
+            loadCheck(static_cast<int>(heldState["midi"]["mode"])==1,
+                "held-MIDI performance mode is latched before open");
+
+            heldMidi.processor->holdProjectOpenStageForTest(2);
+            reply=openReply(heldMidi,target);
+            loadCheck(reply["ok"]&&reply["queued"],"held-MIDI open admitted");
+            for(unsigned n=0;n<12000&&!heldMidi.processor->projectOpenStageHeldForTest();++n){
+                heldMidi.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(heldMidi.processor->projectOpenStageHeldForTest(),
+                "held-MIDI prepared-effects hold reached");
+            // Pause audio, arm learn and fill all usable MIDI config entries.
+            loadCheck(midiCommand(juce::JSON::parse(
+                R"({"operation":"midiConfig","action":"learn","target":18})"))["ok"],
+                "held-MIDI learn armed while paused");
+            for(int i=0;i<30;++i){
+                auto mode=juce::JSON::parse(R"({"operation":"midiConfig","action":"mode"})");
+                mode.getDynamicObject()->setProperty("mode",i%3);
+                (void)midiCommand(mode);
+            }
+            heldMidi.processor->holdProjectOpenStageForTest(0);
+            state=waitOpen(heldMidi,reply,"held-MIDI saturated-queue open terminal");
+            loadCheck(state["projectOpenState"].toString()=="opened",
+                (juce::String("held-MIDI saturated-queue open: ")+state["projectOpenStatus"].toString()).toRawUTF8());
+            loadCheck(static_cast<bool>(state["midi"]["enabled"])
+                &&static_cast<int>(state["midi"]["eqTrack"])==3
+                &&static_cast<int>(state["midi"]["bindings"][0])==0,
+                "saturated-queue open adopts the saved MIDI configuration");
+            loadCheck(static_cast<int>(state["midi"]["bindings"][90])==0,
+                "saturated-queue open retires the pre-open learned MUTE mapping");
+            loadCheck(static_cast<int>(state["midi"]["learnTarget"])==-1,
+                "saturated-queue open retires the pre-open learn owner");
+            loadCheck(static_cast<int>(state["midi"]["held"])==0,
+                "saturated-queue open retires held MIDI presses");
+            loadCheck(!static_cast<bool>(state["midi"]["sustain"])
+                &&static_cast<int>(state["midi"]["mode"])==0,
+                "saturated-queue open retires SUS/mode performance state");
+            loadCheck(!static_cast<bool>(state["tracks"][17]["muted"]),
+                "saturated-queue open installs the saved track mute state");
+        }
+
+        // D2b31-1 rendered acceptance: the detected project FX/AFX path must
+        // render exactly like the existing direct host-state restore of the same
+        // stored state and PCM. Both processors start fresh, play the same loop
+        // after a stopped reset, and are compared at this block size.
+        {
+            const auto renderOpened=[&](OpenHarness& harness)->std::vector<float>{
+                loadCheck(command(harness,juce::JSON::parse(
+                    R"({"operation":"setParameter","id":"syncMode","value":0})"))["ok"],
+                    "rendered comparison disables sync");
+                loadCheck(command(harness,juce::JSON::parse(
+                    R"({"operation":"loop","track":0,"action":"stopAll"})"))["ok"],
+                    "rendered comparison stops");
+                for(unsigned n=0;n<20;++n)harness.pump();
+                auto play=juce::JSON::parse(R"({"operation":"loop","track":1,"action":"play","value":0})");
+                loadCheck(command(harness,play)["ok"],"rendered comparison play admitted");
+                std::vector<float> output;
+                output.reserve(static_cast<std::size_t>(200*block));
+                for(unsigned n=0;n<200;++n){
+                    harness.pump();
+                    for(int i=0;i<harness.audio.getNumSamples();++i)
+                        output.push_back(harness.audio.getSample(0,i));
+                }
+                return output;
+            };
+            OpenHarness atomic(block,48000);
+            reply=openReply(atomic,target);
+            state=waitOpen(atomic,reply,"rendered atomic open terminal");
+            loadCheck(state["projectOpenState"].toString()=="opened","rendered atomic open");
+            const auto atomicPcm=renderOpened(atomic);
+            OpenHarness direct(block,48000);
+            reply=openReply(direct,target);
+            state=waitOpen(direct,reply,"rendered direct open terminal");
+            loadCheck(state["projectOpenState"].toString()=="opened","rendered direct open");
+            juce::ZipFile directArchive(target);
+            const auto directState=readArchiveEntry(directArchive,"state.bin");
+            direct.processor->setStateInformation(directState.data(),static_cast<int>(directState.size()));
+            for(unsigned n=0;n<400;++n){direct.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+            const auto directPcm=renderOpened(direct);
+            loadCheck(atomicPcm.size()==directPcm.size(),"rendered comparison length");
+            float maxDifference=0,peak=0;
+            for(std::size_t i=0;i<atomicPcm.size();++i){
+                maxDifference=std::max(maxDifference,std::abs(atomicPcm[i]-directPcm[i]));
+                peak=std::max(peak,std::abs(atomicPcm[i]));
+            }
+            loadCheck(peak>1.0e-5f,"rendered comparison is musical/nonzero");
+            loadCheck(maxDifference<=1.0e-6f,"restored FX/AFX render matches direct host restore");
+        }
+
+        // Cancellation during the bounded read then fresh recovery.
+        OpenHarness cancelled(block,48000);
+        cancelled.processor->holdProjectOpenForTest(true);
+        reply=openReply(cancelled,target);
+        loadCheck(reply["ok"]&&reply["queued"],"cancelled project open admitted");
+        for(unsigned n=0;n<8000&&!cancelled.processor->projectOpenHeldForTest();++n){
+            cancelled.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(cancelled.processor->projectOpenHeldForTest(),"project open reader hold reached");
+        cancelled.processor->cancelProjectOpen();
+        cancelled.processor->holdProjectOpenForTest(false);
+        state=waitOpen(cancelled,reply,"cancelled project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="cancelled","cancelled project open is terminal");
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"cancelled open adopts no PCM");
+        reply=openReply(cancelled,target);
+        state=waitOpen(cancelled,reply,"fresh project open after cancellation");
+        loadCheck(state["projectOpenState"].toString()=="opened","fresh project open after cancellation recovers");
+
+        // A prepare-stage failure restores the previous empty-session settings.
+        OpenHarness failed(block,48000);
+        failed.processor->request({juce::JSON::parse(R"({"operation":"setParameter","id":"masterGain","value":0.75})")});
+        failed.processor->injectProjectOpenFailureForTest(AionProcessor::ProjectOpenInjectedFailure::prepare);
+        reply=openReply(failed,target);
+        state=waitOpen(failed,reply,"prepare-failure project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","prepare failure is reported");
+        loadCheck(std::abs(static_cast<double>(state["masterGain"])-0.75)<1e-6,
+            "prepare failure restores previous settings");
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"prepare failure adopts no PCM");
+
+        // A mismatched engine rate refuses before any state/PCM mutation.
+        OpenHarness rate(block,44100);
+        rate.processor->request({juce::JSON::parse(R"({"operation":"setParameter","id":"masterGain","value":0.5})")});
+        reply=openReply(rate,target);
+        state=waitOpen(rate,reply,"rate-mismatch project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","rate mismatch fails clearly");
+        loadCheck(state["projectOpenStatus"].toString().containsIgnoreCase("sample rate"),
+            "rate mismatch names the sample rate");
+        loadCheck(std::abs(static_cast<double>(state["masterGain"])-0.5)<1e-6,
+            "rate mismatch preserves previous settings");
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"rate mismatch adopts no PCM");
+
+        // The original GUI LOAD PROJ path uses the same native chooser completion.
+        OpenHarness chooser(block,48000);
+        chooser.processor->setProjectOpenDestinationForTest([target](const juce::String&,std::function<void(juce::File)> choose){
+            choose(target);
+        });
+        auto chooserRequest=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+        reply=chooser.processor->request({chooserRequest});
+        loadCheck(reply["ok"]&&reply["queued"],"chooser project open admitted");
+        state=waitOpen(chooser,reply,"chooser project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="opened","chooser project open restores");
+        loadCheck(state["tracks"][0]["name"].toString()==monoName,"chooser open restores names");
+
+        // Finite >16 headroom, signed zero and subnormal bits survive the open
+        // transaction exactly; no normalization or clipping is applied.
+        OpenHarness wideOpen(block,48000);
+        reply=openReply(wideOpen,root.getChildFile("wide-headroom.aionp"));
+        loadCheck(reply["ok"]&&reply["queued"],"wide-headroom project open admitted");
+        state=waitOpen(wideOpen,reply,"wide-headroom project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="opened","wide-headroom project opens");
+        aion::WavExport wideOut;
+        waitPcm(wideOpen,0,wideOut,"wide-headroom PCM available");
+        const std::vector<float> wideExpected{20.5f,-30.25f,0.0f,-0.0f,
+            std::bit_cast<float>(0x00000001u),1.0e-38f};
+        loadCheck(wideOut.floatLeft.size()==wideExpected.size(),"wide-headroom length");
+        for(std::size_t i=0;i<wideExpected.size();++i)
+            loadCheck(std::bit_cast<std::uint32_t>(wideOut.floatLeft[i])
+                ==std::bit_cast<std::uint32_t>(wideExpected[i]),"wide-headroom bits exact");
+
+        // A rename or ordinary settings edit during the bounded read is a stale
+        // admission: it must not be overwritten by the archive.
+        OpenHarness raced(block,48000);
+        raced.processor->holdProjectOpenForTest(true);
+        reply=openReply(raced,target);
+        loadCheck(reply["ok"]&&reply["queued"],"metadata-race project open admitted");
+        for(unsigned n=0;n<8000&&!raced.processor->projectOpenHeldForTest();++n){
+            raced.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(raced.processor->projectOpenHeldForTest(),"metadata-race reader hold reached");
+        auto rename=juce::JSON::parse(R"({"operation":"renameLoop","track":5,"name":"newer"})");
+        rename.getDynamicObject()->setProperty("generation",raced.snapshot()["generation"]);
+        rename.getDynamicObject()->setProperty("expiresAt",
+            static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        loadCheck(raced.processor->request({rename})["ok"],"metadata-race rename accepted");
+        if(reply["ok"]){
+            const auto saveRequest=juce::JSON::parse(R"({"operation":"project","action":"save"})");
+            saveRequest.getDynamicObject()->setProperty("path",root.getChildFile("race-save.aionp").getFullPathName());
+            saveRequest.getDynamicObject()->setProperty("generation",raced.snapshot()["generation"]);
+            saveRequest.getDynamicObject()->setProperty("expiresAt",
+                static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            const auto saveReply=raced.processor->request({saveRequest});
+            loadCheck(!saveReply["ok"]&&saveReply["error"].toString().containsIgnoreCase("open"),
+                "save refuses while project open is active");
+        }
+        raced.processor->holdProjectOpenForTest(false);
+        state=waitOpen(raced,reply,"metadata-race project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","metadata race fails clearly");
+        loadCheck(state["projectOpenStatus"].toString().containsIgnoreCase("changed"),
+            "metadata race names the changed fence");
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"metadata race adopts no PCM");
+        loadCheck(state["tracks"][5]["name"].toString()=="newer","metadata race preserves newer name");
+
+        // Editor close/reload retires an unchosen picker; its late completion
+        // cannot open a newer session.
+        OpenHarness staleChooser(block,48000);
+        auto lateChoose=std::make_shared<std::function<void(juce::File)>>();
+        staleChooser.processor->setProjectOpenDestinationForTest(
+            [lateChoose](const juce::String&,std::function<void(juce::File)> choose){*lateChoose=std::move(choose);});
+        auto staleRequest=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+        reply=staleChooser.processor->request({staleRequest});
+        loadCheck(reply["ok"]&&reply["queued"]&&*lateChoose,"stale chooser opened");
+        staleChooser.processor->cancelProjectOpenChooser();
+        state=waitOpen(staleChooser,reply,"stale chooser cancel terminal");
+        loadCheck(state["projectOpenState"].toString()=="cancelled","stale chooser cancel is terminal");
+        (*lateChoose)(target);
+        state=staleChooser.pump();
+        loadCheck(state["projectOpenState"].toString()=="cancelled","late chooser completion is ignored");
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"late chooser completion adopts no PCM");
+
+        // Commit-stage failure also restores the previous empty-session settings.
+        OpenHarness commitFailed(block,48000);
+        commitFailed.processor->request({juce::JSON::parse(R"({"operation":"setParameter","id":"masterGain","value":0.6})")});
+        commitFailed.processor->injectProjectOpenFailureForTest(AionProcessor::ProjectOpenInjectedFailure::commit);
+        reply=openReply(commitFailed,target);
+        state=waitOpen(commitFailed,reply,"commit-failure project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","commit failure is reported");
+        loadCheck(std::abs(static_cast<double>(state["masterGain"])-0.6)<1e-6,
+            "commit failure restores previous settings");
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"commit failure adopts no PCM");
+
+        // Core worker allocation failure is an installed-state rollback too,
+        // followed by an ordinary fresh recovery.
+        OpenHarness workerFailed(block,48000);
+        workerFailed.processor->request({juce::JSON::parse(R"({"operation":"setParameter","id":"masterGain","value":0.55})")});
+        workerFailed.processor->failNextProjectOpenAllocationForTest(1);
+        reply=openReply(workerFailed,target);
+        state=waitOpen(workerFailed,reply,"worker-failure project open terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","worker failure is reported");
+        loadCheck(std::abs(static_cast<double>(state["masterGain"])-0.55)<1e-6,
+            "worker failure restores previous settings");
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"worker failure adopts no PCM");
+        reply=openReply(workerFailed,target);
+        loadCheck(reply["ok"]&&reply["queued"],
+            (juce::String("worker-failure recovery open admitted: ")+reply["error"].toString()).toRawUTF8());
+        state=waitOpen(workerFailed,reply,"worker-failure recovery project open");
+        loadCheck(state["projectOpenState"].toString()=="opened",
+            (juce::String("fresh open after worker failure recovers: ")
+                +state["projectOpenState"].toString()+" "+state["projectOpenStatus"].toString()).toRawUTF8());
+    }
+
+    std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, zero callback allocation\n";
     root.deleteRecursively();
     return 0;
 }

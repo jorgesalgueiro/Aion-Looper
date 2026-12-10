@@ -179,7 +179,15 @@ has 255 entries, executes at most 128 commands/block and rejects overflow. A pre
 increments generation; stale commands are rejected. Only the message thread drains
 snapshot queues; prepare never acts as a second consumer. Same-rate prepare retains
 PCM and stops transport. Rate changes currently clear session PCM and report that
-reset; resampling/project persistence are not implemented yet.
+reset; resampling is not implemented. Project persistence saves/inspects version-1
+archives and opens one only into an entirely empty idle session at the exact same
+rate; nonempty replacement and legacy import remain separate work. Open validates
+the archive into detached staged banks/APVTS/MIDI/names, prepares the existing
+Arp/Delay/Reverb graphs and AFX registry off audio, then one core transaction
+revalidates the original pins and adopts prepared FX, AFX and PCM/controls
+together. Names, global/MIDI/cache adoption follows the accepted audio receipt
+through a bounded message fence; nothing is applied to the live session before
+that receipt.
 
 Native RPC adds `snapshot` and `loop {action, track, value, generation, expiresAt}`.
 `expiresAt` is a short UNIX-millisecond deadline checked on the message thread, so

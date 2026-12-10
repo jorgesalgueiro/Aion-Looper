@@ -7,7 +7,7 @@ bool LoopBank::validEffectsBank(const EffectsBank& bank,LoopTrackMask mask) noex
  if(!validLoopTrackMask(mask))return false;
  // Registered file-defined letters are valid routing: the bank validator must
  // not treat the built-in catalog as the only possible chain alphabet.
- const auto letters=afxLetterMaskValue();
+ const auto letters=bank.chainLetters?bank.chainLetters:afxLetterMaskValue();
  for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validEqSettings(bank.equalizers[id])||!validCompressorSettings(bank.compressors[id])||!validSignalChain(bank.chains[id],letters)||!validDriveBank(bank.drives[id])))return false;
  if(bank.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validDelaySettings(bank.delays[id])||bank.delayRevisions[id]==UINT64_MAX))return false;
  if(bank.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(mask,id)&&(!validReverbSettings(bank.reverbs[id])||bank.reverbRevisions[id]==UINT64_MAX))return false;
@@ -32,7 +32,7 @@ bool LoopBank::applyArpTempoBank(const ArpBank& settings,const ArpEpochs& epochs
  }
  return true;
 }
-bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects,LoopTrackMask tracksMask) noexcept {
+bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,const ArpEpochs& revisions,std::uint32_t request,const EffectsBank* effects,LoopTrackMask tracksMask,bool deferCommit) noexcept {
  if(!request||pendingArpBank.active||!validLoopTrackMask(tracksMask))return false;
  if(effects&&!validEffectsBank(*effects,tracksMask))return false;
  for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id)&&(pendingArpSettings[id].active||epochs[id]!=tracks[id].clearEpoch||
@@ -61,9 +61,11 @@ bool LoopBank::requestArpBank(const ArpBank& settings,const ArpEpochs& epochs,co
  if(reverbs&&!reverbStorage->requestBank(effects->reverbs,tracksMask)){arpStorage->cancelBank();if(delays)delayStorage->cancelBank();return false;}
  pendingArpBank={settings,epochs,revisions,request,true};pendingArpBank.trackMask=tracksMask;
  if(effects){pendingArpBank.effects=*effects;pendingArpBank.restoreEffects=true;}
+ pendingArpBank.deferCommit=deferCommit;
  bankArpResult={request,ArpBankStatus::pending};
  bool allOff=true;for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(tracksMask,id))allOff&=!settings[id].enabled;
- if(allOff)pollArps(); // No allocations/worker wait; preserve one-callback inactive state loads.
+ // A deferred project bank commits only at the project install boundary.
+ if(allOff&&!deferCommit)pollArps(); // No allocations/worker wait; preserve one-callback inactive state loads.
  return true;
 }
 void LoopBank::cancelArpBank(unsigned track) noexcept {
@@ -99,74 +101,28 @@ void LoopBank::pollArps() noexcept {
  }
  const bool coordinatedDelay=pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays;
  const bool coordinatedReverb=pendingArpBank.active&&pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs;
- const bool coordinated=coordinatedDelay||coordinatedReverb;
- auto completion=arpStorage->poll(frame,coordinated);
- if(coordinated){
+ // The bank owner below performs every coordinated commit. A deferred project
+ // bank is left staged until the project install boundary.
+ auto completion=arpStorage->poll(frame,pendingArpBank.active);
+ if(pendingArpBank.active&&!pendingArpBank.deferCommit){
+  const bool delays=coordinatedDelay;
+  const bool reverbs=coordinatedReverb;
   const auto a=arpStorage->bankStatus();
-  const auto d=coordinatedDelay?delayStorage->bankStatus():DelayStorage::BankStatus::ready;
-  const auto v=coordinatedReverb?reverbStorage->bankStatus():ReverbStorage::BankStatus::ready;
+  const auto d=delays?delayStorage->bankStatus():DelayStorage::BankStatus::ready;
+  const auto v=reverbs?reverbStorage->bankStatus():ReverbStorage::BankStatus::ready;
   // A cancelled staged bank reports none while the joint request is admitted.
-  // Treat it as failure so the terminal receipt never waits forever.
-  const bool lost=a==ArpDelayStorage::BankStatus::none||(coordinatedDelay&&d==DelayStorage::BankStatus::none)||(coordinatedReverb&&v==ReverbStorage::BankStatus::none);
+  // Treat it as failure so a terminal receipt never waits forever.
+  const bool lost=a==ArpDelayStorage::BankStatus::none||(delays&&d==DelayStorage::BankStatus::none)||(reverbs&&v==ReverbStorage::BankStatus::none);
   const bool failed=a==ArpDelayStorage::BankStatus::failed||d==DelayStorage::BankStatus::failed||v==ReverbStorage::BankStatus::failed;
   const bool ready=a==ArpDelayStorage::BankStatus::ready&&d==DelayStorage::BankStatus::ready&&v==ReverbStorage::BankStatus::ready;
-  if(lost||failed||(ready&&(!arpStorage->prepareBankCommit(frame)||(coordinatedDelay&&!delayStorage->prepareBankCommit(sync.settings.bpm))||(coordinatedReverb&&!reverbStorage->prepareBankCommit())))){
-   arpStorage->cancelBank();if(coordinatedDelay)delayStorage->cancelBank();if(coordinatedReverb)reverbStorage->cancelBank();completion.bankFailed=true;
-  }else if(ready){arpStorage->commitBank();if(coordinatedDelay)delayStorage->commitBank();if(coordinatedReverb)reverbStorage->commitBank();completion.bankInstalled=true;}
- }
- if(pendingArpBank.active&&(completion.bankInstalled||completion.bankFailed)){
-  if(completion.bankInstalled){
-   // A live effects/Arp bank swap changes the whole chain at one sample. Start a
-   // bounded audio-owned crossfade from the last audible output before applying
-   // any new setting, so the switch cannot step/click. Stopped installs skip it,
-   // preserving the exact stopped-adoption gates.
-   const auto startPresetFade=[&](unsigned id){
-    auto& track=tracks[id];
-    const auto state=track.info.state;
-    const bool audible=track.clip&&(state==LoopState::playing||state==LoopState::stopping
-     ||state==LoopState::overdubbing||state==LoopState::substituting||state==LoopState::multiplying
-     ||(state==LoopState::finalizing&&track.playWhileFinalizing));
-    if(!audible||!fadeLength)return;
-    track.presetFadeFrom=track.lastOutput;
-    // A live effects/Arp/full-preset bank swap reaches audio as several bounded
-    // stage updates; a 5 ms fade could finish before the last stage and let a
-    // high-gain preset (for example Style: Dub's 2.5x compressor makeup) step
-    // after it. Cover the staged application with a 20 ms bounded ramp; stopped
-    // installs still skip it entirely. fadeLength itself is capped at 1920
-    // samples, so this is at most 7680 samples and remains 20 ms at every
-    // supported rate (8k..384k).
-    track.presetFadeLength=track.presetFadeRemaining=fadeLength*4;
-   };
-   for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id))startPresetFade(id);
+  if(lost||failed){
+   arpStorage->cancelBank();if(delays)delayStorage->cancelBank();if(reverbs)reverbStorage->cancelBank();
+   const auto request=pendingArpBank.request;bankArpResult={request,ArpBankStatus::failed};pendingArpBank={};
+   completion.bankFailed=true;
+  }else if(ready){
+   if(!commitPreparedArpBank(pendingArpBank.request))completion.bankFailed=true;
+   else completion.bankInstalled=true;
   }
-  if(completion.bankInstalled)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){
-   auto& info=tracks[id].info;info.arp=pendingArpBank.settings[id];info.arpRequest=pendingArpBank.request;++info.arpSettingsRevision;
-  }
-  if(completion.bankInstalled&&pendingArpBank.restoreEffects){
-   // Every setting was validated before graph reservation. Membership bounds
-   // every commit; these bounded setters allocate no storage.
-   pendingArpBank.restoreEffects=false;
-   if(pendingArpBank.effects.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
-    const bool wasEnabled=info.delay.enabled;
-    info.delay=pendingArpBank.effects.delays[id];info.delayRequest=pendingArpBank.request;++info.delaySettingsRevision;
-    // A live disabled -> enabled bank swap starts with an empty delay history;
-    // fade the first echo in rather than stepping from zero at its onset.
-    if(!wasEnabled&&info.delay.enabled&&hasPlaybackSource(tracks[id]))delayStorage->armFirstEchoFade(id);
-   }
-   if(pendingArpBank.effects.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
-    info.reverb=pendingArpBank.effects.reverbs[id];info.reverbRequest=pendingArpBank.request;++info.reverbSettingsRevision;
-   }
-   for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){const auto& fx=pendingArpBank.effects;
-    (void)setEqualizer(id,fx.equalizers[id],eqAllParameters,pendingArpBank.request,tracks[id].clearEpoch);
-    (void)setCompressor(id,fx.compressors[id],compressorAllParameters,pendingArpBank.request,tracks[id].clearEpoch,true,false);
-    (void)setSignalChain(id,fx.chains[id],pendingArpBank.request,tracks[id].clearEpoch);
-    (void)setDrives(id,fx.drives[id],pendingArpBank.request,tracks[id].clearEpoch);
-    if(fx.restoreDusks)(void)setDusk(id,fx.dusks[id],pendingArpBank.request,tracks[id].clearEpoch);
-    if(fx.restoreZigZs)(void)setZigZ(id,fx.zigZs[id],pendingArpBank.request,tracks[id].clearEpoch,true,false,0xf);
-    if(fx.restoreGrizs)(void)setGriz(id,fx.grizs[id],pendingArpBank.request,tracks[id].clearEpoch,true,false,0x3ff);
-   }
-  }
-  bankArpResult={pendingArpBank.request,completion.bankInstalled?ArpBankStatus::ready:ArpBankStatus::failed};pendingArpBank={};
  }
  for(unsigned id=0;id<trackCount;++id){
   auto& p=pendingArpSettings[id];
@@ -177,6 +133,105 @@ void LoopBank::pollArps() noexcept {
   }
   if((completion.installed|completion.failed)&(1u<<id))p={};
  }
+}
+bool LoopBank::projectBankReady(std::uint32_t request) const noexcept {
+ if(!pendingArpBank.active||!pendingArpBank.deferCommit||pendingArpBank.request!=request)return false;
+ const bool delays=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays;
+ const bool reverbs=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs;
+ if(arpStorage->bankStatus()!=ArpDelayStorage::BankStatus::ready)return false;
+ if(delays&&delayStorage->bankStatus()!=DelayStorage::BankStatus::ready)return false;
+ if(reverbs&&reverbStorage->bankStatus()!=ReverbStorage::BankStatus::ready)return false;
+ return true;
+}
+bool LoopBank::commitPreparedArpBank(std::uint32_t request) noexcept {
+ if(!pendingArpBank.active||pendingArpBank.request!=request)return false;
+ const bool delays=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays;
+ const bool reverbs=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs;
+ const bool ready=arpStorage->bankStatus()==ArpDelayStorage::BankStatus::ready
+  &&(!delays||delayStorage->bankStatus()==DelayStorage::BankStatus::ready)
+  &&(!reverbs||reverbStorage->bankStatus()==ReverbStorage::BankStatus::ready);
+ if(!ready)return false;
+ // Prepare the staged graphs at the exact boundary that adopts them. A failed
+ // preparation cancels the staged owners and leaves every audible graph intact.
+ if(!pendingArpBank.graphPrepared){
+  if(!arpStorage->prepareBankCommit(frame)
+     ||(delays&&!delayStorage->prepareBankCommit(sync.settings.bpm))
+     ||(reverbs&&!reverbStorage->prepareBankCommit())){
+   arpStorage->cancelBank();if(delays)delayStorage->cancelBank();if(reverbs)reverbStorage->cancelBank();
+   bankArpResult={request,ArpBankStatus::failed};pendingArpBank={};return false;
+  }
+  pendingArpBank.graphPrepared=true;
+ }
+ arpStorage->commitBank();if(delays)delayStorage->commitBank();if(reverbs)reverbStorage->commitBank();
+ // A live effects/Arp bank swap changes the whole chain at one sample. Start a
+ // bounded audio-owned crossfade from the last audible output before applying
+ // any new setting, so the switch cannot step/click. Stopped installs skip it,
+ // preserving the exact stopped-adoption gates.
+ const auto startPresetFade=[&](unsigned id){
+  auto& track=tracks[id];
+  const auto state=track.info.state;
+  const bool audible=track.clip&&(state==LoopState::playing||state==LoopState::stopping
+   ||state==LoopState::overdubbing||state==LoopState::substituting||state==LoopState::multiplying
+   ||(state==LoopState::finalizing&&track.playWhileFinalizing));
+  if(!audible||!fadeLength)return;
+  track.presetFadeFrom=track.lastOutput;
+  track.presetFadeLength=track.presetFadeRemaining=fadeLength*4;
+ };
+ for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id))startPresetFade(id);
+ for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){
+  auto& info=tracks[id].info;info.arp=pendingArpBank.settings[id];info.arpRequest=request;++info.arpSettingsRevision;
+ }
+ if(pendingArpBank.restoreEffects){
+  // Every setting was validated before graph reservation. Membership bounds
+  // every commit; these bounded setters allocate no storage. Retire the joint
+  // flag first so their cancelEffectsRestore hook cannot cancel this very bank.
+  pendingArpBank.restoreEffects=false;
+  const auto& effects=pendingArpBank.effects; // Owned by the outstanding bank until the terminal assignment.
+  if(effects.restoreDelays)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
+   const bool wasEnabled=info.delay.enabled;
+   info.delay=effects.delays[id];info.delayRequest=request;++info.delaySettingsRevision;
+   if(!wasEnabled&&info.delay.enabled&&hasPlaybackSource(tracks[id]))delayStorage->armFirstEchoFade(id);
+  }
+  if(effects.restoreReverbs)for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){auto& info=tracks[id].info;
+   info.reverb=effects.reverbs[id];info.reverbRequest=request;++info.reverbSettingsRevision;
+  }
+  for(unsigned id=0;id<trackCount;++id)if(includesLoopTrack(pendingArpBank.trackMask,id)){
+   (void)setEqualizer(id,effects.equalizers[id],eqAllParameters,request,tracks[id].clearEpoch);
+   (void)setCompressor(id,effects.compressors[id],compressorAllParameters,request,tracks[id].clearEpoch,true,false);
+   (void)setSignalChain(id,effects.chains[id],request,tracks[id].clearEpoch);
+   (void)setDrives(id,effects.drives[id],request,tracks[id].clearEpoch);
+   if(effects.restoreDusks)(void)setDusk(id,effects.dusks[id],request,tracks[id].clearEpoch);
+   if(effects.restoreZigZs)(void)setZigZ(id,effects.zigZs[id],request,tracks[id].clearEpoch,true,false,0xf);
+   if(effects.restoreGrizs)(void)setGriz(id,effects.grizs[id],request,tracks[id].clearEpoch,true,false,0x3ff);
+  }
+ }
+ bankArpResult={request,ArpBankStatus::ready};pendingArpBank={};return true;
+}
+bool LoopBank::prepareDeferredProjectBank(std::uint32_t request) noexcept {
+ if(!pendingArpBank.active||!pendingArpBank.deferCommit||pendingArpBank.request!=request)return false;
+ if(pendingArpBank.graphPrepared)return true;
+ if(!projectBankReady(request))return false;
+ const bool delays=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays;
+ const bool reverbs=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs;
+ if(!arpStorage->prepareBankCommit(frame)
+    ||(delays&&!delayStorage->prepareBankCommit(sync.settings.bpm))
+    ||(reverbs&&!reverbStorage->prepareBankCommit())){
+  arpStorage->cancelBank();if(delays)delayStorage->cancelBank();if(reverbs)reverbStorage->cancelBank();
+  bankArpResult={request,ArpBankStatus::failed};pendingArpBank={};return false;
+ }
+ pendingArpBank.graphPrepared=true;return true;
+}
+bool LoopBank::commitDeferredProjectBank(std::uint32_t request) noexcept {
+ if(!pendingArpBank.active||!pendingArpBank.deferCommit||pendingArpBank.request!=request
+    ||!pendingArpBank.graphPrepared)return false;
+ return commitPreparedArpBank(request);
+}
+void LoopBank::cancelDeferredProjectBank() noexcept {
+ if(!pendingArpBank.active||!pendingArpBank.deferCommit)return;
+ const bool delays=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreDelays;
+ const bool reverbs=pendingArpBank.restoreEffects&&pendingArpBank.effects.restoreReverbs;
+ arpStorage->cancelBank();if(delays)delayStorage->cancelBank();if(reverbs)reverbStorage->cancelBank();
+ bankArpResult={pendingArpBank.request,ArpBankStatus::cancelled};pendingArpBank={};
 }
 bool LoopBank::setArp(unsigned id,const ArpRenderSettings& settings,std::uint32_t mask,std::uint32_t request,
                       std::uint64_t epoch,std::uint64_t revision,bool preset) noexcept {

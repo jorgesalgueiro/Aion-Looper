@@ -24,9 +24,12 @@
 #endif
 namespace {
 thread_local bool watching=false;
+// Deterministic post-commit gate: the caller arms this to prove a path performs
+// no heap allocation. Any accidental new throws and fails the gate.
+thread_local bool failAllocations=false;
 unsigned operations=0;
 }
-void* operator new(std::size_t n){if(watching)++operations;if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
+void* operator new(std::size_t n){if(watching)++operations;if(failAllocations)throw std::bad_alloc();if(auto* p=std::malloc(n?n:1))return p;throw std::bad_alloc();}
 void* operator new[](std::size_t n){return ::operator new(n);}
 void operator delete(void* p)noexcept{if(watching)++operations;std::free(p);}
 void operator delete[](void* p)noexcept{::operator delete(p);}

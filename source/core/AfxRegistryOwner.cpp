@@ -337,6 +337,29 @@ AfxImportOutcome AfxRegistryOwner::replaceAll(const std::array<afx::EffectSpec, 
     outcome.request = pendingRequest;
     return outcome;
 }
+void AfxRegistryOwner::setFailureReason(std::string_view reason) noexcept {
+    const auto size = std::min(reason.size(), lastFailureReason.size() - 1);
+    std::copy_n(reason.data(), size, lastFailureReason.data());
+    lastFailureReason[size] = 0;
+}
+void AfxRegistryOwner::adoptCommitted(const std::array<afx::EffectSpec, afx::effectCapacity>& specs,
+                                      std::uint8_t count, std::uint64_t revision,
+                                      std::uint32_t letterMask) noexcept {
+    if (count > afx::effectCapacity) return;
+    committed = specs;
+    committedCount = count;
+    intent = specs;
+    intentCount = count;
+    pendingRequest = 0;
+    hasPendingValue = false;
+    pendingCancellation = false;
+    committedRevision = revision;
+    ++committedValueRevision;
+    lastStatus = AfxInstallStatus::ready;
+    lastInstallRequestId = 0;
+    setFailureReason("adopted_by_project_open");
+    (void)letterMask; // The audio-owned mask is validated with the same specs.
+}
 void AfxRegistryOwner::service() noexcept {
     // Scheduled value edits are drained first: an audio receipt produced before a
     // reconfigure still describes a value that survives in the prepared registry,
@@ -362,7 +385,7 @@ void AfxRegistryOwner::service() noexcept {
             intent = committed;
             intentCount = committedCount;
             lastStatus = AfxInstallStatus::stale;
-            lastFailureReason = "generation_changed";
+            setFailureReason("generation_changed");
             continue;
         }
         pendingRequest = 0;
@@ -372,14 +395,14 @@ void AfxRegistryOwner::service() noexcept {
             committedRevision = pendingRevision;
             engine.admitAfxLetters(result.letterMask);
             lastStatus = AfxInstallStatus::ready;
-            lastFailureReason = "ready";
+            setFailureReason("ready");
         } else {
             // Whole-document rollback: the previously audible registry, its
             // routing and its values stay exactly as they were.
             intent = committed;
             intentCount = committedCount;
             lastStatus = result.status;
-            lastFailureReason = std::string(installStatusText(result.status));
+            setFailureReason(installStatusText(result.status));
         }
     }
     if (pendingRequest && pendingGeneration != engine.generation()) {
@@ -393,7 +416,7 @@ void AfxRegistryOwner::service() noexcept {
             intentCount = committedCount;
         }
         lastStatus = AfxInstallStatus::stale;
-        lastFailureReason = "generation_changed";
+        setFailureReason("generation_changed");
     }
     if (!pendingRequest && !hasPendingValue && engine.generation() && differs()) submit();
 }
@@ -409,7 +432,7 @@ void AfxRegistryOwner::cancel() noexcept {
         intentCount = committedCount;
     }
     lastStatus = AfxInstallStatus::cancelled;
-    lastFailureReason = "cancelled";
+    setFailureReason("cancelled");
 }
 bool AfxRegistryOwner::submit() noexcept {
     if (pendingRequest || !engine.generation()) return false;

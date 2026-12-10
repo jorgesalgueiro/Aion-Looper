@@ -57,6 +57,10 @@ public:
         double sampleRate=0;
         juce::String name,pcmSha256;
     };
+    // D2b31-1: every validated state section is retained in a detached staging
+    // object built by the bounded reader. It never aliases APVTS, owner caches,
+    // MIDI settings or live engine state.
+    struct ProjectOpenStaged;
     struct ProjectInspectJob {
         juce::File target;
         std::uint32_t request=0;
@@ -73,6 +77,17 @@ public:
         std::uint32_t trackCount=0,presentTracks=0;
         std::array<ProjectInspectTrackSummary,aion::LoopBank::trackCount> tracks{};
         juce::var summary; // Message-owned publication after result==1.
+        // D2b31: the same bounded reader can retain a reusable staged open. The
+        // PCM/state/name banks stay worker-owned until the message owner consumes
+        // the terminal id=1 result; inspect clears them before publication.
+        bool forOpen=false;
+        std::uint32_t generation=0;
+        std::uint64_t cancellation=0;
+        std::array<aion::LoopBank::ProjectOpenPin,aion::LoopBank::trackCount> openPins{};
+        std::array<aion::LoopBank::ProjectOpenTrack,aion::LoopBank::trackCount> openTracks{};
+        std::array<juce::String,aion::LoopBank::trackCount> openNames{};
+        juce::MemoryBlock openState;
+        std::unique_ptr<ProjectOpenStaged> openStaged;
     };
     struct ProjectSaveJob {
         juce::File target;
@@ -122,8 +137,53 @@ public:
     void cancelProjectSave();
     void cancelProjectSaveChooser();
     // Shared GUI/CLI project inspect. The bounded archive reader owns no audio
-    // state and produces only a validation summary; project open is not available.
+    // state and produces only a validation summary; it never restores a session.
     void cancelProjectInspect();
+    // D2b31: shared GUI/CLI open into an entirely empty idle session at the exact
+    // current engine rate. The archive is read once into bounded staged banks,
+    // prevalidated state/effects are prepared off audio, then the accepted core
+    // transaction installs every clip/control at one boundary. A rejected or
+    // cancelled open restores the previous empty-session settings and names.
+    enum class ProjectOpenState : std::uint8_t {idle,choosing,reading,preparing,committing,adopting,confirming,restoring,opened,cancelled,failed};
+    enum class ProjectOpenInjectedFailure : int {none=0,outOfMemory=1,prepare=2,commit=3};
+    void cancelProjectOpen();
+    void cancelProjectOpenChooser();
+    void setProjectOpenDestinationForTest(std::function<void(const juce::String&,std::function<void(juce::File)>)> destination) {
+        projectOpenDestination=std::move(destination);
+    }
+    void injectProjectOpenFailureForTest(ProjectOpenInjectedFailure failure) noexcept {
+        projectOpenFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
+    }
+    void holdProjectOpenForTest(bool hold) noexcept {
+        projectOpenHoldForTest.store(hold,std::memory_order_release);
+        if(!hold)projectOpenHoldReached.store(false,std::memory_order_release);
+        if(projectOpenJob){
+            projectOpenJob->holdForTest.store(hold,std::memory_order_release);
+            if(!hold)projectOpenJob->holdReached.store(false,std::memory_order_release);
+        }
+    }
+    bool projectOpenHeldForTest() const noexcept {
+        return projectOpenJob&&projectOpenJob->holdReached.load(std::memory_order_acquire);
+    }
+    // Deterministic preparation-stage holds: 1 = staged state validated but no
+    // effects bank submitted; 2 = prepared effects bank waiting for the one
+    // project install; 3 = audio committed, message adoption not yet run.
+    // Live PCM/settings/names/MIDI must be unchanged while held.
+    void holdProjectOpenStageForTest(int stage) noexcept {
+        projectOpenStageHold.store(stage,std::memory_order_release);
+        if(stage==0)projectOpenStageReached.store(0,std::memory_order_release);
+    }
+    bool projectOpenStageHeldForTest() const noexcept {
+        return projectOpenStageReached.load(std::memory_order_acquire)!=0;
+    }
+    bool projectOpenIdleForTest() const noexcept {return projectOpenState==ProjectOpenState::idle;}
+    // Deterministic core worker-prepare failure seams for the product open test.
+    void failNextProjectOpenAllocationForTest(unsigned track) noexcept {
+        engine.failNextProjectOpenAllocationForTest(track);
+    }
+    void failNextProjectOpenRegistrationForTest(unsigned track) noexcept {
+        engine.failNextProjectOpenRegistrationForTest(track);
+    }
     enum class ProjectInspectInjectedFailure : int {none=0,outOfMemory=1};
     void injectProjectInspectFailureForTest(ProjectInspectInjectedFailure failure) noexcept {
         projectInspectFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
@@ -243,6 +303,9 @@ public:
     std::uint32_t fullPresetRequestId() const noexcept {return fullPreset.active?fullPreset.request:0;}
     std::uint32_t fullPresetReceiptRequest() const noexcept {return arpOwner.restoreReceipt().requestId;}
     void serviceOwnersForTest() {serviceEqualizer();}
+    // D2b31-2 deterministic post-audio-commit allocation gate: this runs the
+    // exact message adoption once and is then a no-op until the open finishes.
+    bool adoptProjectOpenMessageStateForTest();
     // AFX D1 message-owner diagnostics. Message thread only, like the owners.
     bool afxPending() const noexcept {return afxRestorePending||afxOwner.pending();}
     bool afxValuesPending() const noexcept {return afxOwner.pendingValues();}
@@ -329,11 +392,68 @@ private:
     std::atomic<bool> projectInspectCancelRequested{false};
     std::atomic<int> projectInspectFailureInjection{0};
     std::atomic<bool> projectInspectHoldForTest{false},projectInspectHoldReached{false};
+    // D2b31 open state. The reader job is the same bounded type as inspect; only
+    // one of inspect/open may own projectReader. All staged PCM/state remain on
+    // that job until the message owner consumes the terminal result.
+    static const char* projectOpenStateName(ProjectOpenState) noexcept;
+    static bool projectOpenAvailable(ProjectOpenState) noexcept;
+    std::shared_ptr<ProjectInspectJob> projectOpenJob;
+    ProjectOpenState projectOpenState=ProjectOpenState::idle;
+    juce::String projectOpenStatus,projectOpenPath;
+    std::uint32_t projectOpenRequest=0,projectOpenGeneration=0,projectOpenChooserToken=0;
+    double projectOpenRate=0,projectOpenDeadline=0;
+    std::uint64_t projectOpenCancellation=0,projectOpenSequence=0;
+    std::atomic<bool> projectOpenCancelRequested{false};
+    // D2b31-1 detached staging and one deferred effects/Arp bank. No live
+    // APVTS/MIDI/FX/name mutation happens before the core install is accepted.
+    std::unique_ptr<ProjectOpenStaged> projectOpenStaged;
+    std::uint32_t projectOpenBankRequest=0;
+    bool projectOpenBankSubmitted=false,projectOpenBankDrain=false;
+    bool projectOpenInstalled=false;
+    bool projectOpenMessageAdopted=false;
+    aion::LoopBank::ProjectOpenResult projectOpenInstalledResult{};
+    struct ProjectOpenControl {
+        float volume=1,feedback=0.8f,pan=5,playbackRate=1;
+        double startDelay=0,originalBpm=0;
+        bool muted=false,reverse=false,dynamicRecorded=false;
+    };
+    std::array<aion::LoopBank::ProjectOpenPin,aion::LoopBank::trackCount> projectOpenPins{};
+    std::array<ProjectOpenControl,aion::LoopBank::trackCount> projectOpenAdmissionControls{};
+    juce::MemoryBlock projectOpenAdmissionState;
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionNameSerials{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionClearEpochs{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionArpRevisions{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionDelayRevisions{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionReverbRevisions{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionDuskRevisions{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionZigZRevisions{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionGrizRevisions{};
+    std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionFxSerials{};
+    using ProjectOpenDestination=std::function<void(const juce::String&,std::function<void(juce::File)>)>;
+    ProjectOpenDestination projectOpenDestination; // Optional host/test picker, never exposed through IPC.
+    std::unique_ptr<juce::FileChooser> projectOpenChooser;
+    std::shared_ptr<int> projectOpenLifetime=std::make_shared<int>(0);
+    std::atomic<int> projectOpenFailureInjection{0};
+    std::atomic<bool> projectOpenHoldForTest{false},projectOpenHoldReached{false};
+    std::atomic<int> projectOpenStageHold{0},projectOpenStageReached{0};
     void publishProjectStatus(juce::DynamicObject&);
     bool admitProjectInspect(const juce::File&,juce::DynamicObject&);
     void serviceProjectInspect();
     void finishProjectInspect(ProjectInspectState,const juce::String&);
-    bool validateProjectStateBlock(const void*,int,juce::String&);
+    bool admitProjectOpen(const juce::File&,juce::DynamicObject&);
+    unsigned beginProjectOpenChooser();
+    void launchProjectOpenChooser(unsigned token);
+    void completeProjectOpenChooser(unsigned token,const juce::File&);
+    bool projectOpenPendingReason(juce::String&,bool ignoreCurrentOpen=false);
+    void serviceProjectOpen();
+    void serviceProjectOpenConfirming();
+    void finishProjectOpen(ProjectOpenState,const juce::String&);
+    void abortProjectOpen(const juce::String&);
+    bool adoptProjectOpenMessageState();
+    bool submitProjectOpenEffects();
+    void drainProjectOpenBank();
+    bool projectOpenEffectsSettled() const noexcept;
+    bool parseProjectStateBlock(const void*,int,ProjectOpenStaged*,juce::String&);
     static void runProjectInspectWorker(AionProcessor*,std::shared_ptr<ProjectInspectJob>) noexcept;
     bool projectRequest(const juce::var&,juce::DynamicObject&);
     bool admitProjectSave(const juce::File&,bool overwriteAuthorized,const juce::String& projectName,juce::DynamicObject&);
@@ -769,6 +889,29 @@ private:
     static bool readCompressors(const juce::ValueTree&,CompressorBank&);
     using DriveBanks=aion::LoopBank::DriveBanks;
     DriveBanks driveSettings=aion::LoopBank::defaultDriveBanks();
+public:
+    // D2b31-1 detached staging. Filled exclusively by the bounded reader after
+    // every section has validated; consumed once by the message commit after the
+    // audio boundary accepted the PCM + prepared FX transaction.
+    struct ProjectOpenStaged {
+        EqBank eq{};
+        CompressorBank compressors{};
+        ChainBank chains{};
+        DriveBanks drives=aion::LoopBank::defaultDriveBanks();
+        aion::ArpSettingsOwner::Bank arps{};
+        aion::DelaySettingsOwner::Bank delays{};
+        aion::ReverbSettingsOwner::Bank reverbs{};
+        DuskBank dusks{};
+        ZigZBank zigZs{};
+        GrizBank grizs{};
+        AfxRestored afx{};
+        aion::MidiSettings midi{};
+        RestoredFullPreset intent{};
+        aion::LoopBank::EffectsBank effects{};
+        aion::LoopBank::ArpBank arpRender{};
+        std::vector<float> parameterNormalized; // getParameters() order at parse.
+    };
+private:
     // Message-owner telemetry only. Published objects are immutable, so old
     // replies retain their values while unchanged polling reuses the same tree.
     DriveBanks driveSnapshotSettings=aion::LoopBank::defaultDriveBanks();

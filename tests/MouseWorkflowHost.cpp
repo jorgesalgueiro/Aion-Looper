@@ -51,6 +51,9 @@ public:
         processor->setProjectSaveDestinationForTest([exportDirectory](const juce::String&,bool,std::function<void(juce::File)> done){
             done(exportDirectory.getChildFile("project-ui.aionp"));
         });
+        processor->setProjectOpenDestinationForTest([exportDirectory](const juce::String&,std::function<void(juce::File)> done){
+            done(exportDirectory.getChildFile("project-ui.aionp"));
+        });
         processor->setPlayConfigDetails(2, 2, 48000, blockSize);
         processor->prepareToPlay(48000, blockSize);
         // Owned external-CLI mailbox for the real editor tests. It is the SAME

@@ -9,6 +9,17 @@ bool ArpSettingsOwner::bind(const EngineView& view,const Bank& known) noexcept {
  for(unsigned id=0;id<records.size();++id)records[id]={known[id],view.tracks[id].clearEpoch,view.tracks[id].arpSettingsRevision,0,ArpPreparationStatus::ready,false};
  generation=view.generation;attached=true;return true;
 }
+bool ArpSettingsOwner::adoptCommitted(const Bank& known,const LoopBank::ArpEpochs& clearEpochs,
+                                      const LoopBank::ArpEpochs& revisions) noexcept {
+ if(!engine.generation())return false;
+ for(unsigned id=0;id<records.size();++id){ArpRenderSettings render;
+  if(revisions[id]==UINT64_MAX||!compileArpSettings(known[id].controls,known[id].bpm,known[id].seed,render))return false;
+ }
+ bank={};pending={};bankStatus=ArpPreparationStatus::ready;
+ for(unsigned id=0;id<records.size();++id)
+  records[id]={known[id],clearEpochs[id],revisions[id],0,ArpPreparationStatus::ready,false};
+ generation=engine.generation();attached=true;return true;
+}
 bool ArpSettingsOwner::submit(unsigned id,const ArpOwnedSettings& candidate,std::uint32_t mask,bool preset,bool prepare,std::uint32_t request,std::uint64_t frame) noexcept {
  if(!bound()||id>=records.size()||records[id].pending||!request)return false;
  ArpRenderSettings render;if(!compileArpSettings(candidate.controls,candidate.bpm,candidate.seed,render))return false;

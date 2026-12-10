@@ -76,6 +76,11 @@ public:
     // Host restore: replace the whole committed set with validated prepared specs
     // and publish it as one transaction (or reject it before touching anything).
     AfxImportOutcome replaceAll(const std::array<afx::EffectSpec, afx::effectCapacity>&, std::uint8_t count);
+    // D2b31-1: adopt a registry installed by the one project audio boundary.
+    // Non-submitting; exact audio revision/letter mask are supplied by the
+    // accepted ProjectOpenResult. No heap work and no new transaction.
+    void adoptCommitted(const std::array<afx::EffectSpec, afx::effectCapacity>&, std::uint8_t count,
+                        std::uint64_t revision, std::uint32_t letterMask) noexcept;
 
     // Sole consumer. Message thread only; never blocks and never waits for audio.
     void service() noexcept;
@@ -103,7 +108,7 @@ public:
     std::uint32_t lastInstallRequest() const noexcept { return lastInstallRequestId; }
     std::uint32_t lastValueRequest() const noexcept { return lastValueRequestId; }
     std::uint64_t lastValueAppliedFrame() const noexcept { return lastValueFrame; }
-    const std::string& lastFailure() const noexcept { return lastFailureReason; }
+    std::string_view lastFailure() const noexcept { return std::string_view(lastFailureReason.data()); }
 
 private:
     using Registry = std::array<afx::EffectSpec, afx::effectCapacity>;
@@ -126,7 +131,6 @@ private:
     AfxInstallStatus lastStatus = AfxInstallStatus::failed;
     std::uint32_t lastInstallRequestId = 0, lastValueRequestId = 0;
     std::uint64_t lastValueFrame = 0;
-    std::string lastFailureReason{"idle"};
     // One outstanding scheduled edit. The id is copied so a later registry
     // replacement cannot redirect the commit; imports/restores are busy until
     // this receipt arrives.
@@ -142,6 +146,10 @@ private:
     std::uint64_t nextValueTransaction = 1, committedValueRevision = 0;
     AfxValueStatus lastValueStatus = AfxValueStatus::ready;
     std::string lastValueFailureReason{"idle"};
+    // Fixed-size terminal reason: adoptCommitted runs after the audio commit and
+    // must never allocate. 63 bytes cover every current stable reason token.
+    std::array<char, 64> lastFailureReason{"idle"};
+    void setFailureReason(std::string_view) noexcept;
     void commitValue(const AfxValueResult&) noexcept;
 };
 }

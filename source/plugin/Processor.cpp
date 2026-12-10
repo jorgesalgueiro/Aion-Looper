@@ -785,8 +785,11 @@ AionProcessor::~AionProcessor(){
     projectSaveJob.reset();projectSaveChooser.reset();projectSaveLifetime.reset();
     cancelProjectInspect();
     if(projectInspectJob)projectInspectJob->cancel.store(true,std::memory_order_release);
-    projectReader.removeAllJobs(true,-1);
     projectInspectJob.reset();
+    if(projectOpenJob)projectOpenJob->cancel.store(true,std::memory_order_release);
+    projectOpenJob.reset();
+    projectOpenChooser.reset();projectOpenLifetime.reset();
+    projectReader.removeAllJobs(true,-1);
     midiDeviceChanges.reset();stopTimer();exportLifetime.reset();exportWriter.removeAllJobs(true,-1);exportChooser.reset();
     cancelLoadChooser();
     loadWorkerCancel.store(true,std::memory_order_release);
@@ -1422,6 +1425,8 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
         ||projectSaveState==ProjectSaveState::choosing)return fail("A project save is already in progress");
     if(projectInspectAvailable(projectInspectState))
         return fail("A project inspect is already in progress");
+    if(projectOpenAvailable(projectOpenState)||projectOpenState==ProjectOpenState::choosing)
+        return fail("A project open is already in progress");
     juce::String refusal;
     if(projectSavePendingReason(refusal))return fail(refusal.toRawUTF8());
     if(!juce::File::isAbsolutePath(target.getFullPathName())||target.getFileName().isEmpty())
@@ -1676,7 +1681,39 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
     const auto publish=[&]{publishProjectStatus(result);};
     if(action=="status"){publish();return true;}
     if(action=="cancel"){
-        cancelProjectSave();cancelProjectInspect();publish();return true;
+        cancelProjectSave();cancelProjectInspect();cancelProjectOpen();publish();return true;
+    }
+    if(action=="open"){
+        const auto path=request.getProperty("path",{});
+        if(path.isVoid()){
+            juce::String pending;
+            if(projectOpenPendingReason(pending)){
+                result.setProperty("error",pending);return false;
+            }
+            const auto token=beginProjectOpenChooser();
+            launchProjectOpenChooser(token);
+            result.setProperty("queued",true);
+            result.setProperty("requestId",static_cast<juce::int64>(projectOpenRequest));
+            publish();return true;
+        }
+        if(!path.isString()||path.toString().getNumBytesAsUTF8()>4096){
+            result.setProperty("error","Expected a project file path");return false;
+        }
+        const juce::File target(path.toString());
+        if(!target.hasFileExtension("aionp")){
+            result.setProperty("error","Project path must end in .aionp");return false;
+        }
+        const auto generation=request.getProperty("generation",{});
+        if(!generation.isVoid()){
+            juce::int64 value=0;
+            if(!projectInteger(generation,value)
+                ||value!=static_cast<juce::int64>(engine.generation())||engine.generation()==0){
+                result.setProperty("error","Audio configuration changed; refresh state before retrying");
+                return false;
+            }
+        }
+        if(!admitProjectOpen(target,result))return false;
+        publish();return true;
     }
     if(action=="inspect"){
         const auto path=request.getProperty("path",{});
@@ -1691,7 +1728,7 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
         publish();return true;
     }
     if(action!="save"){
-        result.setProperty("error","Unknown project action; project open is not available yet");
+        result.setProperty("error","Unknown project action");
         return false;
     }
     const auto generation=request.getProperty("generation",{});
@@ -1734,6 +1771,9 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
         if(projectSaveAvailable(projectSaveState)){
             result.setProperty("error","A project save is already in progress");return false;
         }
+        if(projectOpenAvailable(projectOpenState)||projectOpenState==ProjectOpenState::choosing){
+            result.setProperty("error","A project open is already in progress");return false;
+        }
         if(projectSaveState==ProjectSaveState::choosing){
             result.setProperty("error","A project save dialog is already open");return false;
         }
@@ -1743,7 +1783,7 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
     publish();
     return true;
 }
-bool AionProcessor::validateProjectStateBlock(const void* data,int size,juce::String& reason){
+bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpenStaged* staged,juce::String& reason){
     if(size<=0||size>static_cast<int>(projectStateLimit)){
         reason="Project state block is empty or exceeds 1 MiB";return false;
     }
@@ -1880,6 +1920,52 @@ bool AionProcessor::validateProjectStateBlock(const void* data,int size,juce::St
             return false;
         }
     }
+    if(staged){
+        staged->eq=restoredEq;
+        staged->compressors=restoredCompressor;
+        staged->chains=restoredChains;
+        staged->drives=restoredDrives;
+        staged->arps=restoredArps;
+        staged->delays=restoredDelays;
+        staged->reverbs=restoredReverbs;
+        staged->dusks=restoredDusks;
+        staged->zigZs=restoredZigZs;
+        staged->grizs=restoredGriz;
+        staged->afx=restoredAfx;
+        staged->midi=midi;
+        staged->intent=restoredIntent;
+        // Compile the Arp originals into the exact render bank the prepared
+        // storage owner will build. This is detached arithmetic only.
+        for(unsigned id=0;id<staged->arps.size();++id)
+            if(!aion::compileArpSettings(staged->arps[id].controls,staged->arps[id].bpm,
+                                          staged->arps[id].seed,staged->arpRender[id])){
+                reason="Project state has an invalid compiled Arp bank";return false;
+            }
+        staged->effects=aion::LoopBank::EffectsBank{staged->eq,staged->compressors,
+            staged->chains,staged->drives};
+        staged->effects.delays=staged->delays;staged->effects.restoreDelays=true;
+        staged->effects.reverbs=staged->reverbs;staged->effects.restoreReverbs=true;
+        staged->effects.dusks=staged->dusks;staged->effects.restoreDusks=true;
+        staged->effects.zigZs=staged->zigZs;staged->effects.restoreZigZs=true;
+        staged->effects.grizs=staged->grizs;staged->effects.restoreGrizs=true;
+        staged->effects.restoreMask=aion::allLoopTracks;
+        staged->effects.chainLetters=staged->afx.letterMask;
+        // APVTS values are precomputed in getParameters() order so the message
+        // commit never has to parse or allocate.
+        staged->parameterNormalized.clear();
+        staged->parameterNormalized.reserve(expectedParameters.size());
+        for(const auto* parameter:getParameters()){
+            const auto* withId=dynamic_cast<const juce::AudioProcessorParameterWithID*>(parameter);
+            const auto* ranged=dynamic_cast<const juce::RangedAudioParameter*>(parameter);
+            if(withId==nullptr||ranged==nullptr){reason="Project state lost a native parameter identity";return false;}
+            const auto child=state.getChildWithProperty("id",withId->paramID);
+            double numeric=0;
+            if(!projectStrictNumber(child.getProperty("value"),numeric)){
+                reason="Project parameter '"+withId->paramID+"' has a nonnumeric value";return false;
+            }
+            staged->parameterNormalized.push_back(ranged->convertTo0to1(static_cast<float>(numeric)));
+        }
+    }
     reason={};return true;
 }
 const char* AionProcessor::projectInspectStateName(ProjectInspectState state) noexcept {
@@ -1909,6 +1995,12 @@ void AionProcessor::publishProjectStatus(juce::DynamicObject& result){
     if(projectInspectState==ProjectInspectState::reading&&projectInspectJob)
         result.setProperty("projectInspectFilename",projectInspectPath);
     if(projectInspectSummary.isObject())result.setProperty("projectInspectSummary",projectInspectSummary);
+    result.setProperty("projectOpenState",projectOpenStateName(projectOpenState));
+    result.setProperty("projectOpenStatus",projectOpenStatus);
+    result.setProperty("projectOpenBusy",projectOpenAvailable(projectOpenState));
+    result.setProperty("projectOpenRequest",static_cast<juce::int64>(projectOpenRequest));
+    if(projectOpenAvailable(projectOpenState)&&projectOpenPath.isNotEmpty())
+        result.setProperty("projectOpenFilename",projectOpenPath);
 }
 void AionProcessor::cancelProjectInspect(){
     if(projectInspectState!=ProjectInspectState::reading)return;
@@ -1922,6 +2014,8 @@ bool AionProcessor::admitProjectInspect(const juce::File& target,juce::DynamicOb
         return fail("A project inspect is already in progress");
     if(projectSaveAvailable(projectSaveState)||projectSaveState==ProjectSaveState::choosing)
         return fail("A project save is already in progress");
+    if(projectOpenAvailable(projectOpenState)||projectOpenState==ProjectOpenState::choosing)
+        return fail("A project open is already in progress");
     if(!juce::File::isAbsolutePath(target.getFullPathName())||target.getFileName().isEmpty())
         return fail("Project path must be absolute and name a file");
     if(!target.existsAsFile())return fail("Project archive does not exist or is not a file");
@@ -1982,6 +2076,626 @@ void AionProcessor::serviceProjectInspect(){
         finishProjectInspect(ProjectInspectState::failed,
             job.error.isNotEmpty()?job.error:"Project inspect failed");
     }
+}
+const char* AionProcessor::projectOpenStateName(ProjectOpenState state) noexcept {
+    switch(state){
+        case ProjectOpenState::idle:return "idle";
+        case ProjectOpenState::choosing:return "choosing";
+        case ProjectOpenState::reading:return "reading";
+        case ProjectOpenState::preparing:return "preparing";
+        case ProjectOpenState::committing:return "committing";
+        case ProjectOpenState::adopting:return "adopting";
+        case ProjectOpenState::confirming:return "confirming";
+        case ProjectOpenState::restoring:return "restoring";
+        case ProjectOpenState::opened:return "opened";
+        case ProjectOpenState::cancelled:return "cancelled";
+        case ProjectOpenState::failed:return "failed";
+    }
+    return "failed";
+}
+bool AionProcessor::projectOpenAvailable(ProjectOpenState state) noexcept {
+    return state==ProjectOpenState::choosing||state==ProjectOpenState::reading
+        ||state==ProjectOpenState::preparing||state==ProjectOpenState::committing
+        ||state==ProjectOpenState::adopting||state==ProjectOpenState::confirming
+        ||state==ProjectOpenState::restoring;
+}
+bool AionProcessor::projectOpenEffectsSettled() const noexcept {
+    return !eqRestorePending&&!compressorRestorePending&&!chainRestorePending
+        &&!arpRestorePending&&!driveRestorePending&&!delayRestorePending
+        &&!reverbRestorePending&&!duskRestorePending&&!zigZRestorePending
+        &&!grizRestorePending&&!effectsRestore.active&&!afxRestorePending
+        &&!afxOwner.pending()&&!arpOwner.restoring()&&!fullPreset.active
+        &&!restoredFullPreset.present;
+}
+bool AionProcessor::projectOpenPendingReason(juce::String& reason,bool ignoreCurrentOpen){
+    if(!ignoreCurrentOpen
+        &&(projectOpenState==ProjectOpenState::choosing||projectOpenAvailable(projectOpenState))){
+        reason="A project open is already in progress";return true;
+    }
+    if(projectInspectAvailable(projectInspectState)){
+        reason="A project inspect is already in progress";return true;
+    }
+    if(projectSaveAvailable(projectSaveState)||projectSaveState==ProjectSaveState::choosing){
+        reason="A project save is already in progress";return true;
+    }
+    if(loadBusy||loadWorkerState.load(std::memory_order_acquire)!=0){
+        reason="Project open refused: a WAV load is still in progress";return true;
+    }
+    if(exportBusy){reason="Project open refused: a WAV export is still in progress";return true;}
+    if(!engine.generation()||engine.sampleRate()<=0){
+        reason="Project open refused: audio is not ready";return true;
+    }
+    if(!engine.projectOpenIdle()){
+        reason="Project open refused: an earlier project transaction is still settling";return true;
+    }
+    if(!projectOpenEffectsSettled()){
+        reason="Project open refused: effects are still settling; retry";return true;
+    }
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+        if(latest.generation!=engine.generation()){
+            reason="Project open refused: audio state is not ready";return true;
+        }
+        for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+            const auto& track=latest.tracks[id];
+            if(track.state!=aion::LoopState::empty||track.length||track.waveformId
+                ||track.stopPending||track.stuttering||track.finalizationFailed){
+                reason="Project open requires an entirely empty, idle session";
+                return true;
+            }
+        }
+    }
+    reason={};return false;
+}
+bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObject& result){
+    const auto fail=[&](const char* reason){result.setProperty("error",reason);return false;};
+    juce::String pending;
+    if(projectOpenPendingReason(pending))return fail(pending.toRawUTF8());
+    if(!juce::File::isAbsolutePath(target.getFullPathName())||target.getFileName().isEmpty())
+        return fail("Project path must be absolute and name a file");
+    if(!target.existsAsFile())return fail("Project archive does not exist or is not a file");
+    if(!target.hasFileExtension("aionp"))return fail("Project path must end in .aionp");
+    const auto size=target.getSize();
+    if(size<=0||static_cast<std::uint64_t>(size)>projectArchiveLimit)
+        return fail("Project archive size is outside the supported bound");
+    // Admission fence: the empty-session settings and names that exist before
+    // the read must still be the same at the commit boundary. A rename, MIDI
+    // change or effect/APVTS edit during the bounded read rejects the open
+    // instead of silently overwriting newer message state.
+    try{getStateInformation(projectOpenAdmissionState);}catch(...){projectOpenAdmissionState.reset();}
+    if(projectOpenAdmissionState.getSize()==0)
+        return fail("Project open unavailable: the current session state could not be pinned");
+    auto job=std::make_shared<ProjectInspectJob>();
+    job->forOpen=true;
+    job->target=target;
+    job->request=++projectOpenRequest;
+    job->generation=engine.generation();
+    job->cancellation=engine.loadCancellation();
+    job->archiveBytes=static_cast<std::uint64_t>(size);
+    job->injectedFailure.store(projectOpenFailureInjection.exchange(0,std::memory_order_acq_rel),
+                               std::memory_order_release);
+    job->holdForTest.store(projectOpenHoldForTest.load(std::memory_order_acquire),
+                           std::memory_order_release);
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+        for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+            projectOpenPins[id].clearEpoch=latest.tracks[id].clearEpoch;
+            projectOpenPins[id].waveformId=latest.tracks[id].waveformId;
+            job->openPins[id]=projectOpenPins[id];
+            const auto& track=latest.tracks[id];
+            auto& control=projectOpenAdmissionControls[id];
+            control.volume=track.volume;control.feedback=track.feedback;control.pan=track.pan;
+            control.playbackRate=track.playbackRate;control.startDelay=track.startDelay;
+            control.originalBpm=track.originalBpm;control.muted=track.muted;
+            control.reverse=track.reverse;control.dynamicRecorded=track.dynamicRecorded;
+            projectOpenAdmissionNameSerials[id]=nameSerials[id];
+            projectOpenAdmissionClearEpochs[id]=track.clearEpoch;
+            projectOpenAdmissionArpRevisions[id]=track.arpSettingsRevision;
+            projectOpenAdmissionDelayRevisions[id]=track.delaySettingsRevision;
+            projectOpenAdmissionReverbRevisions[id]=track.reverbSettingsRevision;
+            projectOpenAdmissionDuskRevisions[id]=track.duskSettingsRevision;
+            projectOpenAdmissionZigZRevisions[id]=track.zigZSettingsRevision;
+            projectOpenAdmissionGrizRevisions[id]=track.grizSettingsRevision;
+            projectOpenAdmissionFxSerials[id]=track.fxScalarSerial;
+        }
+    }
+    projectOpenRate=engine.sampleRate();
+    projectOpenGeneration=engine.generation();
+    projectOpenCancellation=engine.loadCancellation();
+    projectOpenCancelRequested=false;
+    projectOpenStaged.reset();
+    projectOpenInstalled=false;
+    projectOpenInstalledResult={};
+    projectOpenBankSubmitted=false;
+    projectOpenStageReached.store(0,std::memory_order_release);
+    projectOpenJob=job;
+    projectOpenState=ProjectOpenState::reading;
+    projectOpenStatus="Reading project archive";
+    projectOpenPath=target.getFileName();
+    projectOpenDeadline=0;
+    try{
+        projectReader.addJob([this,job]{AionProcessor::runProjectInspectWorker(this,job);});
+    }catch(...){
+        projectOpenJob.reset();
+        projectOpenState=ProjectOpenState::failed;
+        projectOpenStatus="Project open failed: could not start the reader";
+        return fail("Project open failed: could not start the reader");
+    }
+    startTimer(25);
+    result.setProperty("queued",true);
+    result.setProperty("requestId",static_cast<juce::int64>(job->request));
+    return true;
+}
+unsigned AionProcessor::beginProjectOpenChooser(){
+    const auto token=++projectOpenChooserToken;
+    projectOpenGeneration=engine.generation();
+    projectOpenState=ProjectOpenState::choosing;
+    projectOpenStatus="Choose a project archive";
+    projectOpenPath={};
+    projectOpenCancelRequested=false;
+    startTimer(25);
+    return token;
+}
+void AionProcessor::launchProjectOpenChooser(unsigned token){
+    const auto choose=[this,token,generation=projectOpenGeneration](juce::File file){
+        if(projectOpenState!=ProjectOpenState::choosing||token!=projectOpenChooserToken
+            ||engine.generation()!=generation)return;
+        completeProjectOpenChooser(token,file);
+    };
+    if(projectOpenDestination){
+        const std::weak_ptr<int> lifetime=projectOpenLifetime;
+        projectOpenDestination("Project archive",[this,lifetime,token,generation=projectOpenGeneration,choose](juce::File file){
+            if(lifetime.expired()||projectOpenState!=ProjectOpenState::choosing
+                ||token!=projectOpenChooserToken)return;
+            if(engine.generation()!=generation){
+                finishProjectOpen(ProjectOpenState::failed,
+                    "Project open cancelled: audio configuration changed while choosing");
+                return;
+            }
+            choose(file);
+        });
+        return;
+    }
+    if(!juce::MessageManager::getInstance()->isThisTheMessageThread()){return;}
+    projectOpenChooser=std::make_unique<juce::FileChooser>(
+        "Open Aion project",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),"*.aionp");
+    const std::weak_ptr<int> lifetime=projectOpenLifetime;
+    projectOpenChooser->launchAsync(juce::FileBrowserComponent::openMode
+            |juce::FileBrowserComponent::canSelectFiles,
+        [this,lifetime,token,generation=projectOpenGeneration](const juce::FileChooser& chooser){
+            if(lifetime.expired()||projectOpenState!=ProjectOpenState::choosing
+                ||token!=projectOpenChooserToken)return;
+            if(engine.generation()!=generation){
+                finishProjectOpen(ProjectOpenState::failed,
+                    "Project open cancelled: audio configuration changed while choosing");
+                return;
+            }
+            completeProjectOpenChooser(token,chooser.getResult());
+        });
+}
+void AionProcessor::completeProjectOpenChooser(unsigned token,const juce::File& selected){
+    if(projectOpenState!=ProjectOpenState::choosing||token!=projectOpenChooserToken)return;
+    projectOpenChooser.reset();
+    if(selected==juce::File{}){
+        finishProjectOpen(ProjectOpenState::cancelled,"Project open cancelled");
+        return;
+    }
+    projectOpenState=ProjectOpenState::idle;projectOpenStatus={};
+    juce::DynamicObject result;
+    if(!admitProjectOpen(selected,result))
+        finishProjectOpen(ProjectOpenState::failed,result.getProperty("error").toString());
+}
+void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String& status){
+    projectOpenState=state;
+    projectOpenStatus=status;
+    projectOpenCancelRequested=false;
+    projectOpenAdmissionState.reset();
+    projectOpenStaged.reset();
+    projectOpenInstalled=false;
+    projectOpenMessageAdopted=false;
+    projectOpenInstalledResult={};
+    projectOpenBankSubmitted=false;
+    projectOpenStageReached.store(0,std::memory_order_release);
+    projectOpenJob.reset();
+    projectOpenChooser.reset();
+}
+void AionProcessor::drainProjectOpenBank(){
+    if(!projectOpenBankDrain)return;
+    aion::ArpBankResult discarded;
+    if(engine.popProjectArpBank(discarded))projectOpenBankDrain=false;
+}
+bool AionProcessor::submitProjectOpenEffects(){
+    auto& staged=*projectOpenStaged;
+    // A cancelled/failed previous project bank may still be finishing its
+    // terminal receipt. Drain it before claiming the sole Engine bank slot; if
+    // it is not available yet, retry from the preparing state on the next tick.
+    if(projectOpenBankDrain)drainProjectOpenBank();
+    aion::ArpBankRequest bank;
+    bank.settings=staged.arpRender;
+    bank.effects=staged.effects;
+    bank.restoreEffects=true;
+    bank.deferCommit=true;
+    bank.trackMask=aion::allLoopTracks;
+    bank.generation=engine.generation();
+    if(!bank.generation)return false;
+    bank.requestId=++projectOpenBankRequest;
+    if(!bank.requestId)bank.requestId=++projectOpenBankRequest;
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+        bank.clearEpochs[id]=projectOpenAdmissionClearEpochs[id];
+        bank.settingsRevisions[id]=projectOpenAdmissionArpRevisions[id];
+        bank.effects.delayRevisions[id]=projectOpenAdmissionDelayRevisions[id];
+        bank.effects.reverbRevisions[id]=projectOpenAdmissionReverbRevisions[id];
+        bank.effects.duskRevisions[id]=projectOpenAdmissionDuskRevisions[id];
+        bank.effects.zigZRevisions[id]=projectOpenAdmissionZigZRevisions[id];
+        bank.effects.grizRevisions[id]=projectOpenAdmissionGrizRevisions[id];
+        bank.effects.scalarSerials[id]=projectOpenAdmissionFxSerials[id];
+    }
+    bank.effects.scalarFence=true;
+    if(!engine.enqueueArpBank(bank)){
+        if(projectOpenBankDrain)return true; // Retry once the stale receipt arrives.
+        return false;
+    }
+    projectOpenBankSubmitted=true;
+    return true;
+}
+bool AionProcessor::adoptProjectOpenMessageState(){
+    if(!projectOpenStaged)return false;
+    auto& staged=*projectOpenStaged;
+    // Every value below was validated before audio admission and committed by
+    // the single audio boundary; these assignments cannot fail or create effect
+    // resources. Do not call the capacity-limited MIDI path here.
+    const auto& nativeParameters=getParameters();
+    if(staged.parameterNormalized.size()!=static_cast<std::size_t>(nativeParameters.size())
+        ||!projectOpenInstalledResult.midiRevision)return false;
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        aion::MidiSettings next=staged.midi;
+        next.revision=projectOpenInstalledResult.midiRevision;
+        next.learnToken=projectOpenInstalledResult.midiLearnToken;
+        next.learnTarget=-1;
+        next.learnGeneration=0;
+        next.learnChannel=0;
+        next.modeOverride=-1;
+        bool replacedShapeBinding=false;
+        for(unsigned id=aion::MidiSettings::reverbBase;id<aion::MidiSettings::duskBase;++id)
+            replacedShapeBinding|=midiSettings.bindings[id]&&midiSettings.bindings[id]!=next.bindings[id];
+        const bool cancelShapes=!next.enabled||replacedShapeBinding
+            ||next.eqTrack!=midiSettings.eqTrack;
+        midiSettings=next;
+        if(cancelShapes)engine.cancelReverbMidiShapes();
+        tapTempo.reset();
+        if(!isTimerRunning())startTimer(25);
+        auto& job=projectOpenJob;
+        if(job)for(std::size_t id=0;id<aion::LoopBank::trackCount;++id){
+            trackNames[id]=std::move(job->openNames[id]);
+            ++nameSerials[id];
+            latest.tracks[id].clearEpoch=projectOpenInstalledResult.clearEpochs[id];
+            latest.tracks[id].waveformId=projectOpenInstalledResult.waveformIds[id];
+            nameClearEpochs[id]=projectOpenInstalledResult.clearEpochs[id];
+        }
+        eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
+        compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
+        chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
+        driveSettings=staged.drives;driveRestorePending=false;drivePending.fill(0);driveClearing.fill(false);
+        duskSettings=staged.dusks;duskRestorePending=false;duskPending.fill({});duskLastRequest.fill(0);
+        zigZSettings=staged.zigZs;zigZRestorePending=false;zigZPending.fill({});zigZLastRequest.fill(0);
+        grizSettings=staged.grizs;grizRestorePending=false;grizPending.fill({});grizLastRequest.fill(0);
+        arpSettings=staged.arps;arpRestorePending=false;
+        delaySettings=staged.delays;delayRestorePending=false;delayRestoreFailed=false;pendingDelayClears.fill({});
+        reverbSettings=staged.reverbs;reverbRestorePending=false;reverbRestoreFailed=false;lastReverbRequest=0;pendingReverbClears.fill({});clearPendingReverbShapes(0,true);
+        effectsRestore={};
+        afxOwner.adoptCommitted(staged.afx.specs,staged.afx.count,
+            projectOpenInstalledResult.afxRevision,projectOpenInstalledResult.afxLetterMask);
+        delayOwner.adoptCommitted(staged.delays,projectOpenInstalledResult.clearEpochs,
+            projectOpenInstalledResult.delayRevisions);
+        reverbOwner.adoptCommitted(staged.reverbs,projectOpenInstalledResult.clearEpochs,
+            projectOpenInstalledResult.reverbRevisions);
+        arpOwner.adoptCommitted(staged.arps,projectOpenInstalledResult.clearEpochs,
+            projectOpenInstalledResult.arpRevisions);
+        restoredFullPreset=staged.intent;
+        restoredFullPreset.intentSerial=targetIntentSerials[restoredFullPreset.track];
+        ++effectsIntent;
+        arpTiming=readArpTiming();arpTempoSeen=++arpTempoIntent;
+    }
+    for(int i=0;i<nativeParameters.size();++i)
+        nativeParameters[i]->setValueNotifyingHost(staged.parameterNormalized[static_cast<std::size_t>(i)]);
+    updateHostDisplay(juce::AudioProcessorListener::ChangeDetails{}.withParameterInfoChanged(true));
+    return true;
+}
+bool AionProcessor::adoptProjectOpenMessageStateForTest(){
+    if(projectOpenMessageAdopted||!projectOpenStaged)return false;
+    if(!adoptProjectOpenMessageState())return false;
+    projectOpenMessageAdopted=true;
+    return true;
+}
+void AionProcessor::abortProjectOpen(const juce::String& status){
+    const bool cancelled=projectOpenCancelRequested
+        ||status.containsIgnoreCase("cancel");
+    if(projectOpenState==ProjectOpenState::committing)engine.cancelProjectOpen();
+    if(projectOpenJob)projectOpenJob->cancel.store(true,std::memory_order_release);
+    if(projectOpenBankSubmitted){
+        engine.cancelArpBank();
+        projectOpenBankDrain=true;
+        projectOpenBankSubmitted=false;
+    }
+    finishProjectOpen(cancelled?ProjectOpenState::cancelled:ProjectOpenState::failed,status);
+}
+void AionProcessor::serviceProjectOpen(){
+    drainProjectOpenBank();
+    if(projectOpenState==ProjectOpenState::confirming){serviceProjectOpenConfirming();return;}
+    auto& job=projectOpenJob;
+    if(!job){
+        if(projectOpenBankDrain)drainProjectOpenBank();
+        return;
+    }
+    if(projectOpenCancelRequested)job->cancel.store(true,std::memory_order_release);
+    if(projectOpenState==ProjectOpenState::reading){
+        const auto result=job->result.load(std::memory_order_acquire);
+        if(result==0)return;
+        if(result!=1||projectOpenCancelRequested){
+            const auto cancelled=result==3||projectOpenCancelRequested;
+            finishProjectOpen(cancelled?ProjectOpenState::cancelled:ProjectOpenState::failed,
+                cancelled?"Project open cancelled":(job->error.isNotEmpty()?job->error:"Project open failed"));
+            return;
+        }
+        if(engine.generation()!=projectOpenGeneration||engine.sampleRate()!=projectOpenRate){
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open cancelled: audio configuration changed");
+            return;
+        }
+        juce::String pending;
+        if(projectOpenPendingReason(pending,true)){
+            finishProjectOpen(ProjectOpenState::failed,pending);
+            return;
+        }
+        // The archive's rate is an exact admission requirement; this slice never
+        // resamples and never replaces a nonempty session.
+        if(job->sampleRate!=projectOpenRate){
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open refused: project sample rate does not match the engine");
+            return;
+        }
+        {
+            std::lock_guard guard(midiSettingsMutex);
+            for(std::size_t id=0;id<aion::LoopBank::trackCount;++id){
+                const auto& track=latest.tracks[id];
+                const auto& control=projectOpenAdmissionControls[id];
+                if(nameSerials[id]!=projectOpenAdmissionNameSerials[id]
+                    ||track.volume!=control.volume||track.feedback!=control.feedback
+                    ||track.pan!=control.pan||track.playbackRate!=control.playbackRate
+                    ||track.startDelay!=control.startDelay||track.originalBpm!=control.originalBpm
+                    ||track.muted!=control.muted||track.reverse!=control.reverse
+                    ||track.dynamicRecorded!=control.dynamicRecorded){
+                    finishProjectOpen(ProjectOpenState::failed,
+                        "Project open cancelled: session metadata changed during the read");
+                    return;
+                }
+            }
+        }
+        if(projectOpenAdmissionState.getSize()==0){
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open failed: the previous session state could not be pinned");
+            return;
+        }
+        try{
+            juce::MemoryBlock current;
+            getStateInformation(current);
+            if(current!=projectOpenAdmissionState){
+                finishProjectOpen(ProjectOpenState::failed,
+                    "Project open cancelled: session settings changed during the read");
+                return;
+            }
+        }catch(...){
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open failed: the current session state could not be checked");
+            return;
+        }
+        if(!job->openStaged||job->openState.getSize()==0){
+            finishProjectOpen(ProjectOpenState::failed,"Project open failed: the saved state is empty");
+            return;
+        }
+        projectOpenStaged=std::move(job->openStaged);
+        // Normalize and validate every resource the post-commit message adoption
+        // will touch. These checks must pass BEFORE the audio transaction so no
+        // fallible state work remains after PCM/FX become audible.
+        projectOpenStaged->midi.learnTarget=-1;
+        projectOpenStaged->midi.modeOverride=-1;
+        projectOpenStaged->midi.learnGeneration=0;
+        projectOpenStaged->midi.learnChannel=0;
+        if(!aion::MidiController::valid(projectOpenStaged->midi)){
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open failed: saved MIDI configuration is invalid");
+            return;
+        }
+        if(projectOpenStaged->parameterNormalized.size()
+            !=static_cast<std::size_t>(getParameters().size())){
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open failed: the native parameter set changed");
+            return;
+        }
+        if(!projectOpenEffectsSettled()){
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open refused: effect preparation is still active");
+            return;
+        }
+        projectOpenState=ProjectOpenState::preparing;
+        projectOpenStatus="Preparing project effects";
+        projectOpenDeadline=juce::Time::getMillisecondCounterHiRes()+120000.0;
+        projectOpenStageReached.store(0,std::memory_order_release);
+        return;
+    }
+    if(projectOpenState==ProjectOpenState::preparing){
+        if(projectOpenCancelRequested){abortProjectOpen("Project open cancelled");return;}
+        if(!projectOpenBankSubmitted){
+            if(projectOpenStageHold.load(std::memory_order_acquire)==1){
+                projectOpenStageReached.store(1,std::memory_order_release);
+                return;
+            }
+            // Retire transient MIDI/learn ownership only. Committed PCM, names,
+            // mappings, APVTS and effect settings are still untouched.
+            engine.cancelMidi();
+            engine.cancelMidiLearn();
+            if(!submitProjectOpenEffects()){
+                finishProjectOpen(ProjectOpenState::failed,
+                    "Project open failed: project effects could not be prepared");
+                return;
+            }
+            projectOpenDeadline=juce::Time::getMillisecondCounterHiRes()+120000.0;
+            return;
+        }
+        aion::ArpBankResult failed;
+        if(engine.popProjectArpBank(failed)){
+            projectOpenBankSubmitted=false;
+            abortProjectOpen("Project open failed: project effects could not be prepared");
+            return;
+        }
+        if(!engine.projectBankPrepared()){
+            if(juce::Time::getMillisecondCounterHiRes()>projectOpenDeadline)
+                abortProjectOpen("Project open failed: project effects could not be prepared");
+            return;
+        }
+        if(projectOpenStageHold.load(std::memory_order_acquire)==2){
+            projectOpenStageReached.store(2,std::memory_order_release);
+            return;
+        }
+        if(job->injectedFailure.load(std::memory_order_acquire)
+            ==static_cast<int>(ProjectOpenInjectedFailure::prepare)){
+            abortProjectOpen("Project open failed: injected prepare failure");
+            return;
+        }
+        if(engine.generation()!=projectOpenGeneration||engine.sampleRate()!=projectOpenRate){
+            abortProjectOpen("Project open cancelled: audio configuration changed");
+            return;
+        }
+        juce::String pending;
+        if(projectOpenPendingReason(pending,true)){abortProjectOpen(pending);return;}
+        if(job->injectedFailure.load(std::memory_order_acquire)
+            ==static_cast<int>(ProjectOpenInjectedFailure::commit)){
+            abortProjectOpen("Project open failed: injected commit failure");
+            return;
+        }
+        aion::LoopBank::ProjectOpenEffects effects;
+        effects.bankRequest=projectOpenBankRequest;
+        effects.commitAfx=true;
+        if(!aion::afx::validSnapshot(aion::afx::snapshotOf(projectOpenStaged->afx.specs,
+                projectOpenStaged->afx.count,1))){
+            abortProjectOpen("Project open failed: saved AFX state could not be prepared");
+            return;
+        }
+        effects.afx=aion::afx::snapshotOf(projectOpenStaged->afx.specs,projectOpenStaged->afx.count,1);
+        projectOpenInstalledResult={};
+        if(!engine.requestProjectOpen(job->request,job->generation,job->sampleRate,
+                job->cancellation,projectOpenPins,std::move(job->openTracks),&effects,
+                &projectOpenStaged->midi)){
+            abortProjectOpen("Project open failed: the install transaction was refused");
+            return;
+        }
+        projectOpenState=ProjectOpenState::committing;
+        projectOpenStatus="Installing project";
+        return;
+    }
+    if(projectOpenState==ProjectOpenState::committing){
+        aion::LoopBank::ProjectOpenResult installed{};
+        if(!engine.popProjectOpen(installed)){
+            if(projectOpenCancelRequested)engine.cancelProjectOpen();
+            return;
+        }
+        if(installed.status==aion::LoopBank::ProjectOpenStatus::accepted){
+            projectOpenInstalledResult=installed;
+            projectOpenInstalled=true;
+            projectOpenState=ProjectOpenState::adopting;
+            return;
+        }
+        juce::String reason;
+        switch(installed.status){
+            case aion::LoopBank::ProjectOpenStatus::nonempty:reason="Project open refused: the session is not empty";break;
+            case aion::LoopBank::ProjectOpenStatus::busy:reason="Project open refused: capture/finalization is active";break;
+            case aion::LoopBank::ProjectOpenStatus::stale:reason="Project open cancelled: the session changed";break;
+            case aion::LoopBank::ProjectOpenStatus::cancelled:reason="Project open cancelled";break;
+            case aion::LoopBank::ProjectOpenStatus::outOfMemory:reason="Project open failed: out of memory";break;
+            case aion::LoopBank::ProjectOpenStatus::invalid:reason="Project open failed: invalid project audio";break;
+            default:reason="Project open failed: install transaction failed";break;
+        }
+        abortProjectOpen(reason);
+        return;
+    }
+    if(projectOpenState!=ProjectOpenState::adopting)return;
+    if(projectOpenInstalledResult.effectsRequest){
+        aion::ArpBankResult receipt;
+        if(!engine.popProjectArpBank(receipt)){
+            if(juce::Time::getMillisecondCounterHiRes()>projectOpenDeadline){
+                projectOpenStatus="Project open failed: effect receipt was not acknowledged";
+                finishProjectOpen(ProjectOpenState::failed,projectOpenStatus);
+            }
+            return;
+        }
+        projectOpenBankSubmitted=false;
+        if(receipt.requestId!=projectOpenInstalledResult.effectsRequest
+            ||receipt.status!=aion::ArpPreparationStatus::ready){
+            // The audio boundary committed PCM and FX together; a mismatch here
+            // is a programming error, never a reason to fabricate a rollback.
+            jassert(false);
+        }
+        // The one receipt is consumed; later adopting polls must not look for it
+        // again (notably when a deterministic hold pauses before adoption).
+        projectOpenInstalledResult.effectsRequest=0;
+    }
+    if(projectOpenStageHold.load(std::memory_order_acquire)==3){
+        projectOpenStageReached.store(3,std::memory_order_release);
+        return;
+    }
+    if(!projectOpenMessageAdopted){
+        if(!adoptProjectOpenMessageState()){
+            // Every fallible resource was validated before audio admission. This
+            // is a programming-error guard, never a partial opened report.
+            finishProjectOpen(ProjectOpenState::failed,
+                "Project open failed: adopted state could not be applied");
+            return;
+        }
+        projectOpenMessageAdopted=true;
+    }
+    auto& currentJob=projectOpenJob;
+    projectOpenStatus="Project opened: "+juce::String(static_cast<int>(currentJob?currentJob->presentTracks:0))
+        +" of "+juce::String(static_cast<int>(aion::LoopBank::trackCount))+" tracks";
+    // Wait for one audio view carrying the adopted MIDI revision before
+    // publishing the terminal state. This is the small, explicit message
+    // acknowledgement window; it touches no PCM or effect resource.
+    projectOpenState=ProjectOpenState::confirming;
+    projectOpenDeadline=juce::Time::getMillisecondCounterHiRes()+5000.0;
+    return;
+}
+void AionProcessor::serviceProjectOpenConfirming(){
+    for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+    std::uint32_t adoptedRevision=0;
+    {std::lock_guard guard(midiSettingsMutex);adoptedRevision=midiSettings.revision;}
+    const bool confirmed=latest.generation==engine.generation()
+        &&latest.midi.revision>=adoptedRevision;
+    if(confirmed||juce::Time::getMillisecondCounterHiRes()>projectOpenDeadline)
+        finishProjectOpen(ProjectOpenState::opened,projectOpenStatus);
+}
+void AionProcessor::cancelProjectOpen(){
+    if(projectOpenState==ProjectOpenState::choosing){
+        ++projectOpenChooserToken;projectOpenChooser.reset();
+        finishProjectOpen(ProjectOpenState::cancelled,"Project open cancelled");
+        return;
+    }
+    if(!projectOpenAvailable(projectOpenState))return;
+    if(projectOpenState==ProjectOpenState::restoring)return;
+    if(projectOpenState==ProjectOpenState::adopting
+        ||projectOpenState==ProjectOpenState::confirming)return; // The one audio boundary already committed.
+    projectOpenCancelRequested=true;
+    if(projectOpenJob)projectOpenJob->cancel.store(true,std::memory_order_release);
+    if(projectOpenState==ProjectOpenState::committing)engine.cancelProjectOpen();
+    if(projectOpenState==ProjectOpenState::preparing)
+        abortProjectOpen("Project open cancelled");
+    else
+        projectOpenStatus="Cancelling project open";
+}
+void AionProcessor::cancelProjectOpenChooser(){
+    if(projectOpenState!=ProjectOpenState::choosing)return;
+    cancelProjectOpen();
 }
 void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<ProjectInspectJob> job) noexcept {
     const auto cancelled=[&]{return job->cancel.load(std::memory_order_acquire);};
@@ -2105,6 +2819,7 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
             if(!name.isString()||!projectTextValid(name.toString(),4096))
                 throw ProjectInspectError{"Project track "+juce::String(index)+" name is invalid"};
             summary.name=name.toString();
+            if(job->forOpen)job->openNames[static_cast<unsigned>(index)]=summary.name;
             juce::int64 channels=0;
             if(!projectInteger(track->getProperty("sourceChannels"),channels)
                 ||(channels!=1&&channels!=2))
@@ -2130,10 +2845,27 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
                 ||!track->getProperty("dynamicRecorded").isBool())
                 throw ProjectInspectError{"Project track "+juce::String(index)+" flags are invalid"};
             const auto originalBpm=track->getProperty("originalBpm");
+            double bpm=0;
             if(!originalBpm.isVoid()){
-                double bpm=0;
                 if(!projectNumber(originalBpm,bpm)||bpm<=0||bpm>999)
                     throw ProjectInspectError{"Project track "+juce::String(index)+" originalBpm is invalid"};
+            }
+            if(job->forOpen){
+                // Staged controls travel with the same validated manifest strings.
+                // Float narrowing happens once here; the core transaction revalidates
+                // the exact values before adopting any clip.
+                auto& open=job->openTracks[static_cast<unsigned>(index)];
+                open.volume=static_cast<float>(volume);
+                open.pan=static_cast<float>(pan);
+                open.feedback=static_cast<float>(feedback);
+                open.playbackRate=static_cast<float>(playbackRate);
+                open.startDelay=startDelay;
+                open.originalBpm=bpm;
+                open.muted=static_cast<bool>(track->getProperty("muted"));
+                open.reverse=static_cast<bool>(track->getProperty("reverse"));
+                open.dynamicRecorded=static_cast<bool>(track->getProperty("dynamicRecorded"));
+                open.length=static_cast<std::uint32_t>(length);
+                open.sourceChannels=static_cast<std::uint8_t>(channels);
             }
             const auto audio=track->getProperty("audio");
             const auto audioSha=track->getProperty("audioSha256");
@@ -2178,7 +2910,9 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
         if(hexString(sha256Hex(stateBytes))!=stateSha.toString())
             throw ProjectInspectError{"Project state SHA-256 does not match the manifest"};
         juce::String stateError;
-        if(!self->validateProjectStateBlock(stateBytes.data(),static_cast<int>(stateBytes.size()),stateError))
+        if(job->forOpen)job->openStaged=std::make_unique<ProjectOpenStaged>();
+        if(!self->parseProjectStateBlock(stateBytes.data(),static_cast<int>(stateBytes.size()),
+                                         job->forOpen?job->openStaged.get():nullptr,stateError))
             throw ProjectInspectError{stateError};
         job->stateBytes=stateBytes.size();
         job->stateSha256=stateSha.toString();
@@ -2251,6 +2985,18 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
                 }
             }
             summary.pcmSha256=hexString(pcmHash.hex());
+            if(job->forOpen){
+                auto& open=job->openTracks[index];
+                open.present=true;
+                open.length=summary.length;
+                open.sourceChannels=static_cast<std::uint8_t>(summary.channels);
+                open.left=std::move(decoded.left);
+                open.right=std::move(decoded.right);
+            }
+        }
+        if(job->forOpen){
+            job->openState.setSize(stateBytes.size());
+            if(stateBytes.size())std::memcpy(job->openState.getData(),stateBytes.data(),stateBytes.size());
         }
         job->status="Project validated";
         job->result.store(1,std::memory_order_release);
@@ -2280,6 +3026,7 @@ void AionProcessor::timerCallback(){
     serviceLoadNaming();
     serviceProjectSave();
     serviceProjectInspect();
+    serviceProjectOpen();
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
     // This shared service also owns meter generations. Keep it scheduled until
@@ -2328,6 +3075,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
     // publishes its terminal status, so reconfigure/destruction cannot race the
     // job's shared ownership.
     projectInspectCancelRequested.store(true,std::memory_order_release);
+    projectOpenCancelRequested.store(true,std::memory_order_release);
     invalidateDeviceClock();
     (void)processorClockReader(); // Warm platform counter paths after invalidating old observations.
     auto* nextDeviceClockOwner=controlledDeviceClockOwner;
@@ -2694,6 +3442,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceLoadResult();
     serviceProjectSave();
     serviceProjectInspect();
+    serviceProjectOpen();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
@@ -2760,7 +3509,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         midiView->setProperty("recent",recentMidi);
         midiView->setProperty("bindings",bindings);midiView->setProperty("enabled",latest.midi.enabled);midiView->setProperty("revision",static_cast<int>(latest.midi.revision));
         midiView->setProperty("eqTrack",static_cast<int>(latest.midi.eqTrack));
-        midiView->setProperty("mode",latest.midi.mode);midiView->setProperty("modeRevision",static_cast<int>(latest.midi.modeRevision));midiView->setProperty("sustain",latest.midi.sustain);
+        midiView->setProperty("mode",latest.midi.mode);midiView->setProperty("modeRevision",static_cast<int>(latest.midi.modeRevision));midiView->setProperty("sustain",latest.midi.sustain);midiView->setProperty("held",static_cast<int>(latest.midi.held));
         {std::lock_guard guard(midiSettingsMutex);midiView->setProperty("learnTarget",midiSettings.learnTarget);midiView->setProperty("learnChannel",static_cast<int>(midiSettings.learnChannel));}
         midiView->setProperty("messages",static_cast<int>(latest.midi.messages));midiView->setProperty("overflows",static_cast<int>(latest.midi.overflows));midiView->setProperty("rejected",static_cast<int>(latest.midi.rejected));midiView->setProperty("actions",static_cast<int>(latest.midi.actions));
         midiView->setProperty("status",midiStatus);result->setProperty("midi",midiReply);

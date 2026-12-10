@@ -198,6 +198,10 @@ struct ArpBankRequest {
     LoopBank::EffectsBank effects{};
     bool restoreEffects=false; // Internal coordinated Q/C/chain/A restore; default preserves Arp-only callers.
     bool tempoOnly=false; // Immediate existing-graph BPM gesture; no allocation or graph replacement.
+    // D2b31-1: prepared but not audible until the project install boundary. The
+    // sole owner keeps this bank exclusive; project open either commits it in the
+    // same audio callback as the clips or cancels it without live mutation.
+    bool deferCommit=false;
     LoopTrackMask trackMask=allLoopTracks; // D1 transaction target; legacy callers restore all twenty.
 };
 struct ArpBankResult {
@@ -375,9 +379,26 @@ public:
     bool requestProjectOpen(std::uint32_t requestId,
                             const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
                             std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks) noexcept;
-    bool popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept {return loops.popProjectOpen(result);}
+    // Product open pins the admission generation/rate/cancellation fence captured
+    // before the bounded archive read. A reconfigure or clear while the reader or
+    // effect preparation runs therefore rejects the whole install instead of
+    // retargeting a newer session.
+    bool requestProjectOpen(std::uint32_t requestId,std::uint32_t generation,double sampleRate,
+                            std::uint64_t cancellation,
+                            const std::array<LoopBank::ProjectOpenPin,LoopBank::trackCount>& pins,
+                            std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks,
+                            const LoopBank::ProjectOpenEffects* effects=nullptr,
+                            const MidiSettings* midi=nullptr) noexcept;
+    bool popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept;
     void requestProjectOpenCancellation() noexcept {loops.requestProjectOpenCancellation();}
+    // Cancellation must not withdraw the staged MIDI payload from an audio
+    // commit that has already passed its cancellation check. The terminal
+    // receipt (or stopped prepare) releases the reservation.
     void cancelProjectOpen() noexcept {loops.cancelProjectOpen();}
+    // D2b31-1 audio-published readiness of the one deferred project effects/Arp
+    // bank. Message code only uses this to sequence the install; the audio owner
+    // revalidates the exact bank identity at the commit boundary.
+    bool projectBankPrepared() const noexcept {return projectBankPreparedFlag.load(std::memory_order_acquire);}
     bool projectOpenIdle() const noexcept {return loops.projectOpenIdle();}
     bool projectOpenReadyForTest() const noexcept {return loops.projectOpenReadyForTest();}
     unsigned projectOpenOutstandingForTest() const noexcept {return loops.projectOpenOutstandingForTest();}
@@ -427,6 +448,9 @@ public:
     // Sole message owner supplies a published snapshot, never reads LoopBank.
     bool enqueueLoopFxTransaction(unsigned track,const LoopFxSettings&,std::uint32_t request,const EngineView& observed) noexcept;
     bool popArpBank(ArpBankResult&) noexcept;
+    // D2b31-2: the deferred project bank has its own bounded result channel so
+    // unrelated owner services cannot consume its ordinal receipt.
+    bool popProjectArpBank(ArpBankResult&) noexcept;
     void cancelArpBank(unsigned track=LoopBank::trackCount) noexcept;
     PreparedArpInspection inspectPreparedArpAudioThread(unsigned track) noexcept;
     bool popExport(WavExport& output) noexcept;
@@ -508,6 +532,11 @@ private:
     std::uint64_t activeCallbackSerial=0; // Current processing scope, zero outside process.
     DeviceOutputLatency outputLatency{}; // Validated and replaced at prepare only.
     std::unique_ptr<MidiController> midi=std::make_unique<MidiController>();
+    // D2b31-2: fixed project MIDI intent held from admission until the one audio
+    // install callback. The callback only runs on acceptance and then clears it.
+    MidiSettings projectOpenMidi{};
+    std::atomic<bool> projectOpenMidiPending{false};
+    static void commitProjectOpenMidi(void*,std::uint32_t&,std::uint32_t&) noexcept;
     std::atomic<std::uint32_t> midiCancellation{0};
     std::uint32_t seenMidiCancellation=0;
     std::atomic<std::uint32_t> midiLearnCancellation{0};
@@ -634,12 +663,14 @@ private:
     };
     PendingArpBank pendingArpBank{}; // audio only
     bool outstandingArpBank=false; // sole message owner, retained across prepare
+    std::atomic<bool> projectBankPreparedFlag{false}; // Audio-published deferred project bank readiness.
     static_assert(std::atomic<bool>::is_always_lock_free);
     std::atomic<bool> coordinatedDelayBank{false}; // Includes unread coordinated receipts; cancellation also runs on audio.
     std::atomic<bool> coordinatedReverbBank{false}; // Same lifetime rule for the opt-in joint B stage.
     std::atomic<std::uint64_t> arpBankCancellation{0};
     std::unique_ptr<SpscQueue<ArpBankRequest,2>> arpBankRequests=std::make_unique<SpscQueue<ArpBankRequest,2>>();
     std::unique_ptr<SpscQueue<ArpBankResult,2>> arpBankResults=std::make_unique<SpscQueue<ArpBankResult,2>>();
+    std::unique_ptr<SpscQueue<ArpBankResult,2>> projectArpBankResults=std::make_unique<SpscQueue<ArpBankResult,2>>();
     void finishArpBank(ArpPreparationStatus) noexcept;
     void cancelStaleArpBank() noexcept;
     void serviceArpBank() noexcept;
