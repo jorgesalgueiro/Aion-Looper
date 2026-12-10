@@ -45,6 +45,35 @@ public:
     // helper functions can operate on the bounded worker-owned snapshot without
     // adding another translation unit (CMake is owner-protected).
     enum class ProjectSaveState : std::uint8_t {idle,choosing,capturing,writing,saved,cancelled,failed};
+    // D2b29 persistence S2a: read-only, non-mutating archive inspection. It never
+    // applies PCM/state to the live session; only a bounded validation summary is
+    // published. GUI LOAD remains disabled until the open transaction exists.
+    enum class ProjectInspectState : std::uint8_t {idle,reading,validated,failed,cancelled};
+    struct ProjectInspectTrackSummary {
+        unsigned id=0;
+        bool present=false;
+        std::uint32_t length=0;
+        unsigned channels=0;
+        double sampleRate=0;
+        juce::String name,pcmSha256;
+    };
+    struct ProjectInspectJob {
+        juce::File target;
+        std::uint32_t request=0;
+        std::uint64_t archiveBytes=0,stateBytes=0,audioBytes=0;
+        std::atomic<bool> cancel{false};
+        std::atomic<bool> holdForTest{false},holdReached{false};
+        std::atomic<int> injectedFailure{0};
+        std::atomic<int> result{0}; // 0 pending, 1 validated, 2 failed, 3 cancelled.
+        juce::String error,status;
+        juce::String projectName,appVersion,createdUtc,stateSha256;
+        int formatVersion=0;
+        double sampleRate=0;
+        std::int64_t snapshotFrame=0;
+        std::uint32_t trackCount=0,presentTracks=0;
+        std::array<ProjectInspectTrackSummary,aion::LoopBank::trackCount> tracks{};
+        juce::var summary; // Message-owned publication after result==1.
+    };
     struct ProjectSaveJob {
         juce::File target;
         bool overwriteAuthorized=false;
@@ -92,6 +121,24 @@ public:
     // shared by the GUI and CLI; the editor close only cancels an unchosen dialog.
     void cancelProjectSave();
     void cancelProjectSaveChooser();
+    // Shared GUI/CLI project inspect. The bounded archive reader owns no audio
+    // state and produces only a validation summary; project open is not available.
+    void cancelProjectInspect();
+    enum class ProjectInspectInjectedFailure : int {none=0,outOfMemory=1};
+    void injectProjectInspectFailureForTest(ProjectInspectInjectedFailure failure) noexcept {
+        projectInspectFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
+    }
+    void holdProjectInspectForTest(bool hold) noexcept {
+        projectInspectHoldForTest.store(hold,std::memory_order_release);
+        if(!hold)projectInspectHoldReached.store(false,std::memory_order_release);
+        if(projectInspectJob){
+            projectInspectJob->holdForTest.store(hold,std::memory_order_release);
+            if(!hold)projectInspectJob->holdReached.store(false,std::memory_order_release);
+        }
+    }
+    bool projectInspectHeldForTest() const noexcept {
+        return projectInspectJob&&projectInspectJob->holdReached.load(std::memory_order_acquire);
+    }
     void setProjectSaveDestinationForTest(std::function<void(const juce::String&,bool,std::function<void(juce::File)>)> destination) {
         projectSaveDestination=std::move(destination);
     }
@@ -268,6 +315,26 @@ private:
     std::atomic<bool> projectSaveHoldForTest{false},projectSaveHoldReached{false};
     std::atomic<bool> projectSaveCommitHold{false},projectSavePublicationHold{false};
     std::atomic<bool> projectSaveValidationPause{false},projectSaveValidationReached{false};
+    // D2b29 read-only inspect state. The reader runs on one owned background
+    // thread; the message thread only admits/cancels and publishes its terminal
+    // summary. No file bytes, strings or validation ever reach the audio callback.
+    static const char* projectInspectStateName(ProjectInspectState) noexcept;
+    static bool projectInspectAvailable(ProjectInspectState) noexcept;
+    std::shared_ptr<ProjectInspectJob> projectInspectJob;
+    juce::ThreadPool projectReader{1};
+    ProjectInspectState projectInspectState=ProjectInspectState::idle;
+    juce::String projectInspectStatus,projectInspectPath;
+    juce::var projectInspectSummary;
+    std::uint32_t projectInspectRequest=0;
+    std::atomic<bool> projectInspectCancelRequested{false};
+    std::atomic<int> projectInspectFailureInjection{0};
+    std::atomic<bool> projectInspectHoldForTest{false},projectInspectHoldReached{false};
+    void publishProjectStatus(juce::DynamicObject&);
+    bool admitProjectInspect(const juce::File&,juce::DynamicObject&);
+    void serviceProjectInspect();
+    void finishProjectInspect(ProjectInspectState,const juce::String&);
+    bool validateProjectStateBlock(const void*,int,juce::String&);
+    static void runProjectInspectWorker(AionProcessor*,std::shared_ptr<ProjectInspectJob>) noexcept;
     bool projectRequest(const juce::var&,juce::DynamicObject&);
     bool admitProjectSave(const juce::File&,bool overwriteAuthorized,const juce::String& projectName,juce::DynamicObject&);
     unsigned beginProjectSaveChooser(const juce::String& suggestedName);

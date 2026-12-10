@@ -7,6 +7,7 @@
 #include "plugin/Processor.h"
 #include "plugin/LocalCommandServer.h"
 #include <juce_gui_extra/juce_gui_extra.h>
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -15,6 +16,8 @@
 #include <iostream>
 #include <thread>
 #include <vector>
+#else
+#include <algorithm>
 #endif
 #ifndef AION_CLI_PYTHON
 #define AION_CLI_PYTHON "python"
@@ -43,6 +46,123 @@ std::uint32_t read32(const std::vector<std::uint8_t>& bytes,std::size_t offset){
 }
 std::uint16_t read16(const std::vector<std::uint8_t>& bytes,std::size_t offset){
     return static_cast<std::uint16_t>(bytes[offset]|(bytes[offset+1]<<8));
+}
+// Independent test SHA-256 for rewritten fixture manifests. It deliberately does
+// not call the product helper, so the inspect reader and this fixture builder
+// still agree only through the written bytes.
+struct ProjectTestSha256 {
+    std::uint32_t state[8]{};std::uint64_t bitLength=0;std::uint8_t buffer[64]{};std::size_t used=0;
+    ProjectTestSha256(){reset();}
+    void reset(){
+        static constexpr std::uint32_t initial[8]{0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+            0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
+        for(unsigned i=0;i<8;++i)state[i]=initial[i];bitLength=0;used=0;
+    }
+    static std::uint32_t rotr(std::uint32_t value,unsigned bits){return (value>>bits)|(value<<(32-bits));}
+    void transform(const std::uint8_t* block){
+        static constexpr std::uint32_t k[64]{
+            0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+            0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+            0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+            0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+            0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+            0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+            0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+            0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+        std::uint32_t w[64]{};
+        for(unsigned i=0;i<16;++i)w[i]=(static_cast<std::uint32_t>(block[i*4])<<24)
+            |(static_cast<std::uint32_t>(block[i*4+1])<<16)|(static_cast<std::uint32_t>(block[i*4+2])<<8)
+            |block[i*4+3];
+        for(unsigned i=16;i<64;++i){
+            const auto s0=rotr(w[i-15],7)^rotr(w[i-15],18)^(w[i-15]>>3);
+            const auto s1=rotr(w[i-2],17)^rotr(w[i-2],19)^(w[i-2]>>10);
+            w[i]=w[i-16]+s0+w[i-7]+s1;
+        }
+        auto a=state[0],b=state[1],c=state[2],d=state[3],e=state[4],f=state[5],g=state[6],h=state[7];
+        for(unsigned i=0;i<64;++i){
+            const auto s1=rotr(e,6)^rotr(e,11)^rotr(e,25);
+            const auto choose=(e&f)^(~e&g);
+            const auto t1=h+s1+choose+k[i]+w[i];
+            const auto s0=rotr(a,2)^rotr(a,13)^rotr(a,22);
+            const auto majority=(a&b)^(a&c)^(b&c);
+            const auto t2=s0+majority;
+            h=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+t2;
+        }
+        const std::uint32_t sums[8]{a,b,c,d,e,f,g,h};
+        for(unsigned i=0;i<8;++i)state[i]+=sums[i];
+    }
+    void update(const void* data,std::size_t size){
+        const auto* bytes=static_cast<const std::uint8_t*>(data);bitLength+=static_cast<std::uint64_t>(size)*8u;
+        while(size){
+            const auto take=std::min(size,sizeof(buffer)-used);
+            std::memcpy(buffer+used,bytes,take);bytes+=take;size-=take;used+=take;
+            if(used==sizeof(buffer)){transform(buffer);used=0;}
+        }
+    }
+    std::string hex(){
+        const auto totalBits=bitLength;const std::uint8_t pad=0x80;update(&pad,1);
+        const std::uint8_t zero=0;while(used!=56)update(&zero,1);
+        std::uint8_t length[8]{};for(unsigned i=0;i<8;++i)length[7-i]=static_cast<std::uint8_t>(totalBits>>(i*8));
+        std::memcpy(buffer+used,length,8);transform(buffer);used=0;
+        static constexpr char digits[]="0123456789abcdef";std::string text;text.resize(64);
+        for(unsigned i=0;i<8;++i)for(unsigned b=0;b<4;++b){
+            const auto value=static_cast<std::uint8_t>(state[i]>>(24-b*8));
+            text[(i*4+b)*2]=digits[value>>4];text[(i*4+b)*2+1]=digits[value&15];
+        }
+        return text;
+    }
+};
+std::string projectTestSha256(std::span<const std::uint8_t> bytes){
+    ProjectTestSha256 hash;hash.update(bytes.data(),bytes.size());return hash.hex();
+}
+std::string projectTestPcmSha256(std::span<const float> left,std::span<const float> right){
+    ProjectTestSha256 hash;std::uint8_t bits[4]{};
+    for(std::size_t frame=0;frame<left.size();++frame){
+        const auto append=[&](float sample){
+            const auto raw=std::bit_cast<std::uint32_t>(sample);
+            bits[0]=static_cast<std::uint8_t>(raw);bits[1]=static_cast<std::uint8_t>(raw>>8);
+            bits[2]=static_cast<std::uint8_t>(raw>>16);bits[3]=static_cast<std::uint8_t>(raw>>24);
+            hash.update(bits,sizeof bits);
+        };
+        append(left[frame]);
+        if(!right.empty())append(right[frame]);
+    }
+    return hash.hex();
+}
+struct ProjectFixtureEntry {
+    juce::String path;
+    std::vector<std::uint8_t> bytes;
+};
+std::vector<ProjectFixtureEntry> projectFixtureEntries(const juce::File& file){
+    juce::ZipFile archive(file);std::vector<ProjectFixtureEntry> entries;
+    for(int index=0;index<archive.getNumEntries();++index){
+        const auto* item=archive.getEntry(index);loadCheck(item!=nullptr,"fixture ZIP entry");
+        std::unique_ptr<juce::InputStream> stream(archive.createStreamForEntry(*item));
+        loadCheck(stream!=nullptr,"fixture ZIP stream");
+        ProjectFixtureEntry entry;entry.path=item->filename;
+        entry.bytes.resize(static_cast<std::size_t>(item->uncompressedSize));
+        loadCheck(stream->read(entry.bytes.data(),static_cast<int>(entry.bytes.size()))
+            ==static_cast<int>(entry.bytes.size()),"fixture ZIP read");
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+void writeProjectFixture(const juce::File& file,const std::vector<ProjectFixtureEntry>& entries){
+    juce::ZipFile::Builder builder;
+    for(const auto& entry:entries)
+        builder.addEntry(std::make_unique<juce::MemoryInputStream>(entry.bytes.data(),entry.bytes.size(),false),
+                         0,entry.path,juce::Time::getCurrentTime());
+    juce::TemporaryFile temporary(file);
+    {
+        juce::FileOutputStream stream(temporary.getFile());
+        loadCheck(stream.openedOk()&&builder.writeToStream(stream,nullptr),"fixture ZIP write");
+        stream.flush();
+    }
+    loadCheck(temporary.overwriteTargetFileWithTemporary(),"fixture ZIP publish");
+}
+ProjectFixtureEntry& projectFixtureEntry(std::vector<ProjectFixtureEntry>& entries,const juce::String& path){
+    for(auto& entry:entries)if(entry.path==path)return entry;
+    loadCheck(false,("fixture entry present: "+path).toRawUTF8());return entries[0];
 }
 void inspectArchiveWithExternalPython(const juce::File& archive){
     auto script=juce::File(juce::String(__FILE__)).getSiblingFile("ProjectSaveCliTests.py");
@@ -201,22 +321,532 @@ int projectSaveProcessorTests(int block){
         const auto cliTarget=root.getChildFile("cli-save.aionp");
         aion::LocalCommandServer server([&](const juce::var& value){return p->request({value});},cliRoot);
         loadCheck(server.ready(),"project CLI server");
-        juce::ChildProcess child;
-        loadCheck(child.start(juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+        juce::ChildProcess saveChild,inspectChild,missingChild;
+        struct CliOutcome {int exitCode=0;juce::String output;bool timedOut=false;};
+        CliOutcome saveResult,inspectResult,missingResult;
+        const auto startCli=[&](juce::ChildProcess& process,const juce::StringArray& arguments){
+            return process.start(arguments,juce::ChildProcess::wantStdOut|juce::ChildProcess::wantStdErr);
+        };
+        loadCheck(startCli(saveChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
             "--root",cliRoot.getFullPathName(),"--instance",server.id(),
             "project","save","--path",cliTarget.getFullPathName(),"--name","CLI Project"}),
             "external project save CLI starts");
-        const auto deadline=juce::Time::getMillisecondCounterHiRes()+30000;
+        const auto deadline=juce::Time::getMillisecondCounterHiRes()+60000;
+        bool saveSeen=false,inspectSeen=false,missingSeen=false;
+        int stage=0;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
-        timer.tick=[&]{pump();if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>deadline)
-            juce::MessageManager::getInstance()->stopDispatchLoop();};
+        timer.tick=[&]{
+            pump();
+            const auto expired=juce::Time::getMillisecondCounterHiRes()>deadline;
+            if(stage==0){
+                const bool running=saveChild.isRunning();
+                if(running)saveSeen=true;
+                if((saveSeen&&!running)||expired){
+                    saveResult.timedOut=running;
+                    if(running)saveChild.kill();
+                    saveResult.output=saveChild.readAllProcessOutput();
+                    saveResult.exitCode=static_cast<int>(saveChild.getExitCode());
+                    if(saveResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(inspectChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",cliRoot.getFullPathName(),"--instance",server.id(),
+                        "project","inspect","--path",target.getFullPathName()}),
+                        "external project inspect CLI starts");
+                    stage=1;
+                }
+            }else if(stage==1){
+                const bool running=inspectChild.isRunning();
+                if(running)inspectSeen=true;
+                if((inspectSeen&&!running)||expired){
+                    inspectResult.timedOut=running;
+                    if(running)inspectChild.kill();
+                    inspectResult.output=inspectChild.readAllProcessOutput();
+                    inspectResult.exitCode=static_cast<int>(inspectChild.getExitCode());
+                    if(inspectResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(missingChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",cliRoot.getFullPathName(),"--instance",server.id(),
+                        "project","inspect","--path",root.getChildFile("missing.aionp").getFullPathName()}),
+                        "external project inspect error CLI starts");
+                    stage=2;
+                }
+            }else{
+                const bool running=missingChild.isRunning();
+                if(running)missingSeen=true;
+                if((missingSeen&&!running)||expired){
+                    missingResult.timedOut=running;
+                    if(running)missingChild.kill();
+                    missingResult.output=missingChild.readAllProcessOutput();
+                    missingResult.exitCode=static_cast<int>(missingChild.getExitCode());
+                    juce::MessageManager::getInstance()->stopDispatchLoop();
+                }
+            }
+        };
         timer.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();timer.stopTimer();
-        if(child.isRunning())child.kill();
-        const auto output=child.readAllProcessOutput();
-        if(child.getExitCode()!=0)std::cerr<<output.toRawUTF8()<<'\n';
-        loadCheck(child.getExitCode()==0,"external project save CLI acceptance");
+        loadCheck(!saveResult.timedOut,"external project save CLI completed");
+        if(saveResult.exitCode!=0)std::cerr<<saveResult.output.toRawUTF8()<<'\n';
+        loadCheck(saveResult.exitCode==0,"external project save CLI acceptance");
         loadCheck(cliTarget.existsAsFile(),"external CLI created the archive");
         inspectArchiveWithExternalPython(cliTarget);
+        loadCheck(!inspectResult.timedOut,"external project inspect CLI completed");
+        if(inspectResult.exitCode!=0)std::cerr<<inspectResult.output.toRawUTF8()<<'\n';
+        loadCheck(inspectResult.exitCode==0,"external project inspect CLI acceptance");
+        const auto inspectJson=juce::JSON::parse(inspectResult.output);
+        loadCheck(static_cast<bool>(inspectJson["validated"])
+            &&static_cast<int>(inspectJson["project"]["presentTracks"])==2,
+            "external CLI inspect summary identity");
+        loadCheck(!missingResult.timedOut,"external project inspect error CLI completed");
+        loadCheck(missingResult.exitCode==1,"external CLI inspect error exit identity");
+        const auto missingJson=juce::JSON::parse(missingResult.output);
+        loadCheck(!static_cast<bool>(missingJson["ok"])
+            &&missingJson["error"].toString().contains("does not exist"),
+            "external CLI inspect error identity");
+    }
+
+    // D2b29 S2a read-only inspect: validate the accepted S1 archive, prove the
+    // live session is untouched on success/every failure, then exercise bounded
+    // malformed fixtures, cancellation and out-of-memory recovery.
+    {
+        auto inspectArchive=[&](const juce::File& archive){
+            return send(object({{"operation","project"},{"action","inspect"},
+                {"path",archive.getFullPathName()}}));
+        };
+        auto waitInspect=[&](const juce::var& reply,const char* why){
+            const auto wanted=static_cast<int>(reply["requestId"]);
+            return waitFor([&](const juce::var& value){
+                return static_cast<int>(value["projectInspectRequest"])==wanted
+                    &&!static_cast<bool>(value["projectInspectBusy"]);
+            },why);
+        };
+        auto inspectRejected=[&](const juce::File& archive,const char* why,const char* expected){
+            auto reply=inspectArchive(archive);
+            loadCheck(reply["ok"]&&reply["queued"],why);
+            auto state=waitInspect(reply,why);
+            loadCheck(state["projectInspectState"].toString()=="failed",
+                (juce::String("inspect rejects: ")+why).toRawUTF8());
+            loadCheck(!state["projectInspectSummary"].isObject(),"failed inspect publishes no summary");
+            const auto status=state["projectInspectStatus"].toString();
+            loadCheck(status.containsIgnoreCase(expected),
+                (juce::String("inspect error identity for ")+why+": "+status).toRawUTF8());
+            return state;
+        };
+        const auto liveBefore=pump();
+        auto reply=inspectArchive(target);
+        loadCheck(reply["ok"]&&reply["queued"],"project inspect admitted");
+        auto inspected=waitInspect(reply,"project inspect validates the S1 archive");
+        loadCheck(inspected["projectInspectState"].toString()=="validated",
+            (juce::String("inspect state: ")+inspected["projectInspectStatus"].toString()).toRawUTF8());
+        const auto summary=inspected["projectInspectSummary"];
+        loadCheck(summary.isObject(),"inspect publishes a summary object");
+        loadCheck(summary["format"].toString()=="aion-project","inspect format");
+        loadCheck(static_cast<int>(summary["formatVersion"])==1,"inspect format version");
+        loadCheck(summary["projectName"].toString()==projectName,"inspect Unicode project name");
+        loadCheck(std::abs(static_cast<double>(summary["sampleRate"])-48000.0)<1e-9,"inspect sample rate");
+        loadCheck(static_cast<int>(summary["trackCount"])==20,"inspect track count");
+        loadCheck(static_cast<int>(summary["presentTracks"])==2,"inspect present track count");
+        loadCheck(summary["stateSha256"].toString().length()==64,"inspect state hash identity");
+        loadCheck(static_cast<int>(summary["tracks"][0]["length"])==static_cast<int>(monoSamples.size()),
+            "inspect mono length");
+        loadCheck(static_cast<int>(summary["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
+            "inspect stereo length");
+        loadCheck(static_cast<int>(summary["tracks"][0]["sourceChannels"])==1,"inspect mono channels");
+        loadCheck(static_cast<int>(summary["tracks"][1]["sourceChannels"])==2,"inspect stereo channels");
+        loadCheck(summary["tracks"][0]["name"].toString()==monoName,"inspect mono Unicode name");
+        loadCheck(summary["tracks"][1]["name"].toString()==stereoName,"inspect stereo Unicode name");
+        std::vector<float> monoPcm;
+        for(const auto sample:monoSamples)monoPcm.push_back(static_cast<float>(sample/32768.0f));
+        std::vector<float> stereoLeft,stereoRight;
+        for(std::size_t i=0;i<stereoSamples.size();i+=2){
+            stereoLeft.push_back(static_cast<float>(stereoSamples[i]/32768.0f));
+            stereoRight.push_back(static_cast<float>(stereoSamples[i+1]/32768.0f));
+        }
+        loadCheck(summary["tracks"][0]["pcmSha256"].toString()
+            ==juce::String(projectTestPcmSha256(monoPcm,{})),"inspect mono PCM bits are exact");
+        loadCheck(summary["tracks"][1]["pcmSha256"].toString()
+            ==juce::String(projectTestPcmSha256(stereoLeft,stereoRight)),"inspect stereo PCM bits are exact");
+        auto liveAfterInspect=pump();
+        loadCheck(static_cast<int>(liveAfterInspect["generation"])==static_cast<int>(liveBefore["generation"]),
+            "inspect leaves audio generation untouched");
+        loadCheck(static_cast<int>(liveAfterInspect["tracks"][0]["waveformId"])
+            ==static_cast<int>(liveBefore["tracks"][0]["waveformId"]),"inspect leaves mono clip identity untouched");
+        loadCheck(static_cast<int>(liveAfterInspect["tracks"][1]["waveformId"])
+            ==static_cast<int>(liveBefore["tracks"][1]["waveformId"]),"inspect leaves stereo clip identity untouched");
+        loadCheck(liveAfterInspect["tracks"][0]["name"].toString()==monoName,"inspect leaves names untouched");
+        loadCheck(std::abs(static_cast<double>(liveAfterInspect["masterGain"])
+            -static_cast<double>(liveBefore["masterGain"]))<1e-9,"inspect leaves global settings untouched");
+        loadCheck(static_cast<int>(liveAfterInspect["midi"]["eqTrack"])
+            ==static_cast<int>(liveBefore["midi"]["eqTrack"]),"inspect leaves MIDI mappings untouched");
+        loadCheck(static_cast<int>(liveAfterInspect["afxCount"])==static_cast<int>(liveBefore["afxCount"]),
+            "inspect leaves AFX registry untouched");
+
+        const auto baseEntries=projectFixtureEntries(target);
+        auto manifestOf=[&](std::vector<ProjectFixtureEntry>& entries){
+            auto& entry=projectFixtureEntry(entries,"manifest.json");
+            return juce::JSON::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(entry.bytes.data()),
+                static_cast<int>(entry.bytes.size())));
+        };
+        auto setManifest=[&](std::vector<ProjectFixtureEntry>& entries,const juce::var& manifest){
+            const auto text=juce::JSON::toString(manifest,false);
+            const auto size=static_cast<std::size_t>(text.getNumBytesAsUTF8());
+            const auto* raw=reinterpret_cast<const std::uint8_t*>(text.toRawUTF8());
+            projectFixtureEntry(entries,"manifest.json").bytes.assign(raw,raw+size);
+        };
+        auto setTrack=[&](juce::var& manifest,int index,const char* property,juce::var value){
+            auto tracks=manifest["tracks"];auto* list=tracks.getArray();
+            (*list).getReference(index).getDynamicObject()->setProperty(property,value);
+            manifest.getDynamicObject()->setProperty("tracks",tracks);
+        };
+        auto setAudioHash=[&](juce::var& manifest,int index,const std::vector<std::uint8_t>& bytes){
+            setTrack(manifest,index,"audioSha256",
+                juce::String(projectTestSha256(bytes)));
+        };
+        auto writeVariant=[&](const char* name,std::vector<ProjectFixtureEntry> entries){
+            auto file=root.getChildFile(name);writeProjectFixture(file,entries);return file;
+        };
+        // Rewrite the state entry from the accepted S1 archive, then rebuild the
+        // independent manifest hash so each malformed fixture is accepted by the
+        // archive checks and rejected by the state validator itself.
+        auto rewriteState=[&](std::vector<ProjectFixtureEntry>& entries,const auto& mutate){
+            auto& stateEntry=projectFixtureEntry(entries,"state.bin");
+            auto xml=p->getXmlFromBinary(stateEntry.bytes.data(),
+                static_cast<int>(stateEntry.bytes.size()));
+            loadCheck(xml!=nullptr,"fixture state XML");
+            auto tree=juce::ValueTree::fromXml(*xml);
+            loadCheck(tree.isValid(),"fixture state tree");
+            mutate(tree);
+            juce::MemoryBlock changedState;
+            auto changedXml=tree.createXml();
+            loadCheck(changedXml!=nullptr,"fixture state XML rewrite");
+            p->copyXmlToBinary(*changedXml,changedState);
+            const auto* begin=static_cast<const std::uint8_t*>(changedState.getData());
+            stateEntry.bytes.assign(begin,begin+changedState.getSize());
+        };
+        auto rejectStateVariant=[&](const char* name,const auto& mutate,
+                                    const char* why,const char* expected){
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            rewriteState(entries,mutate);
+            auto& changed=projectFixtureEntry(entries,"state.bin");
+            manifest.getDynamicObject()->setProperty("stateSha256",
+                juce::String(projectTestSha256(changed.bytes)));
+            setManifest(entries,manifest);
+            inspectRejected(writeVariant(name,entries),why,expected);
+        };
+        auto acceptStateVariant=[&](const char* name,const auto& mutate){
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            rewriteState(entries,mutate);
+            auto& changed=projectFixtureEntry(entries,"state.bin");
+            manifest.getDynamicObject()->setProperty("stateSha256",
+                juce::String(projectTestSha256(changed.bytes)));
+            setManifest(entries,manifest);
+            auto file=writeVariant(name,entries);
+            auto accepted=inspectArchive(file);
+            loadCheck(accepted["ok"]&&accepted["queued"],
+                (juce::String(name)+" inspect admitted").toRawUTF8());
+            auto acceptedState=waitInspect(accepted,(juce::String(name)+" validates").toRawUTF8());
+            loadCheck(acceptedState["projectInspectState"].toString()=="validated",
+                ((juce::String(name)+": ")+acceptedState["projectInspectStatus"].toString()).toRawUTF8());
+        };
+        auto setStateValue=[&](juce::ValueTree& tree,const char* id,const char* value){
+            auto parameter=tree.getChildWithProperty("id",id);
+            loadCheck(parameter.isValid(),(juce::String("fixture parameter ")+id).toRawUTF8());
+            parameter.setProperty("value",value,nullptr);
+        };
+        // Declared-size mismatch: the WAV still has five mono frames.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            setTrack(manifest,0,"length",6);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-size.aionp",entries),"size mismatch","length/channel/rate");
+        }
+        // Channel identity mismatch between manifest and canonical WAV header.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            setTrack(manifest,0,"sourceChannels",2);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-channels.aionp",entries),"channel mismatch","length/channel/rate");
+        }
+        // Project rate mismatch: the reader retains the declared rate and must
+        // reject instead of resampling.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            manifest.getDynamicObject()->setProperty("sampleRate",44100);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-rate.aionp",entries),"rate mismatch","sample_rate_mismatch");
+        }
+        // State hash mismatch.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            manifest.getDynamicObject()->setProperty("stateSha256",juce::String::repeatedString("0",64));
+            setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-state-hash.aionp",entries),"state hash","SHA-256");
+        }
+        // Schema/version/order/unknown-field identity.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            manifest.getDynamicObject()->setProperty("formatVersion",2);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-version.aionp",entries),"future format version","format version");
+        }
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            manifest.getDynamicObject()->setProperty("futureField",1);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-schema.aionp",entries),"unsupported manifest field","unsupported field");
+        }
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            setTrack(manifest,0,"id",1);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-order.aionp",entries),"track order","ID/order");
+        }
+        // A valid XML/tree/hash cannot make an out-of-range native parameter
+        // acceptable. NormalisableRange conversion clamps and is not validation.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            auto& stateEntry=projectFixtureEntry(entries,"state.bin");
+            auto xml=p->getXmlFromBinary(stateEntry.bytes.data(),static_cast<int>(stateEntry.bytes.size()));
+            loadCheck(xml!=nullptr,"parameter rejection fixture XML");
+            auto tree=juce::ValueTree::fromXml(*xml);
+            auto parameter=tree.getChildWithProperty("id","masterGain");
+            loadCheck(parameter.isValid(),"parameter rejection fixture gain");
+            parameter.setProperty("value","999",nullptr);
+            juce::MemoryBlock changedState;
+            auto changedXml=tree.createXml();
+            p->copyXmlToBinary(*changedXml,changedState);
+            const auto* begin=static_cast<const std::uint8_t*>(changedState.getData());
+            stateEntry.bytes.assign(begin,begin+changedState.getSize());
+            manifest.getDynamicObject()->setProperty("stateSha256",juce::String(projectTestSha256(stateEntry.bytes)));
+            setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-parameter-range.aionp",entries),"out-of-range parameter","parameter");
+        }
+        // Strict denormalized/string/type fixtures. Each carries a recomputed
+        // state hash so only the validator can reject it.
+        rejectStateVariant("bad-parameter-low.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"masterGain","-0.0001");
+        },"low finite parameter","range");
+        rejectStateVariant("bad-parameter-high.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"masterGain","2.0001");
+        },"high finite parameter","range");
+        rejectStateVariant("bad-parameter-huge.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"masterGain","1.0e300");
+        },"huge finite parameter","range");
+        rejectStateVariant("bad-parameter-empty.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"masterGain","");
+        },"empty parameter string","nonnumeric");
+        rejectStateVariant("bad-parameter-junk.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"masterGain","1.0x");
+        },"trailing junk parameter string","nonnumeric");
+        rejectStateVariant("bad-parameter-bool-fraction.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"inputMonitor","0.5");
+        },"fractional boolean parameter","discrete");
+        rejectStateVariant("bad-parameter-enum-fraction.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"syncMode","1.5");
+        },"fractional choice parameter","discrete");
+        rejectStateVariant("bad-parameter-properties.aionp",[&](juce::ValueTree& tree){
+            auto parameter=tree.getChildWithProperty("id","masterGain");
+            loadCheck(parameter.isValid(),"extra-property fixture gain");
+            parameter.setProperty("future",1,nullptr);
+        },"extra parameter property","properties");
+        rejectStateVariant("missing-parameter.aionp",[&](juce::ValueTree& tree){
+            tree.removeChild(tree.getChildWithProperty("id","masterGain"),nullptr);
+        },"missing required parameter","parameter");
+        rejectStateVariant("duplicate-parameter.aionp",[&](juce::ValueTree& tree){
+            tree.appendChild(tree.getChildWithProperty("id","masterGain").createCopy(),nullptr);
+        },"duplicate parameter","duplicate");
+        rejectStateVariant("missing-bank.aionp",[&](juce::ValueTree& tree){
+            tree.removeChild(tree.getChildWithName("LoopReverbs"),nullptr);
+        },"missing required bank","LoopReverbs");
+        rejectStateVariant("duplicate-bank.aionp",[&](juce::ValueTree& tree){
+            tree.appendChild(tree.getChildWithName("LoopDelays").createCopy(),nullptr);
+        },"duplicate required bank","Delay");
+        // Range endpoints and the writer's integral discrete serialization stay
+        // legal; strictness must not reject a valid native save.
+        acceptStateVariant("legal-endpoints.aionp",[&](juce::ValueTree& tree){
+            setStateValue(tree,"masterGain","0");
+            setStateValue(tree,"inputMonitor","1.0");
+            setStateValue(tree,"autoPlayAfterRecord","0.0");
+            setStateValue(tree,"syncMode","2.0");
+            setStateValue(tree,"syncBpm","10");
+            setStateValue(tree,"syncBars","64");
+            setStateValue(tree,"syncNum","1");
+            setStateValue(tree,"syncDen","32");
+            setStateValue(tree,"countInVisual","1");
+            setStateValue(tree,"countInAudio","0");
+            setStateValue(tree,"metronomeEnabled","1.0");
+            setStateValue(tree,"metronomeVolume","2");
+        });
+        // Recursive JSON/XML parsing is depth bounded before it starts.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            juce::var nested(juce::Array<juce::var>{});
+            for(int depth=0;depth<100;++depth){
+                juce::Array<juce::var> wrapper;wrapper.add(nested);nested=juce::var(wrapper);
+            }
+            manifest.getDynamicObject()->setProperty("format",nested);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-manifest-nesting.aionp",entries),
+                "deeply nested manifest","nesting");
+        }
+        rejectStateVariant("bad-state-nesting.aionp",[&](juce::ValueTree& tree){
+            juce::ValueTree nested("Nested");
+            juce::ValueTree cursor=nested;
+            for(int depth=0;depth<100;++depth){
+                juce::ValueTree child("Nested");
+                cursor.appendChild(child,nullptr);cursor=child;
+            }
+            tree.appendChild(nested,nullptr);
+        },"deeply nested state","nesting");
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            auto& stateEntry=projectFixtureEntry(entries,"state.bin");
+            const std::string marker="<AionState";
+            const auto found=std::search(stateEntry.bytes.begin()+8,stateEntry.bytes.end(),
+                marker.begin(),marker.end());
+            loadCheck(found!=stateEntry.bytes.end(),"DTD fixture root marker");
+            const std::string dtd="<!DOCTYPE AionState [<!ENTITY x \"y\">]>";
+            const auto position=static_cast<std::size_t>(found-stateEntry.bytes.begin());
+            stateEntry.bytes.insert(stateEntry.bytes.begin()+static_cast<std::ptrdiff_t>(position),
+                dtd.begin(),dtd.end());
+            const auto length=read32(stateEntry.bytes,4)+static_cast<std::uint32_t>(dtd.size());
+            stateEntry.bytes[4]=static_cast<std::uint8_t>(length);
+            stateEntry.bytes[5]=static_cast<std::uint8_t>(length>>8);
+            stateEntry.bytes[6]=static_cast<std::uint8_t>(length>>16);
+            stateEntry.bytes[7]=static_cast<std::uint8_t>(length>>24);
+            manifest.getDynamicObject()->setProperty("stateSha256",
+                juce::String(projectTestSha256(stateEntry.bytes)));
+            setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-dtd.aionp",entries),"XML DTD/entity","declaration");
+        }
+        // A rejection is not sticky: the original archive still inspects.
+        {
+            auto recovered=inspectArchive(target);
+            loadCheck(recovered["ok"]&&recovered["queued"],"inspect after rejection admitted");
+            auto recoveredState=waitInspect(recovered,"inspect after rejection validates");
+            loadCheck(recoveredState["projectInspectState"].toString()=="validated",
+                "fresh inspect after malformed state recovers");
+        }
+        // Corrupt state XML behind a valid new hash.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            auto& stateEntry=projectFixtureEntry(entries,"state.bin");
+            stateEntry.bytes.resize(8);
+            manifest.getDynamicObject()->setProperty("stateSha256",
+                juce::String(projectTestSha256(stateEntry.bytes)));
+            setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-state.aionp",entries),"state block","state block");
+        }
+        // Nonfinite audio behind a valid hash.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            auto& audio=projectFixtureEntry(entries,"audio/loop-00.wav");
+            audio.bytes[56]=0;audio.bytes[57]=0;audio.bytes[58]=0xc0;audio.bytes[59]=0x7f;
+            setAudioHash(manifest,0,audio.bytes);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-nonfinite.aionp",entries),"nonfinite audio","float_out_of_range");
+        }
+        // A canonical WAV whose fact frame count disagrees with its data length
+        // and manifest must be rejected before any PCM is adopted.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            auto& audio=projectFixtureEntry(entries,"audio/loop-00.wav");
+            audio.bytes[44]=6;audio.bytes[45]=0;audio.bytes[46]=0;audio.bytes[47]=0;
+            setAudioHash(manifest,0,audio.bytes);setManifest(entries,manifest);
+            inspectRejected(writeVariant("bad-fact.aionp",entries),"fact frame mismatch","WAV header");
+        }
+        // Unexpected, traversal and duplicate entry names.
+        {
+            auto entries=baseEntries;entries.push_back({"notes.txt",{1,2,3}});
+            inspectRejected(writeVariant("bad-extra.aionp",entries),"unexpected entry","unexpected or missing");
+        }
+        {
+            auto entries=baseEntries;entries.push_back({"../escape.txt",{1,2,3}});
+            inspectRejected(writeVariant("bad-traversal.aionp",entries),"traversal entry","unsafe entry name");
+        }
+        {
+            auto entries=baseEntries;
+            const auto duplicateManifest=projectFixtureEntry(entries,"manifest.json");
+            entries.push_back(duplicateManifest);
+            inspectRejected(writeVariant("bad-duplicate.aionp",entries),"duplicate entry","duplicate entry");
+        }
+        // No arbitrary extraction: a missing expected entry is reported.
+        {
+            auto entries=baseEntries;
+            entries.erase(std::remove_if(entries.begin(),entries.end(),[](const ProjectFixtureEntry& entry){
+                return entry.path=="state.bin";}),entries.end());
+            inspectRejected(writeVariant("missing-state.aionp",entries),"missing state","missing state.bin");
+        }
+        // >16 headroom, signed zero and subnormal bits are preserved exactly.
+        {
+            auto entries=baseEntries;auto manifest=manifestOf(entries);
+            const std::vector<float> wide{20.5f,-30.25f,0.0f,-0.0f,
+                std::bit_cast<float>(0x00000001u),1.0e-38f};
+            auto wideWav=aion::encodeWav(wide,{},48000,1,aion::WavEncoding::float32);
+            projectFixtureEntry(entries,"audio/loop-00.wav").bytes=wideWav;
+            setTrack(manifest,0,"length",static_cast<int>(wide.size()));
+            setTrack(manifest,0,"sourceChannels",1);
+            setAudioHash(manifest,0,wideWav);setManifest(entries,manifest);
+            auto wideFile=writeVariant("wide-headroom.aionp",entries);
+            auto wideReply=inspectArchive(wideFile);
+            loadCheck(wideReply["ok"]&&wideReply["queued"],">16 headroom inspect admitted");
+            auto wideState=waitInspect(wideReply,">16 headroom inspect validates");
+            loadCheck(wideState["projectInspectState"].toString()=="validated",
+                (juce::String(">16 headroom: ")+wideState["projectInspectStatus"].toString()).toRawUTF8());
+            const auto wideSummary=wideState["projectInspectSummary"];
+            loadCheck(static_cast<int>(wideSummary["tracks"][0]["length"])==static_cast<int>(wide.size()),
+                ">16 headroom length preserved");
+            loadCheck(wideSummary["tracks"][0]["pcmSha256"].toString()
+                ==juce::String(projectTestPcmSha256(wide,{})),">16 PCM bits preserved exactly");
+        }
+        // Every failure above must leave the live session untouched.
+        const auto liveAfterFailures=pump();
+        loadCheck(static_cast<int>(liveAfterFailures["generation"])
+            ==static_cast<int>(liveBefore["generation"]),"failed inspects leave generation untouched");
+        for(unsigned track=0;track<aion::LoopBank::trackCount;++track)
+            loadCheck(static_cast<int>(liveAfterFailures["tracks"][track]["waveformId"])
+                ==static_cast<int>(liveBefore["tracks"][track]["waveformId"]),
+                "failed inspects leave every clip identity untouched");
+        loadCheck(liveAfterFailures["tracks"][0]["name"].toString()==monoName,
+            "failed inspects leave names untouched");
+        loadCheck(std::abs(static_cast<double>(liveAfterFailures["masterGain"])
+            -static_cast<double>(liveBefore["masterGain"]))<1e-9,
+            "failed inspects leave global settings untouched");
+        loadCheck(static_cast<int>(liveAfterFailures["midi"]["eqTrack"])
+            ==static_cast<int>(liveBefore["midi"]["eqTrack"]),
+            "failed inspects leave MIDI mappings untouched");
+        loadCheck(static_cast<int>(liveAfterFailures["afxCount"])==static_cast<int>(liveBefore["afxCount"]),
+            "failed inspects leave AFX registry untouched");
+
+        // Worker OOM fails clearly and a fresh inspect recovers.
+        p->injectProjectInspectFailureForTest(AionProcessor::ProjectInspectInjectedFailure::outOfMemory);
+        auto oomReply=inspectArchive(target);
+        loadCheck(oomReply["ok"]&&oomReply["queued"],"inspect OOM admitted");
+        auto oomState=waitInspect(oomReply,"inspect OOM terminal");
+        loadCheck(oomState["projectInspectState"].toString()=="failed","inspect OOM fails clearly");
+        loadCheck(oomState["projectInspectStatus"].toString().containsIgnoreCase("out of memory"),
+            "inspect OOM identity");
+        // Cancellation while the worker is held, then fresh recovery.
+        p->holdProjectInspectForTest(true);
+        auto heldReply=inspectArchive(target);
+        loadCheck(heldReply["ok"]&&heldReply["queued"],"held inspect admitted");
+        for(unsigned n=0;n<4000&&!p->projectInspectHeldForTest();++n){
+            pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(p->projectInspectHeldForTest(),"inspect worker hold reached");
+        p->cancelProjectInspect();
+        p->holdProjectInspectForTest(false);
+        auto cancelledState=waitInspect(heldReply,"cancelled inspect terminal");
+        loadCheck(cancelledState["projectInspectState"].toString()=="cancelled",
+            "cancelled inspect is terminal");
+        loadCheck(!cancelledState["projectInspectSummary"].isObject(),
+            "cancelled inspect publishes no summary");
+        // A reconfigure retires an in-flight read and the next inspect recovers.
+        p->holdProjectInspectForTest(true);
+        auto reconfigureReply=inspectArchive(target);
+        loadCheck(reconfigureReply["ok"]&&reconfigureReply["queued"],"reconfigure inspect admitted");
+        for(unsigned n=0;n<4000&&!p->projectInspectHeldForTest();++n){
+            pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(p->projectInspectHeldForTest(),"inspect hold reached before reconfigure");
+        p->prepareToPlay(48000,block);
+        p->holdProjectInspectForTest(false);
+        auto reconfiguredState=waitInspect(reconfigureReply,"reconfigured inspect terminal");
+        loadCheck(reconfiguredState["projectInspectState"].toString()=="cancelled",
+            "reconfigure retires an in-flight inspect safely");
+        auto freshReply=inspectArchive(target);
+        loadCheck(freshReply["ok"]&&freshReply["queued"],"fresh inspect after cancel admitted");
+        auto freshState=waitInspect(freshReply,"fresh inspect after cancel validates");
+        loadCheck(freshState["projectInspectState"].toString()=="validated",
+            "fresh inspect after cancel recovers");
     }
 
     // Native state parser round-trip: the exact state block still restores the
@@ -488,7 +1118,7 @@ int projectSaveProcessorTests(int block){
     loadCheck(readArchiveEntry(configuredArchive,"manifest.json").size()>0,
         "fresh archive after reconfigure has a manifest");
 
-    std::cout<<"PASS project save "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, STOP ALL/DEL/re-prepare, zero callback allocation\n";
+    std::cout<<"PASS project save/inspect "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, zero callback allocation\n";
     root.deleteRecursively();
     return 0;
 }

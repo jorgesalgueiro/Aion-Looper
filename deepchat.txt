@@ -1,48 +1,53 @@
 From: Codex audit - 10 December 2026 UTC
-Source checkpoint: main 1447733 plus accepted D2b28/S1 + D2b28-1 repair;
-supervisor commit follows. Receipt 87307c596e874ca7ab7e80db8eae42ce;
-audit e10c76f927a2453196e9921d6a7a1130. Save-only, no native open/recovery yet.
+Source checkpoint: main 505ae9e plus accepted D2b29/S2a + D2b29-1;
+supervisor commit follows. Receipt ff602dc647a04aab9f193b1ef10903ef;
+audit 482432061f434f158a2c3f84c4e00f2f. No project open/restore yet.
 
 ACCEPTED / VERIFIED
-Shared GUI SAVE / CLI project save writes .aionp manifest/state/float32 WAV ZIP.
-Reviewed S0/audio FX revision fences, state/name checks, atomic temp publication.
-Preserved independent pre-capture cancellation failure now passes: signalling
-cancel no longer discards the receipt; capture reconfigure drains before retry.
-Atomic no-replace uses MoveFileExW(no replace) or POSIX link; competing targets
-survive. Before/after commit cancellation and fresh recovery tested.
-Independent Windows save64 PASS: audit folder/save64-...3f4b5e4a.log.
-Reviewed worker Windows128, core snapshot and native Linux save64/128 evidence
-under build/d2b28-1/; reused GUI64 build/d2b28/ (UI unchanged in repair).
-Added CLI documentation. Physical OS-dialog/device/listening and project open
-remain unrun/unimplemented. Failure logs retained, protected/private dirt intact.
-Usage estimates reviewed, not billing. No package/release.
+Read-only project inspect validates bounded version1 ZIP/manifest/state/WAV/hash
+and reports native CLI summary without touching live state. Project-only finite
+float decoder preserves >16/signed-zero/subnormal bits; external import unchanged.
+Audit's masterGain=999 valid-hash archive failure preserved, now rejected by
+double/range checks before clamping. Required PARAMs/banks, discrete values,
+strict numbers and bounded JSON/XML/DTD refusal added; host migrations unchanged.
+Independent Windows save/inspect64 PASS: audit folder/inspect64-...20b62cf3.log.
+Reviewed worker Windows128 and Linux64/128 build/d2b29-1/ evidence. Linux mirror
+included unrelated uncommitted VocalPitch sources and a warning override: this
+was not a clean tracked-only build. Do not repeat that method. Prior clean S2a
+Linux evidence remains for unchanged reader paths; no private file was edited.
+No GUI change; unchanged GUI/save/DSP evidence reused. Failures retained; usage
+estimates reviewed, not billing. Device/listening/OS-dialog/open unrun.
 
-ACTIVE ASSIGNMENT D2b29 / persistence S2a - strict archive reader + inspect
-Before destructive open, implement a bounded, non-mutating reader for the saved
-version1 .aionp format. Shared native project inspect --path PATH and CLI expose
-validation/summary, not restore; GUI LOAD stays disabled and honest. Use one
-owned background reader and exact request/terminal identity, cancel/reconfigure/
-destruction safety; reject overlapping conflicting project work. No file parsing,
-allocation or locks on audio, no giant stack objects or unbounded ZIP extraction.
-Validate ZIP entry counts/names/duplicates/traversal/encryption/compression,
-manifest strict types/version/20 unique ordered track IDs, UTF8/name limits,
-declared/compressed/uncompressed/total sizes BEFORE reads, SHA256 and all WAV
-headers/length/channel/rate consistency. Do not extract arbitrary archive paths.
-Decode project PCM with an explicit finite-only policy preserving same-rate bits,
-including signed zero/subnormals and >16 headroom. Keep EXTERNAL WAV import cap
-unchanged. No resampling in this reader slice: retain original project rate.
-Refactor native state pre-mutation validation into reusable staged parsing as
-needed: real MIDI/APVTS/effect/AFX/intent checks, not just XML tag or reserialized
-bytes. Reuse validators; never instantiate a hidden product processor/AudioContext
-or apply state to validate. Preserve host state compatibility. Report unsupported
-required data explicitly; don't drop it. Inspect must leave live PCM, settings,
-names, transport/history and mappings untouched on success or every failure.
-Tests: accepted S1 archive and independent malformed fixtures (hash/size/entry/
-schema/state/WAV/nonfinite), exact >16 PCM, bounded/OOM/cancel/fresh recovery,
-live-state unchanged, actual CLI summary/error identity and native Linux reader.
-Reuse unchanged save/UI/DSP checks; no full matrices. No project commit/open or
-legacy .alp import yet; update plan/CLI status. CMake/protected/private untouched,
-existing TUs/targets, no deps/releases. Unique full logs run_logged.py in
-build/d2b29/, targeted reads/short replies/no archive dumps. Finish only S2a.
-Archive exact old raw handoff bytes before compact replacement. Supervisor
-audits/commits/pushes, then assigns prepared all-or-nothing open integration.
+ACTIVE ASSIGNMENT D2b30 / persistence S2b core - atomic all-loop PCM install
+Implement the bounded native core transaction needed before product open.
+Input is already validated/prepared PCM + loop metadata for exactly20 IDs,
+same current engine rate, pinned generation and current empty-session identity.
+Initial scope: install only into an entirely empty, idle session; do not replace
+nonempty audio. Reject capture/finalization/queued sources/import/conflicting
+project work. One outstanding request/result with exact terminal identity.
+Prepare/register all immutable clips, waveform peaks and storage off audio with
+clear sole ownership and rollback on any nth-track allocation/registration failure.
+Validate total pool/frame/channel/finite-value bounds BEFORE adoption. In one
+callback boundary, validate original generation/rate/clear/cancel pins again,
+then install every clip and persisted loop control or none. Preserve stored
+float bits/headroom, sourceChannels, stopped/start0 transport (persist Start
+metadata separately), volume/pan/feedback/mute/rate/reverse/BPM/dynamic flags.
+Advance identities/revisions so old commands cannot mutate the new project.
+No audio allocation/free/locks/PCM scans, large stack frames or partial rollback
+on audio. Dispose failed/prepared work on worker; prepare/destruction/cancel
+drain exactly once and fresh operations recover. Retain accepted S0 snapshot
+and single WAV load/export ownership behavior. Do NOT yet expose product open,
+apply APVTS/FX/names, change IDs or claim full project restoration. Later S2c
+must prepare FX and bind the reader + state/metadata into the atomic transaction;
+do not use repeated single-loop load calls as an all-or-nothing substitute.
+Deterministic core64/128 tests: distinct mono/stereo/empty20-track sets, exact
+bits/controls/new identities, one-boundary visibility, stale/cancel/clear/rate/
+nonempty rejection, total capacity/OOM/nth-registration failure and recovery,
+shutdown/drain/rejection saturation and zero callback new/delete. Narrow Linux
+ownership tests from git-tracked sources plus task files only in a unique temp;
+never copy the entire dirty checkout/private CMake edits or Windows caches.
+Reuse unchanged processor/GUI/reader suites; no broad matrix, new deps/CMake/
+protected/private edits or packages. Existing TUs/targets. Update plan honestly.
+Unique full run_logged.py logs build/d2b30/, targeted reads/short replies/no
+archive dumps. Finish only this core transaction. Raw-byte archive old handoff
+before compact outcome replacement; supervisor audits/commits/pushes.

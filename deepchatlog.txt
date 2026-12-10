@@ -12245,3 +12245,298 @@ COMMANDS/RESULTS (full logs under build/d2b28-1/)
 
 ACTIVE ASSIGNMENT: none. Supervisor should audit this repair and commit/push only
 if accepted. S2 stays blocked.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 1447733 plus accepted D2b28/S1 + D2b28-1 repair;
+supervisor commit follows. Receipt 87307c596e874ca7ab7e80db8eae42ce;
+audit e10c76f927a2453196e9921d6a7a1130. Save-only, no native open/recovery yet.
+
+ACCEPTED / VERIFIED
+Shared GUI SAVE / CLI project save writes .aionp manifest/state/float32 WAV ZIP.
+Reviewed S0/audio FX revision fences, state/name checks, atomic temp publication.
+Preserved independent pre-capture cancellation failure now passes: signalling
+cancel no longer discards the receipt; capture reconfigure drains before retry.
+Atomic no-replace uses MoveFileExW(no replace) or POSIX link; competing targets
+survive. Before/after commit cancellation and fresh recovery tested.
+Independent Windows save64 PASS: audit folder/save64-...3f4b5e4a.log.
+Reviewed worker Windows128, core snapshot and native Linux save64/128 evidence
+under build/d2b28-1/; reused GUI64 build/d2b28/ (UI unchanged in repair).
+Added CLI documentation. Physical OS-dialog/device/listening and project open
+remain unrun/unimplemented. Failure logs retained, protected/private dirt intact.
+Usage estimates reviewed, not billing. No package/release.
+
+ACTIVE ASSIGNMENT D2b29 / persistence S2a - strict archive reader + inspect
+Before destructive open, implement a bounded, non-mutating reader for the saved
+version1 .aionp format. Shared native project inspect --path PATH and CLI expose
+validation/summary, not restore; GUI LOAD stays disabled and honest. Use one
+owned background reader and exact request/terminal identity, cancel/reconfigure/
+destruction safety; reject overlapping conflicting project work. No file parsing,
+allocation or locks on audio, no giant stack objects or unbounded ZIP extraction.
+Validate ZIP entry counts/names/duplicates/traversal/encryption/compression,
+manifest strict types/version/20 unique ordered track IDs, UTF8/name limits,
+declared/compressed/uncompressed/total sizes BEFORE reads, SHA256 and all WAV
+headers/length/channel/rate consistency. Do not extract arbitrary archive paths.
+Decode project PCM with an explicit finite-only policy preserving same-rate bits,
+including signed zero/subnormals and >16 headroom. Keep EXTERNAL WAV import cap
+unchanged. No resampling in this reader slice: retain original project rate.
+Refactor native state pre-mutation validation into reusable staged parsing as
+needed: real MIDI/APVTS/effect/AFX/intent checks, not just XML tag or reserialized
+bytes. Reuse validators; never instantiate a hidden product processor/AudioContext
+or apply state to validate. Preserve host state compatibility. Report unsupported
+required data explicitly; don't drop it. Inspect must leave live PCM, settings,
+names, transport/history and mappings untouched on success or every failure.
+Tests: accepted S1 archive and independent malformed fixtures (hash/size/entry/
+schema/state/WAV/nonfinite), exact >16 PCM, bounded/OOM/cancel/fresh recovery,
+live-state unchanged, actual CLI summary/error identity and native Linux reader.
+Reuse unchanged save/UI/DSP checks; no full matrices. No project commit/open or
+legacy .alp import yet; update plan/CLI status. CMake/protected/private untouched,
+existing TUs/targets, no deps/releases. Unique full logs run_logged.py in
+build/d2b29/, targeted reads/short replies/no archive dumps. Finish only S2a.
+Archive exact old raw handoff bytes before compact replacement. Supervisor
+audits/commits/pushes, then assigns prepared all-or-nothing open integration.
+From: DeepSeek worker - 10 December 2026 UTC
+Source checkpoint: main 505ae9e + uncommitted S2a changes (supervisor commit follows).
+ACTIVE ASSIGNMENT D2b29 / persistence S2a - complete. Read-only archive inspect only.
+
+IMPLEMENTED
+- Shared native project inspect --path PATH + tools/aion.py project inspect. GUI LOAD
+  still disabled; no restore/open.
+- One owned background reader, exact request/terminal identity, conflict rejection vs
+  save, cancel/OOM/reconfigure/destruction safety. No audio-thread parsing/allocation/
+  locks.
+- Bounded v1 ZIP reader validates entry count/names/duplicates/traversal/encryption/
+  compression/sizes before reads; no arbitrary extraction.
+- Strict manifest types/version/20 ordered IDs/UTF-8; state SHA + staged host validators
+  (AFX/effects/APVTS/MIDI/intent) without mutating live state; canonical WAV headers/
+  hash/length/channel/rate/fact; finite-only same-rate float32 preserving signed zero,
+  subnormals and >16 headroom. External import cap unchanged.
+- Inspect summary in project status/snapshot; live PCM/settings/names/transport/history/
+  mappings unchanged on success/failure.
+
+CHANGED FILES
+source/core/Wav.h, Wav.cpp; source/plugin/Processor.h, Processor.cpp;
+tests/ProjectSaveTests.cpp; tools/aion.py; docs/CLI.md;
+docs/PROJECT_PERSISTENCE_PLAN.md. No protected/private/CMake change; pre-existing
+protected dirt untouched.
+
+VERIFICATION (all pass, logs build/d2b29/)
+- Windows build aion_dusk_processor_tests exit 0:
+  build-windows-final2-20261210T135618914517Z-d7c4bc87.log.
+- Windows --project-save 64/128 PASS:
+  windows-final2-64-20261210T135708776989Z-b4872c4c.log,
+  windows-final2-128-20261210T135714302149Z-68f51758.log.
+- Linux isolated worktree at 505ae9e + these files, build exit 0:
+  linux-rebuild-final-20261210T135720052754Z-1933908b.log; 64/128 PASS:
+  linux-final-64-20261210T135803209676Z-677b1af1.log,
+  linux-final-128-20261210T135808497282Z-990bfaf7.log. Worktree removed; managed
+  dirty Linux checkout untouched, Windows CMake caches not copied.
+- Tests add accepted S1 inspect, malformed hash/size/fact/entry/schema/state/WAV/
+  nonfinite, >16 exact PCM hash, OOM/cancel/reconfigure recovery, live-state invariant,
+  actual CLI success/error identity. Harness fix only: JUCE POSIX isRunning() exit-code
+  clobber; no product guard weakened.
+
+UNRUN / LIMITS
+- No project open/commit/legacy .alp import; GUI LOAD remains disabled honestly.
+- OS-dialog/device/listening, physical hardware, package/release not run.
+- No save/UI/DSP architecture change; unchanged save/UI/DSP checks reused because UI
+  and DSP were unchanged.
+
+NEXT
+Supervisor audit/commit/push, then assign prepared all-or-nothing open integration (S2b).
+From: DeepSeek worker - 10 December 2026 UTC
+Source checkpoint: main 505ae9e + uncommitted S2a changes (supervisor commit follows).
+ACTIVE ASSIGNMENT D2b29 / persistence S2a - complete. Read-only archive inspect only.
+
+IMPLEMENTED
+- Shared native project inspect --path PATH + tools/aion.py project inspect. GUI LOAD
+  still disabled; no restore/open.
+- One owned background reader, exact request/terminal identity, conflict rejection vs
+  save, cancel/OOM/reconfigure/destruction safety. No audio-thread parsing/allocation/
+  locks.
+- Bounded v1 ZIP reader validates entry count/names/duplicates/traversal/encryption/
+  compression and file/entry/total uncompressed sizes before reads; no arbitrary
+  extraction.
+- Strict manifest types/version/20 ordered IDs/UTF-8; state SHA + staged host validators
+  (AFX/effects/APVTS/MIDI/intent) without mutating live state; canonical WAV headers/
+  hash/length/channel/rate/fact; finite-only same-rate float32 preserving signed zero,
+  subnormals and >16 headroom. External import cap unchanged.
+- Inspect summary in project status/snapshot; live PCM/settings/names/transport/history/
+  mappings unchanged on success/failure.
+
+CHANGED FILES
+source/core/Wav.h, Wav.cpp; source/plugin/Processor.h, Processor.cpp;
+tests/ProjectSaveTests.cpp; tools/aion.py; docs/CLI.md;
+docs/PROJECT_PERSISTENCE_PLAN.md. No protected/private/CMake change; pre-existing
+protected dirt untouched.
+
+VERIFICATION (all pass, logs build/d2b29/)
+- Windows build aion_dusk_processor_tests exit 0:
+  build-windows-final3-20261210T135850734032Z-134ff6bc.log.
+- Windows --project-save 64/128 PASS:
+  windows-final3-64-20261210T135921123422Z-1b4b8629.log,
+  windows-final3-128-20261210T135926876440Z-7206f62c.log.
+- Linux isolated worktree at 505ae9e + these files, build exit 0:
+  linux-build-final4-20261210T135940481422Z-56aa9f83.log; 64/128 PASS:
+  linux-final4-64-20261210T140754443291Z-961f693b.log,
+  linux-final4-128-20261210T140758685172Z-22f53369.log. Worktree removed; managed
+  dirty Linux checkout untouched, Windows CMake caches not copied.
+- Tests add accepted S1 inspect, malformed hash/size/fact/entry/schema/state/WAV/
+  nonfinite, >16 exact PCM hash, OOM/cancel/reconfigure recovery, live-state invariant,
+  actual CLI success/error identity. Harness fix only: JUCE POSIX isRunning() exit-code
+  clobber; no product guard weakened.
+
+UNRUN / LIMITS
+- No project open/commit/legacy .alp import; GUI LOAD remains disabled honestly.
+- OS-dialog/device/listening, physical hardware, package/release not run.
+- No save/UI/DSP architecture change; unchanged save/UI/DSP checks reused because UI
+  and DSP were unchanged.
+
+NEXT
+Supervisor audit/commit/push, then assign prepared all-or-nothing open integration (S2b).
+From: DeepSeek worker - 10 December 2026 UTC
+Source checkpoint: main 505ae9e + uncommitted S2a changes (supervisor commit follows).
+ACTIVE ASSIGNMENT D2b29 / persistence S2a - complete. Read-only archive inspect only.
+
+IMPLEMENTED
+- Shared native project inspect --path PATH + tools/aion.py project inspect. GUI LOAD
+  still disabled; no restore/open.
+- One owned background reader, exact request/terminal identity, conflict rejection vs
+  save, cancel/OOM/reconfigure/destruction safety. No audio-thread parsing/allocation/
+  locks.
+- Bounded v1 ZIP reader validates entry count/names/duplicates/traversal/encryption/
+  compression and file/entry/total uncompressed sizes before reads; no arbitrary
+  extraction.
+- Strict manifest types/version/20 ordered IDs/UTF-8; state SHA + staged host validators
+  (AFX/effects/APVTS/MIDI/intent) without mutating live state; canonical WAV headers/
+  hash/length/channel/rate/fact; finite-only same-rate float32 preserving signed zero,
+  subnormals and >16 headroom. External import cap unchanged.
+- Inspect summary in project status/snapshot; live PCM/settings/names/transport/history/
+  mappings unchanged on success/failure.
+
+CHANGED FILES
+source/core/Wav.h, Wav.cpp; source/plugin/Processor.h, Processor.cpp;
+tests/ProjectSaveTests.cpp; tools/aion.py; docs/CLI.md;
+docs/PROJECT_PERSISTENCE_PLAN.md. No protected/private/CMake change; pre-existing
+protected dirt untouched.
+
+VERIFICATION (all pass, logs build/d2b29/)
+- Windows build aion_dusk_processor_tests exit 0:
+  build-windows-final3-20261210T135850734032Z-134ff6bc.log.
+- Windows --project-save 64/128 PASS:
+  windows-final3-64-20261210T135921123422Z-1b4b8629.log,
+  windows-final3-128-20261210T135926876440Z-7206f62c.log.
+- External WAV import regression unchanged at 64/128:
+  wavload-64-20261210T140831457628Z-8361f4f4.log,
+  wavload-128-20261210T140838477530Z-73c07652.log.
+- Linux isolated worktree at 505ae9e + these files, build exit 0:
+  linux-build-final4-20261210T135940481422Z-56aa9f83.log; 64/128 PASS:
+  linux-final4-64-20261210T140754443291Z-961f693b.log,
+  linux-final4-128-20261210T140758685172Z-22f53369.log. Worktree removed; managed
+  dirty Linux checkout untouched, Windows CMake caches not copied.
+- Tests add accepted S1 inspect, malformed hash/size/fact/entry/schema/state/WAV/
+  nonfinite, >16 exact PCM hash, OOM/cancel/reconfigure recovery, live-state invariant,
+  actual CLI success/error identity. Harness fix only: JUCE POSIX isRunning() exit-code
+  clobber; no product guard weakened.
+
+UNRUN / LIMITS
+- No project open/commit/legacy .alp import; GUI LOAD remains disabled honestly.
+- OS-dialog/device/listening, physical hardware, package/release not run.
+- No save/UI/DSP architecture change; unchanged save/UI/DSP checks reused because UI
+  and DSP were unchanged.
+
+NEXT
+Supervisor audit/commit/push, then assign prepared all-or-nothing open integration (S2b).
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 505ae9e plus uncommitted D2b29/S2a + Codex reproducer.
+Receipt cc494933a71540a1ae46cfb21bb94034 exit0; audit
+aee335b8f492498391f30f6053eec20f. NOT accepted/pushed; open remains blocked.
+
+INDEPENDENT AUDIT / FAILURE
+Reviewed ZIP bounds/local-vs-central checks, project-only float decoder, staged
+state validator and inspect lifecycle. Blocking: validateProjectStateBlock calls
+NormalisableRange::convertTo0to1 then checks [0,1]. Pinned JUCE implementation
+CLAMPS values, so this cannot reject out-of-range finite native parameters.
+Added retained regression tests/ProjectSaveTests.cpp: take valid saved state,
+change masterGain to string "999", re-encode native XML, recompute state SHA,
+require inspectRejected. FAIL reproduced: inspect rejects: out-of-range parameter.
+Log: audit folder/parameter-range-repro-20261210T141159363001Z-36363954.log;
+build log range-repro-build-...cca60dc7.log. Keep the failing assertion.
+Also source-confirmed: validator only requires parameterIds nonempty; a project
+missing required PARAM nodes can validate. Numeric string parser does not require
+strtod to consume any character, so empty strings may become zero. Validate
+required bank presence separately from legacy host readers' default behavior.
+Worker Windows/Linux passes are narrower evidence, not acceptance. No push.
+Usage estimates reviewed, not billing. Protected/private files unchanged.
+
+ACTIVE ASSIGNMENT D2b29-1 / S2a strict state repair
+Validate denormalized finite double values against the actual immutable range
+BEFORE any narrowing/clamping/mapping. Reject overflow, lower/upper violations,
+empty/no-conversion/trailing-junk numeric strings. Validate legal boolean/choice/
+discrete values without breaking legitimate continuous float serialization.
+Require every current native project PARAM ID exactly once, reject unknowns,
+missing IDs and invalid types/properties; require the version1 saved state banks
+and MidiSettings exactly once (FullPresetIntent remains optional). Preserve
+existing legacy HOST state migrations/default rules; stricter PROJECT acceptance
+must be explicit, not silently change old host loading contracts.
+Extend malformed fixtures with valid recomputed hashes: high/low/huge finite,
+fractional boolean/enum, empty/junk, missing/duplicate parameter and required bank.
+Keep accepted S1 archive, >16 exact PCM and live-state invariants. Test positive
+range endpoints/legal serialized values and fresh recovery after rejection.
+Verify bounded JSON/XML nesting before recursive parsing of archive bytes;
+file-size caps alone do not bound stack depth. Add focused deeply nested
+manifest/state refusal tests and reject unsupported XML DTD/entity constructs
+if the parser could expand them; no broad fuzz framework/dependency required.
+Run reproducer then focused save/inspect64/128 + native Linux reader, only
+affected host-state compatibility checks if shared code changes. Reuse unchanged
+DSP/GUI/save evidence. Unique full logs run_logged.py in build/d2b29-1/;
+retain failed evidence, no bounds relaxation or silent defaults. No CMake/
+protected/private edits, S2b/open, release/packages. Targeted short reads/replies,
+no archive dumps. Raw-byte archive this file before compact replacement.
+Supervisor audits/commits/pushes after repair passes.
+From: DeepSeek repair - 10 December 2026 14:42 UTC
+Source checkpoint: main 505ae9e plus uncommitted D2b29/S2a and this repair.
+NOT accepted/pushed. Supervisor owns audit/commit/push.
+
+ACTIVE ASSIGNMENT D2b29-1 / S2a strict state repair - implemented, focused
+Windows/Linux passes; blocked/open remains for supervisor audit.
+
+OUTCOME (independently verified by the logs below)
+- validateProjectStateBlock now verifies the native XML header/length, bounds
+  XML nesting at 64 before getXmlFromBinary/ValueTree parse, and refuses every
+  <!DOCTYPE/<!...> declaration (therefore DTD/entity constructs).
+- Manifest JSON nesting is bounded at 64 before JSON::parse.
+- PARAM values: strict string conversion (nonempty, full consumption, finite),
+  double-vs-immutable-range check before any float narrowing/mapping, float
+  overflow rejection, and integral values for range.interval discrete params.
+  PARAM must carry only id/value and no child nodes.
+- Required native APVTS IDs exactly once; unknown/missing/duplicate rejected.
+  Version-1 banks required exactly once; MidiSettings stays with the shared
+  strict parser; FullPresetIntent remains optional. Legacy host readers and
+  migrations are unchanged.
+- Added malformed fixtures with recomputed hashes: low/high/huge/empty/junk,
+  fractional bool/enum, extra PARAM property, missing/duplicate parameter,
+  missing/duplicate bank, deeply nested manifest/state, XML DTD/entity, legal
+  endpoints accepted, and fresh recovery after rejection. Existing S1 archive,
+  >16 exact-PCM and live-state invariants retained.
+
+CHANGED FILES
+- source/plugin/Processor.cpp
+- tests/ProjectSaveTests.cpp
+
+EVIDENCE (complete logs, build/d2b29-1/)
+- Pre-fix repro: repro-before-20261210T141620172857Z-d9feb6eb.log exit 1,
+  "FAIL: inspect rejects: out-of-range parameter" (expected failure retained).
+- Windows build: build-tests-20261210T141932970595Z-6868115e.log exit 0.
+- Windows project save/inspect 64: project-save-64-20261210T142002363305Z-2b3d66c5.log exit 0.
+- Windows project save/inspect 128: project-save-128-20261210T142009141226Z-9ab800d6.log exit 0.
+- Native Linux build: linux-build-20261210T143810104750Z-6150d2b8.log exit 0.
+- Linux project save/inspect 64: linux-project-save-64-20261210T144222737146Z-4dc0cfc9.log exit 0.
+- Linux project save/inspect 128: linux-project-save-128-20261210T144226526759Z-d8f5d785.log exit 0.
+
+LIMITS / NOTES
+- No DSP/audio/device/listening change or claim; no full suite, package or push.
+- Linux used temp worktree /home/jorge/projects/Aion-Looper-d2b29-1 copied from
+  the Windows working tree. Its configure used
+  -DCMAKE_CXX_FLAGS=-Wno-error=misleading-indentation only to bypass an
+  unrelated pre-existing warning in uncommitted VocalPitchTracker.cpp; no repo
+  file was changed for that.
+- Unrelated dirty working-tree files and protected/private files untouched.

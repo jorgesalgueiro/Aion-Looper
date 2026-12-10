@@ -361,12 +361,23 @@ python tools/aion.py request '{"operation":"midiConfig","action":"enable","enabl
 versioned native archive containing loop audio, names, controls and native state.
 It waits for the matching save outcome; a timeout reports an unconfirmed outcome,
 so inspect `project status` before retrying. `project cancel` cancels an active
-chooser or save before publication; cancellation after atomic publication leaves
-the completed save intact. Existing destinations require `--overwrite`; without
-it, a competing file created during writing is also preserved. The GUI SAVE
-button uses the same native operation and a destination picker. Project opening
-is not implemented yet: these archives can be inspected, but native recovery is
-not available in this slice. Legacy `.alp` files are a separate format.
+chooser, save or inspect before publication; cancellation after atomic save
+publication leaves the completed save intact. Existing destinations require
+`--overwrite`; without it, a competing file created during writing is also
+preserved. The GUI SAVE button uses the same native operation and a destination
+picker.
+
+`project inspect --path ABSOLUTE_PATH.aionp` validates a saved archive without
+restoring it. It reads the version-1 ZIP within bounded entry/size limits, rejects
+unsafe/duplicate/unexpected names, encryption, compression, hash/schema/state/WAV
+inconsistencies and non-finite project PCM, and reports a summary (project name,
+rate, frame, track/hash identity). The same-rate float32 project PCM is checked
+bit-for-bit, including signed zero, subnormals and headroom above 1.0. Files are
+never extracted to arbitrary archive paths and the live session is untouched on
+success or failure. `project status` exposes the inspect state/request/summary.
+Project opening is not implemented yet: these archives can be inspected, but
+native recovery is not available in this slice. Legacy `.alp` files are a separate
+format.
 
 `release-stutter`, `cancel-export`, and `export TRACK FILENAME.wav [--format pcm16|float32]` expose the
 corresponding existing operations. Export retains the native save picker and

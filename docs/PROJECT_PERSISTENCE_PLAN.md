@@ -358,6 +358,27 @@ pre-commit/post-commit holds. OS-dialog visibility, physical devices, native
 project open and Linux GUI remain separate checks. Logs are under
 `build/d2b28-1/`.
 
+**S2a status (10 December 2026).** Implemented as a read-only inspect slice,
+without project open or destructive restore. The shared `project` request serves
+`tools/aion.py project inspect --path`; one owned background reader validates the
+version-1 ZIP central directory before reading (entry count/names/duplicates/
+traversal/encryption/compression/declared sizes), then the manifest (strict types,
+exactly 20 ordered tracks, bounded UTF-8), `state.bin` SHA-256 and a staged reuse
+of the host state validators (AFX/effect banks/APVTS/MIDI/deferred intent), and
+each canonical float32 WAV (hash, header/length/channel/rate consistency and
+finite-only PCM). Project PCM keeps same-rate bits exactly, including signed zero,
+subnormals and >16 headroom; external WAV import limits are unchanged. Inspect
+publishes only a bounded summary, rejects overlapping conflicting project work,
+and supports matching request/terminal identity, cancellation, OOM, reconfigure
+and destruction safety. GUI LOAD stays disabled. No file parsing/allocation/locks
+occur on the audio callback and no arbitrary archive path is extracted. Focused
+tests extend `tests/ProjectSaveTests.cpp` with independent malformed fixtures
+(hash/size/entry/schema/state/WAV/nonfinite), >16 exact PCM, OOM/cancel/
+reconfigure recovery, live PCM/settings/names/transport/history/mapping
+unchanged, actual external CLI success/error identity, and native Windows 64/128.
+Native Linux inspect also passes at 64/128 from an isolated worktree at the same
+committed base with only these changes applied. Logs are under `build/d2b29/`.
+
 Affected files/operations (names are guidance; keep existing architecture):
 
 - `source/core/LoopBank.*` and `source/core/Engine.*`: fixed project snapshot
@@ -403,7 +424,7 @@ allocation at 64/128, and one external CLI run. No broad matrix for S1.
 
 | Slice | Scope | Gate |
 | --- | --- | --- |
-| S2 | Reader + open into an empty session, atomic `ProjectOpen`, names/state commit, GUI LOAD, CLI `project open` | Corruption/OOM/cancel/rate mismatch leaves session empty; exact PCM/name/FX/MIDI round-trip; no partial adoption |
+| S2 | Reader + open into an empty session, atomic `ProjectOpen`, names/state commit, GUI LOAD, CLI `project open` | S2a bounded reader/inspect is implemented; S2b open remains gated on corruption/OOM/cancel/rate mismatch leaving the session empty and exact PCM/name/FX/MIDI round-trip with no partial adoption |
 | S3 | Replace a non-empty session atomically; retire old work; recovery/autosave/last-project/recent; project-name UI polish | Old session remains intact on every pre-commit failure; crash/retry recovery; playback/streaming checks |
 | S4 | Legacy `.alp` importer with explicit mapping/refusal report; PCM16→float; custom-effect boundary | Fixtures for every legacy section; unsupported data never silently lost; no browser JS execution |
 | S5 | Optional bounded `.afx` source retention, project format migrations, broader host/platform integration only if requested | Version migration from v1, exact AFX round-trip, documented limits |

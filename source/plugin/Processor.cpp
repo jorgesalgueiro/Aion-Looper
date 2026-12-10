@@ -5,11 +5,16 @@
 #include "plugin/DeviceOutputLatency.h"
 #include "ui/WebEditor.h"
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <vector>
 #include <juce_audio_utils/juce_audio_utils.h>
 #if JUCE_WINDOWS
@@ -324,6 +329,392 @@ bool writeProjectArchive(AionProcessor::ProjectSaveJob& job,
     }
     return true;
 }
+
+// D2b29 read-only project archive reader. Every size is checked against the
+// version-1 writer's exact bounds before an entry is read; only the central
+// directory tells us where bytes live, so no arbitrary archive path is ever
+// extracted. Stored entries are required: the S1 writer never compresses, and
+// rejecting other methods/encryption/data descriptors is explicit. All helpers
+// run on the owned background reader, never on the audio callback.
+constexpr std::uint64_t projectStateLimit=1024ull*1024ull;
+constexpr std::uint64_t projectManifestLimit=256ull*1024ull;
+constexpr std::uint64_t projectAudioLimit=static_cast<std::uint64_t>(aion::LoopBank::defaultFrames)*2ull*4ull+4096ull;
+constexpr std::uint64_t projectUncompressedLimit=static_cast<std::uint64_t>(aion::LoopBank::trackCount)
+    *projectAudioLimit+projectStateLimit+projectManifestLimit;
+constexpr std::uint64_t projectArchiveLimit=projectUncompressedLimit+2ull*1024ull*1024ull;
+constexpr unsigned projectEntryLimit=aion::LoopBank::trackCount+2u;
+
+bool projectNumber(const juce::var& value,double& out){
+    if(value.isInt()){out=static_cast<double>(static_cast<int>(value));return true;}
+    if(value.isInt64()){out=static_cast<double>(static_cast<juce::int64>(value));return true;}
+    if(value.isDouble()){out=static_cast<double>(value);return std::isfinite(out);}
+    return false;
+}
+// Strict native project state helpers. A project archive is not a host session:
+// it must be complete and it may not use the legacy readers' tolerant defaults.
+constexpr unsigned projectNestingLimit=64;
+bool projectJsonNestingBounded(const char* text,int size){
+    unsigned depth=0;bool inString=false,escaped=false;
+    for(int i=0;i<size;++i){
+        const auto c=text[i];
+        if(inString){
+            if(escaped)escaped=false;
+            else if(c=='\\')escaped=true;
+            else if(c=='"')inString=false;
+            continue;
+        }
+        if(c=='"'){inString=true;continue;}
+        if(c=='{'||c=='['){if(++depth>projectNestingLimit)return false;}
+        else if((c=='}'||c==']')&&depth>0)--depth;
+    }
+    return true;
+}
+bool projectXmlNestingBounded(const char* text,int size){
+    unsigned depth=0;int i=0;
+    const auto skipUntil=[&](int from,const char* terminator){
+        const auto length=static_cast<int>(std::strlen(terminator));
+        for(int j=from;j+length<=size;++j)
+            if(std::memcmp(text+j,terminator,static_cast<std::size_t>(length))==0)return j+length;
+        return -1;
+    };
+    while(i<size){
+        if(text[i]!='<'){++i;continue;}
+        if(i+4<=size&&text[i+1]=='!'&&text[i+2]=='-'&&text[i+3]=='-'){
+            i=skipUntil(i+4,"-->");if(i<0)return false;continue;
+        }
+        if(i+9<=size&&std::memcmp(text+i,"<![CDATA[",9)==0){
+            i=skipUntil(i+9,"]]>");if(i<0)return false;continue;
+        }
+        if(i+2<=size&&text[i+1]=='?'){
+            i=skipUntil(i+2,"?>");if(i<0)return false;continue;
+        }
+        // DOCTYPE, ENTITY and every other declaration are outside the native
+        // AionState format; refusing them also prevents entity expansion.
+        if(i+2<=size&&text[i+1]=='!')return false;
+        if(i+1<size&&text[i+1]=='/'){
+            int j=i+2;while(j<size&&text[j]!='>')++j;
+            if(j>=size||depth==0)return false;
+            --depth;i=j+1;continue;
+        }
+        int j=i+1;char quote=0;
+        for(;j<size;++j){
+            const auto c=text[j];
+            if(quote){if(c==quote)quote=0;}
+            else if(c=='"'||c=='\'')quote=c;
+            else if(c=='>')break;
+        }
+        if(j>=size)return false;
+        const auto selfClosing=j>i+1&&text[j-1]=='/';
+        if(!selfClosing&&++depth>projectNestingLimit)return false;
+        i=j+1;
+    }
+    return depth==0;
+}
+// APVTS serializes denormalized values as strings. Require a complete numeric
+// conversion; strtod accepting "" or a valid prefix is not enough.
+bool projectStrictNumber(const juce::var& value,double& out){
+    if(!value.isString())return false;
+    const auto text=value.toString();
+    if(text.isEmpty())return false;
+    const auto* begin=text.toRawUTF8();
+    char* end=nullptr;
+    out=std::strtod(begin,&end);
+    return end!=begin&&end==begin+std::strlen(begin)&&std::isfinite(out);
+}
+bool projectInteger(const juce::var& value,juce::int64& out){
+    if(value.isInt()){out=static_cast<juce::int64>(static_cast<int>(value));return true;}
+    if(value.isInt64()){out=static_cast<juce::int64>(value);return true;}
+    return false;
+}
+bool projectTextValid(const juce::String& text,int maxBytes){
+    if(text.getNumBytesAsUTF8()>maxBytes)return false;
+    return text.isEmpty()||juce::CharPointer_UTF8::isValidString(text.toRawUTF8(),text.getNumBytesAsUTF8());
+}
+bool projectShaValid(const juce::String& text){
+    if(text.length()!=64)return false;
+    for(const auto c:text)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+    return true;
+}
+bool projectOnlyProperties(const juce::DynamicObject& object,std::initializer_list<const char*> allowed,juce::String& extra){
+    const auto& properties=object.getProperties();
+    for(int i=0;i<properties.size();++i){
+        const auto name=properties.getName(i).toString();
+        bool known=false;
+        for(const auto* candidate:allowed)if(name==candidate){known=true;break;}
+        if(!known){extra=name;return false;}
+    }
+    return true;
+}
+bool projectSafeEntryName(const std::uint8_t* bytes,std::size_t size){
+    if(size==0||size>256)return false;
+    if(!juce::CharPointer_UTF8::isValidString(reinterpret_cast<const char*>(bytes),static_cast<int>(size)))
+        return false;
+    std::size_t segment=0;
+    for(std::size_t i=0;i<size;++i){
+        const auto c=bytes[i];
+        if(c<=0x1f||c==0x7f||c=='\\'||c==':')return false;
+        if(c=='/'){
+            if(i==segment||(i==segment+1&&bytes[segment]=='.'))return false;
+            if(i==segment+2&&bytes[segment]=='.'&&bytes[segment+1]=='.')return false;
+            segment=i+1;
+        }
+    }
+    if(segment==size)return false;
+    if(size==segment+1&&bytes[segment]=='.')return false;
+    if(size==segment+2&&bytes[segment]=='.'&&bytes[segment+1]=='.')return false;
+    return bytes[0]!='/';
+}
+std::uint32_t projectCrc32(const std::uint8_t* bytes,std::size_t size) noexcept {
+    std::uint32_t crc=0xffffffffu;
+    for(std::size_t i=0;i<size;++i){
+        crc^=bytes[i];
+        for(unsigned bit=0;bit<8;++bit)crc=(crc>>1)^(0xedb88320u&(0u-static_cast<std::uint32_t>(crc&1u)));
+    }
+    return ~crc;
+}
+std::uint16_t projectRead16(const std::uint8_t* bytes) noexcept {
+    return static_cast<std::uint16_t>(bytes[0]|(static_cast<std::uint16_t>(bytes[1])<<8));
+}
+std::uint32_t projectRead32(const std::uint8_t* bytes) noexcept {
+    return static_cast<std::uint32_t>(bytes[0])|(static_cast<std::uint32_t>(bytes[1])<<8)
+        |(static_cast<std::uint32_t>(bytes[2])<<16)|(static_cast<std::uint32_t>(bytes[3])<<24);
+}
+bool projectReadAt(juce::FileInputStream& stream,std::uint64_t offset,void* destination,std::size_t size,
+                   const std::atomic<bool>& cancel){
+    if(offset>static_cast<std::uint64_t>(std::numeric_limits<juce::int64>::max()))return false;
+    if(!stream.setPosition(static_cast<juce::int64>(offset)))return false;
+    auto* bytes=static_cast<std::uint8_t*>(destination);
+    while(size){
+        if(cancel.load(std::memory_order_acquire))return false;
+        const auto chunk=static_cast<int>(std::min<std::size_t>(size,64u*1024u));
+        const auto read=stream.read(bytes,chunk);
+        if(read!=chunk)return false;
+        bytes+=read;size-=static_cast<std::size_t>(read);
+    }
+    return true;
+}
+struct ProjectZipEntry {
+    std::string name;
+    std::uint16_t flags=0,method=0;
+    std::uint32_t crc=0;
+    std::uint64_t compressed=0,uncompressed=0,localOffset=0,dataOffset=0;
+};
+bool projectReadCentralDirectory(juce::FileInputStream& stream,std::uint64_t fileSize,
+                                 std::vector<ProjectZipEntry>& entries,juce::String& error){
+    if(fileSize<22||fileSize>projectArchiveLimit){error="Project archive size is outside the supported bound";return false;}
+    const auto tailSize=static_cast<std::size_t>(std::min<std::uint64_t>(fileSize,65557u));
+    std::vector<std::uint8_t> tail(tailSize);
+    std::atomic<bool> neverCancelled{false};
+    if(!projectReadAt(stream,fileSize-tailSize,tail.data(),tail.size(),neverCancelled)){
+        error="Project archive could not be read";return false;
+    }
+    std::size_t eocd=std::string::npos;
+    for(std::size_t i=tailSize>=22?tailSize-22:0;;--i){
+        if(projectRead32(tail.data()+i)==0x06054b50u){
+            const auto comment=projectRead16(tail.data()+i+20);
+            if(i+22+comment==tailSize){eocd=i;break;}
+        }
+        if(i==0)break;
+    }
+    if(eocd==std::string::npos){error="Project archive is not a readable ZIP";return false;}
+    const auto disk=projectRead16(tail.data()+eocd+4),centralDisk=projectRead16(tail.data()+eocd+6);
+    const auto entriesOnDisk=projectRead16(tail.data()+eocd+8),entryCount=projectRead16(tail.data()+eocd+10);
+    const auto centralSize=projectRead32(tail.data()+eocd+12),centralOffset=projectRead32(tail.data()+eocd+16);
+    if(disk!=0||centralDisk!=0||entriesOnDisk!=entryCount){
+        error="Multi-disk project archives are unsupported";return false;
+    }
+    if(entryCount==0xffffu||centralSize==0xffffffffu||centralOffset==0xffffffffu){
+        error="ZIP64 project archives are unsupported";return false;
+    }
+    if(entryCount<2||entryCount>projectEntryLimit){
+        error="Project archive entry count is outside the version-1 bound";return false;
+    }
+    const auto eocdOffset=fileSize-tailSize+eocd;
+    if(static_cast<std::uint64_t>(centralOffset)+centralSize>eocdOffset||centralSize>1024u*1024u){
+        error="Project archive central directory is outside the supported bound";return false;
+    }
+    std::vector<std::uint8_t> central(centralSize);
+    std::atomic<bool> neverCentral{false};
+    if(!projectReadAt(stream,centralOffset,central.data(),central.size(),neverCentral)){
+        error="Project archive central directory could not be read";return false;
+    }
+    entries.clear();entries.reserve(entryCount);
+    std::size_t position=0;
+    std::uint64_t totalUncompressed=0;
+    for(unsigned index=0;index<entryCount;++index){
+        if(position+46>central.size()||projectRead32(central.data()+position)!=0x02014b50u){
+            error="Project archive central directory is malformed";return false;
+        }
+        const auto* record=central.data()+position;
+        ProjectZipEntry entry;
+        entry.flags=projectRead16(record+8);entry.method=projectRead16(record+10);
+        entry.crc=projectRead32(record+16);
+        entry.compressed=projectRead32(record+20);entry.uncompressed=projectRead32(record+24);
+        const auto nameLength=projectRead16(record+28),extraLength=projectRead16(record+30);
+        const auto commentLength=projectRead16(record+32),diskStart=projectRead16(record+34);
+        entry.localOffset=projectRead32(record+42);
+        const auto recordSize=static_cast<std::size_t>(46)+nameLength+extraLength+commentLength;
+        if(position+recordSize>central.size()||diskStart!=0){
+            error="Project archive central directory is malformed";return false;
+        }
+        if(!projectSafeEntryName(record+46,nameLength)){
+            error="Project archive contains an unsafe entry name";return false;
+        }
+        entry.name.assign(reinterpret_cast<const char*>(record+46),nameLength);
+        for(const auto& existing:entries)if(existing.name==entry.name){
+            error=juce::String("Project archive contains duplicate entry '")+juce::String(entry.name)
+                +"'";return false;
+        }
+        if(entry.flags&0x0001u){error="Encrypted project archive entries are unsupported";return false;}
+        if(entry.flags&0x0008u){error="ZIP data descriptors are unsupported in project archives";return false;}
+        if((entry.flags&~0x0800u)!=0u){error="Project archive uses unsupported ZIP flags";return false;}
+        if(entry.method!=0){error="Compressed project archive entries are unsupported";return false;}
+        if(entry.compressed!=entry.uncompressed){
+            error="Project archive entry sizes are inconsistent";return false;
+        }
+        if(entry.uncompressed>projectAudioLimit){
+            error=juce::String("Project archive entry '")+juce::String(entry.name)
+                +"' exceeds its size bound";return false;
+        }
+        if(entry.uncompressed>projectUncompressedLimit-totalUncompressed){
+            error="Project archive total uncompressed size exceeds the supported bound";return false;
+        }
+        totalUncompressed+=entry.uncompressed;
+        if(entry.localOffset+30u>centralOffset){
+            error="Project archive entry header lies outside the data region";return false;
+        }
+        std::uint8_t local[30]{};
+        std::atomic<bool> never{false};
+        if(!projectReadAt(stream,entry.localOffset,local,sizeof local,never)
+            ||projectRead32(local)!=0x04034b50u){
+            error="Project archive local header is malformed";return false;
+        }
+        const auto localFlags=projectRead16(local+6),localMethod=projectRead16(local+8);
+        const auto localCrc=projectRead32(local+14),localCompressed=projectRead32(local+18);
+        const auto localUncompressed=projectRead32(local+22);
+        const auto localNameLength=projectRead16(local+26),localExtraLength=projectRead16(local+28);
+        if(localFlags!=entry.flags||localMethod!=entry.method||localCrc!=entry.crc
+            ||localCompressed!=entry.compressed||localUncompressed!=entry.uncompressed
+            ||localNameLength!=nameLength){
+            error="Project archive local header does not match its directory record";return false;
+        }
+        std::vector<std::uint8_t> localName(localNameLength);
+        if(localNameLength){
+            std::atomic<bool> neverName{false};
+            if(!projectReadAt(stream,entry.localOffset+30,localName.data(),localName.size(),neverName)){
+                error="Project archive local entry name could not be read";return false;
+            }
+            if(std::memcmp(localName.data(),entry.name.data(),localName.size())!=0){
+                error="Project archive local entry name does not match its directory record";return false;
+            }
+        }
+        entry.dataOffset=entry.localOffset+30u+localNameLength+localExtraLength;
+        if(entry.dataOffset+entry.uncompressed>centralOffset){
+            error="Project archive entry data overlaps the central directory";return false;
+        }
+        entries.push_back(std::move(entry));
+        position+=recordSize;
+    }
+    if(position!=central.size()){error="Project archive central directory has trailing data";return false;}
+    return true;
+}
+bool projectReadEntry(juce::FileInputStream& stream,const ProjectZipEntry& entry,std::uint64_t limit,
+                      std::vector<std::uint8_t>& bytes,const std::atomic<bool>& cancel,juce::String& error){
+    if(entry.uncompressed>limit||entry.uncompressed>projectAudioLimit){
+        error=juce::String("Project archive entry '")+juce::String(entry.name)+"' exceeds its size bound";
+        return false;
+    }
+    bytes.resize(static_cast<std::size_t>(entry.uncompressed));
+    if(!bytes.empty()&&!projectReadAt(stream,entry.dataOffset,bytes.data(),bytes.size(),cancel)){
+        if(cancel.load(std::memory_order_acquire))return false;
+        error=juce::String("Project archive entry '")+juce::String(entry.name)+"' could not be read";
+        return false;
+    }
+    if(projectCrc32(bytes.data(),bytes.size())!=entry.crc){
+        error=juce::String("Project archive entry '")+juce::String(entry.name)+"' failed its ZIP checksum";
+        return false;
+    }
+    return true;
+}
+bool projectEntryNamed(const std::vector<ProjectZipEntry>& entries,const std::string& name,const ProjectZipEntry*& found){
+    found=nullptr;
+    for(const auto& entry:entries)if(entry.name==name){found=&entry;return true;}
+    return false;
+}
+// Worker-internal control flow only: a bounded validation failure or an
+// observed cancellation, never an object that crosses a thread boundary.
+struct ProjectInspectError { juce::String message; };
+struct ProjectInspectCancelled {};
+juce::var projectInspectSummaryValue(const AionProcessor::ProjectInspectJob& job){
+    auto* root=new juce::DynamicObject();juce::var value(root);
+    root->setProperty("format","aion-project");
+    root->setProperty("formatVersion",job.formatVersion);
+    root->setProperty("appVersion",job.appVersion);
+    root->setProperty("createdUtc",job.createdUtc);
+    root->setProperty("projectName",job.projectName);
+    root->setProperty("sampleRate",job.sampleRate);
+    root->setProperty("snapshotFrame",static_cast<juce::int64>(job.snapshotFrame));
+    root->setProperty("trackCount",static_cast<int>(job.trackCount));
+    root->setProperty("presentTracks",static_cast<int>(job.presentTracks));
+    root->setProperty("archiveBytes",static_cast<juce::int64>(job.archiveBytes));
+    root->setProperty("stateBytes",static_cast<juce::int64>(job.stateBytes));
+    root->setProperty("audioBytes",static_cast<juce::int64>(job.audioBytes));
+    root->setProperty("stateSha256",job.stateSha256);
+    juce::Array<juce::var> tracks;
+    for(const auto& track:job.tracks){
+        auto* entry=new juce::DynamicObject();juce::var trackValue(entry);
+        entry->setProperty("id",static_cast<int>(track.id));
+        entry->setProperty("present",track.present);
+        entry->setProperty("length",static_cast<int>(track.length));
+        entry->setProperty("sourceChannels",static_cast<int>(track.channels));
+        entry->setProperty("sampleRate",track.sampleRate);
+        entry->setProperty("name",track.name);
+        if(track.present)entry->setProperty("pcmSha256",track.pcmSha256);
+        tracks.add(trackValue);
+    }
+    root->setProperty("tracks",juce::var(tracks));
+    return value;
+}
+// Reusable staged MIDI/APVTS state validation shared by setStateInformation and
+// the read-only project reader. It never mutates the processor or APVTS.
+bool parseMidiSettingsState(const juce::ValueTree& state,aion::MidiSettings& next,bool requireComplete,
+                            juce::String& reason){
+    unsigned settingsCount=0;
+    for(const auto& child:state)if(child.hasType("MidiSettings"))++settingsCount;
+    if(settingsCount==0){
+        if(requireComplete){reason="Project state has no MIDI settings";return false;}
+        return true;
+    }
+    if(settingsCount>1){reason="Project state has duplicate MIDI settings";return false;}
+    const auto stored=state.getChildWithName("MidiSettings");
+    const auto enabled=stored.getProperty("enabled").toString();
+    if(enabled!="0"&&enabled!="1"){reason="Project MIDI settings have an invalid enabled flag";return false;}
+    next.enabled=enabled=="1";
+    const auto version=stored.getProperty("version",1).toString();
+    const auto knownVersion=[&](const juce::String& text){
+        for(int candidate=1;candidate<=13;++candidate)if(text==juce::String(candidate))return true;
+        return false;
+    };
+    if(!knownVersion(version)){reason="Project MIDI settings use an unsupported version";return false;}
+    const unsigned count=version=="13"?aion::MidiSettings::bindingCount:version=="12"?aion::MidiSettings::grizBase:version=="11"?aion::MidiSettings::zigZBase:version=="10"?aion::MidiSettings::duskBase:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
+    for(unsigned i=0;i<count;++i){
+        const auto value=stored.getProperty("binding"+juce::String(i)).toString();
+        if(value.isEmpty()||!value.containsOnly("0123456789")||value.getLargeIntValue()>65535){
+            reason="Project MIDI settings have an invalid binding";return false;
+        }
+        next.bindings[i]=static_cast<std::uint16_t>(value.getIntValue());
+    }
+    if(version=="4"||version=="5"||version=="6"||version=="7"||version=="8"||version=="9"
+        ||version=="10"||version=="11"||version=="12"||version=="13"){
+        const auto value=stored.getProperty("eqTrack").toString();
+        if(value.isEmpty()||value.length()>2||!value.containsOnly("0123456789")
+            ||value.getIntValue()>=static_cast<int>(aion::LoopBank::trackCount)){
+            reason="Project MIDI settings have an invalid EQ track";return false;
+        }
+        next.eqTrack=static_cast<unsigned>(value.getIntValue());
+    }
+    return true;
+}
 } // namespace
 enum class LoadReadStatus : std::uint8_t {pending,ok,notFound,empty,tooLarge,readFailed,outOfMemory,cancelled};
 struct LoadPreparation {
@@ -392,6 +783,10 @@ AionProcessor::~AionProcessor(){
     if(projectSaveJob)projectSaveJob->cancel.store(true,std::memory_order_release);
     projectWriter.removeAllJobs(true,-1);
     projectSaveJob.reset();projectSaveChooser.reset();projectSaveLifetime.reset();
+    cancelProjectInspect();
+    if(projectInspectJob)projectInspectJob->cancel.store(true,std::memory_order_release);
+    projectReader.removeAllJobs(true,-1);
+    projectInspectJob.reset();
     midiDeviceChanges.reset();stopTimer();exportLifetime.reset();exportWriter.removeAllJobs(true,-1);exportChooser.reset();
     cancelLoadChooser();
     loadWorkerCancel.store(true,std::memory_order_release);
@@ -1025,6 +1420,8 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
     const auto fail=[&](const char* reason){result.setProperty("error",reason);return false;};
     if(projectSaveState==ProjectSaveState::capturing||projectSaveState==ProjectSaveState::writing
         ||projectSaveState==ProjectSaveState::choosing)return fail("A project save is already in progress");
+    if(projectInspectAvailable(projectInspectState))
+        return fail("A project inspect is already in progress");
     juce::String refusal;
     if(projectSavePendingReason(refusal))return fail(refusal.toRawUTF8());
     if(!juce::File::isAbsolutePath(target.getFullPathName())||target.getFileName().isEmpty())
@@ -1276,19 +1673,27 @@ bool AionProcessor::projectSaveAvailable(ProjectSaveState state) noexcept {
 }
 bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject& result){
     const auto action=request.getProperty("action",{}).toString();
-    const auto publish=[&]{
-        result.setProperty("projectSaveState",projectSaveStateName(projectSaveState));
-        result.setProperty("projectSaveStatus",projectSaveStatus);
-        result.setProperty("projectSaveBusy",projectSaveAvailable(projectSaveState));
-        result.setProperty("projectSaveRequest",static_cast<juce::int64>(projectSaveRequest));
-        if(projectSaveJob&&projectSaveState==ProjectSaveState::writing)
-            result.setProperty("projectSaveFilename",projectSaveJob->target.getFileName());
-    };
+    const auto publish=[&]{publishProjectStatus(result);};
     if(action=="status"){publish();return true;}
     if(action=="cancel"){
-        cancelProjectSave();publish();return true;
+        cancelProjectSave();cancelProjectInspect();publish();return true;
     }
-    if(action!="save"){result.setProperty("error","Unknown project action; project open is not available yet");return false;}
+    if(action=="inspect"){
+        const auto path=request.getProperty("path",{});
+        if(!path.isString()||path.toString().getNumBytesAsUTF8()>4096){
+            result.setProperty("error","Expected a project file path");return false;
+        }
+        const juce::File target(path.toString());
+        if(!target.hasFileExtension("aionp")){
+            result.setProperty("error","Project path must end in .aionp");return false;
+        }
+        if(!admitProjectInspect(target,result))return false;
+        publish();return true;
+    }
+    if(action!="save"){
+        result.setProperty("error","Unknown project action; project open is not available yet");
+        return false;
+    }
     const auto generation=request.getProperty("generation",{});
     const auto expiration=request.getProperty("expiresAt",{});
     const auto now=static_cast<double>(juce::Time::currentTimeMillis());
@@ -1338,6 +1743,531 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
     publish();
     return true;
 }
+bool AionProcessor::validateProjectStateBlock(const void* data,int size,juce::String& reason){
+    if(size<=0||size>static_cast<int>(projectStateLimit)){
+        reason="Project state block is empty or exceeds 1 MiB";return false;
+    }
+    const auto* stateBytes=static_cast<const std::uint8_t*>(data);
+    if(size<9||projectRead32(stateBytes)!=0x21324356u){
+        reason="Project state block is not native AionState XML";return false;
+    }
+    const auto xmlLength=projectRead32(stateBytes+4);
+    if(xmlLength==0||xmlLength>static_cast<std::uint32_t>(size-8)){
+        reason="Project state block has an invalid native XML length";return false;
+    }
+    // Bound nesting and refuse DTD/entity declarations before any recursive XML
+    // or ValueTree parse of archive bytes.
+    if(!projectXmlNestingBounded(reinterpret_cast<const char*>(stateBytes+8),
+                                 static_cast<int>(xmlLength))){
+        reason="Project state XML nesting or declarations are unsupported";return false;
+    }
+    std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(data,size));
+    if(!xml||!xml->hasTagName("AionState")){
+        reason="Project state block is not native AionState XML";return false;
+    }
+    auto state=juce::ValueTree::fromXml(*xml);
+    if(!state.isValid()||!state.hasType("AionState")){
+        reason="Project state block is not a valid native tree";return false;
+    }
+    // Reuse the exact host-state validators. They parse into local staged
+    // structures only; nothing here is applied to the live processor or APVTS.
+    AfxRestored restoredAfx;
+    EqBank restoredEq;
+    CompressorBank restoredCompressor;
+    ChainBank restoredChains;
+    DriveBanks restoredDrives;
+    aion::ArpSettingsOwner::Bank restoredArps;
+    aion::DelaySettingsOwner::Bank restoredDelays;
+    aion::ReverbSettingsOwner::Bank restoredReverbs;
+    DuskBank restoredDusks;
+    ZigZBank restoredZigZs;
+    GrizBank restoredGriz;
+    if(!readAfx(state,restoredAfx)){reason="Project state has an invalid AFX registry";return false;}
+    if(!readEqualizers(state,restoredEq)){reason="Project state has an invalid equalizer bank";return false;}
+    if(!readCompressors(state,restoredCompressor)){reason="Project state has an invalid compressor bank";return false;}
+    if(!readChains(state,restoredChains,restoredAfx.letterMask)){
+        reason="Project state has an invalid signal-chain bank";return false;
+    }
+    if(!readArps(state,restoredArps)){reason="Project state has an invalid arpeggiator bank";return false;}
+    if(!readDrives(state,restoredDrives)){reason="Project state has an invalid drive bank";return false;}
+    if(!readDelays(state,restoredDelays)){reason="Project state has an invalid Delay bank";return false;}
+    if(!readReverbs(state,restoredReverbs)){reason="Project state has an invalid Reverb bank";return false;}
+    if(!readDusks(state,restoredDusks)){reason="Project state has an invalid Dusk bank";return false;}
+    if(!readZigZs(state,restoredZigZs)){reason="Project state has an invalid ZigZ bank";return false;}
+    if(!readGriz(state,restoredGriz)){reason="Project state has an invalid Griz bank";return false;}
+    RestoredFullPreset restoredIntent;
+    if(!parseFullPresetIntent(state,restoredIntent)){
+        reason="Project state has an invalid deferred full-preset intent";return false;
+    }
+    aion::MidiSettings midi;
+    if(!parseMidiSettingsState(state,midi,true,reason))return false;
+    // APVTS parameter values are real required state, not an XML tag check: every
+    // PARAM node must name one existing parameter exactly once and carry a
+    // finite denormalized value inside that parameter's immutable range. Check
+    // the double against start/end before any float narrowing or range mapping;
+    // NormalisableRange::convertTo0to1 clamps and therefore cannot validate.
+    std::vector<juce::String> expectedParameters;
+    for(const auto* parameter:getParameters())
+        if(const auto* withId=dynamic_cast<const juce::AudioProcessorParameterWithID*>(parameter))
+            expectedParameters.push_back(withId->paramID);
+    if(expectedParameters.empty()){reason="Project state has no native APVTS parameters";return false;}
+    std::vector<juce::String> parameterIds;
+    for(const auto& child:state){
+        const auto type=child.getType().toString();
+        if(type=="PARAM"){
+            const auto idValue=child.getProperty("id");
+            if(!idValue.isString()||idValue.toString().isEmpty()){
+                reason="Project state has a parameter without a string ID";return false;
+            }
+            const auto id=idValue.toString();
+            if(child.getNumProperties()!=2||!child.hasProperty("id")||!child.hasProperty("value")
+                ||child.getNumChildren()!=0){
+                reason="Project parameter '"+id+"' has unsupported properties or child nodes";return false;
+            }
+            for(const auto& seen:parameterIds)if(seen==id){
+                reason="Project state has duplicate parameter '"+id+"'";return false;
+            }
+            parameterIds.push_back(id);
+            auto* parameter=parameters.getParameter(id);
+            if(parameter==nullptr){
+                reason="Project state contains unsupported parameter '"+id+"'";return false;
+            }
+            double numeric=0;
+            if(!projectStrictNumber(child.getProperty("value"),numeric)){
+                reason="Project parameter '"+id+"' has a nonnumeric value";return false;
+            }
+            if(!std::isfinite(static_cast<float>(numeric))){
+                reason="Project parameter '"+id+"' overflows its supported range";return false;
+            }
+            const auto range=parameter->getNormalisableRange();
+            if(numeric<static_cast<double>(range.start)||numeric>static_cast<double>(range.end)){
+                reason="Project parameter '"+id+"' is outside its supported range";return false;
+            }
+            if(range.interval>0.0f){
+                const auto step=(numeric-static_cast<double>(range.start))
+                    /static_cast<double>(range.interval);
+                if(std::abs(step-std::round(step))>1e-9){
+                    reason="Project parameter '"+id+"' is not a legal discrete value";return false;
+                }
+            }
+        }else if(type=="MidiSettings"||type=="LoopEqualizers"||type=="LoopCompressors"
+            ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
+            ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
+            ||type=="LoopGriz"||type=="FullPresetIntent"){
+            // Validated above by the shared section readers.
+        }else{
+            reason="Project state contains unsupported section '"+type+"'";return false;
+        }
+    }
+    if(parameterIds.size()!=expectedParameters.size()){
+        reason="Project state must contain every native APVTS parameter exactly once";return false;
+    }
+    for(const auto& id:expectedParameters){
+        if(std::find(parameterIds.begin(),parameterIds.end(),id)==parameterIds.end()){
+            reason="Project state is missing parameter '"+id+"'";return false;
+        }
+    }
+    // Version-1 native saves always write these banks. The legacy host readers
+    // still tolerate their absence; a project archive may not rely on that.
+    const char* const requiredBanks[]={"LoopEqualizers","LoopCompressors","LoopDrives",
+        "LoopSignalChains","AfxRegistry","LoopArps","LoopDelays","LoopReverbs",
+        "LoopDusks","LoopZigZs","LoopGriz"};
+    for(const auto* bank:requiredBanks){
+        unsigned count=0;
+        for(const auto& child:state)if(child.hasType(bank))++count;
+        if(count!=1){
+            reason=juce::String("Project state requires exactly one ")+bank+" section";
+            return false;
+        }
+    }
+    reason={};return true;
+}
+const char* AionProcessor::projectInspectStateName(ProjectInspectState state) noexcept {
+    switch(state){
+        case ProjectInspectState::idle:return "idle";
+        case ProjectInspectState::reading:return "reading";
+        case ProjectInspectState::validated:return "validated";
+        case ProjectInspectState::failed:return "failed";
+        case ProjectInspectState::cancelled:return "cancelled";
+    }
+    return "failed";
+}
+bool AionProcessor::projectInspectAvailable(ProjectInspectState state) noexcept {
+    return state==ProjectInspectState::reading;
+}
+void AionProcessor::publishProjectStatus(juce::DynamicObject& result){
+    result.setProperty("projectSaveState",projectSaveStateName(projectSaveState));
+    result.setProperty("projectSaveStatus",projectSaveStatus);
+    result.setProperty("projectSaveBusy",projectSaveAvailable(projectSaveState));
+    result.setProperty("projectSaveRequest",static_cast<juce::int64>(projectSaveRequest));
+    if(projectSaveJob&&projectSaveState==ProjectSaveState::writing)
+        result.setProperty("projectSaveFilename",projectSaveJob->target.getFileName());
+    result.setProperty("projectInspectState",projectInspectStateName(projectInspectState));
+    result.setProperty("projectInspectStatus",projectInspectStatus);
+    result.setProperty("projectInspectBusy",projectInspectAvailable(projectInspectState));
+    result.setProperty("projectInspectRequest",static_cast<juce::int64>(projectInspectRequest));
+    if(projectInspectState==ProjectInspectState::reading&&projectInspectJob)
+        result.setProperty("projectInspectFilename",projectInspectPath);
+    if(projectInspectSummary.isObject())result.setProperty("projectInspectSummary",projectInspectSummary);
+}
+void AionProcessor::cancelProjectInspect(){
+    if(projectInspectState!=ProjectInspectState::reading)return;
+    projectInspectCancelRequested.store(true,std::memory_order_release);
+    if(projectInspectJob)projectInspectJob->cancel.store(true,std::memory_order_release);
+    projectInspectStatus="Cancelling project inspect";
+}
+bool AionProcessor::admitProjectInspect(const juce::File& target,juce::DynamicObject& result){
+    const auto fail=[&](const char* reason){result.setProperty("error",reason);return false;};
+    if(projectInspectAvailable(projectInspectState))
+        return fail("A project inspect is already in progress");
+    if(projectSaveAvailable(projectSaveState)||projectSaveState==ProjectSaveState::choosing)
+        return fail("A project save is already in progress");
+    if(!juce::File::isAbsolutePath(target.getFullPathName())||target.getFileName().isEmpty())
+        return fail("Project path must be absolute and name a file");
+    if(!target.existsAsFile())return fail("Project archive does not exist or is not a file");
+    const auto size=target.getSize();
+    if(size<=0||static_cast<std::uint64_t>(size)>projectArchiveLimit)
+        return fail("Project archive size is outside the supported bound");
+    auto job=std::make_shared<ProjectInspectJob>();
+    job->target=target;
+    job->request=++projectInspectRequest;
+    job->archiveBytes=static_cast<std::uint64_t>(size);
+    job->injectedFailure.store(projectInspectFailureInjection.exchange(0,std::memory_order_acq_rel),
+                               std::memory_order_release);
+    job->holdForTest.store(projectInspectHoldForTest.load(std::memory_order_acquire),
+                           std::memory_order_release);
+    projectInspectJob=job;
+    projectInspectState=ProjectInspectState::reading;
+    projectInspectStatus="Inspecting project archive";
+    projectInspectPath=target.getFileName();
+    projectInspectCancelRequested.store(false,std::memory_order_release);
+    projectInspectSummary=juce::var();
+    try{
+        projectReader.addJob([this,job]{AionProcessor::runProjectInspectWorker(this,job);});
+    }catch(...){
+        projectInspectJob.reset();
+        projectInspectState=ProjectInspectState::failed;
+        projectInspectStatus="Project inspect failed: could not start the reader";
+        return fail("Project inspect failed: could not start the reader");
+    }
+    startTimer(25);
+    result.setProperty("queued",true);
+    result.setProperty("requestId",static_cast<juce::int64>(job->request));
+    return true;
+}
+void AionProcessor::finishProjectInspect(ProjectInspectState state,const juce::String& status){
+    projectInspectState=state;
+    projectInspectStatus=status;
+    projectInspectCancelRequested.store(false,std::memory_order_release);
+    if(state!=ProjectInspectState::reading)projectInspectJob.reset();
+}
+void AionProcessor::serviceProjectInspect(){
+    if(!projectInspectJob||projectInspectState!=ProjectInspectState::reading)return;
+    auto& job=*projectInspectJob;
+    if(projectInspectCancelRequested.load(std::memory_order_acquire))
+        job.cancel.store(true,std::memory_order_release);
+    const auto result=job.result.load(std::memory_order_acquire);
+    if(result==0)return;
+    if(result==1){
+        projectInspectSummary=projectInspectSummaryValue(job);
+        finishProjectInspect(ProjectInspectState::validated,
+            "Project validated: "+juce::String(static_cast<int>(job.presentTracks))+" of "
+            +juce::String(static_cast<int>(job.trackCount))+" tracks, "+juce::String(job.sampleRate)+" Hz");
+    }else if(result==3){
+        projectInspectSummary=juce::var();
+        finishProjectInspect(ProjectInspectState::cancelled,
+            job.error.isNotEmpty()?job.error:"Project inspect cancelled");
+    }else{
+        projectInspectSummary=juce::var();
+        finishProjectInspect(ProjectInspectState::failed,
+            job.error.isNotEmpty()?job.error:"Project inspect failed");
+    }
+}
+void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<ProjectInspectJob> job) noexcept {
+    const auto cancelled=[&]{return job->cancel.load(std::memory_order_acquire);};
+    const auto checkCancelled=[&]{if(cancelled())throw ProjectInspectCancelled{};};
+    try {
+        if(job->injectedFailure.load(std::memory_order_acquire)
+            ==static_cast<int>(ProjectInspectInjectedFailure::outOfMemory))
+            throw std::bad_alloc();
+        if(cancelled())throw ProjectInspectCancelled{};
+        if(job->holdForTest.load(std::memory_order_acquire)){
+            job->holdReached.store(true,std::memory_order_release);
+            while(job->holdForTest.load(std::memory_order_acquire)&&!cancelled())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        checkCancelled();
+        juce::FileInputStream stream(job->target);
+        if(!stream.openedOk())throw ProjectInspectError{"Project archive could not be opened"};
+        const auto fileSize=stream.getTotalLength();
+        if(fileSize<=0||static_cast<std::uint64_t>(fileSize)>projectArchiveLimit)
+            throw ProjectInspectError{"Project archive size is outside the supported bound"};
+        job->archiveBytes=static_cast<std::uint64_t>(fileSize);
+        std::vector<ProjectZipEntry> entries;
+        juce::String structError;
+        if(!projectReadCentralDirectory(stream,static_cast<std::uint64_t>(fileSize),entries,structError)){
+            checkCancelled();
+            throw ProjectInspectError{structError};
+        }
+        checkCancelled();
+        const ProjectZipEntry* manifestEntry=nullptr;
+        if(!projectEntryNamed(entries,"manifest.json",manifestEntry))
+            throw ProjectInspectError{"Project archive is missing manifest.json"};
+        const ProjectZipEntry* stateEntry=nullptr;
+        if(!projectEntryNamed(entries,"state.bin",stateEntry))
+            throw ProjectInspectError{"Project archive is missing state.bin"};
+        std::vector<std::uint8_t> manifestBytes;
+        juce::String readError;
+        if(!projectReadEntry(stream,*manifestEntry,projectManifestLimit,manifestBytes,job->cancel,readError)){
+            checkCancelled();
+            throw ProjectInspectError{readError};
+        }
+        checkCancelled();
+        if(!juce::CharPointer_UTF8::isValidString(
+            reinterpret_cast<const char*>(manifestBytes.data()),static_cast<int>(manifestBytes.size())))
+            throw ProjectInspectError{"Project manifest is not valid UTF-8"};
+        if(!projectJsonNestingBounded(reinterpret_cast<const char*>(manifestBytes.data()),
+                                      static_cast<int>(manifestBytes.size())))
+            throw ProjectInspectError{"Project manifest JSON nesting exceeds the supported bound"};
+        juce::var manifest;
+        try {
+            manifest=juce::JSON::parse(juce::String::fromUTF8(
+                reinterpret_cast<const char*>(manifestBytes.data()),static_cast<int>(manifestBytes.size())));
+        } catch(...) {
+            throw ProjectInspectError{"Project manifest is not valid JSON"};
+        }
+        if(!manifest.isObject())throw ProjectInspectError{"Project manifest is not a JSON object"};
+        auto* root=manifest.getDynamicObject();
+        juce::String extra;
+        if(!projectOnlyProperties(*root,{"format","formatVersion","appVersion","createdUtc",
+            "projectName","sampleRate","snapshotFrame","state","stateSha256","tracks"},extra))
+            throw ProjectInspectError{"Project manifest has unsupported field '"+extra+"'"};
+        const auto format=root->getProperty("format");
+        if(!format.isString()||format.toString()!="aion-project")
+            throw ProjectInspectError{"Project manifest format is not aion-project"};
+        const auto version=root->getProperty("formatVersion");
+        juce::int64 versionValue=0;
+        if(!projectInteger(version,versionValue))
+            throw ProjectInspectError{"Project manifest formatVersion must be an integer"};
+        if(versionValue!=1)
+            throw ProjectInspectError{"Unsupported project format version "
+                +juce::String(static_cast<int>(versionValue))+"; this build reads version 1"};
+        job->formatVersion=1;
+        const auto appVersion=root->getProperty("appVersion");
+        if(!appVersion.isString()||!projectTextValid(appVersion.toString(),256))
+            throw ProjectInspectError{"Project manifest appVersion is not bounded UTF-8 text"};
+        job->appVersion=appVersion.toString();
+        const auto createdUtc=root->getProperty("createdUtc");
+        if(!createdUtc.isString()||!projectTextValid(createdUtc.toString(),128))
+            throw ProjectInspectError{"Project manifest createdUtc is not bounded UTF-8 text"};
+        job->createdUtc=createdUtc.toString();
+        const auto projectName=root->getProperty("projectName");
+        if(!projectName.isString()||!projectTextValid(projectName.toString(),4096))
+            throw ProjectInspectError{"Project manifest projectName is not bounded UTF-8 text"};
+        job->projectName=projectName.toString();
+        double sampleRate=0;
+        if(!projectNumber(root->getProperty("sampleRate"),sampleRate)
+            ||sampleRate<8000.0||sampleRate>384000.0||std::floor(sampleRate)!=sampleRate)
+            throw ProjectInspectError{"Project manifest sampleRate is invalid"};
+        job->sampleRate=sampleRate;
+        juce::int64 snapshotFrame=0;
+        if(!projectInteger(root->getProperty("snapshotFrame"),snapshotFrame)||snapshotFrame<0)
+            throw ProjectInspectError{"Project manifest snapshotFrame is invalid"};
+        job->snapshotFrame=static_cast<std::int64_t>(snapshotFrame);
+        const auto stateName=root->getProperty("state");
+        if(!stateName.isString()||stateName.toString()!="state.bin")
+            throw ProjectInspectError{"Project manifest state filename is unsupported"};
+        const auto stateSha=root->getProperty("stateSha256");
+        if(!stateSha.isString()||!projectShaValid(stateSha.toString()))
+            throw ProjectInspectError{"Project manifest stateSha256 is invalid"};
+        const auto tracks=root->getProperty("tracks");
+        if(!tracks.isArray()||tracks.getArray()==nullptr
+            ||tracks.getArray()->size()!=static_cast<int>(aion::LoopBank::trackCount))
+            throw ProjectInspectError{"Project manifest must contain exactly 20 tracks"};
+        std::vector<std::string> expected{"manifest.json","state.bin"};
+        job->trackCount=aion::LoopBank::trackCount;
+        for(int index=0;index<static_cast<int>(aion::LoopBank::trackCount);++index){
+            const auto& trackValue=(*tracks.getArray())[index];
+            if(!trackValue.isObject())
+                throw ProjectInspectError{"Project track "+juce::String(index)+" is not an object"};
+            auto* track=trackValue.getDynamicObject();
+            if(!projectOnlyProperties(*track,{"id","name","sourceChannels","length","volume","pan",
+                "muted","feedback","playbackRate","startDelay","reverse","originalBpm",
+                "dynamicRecorded","audio","audioSha256"},extra))
+                throw ProjectInspectError{"Project track "+juce::String(index)
+                    +" has unsupported field '"+extra+"'"};
+            juce::int64 id=0;
+            if(!projectInteger(track->getProperty("id"),id)||id!=index)
+                throw ProjectInspectError{"Project track ID/order mismatch at "+juce::String(index)};
+            auto& summary=job->tracks[static_cast<unsigned>(index)];
+            summary.id=static_cast<unsigned>(index);
+            const auto name=track->getProperty("name");
+            if(!name.isString()||!projectTextValid(name.toString(),4096))
+                throw ProjectInspectError{"Project track "+juce::String(index)+" name is invalid"};
+            summary.name=name.toString();
+            juce::int64 channels=0;
+            if(!projectInteger(track->getProperty("sourceChannels"),channels)
+                ||(channels!=1&&channels!=2))
+                throw ProjectInspectError{"Project track "+juce::String(index)+" channel count is invalid"};
+            juce::int64 length=0;
+            if(!projectInteger(track->getProperty("length"),length)||length<0
+                ||length>static_cast<juce::int64>(aion::LoopBank::defaultFrames))
+                throw ProjectInspectError{"Project track "+juce::String(index)+" length is invalid"};
+            double volume=0,pan=0,feedback=0,playbackRate=0,startDelay=0;
+            if(!projectNumber(track->getProperty("volume"),volume)||volume<0||volume>2)
+                throw ProjectInspectError{"Project track "+juce::String(index)+" volume is invalid"};
+            if(!projectNumber(track->getProperty("pan"),pan)||pan<0||pan>10)
+                throw ProjectInspectError{"Project track "+juce::String(index)+" pan is invalid"};
+            if(!projectNumber(track->getProperty("feedback"),feedback)||feedback<0||feedback>1)
+                throw ProjectInspectError{"Project track "+juce::String(index)+" feedback is invalid"};
+            if(!projectNumber(track->getProperty("playbackRate"),playbackRate)
+                ||playbackRate<0.25||playbackRate>2)
+                throw ProjectInspectError{"Project track "+juce::String(index)+" playbackRate is invalid"};
+            if(!projectNumber(track->getProperty("startDelay"),startDelay)||startDelay<0
+                ||startDelay>static_cast<double>(aion::LoopBank::defaultFrames))
+                throw ProjectInspectError{"Project track "+juce::String(index)+" startDelay is invalid"};
+            if(!track->getProperty("muted").isBool()||!track->getProperty("reverse").isBool()
+                ||!track->getProperty("dynamicRecorded").isBool())
+                throw ProjectInspectError{"Project track "+juce::String(index)+" flags are invalid"};
+            const auto originalBpm=track->getProperty("originalBpm");
+            if(!originalBpm.isVoid()){
+                double bpm=0;
+                if(!projectNumber(originalBpm,bpm)||bpm<=0||bpm>999)
+                    throw ProjectInspectError{"Project track "+juce::String(index)+" originalBpm is invalid"};
+            }
+            const auto audio=track->getProperty("audio");
+            const auto audioSha=track->getProperty("audioSha256");
+            if(audio.isVoid()!=audioSha.isVoid())
+                throw ProjectInspectError{"Project track "+juce::String(index)+" audio identity is incomplete"};
+            if(audio.isVoid()){
+                if(length!=0)
+                    throw ProjectInspectError{"Project empty track "+juce::String(index)+" has a nonzero length"};
+                summary.present=false;
+                summary.length=0;
+                summary.channels=static_cast<unsigned>(channels);
+            }else{
+                const auto expectedPath=juce::String("audio/loop-")
+                    +juce::String(index).paddedLeft('0',2)+".wav";
+                if(!audio.isString()||audio.toString()!=expectedPath)
+                    throw ProjectInspectError{"Project track "+juce::String(index)+" audio path is unsupported"};
+                if(!audioSha.isString()||!projectShaValid(audioSha.toString()))
+                    throw ProjectInspectError{"Project track "+juce::String(index)+" audioSha256 is invalid"};
+                if(length<=0)
+                    throw ProjectInspectError{"Project track "+juce::String(index)+" has no audio length"};
+                summary.present=true;
+                summary.length=static_cast<std::uint32_t>(length);
+                summary.channels=static_cast<unsigned>(channels);
+                summary.sampleRate=sampleRate;
+                expected.push_back(expectedPath.toStdString());
+                ++job->presentTracks;
+            }
+        }
+        if(entries.size()!=expected.size())
+            throw ProjectInspectError{"Project archive contains unexpected or missing entries"};
+        for(const auto& name:expected){
+            const ProjectZipEntry* entry=nullptr;
+            if(!projectEntryNamed(entries,name,entry))
+                throw ProjectInspectError{juce::String("Project archive is missing entry '")
+                    +juce::String(name)+"'"};
+        }
+        std::vector<std::uint8_t> stateBytes;
+        if(!projectReadEntry(stream,*stateEntry,projectStateLimit,stateBytes,job->cancel,readError)){
+            checkCancelled();
+            throw ProjectInspectError{readError};
+        }
+        if(hexString(sha256Hex(stateBytes))!=stateSha.toString())
+            throw ProjectInspectError{"Project state SHA-256 does not match the manifest"};
+        juce::String stateError;
+        if(!self->validateProjectStateBlock(stateBytes.data(),static_cast<int>(stateBytes.size()),stateError))
+            throw ProjectInspectError{stateError};
+        job->stateBytes=stateBytes.size();
+        job->stateSha256=stateSha.toString();
+        job->audioBytes=0;
+        for(unsigned index=0;index<aion::LoopBank::trackCount;++index){
+            checkCancelled();
+            auto& summary=job->tracks[index];
+            if(!summary.present)continue;
+            const auto path=juce::String("audio/loop-")+juce::String(index).paddedLeft('0',2)+".wav";
+            const ProjectZipEntry* entry=nullptr;
+            if(!projectEntryNamed(entries,path.toStdString(),entry))
+                throw ProjectInspectError{"Project archive is missing audio for track "+juce::String(index)};
+            std::vector<std::uint8_t> bytes;
+            if(!projectReadEntry(stream,*entry,projectAudioLimit,bytes,job->cancel,readError)){
+                checkCancelled();
+                throw ProjectInspectError{readError};
+            }
+            job->audioBytes+=bytes.size();
+            const auto& trackEntry=(*tracks.getArray())[static_cast<int>(index)];
+            const auto expectedSha=trackEntry["audioSha256"].toString();
+            if(hexString(sha256Hex(bytes))!=expectedSha)
+                throw ProjectInspectError{"Project track "+juce::String(index)
+                    +" audio SHA-256 does not match the manifest"};
+            aion::WavData decoded;
+            const auto status=aion::decodeWavProjectFloat32(bytes,static_cast<double>(sampleRate),
+                aion::LoopBank::defaultFrames,decoded,&job->cancel);
+            if(status!=aion::WavDecodeStatus::ok){
+                checkCancelled();
+                throw ProjectInspectError{"Project track "+juce::String(index)
+                    +" audio rejected: "+juce::String(aion::wavDecodeStatusName(status))};
+            }
+            // The S1 writer emits one canonical float32 layout with a fact frame
+            // count. Validate every header field, declared length and rate before
+            // accepting the decoded frames.
+            const bool canonical=bytes.size()>=56
+                &&std::memcmp(bytes.data(),"RIFF",4)==0&&std::memcmp(bytes.data()+8,"WAVE",4)==0
+                &&projectRead32(bytes.data()+4)==bytes.size()-8
+                &&std::memcmp(bytes.data()+12,"fmt ",4)==0&&projectRead32(bytes.data()+16)==16
+                &&projectRead16(bytes.data()+20)==3
+                &&projectRead16(bytes.data()+22)==summary.channels
+                &&projectRead32(bytes.data()+24)==static_cast<std::uint32_t>(sampleRate)
+                &&projectRead32(bytes.data()+28)==static_cast<std::uint32_t>(sampleRate)*summary.channels*4u
+                &&projectRead16(bytes.data()+32)==summary.channels*4u
+                &&projectRead16(bytes.data()+34)==32
+                &&std::memcmp(bytes.data()+36,"fact",4)==0&&projectRead32(bytes.data()+40)==4
+                &&projectRead32(bytes.data()+44)==summary.length
+                &&std::memcmp(bytes.data()+48,"data",4)==0
+                &&projectRead32(bytes.data()+52)==summary.length*summary.channels*4u
+                &&projectRead32(bytes.data()+52)==bytes.size()-56;
+            if(!canonical)
+                throw ProjectInspectError{"Project track "+juce::String(index)
+                    +" WAV header/length/channel/rate is inconsistent"};
+            if(decoded.length()!=summary.length||decoded.channels!=summary.channels
+                ||decoded.sampleRate!=static_cast<double>(sampleRate))
+                throw ProjectInspectError{"Project track "+juce::String(index)
+                    +" audio length/channel/rate does not match the manifest"};
+            // Hash the canonical little-endian float bits so signed zero,
+            // subnormals and >1.0 headroom are proven preserved exactly.
+            Sha256 pcmHash;
+            std::uint8_t bits[4];
+            for(std::uint32_t frame=0;frame<decoded.length();++frame){
+                for(unsigned channel=0;channel<decoded.channels;++channel){
+                    const auto sample=channel==0?decoded.left[frame]:decoded.right[frame];
+                    const auto raw=std::bit_cast<std::uint32_t>(sample);
+                    bits[0]=static_cast<std::uint8_t>(raw);
+                    bits[1]=static_cast<std::uint8_t>(raw>>8);
+                    bits[2]=static_cast<std::uint8_t>(raw>>16);
+                    bits[3]=static_cast<std::uint8_t>(raw>>24);
+                    pcmHash.update(bits,sizeof bits);
+                }
+            }
+            summary.pcmSha256=hexString(pcmHash.hex());
+        }
+        job->status="Project validated";
+        job->result.store(1,std::memory_order_release);
+    } catch(const ProjectInspectCancelled&) {
+        job->error="Project inspect cancelled";
+        job->result.store(3,std::memory_order_release);
+    } catch(const ProjectInspectError& failure) {
+        job->error=failure.message;
+        job->result.store(2,std::memory_order_release);
+    } catch(const std::bad_alloc&) {
+        job->error="Project inspect failed: out of memory";
+        job->result.store(2,std::memory_order_release);
+    } catch(...) {
+        job->error="Project inspect failed: archive reader error";
+        job->result.store(2,std::memory_order_release);
+    }
+}
 void AionProcessor::timerCallback(){
    #if JucePlugin_Build_Standalone && ! JUCE_IOS && ! JUCE_ANDROID
     if(!cliServer)if(auto* holder=juce::StandalonePluginHolder::getInstance())if(holder->processor.get()==this)
@@ -1349,6 +2279,7 @@ void AionProcessor::timerCallback(){
     serviceLoadResult();
     serviceLoadNaming();
     serviceProjectSave();
+    serviceProjectInspect();
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
     // This shared service also owns meter generations. Keep it scheduled until
@@ -1392,6 +2323,11 @@ void AionProcessor::invalidateDeviceClock() noexcept {
 void AionProcessor::releaseResources(){preparedGeneration.store(0,std::memory_order_release);engine.cancelDelayEdit();invalidateDeviceClock();}
 void AionProcessor::prepareToPlay(double rate, int) {
     preparedGeneration.store(0,std::memory_order_release);
+    // The read-only reader has no audio dependency. A reconfigure publishes only
+    // this lock-free cancellation request; the message owner retires the job and
+    // publishes its terminal status, so reconfigure/destruction cannot race the
+    // job's shared ownership.
+    projectInspectCancelRequested.store(true,std::memory_order_release);
     invalidateDeviceClock();
     (void)processorClockReader(); // Warm platform counter paths after invalidating old observations.
     auto* nextDeviceClockOwner=controlledDeviceClockOwner;
@@ -1683,14 +2619,11 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         // APVTS/mapping/effect/metadata state is mutated.
         RestoredFullPreset restoredIntent;
         if(!parseFullPresetIntent(state,restoredIntent))return;
-        aion::MidiSettings next;const auto stored=state.getChildWithName("MidiSettings");
-        if(stored.isValid()){
-            const auto enabled=stored.getProperty("enabled").toString();if(enabled!="0"&&enabled!="1")return;next.enabled=enabled=="1";
-            const auto version=stored.getProperty("version",1).toString();if(version!="1"&&version!="2"&&version!="3"&&version!="4"&&version!="5"&&version!="6"&&version!="7"&&version!="8"&&version!="9"&&version!="10"&&version!="11"&&version!="12"&&version!="13")return;
-            const unsigned count=version=="13"?aion::MidiSettings::bindingCount:version=="12"?aion::MidiSettings::grizBase:version=="11"?aion::MidiSettings::zigZBase:version=="10"?aion::MidiSettings::duskBase:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
-            for(unsigned i=0;i<count;++i){const auto value=stored.getProperty("binding"+juce::String(i)).toString();if(value.isEmpty()||!value.containsOnly("0123456789")||value.getLargeIntValue()>65535)return;next.bindings[i]=static_cast<std::uint16_t>(value.getIntValue());}
-            if(version=="4"||version=="5"||version=="6"||version=="7"||version=="8"||version=="9"||version=="10"||version=="11"||version=="12"||version=="13") {const auto value=stored.getProperty("eqTrack").toString();if(value.isEmpty()||value.length()>2||!value.containsOnly("0123456789")||value.getIntValue()>=static_cast<int>(aion::LoopBank::trackCount))return;next.eqTrack=static_cast<unsigned>(value.getIntValue());}
-        }
+        aion::MidiSettings next;
+        juce::String midiReason;
+        // Shared staged parser: host load still tolerates a legacy tree with no
+        // MIDI settings, while project inspect requires the complete v1 block.
+        if(!parseMidiSettingsState(state,next,false,midiReason))return;
         {
             std::lock_guard guard(midiSettingsMutex);next.learnToken=midiSettings.learnToken+1;
             tapTempo.reset(); // A host state load replaces the tempo authority too.
@@ -1760,6 +2693,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceMeters();
     serviceLoadResult();
     serviceProjectSave();
+    serviceProjectInspect();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
@@ -1854,12 +2788,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("rejected", latest.rejected); result->setProperty("poolFull", latest.poolFull);
         result->setProperty("audioReset", latest.audioReset);
         result->setProperty("exportBusy",exportBusy);result->setProperty("exportStatus",exportStatus);result->setProperty("exportFilename",exportFilename);
-        result->setProperty("projectSaveBusy",projectSaveAvailable(projectSaveState));
-        result->setProperty("projectSaveState",projectSaveStateName(projectSaveState));
-        result->setProperty("projectSaveStatus",projectSaveStatus);
-        result->setProperty("projectSaveRequest",static_cast<juce::int64>(projectSaveRequest));
-        if(projectSaveJob&&projectSaveState==ProjectSaveState::writing)
-            result->setProperty("projectSaveFilename",projectSaveJob->target.getFileName());
+        publishProjectStatus(*result);
         result->setProperty("loadBusy",loadBusy);result->setProperty("loadStatus",loadStatus);
         result->setProperty("loadRequest",static_cast<juce::int64>(loadRequest));
         result->setProperty("loadTrack",static_cast<int>(loadTrack));

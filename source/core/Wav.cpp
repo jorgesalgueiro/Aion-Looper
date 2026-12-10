@@ -167,7 +167,7 @@ const char* wavDecodeStatusName(WavDecodeStatus status) noexcept {
 static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,double requiredSampleRate,
                                  std::uint32_t maxFrames,WavData& output,
                                  const std::atomic<bool>* cancel,bool pcm16Only,
-                                 bool acceptAnyRate=false) noexcept {
+                                 bool acceptAnyRate=false,bool projectFloat32=false) noexcept {
     output = {};
     if(bytes.empty())return WavDecodeStatus::empty;
     if(bytes.size()<12)return WavDecodeStatus::truncated;
@@ -177,6 +177,9 @@ static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,doub
     if(riffSize<4)return WavDecodeStatus::truncated;
     const auto riffEnd=static_cast<std::size_t>(riffSize)+8u;
     if(riffEnd>bytes.size())return WavDecodeStatus::truncated;
+    // A project entry is written as one exact canonical RIFF container; hidden
+    // trailing bytes would make its declared hash length ambiguous.
+    if(projectFloat32&&riffEnd!=bytes.size())return WavDecodeStatus::malformedChunk;
     bool haveFormat=false,haveData=false;
     std::uint16_t channels=0,bits=0,blockAlign=0,format=0;
     std::uint32_t sampleRate=0,byteRate=0,dataBytes=0;
@@ -203,6 +206,9 @@ static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,doub
             // binary32 here; other depths are unsupported formats, preserving
             // the previous rejection of malformed format-3 chunks.
             if(pcm16Only&&format!=1)return WavDecodeStatus::unsupportedFormat;
+            // Project archives are always canonical float32; a PCM entry is a
+            // format error, never silently converted.
+            if(projectFloat32&&format!=3)return WavDecodeStatus::unsupportedFormat;
             if(format==3){
                 if(bits!=32)return WavDecodeStatus::unsupportedFormat;
             } else if(bits!=16&&bits!=24){
@@ -257,7 +263,7 @@ static WavDecodeStatus decodeWavPcmImpl(std::span<const std::uint8_t> bytes,doub
                 return static_cast<float>(read24(sample))/8388608.0f;})
             :decodeFrames([&](const std::uint8_t* sample){
                 const auto value=std::bit_cast<float>(read32(sample));
-                if(!std::isfinite(value)||std::fabs(value)>wavFloatAmplitudeLimit){
+                if(!std::isfinite(value)||(!projectFloat32&&std::fabs(value)>wavFloatAmplitudeLimit)){
                     invalidFloat=true;
                     return 0.0f;
                 }
@@ -283,6 +289,11 @@ WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes,double requir
                                std::uint32_t maxFrames,WavData& output,
                                const std::atomic<bool>* cancel) noexcept {
     return decodeWavPcmImpl(bytes,requiredSampleRate,maxFrames,output,cancel,true);
+}
+WavDecodeStatus decodeWavProjectFloat32(std::span<const std::uint8_t> bytes,double requiredSampleRate,
+                                        std::uint32_t maxFrames,WavData& output,
+                                        const std::atomic<bool>* cancel) noexcept {
+    return decodeWavPcmImpl(bytes,requiredSampleRate,maxFrames,output,cancel,false,false,true);
 }
 WavDecodeStatus decodeWavPcmForRate(std::span<const std::uint8_t> bytes,double requiredSampleRate,
                                     std::uint32_t maxFrames,WavData& output,

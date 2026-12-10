@@ -54,6 +54,13 @@ WavDecodeStatus decodeWavPcm(std::span<const std::uint8_t> bytes, double require
 WavDecodeStatus decodeWavPcm16(std::span<const std::uint8_t> bytes, double requiredSampleRate,
                                std::uint32_t maxFrames, WavData& output,
                                const std::atomic<bool>* cancel = nullptr) noexcept;
+// Project-archive reader: canonical format-3 32-bit IEEE float only, at the
+// exact stored project rate (no resampling). Unlike the external import decoder
+// above, this preserves every finite sample bit, including signed zero,
+// subnormals and headroom above 1.0; nonfinite samples reject the entry whole.
+WavDecodeStatus decodeWavProjectFloat32(std::span<const std::uint8_t> bytes, double requiredSampleRate,
+                                        std::uint32_t maxFrames, WavData& output,
+                                        const std::atomic<bool>* cancel = nullptr) noexcept;
 // Preparation-time import for the current engine rate. Same-rate content keeps
 // the exact decoder bits and bypasses conversion. Only 44100 -> 48000 and
 // 48000 -> 44100 are converted; every other mismatch returns sampleRateMismatch.
