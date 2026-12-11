@@ -627,7 +627,8 @@ bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generati
                                   const std::array<ProjectOpenPin,trackCount>& pins,
                                   std::array<ProjectOpenTrack,trackCount>&& projectTracks,
                                   const ProjectOpenEffects* effects,
-                                  ProjectOpenPolicy policy) noexcept {
+                                  ProjectOpenPolicy policy,std::uint64_t editRevision,
+                                  bool editFence) noexcept {
     if(!requestId||!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
     unsigned expected=0;
     if(!projectOpenState.compare_exchange_strong(expected,1,std::memory_order_acq_rel))return false;
@@ -642,6 +643,7 @@ bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generati
         auto request=std::make_unique<ProjectOpenRequest>();
         request->requestId=requestId;request->generation=generation;
         request->sampleRate=sampleRate;request->cancellation=cancellation;
+        request->editRevision=editRevision;request->editFence=editFence;
         request->pins=pins;request->tracks=std::move(projectTracks);
         request->replace=policy==ProjectOpenPolicy::replaceStopped;
         if(effects){request->effects=*effects;request->hasEffects=effects->bankRequest!=0||effects->commitAfx||effects->commitMidi;}
@@ -1035,6 +1037,9 @@ void LoopBank::serviceProjectOpen() noexcept {
             ||!std::isfinite(request->sampleRate)||request->sampleRate!=rate)
             status=ProjectOpenStatus::stale;
         else if(request->cancellation!=loadCancellationValue())status=ProjectOpenStatus::cancelled;
+        else if(request->editFence
+            &&request->editRevision!=projectOpenEditRevision.load(std::memory_order_acquire))
+            status=ProjectOpenStatus::stale;
         else if(request->hasEffects
             &&((request->effects.bankRequest
                     &&(!pendingArpBank.active||!pendingArpBank.deferCommit
@@ -1068,6 +1073,9 @@ void LoopBank::serviceProjectOpen() noexcept {
         ||!std::isfinite(request->sampleRate)||request->sampleRate!=rate)
         status=ProjectOpenStatus::stale;
     else if(request->cancellation!=loadCancellationValue())status=ProjectOpenStatus::cancelled;
+    else if(request->editFence
+        &&request->editRevision!=projectOpenEditRevision.load(std::memory_order_acquire))
+        status=ProjectOpenStatus::stale;
     else if(request->hasEffects
         &&request->effects.bankRequest
         &&(!pendingArpBank.active||!pendingArpBank.deferCommit

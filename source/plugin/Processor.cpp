@@ -1684,13 +1684,30 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
         cancelProjectSave();cancelProjectInspect();cancelProjectOpen();publish();return true;
     }
     if(action=="open"){
+        if(hasPendingProjectOpenBarriers()){
+            result.setProperty("error","A priority clear is still pending; wait for it to be applied and retry");
+            return false;
+        }
+        bool replace=false;
+        const auto replaceValue=request.getProperty("replace",{});
+        if(!replaceValue.isVoid()){
+            if(!replaceValue.isBool()){
+                result.setProperty("error","Expected a boolean replace flag");return false;
+            }
+            replace=static_cast<bool>(replaceValue);
+        }
         const auto path=request.getProperty("path",{});
         if(path.isVoid()){
             juce::String pending;
-            if(projectOpenPendingReason(pending)){
+            if(projectOpenPendingReason(pending,false,replace)){
                 result.setProperty("error",pending);return false;
             }
-            const auto token=beginProjectOpenChooser();
+            const auto token=beginProjectOpenChooser(replace);
+            if(!token){
+                result.setProperty("error",projectOpenStatus.isNotEmpty()
+                    ?projectOpenStatus:"Project open refused: the current session could not be pinned");
+                return false;
+            }
             launchProjectOpenChooser(token);
             result.setProperty("queued",true);
             result.setProperty("requestId",static_cast<juce::int64>(projectOpenRequest));
@@ -1712,7 +1729,64 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
                 return false;
             }
         }
-        if(!admitProjectOpen(target,result))return false;
+        if(!admitProjectOpen(target,result,replace,false))return false;
+        publish();return true;
+    }
+    if(action=="confirmOpen"){
+        // D2b33: the explicit GUI confirmation for a pinned stopped-session
+        // replacement. It never retargets a newer session and a stale request
+        // identity is a harmless refusal, not a cancellation of current work.
+        juce::int64 wanted=0;
+        const auto requested = request.getProperty("requestId",{});
+        if(!projectInteger(requested,wanted)||wanted<=0){
+            result.setProperty("error","Expected the pending project open request id");return false;
+        }
+        if(projectOpenState!=ProjectOpenState::awaitingReplace||!projectOpenJob
+            ||wanted!=static_cast<juce::int64>(projectOpenJob->request)){
+            result.setProperty("error","Project open confirmation is not pending for this request");
+            return false;
+        }
+        const auto generation=request.getProperty("generation",{});
+        if(!generation.isVoid()){
+            juce::int64 value=0;
+            if(!projectInteger(generation,value)
+                ||value!=static_cast<juce::int64>(engine.generation())||engine.generation()==0){
+                result.setProperty("error","Audio configuration changed; project open confirmation ignored");
+                return false;
+            }
+        }
+        if(engine.generation()!=projectOpenGeneration||engine.sampleRate()!=projectOpenRate){
+            abortProjectOpen("Project open cancelled: audio configuration changed before confirmation");
+            result.setProperty("error","Project open cancelled: audio configuration changed before confirmation");
+            return false;
+        }
+        juce::String pending;
+        if(projectOpenPendingReason(pending,true,projectOpenReplace)){
+            abortProjectOpen(pending);
+            result.setProperty("error",pending);
+            return false;
+        }
+        ProjectOpenWitness current;
+        juce::String changed;
+        if(!captureProjectOpenWitness(current)
+            ||!projectOpenWitnessesMatch(projectOpenAdmissionWitness,current,changed)){
+            const auto reason=changed.isNotEmpty()?changed:
+                juce::String("Project open cancelled: session changed before confirmation");
+            abortProjectOpen(reason);
+            result.setProperty("error",reason);
+            return false;
+        }
+        if(!projectOpenStaged||!projectOpenJob){
+            abortProjectOpen("Project open cancelled: prepared state is unavailable");
+            result.setProperty("error","Project open cancelled: prepared state is unavailable");
+            return false;
+        }
+        projectOpenNeedsConfirmation=false;
+        projectOpenState=ProjectOpenState::preparing;
+        projectOpenStatus="Preparing project effects";
+        projectOpenDeadline=juce::Time::getMillisecondCounterHiRes()+120000.0;
+        projectOpenStageReached.store(0,std::memory_order_release);
+        result.setProperty("ok",true);
         publish();return true;
     }
     if(action=="inspect"){
@@ -1998,6 +2072,7 @@ void AionProcessor::publishProjectStatus(juce::DynamicObject& result){
     result.setProperty("projectOpenState",projectOpenStateName(projectOpenState));
     result.setProperty("projectOpenStatus",projectOpenStatus);
     result.setProperty("projectOpenBusy",projectOpenAvailable(projectOpenState));
+    result.setProperty("projectOpenReplace",projectOpenReplace);
     result.setProperty("projectOpenRequest",static_cast<juce::int64>(projectOpenRequest));
     if(projectOpenAvailable(projectOpenState)&&projectOpenPath.isNotEmpty())
         result.setProperty("projectOpenFilename",projectOpenPath);
@@ -2082,6 +2157,7 @@ const char* AionProcessor::projectOpenStateName(ProjectOpenState state) noexcept
         case ProjectOpenState::idle:return "idle";
         case ProjectOpenState::choosing:return "choosing";
         case ProjectOpenState::reading:return "reading";
+        case ProjectOpenState::awaitingReplace:return "awaitingReplace";
         case ProjectOpenState::preparing:return "preparing";
         case ProjectOpenState::committing:return "committing";
         case ProjectOpenState::adopting:return "adopting";
@@ -2095,6 +2171,7 @@ const char* AionProcessor::projectOpenStateName(ProjectOpenState state) noexcept
 }
 bool AionProcessor::projectOpenAvailable(ProjectOpenState state) noexcept {
     return state==ProjectOpenState::choosing||state==ProjectOpenState::reading
+        ||state==ProjectOpenState::awaitingReplace
         ||state==ProjectOpenState::preparing||state==ProjectOpenState::committing
         ||state==ProjectOpenState::adopting||state==ProjectOpenState::confirming
         ||state==ProjectOpenState::restoring;
@@ -2107,7 +2184,58 @@ bool AionProcessor::projectOpenEffectsSettled() const noexcept {
         &&!afxOwner.pending()&&!arpOwner.restoring()&&!fullPreset.active
         &&!restoredFullPreset.present;
 }
-bool AionProcessor::projectOpenPendingReason(juce::String& reason,bool ignoreCurrentOpen){
+bool AionProcessor::projectOpenSessionEmpty(const aion::EngineView& view) noexcept {
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id)
+        if(view.tracks[id].state!=aion::LoopState::empty||view.tracks[id].length
+            ||view.tracks[id].waveformId)return false;
+    return true;
+}
+bool AionProcessor::captureProjectOpenWitness(ProjectOpenWitness& witness){
+    if(projectOpenWitnessFailureInjection.exchange(false,std::memory_order_acq_rel)){
+        witness=ProjectOpenWitness{};return false;
+    }
+    try{getStateInformation(witness.state);}catch(...){witness=ProjectOpenWitness{};return false;}
+    if(witness.state.getSize()==0)return false;
+    std::lock_guard guard(midiSettingsMutex);
+    for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+    witness.view=latest;
+    witness.nameSerials=nameSerials;
+    witness.generation=engine.generation();
+    witness.sampleRate=engine.sampleRate();
+    witness.cancellation=engine.loadCancellation();
+    return witness.generation!=0;
+}
+bool AionProcessor::projectOpenWitnessesMatch(const ProjectOpenWitness& a,const ProjectOpenWitness& b,
+                                              juce::String& reason){
+    const auto changed=[&](const char* what){
+        reason=juce::String("Project open cancelled: session ")+what+" changed";return false;
+    };
+    if(a.generation!=b.generation)return changed("audio generation");
+    if(a.sampleRate!=b.sampleRate)return changed("sample rate");
+    if(a.cancellation!=b.cancellation)return changed("clear revision");
+    if(a.state!=b.state)return changed("settings");
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+        const auto& x=a.view.tracks[id];const auto& y=b.view.tracks[id];
+        if(x.state!=y.state||x.length!=y.length||x.waveformId!=y.waveformId
+            ||x.clearEpoch!=y.clearEpoch||x.sourceRevision!=y.sourceRevision
+            ||x.undoCount!=y.undoCount||x.redoCount!=y.redoCount
+            ||x.volume!=y.volume||x.feedback!=y.feedback||x.pan!=y.pan
+            ||x.playbackRate!=y.playbackRate||x.startDelay!=y.startDelay
+            ||x.originalBpm!=y.originalBpm||x.muted!=y.muted||x.reverse!=y.reverse
+            ||x.dynamicRecorded!=y.dynamicRecorded
+            ||x.stopPending!=y.stopPending||x.stuttering!=y.stuttering
+            ||x.arpSettingsRevision!=y.arpSettingsRevision
+            ||x.delaySettingsRevision!=y.delaySettingsRevision
+            ||x.reverbSettingsRevision!=y.reverbSettingsRevision
+            ||x.duskSettingsRevision!=y.duskSettingsRevision
+            ||x.zigZSettingsRevision!=y.zigZSettingsRevision
+            ||x.grizSettingsRevision!=y.grizSettingsRevision
+            ||x.fxScalarSerial!=y.fxScalarSerial
+            ||a.nameSerials[id]!=b.nameSerials[id])return changed("content");
+    }
+    return true;
+}
+bool AionProcessor::projectOpenPendingReason(juce::String& reason,bool ignoreCurrentOpen,bool replace){
     if(!ignoreCurrentOpen
         &&(projectOpenState==ProjectOpenState::choosing||projectOpenAvailable(projectOpenState))){
         reason="A project open is already in progress";return true;
@@ -2137,21 +2265,41 @@ bool AionProcessor::projectOpenPendingReason(juce::String& reason,bool ignoreCur
         if(latest.generation!=engine.generation()){
             reason="Project open refused: audio state is not ready";return true;
         }
+        bool anyStopped=false;
         for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
             const auto& track=latest.tracks[id];
-            if(track.state!=aion::LoopState::empty||track.length||track.waveformId
-                ||track.stopPending||track.stuttering||track.finalizationFailed){
-                reason="Project open requires an entirely empty, idle session";
+            if(track.state==aion::LoopState::empty){
+                if(track.length||track.waveformId){
+                    reason="Project open refused: an empty track has inconsistent stored audio";
+                    return true;
+                }
+            }else if(track.state==aion::LoopState::stopped&&track.length&&track.waveformId){
+                anyStopped=true;
+            }else{
+                reason="Project open requires an entirely empty or idle stopped session; stop playback and retry";
                 return true;
             }
+            if(track.stopPending||track.stuttering||track.finalizationFailed){
+                reason="Project open requires an entirely empty or idle stopped session; finish pending work and retry";
+                return true;
+            }
+        }
+        if(anyStopped&&!replace){
+            reason="Project open requires an entirely empty, idle session; pass --replace to replace a stopped session";
+            return true;
         }
     }
     reason={};return false;
 }
-bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObject& result){
+bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObject& result,
+                                     bool replace,bool fromChooser){
     const auto fail=[&](const char* reason){result.setProperty("error",reason);return false;};
+    // A newer open must not overtake an accepted clear that is still waiting for
+    // room in the audio FIFO; otherwise its late retry would erase the new open.
+    if(hasPendingProjectOpenBarriers())
+        return fail("A priority clear is still pending; wait for it to be applied and retry");
     juce::String pending;
-    if(projectOpenPendingReason(pending))return fail(pending.toRawUTF8());
+    if(projectOpenPendingReason(pending,false,replace))return fail(pending.toRawUTF8());
     if(!juce::File::isAbsolutePath(target.getFullPathName())||target.getFileName().isEmpty())
         return fail("Project path must be absolute and name a file");
     if(!target.existsAsFile())return fail("Project archive does not exist or is not a file");
@@ -2159,51 +2307,61 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     const auto size=target.getSize();
     if(size<=0||static_cast<std::uint64_t>(size)>projectArchiveLimit)
         return fail("Project archive size is outside the supported bound");
-    // Admission fence: the empty-session settings and names that exist before
-    // the read must still be the same at the commit boundary. A rename, MIDI
-    // change or effect/APVTS edit during the bounded read rejects the open
-    // instead of silently overwriting newer message state.
-    try{getStateInformation(projectOpenAdmissionState);}catch(...){projectOpenAdmissionState.reset();}
-    if(projectOpenAdmissionState.getSize()==0)
+    // D2b33: pin the exact session once. A GUI chooser captured its own witness
+    // before launching the picker, so any edit during the picker rejects here
+    // instead of silently replacing a newer session. Admission then captures the
+    // same message/audio witness that the later replacement confirmation uses.
+    ProjectOpenWitness witness;
+    if(!captureProjectOpenWitness(witness))
         return fail("Project open unavailable: the current session state could not be pinned");
+    if(projectOpenChooserWitnessActive){
+        juce::String changed;
+        const bool same=projectOpenWitnessesMatch(projectOpenChooserWitness,witness,changed);
+        projectOpenChooserWitnessActive=false;
+        if(!same)return fail(changed.toRawUTF8());
+    }
+    projectOpenReplace=!projectOpenSessionEmpty(witness.view);
+    projectOpenNeedsConfirmation=projectOpenReplace&&fromChooser;
+    projectOpenGui=fromChooser;
+    projectOpenAdmissionWitness=witness;
+    projectOpenAdmissionState=witness.state;
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+        const auto& track=witness.view.tracks[id];
+        projectOpenPins[id].clearEpoch=track.clearEpoch;
+        projectOpenPins[id].waveformId=track.waveformId;
+        projectOpenPins[id].undoCount=track.undoCount;
+        projectOpenPins[id].redoCount=track.redoCount;
+        auto& control=projectOpenAdmissionControls[id];
+        control.volume=track.volume;control.feedback=track.feedback;control.pan=track.pan;
+        control.playbackRate=track.playbackRate;control.startDelay=track.startDelay;
+        control.originalBpm=track.originalBpm;control.muted=track.muted;
+        control.reverse=track.reverse;control.dynamicRecorded=track.dynamicRecorded;
+        projectOpenAdmissionNameSerials[id]=witness.nameSerials[id];
+        projectOpenAdmissionClearEpochs[id]=track.clearEpoch;
+        projectOpenAdmissionArpRevisions[id]=track.arpSettingsRevision;
+        projectOpenAdmissionDelayRevisions[id]=track.delaySettingsRevision;
+        projectOpenAdmissionReverbRevisions[id]=track.reverbSettingsRevision;
+        projectOpenAdmissionDuskRevisions[id]=track.duskSettingsRevision;
+        projectOpenAdmissionZigZRevisions[id]=track.zigZSettingsRevision;
+        projectOpenAdmissionGrizRevisions[id]=track.grizSettingsRevision;
+        projectOpenAdmissionFxSerials[id]=track.fxScalarSerial;
+    }
     auto job=std::make_shared<ProjectInspectJob>();
     job->forOpen=true;
     job->target=target;
     job->request=++projectOpenRequest;
-    job->generation=engine.generation();
-    job->cancellation=engine.loadCancellation();
+    job->generation=witness.generation;
+    job->cancellation=witness.cancellation;
+    job->editRevision=engine.projectOpenEditRevision();
     job->archiveBytes=static_cast<std::uint64_t>(size);
     job->injectedFailure.store(projectOpenFailureInjection.exchange(0,std::memory_order_acq_rel),
                                std::memory_order_release);
     job->holdForTest.store(projectOpenHoldForTest.load(std::memory_order_acquire),
                            std::memory_order_release);
-    {
-        std::lock_guard guard(midiSettingsMutex);
-        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
-        for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
-            projectOpenPins[id].clearEpoch=latest.tracks[id].clearEpoch;
-            projectOpenPins[id].waveformId=latest.tracks[id].waveformId;
-            job->openPins[id]=projectOpenPins[id];
-            const auto& track=latest.tracks[id];
-            auto& control=projectOpenAdmissionControls[id];
-            control.volume=track.volume;control.feedback=track.feedback;control.pan=track.pan;
-            control.playbackRate=track.playbackRate;control.startDelay=track.startDelay;
-            control.originalBpm=track.originalBpm;control.muted=track.muted;
-            control.reverse=track.reverse;control.dynamicRecorded=track.dynamicRecorded;
-            projectOpenAdmissionNameSerials[id]=nameSerials[id];
-            projectOpenAdmissionClearEpochs[id]=track.clearEpoch;
-            projectOpenAdmissionArpRevisions[id]=track.arpSettingsRevision;
-            projectOpenAdmissionDelayRevisions[id]=track.delaySettingsRevision;
-            projectOpenAdmissionReverbRevisions[id]=track.reverbSettingsRevision;
-            projectOpenAdmissionDuskRevisions[id]=track.duskSettingsRevision;
-            projectOpenAdmissionZigZRevisions[id]=track.zigZSettingsRevision;
-            projectOpenAdmissionGrizRevisions[id]=track.grizSettingsRevision;
-            projectOpenAdmissionFxSerials[id]=track.fxScalarSerial;
-        }
-    }
-    projectOpenRate=engine.sampleRate();
-    projectOpenGeneration=engine.generation();
-    projectOpenCancellation=engine.loadCancellation();
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id)job->openPins[id]=projectOpenPins[id];
+    projectOpenRate=witness.sampleRate;
+    projectOpenGeneration=witness.generation;
+    projectOpenCancellation=witness.cancellation;
     projectOpenCancelRequested=false;
     projectOpenStaged.reset();
     projectOpenInstalled=false;
@@ -2212,7 +2370,7 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     projectOpenStageReached.store(0,std::memory_order_release);
     projectOpenJob=job;
     projectOpenState=ProjectOpenState::reading;
-    projectOpenStatus="Reading project archive";
+    projectOpenStatus=projectOpenReplace?"Reading replacement project":"Reading project archive";
     projectOpenPath=target.getFileName();
     projectOpenDeadline=0;
     try{
@@ -2228,13 +2386,28 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     result.setProperty("requestId",static_cast<juce::int64>(job->request));
     return true;
 }
-unsigned AionProcessor::beginProjectOpenChooser(){
+unsigned AionProcessor::beginProjectOpenChooser(bool replace){
+    // Fail closed: a replacement chooser must never launch without the exact
+    // session witness it is authorized to replace. Leave the live session and
+    // its pending/terminal state untouched; the caller reports the refusal.
+    ProjectOpenWitness witness;
+    if(replace&&!captureProjectOpenWitness(witness)){
+        projectOpenStatus="Project open refused: the current session could not be pinned";
+        return 0;
+    }
     const auto token=++projectOpenChooserToken;
     projectOpenGeneration=engine.generation();
     projectOpenState=ProjectOpenState::choosing;
     projectOpenStatus="Choose a project archive";
     projectOpenPath={};
     projectOpenCancelRequested=false;
+    projectOpenChooserReplace=replace;
+    projectOpenGui=true;
+    projectOpenChooserWitnessActive=false;
+    if(replace){
+        projectOpenChooserWitness=witness;
+        projectOpenChooserWitnessActive=true;
+    }
     startTimer(25);
     return token;
 }
@@ -2284,7 +2457,7 @@ void AionProcessor::completeProjectOpenChooser(unsigned token,const juce::File& 
     }
     projectOpenState=ProjectOpenState::idle;projectOpenStatus={};
     juce::DynamicObject result;
-    if(!admitProjectOpen(selected,result))
+    if(!admitProjectOpen(selected,result,projectOpenChooserReplace,true))
         finishProjectOpen(ProjectOpenState::failed,result.getProperty("error").toString());
 }
 void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String& status){
@@ -2292,6 +2465,15 @@ void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String&
     projectOpenStatus=status;
     projectOpenCancelRequested=false;
     projectOpenAdmissionState.reset();
+    projectOpenAdmissionWitness=ProjectOpenWitness{};
+    projectOpenChooserWitness=ProjectOpenWitness{};
+    projectOpenChooserWitnessActive=false;
+    projectOpenChooserReplace=false;
+    projectOpenReplace=false;
+    projectOpenNeedsConfirmation=false;
+    projectOpenGui=false;
+    projectOpenCommitFence.store(false,std::memory_order_release);
+    projectOpenCommitParameterNormalized.clear();
     projectOpenStaged.reset();
     projectOpenInstalled=false;
     projectOpenMessageAdopted=false;
@@ -2300,6 +2482,166 @@ void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String&
     projectOpenStageReached.store(0,std::memory_order_release);
     projectOpenJob.reset();
     projectOpenChooser.reset();
+    // A terminal transaction always releases the owner's priority barriers. This
+    // is the one point where a barrier held across an accepted install is safe to
+    // apply to the installed session; a rejected/cancelled install leaves the old
+    // session in place and gets the same barrier.
+    flushProjectOpenBarriers(true);
+}
+bool AionProcessor::dispatchLoopBarrier(aion::LoopAction action,std::uint32_t track,
+                                        std::uint32_t requestId,std::uint32_t generation,float value){
+    if(projectOpenBarrierDispatchHook)projectOpenBarrierDispatchHook();
+    if(!engine.enqueueLoop({action,track,requestId,generation,0,static_cast<double>(value)}))
+        return false;
+    lastOrdinaryRequest=requestId;
+    if(action==aion::LoopAction::stopAll){
+        if(!effectsRestore.active)engine.cancelDelayEdit();
+        // Like D, B participates in the joint state bank. Do not cancel that
+        // bank ahead of this FIFO barrier; audio owns its ordering.
+        if(!effectsRestore.active)engine.cancelReverbEdit();
+        clearPendingReverbShapes(0,true);
+    } else {
+        const bool clearAll=action==aion::LoopAction::clearAll;
+        const unsigned id=track;
+        delayCleared(id,clearAll,requestId);
+        // A DEL supersedes a still-undelivered restored intent for that target; a
+        // later admission would revive obsolete pre-clear factory settings.
+        if(clearAll)restoredFullPreset={};
+        else if(id==restoredFullPreset.track)restoredFullPreset={};
+        reverbCleared(id,clearAll,requestId);
+        duskCleared(id,clearAll,requestId);
+        zigZCleared(id,clearAll,requestId);
+        grizCleared(id,clearAll,requestId);
+        equalizerCleared(id,clearAll,requestId);
+        compressorCleared(id,clearAll,requestId);
+        driveCleared(id,clearAll,requestId);
+        chainCleared(id,clearAll,requestId);
+    }
+    return true;
+}
+bool AionProcessor::dispatchAndOwnProjectOpenBarrier(ProjectOpenBarrier barrier){
+    // A retained clear must have a slot before audio takes ownership; otherwise a
+    // successful FIFO admission would become an unguarded handoff.
+    if(barrier.action!=aion::LoopAction::stopAll
+        &&projectOpenBarrierCount>=projectOpenBarrierCapacity)return false;
+    // A durable clear never leapfrogs an older retained clear: that command may
+    // still be waiting for FIFO room. Queue in admitted order so the audio
+    // receipts stay an ordered proof of this command, not an inference.
+    if(barrier.action!=aion::LoopAction::stopAll&&projectOpenBarrierCount!=0){
+        projectOpenBarriers[projectOpenBarrierCount++]=barrier;
+        return true;
+    }
+    if(!dispatchLoopBarrier(barrier.action,barrier.track,barrier.requestId,
+            barrier.generation,barrier.value))return false;
+    if(barrier.action==aion::LoopAction::stopAll)return true;
+    barrier.dispatched=true;
+    projectOpenBarriers[projectOpenBarrierCount++]=barrier;
+    return true;
+}
+bool AionProcessor::queueProjectOpenBarrier(const ProjectOpenBarrier& barrier){
+    if(projectOpenBarrierCount>=projectOpenBarrierCapacity)return false;
+    projectOpenBarriers[projectOpenBarrierCount++]=barrier;
+    return true;
+}
+bool AionProcessor::projectOpenBarrierAppliedLocked(const ProjectOpenBarrier& barrier) const noexcept {
+    if(!barrier.dispatched||barrier.generation==0||latest.generation!=barrier.generation
+        ||!barrier.requestId)return false;
+    const auto applied=[&](std::size_t track) noexcept {
+        return track<latest.clearRequestReceipts.size()
+            &&latest.clearRequestReceipts[track]>=barrier.requestId;
+    };
+    // Clear requests are dispatched to the audio FIFO in admitted order and only
+    // an applied command advances the receipt, so a receipt at or beyond this
+    // request proves this exact command ran. Per-track for DEL; every track for
+    // DEL ALL. MIDI/internal clears and STOP ALL never advance the receipt.
+    if(barrier.action==aion::LoopAction::clear)
+        return applied(static_cast<std::size_t>(barrier.track));
+    if(barrier.action==aion::LoopAction::clearAll){
+        for(std::size_t track=0;track<latest.clearRequestReceipts.size();++track)
+            if(!applied(track))return false;
+        return true;
+    }
+    return false;
+}
+void AionProcessor::retireAcknowledgedProjectOpenBarriersLocked(){
+    if(projectOpenBarrierCount==0)return;
+    std::size_t kept=0;
+    for(std::size_t read=0;read<projectOpenBarrierCount;++read){
+        const auto barrier=projectOpenBarriers[read];
+        // A barrier accepted for another audio generation can never be applied to
+        // this session. Retire it explicitly instead of retargeting or blocking the
+        // newer session forever.
+        if(barrier.generation!=engine.generation())continue;
+        if(projectOpenBarrierAppliedLocked(barrier))continue;
+        projectOpenBarriers[kept++]=barrier;
+    }
+    projectOpenBarrierCount=kept;
+}
+void AionProcessor::serviceProjectOpenBarrierReceipts(){
+    if(projectOpenBarrierCount==0)return;
+    // The same bounded view that updates names carries the audio-owned exact
+    // clear receipt. Never release the guard from FIFO admission, a generic epoch
+    // change or terminal project state alone.
+    std::lock_guard guard(midiSettingsMutex);
+    aion::EngineView view{};
+    for(unsigned n=0;n<8&&engine.popView(view);++n)latest=view;
+    reconcileLoopNamesLocked();
+    retireAcknowledgedProjectOpenBarriersLocked();
+}
+bool AionProcessor::flushProjectOpenBarriers(bool includeAfterAdoption){
+    std::size_t kept=0;
+    bool allDispatched=true;
+    for(std::size_t read=0;read<projectOpenBarrierCount;++read){
+        auto barrier=projectOpenBarriers[read];
+        // A barrier accepted for another audio generation can never be applied to
+        // this session. Retire it explicitly instead of retargeting or retrying it
+        // forever; the newer session must remain free to re-prepare.
+        if(barrier.generation!=engine.generation())continue;
+        if(barrier.dispatched){
+            // STOP ALL is a panic, not a durable clear: it is complete once audio
+            // owns it. A clear is released only by the reconciled-view receipt
+            // service below, never by a view that skipped name reconciliation.
+            if(barrier.action==aion::LoopAction::stopAll)continue;
+            projectOpenBarriers[kept++]=barrier;
+            continue;
+        }
+        if(!includeAfterAdoption&&barrier.afterAdoption){
+            projectOpenBarriers[kept++]=barrier;
+            continue;
+        }
+        // Pin the exact admitted command only: the request id, generation and
+        // action are already fixed for this barrier. A pre-command snapshot is
+        // no longer used as acknowledgement evidence.
+        if(allDispatched&&dispatchLoopBarrier(barrier.action,barrier.track,barrier.requestId,
+                barrier.generation,barrier.value)){
+            if(barrier.action==aion::LoopAction::stopAll)continue;
+            barrier.dispatched=true;
+            projectOpenBarriers[kept++]=barrier;
+            continue;
+        }
+        // Keep this and every later barrier in accepted order. A full FIFO is
+        // backpressure to retry, never permission to drop an acknowledged clear.
+        allDispatched=false;
+        projectOpenBarriers[kept++]=barrier;
+    }
+    projectOpenBarrierCount=kept;
+    return allDispatched;
+}
+void AionProcessor::serviceProjectOpenBarriers(){
+    if(projectOpenBarrierCount==0)return;
+    // Clears admitted after the audio boundary wait for adoption so archived
+    // names/settings cannot revive over them. Once the transaction is terminal
+    // adoption is final, so every retained barrier may run.
+    const bool terminal=!projectOpenAvailable(projectOpenState);
+    flushProjectOpenBarriers(terminal||projectOpenMessageAdopted);
+}
+void AionProcessor::cancelProjectOpenForBarrier(){
+    // No install has been accepted yet. Retire the pending chooser/reader/bank and
+    // preserve the old session; the caller then executes the barrier on it.
+    projectOpenCancelRequested=true;
+    if(projectOpenJob)projectOpenJob->cancel.store(true,std::memory_order_release);
+    if(projectOpenState==ProjectOpenState::committing)engine.cancelProjectOpen();
+    abortProjectOpen("Project open cancelled by priority barrier");
 }
 void AionProcessor::drainProjectOpenBank(){
     if(!projectOpenBankDrain)return;
@@ -2399,8 +2741,18 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         ++effectsIntent;
         arpTiming=readArpTiming();arpTempoSeen=++arpTempoIntent;
     }
-    for(int i=0;i<nativeParameters.size();++i)
-        nativeParameters[i]->setValueNotifyingHost(staged.parameterNormalized[static_cast<std::size_t>(i)]);
+    // A host/automation parameter edit accepted after submission must survive
+    // adoption. Compare each current normalized value with the coherent snapshot
+    // taken at submission; only values the host actually changed are retained.
+    for(int i=0;i<nativeParameters.size();++i){
+        const auto index=static_cast<std::size_t>(i);
+        auto value=staged.parameterNormalized[index];
+        if(index<projectOpenCommitParameterNormalized.size()
+            &&std::abs(nativeParameters[i]->getValue()-projectOpenCommitParameterNormalized[index])>1e-9f)
+            value=nativeParameters[i]->getValue();
+        nativeParameters[i]->setValueNotifyingHost(value);
+    }
+    projectOpenCommitParameterNormalized.clear();
     updateHostDisplay(juce::AudioProcessorListener::ChangeDetails{}.withParameterInfoChanged(true));
     return true;
 }
@@ -2423,6 +2775,9 @@ void AionProcessor::abortProjectOpen(const juce::String& status){
     finishProjectOpen(cancelled?ProjectOpenState::cancelled:ProjectOpenState::failed,status);
 }
 void AionProcessor::serviceProjectOpen(){
+    // Accepted priority barriers are retried here while their audio FIFO is
+    // saturated, including after the open job has become terminal.
+    serviceProjectOpenBarriers();
     drainProjectOpenBank();
     if(projectOpenState==ProjectOpenState::confirming){serviceProjectOpenConfirming();return;}
     auto& job=projectOpenJob;
@@ -2431,6 +2786,12 @@ void AionProcessor::serviceProjectOpen(){
         return;
     }
     if(projectOpenCancelRequested)job->cancel.store(true,std::memory_order_release);
+    if(projectOpenState==ProjectOpenState::awaitingReplace){
+        // Only the identity-validated confirmOpen request may resume; Cancel,
+        // STOP ALL/DEL and editor/navigation teardown abort this state.
+        if(projectOpenCancelRequested)abortProjectOpen("Project open cancelled");
+        return;
+    }
     if(projectOpenState==ProjectOpenState::reading){
         const auto result=job->result.load(std::memory_order_acquire);
         if(result==0)return;
@@ -2446,12 +2807,12 @@ void AionProcessor::serviceProjectOpen(){
             return;
         }
         juce::String pending;
-        if(projectOpenPendingReason(pending,true)){
+        if(projectOpenPendingReason(pending,true,projectOpenReplace)){
             finishProjectOpen(ProjectOpenState::failed,pending);
             return;
         }
         // The archive's rate is an exact admission requirement; this slice never
-        // resamples and never replaces a nonempty session.
+        // resamples and every replacement remains same-rate.
         if(job->sampleRate!=projectOpenRate){
             finishProjectOpen(ProjectOpenState::failed,
                 "Project open refused: project sample rate does not match the engine");
@@ -2520,6 +2881,28 @@ void AionProcessor::serviceProjectOpen(){
                 "Project open refused: effect preparation is still active");
             return;
         }
+        if(projectOpenReplace){
+            // The state/name fences above cover message state; this witness also
+            // fixes stored-take identities and owner revisions. A clear, edit or
+            // replacement while the read was pending must never retarget another
+            // session, even one that became idle again in the meantime.
+            ProjectOpenWitness current;
+            juce::String changed;
+            if(!captureProjectOpenWitness(current)
+                ||!projectOpenWitnessesMatch(projectOpenAdmissionWitness,current,changed)){
+                finishProjectOpen(ProjectOpenState::failed,
+                    changed.isNotEmpty()?changed:"Project open cancelled: session changed during the read");
+                return;
+            }
+        }
+        if(projectOpenNeedsConfirmation){
+            // Nothing has been prepared or committed yet. The GUI must confirm
+            // discarding this exact pinned session; Cancel leaves it untouched.
+            projectOpenState=ProjectOpenState::awaitingReplace;
+            projectOpenStatus="Confirm replacing the current session with "+juce::String(job->target.getFileName());
+            projectOpenDeadline=0;
+            return;
+        }
         projectOpenState=ProjectOpenState::preparing;
         projectOpenStatus="Preparing project effects";
         projectOpenDeadline=juce::Time::getMillisecondCounterHiRes()+120000.0;
@@ -2570,12 +2953,42 @@ void AionProcessor::serviceProjectOpen(){
             return;
         }
         juce::String pending;
-        if(projectOpenPendingReason(pending,true)){abortProjectOpen(pending);return;}
+        if(projectOpenPendingReason(pending,true,projectOpenReplace)){abortProjectOpen(pending);return;}
+        // Revision fence: every accepted name/parameter/MIDI/FX/loop edit bumps
+        // this counter. A change anywhere from admission through the worker
+        // prepare aborts before any install is submitted. The same expected value
+        // travels with the request, so audio also rejects an edit that races the
+        // submission-to-install window.
+        if(job->editRevision!=engine.projectOpenEditRevision()){
+            abortProjectOpen("Project open cancelled: session changed during preparation");
+            return;
+        }
+        // Durable APVTS/MIDI/name state can also change through a host parameter
+        // edit or a state restore that never passes the message command guard.
+        // Recheck the exact admitted block once more at the commit boundary.
+        try{
+            juce::MemoryBlock current;
+            getStateInformation(current);
+            if(current!=projectOpenAdmissionState){
+                abortProjectOpen("Project open cancelled: session changed during preparation");
+                return;
+            }
+        }catch(...){
+            abortProjectOpen("Project open cancelled: session state could not be rechecked");
+            return;
+        }
         if(job->injectedFailure.load(std::memory_order_acquire)
             ==static_cast<int>(ProjectOpenInjectedFailure::commit)){
             abortProjectOpen("Project open failed: injected commit failure");
             return;
         }
+        // From here through adoption, ordinary mutation commands are refused at
+        // the request boundary. This is the explicit commit boundary: no accepted
+        // edit can be overwritten by the archived names/settings.
+        projectOpenCommitParameterNormalized.clear();
+        for(const auto* parameter:getParameters())
+            projectOpenCommitParameterNormalized.push_back(parameter->getValue());
+        projectOpenCommitFence.store(true,std::memory_order_release);
         aion::LoopBank::ProjectOpenEffects effects;
         effects.bankRequest=projectOpenBankRequest;
         effects.commitAfx=true;
@@ -2588,15 +3001,24 @@ void AionProcessor::serviceProjectOpen(){
         projectOpenInstalledResult={};
         if(!engine.requestProjectOpen(job->request,job->generation,job->sampleRate,
                 job->cancellation,projectOpenPins,std::move(job->openTracks),&effects,
-                &projectOpenStaged->midi)){
+                &projectOpenStaged->midi,
+                projectOpenReplace?aion::LoopBank::ProjectOpenPolicy::replaceStopped
+                                  :aion::LoopBank::ProjectOpenPolicy::emptySession,
+                job->editRevision,true)){
             abortProjectOpen("Project open failed: the install transaction was refused");
             return;
         }
         projectOpenState=ProjectOpenState::committing;
         projectOpenStatus="Installing project";
+        if(projectOpenStageHold.load(std::memory_order_acquire)==4)
+            projectOpenStageReached.store(4,std::memory_order_release);
         return;
     }
     if(projectOpenState==ProjectOpenState::committing){
+        if(projectOpenStageHold.load(std::memory_order_acquire)==4){
+            projectOpenStageReached.store(4,std::memory_order_release);
+            return;
+        }
         aion::LoopBank::ProjectOpenResult installed{};
         if(!engine.popProjectOpen(installed)){
             if(projectOpenCancelRequested)engine.cancelProjectOpen();
@@ -2606,6 +3028,10 @@ void AionProcessor::serviceProjectOpen(){
             projectOpenInstalledResult=installed;
             projectOpenInstalled=true;
             projectOpenState=ProjectOpenState::adopting;
+            // STOP ALL is a priority panic and can act on the installed session
+            // immediately. Clears wait for adoption below so archived names and
+            // settings cannot revive over them.
+            flushProjectOpenBarriers(false);
             return;
         }
         juce::String reason;
@@ -2655,6 +3081,9 @@ void AionProcessor::serviceProjectOpen(){
             return;
         }
         projectOpenMessageAdopted=true;
+        // The archived message state now owns every name/settings/history slot;
+        // clears admitted after the audio boundary execute against that state.
+        flushProjectOpenBarriers(true);
     }
     auto& currentJob=projectOpenJob;
     projectOpenStatus="Project opened: "+juce::String(static_cast<int>(currentJob?currentJob->presentTracks:0))
@@ -2685,6 +3114,11 @@ void AionProcessor::cancelProjectOpen(){
     if(projectOpenState==ProjectOpenState::restoring)return;
     if(projectOpenState==ProjectOpenState::adopting
         ||projectOpenState==ProjectOpenState::confirming)return; // The one audio boundary already committed.
+    if(projectOpenState==ProjectOpenState::awaitingReplace){
+        projectOpenCancelRequested=true;
+        abortProjectOpen("Project open cancelled");
+        return;
+    }
     projectOpenCancelRequested=true;
     if(projectOpenJob)projectOpenJob->cancel.store(true,std::memory_order_release);
     if(projectOpenState==ProjectOpenState::committing)engine.cancelProjectOpen();
@@ -2694,8 +3128,10 @@ void AionProcessor::cancelProjectOpen(){
         projectOpenStatus="Cancelling project open";
 }
 void AionProcessor::cancelProjectOpenChooser(){
-    if(projectOpenState!=ProjectOpenState::choosing)return;
-    cancelProjectOpen();
+    // Editor/navigation teardown retires a GUI-owned chooser or confirmation.
+    // A CLI-owned path open is independent of any editor and keeps running.
+    if(projectOpenState==ProjectOpenState::choosing){cancelProjectOpen();return;}
+    if(projectOpenGui&&projectOpenAvailable(projectOpenState))cancelProjectOpen();
 }
 void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<ProjectInspectJob> job) noexcept {
     const auto cancelled=[&]{return job->cancel.load(std::memory_order_acquire);};
@@ -3027,6 +3463,7 @@ void AionProcessor::timerCallback(){
     serviceProjectSave();
     serviceProjectInspect();
     serviceProjectOpen();
+    serviceProjectOpenBarrierReceipts();
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
     // This shared service also owns meter generations. Keep it scheduled until
@@ -3358,6 +3795,10 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
     if (size <= 0 || size > 1024 * 1024) return;
+    // A host restore is a whole-session edit. Refuse it explicitly while the
+    // replacement commit owns the boundary; it cannot be reported accepted and
+    // then be erased by adoption because it is never applied.
+    if(projectOpenCommitFence.load(std::memory_order_acquire))return;
     if (auto xml = getXmlFromBinary(data, size); xml && xml->hasTagName("AionState")) {
         auto state=juce::ValueTree::fromXml(*xml);EqBank restoredEq;CompressorBank restoredCompressor;ChainBank restoredChains;DriveBanks restoredDrives;aion::ArpSettingsOwner::Bank restoredArps;aion::DelaySettingsOwner::Bank restoredDelays;aion::ReverbSettingsOwner::Bank restoredReverbs;DuskBank restoredDusks;ZigZBank restoredZigZs;GrizBank restoredGriz;AfxRestored restoredAfx;
         // The file-defined registry is validated first: a restored chain may name
@@ -3422,6 +3863,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         // Preset restoration changes values without automation events. Ask wrappers
         // to refresh their cached parameter values after committing, outside our lock.
         updateHostDisplay(juce::AudioProcessorListener::ChangeDetails{}.withParameterInfoChanged(true));
+        noteProjectOpenEdit();
     }
 }
 void AionProcessor::applySyncBpmLocked(double value) {
@@ -3435,6 +3877,43 @@ void AionProcessor::applySyncBpmLocked(double value) {
     parameter->endChangeGesture();
     observeArpTempo(true);serviceArpTempo(true);
 }
+bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,const juce::String& action){
+    if(operation.isEmpty())return false;
+    // Requests that never carry a durable session edit. They are fixed
+    // operations, not an action-string inference: export/load-picker/stutter and
+    // device traffic is transient or read-only.
+    if(operation=="hello"||operation=="snapshot"||operation=="cancelExport"
+        ||operation=="exportLoop"||operation=="cancelLoad"||operation=="chooseLoopFile"
+        ||operation=="releaseStutter"||operation=="midiDevices"||operation=="setMidiDevice")return true;
+    if(operation=="fullPreset")return action=="list"||action=="get";
+    if(operation=="midiConfig")return action=="save"||action=="cancelLearn";
+    if(operation=="afx")return action.isEmpty()||action=="status"||action=="list"
+        ||action=="cancel"||action=="choose";
+    // Project actions own their own open/save transaction boundary and none is a
+    // durable session edit, so none may bump the replacement revision fence.
+    if(operation=="project")return action=="status"||action=="cancel"||action=="open"
+        ||action=="confirmOpen"||action=="inspect"||action=="save";
+    // Read-only projections are recognized only for the exact operation that
+    // implements them. An ignored action field on a mutating operation
+    // (renameLoop, loop, setParameter, loadLoop, ...) must stay a durable edit:
+    // otherwise it would bypass both the commit/pending-clear barrier and the
+    // revision fence, letting the opened archive overwrite the accepted edit.
+    if(operation=="delay"||operation=="reverb"||operation=="arp"||operation=="drive"
+        ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
+    if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
+    if(operation=="signalChain")return action=="get"||action=="presets";
+    // Unknown or mutating operations default to guarded/revision-tracked.
+    return false;
+}
+bool AionProcessor::projectOpenRevisionEditRequest(const juce::String& operation,const juce::String& action){
+    if(projectOpenReadOnlyRequest(operation,action))return false;
+    // Learn arming, performance-mode override and explicit learn cancellation are
+    // transient ownership, not saved MIDI mappings. The existing adoption retires
+    // them deliberately; treating them as durable edits would break that contract.
+    if(operation=="midiConfig")
+        return action!="learn"&&action!="mode"&&action!="cancelLearn"&&action!="save";
+    return true;
+}
 juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     jassert(juce::MessageManager::getInstance()->isThisTheMessageThread());
     serviceMidi();
@@ -3443,6 +3922,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceProjectSave();
     serviceProjectInspect();
     serviceProjectOpen();
+    // Release a retained priority clear only from a consumed audio view whose
+    // exact clear request receipt proves execution, after its name was reconciled.
+    serviceProjectOpenBarrierReceipts();
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
@@ -3455,6 +3937,21 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     }
     const auto operation = request.getProperty("operation", {}).toString();
     const auto requestAction = request.getProperty("action", {}).toString();
+    const bool projectOpenReadOnly=projectOpenReadOnlyRequest(operation,requestAction);
+    // Priority owner barriers are never durable edits: STOP ALL/DEL/DEL ALL must
+    // remain available while an open owns the commit boundary. They are routed
+    // below against the exact transaction stage instead of being rejected here.
+    const bool projectOpenPriorityBarrier=operation=="loop"
+        &&(requestAction=="stopAll"||requestAction=="clear"||requestAction=="clearAll");
+    if((projectOpenCommitFence.load(std::memory_order_acquire)||hasPendingProjectOpenBarriers())
+        &&!projectOpenReadOnly&&!projectOpenPriorityBarrier)
+        return fail("A priority clear is still pending or the project open is committing; wait and retry");
+    // Count every accepted durable edit for the replacement revision fence. The
+    // destructor runs on every return path and only observes an ok reply.
+    struct ProjectOpenEditNote {
+        AionProcessor& owner; const juce::DynamicObject& reply; bool active;
+        ~ProjectOpenEditNote(){if(active&&static_cast<bool>(reply.getProperty("ok")))owner.noteProjectOpenEdit();}
+    } projectOpenEditNote{*this,*result,projectOpenRevisionEditRequest(operation,requestAction)};
     // Cancel owns the boundary before ordinary service can read/import a
     // completed picker selection. Validate the envelope/session first so an
     // invalid request cannot retire a live dialog. This is an explicit user
@@ -3919,32 +4416,60 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             || ((actionName == "mute" || actionName == "reverse") && number != 0 && number != 1)) return fail("Action value outside range");
         if(actionName=="record"&&!inputAvailable(*this))return fail("No native input: enable an input device and Unmute Input in Options, or route audio from the host.");
         const auto requestId = nextRequest + 1;
+        const bool priorityBarrier=actionName=="stopAll"||actionName=="clear"||actionName=="clearAll";
+        const bool projectOpenActive=projectOpenCommitFence.load(std::memory_order_acquire)
+            ||projectOpenAvailable(projectOpenState);
+        if(priorityBarrier&&(projectOpenActive
+            ||(actionName!="stopAll"&&hasPendingProjectOpenBarriers()))){
+            ProjectOpenBarrier barrier{static_cast<aion::LoopAction>(action),
+                static_cast<std::uint32_t>(static_cast<int>(id)),requestId,
+                static_cast<std::uint32_t>(static_cast<int>(generation)),
+                static_cast<float>(number),false};
+            if(projectOpenState==ProjectOpenState::committing){
+                // The install request is already with audio, but the commit is not
+                // accepted yet: cancel it and hold the barrier until the exact
+                // result arrives. If cancellation loses the race, the accepted
+                // install adopts first and the barrier then applies to it.
+                projectOpenCancelRequested=true;
+                if(projectOpenJob)projectOpenJob->cancel.store(true,std::memory_order_release);
+                engine.cancelProjectOpen();
+                barrier.afterAdoption=actionName!="stopAll";
+                if(!queueProjectOpenBarrier(barrier))
+                    return fail("Project open is committing; priority barrier capacity is full");
+                nextRequest=requestId;
+            } else if(projectOpenState==ProjectOpenState::adopting
+                ||projectOpenState==ProjectOpenState::confirming){
+                // Audio already owns the installed session. STOP ALL is a panic and
+                // executes now; a clear waits for the archived message state so
+                // adoption cannot revive the names/settings it is clearing.
+                if(actionName!="stopAll"&&!projectOpenMessageAdopted){
+                    barrier.afterAdoption=true;
+                    if(!queueProjectOpenBarrier(barrier))
+                        return fail("Project open is committing; priority barrier capacity is full");
+                    nextRequest=requestId;
+                } else {
+                    if(!dispatchAndOwnProjectOpenBarrier(barrier))
+                        return fail("Audio generation changed or priority barrier capacity is full");
+                    nextRequest=requestId;
+                }
+            } else {
+                // Nothing has been installed. Retire the pending open first, then
+                // execute the barrier against the unaffected old session. When the
+                // open is already terminal the newer clear only queues behind the
+                // older retained clear, never ahead of it.
+                if(projectOpenActive)cancelProjectOpenForBarrier();
+                if(!dispatchAndOwnProjectOpenBarrier(barrier))
+                    return fail("Audio generation changed or priority barrier capacity is full");
+                nextRequest=requestId;
+            }
+            result->setProperty("ok", true); result->setProperty("queued", true);
+            result->setProperty("requestId", static_cast<juce::int64>(requestId));
+            return reply;
+        }
         if (!engine.enqueueLoop({static_cast<aion::LoopAction>(action), static_cast<std::uint32_t>(static_cast<int>(id)), requestId,
                                 static_cast<std::uint32_t>(static_cast<int>(generation)), 0, actionName=="multiply"?(inputAvailable(*this)?1.0f:0.0f):(actionName=="startDelay"||actionName=="clearMergedSource")?number:static_cast<double>(static_cast<float>(number))}))
             return fail("Audio generation changed or command queue is full");
         lastOrdinaryRequest = nextRequest = requestId;
-        // Cancel independently of a future D FIFO head, but only after the
-        // complete barrier request was validated and admitted successfully.
-        if(actionName=="stopAll"&&!effectsRestore.active)engine.cancelDelayEdit();
-        else if(actionName=="clearAll"||actionName=="clear")delayCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="stopAll"){
-            // Like D, B participates in the joint state bank. Do not cancel
-            // that bank ahead of this FIFO barrier; audio owns its ordering.
-            if(!effectsRestore.active)engine.cancelReverbEdit();
-            clearPendingReverbShapes(0,true);
-        }
-        // A DEL supersedes a still-undelivered restored intent for that target; a
-        // later admission would revive obsolete pre-clear factory settings.
-        if(actionName=="clearAll")restoredFullPreset={};
-        else if(actionName=="clear"&&static_cast<unsigned>(static_cast<int>(id))==restoredFullPreset.track)restoredFullPreset={};
-        if(actionName=="clearAll"||actionName=="clear")reverbCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="clearAll"||actionName=="clear")duskCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="clearAll"||actionName=="clear")zigZCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="clearAll"||actionName=="clear")grizCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="clear"||actionName=="clearAll")equalizerCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="clear"||actionName=="clearAll")compressorCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="clear"||actionName=="clearAll")driveCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
-        if(actionName=="clear"||actionName=="clearAll")chainCleared(static_cast<unsigned>(static_cast<int>(id)),actionName=="clearAll",requestId);
         result->setProperty("ok", true); result->setProperty("queued", true);
         result->setProperty("requestId", static_cast<juce::int64>(requestId));
     } else if(operation=="midiConfig"){

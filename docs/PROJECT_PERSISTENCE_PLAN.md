@@ -471,6 +471,93 @@ Two failed Linux setup attempts are retained there; the successful complete
 snapshot run is `linux-persistent-20261210T204145295668Z-3875facd.log`.
 No listening/device/OS-dialog/format-wrapper/package claim follows.
 
+**D2b33-4 audio-acknowledgement repair (11 December 2026, superseded by
+D2b33-5).** An accepted
+priority clear now remains owned past FIFO admission until the audio view's
+exact target clear epoch has advanced and message name reconciliation has
+consumed that view. Until then ordinary edits and new opens are refused;
+terminal project state and unrelated command identities never release the guard.
+STOP ALL remains complete at dispatch, and stale-generation barriers retire
+instead of blocking recovery. The audit handoff-to-execution reproducer now
+refuses a rename after admission, executes/reconciles the clear, then accepts a
+new rename and project open. Windows and clean tracked-HEAD Linux project-save
+64/128 plus core project-open pass; logs are under `build/d2b33-4/`. No
+commit/push; listening, device, OS-dialog, wrapper and package checks remain
+unrun. Historical failures follow.
+
+**D2b33-5 exact clear receipts (11 December 2026, accepted).** Supersedes the
+generic clear-epoch claim above: the retained guard is released only by the exact
+admitted clear request's own audio receipt, after its view is reconciled. A first
+clear's epoch can never acknowledge a second clear pinned from the same view;
+terminal state, unrelated command identities and stale generations still never
+release it. Independent review and the terminal Windows/Linux project-save 64/128
+plus core project-open gate pass; real WebView2 pointer SAVE/LOAD/REPLACE/CANCEL
+at 64 passes. Evidence:
+`build/agent-automation/runs/c5afffc69d11487d885f0f8be1921d6c/validation-44f036c0680e448b824abb403392c1be.json`
+and
+`build/agent-automation/runs/audit-0d93171d74ab4fd3bebffd6f7784594d/project-ui64-20261211T130923525439Z-7f31f777.log`.
+Injected destinations are not physical OS-dialog/device validation.
+
+**D2b33-6 operation-scoped read-only guard (11 December 2026, accepted).**
+Read-only classification now depends on the exact operation and its supported
+read-only action instead of any ignored status/get/list field. Rename, loop,
+parameter and WAV-load requests stay commit-guarded and revision-tracked even
+with a disguised action, protecting preparation, commit and pending-clear; the
+effect get/curve/presets projections, AFX status/list/cancel/choose, full-preset
+list/get, MIDI save/cancelLearn, project transactions and fixed transient
+operations remain read-only. Focused regressions cover ignored-action refusal
+during a retained second clear, during replacement preparation and at the commit
+fence. Independent Codex review and the coordinator Windows/Linux core/open and
+processor project-save 64/128 gates pass. Exact-input validation report:
+`build/agent-automation/runs/834a5fbe89b34523982856e1a468f055/validation-4fd34aa3dadd4fefa17309d20d1c0706.json`.
+The preceding real WebView2 pointer SAVE/LOAD/REPLACE/CANCEL evidence remains
+scoped to the unchanged UI routing at 64; physical dialogs, listening and devices
+remain untested. S3b is accepted for the documented stopped-session scope.
+
+**D2b33 late-edit fence repair (10 December 2026, superseded by D2b33-4).** The
+audit of D2b33-3 verifies retained retry under backpressure, but finds a
+remaining handoff-to-execution gap: the pending guard disappears when DEL enters
+the audio FIFO, so a newer accepted rename is erased when that DEL later
+executes. The independent regression and failure are retained at
+`build/agent-automation/runs/audit-77a7cd09596244c58fe9aa59b8f9cdbd/barrier-ack-gap-repro64-20261211T113125560589Z-9ac32588.log`.
+The earlier audit
+of D2b33-2 confirms the original STOP ALL refusal is repaired, but independently
+reproduces loss of an acknowledged DEL under downstream command backpressure.
+`flushProjectOpenBarriers` ignores failed dispatch and drops the entry. The
+retained paused-audio saturation regression fails at "accepted DEL clears the
+installed track"; evidence:
+`build/agent-automation/runs/audit-844318d6c1614e87ba79875cc95489fe/barrier-backpressure-repro64-20261211T110142376135Z-d1ca66ef.log`.
+Accepted barriers must survive capacity backpressure and terminal transitions;
+this product slice remains under repair and unpushed.
+The preceding audit
+has reproduced a remaining blocker: the broad mutation guard refuses STOP ALL
+during a held post-audio/pre-adoption phase. The failed regression is retained
+in `tests/ProjectSaveTests.cpp` and
+`build/agent-automation/runs/audit-8d1023c8df3c47b7b93c93fbb187340c/panic-fence-repro64-20261210T235743751181Z-255177d4.log`.
+Safety/deletion barriers must keep their priority and cannot be treated as
+ordinary deferred edits. This product slice remains unaccepted/unpushed.
+The earlier audit
+stage-two regression is fixed without changing the accepted rename behavior: a
+monotonic message edit revision captured at admission is bumped by every
+accepted durable GUI/CLI edit (name, APVTS/global, MIDI mapping, FX/AFX, loop
+control/activity). The replacement rechecks that revision and the exact admitted
+state block immediately before submission, and the audio install compares the
+same revision at both claim and commit boundaries, so an edit during either
+preparation hold or the submission-to-install window rejects the replacement and
+preserves the old PCM/names. Once submitted, ordinary mutations are refused
+explicitly until terminal; a direct host APVTS change after the audio boundary
+is retained during adoption, and host `setStateInformation` is refused while the
+commit fence is active. A GUI replacement chooser now fails closed if its witness
+cannot be captured. Tests cover stage 1/2 name+global+MIDI edits, confirmed GUI
+replacement, post-submission refusal and APVTS preservation, chooser witness
+failure and fresh recovery. Windows processor project-save 64/128 and core
+`--project-open` pass; a clean tracked-HEAD worktree with the task patch and
+pinned `.deps` passes Linux processor project-save 64/128 and core
+`--project-open` (Debug). Actual WebView2 pointer REPLACE/CANCEL evidence is
+unchanged from the prior S3b run; UI was not rerun because no GUI routing/markup
+changed. OS-dialog, listening, device and wrapper/package checks remain unrun.
+Logs are under `build/d2b33/`; no commit/push.
+
 **D2b32 core replacement status (10 December 2026, accepted).** Added the opt-in
 `ProjectOpenPolicy::replaceStopped` to the existing prepared transaction; the
 default `emptySession` policy still refuses nonempty sessions exactly as before.
@@ -501,6 +588,23 @@ ticket loses ownership. Final Windows/Linux core project-open 64/128 and Windows
 processor project save/open 64/128 pass after this repair; unchanged worker
 snapshot evidence is retained. The failed reproducer and passing final logs are
 under `build/agent-automation/runs/audit-baa580d009cb4a14aad491df11fe7a96/`.
+
+**D2b33 stopped-session replacement status (10 December 2026, in review).**
+Exposes the accepted `replaceStopped` core policy through the shared processor,
+GUI LOAD and `tools/aion.py project open --replace`. Default API/path opens still
+refuse a nonempty session. Admission pins every stored take's clear/waveform
+identity and Undo/Redo depths plus message state/names/owner revisions in one
+witness; a GUI chooser captures the same witness before launching the picker.
+A GUI-origin replacement reads and validates the archive first, then waits in
+`awaitingReplace` for the in-page ASCII confirmation (REPLACE/CANCEL) naming the
+archive; the confirmation request must match the pending request id, generation
+and unchanged witness. Cancel, STOP ALL, DEL, edits and audio-rate changes
+abort before the one commit. CLI `--replace` is the explicit noninteractive
+authorization and needs no in-page prompt. The installed session starts stopped
+at zero; incoming empty IDs clear old names/PCM/history/meters. Windows processor
+project save/open 64/128, focused core `--project-open` 64/128 and the actual
+WebView2 mouse-host pointer REPLACE/CANCEL flow 64/128 pass. Linux processor/UI,
+listening, OS-dialog and wrapper/package checks were not run for this slice.
 
 **D2b30-1 ownership/install repair (10 December 2026).** The audit's retained
 held-worker rejection regression now passes at 64/128. Admission counts every

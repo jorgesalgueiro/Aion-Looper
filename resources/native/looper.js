@@ -14,7 +14,7 @@
             <label><input id="native-monitor" type="checkbox"> MONITOR</label>
             <p>Standalone: choose device/ASIO driver and buffer in Options, then Unmute Input. Plugins use the host's audio routing.</p>
             <p id="native-status" role="status">Waiting for audio...</p>
-            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV. Same-rate float samples are kept exactly. Offline band-limited conversion is supported only between 44.1 and 48 kHz; other mismatched rates are rejected. Float input must be finite and within +/-16.0; larger or nonfinite values reject the whole file. Conversion filters samples without clipping or normalization. Click a recorded loop waveform to export PCM16 WAV; Shift+click exports 32-bit float WAV. SAVE PROJ writes a versioned .aionp archive; LOAD PROJ restores it only into an entirely empty idle session at the exact same engine sample rate. Changing sample rate clears session audio and names.</p></div>`;
+            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV. Same-rate float samples are kept exactly. Offline band-limited conversion is supported only between 44.1 and 48 kHz; other mismatched rates are rejected. Float input must be finite and within +/-16.0; larger or nonfinite values reject the whole file. Conversion filters samples without clipping or normalization. Click a recorded loop waveform to export PCM16 WAV; Shift+click exports 32-bit float WAV. SAVE PROJ writes a versioned .aionp archive; LOAD PROJ restores it into an empty idle session, or replaces an idle stopped session after an explicit confirmation, at the exact same engine sample rate. Changing sample rate clears session audio and names.</p></div>`;
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
@@ -86,7 +86,35 @@
         const projectNameInput=document.getElementById('projectName');
         if(projectNameInput){enable(projectNameInput);projectNameInput.title='Project name saved in the .aionp manifest';}
         if(saveProjectButton){enable(saveProjectButton);saveProjectButton.title='Save an inspectable .aionp project archive';}
-        if(loadProjectButton){enable(loadProjectButton);loadProjectButton.title='Open a versioned .aionp project into an empty session';}
+        if(loadProjectButton){enable(loadProjectButton);loadProjectButton.title='Open a versioned .aionp project into an empty session or replace an idle stopped session';}
+        // D2b33: explicit in-page replacement confirmation. It names the chosen
+        // archive, shows only while the native state is awaitingReplace, and its
+        // CANCEL sends the ordinary project cancellation; nothing is cleared early.
+        const projectOpenConfirm=document.createElement('div');
+        projectOpenConfirm.id='native-project-replace-confirm';
+        projectOpenConfirm.setAttribute('role','alertdialog');
+        projectOpenConfirm.setAttribute('aria-live','assertive');
+        projectOpenConfirm.style.cssText='display:none;margin-top:6px;padding:6px;border:1px solid #fa0;background:#1a1200;color:#ffb000;font-family:monospace;font-size:12px;line-height:1.4;';
+        const projectOpenConfirmText=document.createElement('p');
+        projectOpenConfirmText.id='native-project-replace-text';
+        projectOpenConfirmText.style.margin='0 0 6px';
+        const projectOpenConfirmButtons=document.createElement('div');
+        const projectOpenReplaceButton=document.createElement('button');
+        projectOpenReplaceButton.id='native-project-replace-accept';
+        projectOpenReplaceButton.className='std-btn btn-red';
+        projectOpenReplaceButton.textContent='REPLACE';
+        projectOpenReplaceButton.title='Discard the current stopped session and open the chosen project';
+        const projectOpenCancelButton=document.createElement('button');
+        projectOpenCancelButton.id='native-project-replace-cancel';
+        projectOpenCancelButton.className='std-btn btn-blue';
+        projectOpenCancelButton.textContent='CANCEL';
+        projectOpenCancelButton.title='Keep the current session';
+        projectOpenConfirmButtons.append(projectOpenReplaceButton,projectOpenCancelButton);
+        projectOpenConfirm.append(projectOpenConfirmText,projectOpenConfirmButtons);
+        if(loadProjectButton){
+            const actions=loadProjectButton.closest('.project-file-actions');
+            (actions||loadProjectButton).insertAdjacentElement('afterend',projectOpenConfirm);
+        }
         const toggleMetronome=async()=>{try{const reply=await rpc({operation:'toggleMetronome'});if(!reply.ok)throw Error(reply.error||'Metronome unavailable');}catch(e){notify(e.message);}};
         metroButton.addEventListener('click',toggleMetronome);
         metroVolume.addEventListener('input',()=>{document.getElementById('metroVolDisplay').textContent=Number(metroVolume.value).toFixed(2);setParameter('metronomeVolume',Number(metroVolume.value));});
@@ -116,9 +144,9 @@
         holdManual.en.push('WAV: click a recorded loop waveform and choose the filename and folder in the native save dialog. An ordinary click exports the stored take at its capture sample rate in stereo PCM16; Shift+click exports format-3 32-bit IEEE float WAV, preserving finite sample values and headroom above 0 dBFS without clipping or normalization. Volume, pan, reverse, speed and STUT control playback; exporting reads the stored samples. Cancel keeps the loop. Closing or reloading the editor cancels an unchosen destination; a selected background write completes.');
         holdManual.es.push('WAV: haz clic en la forma de onda de un loop grabado y elige el nombre y la carpeta en el diálogo nativo. Un clic normal exporta la toma almacenada a su frecuencia de captura en PCM16 estéreo; Mayús+clic exporta WAV de coma flotante IEEE de 32 bits (formato 3), conservando las muestras finitas y el margen por encima de 0 dBFS sin recortar ni normalizar. Volumen, panorama, reverse, velocidad y STUT controlan la reproducción; la exportación lee las muestras almacenadas. Cancel conserva el loop. Cerrar o recargar el editor cancela un destino pendiente; una escritura ya elegida termina en segundo plano.');
         holdManual.pt.push('WAV: clica na forma de onda de um loop gravado e escolhe o nome e a pasta no diálogo nativo. Um clique normal exporta a tomada guardada à frequência de captura em PCM16 estéreo; Shift+clique exporta WAV de vírgula flutuante IEEE de 32 bits (formato 3), preservando as amostras finitas e a margem acima de 0 dBFS sem cortar nem normalizar. Volume, panorama, reverse, velocidade e STUT controlam a reprodução; a exportação lê as amostras guardadas. Cancel mantém o loop. Fechar ou recarregar o editor cancela um destino por escolher; uma escrita já escolhida termina em segundo plano.');
-        holdManual.en.push('Project save and open: SAVE PROJ writes one versioned .aionp ZIP with the project name, native state and float32 WAVs for every stored loop, while playback may continue. The archive is inspectable and is saved atomically; a failed or cancelled save keeps the previous file. LOAD PROJ restores the saved sample rate, names, controls and settings only into an entirely empty idle session at the exact same engine rate; it never replaces active loops or resamples. A rejected or cancelled open leaves the previous empty-session settings unchanged.');
-        holdManual.es.push('Guardar y abrir proyecto: SAVE PROJ escribe un ZIP .aionp versionado con el nombre del proyecto, el estado nativo y WAV float32 de cada loop guardado, mientras la reproducción puede continuar. El archivo es inspeccionable y se guarda de forma atómica; un guardado fallido o cancelado conserva el archivo anterior. LOAD PROJ restaura la frecuencia, nombres, controles y ajustes solo en una sesión completamente vacía e inactiva y a la misma frecuencia exacta del motor; nunca reemplaza loops activos ni remuestrea. Una apertura rechazada o cancelada conserva los ajustes anteriores de la sesión vacía.');
-        holdManual.pt.push('Guardar e abrir projeto: SAVE PROJ escreve um ZIP .aionp versionado com o nome do projeto, o estado nativo e WAV float32 de cada loop guardado, enquanto a reprodução pode continuar. O arquivo é inspecionável e é guardado atomicamente; um guardar falhado ou cancelado mantém o ficheiro anterior. LOAD PROJ restaura a frequência, nomes, controlos e definições apenas numa sessão totalmente vazia e inativa e à mesma frequência exata do motor; nunca substitui loops ativos nem reamostra. Uma abertura rejeitada ou cancelada mantém as definições anteriores da sessão vazia.');
+        holdManual.en.push('Project save and open: SAVE PROJ writes one versioned .aionp ZIP with the project name, native state and float32 WAVs for every stored loop, while playback may continue. The archive is inspectable and is saved atomically; a failed or cancelled save keeps the previous file. LOAD PROJ restores the saved sample rate, names, controls and settings into an empty idle session, or replaces a fully idle stopped session after an explicit confirmation naming the archive, at the exact same engine rate. Playing, queued, recording and finalizing loops are refused; CANCEL keeps the current session. A rejected or cancelled open leaves the previous session unchanged and never resamples.');
+        holdManual.es.push('Guardar y abrir proyecto: SAVE PROJ escribe un ZIP .aionp versionado con el nombre del proyecto, el estado nativo y WAV float32 de cada loop guardado, mientras la reproducción puede continuar. El archivo es inspeccionable y se guarda de forma atómica; un guardado fallido o cancelado conserva el archivo anterior. LOAD PROJ restaura la frecuencia, nombres, controles y ajustes en una sesión vacía e inactiva, o reemplaza una sesión totalmente detenida e inactiva tras una confirmación explícita que nombra el archivo, a la misma frecuencia exacta del motor. Se rechazan loops en reproducción, en cola, grabando o finalizando; CANCEL conserva la sesión actual. Una apertura rechazada o cancelada deja la sesión anterior intacta y nunca remuestrea.');
+        holdManual.pt.push('Guardar e abrir projeto: SAVE PROJ escreve um ZIP .aionp versionado com o nome do projeto, o estado nativo e WAV float32 de cada loop guardado, enquanto a reprodução pode continuar. O arquivo é inspecionável e é guardado atomicamente; um guardar falhado ou cancelado mantém o ficheiro anterior. LOAD PROJ restaura a frequência, nomes, controlos e definições numa sessão vazia e inativa, ou substitui uma sessão totalmente parada e inativa após uma confirmação explícita que nomeia o arquivo, à mesma frequência exata do motor. Reprodução, fila, gravação e finalização são recusadas; CANCEL mantém a sessão atual. Uma abertura rejeitada ou cancelada mantém a sessão anterior intacta e nunca reamostra.');
         for(const [language,copy] of Object.entries(holdManual)){
             const note=document.createElement('div');note.id=`native-hold-manual-${language}`;
             for(const [index,text] of copy.entries()){const line=document.createElement(index?'p':'h4');line.textContent=text;note.append(line);}
@@ -245,13 +273,39 @@
             if(!snapshot)return notify('Audio is not ready to open a project');
             try{
                 if(snapshot.projectOpenBusy){
+                    if(snapshot.projectOpenState==='awaitingReplace')return notify('Confirm or cancel the project replacement below');
                     const reply=await rpc({operation:'project',action:'cancel'});
                     if(!reply.ok)throw Error(reply.error||'Project open cancellation unavailable');
                     return;
                 }
-                const reply=await rpc({operation:'project',action:'open'});
+                const tracks=snapshot.tracks||[];
+                const nonempty=tracks.some(t=>t.state!=='empty'||t.length||t.waveformId);
+                const idle=tracks.every(t=>t.state==='empty'||t.state==='stopped');
+                if(nonempty&&!idle)return notify('Project open requires idle stopped tracks; stop playback and retry');
+                const reply=await rpc({operation:'project',action:'open',replace:nonempty});
                 if(!reply.ok)throw Error(reply.error||'Project open unavailable');
             }catch(e){notify(e.message);}
+        });
+        let projectOpenConfirmPending=false;
+        const confirmProjectOpen=async()=>{
+            if(!snapshot||snapshot.projectOpenState!=='awaitingReplace'||projectOpenConfirmPending)return;
+            projectOpenConfirmPending=true;
+            try{
+                const reply=await rpc({operation:'project',action:'confirmOpen',
+                    requestId:snapshot.projectOpenRequest,generation:snapshot.generation});
+                if(!reply.ok)throw Error(reply.error||'Project replacement was refused');
+            }catch(e){notify(e.message);}
+            finally{projectOpenConfirmPending=false;}
+        };
+        projectOpenReplaceButton.addEventListener('click',confirmProjectOpen);
+        projectOpenCancelButton.addEventListener('click',async()=>{
+            if(!snapshot||snapshot.projectOpenState!=='awaitingReplace'||projectOpenConfirmPending)return;
+            projectOpenConfirmPending=true;
+            try{
+                const reply=await rpc({operation:'project',action:'cancel'});
+                if(!reply.ok)throw Error(reply.error||'Project open cancellation unavailable');
+            }catch(e){notify(e.message);}
+            finally{projectOpenConfirmPending=false;}
         });
         let timingRequests=0,arpTempoFence=0n;
         const equalizer=window.AionEqualizerUI({rpc,current:()=>snapshot,notify,
@@ -746,7 +800,14 @@
                 snapshot.audioReset?'Session audio cleared after a sample-rate change.':
                 `INPUT ${db(snapshot.inputPeak)} | OUTPUT ${db(snapshot.outputPeak)} | ${(snapshot.freeFrames/snapshot.sampleRate).toFixed(1)}s recording capacity remaining${busy?' | applying...':''}`);
             if(saveProjectButton)saveProjectButton.textContent=snapshot.projectSaveBusy?'CANCEL SAVE':'SAVE PROJ';
-            if(loadProjectButton)loadProjectButton.textContent=snapshot.projectOpenBusy?'CANCEL OPEN':'LOAD PROJ';
+            const awaitingReplace=snapshot.projectOpenState==='awaitingReplace';
+            projectOpenConfirm.style.display=awaitingReplace?'':'none';
+            if(awaitingReplace){
+                projectOpenConfirmText.textContent=`REPLACE "${snapshot.projectOpenFilename||'PROJECT'}"? THE CURRENT STOPPED SESSION WILL BE DISCARDED.`;
+                projectOpenReplaceButton.disabled=projectOpenCancelButton.disabled=projectOpenConfirmPending;
+            }
+            if(loadProjectButton)loadProjectButton.textContent=snapshot.projectOpenBusy
+                ?(awaitingReplace?'CONFIRM REPLACE':'CANCEL OPEN'):'LOAD PROJ';
             if(snapshot.projectSaveStatus)status.textContent+=` | ${snapshot.projectSaveStatus}`;
             if(snapshot.projectOpenStatus)status.textContent+=` | ${snapshot.projectOpenStatus}`;
             if(snapshot.exportStatus)status.textContent+=` | ${snapshot.exportStatus}`;

@@ -338,9 +338,9 @@ int projectSaveProcessorTests(int block){
         openAudio.clear();openP->processBlock(openAudio,openMidi);
         aion::LocalCommandServer openServer([&](const juce::var& value){return openP->request({value});},openRoot);
         loadCheck(openServer.ready(),"project open CLI server");
-        juce::ChildProcess saveChild,inspectChild,missingChild,openChild;
+        juce::ChildProcess saveChild,inspectChild,missingChild,openChild,refusedChild,replaceChild;
         struct CliOutcome {int exitCode=0;juce::String output;bool timedOut=false;};
-        CliOutcome saveResult,inspectResult,missingResult,openResult;
+        CliOutcome saveResult,inspectResult,missingResult,openResult,refusedResult,replaceResult;
         const auto startCli=[&](juce::ChildProcess& process,const juce::StringArray& arguments){
             return process.start(arguments,juce::ChildProcess::wantStdOut|juce::ChildProcess::wantStdErr);
         };
@@ -350,6 +350,7 @@ int projectSaveProcessorTests(int block){
             "external project save CLI starts");
         const auto deadline=juce::Time::getMillisecondCounterHiRes()+60000;
         bool saveSeen=false,inspectSeen=false,missingSeen=false,openSeen=false;
+        bool refusedSeen=false,replaceSeen=false;
         int stage=0;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{
@@ -401,7 +402,7 @@ int projectSaveProcessorTests(int block){
                         "external project open CLI starts");
                     stage=3;
                 }
-            }else{
+            }else if(stage==3){
                 const bool running=openChild.isRunning();
                 if(running)openSeen=true;
                 if((openSeen&&!running)||expired){
@@ -409,6 +410,36 @@ int projectSaveProcessorTests(int block){
                     if(running)openChild.kill();
                     openResult.output=openChild.readAllProcessOutput();
                     openResult.exitCode=static_cast<int>(openChild.getExitCode());
+                    if(openResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(refusedChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",openRoot.getFullPathName(),"--instance",openServer.id(),
+                        "project","open","--path",target.getFullPathName()}),
+                        "external project open default-refusal CLI starts");
+                    stage=4;
+                }
+            }else if(stage==4){
+                const bool running=refusedChild.isRunning();
+                if(running)refusedSeen=true;
+                if((refusedSeen&&!running)||expired){
+                    refusedResult.timedOut=running;
+                    if(running)refusedChild.kill();
+                    refusedResult.output=refusedChild.readAllProcessOutput();
+                    refusedResult.exitCode=static_cast<int>(refusedChild.getExitCode());
+                    if(refusedResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(replaceChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",openRoot.getFullPathName(),"--instance",openServer.id(),
+                        "project","open","--path",target.getFullPathName(),"--replace"}),
+                        "external project replace CLI starts");
+                    stage=5;
+                }
+            }else{
+                const bool running=replaceChild.isRunning();
+                if(running)replaceSeen=true;
+                if((replaceSeen&&!running)||expired){
+                    replaceResult.timedOut=running;
+                    if(running)replaceChild.kill();
+                    replaceResult.output=replaceChild.readAllProcessOutput();
+                    replaceResult.exitCode=static_cast<int>(replaceChild.getExitCode());
                     juce::MessageManager::getInstance()->stopDispatchLoop();
                 }
             }
@@ -441,6 +472,23 @@ int projectSaveProcessorTests(int block){
         loadCheck(openedState["tracks"][0]["name"].toString()==monoName,"external CLI open restores names");
         loadCheck(static_cast<int>(openedState["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
             "external CLI open restores stereo PCM");
+        loadCheck(!refusedResult.timedOut,"external project default-refusal CLI completed");
+        loadCheck(refusedResult.exitCode==1,"external project default open refuses the stopped session");
+        const auto refusedJson=juce::JSON::parse(refusedResult.output);
+        loadCheck(!static_cast<bool>(refusedJson["ok"])
+            &&refusedJson["error"].toString().containsIgnoreCase("empty"),
+            "external CLI default refusal names the empty-session rule");
+        loadCheck(!replaceResult.timedOut,"external project replace CLI completed");
+        if(replaceResult.exitCode!=0)std::cerr<<replaceResult.output.toRawUTF8()<<'\n';
+        loadCheck(replaceResult.exitCode==0,"external CLI --replace acceptance");
+        const auto replaceJson=juce::JSON::parse(replaceResult.output);
+        loadCheck(static_cast<bool>(replaceJson["applied"]),"external CLI --replace reports applied");
+        const auto replacedState=openP->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        loadCheck(replacedState["tracks"][0]["name"].toString()==monoName,
+            "external CLI --replace restores names");
+        loadCheck(static_cast<int>(replacedState["tracks"][1]["length"])
+            ==static_cast<int>(stereoSamples.size()/2),
+            "external CLI --replace restores stereo PCM");
     }
 
     // D2b29 S2a read-only inspect: validate the accepted S1 archive, prove the
@@ -1742,7 +1790,1030 @@ int projectSaveProcessorTests(int block){
                 +state["projectOpenState"].toString()+" "+state["projectOpenStatus"].toString()).toRawUTF8());
     }
 
-    std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, zero callback allocation\n";
+    // D2b33 S3b: confirmed replacement of an entirely idle stopped session through
+    // the shared processor path. The archive above carries exact mono/stereo PCM,
+    // Unicode names, controls, EQ/AFX, MIDI and global APVTS state.
+    {
+        struct ReplaceHarness {
+            std::unique_ptr<AionProcessor> processor=std::make_unique<AionProcessor>();
+            juce::AudioBuffer<float> audio;
+            juce::MidiBuffer midi;
+            ReplaceHarness(int blockSize,double rate){
+                audio.setSize(2,blockSize);
+                // No native input: MULT value 0 exercises the stored-double edit
+                // (and its history lease) instead of starting a capture.
+                processor->setPlayConfigDetails(0,2,rate,blockSize);
+                processor->prepareToPlay(rate,blockSize);
+                pump();
+            }
+            juce::var snapshot(){return processor->request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
+            juce::var pump(){
+                audio.clear();midi.clear();
+                const auto before=operations;watching=true;
+                processor->processBlock(audio,midi);watching=false;
+                loadCheck(operations==before,"project replacement zero callback allocation/free");
+                return snapshot();
+            }
+        };
+        const auto post=[&](ReplaceHarness& harness,juce::var request){
+            auto* value=request.getDynamicObject();loadCheck(value!=nullptr,"replacement command object");
+            if(!value->hasProperty("generation"))
+                value->setProperty("generation",harness.snapshot()["generation"]);
+            if(!value->hasProperty("expiresAt"))
+                value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return harness.processor->request({request});
+        };
+        const auto openPath=[&](ReplaceHarness& harness,const juce::File& archive,bool replace){
+            auto request=juce::JSON::parse(R"({"operation":"project","action":"open"})");
+            request.getDynamicObject()->setProperty("path",archive.getFullPathName());
+            if(replace)request.getDynamicObject()->setProperty("replace",true);
+            return post(harness,std::move(request));
+        };
+        const auto openChooser=[&](ReplaceHarness& harness){
+            auto request=juce::JSON::parse(R"({"operation":"project","action":"open","replace":true})");
+            return post(harness,std::move(request));
+        };
+        const auto waitOpen=[&](ReplaceHarness& harness,const juce::var& reply,const char* why){
+            const auto wanted=static_cast<int>(reply["requestId"]);
+            for(unsigned n=0;n<12000;++n){
+                const auto state=harness.pump();
+                if(static_cast<int>(state["projectOpenRequest"])==wanted
+                    &&!static_cast<bool>(state["projectOpenBusy"]))return state;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,why);return harness.snapshot();
+        };
+        const auto waitAwaitingReplace=[&](ReplaceHarness& harness,const juce::var& reply){
+            const auto wanted=static_cast<int>(reply["requestId"]);
+            juce::var state;
+            for(unsigned n=0;n<12000;++n){
+                state=harness.pump();
+                if(state["projectOpenState"].toString()=="awaitingReplace"
+                    &&static_cast<int>(state["projectOpenRequest"])==wanted)return state;
+                if(static_cast<int>(state["projectOpenRequest"])==wanted
+                    &&!static_cast<bool>(state["projectOpenBusy"]))
+                    loadCheck(false,(juce::String("replacement never requested confirmation: ")
+                        +state["projectOpenState"].toString()+" "+state["projectOpenStatus"].toString()).toRawUTF8());
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,(juce::String("replacement confirmation stage timeout: ")
+                +state["projectOpenState"].toString()+" "+state["projectOpenStatus"].toString()).toRawUTF8());
+            return state;
+        };
+        const auto confirmOpen=[&](ReplaceHarness& harness,const juce::var& current,unsigned requestId){
+            auto request=juce::JSON::parse(R"({"operation":"project","action":"confirmOpen"})");
+            request.getDynamicObject()->setProperty("requestId",static_cast<juce::int64>(requestId));
+            request.getDynamicObject()->setProperty("generation",current["generation"]);
+            return harness.processor->request({request});
+        };
+        const auto waitPcm=[&](ReplaceHarness& harness,unsigned track,aion::WavExport& out,const char* why){
+            loadCheck(harness.processor->exportClipFloatForTest(track),why);
+            for(unsigned n=0;n<8000;++n){
+                if(harness.processor->takeClipFloatForTest(track,out))return;
+                harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,why);
+        };
+        const auto loadWav=[&](ReplaceHarness& harness,unsigned track,const juce::File& file,const char* why){
+            auto request=juce::JSON::parse(R"({"operation":"loadLoop"})");
+            request.getDynamicObject()->setProperty("track",static_cast<int>(track));
+            request.getDynamicObject()->setProperty("path",file.getFullPathName());
+            request.getDynamicObject()->setProperty("clearEpoch",harness.snapshot()["tracks"][track]["clearEpoch"]);
+            const auto loadReply=post(harness,std::move(request));
+            loadCheck(loadReply["ok"],(juce::String(why)+": "+loadReply["error"].toString()).toRawUTF8());
+            for(unsigned n=0;n<8000;++n){
+                const auto state=harness.pump();
+                if(!static_cast<bool>(state["loadBusy"])
+                    &&static_cast<int>(state["tracks"][track]["length"])>0)return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,why);
+        };
+        const auto waitTrackEmpty=[&](ReplaceHarness& harness,unsigned track,const char* why){
+            for(unsigned n=0;n<8000;++n){
+                const auto state=harness.pump();
+                if(static_cast<int>(state["tracks"][track]["length"])==0)return state;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,why);return harness.snapshot();
+        };
+
+        ReplaceHarness replaced(block,48000);
+        auto reply=openPath(replaced,target,false);
+        auto state=waitOpen(replaced,reply,"replacement fixture initial open terminal");
+        loadCheck(state["projectOpenState"].toString()=="opened","replacement fixture initial open");
+        loadWav(replaced,2,monoFile,"replacement fixture loads an extra stopped take");
+        loadCheck(post(replaced,juce::JSON::parse(
+            R"({"operation":"renameLoop","track":2,"name":"discarded take"})"))["ok"],
+            "replacement fixture names the extra take");
+        loadCheck(post(replaced,juce::JSON::parse(
+            R"({"operation":"loop","track":0,"action":"multiply","value":0})"))["ok"],
+            "replacement fixture multiplies for history");
+        for(unsigned n=0;n<8000;++n){
+            state=replaced.pump();
+            if(static_cast<int>(state["tracks"][0]["undoCount"])==1
+                &&state["tracks"][0]["state"].toString()=="stopped")break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(static_cast<int>(state["tracks"][0]["undoCount"])==1,
+            "replacement fixture creates admitted history");
+        loadCheck(post(replaced,juce::JSON::parse(
+            R"({"operation":"equalizer","track":0,"action":"set","values":{"p1Gain":2.5}})") )["ok"],
+            "replacement fixture sets old EQ");
+        for(unsigned n=0;n<8000;++n){
+            state=replaced.pump();
+            if(std::abs(static_cast<double>(state["tracks"][0]["equalizer"]["values"]["p1Gain"])-2.5)<1e-6)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto refused=openPath(replaced,target,false);
+        loadCheck(!refused["ok"]&&refused["error"].toString().containsIgnoreCase("empty"),
+            "default path open still refuses a stopped nonempty session");
+        const auto unchanged=replaced.pump();
+        loadCheck(static_cast<int>(unchanged["tracks"][2]["waveformId"])
+            ==static_cast<int>(state["tracks"][2]["waveformId"]),
+            "default refusal preserves the stopped take identity");
+
+        reply=openPath(replaced,target,true);
+        loadCheck(reply["ok"]&&reply["queued"],"explicit stopped-session replacement admitted");
+        state=waitOpen(replaced,reply,"explicit stopped-session replacement terminal");
+        loadCheck(state["projectOpenState"].toString()=="opened",
+            (juce::String("explicit replacement: ")+state["projectOpenState"].toString()
+                +" "+state["projectOpenStatus"].toString()).toRawUTF8());
+        loadCheck(static_cast<int>(state["tracks"][0]["length"])==static_cast<int>(monoSamples.size()),
+            "replacement restores the archive mono take");
+        loadCheck(static_cast<int>(state["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
+            "replacement restores the archive stereo take");
+        loadCheck(static_cast<int>(state["tracks"][2]["length"])==0,
+            "incoming empty ID clears the old stored take");
+        loadCheck(state["tracks"][2]["name"].toString().isEmpty(),
+            "incoming empty ID clears the old name");
+        loadCheck(state["tracks"][0]["name"].toString()==monoName&&state["tracks"][1]["name"].toString()==stereoName,
+            "replacement restores archived names");
+        loadCheck(static_cast<int>(state["tracks"][0]["undoCount"])==0
+            &&static_cast<int>(state["tracks"][0]["redoCount"])==0,
+            "replacement retires old undo/redo history");
+        loadCheck(state["tracks"][0]["state"].toString()=="stopped"
+            &&static_cast<int>(state["tracks"][0]["position"])==0,
+            "replacement starts stopped at zero");
+        loadCheck(std::abs(static_cast<double>(state["masterGain"])-1.25)<1e-6,
+            "replacement restores archived global APVTS state");
+        loadCheck(static_cast<int>(state["midi"]["eqTrack"])==3,
+            "replacement restores archived MIDI state");
+        loadCheck(static_cast<int>(state["afxCount"])==1,"replacement restores the archived AFX registry");
+        for(unsigned n=0;n<8000;++n){
+            state=replaced.pump();
+            if(std::abs(static_cast<double>(state["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(std::abs(static_cast<double>(state["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6,
+            "replacement installs archived FX over the old session");
+        aion::WavExport replacedPcm;
+        waitPcm(replaced,0,replacedPcm,"replacement mono PCM available");
+        loadCheck(replacedPcm.floatLeft.size()==monoSamples.size(),"replacement mono PCM length");
+        for(std::size_t i=0;i<monoSamples.size();++i)
+            loadCheck(std::bit_cast<std::uint32_t>(replacedPcm.floatLeft[i])
+                ==std::bit_cast<std::uint32_t>(static_cast<float>(monoSamples[i]/32768.0f)),
+                "replacement mono PCM bits exact (old doubled take retired)");
+        {
+            juce::ZipFile replacedArchive(target);
+            const auto expected=readArchiveEntry(replacedArchive,"state.bin");
+            juce::MemoryBlock after;replaced.processor->getStateInformation(after);
+            loadCheck(after.getSize()==expected.size()
+                &&std::memcmp(after.getData(),expected.data(),expected.size())==0,
+                "replacement restores the exact stored native state block");
+        }
+        const auto replacedBaseline=replaced.pump();
+        replaced.processor->failNextProjectOpenAllocationForTest(1);
+        reply=openPath(replaced,target,true);
+        state=waitOpen(replaced,reply,"failed replacement terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","injected replacement OOM reports failure");
+        loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
+            ==static_cast<int>(replacedBaseline["tracks"][0]["waveformId"])
+            &&state["tracks"][0]["name"].toString()==monoName,
+            "failed replacement preserves the old PCM/name");
+        reply=openPath(replaced,root.getChildFile("bad-state.aionp"),true);
+        state=waitOpen(replaced,reply,"corrupt replacement terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","corrupt replacement fails before mutation");
+        loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
+            ==static_cast<int>(replacedBaseline["tracks"][0]["waveformId"]),
+            "corrupt replacement preserves the old clip identity");
+        reply=openPath(replaced,target,true);
+        state=waitOpen(replaced,reply,"fresh replacement after failures");
+        loadCheck(state["projectOpenState"].toString()=="opened","fresh replacement after failures recovers");
+
+        // GUI chooser path: the archive read pauses in awaitingReplace until a
+        // real confirmation request that names the pinned session; Cancel,
+        // edits, STOP ALL/DEL and late/wrong request ids never commit.
+        // Audit regression: confirmation/admission must not authorize erasing
+        // a newer message-owner edit made while the detached bank is prepared.
+        {
+            ReplaceHarness preparing(block,48000);
+            auto preparedReply=openPath(preparing,target,false);
+            auto preparedState=waitOpen(preparing,preparedReply,"late-edit fixture initial open");
+            loadCheck(preparedState["projectOpenState"].toString()=="opened",
+                "late-edit fixture initial open succeeds");
+            const auto oldWaveform=preparedState["tracks"][0]["waveformId"];
+            preparing.processor->holdProjectOpenStageForTest(2);
+            preparedReply=openPath(preparing,target,true);
+            loadCheck(preparedReply["ok"],"late-edit replacement admitted");
+            for(unsigned n=0;n<8000&&!preparing.processor->projectOpenStageHeldForTest();++n){
+                preparing.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(preparing.processor->projectOpenStageHeldForTest(),
+                "replacement held after detached bank preparation");
+            loadCheck(post(preparing,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"newer during preparation"})"))["ok"],
+                "rename during replacement preparation accepted");
+            loadCheck(post(preparing,juce::JSON::parse(
+                R"({"operation":"setParameter","id":"masterGain","value":0.55})"))["ok"],
+                "global parameter edit during replacement preparation accepted");
+            loadCheck(post(preparing,juce::JSON::parse(
+                R"({"operation":"midiConfig","action":"eqTrack","track":4})"))["ok"],
+                "MIDI edit during replacement preparation accepted");
+            preparing.processor->holdProjectOpenStageForTest(0);
+            preparedState=waitOpen(preparing,preparedReply,"late-edit replacement terminal");
+            loadCheck(preparedState["projectOpenState"].toString()!="opened",
+                "newer rename during preparation must prevent replacement commit");
+            loadCheck(preparedState["tracks"][0]["name"].toString()=="newer during preparation"
+                &&preparedState["tracks"][0]["waveformId"]==oldWaveform,
+                "late preparation edit preserves the newer name and old PCM identity");
+            loadCheck(std::abs(static_cast<double>(preparedState["masterGain"])-0.55)<1e-6
+                &&static_cast<int>(preparedState["midi"]["eqTrack"])==4,
+                "late preparation edit preserves global APVTS and MIDI state");
+            // A fresh replacement after the rejected one is a new admitted
+            // session and succeeds normally (no stale cancel/revision fence).
+            preparedReply=openPath(preparing,target,true);
+            preparedState=waitOpen(preparing,preparedReply,"late-edit fresh replacement");
+            loadCheck(preparedState["projectOpenState"].toString()=="opened",
+                "fresh replacement after a late edit recovers");
+            loadCheck(preparedState["tracks"][0]["name"].toString()==monoName,
+                "fresh replacement restores the archived name");
+        }
+
+        // Stage 1 sits before the detached effects bank is submitted. A global
+        // edit accepted there must still abort the install and survive untouched.
+        {
+            ReplaceHarness stageOne(block,48000);
+            auto stageReply=openPath(stageOne,target,false);
+            auto stageState=waitOpen(stageOne,stageReply,"stage-one fixture initial open");
+            loadCheck(stageState["projectOpenState"].toString()=="opened",
+                "stage-one fixture initial open succeeds");
+            const auto oldWaveform=stageState["tracks"][0]["waveformId"];
+            stageOne.processor->holdProjectOpenStageForTest(1);
+            stageReply=openPath(stageOne,target,true);
+            for(unsigned n=0;n<8000&&!stageOne.processor->projectOpenStageHeldForTest();++n){
+                stageOne.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(stageOne.processor->projectOpenStageHeldForTest(),
+                "replacement held before effects preparation");
+            loadCheck(post(stageOne,juce::JSON::parse(
+                R"({"operation":"setParameter","id":"syncBpm","value":151})"))["ok"],
+                "stage-one global edit accepted");
+            stageOne.processor->holdProjectOpenStageForTest(0);
+            stageState=waitOpen(stageOne,stageReply,"stage-one late-edit terminal");
+            loadCheck(stageState["projectOpenState"].toString()!="opened"
+                &&std::abs(static_cast<double>(stageState["syncBpm"])-151)<1e-6
+                &&static_cast<int>(stageState["tracks"][0]["waveformId"])
+                    ==static_cast<int>(oldWaveform),
+                "stage-one edit prevents commit and preserves the session");
+        }
+
+        // D2b33-6: the revision fence must see a durable edit even when the
+        // caller bolts an ignored status/get/list field onto a mutating request.
+        {
+            ReplaceHarness disguisedPrepare(block,48000);
+            auto reply=openPath(disguisedPrepare,target,false);
+            auto state=waitOpen(disguisedPrepare,reply,"disguised-edit initial open");
+            loadCheck(state["projectOpenState"].toString()=="opened",
+                "disguised-edit initial open succeeds");
+            const auto oldWaveform=state["tracks"][0]["waveformId"];
+            disguisedPrepare.processor->holdProjectOpenStageForTest(2);
+            reply=openPath(disguisedPrepare,target,true);
+            for(unsigned n=0;n<12000&&!disguisedPrepare.processor->projectOpenStageHeldForTest();++n){
+                disguisedPrepare.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(disguisedPrepare.processor->projectOpenStageHeldForTest(),
+                "disguised-edit replacement held during preparation");
+            for(const auto* action:{"status","get","list"}){
+                auto disguised=juce::JSON::parse(
+                    R"({"operation":"renameLoop","track":0,"name":"disguised preparation edit"})");
+                disguised.getDynamicObject()->setProperty("action",action);
+                loadCheck(post(disguisedPrepare,disguised)["ok"],
+                    "a mutating operation with an ignored action field is an edit");
+            }
+            disguisedPrepare.processor->holdProjectOpenStageForTest(0);
+            state=waitOpen(disguisedPrepare,reply,"disguised-edit replacement terminal");
+            loadCheck(state["projectOpenState"].toString()!="opened"
+                &&state["tracks"][0]["name"].toString()=="disguised preparation edit"
+                &&static_cast<int>(state["tracks"][0]["waveformId"])==static_cast<int>(oldWaveform),
+                "a disguised edit aborts preparation and survives the refusal");
+        }
+
+        // D2b33-2: a priority DEL admitted while the archive is still being read
+        // retires that read and executes on the unchanged old session.
+        {
+            ReplaceHarness readBarrier(block,48000);
+            auto barrierReply=openPath(readBarrier,target,false);
+            auto barrierState=waitOpen(readBarrier,barrierReply,"read barrier initial open");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "read barrier initial open succeeds");
+            const auto oldWaveform=barrierState["tracks"][0]["waveformId"];
+            const auto keptLength=barrierState["tracks"][0]["length"];
+            readBarrier.processor->holdProjectOpenForTest(true);
+            barrierReply=openPath(readBarrier,target,true);
+            for(unsigned n=0;n<8000&&!readBarrier.processor->projectOpenHeldForTest();++n){
+                readBarrier.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(readBarrier.processor->projectOpenHeldForTest(),
+                "read barrier hold reached in the archive reader");
+            const auto delReply=post(readBarrier,juce::JSON::parse(
+                R"({"operation":"loop","track":1,"action":"clear","value":0})"));
+            loadCheck(delReply["ok"],"DEL is admitted while the archive is read");
+            readBarrier.processor->holdProjectOpenForTest(false);
+            barrierState=waitOpen(readBarrier,barrierReply,"read barrier terminal");
+            loadCheck(barrierState["projectOpenState"].toString()=="cancelled",
+                "DEL cancels the pending archive read");
+            barrierState=waitTrackEmpty(readBarrier,1,"read barrier DEL clears the old target");
+            loadCheck(static_cast<int>(barrierState["tracks"][0]["waveformId"])
+                    ==static_cast<int>(oldWaveform)
+                &&static_cast<int>(barrierState["tracks"][0]["length"])
+                    ==static_cast<int>(keptLength),
+                "read barrier DEL preserves the unrelated old take");
+            barrierReply=openPath(readBarrier,target,true);
+            barrierState=waitOpen(readBarrier,barrierReply,"read barrier fresh recovery");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "fresh replacement recovers after a read-stage DEL");
+        }
+
+        // D2b33-2: a priority DEL admitted while the prepared effects bank is
+        // still waiting for submission cancels that pending open and then runs on
+        // the old session. It must not be reported ok and silently dropped.
+        {
+            ReplaceHarness stageTwoBarrier(block,48000);
+            auto barrierReply=openPath(stageTwoBarrier,target,false);
+            auto barrierState=waitOpen(stageTwoBarrier,barrierReply,"stage-two barrier initial open");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "stage-two barrier initial open succeeds");
+            const auto oldWaveform=barrierState["tracks"][0]["waveformId"];
+            const auto keptWaveform=barrierState["tracks"][1]["waveformId"];
+            const auto keptLength=barrierState["tracks"][1]["length"];
+            stageTwoBarrier.processor->holdProjectOpenStageForTest(2);
+            barrierReply=openPath(stageTwoBarrier,target,true);
+            for(unsigned n=0;n<12000&&!stageTwoBarrier.processor->projectOpenStageHeldForTest();++n){
+                stageTwoBarrier.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(stageTwoBarrier.processor->projectOpenStageHeldForTest(),
+                "stage-two barrier hold reached before install submission");
+            const auto delReply=post(stageTwoBarrier,juce::JSON::parse(
+                R"({"operation":"loop","track":0,"action":"clear","value":0})"));
+            loadCheck(delReply["ok"],"DEL is admitted during prepared effects");
+            stageTwoBarrier.processor->holdProjectOpenStageForTest(0);
+            barrierState=waitOpen(stageTwoBarrier,barrierReply,"stage-two barrier terminal");
+            loadCheck(barrierState["projectOpenState"].toString()=="cancelled",
+                "DEL cancels the prepared replacement");
+            barrierState=waitTrackEmpty(stageTwoBarrier,0,"stage-two DEL clears the old target");
+            loadCheck(static_cast<int>(barrierState["tracks"][0]["waveformId"])==0,
+                "stage-two DEL clears target PCM identity");
+            loadCheck(static_cast<int>(barrierState["tracks"][1]["waveformId"])
+                    ==static_cast<int>(keptWaveform)
+                &&static_cast<int>(barrierState["tracks"][1]["length"])
+                    ==static_cast<int>(keptLength),
+                "stage-two DEL preserves an unrelated stored take");
+            loadCheck(std::abs(static_cast<double>(barrierState["masterGain"])-1.25)<1e-6,
+                "stage-two DEL preserves old global state");
+            barrierReply=openPath(stageTwoBarrier,target,true);
+            barrierState=waitOpen(stageTwoBarrier,barrierReply,"stage-two barrier fresh recovery");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "fresh replacement recovers after a stage-two DEL");
+            loadCheck(barrierState["tracks"][0]["name"].toString()==monoName,
+                "stage-two fresh replacement restores the archived name");
+        }
+
+        // D2b33-2: after the install request is submitted but before audio accepts
+        // it, a DEL cancels that exact request and executes after the cancellation
+        // result. The old session loses only the requested track.
+        {
+            ReplaceHarness committingBarrier(block,48000);
+            auto barrierReply=openPath(committingBarrier,target,false);
+            auto barrierState=waitOpen(committingBarrier,barrierReply,"submitted barrier initial open");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "submitted barrier initial open succeeds");
+            const auto oldWaveform=barrierState["tracks"][0]["waveformId"];
+            const auto keptWaveform=barrierState["tracks"][1]["waveformId"];
+            committingBarrier.processor->holdProjectOpenStageForTest(4);
+            barrierReply=openPath(committingBarrier,target,true);
+            for(unsigned n=0;n<12000&&!committingBarrier.processor->projectOpenStageHeldForTest();++n){
+                committingBarrier.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(committingBarrier.processor->projectOpenStageHeldForTest(),
+                "submitted-install barrier hold reached");
+            // Observe only: another audio callback would accept the submitted
+            // install before the barrier can cancel it.
+            barrierState=committingBarrier.snapshot();
+            loadCheck(barrierState["projectOpenState"].toString()=="committing",
+                "submitted-install barrier is paused in committing");
+            const auto delReply=post(committingBarrier,juce::JSON::parse(
+                R"({"operation":"loop","track":1,"action":"clear","value":0})"));
+            loadCheck(delReply["ok"],"DEL is admitted after install submission");
+            committingBarrier.processor->holdProjectOpenStageForTest(0);
+            barrierState=waitOpen(committingBarrier,barrierReply,"submitted barrier terminal");
+            loadCheck(barrierState["projectOpenState"].toString()=="cancelled",
+                "submitted-install DEL cancels the pending install");
+            barrierState=waitTrackEmpty(committingBarrier,1,"submitted-install DEL clears the old track");
+            loadCheck(static_cast<int>(barrierState["tracks"][0]["waveformId"])
+                    ==static_cast<int>(oldWaveform),
+                "submitted-install DEL preserves the unrelated target PCM");
+            loadCheck(static_cast<int>(barrierState["tracks"][1]["waveformId"])==0,
+                "submitted-install DEL clears the requested track PCM");
+            barrierReply=openPath(committingBarrier,target,true);
+            barrierState=waitOpen(committingBarrier,barrierReply,"submitted barrier fresh recovery");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "fresh replacement recovers after a submitted-install DEL");
+        }
+
+        // D2b33-2: after audio acceptance but before message adoption, DEL waits
+        // for the archived names/settings to be adopted and then clears the
+        // installed session. Adoption must not revive the cleared track.
+        {
+            ReplaceHarness acceptedDel(block,48000);
+            auto barrierReply=openPath(acceptedDel,target,false);
+            auto barrierState=waitOpen(acceptedDel,barrierReply,"accepted DEL initial open");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "accepted DEL initial open succeeds");
+            acceptedDel.processor->holdProjectOpenStageForTest(3);
+            barrierReply=openPath(acceptedDel,target,true);
+            for(unsigned n=0;n<12000&&!acceptedDel.processor->projectOpenStageHeldForTest();++n){
+                acceptedDel.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(acceptedDel.processor->projectOpenStageHeldForTest(),
+                "accepted DEL hold reached after audio commit");
+            const auto delReply=post(acceptedDel,juce::JSON::parse(
+                R"({"operation":"loop","track":0,"action":"clear","value":0})"));
+            loadCheck(delReply["ok"],"DEL is admitted after audio acceptance");
+            // Audit regression: a barrier already acknowledged as queued must
+            // survive downstream command backpressure at message adoption.
+            unsigned saturated=0;
+            for(unsigned n=0;n<1024;++n){
+                const auto panic=post(acceptedDel,juce::JSON::parse(
+                    R"({"operation":"loop","track":0,"action":"stopAll","value":0})"));
+                if(!static_cast<bool>(panic["ok"]))break;
+                ++saturated;
+            }
+            loadCheck(saturated>0&&saturated<1024,"paused audio command queue saturated");
+            acceptedDel.processor->holdProjectOpenStageForTest(0);
+            // Message service adopts and tries the deferred DEL while audio
+            // remains paused and the downstream queue is still full.
+            acceptedDel.snapshot();
+            const auto renameWhilePending=post(acceptedDel,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":1,"name":"must not overtake"})"));
+            loadCheck(!static_cast<bool>(renameWhilePending["ok"])
+                    &&renameWhilePending["error"].toString().containsIgnoreCase("pending"),
+                "ordinary rename cannot overtake a pending accepted clear");
+            const auto openWhilePending=openPath(acceptedDel,target,true);
+            loadCheck(!static_cast<bool>(openWhilePending["ok"])
+                    &&openWhilePending["error"].toString().containsIgnoreCase("pending"),
+                "a new project open cannot overtake a pending accepted clear");
+            // Audit: make FIFO room without message service, then let message
+            // service enqueue the retained clear while audio is paused again.
+            // The acknowledged clear still owns the edit fence until audio has
+            // executed it and the resulting view has been reconciled.
+            acceptedDel.audio.clear();acceptedDel.midi.clear();
+            const auto beforeRaw=operations;
+            watching=true;
+            acceptedDel.processor->processBlock(acceptedDel.audio,acceptedDel.midi);
+            watching=false;
+            loadCheck(operations==beforeRaw,"raw barrier handoff callback performs no heap new/delete");
+            acceptedDel.snapshot();
+            const auto renameAfterHandoff=post(acceptedDel,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"typed after barrier handoff"})"));
+            loadCheck(!static_cast<bool>(renameAfterHandoff["ok"])
+                    &&renameAfterHandoff["error"].toString().containsIgnoreCase("pending"),
+                "an edit after FIFO admission waits for actual clear execution");
+            barrierState=waitOpen(acceptedDel,barrierReply,"accepted DEL terminal");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "accepted DEL does not abort the committed open");
+            barrierState=waitTrackEmpty(acceptedDel,0,"accepted DEL clears the installed track");
+            loadCheck(static_cast<int>(barrierState["tracks"][1]["length"])
+                    ==static_cast<int>(stereoSamples.size()/2)
+                &&static_cast<int>(barrierState["tracks"][1]["waveformId"])!=0
+                &&barrierState["tracks"][1]["name"].toString()==stereoName,
+                "accepted DEL keeps the other installed archive track");
+            for(unsigned n=0;n<8000&&!barrierState["tracks"][0]["name"].toString().isEmpty();++n){
+                barrierState=acceptedDel.pump();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(barrierState["tracks"][0]["name"].toString().isEmpty(),
+                "post-adoption DEL does not revive the archived name");
+            loadCheck(static_cast<int>(barrierState["lastRequestId"])
+                    ==static_cast<int>(delReply["requestId"]),
+                "accepted DEL completes with its own request identity");
+            const auto renameAfterAck=post(acceptedDel,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"typed after actual clear acknowledgement"})"));
+            loadCheck(renameAfterAck["ok"],
+                "new edit is admitted after actual barrier acknowledgement");
+            barrierState=acceptedDel.pump();
+            loadCheck(barrierState["tracks"][0]["name"].toString()
+                    =="typed after actual clear acknowledgement",
+                "new edit survives after actual barrier acknowledgement");
+            const auto reopenAfterAck=openPath(acceptedDel,target,true);
+            loadCheck(reopenAfterAck["ok"],
+                "new project open is admitted after actual barrier acknowledgement");
+            barrierState=waitOpen(acceptedDel,reopenAfterAck,"post-ack project open terminal");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "new project open recovers after actual barrier acknowledgement");
+        }
+
+        // Audit: the first clear's epoch must not acknowledge a second clear
+        // pinned from the same view but still waiting in the audio FIFO.
+        {
+            ReplaceHarness interleave(block,48000);
+            auto pending=openPath(interleave,target,false);
+            auto live=waitOpen(interleave,pending,"interleaved clear fixture initial open");
+            loadCheck(live["projectOpenState"].toString()=="opened","interleaved clear fixture opened");
+            interleave.processor->holdProjectOpenStageForTest(3);
+            pending=openPath(interleave,target,true);
+            for(unsigned n=0;n<12000&&!interleave.processor->projectOpenStageHeldForTest();++n){
+                interleave.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(interleave.processor->projectOpenStageHeldForTest(),"interleaved clear adoption held");
+            for(unsigned n=0;n<2;++n)
+                loadCheck(post(interleave,juce::JSON::parse(
+                    R"({"operation":"loop","track":0,"action":"clear","value":0})"))["ok"],
+                    "two deferred clears accepted");
+            unsigned dispatches=0;
+            interleave.processor->setProjectOpenBarrierDispatchHookForTest([&]{
+                if(++dispatches!=2)return;
+                interleave.audio.clear();interleave.midi.clear();
+                const auto before=operations;watching=true;
+                interleave.processor->processBlock(interleave.audio,interleave.midi);
+                watching=false;
+                loadCheck(operations==before,"interleaved clear callback has zero new/delete");
+            });
+            interleave.processor->holdProjectOpenStageForTest(0);
+            interleave.snapshot();
+            interleave.processor->setProjectOpenBarrierDispatchHookForTest({});
+            loadCheck(dispatches==2,"first clear executes before second FIFO admission");
+            const auto renamed=post(interleave,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"after first clear only"})"));
+            loadCheck(!static_cast<bool>(renamed["ok"]),
+                "the first clear cannot acknowledge the still-unexecuted second clear");
+            for(const auto* action:{"status","get","list"}){
+                auto disguised=juce::JSON::parse(
+                    R"({"operation":"renameLoop","track":0,"name":"must remain refused"})");
+                disguised.getDynamicObject()->setProperty("action",action);
+                loadCheck(!static_cast<bool>(post(interleave,disguised)["ok"]),
+                    "an ignored action field cannot disguise a durable edit as read-only");
+            }
+            // D2b33-5: only the second command's own audio receipt, after its
+            // view is reconciled, may release the retained guard.
+            const auto afterSecond=interleave.pump();
+            loadCheck(static_cast<int>(afterSecond["tracks"][0]["length"])==0,
+                "the second admitted clear executes");
+            const auto renamedAfterSecond=post(interleave,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"after both clears"})"));
+            loadCheck(renamedAfterSecond["ok"],
+                "the exact second clear receipt releases the retained guard");
+            const auto afterRename=interleave.pump();
+            loadCheck(afterRename["tracks"][0]["name"].toString()=="after both clears",
+                "reconciled clear state accepts the later rename");
+        }
+
+        // D2b33-4: a clear dispatched directly after message adoption (rather
+        // than retained through the barrier queue) must own the same guard.
+        {
+            ReplaceHarness directAdopted(block,48000);
+            auto barrierReply=openPath(directAdopted,target,false);
+            auto barrierState=waitOpen(directAdopted,barrierReply,"direct-adopted initial open");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "direct-adopted initial open succeeds");
+            directAdopted.processor->holdProjectOpenStageForTest(3);
+            barrierReply=openPath(directAdopted,target,true);
+            for(unsigned n=0;n<12000&&!directAdopted.processor->projectOpenStageHeldForTest();++n){
+                directAdopted.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(directAdopted.processor->projectOpenStageHeldForTest(),
+                "direct-adopted hold reached after audio commit");
+            loadCheck(directAdopted.processor->adoptProjectOpenMessageStateForTest(),
+                "direct-adopted message state is adopted before the clear");
+            const auto delReply=post(directAdopted,juce::JSON::parse(
+                R"({"operation":"loop","track":0,"action":"clear","value":0})"));
+            loadCheck(delReply["ok"],"direct-adopted clear is admitted");
+            const auto renameWhileDirect=post(directAdopted,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"must wait for direct clear"})"));
+            loadCheck(!static_cast<bool>(renameWhileDirect["ok"])
+                    &&renameWhileDirect["error"].toString().containsIgnoreCase("pending"),
+                "direct clear retains the post-admission edit guard");
+            directAdopted.processor->holdProjectOpenStageForTest(0);
+            directAdopted.audio.clear();directAdopted.midi.clear();
+            const auto beforeDirectRaw=operations;
+            watching=true;
+            directAdopted.processor->processBlock(directAdopted.audio,directAdopted.midi);
+            watching=false;
+            loadCheck(operations==beforeDirectRaw,"direct barrier callback performs no heap new/delete");
+            barrierState=waitTrackEmpty(directAdopted,0,"direct clear executes after acknowledgement");
+            const auto renameAfterDirect=post(directAdopted,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"after direct clear acknowledgement"})"));
+            loadCheck(renameAfterDirect["ok"],
+                "new edit is admitted after direct clear acknowledgement");
+            barrierState=directAdopted.pump();
+            loadCheck(barrierState["tracks"][0]["name"].toString()
+                    =="after direct clear acknowledgement",
+                "new edit survives after direct clear acknowledgement");
+        }
+
+        // D2b33-2: DEL ALL after audio acceptance waits for adoption and then
+        // clears every installed track/name; the terminal open must not replay
+        // the archived identity over it.
+        {
+            ReplaceHarness acceptedClearAll(block,48000);
+            auto barrierReply=openPath(acceptedClearAll,target,false);
+            auto barrierState=waitOpen(acceptedClearAll,barrierReply,"accepted DEL ALL initial open");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "accepted DEL ALL initial open succeeds");
+            acceptedClearAll.processor->holdProjectOpenStageForTest(3);
+            barrierReply=openPath(acceptedClearAll,target,true);
+            for(unsigned n=0;n<12000&&!acceptedClearAll.processor->projectOpenStageHeldForTest();++n){
+                acceptedClearAll.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(acceptedClearAll.processor->projectOpenStageHeldForTest(),
+                "accepted DEL ALL hold reached after audio commit");
+            loadCheck(post(acceptedClearAll,juce::JSON::parse(
+                R"({"operation":"loop","track":0,"action":"clearAll","value":0})"))["ok"],
+                "DEL ALL is admitted after audio acceptance");
+            acceptedClearAll.processor->holdProjectOpenStageForTest(0);
+            barrierState=waitOpen(acceptedClearAll,barrierReply,"accepted DEL ALL terminal");
+            loadCheck(barrierState["projectOpenState"].toString()=="opened",
+                "accepted DEL ALL keeps the committed open terminal");
+            barrierState=waitTrackEmpty(acceptedClearAll,0,"accepted DEL ALL clears track zero");
+            barrierState=waitTrackEmpty(acceptedClearAll,1,"accepted DEL ALL clears track one");
+            for(unsigned n=0;n<8000&&(!barrierState["tracks"][0]["name"].toString().isEmpty()
+                ||!barrierState["tracks"][1]["name"].toString().isEmpty());++n){
+                barrierState=acceptedClearAll.pump();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(barrierState["tracks"][0]["name"].toString().isEmpty()
+                &&barrierState["tracks"][1]["name"].toString().isEmpty(),
+                "post-adoption DEL ALL does not revive archived names");
+            const auto renameAfterClearAllAck=post(acceptedClearAll,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"typed after clear all acknowledgement"})"));
+            loadCheck(renameAfterClearAllAck["ok"],
+                "new edit is admitted after DEL ALL actual acknowledgement");
+            barrierState=acceptedClearAll.pump();
+            loadCheck(barrierState["tracks"][0]["name"].toString()
+                    =="typed after clear all acknowledgement",
+                "new edit survives after DEL ALL actual acknowledgement");
+        }
+
+        // D2b33-3: the fixed barrier owner refuses visibly at capacity instead of
+        // acknowledging a clear it cannot retain or execute later.
+        {
+            ReplaceHarness capacity(block,48000);
+            auto reply=openPath(capacity,target,false);
+            auto state=waitOpen(capacity,reply,"barrier capacity initial open");
+            loadCheck(state["projectOpenState"].toString()=="opened",
+                "barrier capacity initial open succeeds");
+            capacity.processor->holdProjectOpenStageForTest(3);
+            reply=openPath(capacity,target,true);
+            for(unsigned n=0;n<12000&&!capacity.processor->projectOpenStageHeldForTest();++n){
+                capacity.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(capacity.processor->projectOpenStageHeldForTest(),
+                "barrier capacity hold reached after audio commit");
+            unsigned accepted=0;
+            juce::var lastAccepted;
+            juce::var refused;
+            for(unsigned n=0;n<128;++n){
+                const auto admitted=post(capacity,juce::JSON::parse(
+                    R"({"operation":"loop","track":0,"action":"clear","value":0})"));
+                if(!static_cast<bool>(admitted["ok"])){refused=admitted;break;}
+                lastAccepted=admitted;
+                ++accepted;
+            }
+            loadCheck(accepted==64,
+                "bounded barrier capacity retains exactly sixty-four accepted clears");
+            loadCheck(!static_cast<bool>(refused["ok"])
+                    &&refused["error"].toString().containsIgnoreCase("capacity"),
+                "bounded barrier capacity refuses before acknowledgement");
+            capacity.processor->holdProjectOpenStageForTest(0);
+            state=waitOpen(capacity,reply,"barrier capacity terminal");
+            loadCheck(state["projectOpenState"].toString()=="opened",
+                "capacity-barrier open remains committed");
+            state=waitTrackEmpty(capacity,0,"accepted capacity clears execute after backpressure");
+            loadCheck(static_cast<int>(state["tracks"][1]["length"])
+                    ==static_cast<int>(stereoSamples.size()/2)
+                &&state["tracks"][1]["name"].toString()==stereoName,
+                "accepted capacity clears preserve the unrelated track");
+            loadCheck(static_cast<int>(state["lastRequestId"])
+                    ==static_cast<int>(lastAccepted["requestId"]),
+                "the last accepted capacity clear owns the completion identity");
+            loadCheck(post(capacity,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"after capacity acknowledgement"})"))["ok"],
+                "ordinary edits resume after all retained capacity clears acknowledge");
+        }
+
+        // D2b33-3: an accepted clear that was not admitted before the audio
+        // generation changed is retired, never retargeted at the new session.
+        {
+            ReplaceHarness stale(block,48000);
+            auto reply=openPath(stale,target,false);
+            auto state=waitOpen(stale,reply,"stale barrier initial open");
+            loadCheck(state["projectOpenState"].toString()=="opened",
+                "stale barrier initial open succeeds");
+            stale.processor->holdProjectOpenStageForTest(3);
+            reply=openPath(stale,target,true);
+            for(unsigned n=0;n<12000&&!stale.processor->projectOpenStageHeldForTest();++n){
+                stale.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(stale.processor->projectOpenStageHeldForTest(),
+                "stale barrier hold reached after audio commit");
+            loadCheck(post(stale,juce::JSON::parse(
+                R"({"operation":"loop","track":0,"action":"clear","value":0})"))["ok"],
+                "stale barrier DEL is acknowledged before adoption");
+            unsigned saturated=0;
+            for(unsigned n=0;n<1024;++n){
+                const auto panic=post(stale,juce::JSON::parse(
+                    R"({"operation":"loop","track":0,"action":"stopAll","value":0})"));
+                if(!static_cast<bool>(panic["ok"]))break;
+                ++saturated;
+            }
+            loadCheck(saturated>0&&saturated<1024,"stale barrier queue saturated");
+            stale.processor->holdProjectOpenStageForTest(0);
+            state=stale.snapshot();
+            loadCheck(static_cast<int>(state["tracks"][0]["length"])>0,
+                "unadmitted stale barrier has not cleared the installed take");
+            // A stopped reconfigure retires the old generation and its command
+            // queue. The retained clear must not fire at, or block, the recovered
+            // session: the installed take survives and ordinary edits resume.
+            stale.processor->prepareToPlay(48000,block);
+            stale.pump();
+            for(unsigned n=0;n<400;++n){
+                state=stale.pump();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(static_cast<int>(state["tracks"][0]["length"])>0
+                    &&static_cast<int>(state["tracks"][0]["waveformId"])!=0,
+                "stale-generation clear never retargets the recovered session");
+            loadCheck(post(stale,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"recovered after stale"})"))["ok"],
+                "ordinary edits resume after stale barrier retirement");
+            reply=openPath(stale,target,true);
+            loadCheck(reply["ok"],"fresh replacement is admitted after stale retirement");
+            state=waitOpen(stale,reply,"fresh replacement after stale barrier terminal");
+            loadCheck(state["projectOpenState"].toString()=="opened",
+                "fresh replacement recovers after stale barrier retirement");
+        }
+
+        // D2b33-3: STOP ALL is a priority panic while the open owner is still
+        // preparing; it must not wait for the archive/effect preparation.
+        {
+            ReplaceHarness stopPrompt(block,48000);
+            auto reply=openPath(stopPrompt,target,false);
+            auto state=waitOpen(stopPrompt,reply,"preparing STOP ALL initial open");
+            loadCheck(state["projectOpenState"].toString()=="opened",
+                "preparing STOP ALL initial open succeeds");
+            stopPrompt.processor->holdProjectOpenStageForTest(2);
+            reply=openPath(stopPrompt,target,true);
+            for(unsigned n=0;n<12000&&!stopPrompt.processor->projectOpenStageHeldForTest();++n){
+                stopPrompt.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(stopPrompt.processor->projectOpenStageHeldForTest(),
+                "STOP ALL hold reached while preparation is paused");
+            const auto started=juce::Time::getMillisecondCounterHiRes();
+            const auto panic=post(stopPrompt,juce::JSON::parse(
+                R"({"operation":"loop","track":0,"action":"stopAll","value":0})"));
+            const auto elapsed=juce::Time::getMillisecondCounterHiRes()-started;
+            loadCheck(panic["ok"],"submitted STOP ALL is admitted during preparation");
+            loadCheck(elapsed<2000.0,"submitted STOP ALL does not wait for the held preparation");
+            state=waitOpen(stopPrompt,reply,"preparing STOP ALL terminal");
+            loadCheck(state["projectOpenState"].toString()=="cancelled"
+                    &&!static_cast<bool>(state["projectOpenBusy"]),
+                "preparing STOP ALL promptly cancels the open");
+            stopPrompt.processor->holdProjectOpenStageForTest(0);
+        }
+
+        // After the audio boundary, ordinary GUI/CLI mutation is explicitly
+        // refused at the commit fence; a host APVTS change is instead preserved
+        // by adoption because the installed session already owns the audio.
+        {
+            ReplaceHarness committing(block,48000);
+            auto commitReply=openPath(committing,target,false);
+            auto commitState=waitOpen(committing,commitReply,"commit-fence fixture initial open");
+            loadCheck(commitState["projectOpenState"].toString()=="opened",
+                "commit-fence fixture initial open succeeds");
+            const auto oldWaveform=commitState["tracks"][0]["waveformId"];
+            committing.processor->holdProjectOpenStageForTest(3);
+            commitReply=openPath(committing,target,true);
+            for(unsigned n=0;n<12000&&!committing.processor->projectOpenStageHeldForTest();++n){
+                committing.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(committing.processor->projectOpenStageHeldForTest(),
+                "commit-fence hold reached after audio commit");
+            loadCheck(committing.snapshot()["projectOpenState"].toString()=="adopting",
+                "commit-fence pause is after the audio boundary");
+            const auto refusedEdit=post(committing,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"newer after submission"})"));
+            loadCheck(!refusedEdit["ok"]
+                &&refusedEdit["error"].toString().containsIgnoreCase("committing"),
+                "post-submission GUI edit is clearly refused");
+            for(const auto* action:{"status","get","list"}){
+                auto disguised=juce::JSON::parse(
+                    R"({"operation":"renameLoop","track":0,"name":"disguised after submission"})");
+                disguised.getDynamicObject()->setProperty("action",action);
+                const auto disguisedReply=post(committing,disguised);
+                loadCheck(!disguisedReply["ok"]
+                    &&disguisedReply["error"].toString().containsIgnoreCase("committing"),
+                    "an ignored action field cannot bypass the project commit fence");
+            }
+            // The edit fence must never refuse the owner's panic barrier.
+            // This hold is after audio commit, before message adoption.
+            const auto panicReply=post(committing,juce::JSON::parse(
+                R"({"operation":"loop","track":0,"action":"stopAll","value":0})"));
+            loadCheck(panicReply["ok"],"STOP ALL bypasses the project commit edit fence");
+            auto* masterParameter=committing.processor->parameters.getParameter("masterGain");
+            loadCheck(masterParameter!=nullptr,"commit-fence master parameter exists");
+            masterParameter->beginChangeGesture();
+            masterParameter->setValueNotifyingHost(masterParameter->convertTo0to1(0.65f));
+            masterParameter->endChangeGesture();
+            committing.processor->holdProjectOpenStageForTest(0);
+            commitState=waitOpen(committing,commitReply,"commit-fence terminal");
+            loadCheck(commitState["projectOpenState"].toString()=="opened",
+                "commit-fence replacement still opens");
+            loadCheck(commitState["tracks"][0]["name"].toString()==monoName
+                &&static_cast<int>(commitState["tracks"][0]["waveformId"])
+                    !=static_cast<int>(oldWaveform),
+                "post-commit adoption installs archived identity");
+            loadCheck(std::abs(static_cast<double>(commitState["masterGain"])-0.65)<1e-6,
+                "newer host APVTS edit after submission survives adoption");
+            loadCheck(post(committing,juce::JSON::parse(
+                R"({"operation":"renameLoop","track":0,"name":"after opened"})"))["ok"],
+                "post-terminal edit is accepted again");
+            loadCheck(committing.pump()["tracks"][0]["name"].toString()=="after opened",
+                "post-terminal edit applies to the installed session");
+        }
+
+        // A replacement chooser must fail closed if its session witness cannot be
+        // captured: no picker, no state change, and a fresh chooser still works.
+        {
+            ReplaceHarness witnessFail(block,48000);
+            auto witnessReply=openPath(witnessFail,target,false);
+            auto witnessState=waitOpen(witnessFail,witnessReply,"witness-failure fixture initial open");
+            loadCheck(witnessState["projectOpenState"].toString()=="opened",
+                "witness-failure fixture initial open succeeds");
+            const auto oldWaveform=witnessState["tracks"][0]["waveformId"];
+            const auto oldName=witnessState["tracks"][0]["name"].toString();
+            witnessFail.processor->injectProjectOpenWitnessFailureForTest(true);
+            const auto refusedChooser=openChooser(witnessFail);
+            loadCheck(!refusedChooser["ok"]
+                &&refusedChooser["error"].toString().containsIgnoreCase("pinned"),
+                "replacement chooser refuses an uncapturable session witness");
+            witnessState=witnessFail.pump();
+            loadCheck(witnessState["projectOpenState"].toString()!="choosing"
+                &&witnessState["tracks"][0]["name"].toString()==oldName
+                &&static_cast<int>(witnessState["tracks"][0]["waveformId"])
+                    ==static_cast<int>(oldWaveform),
+                "failed witness capture preserves the session and opens no chooser");
+            witnessFail.processor->setProjectOpenDestinationForTest(
+                [target](const juce::String&,std::function<void(juce::File)> choose){choose(target);});
+            witnessReply=openChooser(witnessFail);
+            witnessState=waitAwaitingReplace(witnessFail,witnessReply);
+            witnessFail.processor->cancelProjectOpen();
+            witnessState=waitOpen(witnessFail,witnessReply,"witness-failure recovery cancel");
+            loadCheck(witnessState["projectOpenState"].toString()=="cancelled",
+                "fresh replacement chooser recovers after witness failure");
+        }
+
+        ReplaceHarness gui(block,48000);
+        gui.processor->setProjectOpenDestinationForTest([target](const juce::String&,std::function<void(juce::File)> choose){
+            choose(target);
+        });
+        reply=openPath(gui,target,false);
+        state=waitOpen(gui,reply,"GUI replacement fixture initial open");
+        loadCheck(state["projectOpenState"].toString()=="opened","GUI replacement fixture initial open");
+        const auto guiBaseline=gui.pump();
+        reply=openChooser(gui);
+        loadCheck(reply["ok"]&&reply["queued"],"GUI replacement chooser admitted");
+        state=waitAwaitingReplace(gui,reply);
+        loadCheck(static_cast<bool>(state["projectOpenBusy"]),"replacement confirmation reports busy");
+        loadCheck(state["projectOpenFilename"].toString()==target.getFileName(),
+            "replacement confirmation names the chosen archive");
+        loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
+            ==static_cast<int>(guiBaseline["tracks"][0]["waveformId"]),
+            "replacement confirmation has not mutated the old session");
+        auto late=confirmOpen(gui,state,static_cast<unsigned>(static_cast<int>(state["projectOpenRequest"])+1));
+        loadCheck(!late["ok"],"wrong request id cannot confirm replacement");
+        loadCheck(gui.pump()["projectOpenState"].toString()=="awaitingReplace",
+            "wrong request id leaves the pending confirmation intact");
+        auto confirmed=confirmOpen(gui,state,static_cast<unsigned>(static_cast<int>(state["projectOpenRequest"])));
+        loadCheck(confirmed["ok"],"identity-matched replacement confirmation accepted");
+        state=waitOpen(gui,reply,"GUI replacement confirmed terminal");
+        loadCheck(state["projectOpenState"].toString()=="opened","GUI confirmed replacement opens");
+        loadCheck(state["tracks"][0]["name"].toString()==monoName,"GUI replacement restores names");
+
+        reply=openChooser(gui);
+        state=waitAwaitingReplace(gui,reply);
+        const auto beforeCancel=gui.pump();
+        gui.processor->cancelProjectOpen();
+        state=waitOpen(gui,reply,"GUI replacement cancel terminal");
+        loadCheck(state["projectOpenState"].toString()=="cancelled","GUI replacement cancel is terminal");
+        loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
+            ==static_cast<int>(beforeCancel["tracks"][0]["waveformId"]),
+            "GUI replacement cancel preserves PCM");
+        late=confirmOpen(gui,state,static_cast<unsigned>(static_cast<int>(beforeCancel["projectOpenRequest"])));
+        loadCheck(!late["ok"],"late confirmation after Cancel is rejected");
+        loadCheck(gui.pump()["projectOpenState"].toString()=="cancelled",
+            "late confirmation does not revive a cancelled open");
+
+        reply=openChooser(gui);
+        state=waitAwaitingReplace(gui,reply);
+        loadCheck(post(gui,juce::JSON::parse(
+            R"({"operation":"renameLoop","track":1,"name":"newer while confirming"})"))["ok"],
+            "edit during replacement confirmation accepted");
+        confirmed=confirmOpen(gui,state,static_cast<unsigned>(static_cast<int>(state["projectOpenRequest"])));
+        loadCheck(!confirmed["ok"],"session edit rejects the pending confirmation");
+        state=waitOpen(gui,reply,"edited confirmation terminal");
+        loadCheck(state["projectOpenState"].toString()=="cancelled","edited confirmation cancels the open");
+        loadCheck(state["tracks"][1]["name"].toString()=="newer while confirming",
+            "edited confirmation preserves the newer name");
+        loadCheck(static_cast<int>(state["tracks"][1]["waveformId"])
+            ==static_cast<int>(beforeCancel["tracks"][1]["waveformId"]),
+            "edited confirmation preserves PCM");
+
+        reply=openChooser(gui);
+        state=waitAwaitingReplace(gui,reply);
+        const auto beforeStopAll=gui.pump();
+        loadCheck(post(gui,juce::JSON::parse(
+            R"({"operation":"loop","track":0,"action":"stopAll","value":0})"))["ok"],
+            "STOP ALL during confirmation admitted");
+        state=waitOpen(gui,reply,"STOP ALL confirmation terminal");
+        loadCheck(state["projectOpenState"].toString()=="cancelled","STOP ALL cancels the pending confirmation");
+        loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
+            ==static_cast<int>(beforeStopAll["tracks"][0]["waveformId"]),
+            "STOP ALL preserves committed PCM");
+
+        reply=openChooser(gui);
+        state=waitAwaitingReplace(gui,reply);
+        const auto beforeDel=gui.pump();
+        loadCheck(post(gui,juce::JSON::parse(
+            R"({"operation":"loop","track":0,"action":"clear","value":0})"))["ok"],
+            "DEL during confirmation admitted");
+        state=waitOpen(gui,reply,"DEL confirmation terminal");
+        loadCheck(state["projectOpenState"].toString()=="cancelled","DEL cancels the pending confirmation");
+        loadCheck(static_cast<int>(state["tracks"][1]["waveformId"])
+            ==static_cast<int>(beforeDel["tracks"][1]["waveformId"]),
+            "DEL does not let the pending open replace other tracks");
+        late=confirmOpen(gui,state,static_cast<unsigned>(static_cast<int>(beforeDel["projectOpenRequest"])));
+        loadCheck(!late["ok"],"late confirmation after DEL is rejected");
+
+        // Editor/navigation teardown retires a GUI-owned pending confirmation;
+        // a CLI-owned path open is covered by its own terminal test above.
+        reply=openChooser(gui);
+        state=waitAwaitingReplace(gui,reply);
+        const auto beforeClose=gui.pump();
+        gui.processor->cancelProjectOpenChooser();
+        state=waitOpen(gui,reply,"editor-close confirmation terminal");
+        loadCheck(state["projectOpenState"].toString()=="cancelled",
+            "editor close cancels the pending replacement confirmation");
+        loadCheck(static_cast<int>(state["tracks"][1]["waveformId"])
+            ==static_cast<int>(beforeClose["tracks"][1]["waveformId"]),
+            "editor close preserves committed PCM");
+        late=confirmOpen(gui,state,static_cast<unsigned>(static_cast<int>(beforeClose["projectOpenRequest"])));
+        loadCheck(!late["ok"],"confirmation after editor close is rejected");
+
+        // Playing transport and a cross-rate archive remain refused before any
+        // replacement mutation even from the explicit processor path.
+        const auto beforePlaying=replaced.pump();
+        loadCheck(post(replaced,juce::JSON::parse(
+            R"({"operation":"loop","track":0,"action":"play","value":0})"))["ok"],
+            "replacement playing fixture play admitted");
+        for(unsigned n=0;n<2000;++n){
+            state=replaced.pump();
+            const auto transport=state["tracks"][0]["state"].toString();
+            if(transport!="stopped"&&transport!="empty")break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(state["tracks"][0]["state"].toString()!="stopped",
+            "replacement playing fixture is no longer idle");
+        reply=openPath(replaced,target,true);
+        loadCheck(!reply["ok"]&&reply["error"].toString().containsIgnoreCase("stopped"),
+            "playing transport refuses replacement before the read");
+        loadCheck(static_cast<int>(replaced.pump()["tracks"][0]["waveformId"])
+            ==static_cast<int>(beforePlaying["tracks"][0]["waveformId"]),
+            "playing refusal preserves the stored take");
+
+        ReplaceHarness crossRate(block,44100);
+        loadWav(crossRate,0,monoFile,"cross-rate replacement fixture load");
+        const auto crossBaseline=crossRate.pump();
+        reply=openPath(crossRate,target,true);
+        state=waitOpen(crossRate,reply,"cross-rate replacement terminal");
+        loadCheck(state["projectOpenState"].toString()=="failed","cross-rate replacement fails clearly");
+        loadCheck(state["projectOpenStatus"].toString().containsIgnoreCase("sample rate"),
+            "cross-rate replacement names the sample rate");
+        loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
+            ==static_cast<int>(crossBaseline["tracks"][0]["waveformId"]),
+            "cross-rate replacement preserves the stopped take");
+    }
+
+    std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, zero callback allocation\n";
     root.deleteRecursively();
     return 0;
 }

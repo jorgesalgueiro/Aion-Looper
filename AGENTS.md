@@ -1,3 +1,33 @@
+# Owner deterministic validation and role policy - 11 December 2026
+
+Codex must also minimize tokens: brief replies/progress, targeted code/diff
+retrieval, no routine history/archive rereads, compact failure summaries and
+reuse of verified unchanged evidence. Delegate deterministic waiting/checking
+to local scripts. Preserve meaningful high-risk audit and correctness work.
+
+Run routine validation through the local terminal coordinator, without model
+supervision: build/compiler checks, mapped native tests, applicable Windows/Linux
+64/128, JS syntax and Python checks. Reuse passing exact-input evidence; source,
+binary, runner or command changes invalidate it. Retry only failed/invalidated
+checks. Keep immutable full failure logs and short summaries. Contract mapping
+is not measured coverage; unmapped code requires explicit review/coverage work.
+
+DeepSeek HIGH is for implementation/code generation. Read-only failure triage
+may use Flash LOW when needed; skip diagnostic models on passing routine checks.
+Medium maps to High and is not a cheaper tier. Do not start a triage agent just
+to read passing logs. Every session remains fresh and full access; triage must
+not edit source, tests or handoffs. Preserve independent code audits for audio/
+DSP, saved state and concurrency even when tests pass (owner explicitly chose
+this). Passing tests alone never authorize publish or certify musical quality.
+
+Workers run development reproducers/direct checks, then stop at a candidate;
+the coordinator runs mapped acceptance checks outside the model session before
+audit/push. Report pending/unrun gates honestly. Native local polling now handles
+cost-window waits and completion recovery without routine AI check-ins. Owner
+pause/stop, protected files, sequential workers/audits, raw handoff archiving and
+commit/push only after acceptance remain unchanged. See the local coordinator
+README for validate/audit-validate, cached evidence and role selection.
+
 # Owner agent cost efficiency - 9 December 2026
 
 Minimize unnecessary model input/output without compromising code quality.

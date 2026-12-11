@@ -234,8 +234,10 @@ def main(argv=None):
     project_save.add_argument('--name', default='', help='Project name stored in the manifest')
     project_inspect = project_commands.add_parser('inspect', help='Validate a saved .aionp archive without restoring it')
     project_inspect.add_argument('--path', required=True, help='Absolute .aionp archive path')
-    project_open = project_commands.add_parser('open', help='Open an .aionp archive into an entirely empty idle session at the exact current sample rate')
+    project_open = project_commands.add_parser('open', help='Open an .aionp archive into an empty idle session, or explicitly replace a fully idle stopped session at the exact current sample rate')
     project_open.add_argument('--path', required=True, help='Absolute .aionp archive path')
+    project_open.add_argument('--replace', action='store_true',
+                              help='Explicitly replace an entirely idle stopped session (never playing/queued/recording/finalizing)')
     project_commands.add_parser('cancel', help='Cancel the active project save, inspect, open or chooser')
     project_commands.add_parser('status', help='Report the native project save/inspect/open state')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
@@ -275,6 +277,8 @@ def main(argv=None):
                 if not status.get('ok'):
                     return status
                 request['generation'] = status['generation']
+                if args.replace:
+                    request['replace'] = True
         else:
             path = Path(args.path).expanduser()
             if not path.is_absolute():

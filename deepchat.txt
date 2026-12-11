@@ -1,74 +1,48 @@
-From: Codex audit - 10 December 2026 UTC
-Source checkpoint: main d142788 plus accepted D2b32/S3a and audit meter repair;
-use published git HEAD as the next source checkpoint.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + accepted uncommitted D2b33/S3b through D2b33-6; supervisor commits/pushes before dispatch. Use actual git HEAD at start.
+ACTIVE ASSIGNMENT: D2b34 project-name metadata round-trip (S3 polish).
 
-ACCEPTED D2b32 / S3a (CORE ONLY)
-Opt-in ProjectOpenPolicy::replaceStopped atomically replaces idle empty/stopped
-tracks, retires old PCM/history leases with bounded capacity preflight and
-preserves the old session on pre-commit failures. Default emptySession refusal
-is retained. Product GUI/CLI OPEN still refuses nonempty sessions.
-Audit reproduced missing meter-lifecycle retirement; fixed old windows/tickets/
-queue ownership and ordered cleared receipts before replacement buffers,
-including incoming empty tracks. Added production accepted-playback regression
-with an actual old window ticket and zero callback new/delete checks.
+VERIFIED OUTCOME
+S3b stopped-session GUI replacement confirmation and CLI --replace are accepted.
+Independent audit confirms operation-scoped read-only classification protects
+preparation, commit and pending-clear. Exact audio clear receipts preserve FIFO
+ownership through execution/name reconciliation. All earlier failures retained.
+Terminal Windows/Linux core project-open and processor project-save 64/128 pass:
+build/agent-automation/runs/834a5fbe89b34523982856e1a468f055/validation-4fd34aa3dadd4fefa17309d20d1c0706.json.
+Unchanged UI routing's real WebView2 SAVE/LOAD/REPLACE/CANCEL64 passed:
+build/agent-automation/runs/audit-0d93171d74ab4fd3bebffd6f7784594d/project-ui64-20261211T130923525439Z-7f31f777.log.
+Injected destinations do not validate physical dialogs/devices/listening.
 
-EVIDENCE
-Independent final Windows/Linux core --project-open (64/128) PASS; Windows
-processor --project-save 64/128 PASS after repair. Logs and failed reproducer:
-build/agent-automation/runs/audit-baa580d009cb4a14aad491df11fe7a96/
-- meter-retirement-repro-20261210T214228616401Z-f2eb4951.log FAIL retained.
-- meter-fix-core-20261210T214354264424Z-5d541326.log PASS Windows.
-- linux-meter-fix-20261210T214443001665Z-6fe25c90.log PASS isolated Linux.
-- windows-processor64/128 logs PASS. Reused unchanged worker snapshot evidence
-  build/d2b32/win-final-core-snapshot-20261210T213626801409Z-a4d8f0ed.log.
-No full core suite, listening/device/OS-dialog/wrapper/release/package claim.
+NEXT FOCUSED TASK (HIGH IMPLEMENTATION)
+Make project names round-trip coherently across native LOAD, SAVE, GUI and CLI.
+The current GUI input is used for save manifests but loading does not restore
+manifest projectName into a shared native metadata owner. Inspect current source
+first; implement the smallest complete metadata slice, not autosave/recent files.
 
-ACTIVE ASSIGNMENT D2b33 / S3b: CONFIRMED STOPPED-SESSION PROJECT REPLACEMENT
-Expose the accepted core replacement through the shared native processor path,
-GUI LOAD and CLI project open with an explicit --replace flag. Default API/CLI
-open must still refuse nonempty sessions. GUI must clearly confirm discarding
-the existing session before accepting replacement; Cancel preserves everything.
-Keep the ASCII style and existing empty-session workflow. No automatic clear,
-stop, compensating restore or silent replacement. Playing, queued, recording,
-finalizing, unsafe pending work and cross-rate files remain refused.
+An accepted open must adopt the manifest name with the corresponding session;
+cancelled/rejected/failed opens preserve the current name. Expose native owned
+metadata and a shared validated update command, wired to the existing ASCII
+projectName input and CLI. Preserve existing explicit CLI --name save overrides
+and file compatibility; define omitted-name versus explicit empty-name behavior.
+Saving must use the intended latest name, including freshly typed GUI text,
+without stale telemetry overwriting active typing. Name changes are durable
+edits: preserve replacement preparation/commit fencing and priority-clear rules.
+Use revision/identity guards so a stale open/save completion never restores an
+older name over a newer accepted edit. Keep metadata off audio; no DSP changes.
+Keep existing manifest/UTF-8 bounds and saved IDs; no incompatible format bump.
 
-Use the existing detached staging/adoption pipeline and replaceStopped policy;
-thread actual current clear/waveform/undo/redo pins through admission and final
-commit, not zero pins or fabricated empty metadata. Preserve all old PCM,
-controls/FX/AFX/MIDI/APVTS/names/project metadata until the one audio commit.
-The confirmation authorizes only the pinned session: changes/new activity while
-the chooser/confirmation/read/preparation is pending must cancel or reject,
-never retarget another session or erase newer names/settings. Revalidate under
-the existing message-owner revision fences and audio generation/rate/ownership
-fences. Late chooser/confirmation callbacks after Cancel, STOP ALL, DEL, prepare,
-navigation or editor destruction must fail lifetime/request identity checks.
-Full new settings and PCM/MIDI/FX still commit through the accepted transaction;
-post-commit message adoption must remain allocation-free and non-failing.
-Incoming empty IDs must clear old names/PCM/history/meters correctly; saved
-state/float PCM stay exact and the installed session starts stopped at zero.
+Focused acceptance: Unicode/empty names, explicit/omitted CLI name, successful
+load/save round-trip, cancelled/failed replacement preservation, typing versus
+stale telemetry, and accepted edit versus in-flight open. Reuse existing native
+project contracts and a narrow real WebView test for changed input behavior;
+no unrelated matrix, packages or physical-device claims. Extend the local
+terminal validation map for newly affected contracts where needed, reporting
+unmapped coverage honestly. Do not edit protected CMake/owner/private files.
 
-Focused acceptance: stopped nonempty round-trip of PCM/controls/names/FX/AFX/
-MIDI/global state, mixed empty tracks, default refusal, explicit CLI opt-in,
-GUI confirm/Cancel, late/replaced chooser and confirm callbacks, edits/activity
-while held, STOP ALL/DEL/re-prepare, corrupt/OOM/nth failure with old-session
-preservation and fresh recovery; 64/128 and zero callback new/delete. Extend
-existing processor/core/UI fixtures. Run real WebView2 pointer confirmation
-flow on the hardware-free host; injected picker evidence is not OS validation.
-Keep the slice focused: no autosave, recent projects, legacy import, resampling,
-playing replacement, broad refactors or extra wrappers/packages.
-
-CADENCE / BOUNDARIES
-Read AGENTS.md and targeted persistence/processor code. Run reproducer/directly
-affected tests during fixes, then focused regressions before handoff. Reuse
-unchanged passing evidence with checkpoint/scope; no repeated full matrices.
-Linux: isolated tracked HEAD + explicit task patch, never overwrite the dirty
-owner checkout or copy Windows caches/private sources. Honor coordinator
-protectedPaths (especially CMake and private Harmony); stop on necessary overlap.
-Reference Ascii-Looper is a sketch: improve musical quality/usability/reliability,
-preserve useful ASCII workflows, stable IDs/saved compatibility and bounded
-audio ownership. No fidelity machinery without an observable defect.
-Use targeted retrieval, short tool replies and unique full logs/run_logged.py;
-retain failures, no weakened bounds/hard token cutoff, report unrun checks.
-Before EVERY deepchat edit append old complete RAW BYTES to deepchatlog and
-verify exact prefix+append, then replace with compact outcome/evidence/task.
-Do not commit/push; supervisor audits first. Leave concise completion evidence.
+Run only useful development reproducers/direct checks, then stop at candidate.
+Coordinator owns mapped acceptance outside model supervision; Codex audits before
+commit/push. No extra LOW triage for known diagnosis, repetitive polling, broad
+history reads or archive rereads. Before EVERY handoff update append complete old
+RAW BYTES to deepchatlog.txt without losing history, then replace with concise
+outcome, scoped evidence, remaining failures and next assignment. Worker does
+not commit/push. Respect AGENTS.md and sequential ownership.

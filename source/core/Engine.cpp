@@ -71,6 +71,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     for(unsigned track=0;track<LoopBank::trackCount;++track)
         afxTrackEpochs[track].store(loops.afxEpochValue(track),std::memory_order_release);
     hasPendingLoop = false; lastRequestId = 0; rejected = false;
+    clearRequestReceipts.fill(0);
     transport={};
     callbackClock={};
     outputLatency=validatedOutputLatency(reportedOutputLatency,rate);
@@ -326,6 +327,15 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                       :pendingLoop.action==LoopAction::griz
                       ?loops.setGriz(pendingLoop.track,pendingLoop.griz,pendingLoop.requestId,pendingLoop.grizClearEpoch,pendingLoop.grizCheckEpoch,pendingLoop.grizMidi,pendingLoop.grizMask)
                       :applyLoop(pendingLoop.action,pendingLoop.track,pendingLoop.value)));
+                // A durable clear/clearAll receipt names the exact command that
+                // was applied. Rejected, unrelated, telemetry or panic commands
+                // never advance it, so admission alone cannot fake ownership.
+                if(!rejected&&pendingLoop.requestId){
+                    if(pendingLoop.action==LoopAction::clear&&pendingLoop.track<clearRequestReceipts.size())
+                        clearRequestReceipts[pendingLoop.track]=pendingLoop.requestId;
+                    else if(pendingLoop.action==LoopAction::clearAll)
+                        clearRequestReceipts.fill(pendingLoop.requestId);
+                }
             }
             if(nonRealtime)loops.completeOfflineEdits();
             ++loopApplied; hasPendingLoop = loopCommands->pop(pendingLoop);
@@ -399,7 +409,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if(loops.copyWaveform(id,revision,event.peaks)&&waveforms->push(event)){sentWaveforms[id]=revision;++emitted;}
         else break; // Closed/slow editor: retry later, never wait.
     }
-    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack,lastAppliedFrame});
+    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack,lastAppliedFrame,clearRequestReceipts});
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }
@@ -451,7 +461,8 @@ bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation
                                 std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks,
                                 const LoopBank::ProjectOpenEffects* effects,
                                 const MidiSettings* midi,
-                                LoopBank::ProjectOpenPolicy policy) noexcept {
+                                LoopBank::ProjectOpenPolicy policy,
+                                std::uint64_t editRevision,bool editFence) noexcept {
     if(!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
     LoopBank::ProjectOpenEffects prepared{};
     if(effects)prepared=*effects;
@@ -467,7 +478,7 @@ bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation
         prepared.midiRevision=0;prepared.midiLearnToken=0;
     }
     const bool admitted=loops.requestProjectOpen(requestId,generation,sampleRate,cancellation,
-        pins,std::move(tracks),(effects||midi)?&prepared:nullptr,policy);
+        pins,std::move(tracks),(effects||midi)?&prepared:nullptr,policy,editRevision,editFence);
     if(!admitted&&midi)projectOpenMidiPending=false;
     return admitted;
 }

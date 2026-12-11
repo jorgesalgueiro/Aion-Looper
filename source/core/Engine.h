@@ -249,6 +249,11 @@ struct EngineView {
     // command presented to the owner (LoopAction value and target track).
     std::uint8_t lastAppliedAction=0, lastAppliedTrack=0;
     std::uint64_t lastAppliedFrame=0;
+    // Exact durable-clear receipt per track: highest FIFO clear/clearAll request
+    // actually applied in this generation. Only a real command execution advances
+    // it, so an owner guard can prove its own admitted command ran instead of
+    // inferring success from a generic clear-epoch change.
+    std::array<std::uint32_t,LoopBank::trackCount> clearRequestReceipts{};
 };
 // Identity validation only: not an analyser reset decision or audible-time gate.
 inline bool sameLoopMeterSource(const MeterWindowEvent& event,const EngineView& view) noexcept {
@@ -389,8 +394,11 @@ public:
                             std::array<LoopBank::ProjectOpenTrack,LoopBank::trackCount>&& tracks,
                             const LoopBank::ProjectOpenEffects* effects=nullptr,
                             const MidiSettings* midi=nullptr,
-                            LoopBank::ProjectOpenPolicy policy=LoopBank::ProjectOpenPolicy::emptySession) noexcept;
+                            LoopBank::ProjectOpenPolicy policy=LoopBank::ProjectOpenPolicy::emptySession,
+                            std::uint64_t editRevision=0,bool editFence=false) noexcept;
     bool popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept;
+    void noteProjectOpenEdit() noexcept {loops.noteProjectOpenEdit();}
+    std::uint64_t projectOpenEditRevision() const noexcept {return loops.projectOpenEditRevisionValue();}
     void requestProjectOpenCancellation() noexcept {loops.requestProjectOpenCancellation();}
     // Cancellation must not withdraw the staged MIDI payload from an audio
     // commit that has already passed its cancellation check. The terminal
@@ -730,6 +738,7 @@ private:
     std::uint32_t lastRequestId = 0;
     std::uint8_t lastAppliedAction = 0, lastAppliedTrack = 0;
     std::uint64_t lastAppliedFrame = 0;
+    std::array<std::uint32_t,LoopBank::trackCount> clearRequestReceipts{}; // Audio owner; publish only.
     SpscQueue<GainCommand, 1024> commands;
     SpscQueue<Meter, 8> meters;
     GainCommand pending{};

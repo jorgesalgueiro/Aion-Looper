@@ -180,8 +180,11 @@ increments generation; stale commands are rejected. Only the message thread drai
 snapshot queues; prepare never acts as a second consumer. Same-rate prepare retains
 PCM and stops transport. Rate changes currently clear session PCM and report that
 reset; resampling is not implemented. Project persistence saves/inspects version-1
-archives and opens one only into an entirely empty idle session at the exact same
-rate; nonempty replacement and legacy import remain separate work. Open validates
+archives and opens one into an entirely empty idle session, or explicitly replaces
+a fully idle stopped session after GUI confirmation (`--replace` for CLI), at the
+exact same rate; legacy import remains separate work. Replacement pins every
+stored take identity plus Undo/Redo depth and refuses playing/queued/capture/
+finalizing/pending work. Open validates
 the archive into detached staged banks/APVTS/MIDI/names, prepares the existing
 Arp/Delay/Reverb graphs and AFX registry off audio, then one core transaction
 revalidates the original pins and adopts prepared FX, AFX and PCM/controls

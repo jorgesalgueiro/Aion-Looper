@@ -427,8 +427,20 @@ public:
                             const std::array<ProjectOpenPin,trackCount>& pins,
                             std::array<ProjectOpenTrack,trackCount>&& projectTracks,
                             const ProjectOpenEffects* effects=nullptr,
-                            ProjectOpenPolicy policy=ProjectOpenPolicy::emptySession) noexcept;
+                            ProjectOpenPolicy policy=ProjectOpenPolicy::emptySession,
+                            std::uint64_t editRevision=0,bool editFence=false) noexcept;
     bool popProjectOpen(ProjectOpenResult&) noexcept;
+    // Message-owned edit revision. The audio install compares the admitted value
+    // at the transaction boundary, so an accepted rename/parameter/MIDI/FX/loop
+    // edit during preparation or between submission and install rejects the
+    // replacement instead of silently overwriting that edit. Lock-free; only a
+    // monotonic counter crosses threads.
+    void noteProjectOpenEdit() noexcept {
+        projectOpenEditRevision.fetch_add(1,std::memory_order_acq_rel);
+    }
+    std::uint64_t projectOpenEditRevisionValue() const noexcept {
+        return projectOpenEditRevision.load(std::memory_order_acquire);
+    }
     void requestProjectOpenCancellation() noexcept {
         projectOpenCancel.store(true,std::memory_order_release);
     }
@@ -875,7 +887,8 @@ private:
     struct ProjectOpenRequest {
         std::uint32_t requestId=0,generation=0,totalBlocks=0;
         double sampleRate=0;
-        std::uint64_t cancellation=0;
+        std::uint64_t cancellation=0,editRevision=0;
+        bool editFence=false;
         std::array<ProjectOpenPin,trackCount> pins{};
         std::array<ProjectOpenTrack,trackCount> tracks{};
         ProjectOpenEffects effects{};
@@ -889,6 +902,7 @@ private:
     std::unique_ptr<ProjectOpenResult> projectOpenResult=std::make_unique<ProjectOpenResult>();
     std::atomic<unsigned> projectOpenState{0}; // 0 idle, 1 requested, 2 worker, 3 prepared, 4 terminal.
     std::atomic<bool> projectOpenCancel{false};
+    std::atomic<std::uint64_t> projectOpenEditRevision{0}; // Message edit fence, read by audio install.
     std::atomic<unsigned> projectOpenOutstanding{0};
     std::atomic<unsigned> projectOpenAllocationFailure{0};
     std::atomic<unsigned> projectOpenRegistrationFailure{0};

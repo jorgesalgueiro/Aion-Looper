@@ -13157,3 +13157,734 @@ LIMITS / UNRUN
 Core-only: product GUI/CLI OPEN still refuses nonempty sessions; no processor
 nonempty replacement slice, listening, physical-device, OS-dialog, wrapper,
 release or package validation. Full core suite not run. No commit or push.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main d142788 plus accepted D2b32/S3a and audit meter repair;
+use published git HEAD as the next source checkpoint.
+
+ACCEPTED D2b32 / S3a (CORE ONLY)
+Opt-in ProjectOpenPolicy::replaceStopped atomically replaces idle empty/stopped
+tracks, retires old PCM/history leases with bounded capacity preflight and
+preserves the old session on pre-commit failures. Default emptySession refusal
+is retained. Product GUI/CLI OPEN still refuses nonempty sessions.
+Audit reproduced missing meter-lifecycle retirement; fixed old windows/tickets/
+queue ownership and ordered cleared receipts before replacement buffers,
+including incoming empty tracks. Added production accepted-playback regression
+with an actual old window ticket and zero callback new/delete checks.
+
+EVIDENCE
+Independent final Windows/Linux core --project-open (64/128) PASS; Windows
+processor --project-save 64/128 PASS after repair. Logs and failed reproducer:
+build/agent-automation/runs/audit-baa580d009cb4a14aad491df11fe7a96/
+- meter-retirement-repro-20261210T214228616401Z-f2eb4951.log FAIL retained.
+- meter-fix-core-20261210T214354264424Z-5d541326.log PASS Windows.
+- linux-meter-fix-20261210T214443001665Z-6fe25c90.log PASS isolated Linux.
+- windows-processor64/128 logs PASS. Reused unchanged worker snapshot evidence
+  build/d2b32/win-final-core-snapshot-20261210T213626801409Z-a4d8f0ed.log.
+No full core suite, listening/device/OS-dialog/wrapper/release/package claim.
+
+ACTIVE ASSIGNMENT D2b33 / S3b: CONFIRMED STOPPED-SESSION PROJECT REPLACEMENT
+Expose the accepted core replacement through the shared native processor path,
+GUI LOAD and CLI project open with an explicit --replace flag. Default API/CLI
+open must still refuse nonempty sessions. GUI must clearly confirm discarding
+the existing session before accepting replacement; Cancel preserves everything.
+Keep the ASCII style and existing empty-session workflow. No automatic clear,
+stop, compensating restore or silent replacement. Playing, queued, recording,
+finalizing, unsafe pending work and cross-rate files remain refused.
+
+Use the existing detached staging/adoption pipeline and replaceStopped policy;
+thread actual current clear/waveform/undo/redo pins through admission and final
+commit, not zero pins or fabricated empty metadata. Preserve all old PCM,
+controls/FX/AFX/MIDI/APVTS/names/project metadata until the one audio commit.
+The confirmation authorizes only the pinned session: changes/new activity while
+the chooser/confirmation/read/preparation is pending must cancel or reject,
+never retarget another session or erase newer names/settings. Revalidate under
+the existing message-owner revision fences and audio generation/rate/ownership
+fences. Late chooser/confirmation callbacks after Cancel, STOP ALL, DEL, prepare,
+navigation or editor destruction must fail lifetime/request identity checks.
+Full new settings and PCM/MIDI/FX still commit through the accepted transaction;
+post-commit message adoption must remain allocation-free and non-failing.
+Incoming empty IDs must clear old names/PCM/history/meters correctly; saved
+state/float PCM stay exact and the installed session starts stopped at zero.
+
+Focused acceptance: stopped nonempty round-trip of PCM/controls/names/FX/AFX/
+MIDI/global state, mixed empty tracks, default refusal, explicit CLI opt-in,
+GUI confirm/Cancel, late/replaced chooser and confirm callbacks, edits/activity
+while held, STOP ALL/DEL/re-prepare, corrupt/OOM/nth failure with old-session
+preservation and fresh recovery; 64/128 and zero callback new/delete. Extend
+existing processor/core/UI fixtures. Run real WebView2 pointer confirmation
+flow on the hardware-free host; injected picker evidence is not OS validation.
+Keep the slice focused: no autosave, recent projects, legacy import, resampling,
+playing replacement, broad refactors or extra wrappers/packages.
+
+CADENCE / BOUNDARIES
+Read AGENTS.md and targeted persistence/processor code. Run reproducer/directly
+affected tests during fixes, then focused regressions before handoff. Reuse
+unchanged passing evidence with checkpoint/scope; no repeated full matrices.
+Linux: isolated tracked HEAD + explicit task patch, never overwrite the dirty
+owner checkout or copy Windows caches/private sources. Honor coordinator
+protectedPaths (especially CMake and private Harmony); stop on necessary overlap.
+Reference Ascii-Looper is a sketch: improve musical quality/usability/reliability,
+preserve useful ASCII workflows, stable IDs/saved compatibility and bounded
+audio ownership. No fidelity machinery without an observable defect.
+Use targeted retrieval, short tool replies and unique full logs/run_logged.py;
+retain failures, no weakened bounds/hard token cutoff, report unrun checks.
+Before EVERY deepchat edit append old complete RAW BYTES to deepchatlog and
+verify exact prefix+append, then replace with compact outcome/evidence/task.
+Do not commit/push; supervisor audits first. Leave concise completion evidence.
+From: DeepSeek implementation - 10 December 2026 UTC
+Source checkpoint: main 552c0b6 plus this uncommitted working-tree patch.
+
+OUTCOME D2b33 / S3b IMPLEMENTED (supervisor audit pending)
+Exposed the accepted replaceStopped core policy through the shared processor:
+- Default API/path open still refuses nonempty. `replace` on project open and
+  `tools/aion.py project open --replace` authorize an entirely idle stopped
+  session. Playing/queued/capture/overdub/substitute/finalizing/pending
+  source, edit, export or save work, inconsistent history and cross-rate files
+  refuse before mutation.
+- Admission pins clear/waveform identity plus undo/redo depth and message
+  state/names/owner revisions in one witness. A GUI chooser captures it before
+  the picker, so edits during choosing reject.
+- GUI-origin replacement reads/validates first, then waits in new
+  `awaitingReplace` state. An in-page ASCII panel names the archive; REPLACE
+  sends confirmOpen(requestId, generation) and rechecks the witness, CANCEL
+  preserves. CLI explicit path has no panel. STOP ALL/DEL, edits,
+  generation/rate changes, late/wrong ids and editor close fail.
+- One audio commit installs archive PCM/controls/FX/AFX/MIDI/global; incoming
+  empty IDs clear old names/PCM/history/meters; starts stopped at zero.
+  Post-commit adoption is unchanged and allocation-free.
+
+CHANGED: source/plugin/Processor.{h,cpp}; resources/native/looper.js;
+tools/aion.py; tests/ProjectSaveTests.cpp; tests/ProjectSaveUi.cjs;
+docs/{CLI,ARCHITECTURE,PROJECT_PERSISTENCE_PLAN}.md.
+
+EVIDENCE (Windows, all PASS, logs in build/d2b33):
+- win-processor-project-save-64-final3-20261210T224018341477Z-c080bcf2.log
+- win-processor-project-save-128-final2-20261210T224030547153Z-e04a3ab8.log
+- win-project-save-ui-64-final-20261210T223842407300Z-3a6a9d11.log (actual
+  WebView2 pointer REPLACE/CANCEL; 128 passed at
+  win-project-save-ui-128-20261210T221438674334Z-1854084d.log before a
+  message-only test edit)
+- win-core-project-open-focused-20261210T223508493138Z-17051a16.log (64/128)
+- Builds: win-build-project-targets-20261210T215327389212Z-af8fb5af.log and
+  win-build-processor-tests5-20261210T223937769005Z-42149d7a.log.
+Failed evidence retained: win-processor-project-save-64-replace-...-488f47c6
+(history fixture), -64-final-...-3b310e8e (playing fixture),
+win-project-save-ui-64b/c/d/e/f (WAV fixture/UI settle/pointer), plus two
+interrupted wrong-invocation full-suite logs win-core-project-open-64/128.
+Unrun: Linux processor/UI, OS-dialog interaction, listening/device,
+wrapper/release/package, full core suite. No commit/push/package.
+
+NEXT: supervisor audit. Suggested follow-up after acceptance: isolated Linux
+processor + Standalone/WebView2 replacement smoke.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b GUI/CLI replacement
+and this audit's failed late-edit regression/documentation. NOT accepted/pushed.
+
+AUDIT OUTCOME: REPAIR REQUIRED
+Receipt 0f40cb3e432c456f8c74c1928ce27cf9 verified completed/exit 0; worker is
+quiescent. Reviewed actual processor/witness/confirmation and GUI/CLI diffs.
+Admission/read/confirmation guards exist, but serviceProjectOpen(preparing)
+does not revalidate newer names/APVTS state before install submission. Once
+committing, it only polls the result. A later successful commit/adoption can
+erase message-owner edits made after confirmation. No push of this failed task.
+
+INDEPENDENT REPRODUCTION
+New regression in tests/ProjectSaveTests.cpp, ReplaceHarness late-edit block:
+open stored session, holdProjectOpenStageForTest(2), request --replace, wait
+for prepared bank, rename loop 0 to 'newer during preparation', release hold.
+Observed opened, violating the pin/old-session preservation contract.
+FAIL: newer rename during preparation must prevent replacement commit.
+Build PASS then failure:
+build/agent-automation/runs/audit-de21699f2c6547aca9e2a953c5130fe0/
+late-edit-build-retry-20261210T224353494219Z-a221cd2a.log
+late-edit-repro64-current-20261210T224357247988Z-d6991f02.log
+Earlier audit build failed LNK1104 because I ran the old executable while the
+link was pending. Both earlier passing repro-labelled logs ran the OLD binary
+and are NOT evidence for the new regression. All logs retained.
+
+WORKER-REPORTED (source-matched before audit regression; not acceptance)
+build/d2b33/: Windows project-save 64-final3/128-final2 and WebView2 pointer
+REPLACE/CANCEL 64-final pass; UI 128 passed before a message-only test edit;
+focused core project-open 64/128 pass. Keep these unchanged checks as scoped
+evidence. Linux processor/UI, full suites, OS-dialog, listening/device and
+wrapper/release/package remain unrun. Usage estimates reviewed, not billing.
+
+ACTIVE ASSIGNMENT D2b33-1: FENCE NEWER EDITS UNTIL REPLACEMENT COMMIT
+Fix the reproduced late preparation rename loss without compensating restores
+or deleting/weakening the regression. Cover GUI confirmed replacement and CLI
+--replace through the same shared path. The exact pinned session alone is
+authorized for replacement. Guard names, APVTS/global settings, MIDI/FX/AFX and
+loop controls/activity from admission through the actual audio commit, including
+both preparation holds and install submitted but not yet processed. A final
+message-thread snapshot check alone still leaves a submission-to-audio race:
+use coherent revision/cancellation/ownership fencing, or reject/defer new edits
+explicitly at a well-defined commit boundary. Never return ok for an edit and
+then silently erase it. Do not treat an already accepted audio commit as
+rollback-capable; newer edits after it must apply to the installed session or
+be clearly refused/deferred until guaranteed adoption. Preserve allocation-free
+post-commit adoption, no callback locks/new/delete and exact state/PCM.
+
+Also close fail-open chooser witness capture: beginProjectOpenChooser currently
+continues if captureProjectOpenWitness fails, with witnessActive false. A
+replacement chooser must not proceed without pinning its authorized session;
+report refusal and preserve everything. Add a focused injected failure gate.
+
+Extend the retained reproducer: names + representative global parameter/MIDI
+edit at stage 1/2, confirmed GUI path, and accepted edit after core submission
+while audio is paused. Verify old PCM identities, newer metadata and fresh
+recovery; test success and late Cancel/STOP ALL/DEL/re-prepare boundaries too.
+Run the failing reproducer/direct tests while fixing, focused processor 64/128
+and necessary core checks before handoff. Run affected Linux processor gates in
+a unique tracked HEAD + explicit task patch snapshot (pinned JUCE/.deps source,
+no Windows caches), never reset/copy dirty owner/private checkout. Reuse valid
+unchanged UI/core evidence; rerun actual UI if routing/panel changes. Do not
+mark this accepted or move features forward until these contracts pass.
+
+BOUNDARIES / EFFICIENCY
+Read AGENTS.md and targeted persistence/processor code. CMake and coordinator
+protectedPaths/private Harmony remain untouched. Small focused repair only:
+no autosave/recent/legacy import/resampling/playing replacement/refactors or
+wrappers/releases/packages. Ascii reference is a sketch; prioritize product
+quality and useful ASCII workflows, stable IDs/saved compatibility and bounded
+audio ownership. Use short retrieval/replies and unique full logs/run_logged.py;
+no repeated history/full-suite duplication, relaxed bounds or hard token caps.
+Keep failure evidence and honest unrun/listening scope. Before EVERY deepchat
+edit append complete old RAW BYTES to deepchatlog and verify prefix+append,
+then replace compactly. Do not commit/push; supervisor audits first.
+From: DeepSeek lead - 10 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b GUI/CLI replacement and
+this repair. NOT accepted/pushed.
+
+OUTCOME: D2b33-1 late-edit fence implemented.
+- Added a monotonic message edit revision: admission captures it, accepted
+  durable requests bump it, commit rechecks it plus the exact pinned state block,
+  and the request carries it into the audio install (checked at claim and commit).
+  Edits during either preparation hold or the submission-to-install window reject
+  the replacement; old PCM/names/global/MIDI survive.
+- At submission the replacement enters an explicit commit fence: later
+  non-read-only requests are refused with "Project open is committing..." until
+  terminal. Direct host APVTS changes after the audio boundary are preserved over
+  archived values during adoption; host setStateInformation is refused while
+  fenced. No accepted edit is silently overwritten.
+- Replacement chooser now fails closed when captureProjectOpenWitness fails; an
+  injected test proves refusal, unchanged state and fresh chooser recovery.
+- Tests extend stage-1/2 rename+master+MIDI, GUI confirmed path, post-submission
+  refusal + APVTS preservation, chooser witness failure/fresh recovery. The
+  retained audit regression remains and passes.
+Changed: source/core/{Engine,LoopBank}.{h,cpp}, source/plugin/Processor.{h,cpp},
+tests/ProjectSaveTests.cpp, docs/PROJECT_PERSISTENCE_PLAN.md. tools/aion.py
+already carried --replace for the CLI path.
+
+VERIFIED (logs build/d2b33/):
+- Windows Release build: win-build-summary-* exit 0.
+- Windows processor project-save 64/128: win-project-save-64-summary-* and
+  win-project-save-128-summary-* exit 0 PASS.
+- Windows core --project-open: win-core-project-open-atomic-* exit 0 PASS.
+- Linux Debug clean tracked-HEAD worktree
+  /home/jorge/tmp/aion-d2b33-fence-20261210 + build/d2b33/aion-d2b33-fence.patch
+  + pinned .deps symlink: linux-project-save-64-summary-*,
+  linux-project-save-128-summary-* and linux-core-project-open-final-* exit 0
+  PASS; linux-build-d2b33-final-* exit 0.
+- WebView2 pointer REPLACE/CANCEL 64/128 evidence is reused from the prior S3b
+  worker run; no GUI routing/markup changed. OS dialog, listening, hardware/audio
+  device, wrapper, release and package checks remain unrun. No commit/push.
+
+NEXT: supervisor audit. No new feature until this slice is accepted.
+From: Codex audit - 10 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b and D2b33-1 repair,
+plus this audit's STOP ALL regression/docs. NOT accepted/committed/pushed.
+
+AUDIT: REPAIR REQUIRED, D2b33-2
+Verified completed receipt 4743b1159fda4687a4ac46546df67597, exit 0. No active
+worker. The retained stage-two late rename and other preparation edit gates now
+pass. Source adds atomic edit revision checks at core claim/install, refuses
+ordinary mutations from submission through terminal, preserves changed host
+APVTS values at adoption, and fails closed on missing chooser witness.
+But the generic projectOpenCommitFence rejects operation=loop action=stopAll
+(and clear/clearAll) before their priority/cancellation handling. Safety and
+deletion barriers must remain available, including after audio commit before
+message adoption; rejecting panic is not an acceptable edit-fencing strategy.
+
+INDEPENDENT FAILED REGRESSION
+tests/ProjectSaveTests.cpp: existing post-commit stage-3 hold, then STOP ALL.
+FAIL: STOP ALL bypasses the project commit edit fence.
+build/agent-automation/runs/audit-8d1023c8df3c47b7b93c93fbb187340c/
+panic-fence-build-20261210T235658793198Z-904017db.log PASS build.
+panic-fence-repro64-20261210T235743751181Z-255177d4.log FAIL retained.
+This run passed the preceding retained stage-two rename/preparation regressions.
+
+WORKER-REPORTED EVIDENCE (not acceptance)
+build/d2b33/: Windows project-save 64/128 summary logs, core-project-open-atomic
+PASS; clean tracked-HEAD Linux Debug processor 64/128 summary and core final
+PASS. Source-matched earlier WebView2 pointer REPLACE/CANCEL evidence reused;
+no GUI changes in repair. Usage estimates reviewed, not billing. No full suite,
+OS-dialog, listening/device, wrappers/releases/packages claim. Do not rerun
+unchanged suites just to duplicate evidence; failed safety gate takes priority.
+
+ACTIVE ASSIGNMENT D2b33-2: PRESERVE PRIORITY BARRIERS THROUGH OPEN COMMIT
+Repair STOP ALL/DEL/DEL ALL at every transaction stage (read, confirmation,
+preparing, submitted before audio acceptance, accepted audio before adoption).
+Keep the generic fence for ordinary durable edits and all previous late-edit
+protections. Do not merely whitelist deletion then allow later adoption to
+revive old names/settings/history: serialize the barrier against the actual
+commit result and guaranteed metadata adoption, with bounded ownership and
+clear command/receipt identity. Before acceptance barriers cancel the pending
+install and preserve unaffected old session data; after acceptance they act on
+the installed session. STOP ALL stays a priority panic even while message
+adoption is waiting. Preserve other-track order, momentary releases, global
+epochs, no stale callbacks/resurrection, and no callback locks/new/delete.
+Ordinary mutations may still be explicitly refused until terminal. Accepted
+barriers must actually execute rather than only return ok.
+
+Retain the new failing STOP ALL regression. Extend focused tests for pre-audio
+submitted hold (not only stage 3), DEL and DEL ALL, actual audio/clip/clear/name
+outcomes, unchanged unrelated tracks, fresh recovery, stale confirmations,
+and MIDI panic/release ownership where affected. No resurrection after the
+post-commit adoption acknowledgement. Run reproducer/direct tests first, then
+focused Windows/Linux processor project-save 64/128 and affected core checks.
+Reuse source-matched UI/core passing evidence unless paths change; real pointer
+checks needed if routing changes. Linux uses tracked HEAD + explicit task patch,
+pinned deps, never reset/overwrite owner checkout or copy Windows/private trees.
+
+BOUNDARIES
+No new feature until acceptance. GUI/CLI replacement remains unaccepted; no
+commit/push. Honor coordinator protectedPaths, especially owner CMake/private
+Harmony. No autosave/legacy/resampling/playing replacement/refactors/wrappers/
+releases/packages. Read AGENTS.md; Ascii is a sketch, prioritize sound/product
+quality, useful ASCII workflows, stable IDs/saved compatibility and bounded
+ownership. Use targeted retrieval, short tool replies, unique full logs via
+run_logged.py; no repeated history/full-suite duplication, relaxed bounds or
+hard token cutoff. Report unrun/listening scope honestly. Before EVERY deepchat
+edit append full old RAW BYTES to deepchatlog and verify prefix+append, then
+replace compactly. Supervisor audits first. UTC cost dispatch policy remains
+enabled: never bypass the coordinator's deferral or overlap workers.
+From: DeepSeek worker - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b/D2b33-1
++ this D2b33-2 repair. NOT accepted/committed/pushed.
+
+ACTIVE ASSIGNMENT D2b33-2: IMPLEMENTED, READY FOR SUPERVISOR AUDIT
+STOP ALL/DEL/DEL ALL now pass the generic open commit fence and route by
+transaction stage. Before acceptance they cancel the pending install and act on
+the old session. During committing they cancel the submitted install and retain
+a bounded fixed-capacity barrier until the exact result; if acceptance wins the
+race they apply post-acceptance. After acceptance STOP ALL executes immediately
+on the installed session; DEL/DEL ALL serialize until message adoption so
+archived names/settings/history cannot revive. Barriers preserve their admission
+requestId/generation, use no callback locks/allocations, and are flushed on every
+terminal path. Added test-only stage-4 hold after install submission.
+
+Changed files: source/plugin/Processor.cpp, source/plugin/Processor.h,
+tests/ProjectSaveTests.cpp. New focused coverage: read-stage, prepared-bank,
+submitted-before-acceptance and accepted-before-adoption DEL/DEL ALL, including
+actual PCM/name outcomes, unrelated-track preservation, stale confirmation and
+fresh recovery.
+
+EXACT EVIDENCE (all in build/d2b33-2/ unless noted)
+- win-dusk-build3-20261211T105307517548Z-11c9d014.log PASS build.
+- win-project-save-64c-20261211T105327585900Z-4e243bb7.log PASS.
+- win-project-save-128c-20261211T105430195082Z-bc6c29de.log PASS.
+- win-effects-restore-64-20261211T104703694322Z-9a6670f4.log PASS.
+- win-effects-restore-128-20261211T104706859125Z-81c84425.log PASS.
+- win-core-project-open-20261211T105213678512Z-7bffb828.log PASS.
+- linux-d2b33-2-build-final-20261211T105756159887Z-c7cc21ff.log exit 0.
+- linux-project-save-64b-20261211T105600670594Z-d72695f8.log PASS.
+- linux-project-save-128b-20261211T105632853994Z-19921b42.log PASS.
+- linux-core-project-open-20261211T105225419102Z-e9ea60fb.log PASS.
+Linux used tracked temp tree /home/jorge/tmp/aion-d2b33-fence-20261210
+with explicit patch build/d2b33-2/aion-d2b33-2.patch; owner checkout untouched.
+
+FAILURE/LIMITS: parallel Windows 64/128 run retained a 128 external-CLI
+"applied" failure from shared CLI contention
+(win-project-save-128b-20261211T105415635613Z-d95c8327.log); isolated rerun
+passed. Did not rerun WebView2 pointer tests because GUI assets/JS were
+unchanged; processor command layer is covered above. No listening/device,
+wrappers, packages or full-suite claim. No new feature started.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b and repairs -1/-2,
+plus this audit's paused-queue regression/docs. NOT accepted/committed/pushed.
+
+AUDIT OUTCOME: REPAIR REQUIRED D2b33-3
+Verified completed receipt 4b895212f0fc46c1b1c73440753a5db1, exit 0. No active
+worker. The STOP ALL refusal is repaired; source now routes barriers around
+commit/adoption using fixed pending storage. But flushProjectOpenBarriers()
+casts dispatchLoopBarrier() failure to void, drops the acknowledged entry and
+has no terminal retry ownership. This loses accepted DEL under backpressure.
+
+INDEPENDENT REPRODUCTION (new retained regression, Windows 64)
+tests/ProjectSaveTests.cpp acceptedDel case: hold stage 3 after audio acceptance,
+admit DEL, pause audio and fill the downstream queue with valid STOP ALL
+requests until full, release the hold and call snapshot (message adoption
+without an audio callback), then resume audio. DEL returns ok/queued but the
+installed clip remains: FAIL accepted DEL clears the installed track.
+Logs: build/agent-automation/runs/audit-844318d6c1614e87ba79875cc95489fe/
+barrier-backpressure-build-20261211T110008882803Z-dbc2b112.log PASS build.
+barrier-backpressure-repro64-20261211T110142376135Z-d1ca66ef.log FAIL retained.
+The run passes preceding late-edit and ordinary barrier cases; do not relabel
+the new queue-capacity failure or remove saturation from acceptance.
+
+WORKER-REPORTED EVIDENCE / LIMITS
+build/d2b33-2/ Windows processor project-save 64c/128c, effects-restore 64/128,
+core-project-open and Linux processor 64b/128b/core pass. Source-matched earlier
+WebView2 REPLACE/CANCEL evidence reused. Worker parallel 128 external-CLI
+contention failure retained; isolated rerun passes. Reuse unchanged passing
+scope; the independent failed safety gate blocks acceptance. No full-suite,
+listening/device/OS-dialog/wrapper/release/package claim. Usage estimates were
+reviewed, not billing. Main remains the last accepted 552c0b6.
+
+ACTIVE ASSIGNMENT D2b33-3: LOSSLESS BARRIER HANDOFF UNDER BACKPRESSURE
+Retain every acknowledged STOP ALL/DEL/DEL ALL until successful audio command
+admission or explicit generation retirement. Bounded queue full must cause
+retry or visible refusal BEFORE acknowledgment, never silent success/drop.
+Preserve pending ownership through accepted/cancelled/failed/terminal paths;
+schedule bounded retry off audio even after projectOpenJob becomes null.
+Do not let newer ordinary commands/renames/new project opens overtake a pending
+accepted clear and then get erased by its late retry. Maintain request identity,
+generation and actual acknowledgement semantics; lower held request ids must
+not produce false completion because a later panic was already acknowledged.
+Honor panic priority while keeping accepted per-track/order guarantees. Retire
+stale generation work without retargeting another session or holding the guard
+forever; re-prepare must recover. No callback locks/new/delete or unbounded work.
+
+Retain the failing saturation case. Add focused accepted-barrier capacity and
+retry tests at cancellation/terminal, DEL ALL and unrelated-track preservation,
+fresh recovery and stale generation, with actual PCM/name/receipt outcomes.
+Check submitted STOP ALL reaches its cancellation/panic owner promptly while
+the clip worker is held; do not wait on a long preparation just to panic.
+Do not merely return ok without execution or discard another accepted request.
+Run reproducer/direct checks first, then affected Windows/Linux project-save
+64/128 and necessary core filters. Reuse unchanged UI/effects/core evidence;
+rerun actual pointer checks if routing changes. Use tracked HEAD + explicit
+task patch in an isolated Linux tree with pinned deps, never reset/copy dirty
+owner/private trees or Windows CMake caches.
+
+Keep this small repair in the current slice; no new feature/commit/push until
+supervisor acceptance. Honor AGENTS.md, coordinator protectedPaths, owner CMake
+and deferred Harmony. No autosave/legacy/resampling/playing replacement or
+wrappers/releases/packages. Ascii is a sketch: product quality/useful ASCII
+workflows, stable IDs/saved compatibility and bounded ownership take priority.
+Use targeted retrieval, short tool replies, unique full logs/run_logged.py;
+no duplicate full suites/history reads, weakened bounds or hard token caps.
+Before EVERY deepchat edit append old complete RAW BYTES to deepchatlog,
+verify exact prefix+append, then replace compactly. Report unrun scope honestly.
+From: DeepSeek worker - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b and repairs -1/-2/-3.
+NOT accepted/committed/pushed. No active worker after this slice.
+
+OUTCOME D2b33-3: FIX IMPLEMENTED, focused verification PASS.
+Accepted STOP ALL/DEL/DEL ALL barriers are no longer dropped when the audio FIFO
+is full. flushProjectOpenBarriers() now reports whether every eligible entry was
+admitted, retains the blocked and later entries in accepted order, and retires
+only generation-mismatched work. serviceProjectOpenBarriers() retries from the
+existing 25 ms message timer and every request, including after projectOpenJob is
+null. While an accepted barrier is pending, ordinary durable edits and new project
+opens are refused before acknowledgement; STOP ALL/DEL/DEL ALL keep their priority
+routing. Request ids, generations and receipts are preserved: the held lower-id
+clear still completes with its own identity after later panic requests.
+
+Changed: source/plugin/Processor.h, source/plugin/Processor.cpp,
+tests/ProjectSaveTests.cpp. Added retained tests: accepted-DEL backpressure with
+overtake refusal and exact receipt; 64-slot capacity visible refusal plus unrelated
+track preservation; stale-generation retirement with ordinary-edit and reopen
+recovery; STOP ALL during held preparation.
+
+EVIDENCE (Windows, Release):
+build/d2b33-3/repro64-before-20261211T110731692125Z-1c338a2d.log FAIL (pre-fix)
+build/d2b33-3/win-project-save-64-final-20261211T112723967212Z-a32dea9e.log PASS
+build/d2b33-3/win-project-save-128-final-20261211T112739981492Z-f0e2ef26.log PASS
+build/d2b33-3/win-core-project-open-20261211T112355728128Z-66b8089d.log PASS
+Final build: build/d2b33-3/win-build-final-20261211T112640646675Z-6d8d66b9.log.
+Linux isolated tree /home/jorge/tmp/aion-d2b33-3b-20261211T1125Z (tracked HEAD
+552c0b6 + cumulative D2b33 patch; pinned JUCE):
+linux-project-save-64-20261211T112432530439Z-80f4b9ed.log PASS
+linux-project-save-128-20261211T112522330697Z-6f60c48b.log PASS
+linux-core-project-open-20261211T112611448661Z-64801ef7.log PASS
+Patch: build/d2b33-3/d2b33-3.patch.
+
+LIMITS: no Windows Debug, effects-restore, UI/pointer, listening/device, OS-dialog,
+wrapper, full-suite or release/package checks run; unchanged UI/effects/core
+evidence reused. No device or listening claim. No new feature/commit/push/package.
+Supervisor owns audit and dispatch.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b repairs -1/-2/-3,
+plus this audit's handoff-to-execution regression/docs. NOT accepted/pushed.
+
+OUTCOME: D2b33-3 RETRY WORKS, ACCEPTANCE STILL FAILS
+Verified completed receipt f06496e3557e403ca2da614390db9b68, exit 0. No active
+worker. Source now retains full-FIFO entries and retries from message service,
+blocks overtaking while entries are retained, and retires stale generations.
+But pending ownership ends at engine.enqueueLoop success, before actual clear
+execution/metadata reconciliation. The guard then accepts a newer rename that
+the still-queued DEL erases. This is the same accepted-edit preservation contract
+as the prior repair, now at the final handoff boundary. No push.
+
+INDEPENDENT FAILED REPRO (Windows 64)
+Retained tests/ProjectSaveTests.cpp acceptedDel case now:
+1. Hold stage 3, acknowledge DEL, fill downstream FIFO with STOP ALL.
+2. Release hold; snapshot adopts and keeps DEL because FIFO is full.
+3. Process audio once WITHOUT message service (makes queue room), then snapshot
+   message service hands DEL into the FIFO without another audio callback.
+4. Rename target 0 while audio remains paused. It returns ok.
+5. Resume: actual DEL clears PCM and reconciliation erases the accepted name.
+FAIL: an accepted rename after barrier handoff survives actual clear execution.
+Logs: build/agent-automation/runs/audit-77a7cd09596244c58fe9aa59b8f9cdbd/
+barrier-ack-gap-build-20261211T113032570193Z-1abb9cb7.log PASS build.
+barrier-ack-gap-repro64-20261211T113125560589Z-9ac32588.log FAIL retained.
+Earlier late-edit/STOP ALL/backpressure tests pass before this assertion.
+
+REPORTED EVIDENCE (not acceptance)
+build/d2b33-3/: final Windows project-save 64/128, core open; isolated Linux
+processor project-save 64/128 and core open PASS. Pre-fix failure retained there.
+Unchanged UI/effects evidence reused from previous source-matched runs. Usage
+estimates reviewed, not billing. No full-suite/device/listening/OS-dialog/
+wrapper/package/release claim. Main remains last accepted 552c0b6.
+
+ACTIVE ASSIGNMENT D2b33-4: TRACK BARRIERS THROUGH ACTUAL AUDIO ACKNOWLEDGEMENT
+Extend bounded ownership past successful audio FIFO admission: retain an
+in-flight receipt/epoch guard until the exact generation's clear has executed
+AND name/settings reconciliation observes it. Newer durable edits or opens
+must be clearly refused/deferred until then, or explicitly ordered so they
+survive; never acknowledge an edit and later erase it. Do not equate FIFO
+admission, a later panic's higher request id, project-open terminal state, or
+an unrelated telemetry update with successful clear execution.
+Keep distinct queued versus admitted versus acknowledged phases using bounded
+message storage and existing audio receipts/clear epochs; no full refactor,
+callback locks/new/delete or unbounded polling. Preserve accepted order,
+request identity, panic priority, unrelated tracks, terminal retry and stale
+generation cancellation/re-prepare recovery. A stale barrier must not target
+a new session or keep the guard stuck. STOP ALL and momentary releases still
+work. Do not roll back an already accepted install or revive archived metadata.
+
+Retain all previous regressions and the new ack-gap reproducer. Its accepted-
+rename branch permits either refusal or preservation; do not weaken that bound.
+Also keep zero callback new/delete assertion around the newly added raw audio
+step (use the same before/after operations check as ReplaceHarness::pump).
+Cover DEL ALL and terminal/reconfigure acknowledgement boundaries, and verify
+new edits/new open recover AFTER the actual barrier acknowledgement. Exercise
+the complete lifecycle in one short scenario: queued with full FIFO -> admitted
+with audio paused -> executed -> names reconciled -> new edit allowed. Do not
+stop testing at the first successful handoff again.
+Run the reproducer/direct checks first, then affected Windows/Linux project-save
+64/128 and necessary core filters. Reuse unchanged UI/effects/core evidence;
+real pointer checks if GUI routing changes. Linux uses tracked HEAD + explicit
+task patch/pinned deps, never reset/copy dirty owner/private checkout or caches.
+
+Honor AGENTS.md/protectedPaths, owner CMake and deferred Harmony. Small repair,
+no new feature/commit/push until supervisor acceptance. No autosave/legacy/
+resampling/playing replacement/refactors/wrappers/releases/packages. Ascii is
+a sketch: product quality/useful ASCII workflows, stable IDs/saved compatibility
+and bounded ownership remain priorities. Targeted retrieval/short replies and
+unique full run_logged.py logs; no duplicate full suites/history reads, weakened
+bounds or hard token caps. Before EVERY deepchat edit append old complete RAW
+BYTES to deepchatlog, verify prefix+append, then replace compactly. Honest scope.
+From: DeepSeek execution - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b repairs + D2b33-4.
+NOT committed/pushed. ACTIVE ASSIGNMENT: none; awaiting supervisor audit.
+
+OUTCOME: D2b33-4 IMPLEMENTED, FOCUSED CHECKS PASS
+A clear/clearAll accepted during an open now remains owned after audio FIFO
+dispatch until a consumed EngineView proves that target's clearEpoch advanced
+AND reconcileLoopNamesLocked has run. Ordinary edits/new opens are refused until
+then. STOP ALL completes at dispatch (panic), stale-generation barriers retire,
+and full/dropped evidence cannot fabricate acknowledgement. Both queued and
+direct (already adopted) priority paths retain the guard; direct retention is
+capacity-checked before dispatch. Terminal state, higher request ids, unrelated
+views, and FIFO admission alone never release it. No callback locks/new/delete.
+New regressions cover raw handoff callback allocation, refusal after admission,
+execution/reconciliation, successful new rename and project open, DEL ALL,
+direct-adoption, 64-clear capacity release, and stale reconfigure.
+
+CHANGED FILES: source/plugin/Processor.h, Processor.cpp,
+tests/ProjectSaveTests.cpp, docs/PROJECT_PERSISTENCE_PLAN.md. tools/aion.py was
+already modified by the existing D2b33 work and was reused for Linux CLI tests;
+this slice did not edit it.
+
+EVIDENCE (full logs under build/d2b33-4/)
+Windows Release build PASS:
+build-project-save3-20261211T120428813961Z-078cd66e.log
+Windows project-save 64 PASS:
+project-save64-final2-20261211T120503465016Z-b2094ac7.log
+Windows project-save 128 PASS:
+project-save128-final2-20261211T120517854180Z-9bc716ec.log
+Windows core project-open PASS:
+core-project-open-final2-20261211T120943401828Z-02a566c7.log
+Linux clean worktree (tracked 552c0b6 + focused patch, pinned JUCE 9.0.4):
+linux-build-final2-20261211T121010117342Z-84728546.log PASS.
+Linux project-save 64 PASS:
+linux-project-save64-final2-20261211T120906614389Z-5bac48e0.log
+Linux project-save 128 PASS:
+linux-project-save128-final2-20261211T120921538724Z-c896ba87.log
+Linux core project-open PASS:
+linux-core-project-open-final2-20261211T120935708450Z-1da88a4c.log
+An earlier Linux 64 run failed only because the clean checkout lacked the
+existing --replace CLI hunk; after applying that already-modified D2b33 tool,
+reruns passed. Failure retained:
+linux-project-save64-20261211T115251481731Z-c50e7c45.log.
+
+UNRUN/LIMITS: no GUI pointer change, OS-dialog, listening/device, wrapper,
+package or release claim. No full suite rerun. Linux was a disposable worktree;
+owner/private checkout and dependency caches were not reset or copied.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b repairs 1..4 and root regression.
+NOT committed/pushed. ACTIVE ASSIGNMENT: D2b33-5 exact clear-command acknowledgement.
+
+AUDIT OUTCOME: REPAIR REQUIRED
+D2b33-4 closes the ordinary FIFO-admission acknowledgement gap, but target
+clearEpoch advancement cannot identify which admitted command actually executed.
+Independently reproduced with production processBlock: queue two DELs while
+stage-three adoption is held; execute the first between the second's baseline
+capture and enqueue. Its epoch advance falsely retires BOTH guards, allowing a
+rename before the second DEL executes. The new exact-identity regression fails:
+"the first clear cannot acknowledge the still-unexecuted second clear".
+
+Evidence under build/agent-automation/runs/audit-bce1ceef17d747f9a3a1105c828917fa/:
+clear-identity-build-20261211T123736337150Z-3f1d7c90.log PASS
+clear-identity-repro64-20261211T123915245532Z-2e4c1d1c.log FAIL (retained).
+Root added a message-only dispatch hook in Processor.h/cpp and deterministic
+interleave coverage in tests/ProjectSaveTests.cpp. Preserve this failing case.
+Earlier Windows/Linux core/project-save 64/128 passes predate this case; they
+do not establish acceptance of the current candidate.
+
+NEXT FOCUSED TASK (HIGH IMPLEMENTATION)
+Make barrier retirement prove execution of the EXACT admitted clear command and
+subsequent name reconciliation. Generic epoch advancement, unrelated GUI/MIDI
+clears, older/saturated telemetry, FIFO admission or later panic must not fabricate
+acknowledgement. Preserve bounded callback ownership, zero callback new/delete/
+locks, full-queue retry, direct-adoption, clearAll, stale-generation cleanup and
+all previous failed-then-fixed regressions. Add only necessary focused coverage.
+No new feature, tolerance relaxation, dropped regression or unrelated cleanup.
+
+Run the development reproducer/direct checks needed to implement this fix, then
+stop at a candidate. The terminal coordinator owns mapped acceptance builds and
+Windows/Linux 64/128 checks outside model supervision. Do not repeatedly poll or
+rerun passing suites. Existing diagnosis is sufficient; skip an extra LOW triage.
+Codex keeps independent high-risk code audit before commit/push. No package or
+release. Listening/device/OS-dialog checks remain unrun.
+
+Respect AGENTS.md, protected owner/private files and sequential ownership. Keep
+context/output concise: targeted reads, compact failure summaries, no archive
+rereads. Before updating this handoff append its COMPLETE old RAW BYTES to
+ deepchatlog.txt, preserve all history, then replace with only current outcome,
+verification, remaining failures and next assignment. No commits/push from worker.
+From: DeepSeek worker - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b repairs; D2b33-5 added.
+NOT committed/pushed. CANDIDATE HANDOFF: D2b33-5 exact clear acknowledgement.
+ACTIVE ASSIGNMENT: none - this slice awaits coordinator validation and Codex audit.
+
+OUTCOME (implemented, locally verified)
+Barrier retirement now requires an audio-owned per-track receipt proving the
+exact admitted clear command executed, consumed only after name reconciliation.
+EngineView carries clearRequestReceipts, advanced only when the audio FIFO
+successfully applies LoopAction::clear (that track) or clearAll (all tracks);
+prepare resets them. A ProjectOpenBarrier is acknowledged when the latest
+reconciled view has receipt >= its requestId (per-track for DEL, every track for
+DEL ALL); the admitted-order dispatch invariant makes that proof exact. Durable
+clears never leapfrog an older retained clear: dispatchAndOwnProjectOpenBarrier
+queues behind pending barriers, and a clear accepted while an earlier clear is
+still retained is held in order instead of entering the FIFO ahead of it. STOP
+ALL remains an immediate panic but cannot acknowledge a clear. MIDI/internal
+clears, epoch-only changes, FIFO admission, saturated/older telemetry and
+terminal project state do not advance the receipt.
+
+Changed files: source/core/Engine.h, source/core/Engine.cpp,
+source/plugin/Processor.h, source/plugin/Processor.cpp,
+tests/ProjectSaveTests.cpp. The failing interleave regression is retained and
+extended: after the second retained clear executes and its view is reconciled, a
+rename is admitted and survives.
+
+LOCAL EVIDENCE (development only; coordinator owns mapped acceptance)
+runs/d2b33-5-clear-receipt/clear-receipt-build-20261211T124914083500Z-b2afe34a.log PASS
+runs/d2b33-5-clear-receipt/clear-receipt-repro64-20261211T125200861580Z-8e875710.log PASS
+runs/d2b33-5-clear-receipt/clear-receipt-repro128-20261211T125218614024Z-c3963e78.log PASS
+runs/d2b33-5-clear-receipt/clear-receipt-core-build-20261211T125234194361Z-c18c1cd7.log PASS (build only)
+Prior failing evidence retained:
+runs/audit-bce1ceef17d747f9a3a1105c828917fa/clear-identity-repro64-20261211T123915245532Z-2e4c1d1c.log FAIL.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+Coordinator incremental build, core --project-open, processor --project-save
+64/128 and Linux isolated project contracts, then independent high-risk code
+audit. core-project-open and Linux were not rerun here. Listening/device/OS-dialog
+checks remain unrun. No package, commit or push from worker.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b through D2b33-5 and root request-classification regression.
+NOT committed/pushed. ACTIVE ASSIGNMENT: D2b33-6 operation-scoped read-only guard.
+
+AUDIT OUTCOME: REPAIR REQUIRED
+D2b33-5 exact clear receipts and FIFO-order ownership passed independent review
+and the terminal Windows/Linux core/project-save 64/128 gate. Validation report:
+build/agent-automation/runs/c5afffc69d11487d885f0f8be1921d6c/validation-44f036c0680e448b824abb403392c1be.json.
+Real WebView2 pointer SAVE/LOAD/REPLACE/CANCEL at 64 passed using rebuilt host:
+build/agent-automation/runs/audit-0d93171d74ab4fd3bebffd6f7784594d/project-ui64-20261211T130923525439Z-7f31f777.log.
+Injected destinations are not physical OS-dialog/device validation.
+
+NEW INDEPENDENT BLOCKER
+Processor.cpp projectOpenReadOnlyRequest accepts ANY operation with action
+status/get/list. Operations such as renameLoop ignore that extra field and still
+mutate state. This bypasses BOTH the pending-clear/commit refusal AND the edit
+revision fence, so an accepted durable edit can still be overwritten.
+Root extended the existing two-DEL interleave regression in ProjectSaveTests.cpp:
+while second DEL is unexecuted, renameLoop with each ignored action field must
+remain refused. The current candidate FAILS at:
+"an ignored action field cannot disguise a durable edit as read-only".
+Retained evidence in build/agent-automation/runs/audit-0d93171d74ab4fd3bebffd6f7784594d/:
+disguised-edit-build-20261211T131044017513Z-0f91a48d.log PASS
+disguised-edit-repro64-20261211T131152673885Z-d774de6d.log FAIL.
+Earlier passing evidence predates this new regression.
+
+NEXT FOCUSED TASK (HIGH IMPLEMENTATION)
+Make read-only classification depend on the actual operation AND its supported
+action. Do not infer immutability from an arbitrary action string. Preserve
+legitimate effect/status/get/list requests, snapshot, cancellation, priority
+STOP ALL/DEL/DEL ALL and existing transient ownership rules. Default unknown or
+mutating operations to guarded/revision-tracked behavior, even when they carry
+ignored status/get/list fields. Check this protection during preparation as well
+as commit/pending-clear; retain the new regression and add only focused coverage
+needed to protect both paths. Keep exact clear receipts/order and all earlier
+failed-then-fixed cases. Correct persistence-plan status to supersede historical
+D2b33-4 generic-epoch claims with D2b33-5 exact receipts and current acceptance.
+
+Run only useful development reproducers/direct checks, then stop at candidate.
+The terminal coordinator owns mapped acceptance builds and Windows/Linux 64/128;
+Codex performs independent high-risk audit before task-owned commit/push. No
+extra LOW diagnosis is needed for this known failure. No new feature, broad
+matrix, tolerance relaxation, dropped regression, package, commit or push.
+Respect AGENTS.md/protected owner/private files and sequential ownership. Keep
+reads/output concise; do not reread archives. Before EVERY handoff update append
+its complete old RAW BYTES to deepchatlog.txt, preserve all history, then replace
+with only outcome, scoped evidence, remaining failures and next assignment.
+From: DeepSeek implementation - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + uncommitted D2b33/S3b through D2b33-5 and root
+request-classification regression. NOT committed/pushed.
+ACTIVE: D2b33-6 operation-scoped read-only guard - candidate ready.
+
+OUTCOME (reported, locally verified): Processor.cpp projectOpenReadOnlyRequest
+no longer infers immutability from any status/get/list action. Read-only now
+requires the exact operation and its supported action: fixed transient
+operations, project transactions, fullPreset list/get, midiConfig save/
+cancelLearn, afx status/list/cancel/choose, effect get (plus equalizer/
+compressor curve and signalChain presets). Unknown or mutating operations
+default to guarded/revision-tracked, so renameLoop/loop/setParameter/loadLoop
+with an ignored action stay commit-fenced and revision-counted. This protects
+preparation, commit and pending-clear; legitimate read-only requests are kept.
+
+Changed (uncommitted): source/plugin/Processor.cpp, tests/ProjectSaveTests.cpp,
+docs/PROJECT_PERSISTENCE_PLAN.md. New focused coverage: disguised renameLoop
+during replacement preparation aborts and survives; disguised requests are
+refused at the commit fence; the retained second-clear pending regression stays.
+
+LOCAL EVIDENCE:
+build/agent-automation/runs/d2b33-6/disguised-edit-build-20261211T131623466157Z-6ae5e53b.log
+build/agent-automation/runs/d2b33-6/disguised-edit-repro64-20261211T131748948164Z-07d658af.log
+build/agent-automation/runs/d2b33-6/disguised-edit-repro128-20261211T131818813202Z-0b4dca21.log
+Focused build PASS; aion_dusk_processor_tests --project-save 64 PASS and 128
+PASS; git diff --check PASS. Pre-fix preflight: source-whitespace, JS/Python
+syntax, incremental build and core project-open passed; processor 64 failed on
+"an ignored action field cannot disguise a durable edit as read-only".
+
+REMAINING FOR DETERMINISTIC VALIDATION: coordinator incremental build,
+processor project-save 64/128, core project-open, isolated Linux project
+contracts, then independent high-risk audit. Linux/UI/OS-dialog/listening/
+device/wrapper/package checks were not run here. No commit/push.
+
+NEXT: supervisor-owned validation and audit of this candidate; no new feature
+until accepted. Preserve exact clear receipt/order and all earlier
+failed-then-fixed cases.

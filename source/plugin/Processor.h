@@ -82,7 +82,7 @@ public:
         // the terminal id=1 result; inspect clears them before publication.
         bool forOpen=false;
         std::uint32_t generation=0;
-        std::uint64_t cancellation=0;
+        std::uint64_t cancellation=0,editRevision=0;
         std::array<aion::LoopBank::ProjectOpenPin,aion::LoopBank::trackCount> openPins{};
         std::array<aion::LoopBank::ProjectOpenTrack,aion::LoopBank::trackCount> openTracks{};
         std::array<juce::String,aion::LoopBank::trackCount> openNames{};
@@ -139,12 +139,14 @@ public:
     // Shared GUI/CLI project inspect. The bounded archive reader owns no audio
     // state and produces only a validation summary; it never restores a session.
     void cancelProjectInspect();
-    // D2b31: shared GUI/CLI open into an entirely empty idle session at the exact
-    // current engine rate. The archive is read once into bounded staged banks,
-    // prevalidated state/effects are prepared off audio, then the accepted core
-    // transaction installs every clip/control at one boundary. A rejected or
-    // cancelled open restores the previous empty-session settings and names.
-    enum class ProjectOpenState : std::uint8_t {idle,choosing,reading,preparing,committing,adopting,confirming,restoring,opened,cancelled,failed};
+    // D2b31: shared GUI/CLI open. The archive is read once into bounded staged
+    // banks, prevalidated state/effects are prepared off audio, then the accepted
+    // core transaction installs every clip/control at one boundary. A rejected or
+    // cancelled open restores the previous session settings and names.
+    // D2b33: an explicit replace request may target an entirely idle stopped
+    // session. A GUI-origin replacement pauses at awaitingReplace so the user can
+    // confirm discarding that exact pinned session before preparation starts.
+    enum class ProjectOpenState : std::uint8_t {idle,choosing,reading,awaitingReplace,preparing,committing,adopting,confirming,restoring,opened,cancelled,failed};
     enum class ProjectOpenInjectedFailure : int {none=0,outOfMemory=1,prepare=2,commit=3};
     void cancelProjectOpen();
     void cancelProjectOpenChooser();
@@ -153,6 +155,12 @@ public:
     }
     void injectProjectOpenFailureForTest(ProjectOpenInjectedFailure failure) noexcept {
         projectOpenFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
+    }
+    // A replacement chooser must pin its authorized session before opening. This
+    // seam proves a capture failure refuses the chooser instead of continuing
+    // with no witness (fail-closed admission).
+    void injectProjectOpenWitnessFailureForTest(bool fail) noexcept {
+        projectOpenWitnessFailureInjection.store(fail,std::memory_order_release);
     }
     void holdProjectOpenForTest(bool hold) noexcept {
         projectOpenHoldForTest.store(hold,std::memory_order_release);
@@ -167,7 +175,8 @@ public:
     }
     // Deterministic preparation-stage holds: 1 = staged state validated but no
     // effects bank submitted; 2 = prepared effects bank waiting for the one
-    // project install; 3 = audio committed, message adoption not yet run.
+    // project install; 3 = audio committed, message adoption not yet run;
+    // 4 = install request submitted to audio but its result not yet consumed.
     // Live PCM/settings/names/MIDI must be unchanged while held.
     void holdProjectOpenStageForTest(int stage) noexcept {
         projectOpenStageHold.store(stage,std::memory_order_release);
@@ -175,6 +184,9 @@ public:
     }
     bool projectOpenStageHeldForTest() const noexcept {
         return projectOpenStageReached.load(std::memory_order_acquire)!=0;
+    }
+    void setProjectOpenBarrierDispatchHookForTest(std::function<void()> hook) {
+        projectOpenBarrierDispatchHook=std::move(hook);
     }
     bool projectOpenIdleForTest() const noexcept {return projectOpenState==ProjectOpenState::idle;}
     // Deterministic core worker-prepare failure seams for the product open test.
@@ -417,6 +429,18 @@ private:
         double startDelay=0,originalBpm=0;
         bool muted=false,reverse=false,dynamicRecorded=false;
     };
+    // D2b33: one coherent message+audio witness of the session being replaced.
+    // It fixes names, APVTS/owner settings and every stored-take identity so a
+    // chooser/confirmation only ever authorizes this exact session. The witness
+    // is captured with the existing bounded view/state APIs; no new audio read.
+    struct ProjectOpenWitness {
+        juce::MemoryBlock state;
+        aion::EngineView view{};
+        std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
+        std::uint32_t generation=0;
+        double sampleRate=0;
+        std::uint64_t cancellation=0;
+    };
     std::array<aion::LoopBank::ProjectOpenPin,aion::LoopBank::trackCount> projectOpenPins{};
     std::array<ProjectOpenControl,aion::LoopBank::trackCount> projectOpenAdmissionControls{};
     juce::MemoryBlock projectOpenAdmissionState;
@@ -429,6 +453,55 @@ private:
     std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionZigZRevisions{};
     std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionGrizRevisions{};
     std::array<std::uint64_t,aion::LoopBank::trackCount> projectOpenAdmissionFxSerials{};
+    ProjectOpenWitness projectOpenAdmissionWitness;
+    ProjectOpenWitness projectOpenChooserWitness;
+    bool projectOpenChooserWitnessActive=false;
+    bool projectOpenChooserReplace=false;
+    bool projectOpenReplace=false;
+    bool projectOpenNeedsConfirmation=false;
+    bool projectOpenGui=false;
+    // Once the install is submitted, mutation commands are explicitly refused
+    // until the transaction is terminal. This is the well-defined commit
+    // boundary that prevents an accepted edit from being erased by adoption.
+    // Atomic because a host may call setStateInformation from another thread.
+    std::atomic<bool> projectOpenCommitFence{false};
+    // Normalized APVTS values captured at submission. If a host/automation edit
+    // changes one after the audio boundary, adoption keeps the newer value.
+    std::vector<float> projectOpenCommitParameterNormalized;
+    // D2b33-2: priority barriers (STOP ALL/DEL/DEL ALL) remain available while a
+    // replacement owns the commit boundary. A fixed bound keeps all ownership on
+    // the message thread; nothing here is touched by the audio callback. A clear
+    // accepted before the audio install is executed after the pending install is
+    // cancelled; one accepted after the install waits for message adoption so the
+    // archived names/settings cannot revive over the newer clear.
+    struct ProjectOpenBarrier {
+        aion::LoopAction action=aion::LoopAction::stopAll;
+        std::uint32_t track=0;
+        std::uint32_t requestId=0;
+        std::uint32_t generation=0;
+        float value=0;
+        bool afterAdoption=false;
+        // D2b33-5: an acknowledged clear stays owned until audio reports that
+        // this exact request was applied and message reconciliation has consumed
+        // that view. A generic clear-epoch advance, FIFO admission, unrelated or
+        // MIDI clear, saturated telemetry or a later panic is not proof.
+        bool dispatched=false;
+    };
+    static constexpr std::size_t projectOpenBarrierCapacity=64;
+    std::array<ProjectOpenBarrier,projectOpenBarrierCapacity> projectOpenBarriers{};
+    std::size_t projectOpenBarrierCount=0;
+    std::function<void()> projectOpenBarrierDispatchHook; // Message-only deterministic audio interleave seam.
+    bool dispatchLoopBarrier(aion::LoopAction,std::uint32_t,std::uint32_t,std::uint32_t,float);
+    bool dispatchAndOwnProjectOpenBarrier(ProjectOpenBarrier);
+    bool queueProjectOpenBarrier(const ProjectOpenBarrier&);
+    bool flushProjectOpenBarriers(bool includeAfterAdoption);
+    bool projectOpenBarrierAppliedLocked(const ProjectOpenBarrier&) const noexcept;
+    void retireAcknowledgedProjectOpenBarriersLocked();
+    void serviceProjectOpenBarrierReceipts();
+    void serviceProjectOpenBarriers();
+    bool hasPendingProjectOpenBarriers() const noexcept {return projectOpenBarrierCount!=0;}
+    void cancelProjectOpenForBarrier();
+    std::atomic<bool> projectOpenWitnessFailureInjection{false};
     using ProjectOpenDestination=std::function<void(const juce::String&,std::function<void(juce::File)>)>;
     ProjectOpenDestination projectOpenDestination; // Optional host/test picker, never exposed through IPC.
     std::unique_ptr<juce::FileChooser> projectOpenChooser;
@@ -440,15 +513,21 @@ private:
     bool admitProjectInspect(const juce::File&,juce::DynamicObject&);
     void serviceProjectInspect();
     void finishProjectInspect(ProjectInspectState,const juce::String&);
-    bool admitProjectOpen(const juce::File&,juce::DynamicObject&);
-    unsigned beginProjectOpenChooser();
+    bool admitProjectOpen(const juce::File&,juce::DynamicObject&,bool replace,bool fromChooser);
+    unsigned beginProjectOpenChooser(bool replace);
     void launchProjectOpenChooser(unsigned token);
     void completeProjectOpenChooser(unsigned token,const juce::File&);
-    bool projectOpenPendingReason(juce::String&,bool ignoreCurrentOpen=false);
+    bool projectOpenPendingReason(juce::String&,bool ignoreCurrentOpen=false,bool replace=false);
+    bool captureProjectOpenWitness(ProjectOpenWitness&);
+    static bool projectOpenWitnessesMatch(const ProjectOpenWitness&,const ProjectOpenWitness&,juce::String&);
+    static bool projectOpenSessionEmpty(const aion::EngineView&) noexcept;
     void serviceProjectOpen();
     void serviceProjectOpenConfirming();
     void finishProjectOpen(ProjectOpenState,const juce::String&);
     void abortProjectOpen(const juce::String&);
+    void noteProjectOpenEdit() noexcept {engine.noteProjectOpenEdit();}
+    static bool projectOpenReadOnlyRequest(const juce::String& operation,const juce::String& action);
+    static bool projectOpenRevisionEditRequest(const juce::String& operation,const juce::String& action);
     bool adoptProjectOpenMessageState();
     bool submitProjectOpenEffects();
     void drainProjectOpenBank();
