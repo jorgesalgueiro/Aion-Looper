@@ -716,6 +716,12 @@ bool parseMidiSettingsState(const juce::ValueTree& state,aion::MidiSettings& nex
     return true;
 }
 } // namespace
+bool AionProcessor::validProjectName(const juce::String& name,juce::String& error){
+    if(name.getNumBytesAsUTF8()>4096){error="Project name exceeds 4096 UTF-8 bytes";return false;}
+    if(!name.isEmpty()&&!juce::CharPointer_UTF8::isValidString(name.toRawUTF8(),
+        name.getNumBytesAsUTF8())){error="Project name is not valid UTF-8";return false;}
+    error={};return true;
+}
 enum class LoadReadStatus : std::uint8_t {pending,ok,notFound,empty,tooLarge,readFailed,outOfMemory,cancelled};
 struct LoadPreparation {
     std::uint32_t requestId=0,generation=0,track=0,capacityFrames=0;
@@ -1365,10 +1371,13 @@ void AionProcessor::finishProjectSave(ProjectSaveState state,const juce::String&
     if(state==ProjectSaveState::saved||state==ProjectSaveState::cancelled||state==ProjectSaveState::failed)
         projectSaveJob.reset();
 }
-unsigned AionProcessor::beginProjectSaveChooser(const juce::String& suggestedName){
+unsigned AionProcessor::beginProjectSaveChooser(const juce::String& suggestedName,
+                                                 bool projectNameExplicit){
     const auto token=++projectSaveChooserToken;
     projectSaveChooserGeneration=engine.generation();
     projectSaveChooserName=suggestedName;
+    projectSaveChooserNameExplicit=projectNameExplicit;
+    projectSaveChooserNameRevision=projectNameRevision;
     projectSaveChooserOpen=true;projectSaveState=ProjectSaveState::choosing;
     projectSaveStatus="Choose a project destination";
     return token;
@@ -1414,12 +1423,14 @@ void AionProcessor::completeProjectSaveChooser(unsigned token,const juce::File& 
     if(selected==juce::File{}){finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");return;}
     projectSaveState=ProjectSaveState::idle;projectSaveStatus={};
     auto result=juce::DynamicObject{};
-    if(!admitProjectSave(selected,true,projectSaveChooserName,result)){
+    if(!admitProjectSave(selected,true,projectSaveChooserName,projectSaveChooserNameExplicit,
+                         projectSaveChooserNameRevision,result)){
         finishProjectSave(ProjectSaveState::failed,result.getProperty("error").toString());
     }
 }
 bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuthorized,
-                                     const juce::String& projectName,juce::DynamicObject& result){
+                                     const juce::String& name,bool projectNameExplicit,
+                                     std::uint64_t nameRevision,juce::DynamicObject& result){
     const auto fail=[&](const char* reason){result.setProperty("error",reason);return false;};
     if(projectSaveState==ProjectSaveState::capturing||projectSaveState==ProjectSaveState::writing
         ||projectSaveState==ProjectSaveState::choosing)return fail("A project save is already in progress");
@@ -1436,10 +1447,8 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
     if(target.isDirectory())return fail("Project destination is a directory");
     if(target.existsAsFile()&&!overwriteAuthorized)
         return fail("Project destination exists; authorize overwrite");
-    if(projectName.getNumBytesAsUTF8()>4096)
-        return fail("Project name exceeds 4096 UTF-8 bytes");
-    if(!projectName.isEmpty()&&!juce::CharPointer_UTF8::isValidString(projectName.toRawUTF8(),
-        projectName.getNumBytesAsUTF8()))return fail("Project name is not valid UTF-8");
+    juce::String nameError;
+    if(!validProjectName(name,nameError))return fail(nameError.toRawUTF8());
     // Refresh the accepted view first; getStateInformation does another bounded
     // refresh and serializes the accepted caches without mutating audio.
     for(unsigned n=0;n<8&&engine.popView(latest);++n){}
@@ -1453,7 +1462,8 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
         return fail("Project save unavailable: audio snapshot is not ready");
     if(!std::isfinite(latest.sampleRate)||latest.sampleRate<=0)
         return fail("Project save unavailable: invalid audio sample rate");
-    job->target=target;job->overwriteAuthorized=overwriteAuthorized;job->projectName=projectName;
+    job->target=target;job->overwriteAuthorized=overwriteAuthorized;job->projectName=name;
+    job->projectNameExplicit=projectNameExplicit;job->projectNameRevision=nameRevision;
     job->expectedView=latest;job->generation=engine.generation();
     job->request=++projectSaveRequest;
     job->sequence=++projectSaveSequence;
@@ -1471,7 +1481,8 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
         return fail("Project save unavailable: snapshot request was refused; retry when settled");
     projectSaveJob=std::move(job);
     projectSaveGeneration=projectSaveJob->generation;
-    projectSaveChooserName=projectName;
+    projectSaveChooserName=name;
+    projectSaveChooserNameExplicit=projectNameExplicit;
     projectSaveState=ProjectSaveState::capturing;
     projectSaveStatus="Capturing project snapshot";
     startTimer(25);
@@ -1653,8 +1664,19 @@ void AionProcessor::serviceProjectSave(){
     if(projectSaveState==ProjectSaveState::writing){
         const auto result=projectSaveJob->writeResult.load(std::memory_order_acquire);
         if(result==0)return;
-        if(result==1)finishProjectSave(ProjectSaveState::saved,
-            "Project saved: "+projectSaveJob->target.getFileName());
+        if(result==1){
+            // An explicit save is an intended owner update only while the revision
+            // pinned at admission (including chooser admission) is still current.
+            // The archive always keeps the admitted name.
+            if(projectSaveJob->projectNameExplicit
+                &&projectNameRevision==projectSaveJob->projectNameRevision
+                &&projectName!=projectSaveJob->projectName){
+                projectName=projectSaveJob->projectName;
+                ++projectNameRevision;
+            }
+            finishProjectSave(ProjectSaveState::saved,
+                "Project saved: "+projectSaveJob->target.getFileName());
+        }
         else if(result==3)finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");
         else finishProjectSave(ProjectSaveState::failed,
             projectSaveJob->writeError.isNotEmpty()?projectSaveJob->writeError:"Project save failed");
@@ -1801,6 +1823,23 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
         if(!admitProjectInspect(target,result))return false;
         publish();return true;
     }
+    if(action=="name"){
+        const auto value=request.getProperty("projectName",{});
+        if(!value.isString()){
+            result.setProperty("error","Expected a project name string");return false;
+        }
+        juce::String nameError;
+        if(!validProjectName(value.toString(),nameError)){
+            result.setProperty("error",nameError);return false;
+        }
+        if(projectName!=value.toString()){
+            projectName=value.toString();
+            ++projectNameRevision;
+        }
+        result.setProperty("projectName",projectName);
+        result.setProperty("projectNameRevision",static_cast<juce::int64>(projectNameRevision));
+        publish();return true;
+    }
     if(action!="save"){
         result.setProperty("error","Unknown project action");
         return false;
@@ -1822,11 +1861,13 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
     if(!nameValue.isVoid()&&!nameValue.isString()){
         result.setProperty("error","Project name must be a string");return false;
     }
-    const auto projectName=nameValue.isVoid()?juce::String{}:nameValue.toString();
-    if(projectName.getNumBytesAsUTF8()>4096
-        ||(!projectName.isEmpty()&&!juce::CharPointer_UTF8::isValidString(projectName.toRawUTF8(),
-            projectName.getNumBytesAsUTF8()))){
-        result.setProperty("error","Project name must be valid UTF-8 and at most 4096 bytes");return false;
+    // An omitted name saves the current native owner; explicit text (including
+    // empty) is the admitted manifest value for this save.
+    const bool projectNameExplicit=!nameValue.isVoid();
+    const auto saveName=projectNameExplicit?nameValue.toString():projectName;
+    juce::String nameError;
+    if(!validProjectName(saveName,nameError)){
+        result.setProperty("error",nameError);return false;
     }
     if(!path.isVoid()){
         if(!path.isString()||path.toString().getNumBytesAsUTF8()>4096)
@@ -1840,7 +1881,7 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
             if(!overwriteValue.isBool()){result.setProperty("error","Invalid overwrite flag");return false;}
             overwrite=static_cast<bool>(overwriteValue);
         }
-        if(!admitProjectSave(target,overwrite,projectName,result))return false;
+        if(!admitProjectSave(target,overwrite,saveName,projectNameExplicit,projectNameRevision,result))return false;
     } else {
         if(projectSaveAvailable(projectSaveState)){
             result.setProperty("error","A project save is already in progress");return false;
@@ -1851,8 +1892,8 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
         if(projectSaveState==ProjectSaveState::choosing){
             result.setProperty("error","A project save dialog is already open");return false;
         }
-        const auto token=beginProjectSaveChooser(projectName);
-        launchProjectSaveChooser(token,projectName);
+        const auto token=beginProjectSaveChooser(saveName,projectNameExplicit);
+        launchProjectSaveChooser(token,saveName);
     }
     publish();
     return true;
@@ -2056,6 +2097,8 @@ bool AionProcessor::projectInspectAvailable(ProjectInspectState state) noexcept 
     return state==ProjectInspectState::reading;
 }
 void AionProcessor::publishProjectStatus(juce::DynamicObject& result){
+    result.setProperty("projectName",projectName);
+    result.setProperty("projectNameRevision",static_cast<juce::int64>(projectNameRevision));
     result.setProperty("projectSaveState",projectSaveStateName(projectSaveState));
     result.setProperty("projectSaveStatus",projectSaveStatus);
     result.setProperty("projectSaveBusy",projectSaveAvailable(projectSaveState));
@@ -2200,6 +2243,8 @@ bool AionProcessor::captureProjectOpenWitness(ProjectOpenWitness& witness){
     for(unsigned n=0;n<8&&engine.popView(latest);++n){}
     witness.view=latest;
     witness.nameSerials=nameSerials;
+    witness.projectName=projectName;
+    witness.projectNameRevision=projectNameRevision;
     witness.generation=engine.generation();
     witness.sampleRate=engine.sampleRate();
     witness.cancellation=engine.loadCancellation();
@@ -2213,6 +2258,8 @@ bool AionProcessor::projectOpenWitnessesMatch(const ProjectOpenWitness& a,const 
     if(a.generation!=b.generation)return changed("audio generation");
     if(a.sampleRate!=b.sampleRate)return changed("sample rate");
     if(a.cancellation!=b.cancellation)return changed("clear revision");
+    if(a.projectNameRevision!=b.projectNameRevision||a.projectName!=b.projectName)
+        return changed("project name");
     if(a.state!=b.state)return changed("settings");
     for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
         const auto& x=a.view.tracks[id];const auto& y=b.view.tracks[id];
@@ -2352,6 +2399,7 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     job->request=++projectOpenRequest;
     job->generation=witness.generation;
     job->cancellation=witness.cancellation;
+    job->projectNameRevision=projectNameRevision;
     job->editRevision=engine.projectOpenEditRevision();
     job->archiveBytes=static_cast<std::uint64_t>(size);
     job->injectedFailure.store(projectOpenFailureInjection.exchange(0,std::memory_order_acq_rel),
@@ -2710,12 +2758,20 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         tapTempo.reset();
         if(!isTimerRunning())startTimer(25);
         auto& job=projectOpenJob;
-        if(job)for(std::size_t id=0;id<aion::LoopBank::trackCount;++id){
-            trackNames[id]=std::move(job->openNames[id]);
-            ++nameSerials[id];
-            latest.tracks[id].clearEpoch=projectOpenInstalledResult.clearEpochs[id];
-            latest.tracks[id].waveformId=projectOpenInstalledResult.waveformIds[id];
-            nameClearEpochs[id]=projectOpenInstalledResult.clearEpochs[id];
+        if(job){
+            for(std::size_t id=0;id<aion::LoopBank::trackCount;++id){
+                trackNames[id]=std::move(job->openNames[id]);
+                ++nameSerials[id];
+                latest.tracks[id].clearEpoch=projectOpenInstalledResult.clearEpochs[id];
+                latest.tracks[id].waveformId=projectOpenInstalledResult.waveformIds[id];
+                nameClearEpochs[id]=projectOpenInstalledResult.clearEpochs[id];
+            }
+            // The accepted open owns the manifest name for the session it just
+            // installed. A newer accepted name edit (captured by revision) wins.
+            if(projectNameRevision==job->projectNameRevision && projectName!=job->projectName){
+                projectName=job->projectName;
+                ++projectNameRevision;
+            }
         }
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);

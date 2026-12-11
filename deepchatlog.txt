@@ -13888,3 +13888,320 @@ device/wrapper/package checks were not run here. No commit/push.
 NEXT: supervisor-owned validation and audit of this candidate; no new feature
 until accepted. Preserve exact clear receipt/order and all earlier
 failed-then-fixed cases.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 552c0b6 + accepted uncommitted D2b33/S3b through D2b33-6; supervisor commits/pushes before dispatch. Use actual git HEAD at start.
+ACTIVE ASSIGNMENT: D2b34 project-name metadata round-trip (S3 polish).
+
+VERIFIED OUTCOME
+S3b stopped-session GUI replacement confirmation and CLI --replace are accepted.
+Independent audit confirms operation-scoped read-only classification protects
+preparation, commit and pending-clear. Exact audio clear receipts preserve FIFO
+ownership through execution/name reconciliation. All earlier failures retained.
+Terminal Windows/Linux core project-open and processor project-save 64/128 pass:
+build/agent-automation/runs/834a5fbe89b34523982856e1a468f055/validation-4fd34aa3dadd4fefa17309d20d1c0706.json.
+Unchanged UI routing's real WebView2 SAVE/LOAD/REPLACE/CANCEL64 passed:
+build/agent-automation/runs/audit-0d93171d74ab4fd3bebffd6f7784594d/project-ui64-20261211T130923525439Z-7f31f777.log.
+Injected destinations do not validate physical dialogs/devices/listening.
+
+NEXT FOCUSED TASK (HIGH IMPLEMENTATION)
+Make project names round-trip coherently across native LOAD, SAVE, GUI and CLI.
+The current GUI input is used for save manifests but loading does not restore
+manifest projectName into a shared native metadata owner. Inspect current source
+first; implement the smallest complete metadata slice, not autosave/recent files.
+
+An accepted open must adopt the manifest name with the corresponding session;
+cancelled/rejected/failed opens preserve the current name. Expose native owned
+metadata and a shared validated update command, wired to the existing ASCII
+projectName input and CLI. Preserve existing explicit CLI --name save overrides
+and file compatibility; define omitted-name versus explicit empty-name behavior.
+Saving must use the intended latest name, including freshly typed GUI text,
+without stale telemetry overwriting active typing. Name changes are durable
+edits: preserve replacement preparation/commit fencing and priority-clear rules.
+Use revision/identity guards so a stale open/save completion never restores an
+older name over a newer accepted edit. Keep metadata off audio; no DSP changes.
+Keep existing manifest/UTF-8 bounds and saved IDs; no incompatible format bump.
+
+Focused acceptance: Unicode/empty names, explicit/omitted CLI name, successful
+load/save round-trip, cancelled/failed replacement preservation, typing versus
+stale telemetry, and accepted edit versus in-flight open. Reuse existing native
+project contracts and a narrow real WebView test for changed input behavior;
+no unrelated matrix, packages or physical-device claims. Extend the local
+terminal validation map for newly affected contracts where needed, reporting
+unmapped coverage honestly. Do not edit protected CMake/owner/private files.
+
+Run only useful development reproducers/direct checks, then stop at candidate.
+Coordinator owns mapped acceptance outside model supervision; Codex audits before
+commit/push. No extra LOW triage for known diagnosis, repetitive polling, broad
+history reads or archive rereads. Before EVERY handoff update append complete old
+RAW BYTES to deepchatlog.txt without losing history, then replace with concise
+outcome, scoped evidence, remaining failures and next assignment. Worker does
+not commit/push. Respect AGENTS.md and sequential ownership.
+From: DeepSeek implementation - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + candidate worktree changes; worker did not commit/push.
+CANDIDATE HANDOFF: D2b34 project-name metadata round-trip (S3 polish).
+
+OUTCOME (reported, not independently audited)
+- Message-owned projectName + monotonic revision published in snapshot/project status.
+- project action "name" validates UTF-8 <=4096 and is durable, so replacement preparation/commit fences and priority-clear guards apply; accepted edits bump the existing project-open edit revision.
+- Save name semantics: omitted projectName uses the current native owner; explicit text (including empty) is the manifest value and becomes the owner only on successful save when the admission revision is still current. A newer accepted name edit survives a stale save completion; the archive keeps the admitted name.
+- Accepted open adopts the manifest projectName only if its admission revision is still current; cancelled/rejected/failed opens preserve the previous name. The replacement witness includes name/revision.
+- ASCII #projectName follows accepted snapshots, keeps active typing against stale polls, sends a validated change command, and flushes typed text before LOAD. Save sends explicit text only while dirty.
+- CLI: project save --name is optional (omitted keeps the native owner); project name --name/--name= sets or clears shared metadata. Manifest/state format unchanged; no DSP/audio changes.
+
+CHANGED FILES
+source/plugin/Processor.h, Processor.cpp; resources/native/looper.js; tools/aion.py; tests/ProjectSaveTests.cpp, ProjectSaveUi.cjs; docs/CLI.md, docs/PROJECT_PERSISTENCE_PLAN.md.
+
+FOCUSED LOCAL EVIDENCE (build/d2b34/)
+- Release rebuild: build-d2b34-tests4-20261211T134939761516Z-3b6aa450.log
+- Windows processor project save/open 64/128 pass: project64-d2b34d-20261211T135043651991Z-84cc1181.log, project128-d2b34-20261211T135102055935Z-9c131256.log
+- Trusted WebView2 SAVE/LOAD/REPLACE/CANCEL 64/128 pass, including typed-name save, native sync, typing versus stale telemetry and cancel preservation: project-ui64-20261211T135158916205Z-9d8b7958.log, project-ui128-20261211T135221319690Z-6cd08098.log
+- JS/Python syntax pass: js-syntax-20261211T135121876050Z-58615693.log, ui-syntax-20261211T135122352435Z-5251765e.log, py-syntax-20261211T135122585152Z-323895a5.log
+- git diff --check clean for changed files.
+
+REMAINING / NOT CLAIMED
+- Coordinator Linux isolated 64/128 and Windows mapped acceptance were not run by the worker; no Linux compile was run here.
+- OS dialog visibility, physical devices, listening, audio hardware and packages were not tested.
+- Native GUI and CLI paths are syntax-mapped in coordinator config; their contract is exercised by the mapped processor test and the manually run WebView test, not an automatic GUI step. No config-map edit was made.
+- Supervisor/audit owns acceptance and next dispatch. Stop at candidate.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + uncommitted D2b34 and root chooser regression.
+NOT committed/pushed. ACTIVE ASSIGNMENT: D2b34-1 preserve project-name intent across asynchronous boundaries.
+
+AUDIT OUTCOME: REPAIR REQUIRED
+Existing Windows/Linux core/project-save 64/128 gate passed before the new case:
+build/agent-automation/runs/7ce1708691a94a69bebb7722a7d73426/validation-8fd63628b2644fa196432ed8af6e2ef6.json.
+Worker reports WebView2 name/SAVE/LOAD/REPLACE/CANCEL64/128 passes under
+build/d2b34/; those logs were inspected as reported evidence, not rerun by Codex.
+They do not cover the interleaves below. No device/listening/physical dialog claim.
+
+INDEPENDENTLY REPRODUCED BLOCKER
+An explicit-name save opens its destination chooser; while it waits, accept a
+newer project name. Select the original chooser's destination and finish saving.
+The old save overwrites the newer name: projectNameRevision is captured only in
+admitProjectSave AFTER destination selection, moving the original intent fence.
+Root retained a production regression in ProjectSaveTests.cpp beside the late
+chooser cancellation case, using the existing destination seam. Fails at:
+"older chooser save completion preserves a newer accepted project-name edit".
+Evidence under build/agent-automation/runs/audit-bc8c91d7bc094dc392261ae1592386fe/:
+chooser-name-build-20261211T140449311718Z-af980ff3.log PASS
+chooser-name-repro64-20261211T140558130649Z-7cce7888.log FAIL.
+
+FOCUSED REPAIR (HIGH IMPLEMENTATION)
+Pin the explicit save name's owner revision at original chooser admission and
+carry that identity through selection/writing; never let later selection make
+an old intent current. A newer accepted name edit wins; archive content retains
+the intended admitted explicit name. Also define/test omitted-name behavior if
+the owner changes while a chooser waits, consistent with documented semantics.
+Preserve cancelled/replaced chooser identity, direct-path save behavior, existing
+failure recovery, names/format compatibility and bounded ownership.
+
+Related frontend review finding (not yet independently reproduced): looper.js
+change serial advances on change only, not input; an older asynchronous change
+reply can clear dirty after newer typing. The handler also clears dirty before
+revision-matching telemetry arrives, allowing an older in-flight poll to replace
+blurred text. Audit the analogous LOAD name flush. Protect newer input and
+acknowledgement ordering with native revision/value plus local edit identity;
+add focused delayed-ack/stale-poll coverage using existing frontend test paths.
+Do not treat active-element-only typing tests as proof of these interleaves.
+
+Keep this one metadata slice; no new feature/package/commit/push. Run useful
+development reproducers only, then stop at candidate. Coordinator owns mapped
+acceptance outside model supervision; keep Codex high-risk audit. No extra LOW
+triage for the known native failure. Preserve failed evidence and regressions;
+no tolerance changes. Respect AGENTS.md/protected owner/private files and serial
+ownership. Before EVERY handoff update append complete old RAW BYTES to
+ deepchatlog.txt preserving all history, then replace with concise current context.
+From: Codex implementation - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + uncommitted D2b34 and this D2b34-1 repair. NOT committed/pushed.
+ACTIVE ASSIGNMENT: none; D2b34-1 candidate handoff. Supervisor owns audit/acceptance and next dispatch.
+
+OUTCOME (independently verified by local runs):
+- Native chooser saves now pin the owner projectNameRevision at chooser admission (projectSaveChooserNameRevision) and carry it through admitProjectSave. Selecting the destination after a newer accepted name edit cannot make the old intent current: the newer owner name is preserved, while the archive keeps the admitted explicit or omitted name.
+- tests/ProjectSaveTests.cpp covers the explicit chooser-name race (archive "older chooser name", owner newer) and an omitted-name chooser race (archive "omitted chooser admitted", owner "newer omitted edit"). Existing late-cancel, cancelled/replaced chooser, direct-path and failure-recovery cases are retained.
+- resources/native/looper.js replaces the change-serial-only handler with a project-name editor that advances edit identity on input, holds local ownership until native revision/value telemetry matches, ignores out-of-order older revision polls, and routes the LOAD name flush through the same fence. Marked block tested in tests/FrontendTests.cjs: delayed ack, newer input, stale and out-of-order polls, newer native owner, LOAD flush, rejection.
+
+EVIDENCE (local, exact tree; logs under build/agent-automation/runs/d2b34-1-dev/):
+- frontend-project-name-final-20261211T142027973656Z-1fa4fd9a.log PASS
+- project-save-64-tree-20261211T142055638265Z-049f3af8.log PASS
+- project-save-128-tree-20261211T142112248452Z-cea3afa2.log PASS
+- build-final-tree-20261211T142038729894Z-af450d0c.log PASS
+- looper-syntax-final and frontend-syntax-final logs PASS
+Previous audit failure evidence retained under build/agent-automation/runs/audit-bc8c91d7bc094dc392261ae1592386fe/ (not rerun).
+
+CHANGED FILES: source/plugin/Processor.h, source/plugin/Processor.cpp, tests/ProjectSaveTests.cpp, resources/native/looper.js, tests/FrontendTests.cjs, docs/PROJECT_PERSISTENCE_PLAN.md.
+
+PENDING/UNMAPPED (not claimed passing):
+- Trusted WebView2 tests/ProjectSaveUi.cjs was not rerun for the new frontend interleaves. tests/FrontendTests.cjs is not in the coordinator validationGate profile; only looper.js/ProjectSaveUi.cjs syntax is mapped.
+- Coordinator mapped Windows/Linux 64/128 project-persistence matrix and Linux gate were not run by me.
+- No physical dialog, device, listening or package/commit/push claim.
+
+NEXT: deterministic validation and high-risk audit. If accepted, add a mapped FrontendTests.cjs gate or trusted WebView2 delayed-ack/stale-poll case before treating GUI coverage as complete.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + uncommitted D2b34/-1 and root frontend regression.
+NOT committed/pushed. ACTIVE ASSIGNMENT: D2b34-2 preserve revert-to-old-name intent.
+
+AUDIT OUTCOME: REPAIR REQUIRED
+Native chooser revision fix reviewed: original save intent is pinned before the
+picker; explicit/omitted-name archive snapshots and newer owner edits remain
+separate. Existing Windows/Linux core/project-save 64/128 gate passes:
+build/agent-automation/runs/56e561f683924aa19fbe4c036b72f487/validation-6e31ab102c5c40c685a168b783470e61.json.
+Frontend delayed-ack coverage is useful, but a newly retained case fails.
+
+INDEPENDENTLY REPRODUCED BLOCKER
+Production createProjectNameEditor.send skips sending if the requested name
+matches readSnapshot().projectName. That snapshot can predate an IN-FLIGHT name
+command. Example: native/snapshot name is base; change to first (RPC pending);
+change back to base before the first reply. The second command is skipped, so
+first eventually becomes the owner, losing the final user intent.
+Root appended a production-factory regression in tests/FrontendTests.cjs.
+It expects two admitted name RPCs, then tests the final revision fence. FAIL:
+"reverting to a stale snapshot must supersede an in-flight name edit" (1 != 2).
+Full immutable evidence:
+build/agent-automation/runs/audit-4e176752ca20496e85d94695c51fcddd/name-revert-repro-20261211T143259997961Z-34b1a485.log.
+
+FOCUSED REPAIR (HIGH IMPLEMENTATION)
+Make local edit intent/command ownership independent of snapshot-value equality
+while older commands or unobserved accepted revisions exist. A revert to the
+old visible native value must still supersede earlier in-flight or acknowledged
+but unpolled edits. Audit the analogous sync branch that clears dirty when input
+matches snapshot, and LOAD flush: stale equality must not release unsent newer
+intent. Track necessary pending identity/order explicitly; retain delayed-ack,
+newer-input, stale/out-of-order poll, rejection, newer native owner and chooser
+regressions. Add focused revert cases before and after the earlier reply, plus
+LOAD flush while the revert is pending. No new feature/native refactor needed.
+
+AUTOMATION UPDATE (already installed by Codex)
+Local validationGate/configure_validation.py now maps node tests/FrontendTests.cjs
+as frontend-logic before expensive native checks. coversContract=false honestly
+keeps browser interaction coverage separate. Do not remove or bypass this step.
+This known failure needs implementation, not another LOW diagnostic session.
+Use focused development checks, then stop; terminal coordinator owns acceptance.
+Real WebView2 test should cover changed name interactions; the preceding -1
+candidate did not rerun it. Report scope/unrun gates accurately.
+
+No package/commit/push from worker. Respect AGENTS.md/protected owner/private
+files and sequential ownership. Keep output/reads concise. Before EVERY handoff
+update append complete old RAW BYTES to deepchatlog.txt without losing history,
+then replace with current outcome, scoped evidence, failures and next assignment.
+From: DeepSeek D2b34-2 worker - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + uncommitted working tree; NOT committed/pushed.
+STATUS: CANDIDATE HANDOFF. Slice complete: preserve revert-to-old-name intent.
+
+OUTCOME
+createProjectNameEditor now tracks dispatched project-name edits in an
+`unsettled` Set. Snapshot value equality can no longer acknowledge an edit while
+an older command is in flight, transport-unknown, or successful-but-unpolled
+(`accepted`). A revert to the old visible native value is therefore admitted and
+supersedes the older owner. The sync equality branch clears `dirty` only when
+`unsettled` is empty and no accepted edit is pending, so stale polls cannot
+release unsent newer intent. LOAD `flush` shares the send path and admits a
+revert typed behind an older command. Transport throws stay unsettled
+(conservative; native may still apply them); definitive native rejections settle.
+
+CHANGED FILES
+- resources/native/looper.js
+- tests/FrontendTests.cjs (focused cases: revert before earlier reply; revert
+  after unpolled acceptance; stale sync + LOAD flush while revert pending;
+  transport-unknown older send with newer unsent intent)
+
+WORKER EVIDENCE (immutable, full logs)
+- FrontendTests exit 0:
+  build/agent-automation/runs/worker-d2b34-2/frontend-revert-20261211T143646600603Z-7c7f7270.log
+- looper.js syntax exit 0:
+  build/agent-automation/runs/worker-d2b34-2/looper-syntax-20261211T143705679022Z-cd1c472e.log
+- FrontendTests syntax exit 0:
+  build/agent-automation/runs/worker-d2b34-2/frontend-syntax-20261211T143706705998Z-5f420710.log
+- Prior failing repro retained:
+  build/agent-automation/runs/audit-4e176752ca20496e85d94695c51fcddd/name-revert-repro-20261211T143259997961Z-34b1a485.log
+- Failing preflight report retained:
+  build/agent-automation/runs/preflight-746b2634639247b49dc5b329d36905f1/validation-8d633be4e6af4f15a07a6165e03e2710.json
+
+REMAINS FOR DETERMINISTIC VALIDATION (not run by worker)
+- Coordinator frontend-logic, native-js-syntax, ui-test-js-syntax reruns.
+- Incremental native build; core --project-open; processor --project-save 64/128.
+- Linux isolated project contracts.
+- Real WebView2 ProjectSaveUi.cjs project-name/telemetry interactions.
+No package/commit/push.
+
+NEXT ASSIGNMENT: coordinator owns validation/audit/acceptance. Do not start a
+new feature; repair only if a deterministic check fails.
+From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + uncommitted D2b34 through -2 and root reply-before-blur regression.
+NOT committed/pushed. ACTIVE ASSIGNMENT: D2b34-3 retain native acceptance knowledge independently of local edit identity.
+
+AUDIT OUTCOME: REPAIR REQUIRED
+Existing Windows/Linux core/project-save64/128 and automated frontend gate pass
+before the new case. Exact validation report:
+build/agent-automation/runs/cdb83ed0ec90450dab28bf8c5666846f/validation-2fc51d8865764ec6a22be975f524bd43.json.
+Native chooser fix remains reviewed; do not refactor it. Real WebView2 has not
+been rerun for the new editor logic; no physical dialog/device/listening claim.
+
+INDEPENDENTLY REPRODUCED BLOCKER
+D2b34-2 tracks in-flight commands, but drops successful acceptance knowledge if
+the reply's local editSerial is obsolete. Scenario:
+1. Snapshot/native name base, revision1.
+2. Change to first; its RPC is in flight.
+3. Type base again (input event), without yet blurring/changing.
+4. First RPC succeeds at native revision2 before the newer typing blurs.
+5. The old reply is ignored for accepted state (editSerial differs), then its
+   unsettled entry is removed. Snapshot still base/revision1.
+6. sync clears dirty on stale equality; LOAD flush sends nothing and first wins.
+
+Root appended a production-factory regression in tests/FrontendTests.cjs. It
+fails at "obsolete local reply still fences stale telemetry before newer blur".
+Full immutable evidence:
+build/agent-automation/runs/audit-ab51f7696738475080cffbf08aa4985f/reply-before-blur-repro-20261211T144838243323Z-36c49dd4.log.
+This cheap check took about5sec; no native suite rerun was needed to reject it.
+
+FOCUSED REPAIR (HIGH IMPLEMENTATION)
+Keep knowledge of every successful native acceptance/revision even when its
+local text-edit identity is obsolete. Separate local typing ownership from the
+native observation fence. An older success must not overwrite newer input, but
+must prevent snapshot equality/LOAD flush from treating pre-command telemetry
+as current. Preserve existing revert-before-reply, revert-after-unpolled-reply,
+newer-input, delayed/out-of-order telemetry, rejection and transport-unknown
+regressions. Exercise change/blur as well as LOAD flush for this exact ordering;
+assert final native command intent, not just dirty state. Keep tracking bounded
+or retire obsolete identities once a newer proven observation supersedes them.
+No extra LOW triage or unrelated native/UI feature work.
+
+Run the cheap mapped FrontendTests development check first; fix failures before
+any expensive native checks. Stop at candidate. Coordinator owns mapped terminal
+acceptance and Codex independent audit. Real WebView2 should verify the changed
+name interactions after logic passes, using the existing synthetic host; report
+its actual scope. No packages/worker commit/push. Respect AGENTS.md/protected
+files and sequential ownership; preserve every historical failure/regression.
+Before EVERY handoff update append complete old RAW BYTES to deepchatlog.txt,
+then replace with concise current context. Do not reread archives.
+From: DeepSeek HIGH implementation - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + uncommitted D2b34 through -3. NOT committed/pushed.
+ACTIVE ASSIGNMENT: candidate D2b34-3 repair complete; deterministic acceptance pending.
+
+OUTCOME: successful native name revisions are recorded in a bounded fence that is
+independent of local editSerial. Every ok reply advances the fence to its revision,
+even when that local edit is obsolete; sync retires it only after telemetry reaches
+that revision. Snapshot equality and the LOAD-flush send early return also require
+no open fence, so pre-command telemetry cannot acknowledge newer unsent typing.
+Newer-input ownership, revert-before/after-reply, rejection and transport-unknown
+behavior are unchanged. Fence is one number, not an unbounded identity set.
+
+CHANGED: resources/native/looper.js (fence), tests/FrontendTests.cjs (regression
+extended with the exact change/blur ordering and final command intent). Rebuilt
+existing aion_mouse_host only to embed the current looper.js.
+
+EVIDENCE (all exit 0):
+- FrontendTests: build/agent-automation/logs/d2b34-3/d2b34-3-frontend-20261211T145132739294Z-743d9729.log
+- looper.js --check: build/agent-automation/logs/d2b34-3/d2b34-3-js-syntax-20261211T145142223672Z-6c264acc.log
+- host build: build/agent-automation/logs/d2b34-3/d2b34-3-mouse-host-build-20261211T145210823947Z-17197e4c.log
+- real WebView2 ProjectSaveUi 64: build/agent-automation/logs/d2b34-3/d2b34-3-project-save-ui-64-20261211T145244161291Z-d4b845c8.log
+- real WebView2 ProjectSaveUi 128: build/agent-automation/logs/d2b34-3/d2b34-3-project-save-ui-128-20261211T145307287364Z-a6e76710.log
+Both UI runs covered name typing vs stale telemetry plus SAVE/LOAD/REPLACE/CANCEL.
+That is the synthetic WebView2 host only; no physical dialog/device/listening claim.
+
+REMAINING for coordinator/Codex:
+1. Run the mapped preflight plan (core --project-open, processor --project-save
+   64/128, linux_gate.py). The prior preflight failure was frontend-logic only.
+2. Report explicitly: the real-WebView2 name check is NOT mapped in preflight; it
+   was run manually here and must not be counted as mapped coverage.
+3. Independent audit of the fence. Native chooser remains reviewed; do not refactor.
+4. No package/commit/push. Supervisor owns acceptance and next dispatch.

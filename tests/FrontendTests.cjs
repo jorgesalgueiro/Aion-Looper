@@ -49,6 +49,200 @@ require('./TapTempoControllerTests.cjs');
   assert.deepEqual(calls,['start','settle'],outcome+' releases its GUI intent');
  }
  console.log('PASS: production Delay send releases repeat ownership on disabled audio, transport rejection, native rejection and receipt success/error');
+ // Project-name editing keeps local text through a newer input edit, delayed
+ // acknowledgments and stale polls. Ownership is released only when the polled
+ // native revision reaches the accepted revision; a newer native owner wins.
+ {
+  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+  const begin=source.indexOf('        // PROJECT_NAME_EDITOR_BEGIN');
+  const end=source.indexOf('        // PROJECT_NAME_EDITOR_END',begin);
+  assert(begin>=0&&end>begin,'Locate the production project-name editor');
+  const factory=source.slice(source.indexOf('\n',begin)+1,end);
+  const nameContext={};
+  vm.runInNewContext(factory+'\nglobalThis.createProjectNameEditor=createProjectNameEditor;',nameContext);
+  const listeners={};
+  const field={value:'',addEventListener(type,fn){(listeners[type]??=[]).push(fn);}};
+  const fire=type=>{for(const fn of listeners[type]||[])fn();};
+  const commit=()=>{let promise;for(const fn of listeners.change||[])promise=fn();return promise;};
+  let shown={projectName:'base',projectNameRevision:1},active=false;
+  const requests=[],resolvers=[],status={textContent:''};
+  const editor=nameContext.createProjectNameEditor(field,status,()=>shown,
+      request=>{requests.push(request);return new Promise(resolve=>resolvers.push(resolve));},
+      ()=>active);
+  const resolve=value=>resolvers.shift()(value);
+  field.value='first';fire('input');
+  const first=commit();
+  assert.equal(requests.length,1);assert.equal(requests[0].projectName,'first');
+  field.value='second';fire('input');
+  resolve({ok:true,projectName:'first',projectNameRevision:2});
+  await first;
+  assert(editor.isDirty(),'delayed ack cannot release newer typing');
+  editor.sync();
+  assert.equal(field.value,'second','stale poll cannot replace newer typing');
+  field.value='accepted';fire('input');
+  const accepted=commit();
+  resolve({ok:true,projectName:'accepted',projectNameRevision:3});
+  await accepted;
+  assert(editor.isDirty(),'accepted reply stays pending for matching telemetry');
+  editor.sync();
+  assert.equal(field.value,'accepted','stale poll cannot replace an accepted local name');
+  shown={projectName:'accepted',projectNameRevision:3};
+  editor.sync();
+  assert(!editor.isDirty(),'matching native revision releases local ownership');
+  shown={projectName:'stale old',projectNameRevision:2};
+  editor.sync();
+  assert.equal(field.value,'accepted','out-of-order older poll cannot replace current text');
+  shown={projectName:'accepted',projectNameRevision:3};
+  field.value='mine';fire('input');
+  const mine=commit();
+  resolve({ok:true,projectName:'mine',projectNameRevision:4});
+  await mine;
+  shown={projectName:'other',projectNameRevision:5};
+  editor.sync();
+  assert(!editor.isDirty(),'newer native owner supersedes a pending local ack');
+  assert.equal(field.value,'other','superseded local text follows the newer native name');
+  field.value='flush me';fire('input');
+  const flushing=editor.flush();
+  resolve({ok:true,projectName:'flush me',projectNameRevision:6});
+  await flushing;
+  assert(editor.isDirty(),'LOAD flush stays pending until telemetry');
+  editor.sync();
+  assert.equal(field.value,'flush me','stale poll after LOAD flush keeps the flushed text');
+  shown={projectName:'flush me',projectNameRevision:6};
+  editor.sync();
+  assert(!editor.isDirty(),'LOAD flush clears only after matching telemetry');
+  const requestCount=requests.length;
+  await editor.flush();
+  assert.equal(requests.length,requestCount,'clean LOAD flush sends nothing');
+  field.value='will fail';fire('input');
+  const failing=commit();
+  field.value='newer than failure';fire('input');
+  resolve({ok:false,error:'rejected'});
+  await failing;
+  assert(editor.isDirty(),'failed older edit cannot release newer typing');
+  assert.equal(status.textContent,'');
+  editor.sync();
+  assert.equal(field.value,'newer than failure');
+  const failingCurrent=commit();
+  resolve({ok:false,error:'rejected'});
+  await failingCurrent;
+  assert(!editor.isDirty(),'rejected current edit releases local ownership');
+  assert.equal(field.value,'flush me','rejected edit restores the native owner');
+  assert.equal(status.textContent,'rejected');
+  // Audit: reverting to the last snapshot is still a new intent when an older
+  // name command is in flight. Snapshot equality cannot acknowledge that edit.
+  {
+   const handlers={},pending=[],calls=[];
+   const reverted={value:'base',addEventListener(type,fn){handlers[type]=fn;}};
+   const reverting=nameContext.createProjectNameEditor(reverted,{textContent:''},
+       ()=>({projectName:'base',projectNameRevision:1}),
+       request=>{calls.push(request);return new Promise(resolve=>pending.push(resolve));},()=>false);
+   reverted.value='first';handlers.input();
+   const older=handlers.change();
+   reverted.value='base';handlers.input();
+   const newer=handlers.change();
+   assert.equal(calls.length,2,'reverting to a stale snapshot must supersede an in-flight name edit');
+   pending[0]({ok:true,projectName:'first',projectNameRevision:2});
+   pending[1]({ok:true,projectName:'base',projectNameRevision:3});
+   await Promise.all([older,newer]);
+   assert(reverting.isDirty(),'reverted name waits for its own telemetry');
+  }
+  // A revert after the earlier reply was accepted but before telemetry observed
+  // it is still newer intent; the still-old snapshot cannot acknowledge it.
+  {
+   const handlers={},pending=[],calls=[];let shown={projectName:'base',projectNameRevision:1};
+   const field={value:'',addEventListener(type,fn){handlers[type]=fn;}};
+   const editor=nameContext.createProjectNameEditor(field,{textContent:''},()=>shown,
+       request=>{calls.push(request);return new Promise(resolve=>pending.push(resolve));},()=>false);
+   field.value='first';handlers.input();const first=handlers.change();
+   pending.shift()({ok:true,projectName:'first',projectNameRevision:2});await first;
+   editor.sync();
+   assert(editor.isDirty(),'accepted edit stays pending until its telemetry is observed');
+   field.value='base';handlers.input();const revert=handlers.change();
+   assert.equal(calls.length,2,'revert after an unpolled acceptance still supersedes it');
+   pending.shift()({ok:true,projectName:'base',projectNameRevision:3});await revert;
+   editor.sync();
+   assert(editor.isDirty(),'stale snapshot equality cannot confirm the reverted edit');
+   shown={projectName:'base',projectNameRevision:3};editor.sync();
+   assert(!editor.isDirty(),'reverted edit releases at its own observed revision');
+  }
+  // LOAD flush must admit a revert typed while an older name command is in
+  // flight, even though the snapshot still equals the reverted text.
+  {
+   const handlers={},pending=[],calls=[];
+   const field={value:'',addEventListener(type,fn){handlers[type]=fn;}};
+   const editor=nameContext.createProjectNameEditor(field,{textContent:''},
+       ()=>({projectName:'base',projectNameRevision:1}),
+       request=>{calls.push(request);return new Promise(resolve=>pending.push(resolve));},()=>false);
+   field.value='first';handlers.input();const first=handlers.change();
+   field.value='base';handlers.input();
+   editor.sync();
+   assert(editor.isDirty(),'in-flight edit blocks stale snapshot equality');
+   const flushing=editor.flush();
+   assert.equal(calls.length,2,'LOAD flush dispatches the pending revert');
+   assert.equal(calls[1].projectName,'base');
+   pending[0]({ok:true,projectName:'first',projectNameRevision:2});
+   pending[1]({ok:true,projectName:'base',projectNameRevision:3});
+   await Promise.all([first,flushing]);
+   assert(editor.isDirty(),'flushed revert waits for matching telemetry');
+   editor.sync();
+   assert(editor.isDirty(),'stale poll cannot release the flushed revert');
+  }
+  // An older reply can arrive after newer typing but before that typing blurs.
+  // Its applied revision still invalidates the stale snapshot, even though its
+  // local edit identity is obsolete.
+  {
+   const handlers={},pending=[],calls=[];
+   const field={value:'base',addEventListener(type,fn){handlers[type]=fn;}};
+   const editor=nameContext.createProjectNameEditor(field,{textContent:''},
+       ()=>({projectName:'base',projectNameRevision:1}),
+       request=>{calls.push(request);return new Promise(resolve=>pending.push(resolve));},()=>false);
+   field.value='first';handlers.input();const older=handlers.change();
+   field.value='base';handlers.input();
+   pending[0]({ok:true,projectName:'first',projectNameRevision:2});await older;
+   editor.sync();
+   assert(editor.isDirty(),'obsolete local reply still fences stale telemetry before newer blur');
+   const flush=editor.flush();
+   assert.equal(calls.length,2,'LOAD flush preserves newer typing after an obsolete reply');
+   pending[1]({ok:true,projectName:'base',projectNameRevision:3});await flush;
+  }
+  // The same obsolete-reply ordering must dispatch the newer typing through
+  // change/blur as a real native command, not merely stay dirty.
+  {
+   const handlers={},pending=[],calls=[];
+   const field={value:'base',addEventListener(type,fn){handlers[type]=fn;}};
+   const editor=nameContext.createProjectNameEditor(field,{textContent:''},
+       ()=>({projectName:'base',projectNameRevision:1}),
+       request=>{calls.push(request);return new Promise(resolve=>pending.push(resolve));},()=>false);
+   field.value='first';handlers.input();const older=handlers.change();
+   field.value='base';handlers.input();
+   pending[0]({ok:true,projectName:'first',projectNameRevision:2});await older;
+   editor.sync();
+   assert(editor.isDirty(),'obsolete local reply fences stale telemetry before blur');
+   const newer=handlers.change();
+   assert.equal(calls.length,2,'blur after an obsolete reply sends the newer name intent');
+   assert.equal(calls[1].projectName,'base');
+   pending[1]({ok:true,projectName:'base',projectNameRevision:3});await newer;
+  }
+  // A transport-unknown command may still have reached the native owner. While
+  // that is true, snapshot equality cannot release newer unsent typing either.
+  {
+   const handlers={},pending=[],calls=[];
+   const field={value:'',addEventListener(type,fn){handlers[type]=fn;}};
+   const editor=nameContext.createProjectNameEditor(field,{textContent:''},
+       ()=>({projectName:'base',projectNameRevision:1}),
+       request=>{calls.push(request);return new Promise((resolve,reject)=>pending.push({resolve,reject}));},()=>false);
+   field.value='first';handlers.input();const older=handlers.change();
+   field.value='base';handlers.input();
+   pending[0].reject(Error('transport'));await older;
+   editor.sync();
+   assert(editor.isDirty(),'transport-unknown command blocks snapshot equality');
+   const revert=handlers.change();
+   assert.equal(calls.length,2,'undelivered older intent cannot suppress the revert');
+   pending[1].resolve({ok:true,projectName:'base',projectNameRevision:3});await revert;
+  }
+  console.log('PASS: project-name edit identity survives delayed acknowledgments, stale polls, newer native owners, LOAD flush and rejection');
+ }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 // Run the actual production acknowledgment block. A CLI/other controller can
 // advance the global request ID before this editor observes its own outcome.

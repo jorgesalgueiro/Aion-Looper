@@ -514,6 +514,32 @@ The preceding real WebView2 pointer SAVE/LOAD/REPLACE/CANCEL evidence remains
 scoped to the unchanged UI routing at 64; physical dialogs, listening and devices
 remain untested. S3b is accepted for the documented stopped-session scope.
 
+**D2b34 project-name metadata (11 December 2026, accepted through repair -3).** The processor now
+owns one message-thread `projectName` plus a monotonic revision, published in
+snapshot/project status. `project name` validates bounded UTF-8 and is a durable
+edit (replacement preparation/commit fences and priority clears apply). A save
+with `projectName` uses that explicit value and adopts it on success only if no
+newer name edit occurred; omitting it saves the current owner. CLI `project save
+--name` is now optional (omitted keeps the owner) and `project name --name=`
+accepts an explicit empty value. An accepted open adopts the manifest name only
+while its admission revision is current; cancelled, rejected and failed opens
+preserve the previous name. A chooser save pins the owner revision it admitted,
+so selecting its destination after a newer accepted name edit cannot move that
+fence or overwrite the newer name; both explicit and omitted requests keep the
+admitted name in the archive. The native GUI input follows accepted state, keeps
+active typing against stale polls, advances its local edit identity on input and
+releases the field only after a matching native revision arrives, including the
+LOAD flush. Successful native revisions fence stale telemetry independently of
+local edit identity, including replies arriving after newer input but before blur.
+Independent review and the terminal frontend plus Windows/Linux core/open and
+processor project-save 64/128 checks pass. Exact report:
+`build/agent-automation/runs/b97bee99997b42be856bf491943b5e07/validation-d9e92f1d38f744308903e0f91990c0b6.json`.
+`FrontendTests.cjs` is now mapped before native checks. Trusted WebView2
+SAVE/LOAD/REPLACE/CANCEL/name checks at 64/128 also pass for the final -3 tree;
+logs are under `build/agent-automation/logs/d2b34-3/`. Those UI runs are manual
+evidence, separate from the mapped gate. No physical dialog, listening or device
+claim; no manifest/state format change or DSP/audio work.
+
 **D2b33 late-edit fence repair (10 December 2026, superseded by D2b33-4).** The
 audit of D2b33-3 verifies retained retry under backpressure, but finds a
 remaining handoff-to-execution gap: the pending guard disappears when DEL enters

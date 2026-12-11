@@ -1,48 +1,53 @@
 From: Codex audit - 11 December 2026 UTC
-Source checkpoint: main 552c0b6 + accepted uncommitted D2b33/S3b through D2b33-6; supervisor commits/pushes before dispatch. Use actual git HEAD at start.
-ACTIVE ASSIGNMENT: D2b34 project-name metadata round-trip (S3 polish).
+Source checkpoint: main 46146b1 + accepted D2b34 through repair -3; supervisor commits/pushes before dispatch. Read actual git HEAD at start.
+ACTIVE ASSIGNMENT: D2b35 explicit reopen-last-project (one S3 convenience slice).
 
 VERIFIED OUTCOME
-S3b stopped-session GUI replacement confirmation and CLI --replace are accepted.
-Independent audit confirms operation-scoped read-only classification protects
-preparation, commit and pending-clear. Exact audio clear receipts preserve FIFO
-ownership through execution/name reconciliation. All earlier failures retained.
-Terminal Windows/Linux core project-open and processor project-save 64/128 pass:
-build/agent-automation/runs/834a5fbe89b34523982856e1a468f055/validation-4fd34aa3dadd4fefa17309d20d1c0706.json.
-Unchanged UI routing's real WebView2 SAVE/LOAD/REPLACE/CANCEL64 passed:
-build/agent-automation/runs/audit-0d93171d74ab4fd3bebffd6f7784594d/project-ui64-20261211T130923525439Z-7f31f777.log.
-Injected destinations do not validate physical dialogs/devices/listening.
+D2b34 project-name metadata round-trip is accepted. Native chooser intent is
+pinned at original admission. Successful name revisions fence stale telemetry
+independently of local edit identity; prior lost-edit regressions retained.
+Independent code review and terminal frontend plus Windows/Linux core/open and
+processor project-save64/128 pass:
+build/agent-automation/runs/b97bee99997b42be856bf491943b5e07/validation-d9e92f1d38f744308903e0f91990c0b6.json.
+Final -3 WebView2 SAVE/LOAD/REPLACE/CANCEL/name64/128 logs independently inspected:
+build/agent-automation/logs/d2b34-3/d2b34-3-project-save-ui-64-20261211T145244161291Z-d4b845c8.log
+and d2b34-3-project-save-ui-128-20261211T145307287364Z-a6e76710.log.
+UI runs are manual evidence, not mapped gate coverage. No physical dialog,
+listening/device/package claim. FrontendTests now runs automatically before
+native checks. Do not remove it or repeat unchanged suites without a reason.
 
 NEXT FOCUSED TASK (HIGH IMPLEMENTATION)
-Make project names round-trip coherently across native LOAD, SAVE, GUI and CLI.
-The current GUI input is used for save manifests but loading does not restore
-manifest projectName into a shared native metadata owner. Inspect current source
-first; implement the smallest complete metadata slice, not autosave/recent files.
+Add explicit REOPEN LAST so a user can reopen their last successfully saved or
+opened .aionp without browsing again. Remember ONE path across Standalone
+restarts; no autosave, automatic startup loading or broad recent-files system.
 
-An accepted open must adopt the manifest name with the corresponding session;
-cancelled/rejected/failed opens preserve the current name. Expose native owned
-metadata and a shared validated update command, wired to the existing ASCII
-projectName input and CLI. Preserve existing explicit CLI --name save overrides
-and file compatibility; define omitted-name versus explicit empty-name behavior.
-Saving must use the intended latest name, including freshly typed GUI text,
-without stale telemetry overwriting active typing. Name changes are durable
-edits: preserve replacement preparation/commit fencing and priority-clear rules.
-Use revision/identity guards so a stale open/save completion never restores an
-older name over a newer accepted edit. Keep metadata off audio; no DSP changes.
-Keep existing manifest/UTF-8 bounds and saved IDs; no incompatible format bump.
+Use a shared native metadata owner and GUI/CLI commands. Record only successful
+save/open paths, never picker selections, cancelled/failed work, inspect-only
+requests or stale completions. Preserve a newer successful choice if earlier
+asynchronous work finishes later; define ordering by admitted intent identity.
+Store small bounded validated metadata atomically off audio in a suitable native
+user-settings location. Corrupt/missing/unwritable metadata must fail safely and
+must not invalidate a successfully saved archive or current session. Tests must
+inject an isolated settings location from construction so they never read/write
+the owner's real preferences. Preserve archive/state formats and IDs.
 
-Focused acceptance: Unicode/empty names, explicit/omitted CLI name, successful
-load/save round-trip, cancelled/failed replacement preservation, typing versus
-stale telemetry, and accepted edit versus in-flight open. Reuse existing native
-project contracts and a narrow real WebView test for changed input behavior;
-no unrelated matrix, packages or physical-device claims. Extend the local
-terminal validation map for newly affected contracts where needed, reporting
-unmapped coverage honestly. Do not edit protected CMake/owner/private files.
+Add a minimal ASCII-style REOPEN LAST control, unavailable when no path is known,
+and a CLI equivalent. Reuse normal project admission/transaction/cancellation:
+empty sessions open normally; nonempty stopped GUI sessions require the existing
+explicit filename confirmation; CLI replacement stays opt-in. Never bypass
+same-rate, busy/play/record/finalization, ownership or priority-clear guards.
+Missing/changed/moved files give a clear failure while preserving live audio,
+settings and project name. No file I/O, allocation or locks added on audio.
 
-Run only useful development reproducers/direct checks, then stop at candidate.
-Coordinator owns mapped acceptance outside model supervision; Codex audits before
-commit/push. No extra LOW triage for known diagnosis, repetitive polling, broad
-history reads or archive rereads. Before EVERY handoff update append complete old
-RAW BYTES to deepchatlog.txt without losing history, then replace with concise
-outcome, scoped evidence, remaining failures and next assignment. Worker does
-not commit/push. Respect AGENTS.md and sequential ownership.
+Focused acceptance: successful save/open remembers path; cancel/failure does not;
+restart reads it; malformed metadata and write failure recover safely; stale
+completion cannot replace a newer accepted history choice; GUI and CLI reopen
+share guards/confirmation. Reuse native project tests and one narrow actual
+WebView interaction. Map any new cheap contract checks; keep real UI evidence
+separate. No protected CMake/owner/private edits or new wrapper/package work.
+
+Use HIGH for implementation only; useful development reproducers first, then
+stop at candidate. Coordinator owns acceptance, Codex audits/commits/pushes.
+Keep reads/output concise; no history/archive rereads or repetitive test polling.
+Before EVERY handoff update append complete old RAW BYTES to deepchatlog.txt,
+then replace with concise outcome, verification, failures and next assignment.

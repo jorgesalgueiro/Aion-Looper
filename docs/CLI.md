@@ -359,8 +359,12 @@ python tools/aion.py request '{"operation":"midiConfig","action":"enable","enabl
 
 `project save --path ABSOLUTE_PATH.aionp [--name NAME] [--overwrite]` writes a
 versioned native archive containing loop audio, names, controls and native state.
-It waits for the matching save outcome; a timeout reports an unconfirmed outcome,
-so inspect `project status` before retrying. `project cancel` cancels an active
+Omitting `--name` saves the current shared native project name; an explicit
+`--name ""` stores an empty name. A successful explicit name becomes the native
+owner unless a newer accepted name edit wins. `project name --name NAME` (or an
+explicit empty string) sets that shared metadata without saving, and an accepted
+project open adopts the archive name. It waits for the matching save outcome; a
+timeout reports an unconfirmed outcome, so inspect `project status` before retrying. `project cancel` cancels an active
 chooser, save or inspect before publication; cancellation after atomic save
 publication leaves the completed save intact. Existing destinations require
 `--overwrite`; without it, a competing file created during writing is also

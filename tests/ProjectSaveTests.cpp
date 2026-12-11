@@ -229,6 +229,21 @@ int projectSaveProcessorTests(int block){
         return send(object({{"operation","project"},{"action","save"},{"path",target.getFullPathName()},
             {"overwrite",overwrite},{"projectName",name},{"generation",state["generation"]}}));
     };
+    auto saveWithoutName=[&](const juce::File& target,bool overwrite){
+        auto state=snapshot();
+        return send(object({{"operation","project"},{"action","save"},{"path",target.getFullPathName()},
+            {"overwrite",overwrite},{"generation",state["generation"]}}));
+    };
+    auto setProjectName=[&](const juce::String& name){
+        return send(object({{"operation","project"},{"action","name"},{"projectName",name}}));
+    };
+    auto manifestProjectName=[&](const juce::File& file){
+        juce::ZipFile archive(file);
+        const auto bytes=readArchiveEntry(archive,"manifest.json");
+        return juce::JSON::parse(juce::String::fromUTF8(
+            reinterpret_cast<const char*>(bytes.data()),static_cast<int>(bytes.size())))
+            .getProperty("projectName",{}).toString();
+    };
     loadCheck(pump()["audioReady"],"project test audio prepared");
     const juce::File monoFile=root.getChildFile("mono.wav");
     const juce::File stereoFile=root.getChildFile("stereo.wav");
@@ -291,6 +306,8 @@ int projectSaveProcessorTests(int block){
     loadCheck(static_cast<int>(manifest["formatVersion"])==1,"manifest version");
     loadCheck(static_cast<int>(manifest["sampleRate"])==48000,"manifest sample rate");
     loadCheck(manifest["projectName"].toString()==projectName,"manifest Unicode project name");
+    loadCheck(state["projectName"].toString()==projectName,"explicit save adopts the native project name");
+    loadCheck(static_cast<juce::int64>(state["projectNameRevision"])>0,"project name revision advances");
     loadCheck(manifest["tracks"].size()==static_cast<int>(aion::LoopBank::trackCount),"manifest exactly 20 tracks");
     for(int id=0;id<static_cast<int>(aion::LoopBank::trackCount);++id)
         loadCheck(static_cast<int>(manifest["tracks"][id]["id"])==id,"manifest ordered track IDs");
@@ -303,6 +320,33 @@ int projectSaveProcessorTests(int block){
     loadCheck(manifest["tracks"][0].getDynamicObject()->hasProperty("audio")
         &&manifest["tracks"][1].getDynamicObject()->hasProperty("audio"),"manifest audio entries");
     loadCheck(!manifest["tracks"][2].getDynamicObject()->hasProperty("audio"),"empty track has no audio entry");
+    // Omitted-name versus explicit-empty-name semantics share the same owner.
+    const auto omittedTarget=root.getChildFile("omitted-name.aionp");
+    auto omittedReply=saveWithoutName(omittedTarget,false);
+    loadCheck(omittedReply["ok"]&&omittedReply["queued"],"omitted-name save admitted");
+    state=waitSave(omittedReply,"omitted-name save completes");
+    loadCheck(manifestProjectName(omittedTarget)==projectName,"omitted name saves the native owner");
+    loadCheck(state["projectName"].toString()==projectName,"omitted save keeps the native name");
+    const auto emptyTarget=root.getChildFile("empty-name.aionp");
+    auto emptyReply=saveTo(emptyTarget,false,juce::String{});
+    loadCheck(emptyReply["ok"]&&emptyReply["queued"],"explicit empty-name save admitted");
+    state=waitSave(emptyReply,"explicit empty-name save completes");
+    loadCheck(manifestProjectName(emptyTarget).isEmpty(),"explicit empty name is stored");
+    loadCheck(state["projectName"].toString().isEmpty(),"explicit empty name clears the native owner");
+    const auto emptyRevision=static_cast<juce::int64>(state["projectNameRevision"]);
+    auto named=setProjectName(projectName);
+    loadCheck(named["ok"]&&named["projectName"].toString()==projectName,
+        "shared name update accepts Unicode");
+    state=pump();
+    loadCheck(state["projectName"].toString()==projectName
+        &&static_cast<juce::int64>(state["projectNameRevision"])>emptyRevision,
+        "shared name update is published with a newer revision");
+    auto tooLong=send(object({{"operation","project"},{"action","name"},
+        {"projectName",juce::String::repeatedString("x",4097)}}));
+    loadCheck(!tooLong["ok"]&&tooLong["error"].toString().containsIgnoreCase("bytes"),
+        "oversized project name is rejected");
+    auto wrongType=send(object({{"operation","project"},{"action","name"},{"projectName",7}}));
+    loadCheck(!wrongType["ok"],"non-string project name is rejected");
     const auto stateBytes=readArchiveEntry(archive,"state.bin");
     loadCheck(stateBytes.size()>0&&stateBytes.size()<=1024u*1024u,"state block bounded");
     loadCheck(p->getXmlFromBinary(stateBytes.data(),static_cast<int>(stateBytes.size()))!=nullptr,"state block parses as native XML");
@@ -339,8 +383,14 @@ int projectSaveProcessorTests(int block){
         aion::LocalCommandServer openServer([&](const juce::var& value){return openP->request({value});},openRoot);
         loadCheck(openServer.ready(),"project open CLI server");
         juce::ChildProcess saveChild,inspectChild,missingChild,openChild,refusedChild,replaceChild;
+        juce::ChildProcess omittedSaveChild,nameChild,unicodeSaveChild,emptyNameChild,emptySaveChild;
         struct CliOutcome {int exitCode=0;juce::String output;bool timedOut=false;};
         CliOutcome saveResult,inspectResult,missingResult,openResult,refusedResult,replaceResult;
+        CliOutcome omittedSaveResult,nameResult,unicodeSaveResult,emptyNameResult,emptySaveResult;
+        const auto cliUnicode=juce::String::fromUTF8("CLI \xC3\x91" "and\xC3\xBA \xF0\x9F\x8E\xB5");
+        const auto omittedCliTarget=root.getChildFile("cli-omitted-name.aionp");
+        const auto unicodeCliTarget=root.getChildFile("cli-unicode-name.aionp");
+        const auto emptyCliTarget=root.getChildFile("cli-empty-name.aionp");
         const auto startCli=[&](juce::ChildProcess& process,const juce::StringArray& arguments){
             return process.start(arguments,juce::ChildProcess::wantStdOut|juce::ChildProcess::wantStdErr);
         };
@@ -348,9 +398,11 @@ int projectSaveProcessorTests(int block){
             "--root",cliRoot.getFullPathName(),"--instance",server.id(),
             "project","save","--path",cliTarget.getFullPathName(),"--name","CLI Project"}),
             "external project save CLI starts");
-        const auto deadline=juce::Time::getMillisecondCounterHiRes()+60000;
+        const auto deadline=juce::Time::getMillisecondCounterHiRes()+120000;
         bool saveSeen=false,inspectSeen=false,missingSeen=false,openSeen=false;
         bool refusedSeen=false,replaceSeen=false;
+        bool omittedSaveSeen=false,nameSeen=false,unicodeSaveSeen=false;
+        bool emptyNameSeen=false,emptySaveSeen=false;
         int stage=0;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{
@@ -432,7 +484,7 @@ int projectSaveProcessorTests(int block){
                         "external project replace CLI starts");
                     stage=5;
                 }
-            }else{
+            }else if(stage==5){
                 const bool running=replaceChild.isRunning();
                 if(running)replaceSeen=true;
                 if((replaceSeen&&!running)||expired){
@@ -440,6 +492,76 @@ int projectSaveProcessorTests(int block){
                     if(running)replaceChild.kill();
                     replaceResult.output=replaceChild.readAllProcessOutput();
                     replaceResult.exitCode=static_cast<int>(replaceChild.getExitCode());
+                    if(replaceResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(omittedSaveChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",cliRoot.getFullPathName(),"--instance",server.id(),
+                        "project","save","--path",omittedCliTarget.getFullPathName()}),
+                        "external project omitted-name save CLI starts");
+                    stage=6;
+                }
+            }else if(stage==6){
+                const bool running=omittedSaveChild.isRunning();
+                if(omittedSaveSeen=(omittedSaveSeen||running);(omittedSaveSeen&&!running)||expired){
+                    omittedSaveResult.timedOut=running;
+                    if(running)omittedSaveChild.kill();
+                    omittedSaveResult.output=omittedSaveChild.readAllProcessOutput();
+                    omittedSaveResult.exitCode=static_cast<int>(omittedSaveChild.getExitCode());
+                    if(omittedSaveResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(nameChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",cliRoot.getFullPathName(),"--instance",server.id(),
+                        "project","name","--name",cliUnicode}),
+                        "external project name CLI starts");
+                    stage=7;
+                }
+            }else if(stage==7){
+                const bool running=nameChild.isRunning();
+                if(nameSeen=(nameSeen||running);(nameSeen&&!running)||expired){
+                    nameResult.timedOut=running;
+                    if(running)nameChild.kill();
+                    nameResult.output=nameChild.readAllProcessOutput();
+                    nameResult.exitCode=static_cast<int>(nameChild.getExitCode());
+                    if(nameResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(unicodeSaveChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",cliRoot.getFullPathName(),"--instance",server.id(),
+                        "project","save","--path",unicodeCliTarget.getFullPathName()}),
+                        "external project Unicode-name save CLI starts");
+                    stage=8;
+                }
+            }else if(stage==8){
+                const bool running=unicodeSaveChild.isRunning();
+                if(unicodeSaveSeen=(unicodeSaveSeen||running);(unicodeSaveSeen&&!running)||expired){
+                    unicodeSaveResult.timedOut=running;
+                    if(running)unicodeSaveChild.kill();
+                    unicodeSaveResult.output=unicodeSaveChild.readAllProcessOutput();
+                    unicodeSaveResult.exitCode=static_cast<int>(unicodeSaveChild.getExitCode());
+                    if(unicodeSaveResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(emptyNameChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",cliRoot.getFullPathName(),"--instance",server.id(),
+                        "project","name","--name="}),
+                        "external project empty-name CLI starts");
+                    stage=9;
+                }
+            }else if(stage==9){
+                const bool running=emptyNameChild.isRunning();
+                if(emptyNameSeen=(emptyNameSeen||running);(emptyNameSeen&&!running)||expired){
+                    emptyNameResult.timedOut=running;
+                    if(running)emptyNameChild.kill();
+                    emptyNameResult.output=emptyNameChild.readAllProcessOutput();
+                    emptyNameResult.exitCode=static_cast<int>(emptyNameChild.getExitCode());
+                    if(emptyNameResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(emptySaveChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",cliRoot.getFullPathName(),"--instance",server.id(),
+                        "project","save","--path",emptyCliTarget.getFullPathName()}),
+                        "external project empty-name save CLI starts");
+                    stage=10;
+                }
+            }else{
+                const bool running=emptySaveChild.isRunning();
+                if(emptySaveSeen=(emptySaveSeen||running);(emptySaveSeen&&!running)||expired){
+                    emptySaveResult.timedOut=running;
+                    if(running)emptySaveChild.kill();
+                    emptySaveResult.output=emptySaveChild.readAllProcessOutput();
+                    emptySaveResult.exitCode=static_cast<int>(emptySaveChild.getExitCode());
                     juce::MessageManager::getInstance()->stopDispatchLoop();
                 }
             }
@@ -469,6 +591,8 @@ int projectSaveProcessorTests(int block){
         const auto openJson=juce::JSON::parse(openResult.output);
         loadCheck(static_cast<bool>(openJson["applied"]),"external CLI open reports applied");
         const auto openedState=openP->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        loadCheck(openedState["projectName"].toString()==manifestProjectName(target),
+            "external CLI open adopts the manifest project name");
         loadCheck(openedState["tracks"][0]["name"].toString()==monoName,"external CLI open restores names");
         loadCheck(static_cast<int>(openedState["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
             "external CLI open restores stereo PCM");
@@ -484,11 +608,36 @@ int projectSaveProcessorTests(int block){
         const auto replaceJson=juce::JSON::parse(replaceResult.output);
         loadCheck(static_cast<bool>(replaceJson["applied"]),"external CLI --replace reports applied");
         const auto replacedState=openP->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+        loadCheck(replacedState["projectName"].toString()==manifestProjectName(target),
+            "external CLI --replace adopts the manifest project name");
         loadCheck(replacedState["tracks"][0]["name"].toString()==monoName,
             "external CLI --replace restores names");
         loadCheck(static_cast<int>(replacedState["tracks"][1]["length"])
             ==static_cast<int>(stereoSamples.size()/2),
             "external CLI --replace restores stereo PCM");
+
+        // Name semantics through the real CLI: an omitted --name saves the native
+        // owner, an explicit empty name is distinct, and `project name` is the
+        // shared validated update command.
+        const auto checkCliOutcome=[&](const CliOutcome& outcome,const char* why){
+            if(outcome.exitCode!=0)std::cerr<<outcome.output.toRawUTF8()<<'\n';
+            loadCheck(!outcome.timedOut&&outcome.exitCode==0,why);
+        };
+        checkCliOutcome(omittedSaveResult,"CLI omitted-name save acceptance");
+        loadCheck(manifestProjectName(omittedCliTarget)==juce::String("CLI Project"),
+            "CLI omitted --name saves the native owner");
+        checkCliOutcome(nameResult,"CLI project name acceptance");
+        loadCheck(juce::JSON::parse(nameResult.output).getProperty("projectName",{}).toString()==cliUnicode,
+            "CLI project name returns the accepted Unicode value");
+        checkCliOutcome(unicodeSaveResult,"CLI omitted-name save after a Unicode name");
+        loadCheck(manifestProjectName(unicodeCliTarget)==cliUnicode,
+            "CLI omitted --name stores the Unicode native owner");
+        checkCliOutcome(emptyNameResult,"CLI explicit empty name acceptance");
+        loadCheck(juce::JSON::parse(emptyNameResult.output).getProperty("projectName",{}).toString().isEmpty(),
+            "CLI explicit empty name clears the native owner");
+        checkCliOutcome(emptySaveResult,"CLI omitted-name save after an empty name");
+        loadCheck(manifestProjectName(emptyCliTarget).isEmpty(),
+            "CLI omitted --name stores the explicit empty owner");
     }
 
     // D2b29 S2a read-only inspect: validate the accepted S1 archive, prove the
@@ -1139,6 +1288,44 @@ int projectSaveProcessorTests(int block){
     (*lateCallback)(lateTarget);
     state=pump();
     loadCheck(!lateTarget.existsAsFile(),"late chooser completion creates no file");
+    // Audit: a chooser pins the save intent before later accepted name edits.
+    // Selecting its destination must not move that admission fence forward.
+    const auto chooserRaceTarget=root.getChildFile("chooser-name-race.aionp");
+    *lateCallback={};
+    auto chooserRace=send(object({{"operation","project"},{"action","save"},
+        {"projectName","older chooser name"}}));
+    loadCheck(chooserRace["ok"]&&*lateCallback,"name-race chooser opened");
+    loadCheck(setProjectName("newer edit while chooser open")["ok"],
+        "new project name accepted while chooser is open");
+    (*lateCallback)(chooserRaceTarget);
+    state=waitFor([](const juce::var& value){
+        return !static_cast<bool>(value["projectSaveBusy"])
+            &&value["projectSaveState"].toString()=="saved";
+    },"name-race chooser save terminal");
+    loadCheck(state["projectName"].toString()=="newer edit while chooser open",
+        "older chooser save completion preserves a newer accepted project-name edit");
+    loadCheck(manifestProjectName(chooserRaceTarget)==juce::String("older chooser name"),
+        "older chooser archive keeps its admitted explicit name");
+    // The same admission fence applies when the request omitted a name: the save
+    // keeps the owner value admitted with the chooser, while the newer accepted
+    // edit remains the current owner.
+    const auto chooserOmittedTarget=root.getChildFile("chooser-name-omitted.aionp");
+    loadCheck(setProjectName("omitted chooser admitted")["ok"],
+        "omitted-name chooser fixture name accepted");
+    *lateCallback={};
+    auto omittedChooser=send(object({{"operation","project"},{"action","save"}}));
+    loadCheck(omittedChooser["ok"]&&*lateCallback,"omitted-name chooser opened");
+    loadCheck(setProjectName("newer omitted edit")["ok"],
+        "new project name accepted while omitted-name chooser is open");
+    (*lateCallback)(chooserOmittedTarget);
+    state=waitFor([](const juce::var& value){
+        return !static_cast<bool>(value["projectSaveBusy"])
+            &&value["projectSaveState"].toString()=="saved";
+    },"omitted-name chooser save terminal");
+    loadCheck(state["projectName"].toString()=="newer omitted edit",
+        "omitted chooser completion preserves a newer accepted project-name edit");
+    loadCheck(manifestProjectName(chooserOmittedTarget)==juce::String("omitted chooser admitted"),
+        "omitted chooser archive keeps the admitted owner name");
     p->setProjectSaveDestinationForTest([chooserTarget](const juce::String&,bool,std::function<void(juce::File)> choose){
         choose(chooserTarget);
     });
@@ -1167,6 +1354,25 @@ int projectSaveProcessorTests(int block){
     },"race save terminal");
     loadCheck(state["projectSaveState"].toString()=="failed","rename after capture rejects the save");
     loadCheck(!raced.existsAsFile(),"rejected hybrid creates no archive");
+
+    // A newer accepted name edit must survive an older save completion. The
+    // admitted archive still holds the name captured at save admission.
+    const juce::File staleNameTarget=root.getChildFile("stale-name.aionp");
+    const auto olderName=juce::String::fromUTF8("Nombre antiguo \xC3\x91");
+    const auto newerName=juce::String::fromUTF8("Nombre nuevo \xC3\xA9");
+    p->pauseProjectSaveValidationForTest(true);
+    reply=saveTo(staleNameTarget,false,olderName);
+    loadCheck(reply["ok"],"stale-name save admitted");
+    for(unsigned n=0;n<4000&&!p->projectSaveValidationPausedForTest();++n){
+        pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(p->projectSaveValidationPausedForTest(),"stale-name validation paused");
+    loadCheck(setProjectName(newerName)["ok"],"newer name accepted during save");
+    p->pauseProjectSaveValidationForTest(false);
+    state=waitSave(reply,"stale-name save terminal");
+    loadCheck(state["projectSaveState"].toString()=="saved","name edit does not invalidate the audio snapshot");
+    loadCheck(state["projectName"].toString()==newerName,"stale save completion keeps the newer name");
+    loadCheck(manifestProjectName(staleNameTarget)==olderName,"archive keeps the admitted save name");
 
     // STOP ALL/DEL/re-prepare while the worker owns the already-copied snapshot:
     // the archive still completes from the immutable snapshot.
@@ -1264,11 +1470,15 @@ int projectSaveProcessorTests(int block){
         };
 
         OpenHarness reopened(block,48000);
+        const auto targetProjectName=manifestProjectName(target);
         auto reply=openReply(reopened,target);
         loadCheck(reply["ok"]&&reply["queued"],"product project open admitted");
         auto state=waitOpen(reopened,reply,"product project open terminal");
         loadCheck(state["projectOpenState"].toString()=="opened",
             (juce::String("product project open: ")+state["projectOpenStatus"].toString()).toRawUTF8());
+        loadCheck(state["projectName"].toString()==targetProjectName,"open adopts the manifest project name");
+        loadCheck(static_cast<juce::int64>(state["projectNameRevision"])>0,
+            "open metadata carries a native revision");
         loadCheck(static_cast<int>(state["tracks"][0]["length"])==static_cast<int>(monoSamples.size()),
             "open restores mono length");
         loadCheck(static_cast<int>(state["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
@@ -1642,6 +1852,9 @@ int projectSaveProcessorTests(int block){
 
         // Cancellation during the bounded read then fresh recovery.
         OpenHarness cancelled(block,48000);
+        const auto cancelledProjectName=juce::String::fromUTF8("Cancelado \xC3\x91");
+        loadCheck(command(cancelled,object({{"operation","project"},{"action","name"},
+            {"projectName",cancelledProjectName}}))["ok"],"cancelled-open fixture name");
         cancelled.processor->holdProjectOpenForTest(true);
         reply=openReply(cancelled,target);
         loadCheck(reply["ok"]&&reply["queued"],"cancelled project open admitted");
@@ -1653,13 +1866,20 @@ int projectSaveProcessorTests(int block){
         cancelled.processor->holdProjectOpenForTest(false);
         state=waitOpen(cancelled,reply,"cancelled project open terminal");
         loadCheck(state["projectOpenState"].toString()=="cancelled","cancelled project open is terminal");
+        loadCheck(state["projectName"].toString()==cancelledProjectName,
+            "cancelled open preserves the current project name");
         loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"cancelled open adopts no PCM");
         reply=openReply(cancelled,target);
         state=waitOpen(cancelled,reply,"fresh project open after cancellation");
         loadCheck(state["projectOpenState"].toString()=="opened","fresh project open after cancellation recovers");
+        loadCheck(state["projectName"].toString()==manifestProjectName(target),
+            "fresh open adopts the manifest name after cancellation");
 
         // A prepare-stage failure restores the previous empty-session settings.
         OpenHarness failed(block,48000);
+        const auto failedProjectName=juce::String::fromUTF8("Fallido \xC3\xBA");
+        loadCheck(command(failed,object({{"operation","project"},{"action","name"},
+            {"projectName",failedProjectName}}))["ok"],"failed-open fixture name");
         failed.processor->request({juce::JSON::parse(R"({"operation":"setParameter","id":"masterGain","value":0.75})")});
         failed.processor->injectProjectOpenFailureForTest(AionProcessor::ProjectOpenInjectedFailure::prepare);
         reply=openReply(failed,target);
@@ -1667,6 +1887,8 @@ int projectSaveProcessorTests(int block){
         loadCheck(state["projectOpenState"].toString()=="failed","prepare failure is reported");
         loadCheck(std::abs(static_cast<double>(state["masterGain"])-0.75)<1e-6,
             "prepare failure restores previous settings");
+        loadCheck(state["projectName"].toString()==failedProjectName,
+            "prepare failure preserves the current project name");
         loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"prepare failure adopts no PCM");
 
         // A mismatched engine rate refuses before any state/PCM mutation.
@@ -1724,6 +1946,9 @@ int projectSaveProcessorTests(int block){
         rename.getDynamicObject()->setProperty("expiresAt",
             static_cast<double>(juce::Time::currentTimeMillis()+4000));
         loadCheck(raced.processor->request({rename})["ok"],"metadata-race rename accepted");
+        const auto racedProjectName=juce::String::fromUTF8("Proyecto nuevo \xC3\x91");
+        loadCheck(command(raced,object({{"operation","project"},{"action","name"},
+            {"projectName",racedProjectName}}))["ok"],"metadata-race project name accepted");
         if(reply["ok"]){
             const auto saveRequest=juce::JSON::parse(R"({"operation":"project","action":"save"})");
             saveRequest.getDynamicObject()->setProperty("path",root.getChildFile("race-save.aionp").getFullPathName());
@@ -1741,6 +1966,8 @@ int projectSaveProcessorTests(int block){
             "metadata race names the changed fence");
         loadCheck(static_cast<int>(state["tracks"][0]["length"])==0,"metadata race adopts no PCM");
         loadCheck(state["tracks"][5]["name"].toString()=="newer","metadata race preserves newer name");
+        loadCheck(state["projectName"].toString()==racedProjectName,
+            "metadata race preserves the newer project name");
 
         // Editor close/reload retires an unchosen picker; its late completion
         // cannot open a newer session.
@@ -1982,6 +2209,9 @@ int projectSaveProcessorTests(int block){
                 &&std::memcmp(after.getData(),expected.data(),expected.size())==0,
                 "replacement restores the exact stored native state block");
         }
+        const auto replacementName=juce::String::fromUTF8("Reemplazo \xC3\x91");
+        loadCheck(post(replaced,object({{"operation","project"},{"action","name"},
+            {"projectName",replacementName}}))["ok"],"replacement fixture sets its project name");
         const auto replacedBaseline=replaced.pump();
         replaced.processor->failNextProjectOpenAllocationForTest(1);
         reply=openPath(replaced,target,true);
@@ -1991,15 +2221,21 @@ int projectSaveProcessorTests(int block){
             ==static_cast<int>(replacedBaseline["tracks"][0]["waveformId"])
             &&state["tracks"][0]["name"].toString()==monoName,
             "failed replacement preserves the old PCM/name");
+        loadCheck(state["projectName"].toString()==replacementName,
+            "failed replacement preserves the current project name");
         reply=openPath(replaced,root.getChildFile("bad-state.aionp"),true);
         state=waitOpen(replaced,reply,"corrupt replacement terminal");
         loadCheck(state["projectOpenState"].toString()=="failed","corrupt replacement fails before mutation");
         loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
             ==static_cast<int>(replacedBaseline["tracks"][0]["waveformId"]),
             "corrupt replacement preserves the old clip identity");
+        loadCheck(state["projectName"].toString()==replacementName,
+            "corrupt replacement preserves the current project name");
         reply=openPath(replaced,target,true);
         state=waitOpen(replaced,reply,"fresh replacement after failures");
         loadCheck(state["projectOpenState"].toString()=="opened","fresh replacement after failures recovers");
+        loadCheck(state["projectName"].toString()==manifestProjectName(target),
+            "fresh replacement adopts the archive project name");
 
         // GUI chooser path: the archive read pauses in awaitingReplace until a
         // real confirmation request that names the pinned session; Cancel,
@@ -2708,13 +2944,20 @@ int projectSaveProcessorTests(int block){
         state=waitOpen(gui,reply,"GUI replacement confirmed terminal");
         loadCheck(state["projectOpenState"].toString()=="opened","GUI confirmed replacement opens");
         loadCheck(state["tracks"][0]["name"].toString()==monoName,"GUI replacement restores names");
+        loadCheck(state["projectName"].toString()==manifestProjectName(target),
+            "GUI confirmed replacement adopts the archive project name");
 
+        const auto guiPreservedName=juce::String::fromUTF8("Conservado \xC3\x91");
+        loadCheck(post(gui,object({{"operation","project"},{"action","name"},
+            {"projectName",guiPreservedName}}))["ok"],"GUI replacement fixture sets a newer name");
         reply=openChooser(gui);
         state=waitAwaitingReplace(gui,reply);
         const auto beforeCancel=gui.pump();
         gui.processor->cancelProjectOpen();
         state=waitOpen(gui,reply,"GUI replacement cancel terminal");
         loadCheck(state["projectOpenState"].toString()=="cancelled","GUI replacement cancel is terminal");
+        loadCheck(state["projectName"].toString()==guiPreservedName,
+            "GUI replacement cancel preserves the current project name");
         loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
             ==static_cast<int>(beforeCancel["tracks"][0]["waveformId"]),
             "GUI replacement cancel preserves PCM");
@@ -2813,7 +3056,7 @@ int projectSaveProcessorTests(int block){
             "cross-rate replacement preserves the stopped take");
     }
 
-    std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, zero callback allocation\n";
+    std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, chooser-name admission revisions, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, zero callback allocation\n";
     root.deleteRecursively();
     return 0;
 }

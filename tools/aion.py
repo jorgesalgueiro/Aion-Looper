@@ -231,7 +231,11 @@ def main(argv=None):
     project_save = project_commands.add_parser('save', help='Save the current session as a versioned .aionp archive')
     project_save.add_argument('--path', required=True, help='Absolute .aionp destination path')
     project_save.add_argument('--overwrite', action='store_true', help='Authorize replacing an existing destination')
-    project_save.add_argument('--name', default='', help='Project name stored in the manifest')
+    project_save.add_argument('--name', default=None,
+                              help='Project name stored in the manifest; omit to keep the current native project name')
+    project_name = project_commands.add_parser('name', help='Set the shared native project name without saving')
+    project_name.add_argument('--name', required=True,
+                              help='Project name metadata; an explicit empty string clears it')
     project_inspect = project_commands.add_parser('inspect', help='Validate a saved .aionp archive without restoring it')
     project_inspect.add_argument('--path', required=True, help='Absolute .aionp archive path')
     project_open = project_commands.add_parser('open', help='Open an .aionp archive into an empty idle session, or explicitly replace a fully idle stopped session at the exact current sample rate')
@@ -263,6 +267,8 @@ def main(argv=None):
             request = {'operation': 'project', 'action': 'status'}
         elif args.project_action == 'cancel':
             request = {'operation': 'project', 'action': 'cancel'}
+        elif args.project_action == 'name':
+            request = {'operation': 'project', 'action': 'name', 'projectName': args.name}
         elif args.project_action in ('inspect', 'open'):
             path = Path(args.path).expanduser()
             if not path.is_absolute():
@@ -291,9 +297,11 @@ def main(argv=None):
             if not status.get('ok'):
                 return status
             request = {'operation': 'project', 'action': 'save', 'path': str(path),
-                       'overwrite': bool(args.overwrite), 'projectName': args.name,
+                       'overwrite': bool(args.overwrite),
                        'generation': status['generation'],
                        'expiresAt': int(time.time() * 1000) + 4000}
+            if args.name is not None:
+                request['projectName'] = args.name
     elif args.command == 'load':
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):

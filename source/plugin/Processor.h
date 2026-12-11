@@ -71,6 +71,7 @@ public:
         std::atomic<int> result{0}; // 0 pending, 1 validated, 2 failed, 3 cancelled.
         juce::String error,status;
         juce::String projectName,appVersion,createdUtc,stateSha256;
+        std::uint64_t projectNameRevision=0; // Message-owned name identity captured at open admission.
         int formatVersion=0;
         double sampleRate=0;
         std::int64_t snapshotFrame=0;
@@ -93,6 +94,11 @@ public:
         juce::File target;
         bool overwriteAuthorized=false;
         juce::String projectName;
+        // An omitted request name saves the current native owner; an explicit
+        // name (including empty) is the manifest value and becomes the owner only
+        // if this revision is still current when the save completes.
+        bool projectNameExplicit=false;
+        std::uint64_t projectNameRevision=0;
         juce::MemoryBlock state;
         std::array<juce::String,aion::LoopBank::trackCount> names{};
         std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
@@ -382,6 +388,12 @@ private:
     juce::ThreadPool projectWriter{1};
     ProjectSaveState projectSaveState=ProjectSaveState::idle;
     juce::String projectSaveStatus,projectSaveChooserName;
+    // Message-owned project-name metadata. All admission/adoption/publication is
+    // on the message thread; no audio callback or state block is involved.
+    juce::String projectName;
+    std::uint64_t projectNameRevision=0;
+    bool projectSaveChooserNameExplicit=false;
+    std::uint64_t projectSaveChooserNameRevision=0; // Owner revision pinned with the chooser name.
     std::uint32_t projectSaveRequest=0,projectSaveGeneration=0,projectSaveChooserToken=0;
     std::uint64_t projectSaveSequence=0;
     bool projectSaveChooserOpen=false,projectSaveCancelRequested=false;
@@ -437,6 +449,8 @@ private:
         juce::MemoryBlock state;
         aion::EngineView view{};
         std::array<std::uint64_t,aion::LoopBank::trackCount> nameSerials{};
+        juce::String projectName;
+        std::uint64_t projectNameRevision=0;
         std::uint32_t generation=0;
         double sampleRate=0;
         std::uint64_t cancellation=0;
@@ -535,8 +549,11 @@ private:
     bool parseProjectStateBlock(const void*,int,ProjectOpenStaged*,juce::String&);
     static void runProjectInspectWorker(AionProcessor*,std::shared_ptr<ProjectInspectJob>) noexcept;
     bool projectRequest(const juce::var&,juce::DynamicObject&);
-    bool admitProjectSave(const juce::File&,bool overwriteAuthorized,const juce::String& projectName,juce::DynamicObject&);
-    unsigned beginProjectSaveChooser(const juce::String& suggestedName);
+    static bool validProjectName(const juce::String&,juce::String&);
+    bool admitProjectSave(const juce::File&,bool overwriteAuthorized,const juce::String& projectName,
+                          bool projectNameExplicit,std::uint64_t projectNameRevision,
+                          juce::DynamicObject&);
+    unsigned beginProjectSaveChooser(const juce::String& suggestedName,bool projectNameExplicit);
     void launchProjectSaveChooser(unsigned token,const juce::String& suggestedName);
     void completeProjectSaveChooser(unsigned token,const juce::File& selected);
     void serviceProjectSave();

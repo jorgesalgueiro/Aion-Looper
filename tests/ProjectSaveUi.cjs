@@ -95,6 +95,12 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     output=execFileSync(process.env.AION_CLI_PYTHON,[path.resolve(__dirname,'ProjectSaveCliTests.py'),archive],{encoding:'utf8',timeout:30000});
     assert(output.includes('PASS project archive'),output);
     assert.equal(archive.includes('project-ui.aionp'),true);
+    const savedManifestName=execFileSync(process.env.AION_CLI_PYTHON,['-c',
+        'import json,sys,zipfile;print(json.loads(zipfile.ZipFile(sys.argv[1]).read("manifest.json"))["projectName"])',
+        archive],{encoding:'utf8',timeout:30000}).trim();
+    assert.equal(savedManifestName,'GUI Proyecto','freshly typed GUI text is the saved manifest name');
+    assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).projectName,'GUI Proyecto',
+        'successful named save publishes the native owner');
     const clearReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});
         return AionNative.request({operation:'loop',track:0,action:'clearAll',value:0,
             generation:s.generation,expiresAt:Date.now()+4000});})()`);
@@ -125,6 +131,32 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(plainOpened.tracks[0].length,8,'empty-session LOAD restores the stored take');
     assert.equal(plainOpened.tracks[0].name,'UI Take','empty-session LOAD restores the take name');
     assert(plainOpened.tracks[0].waveformId>0,'empty-session LOAD installs a clip identity');
+    assert.equal(plainOpened.projectName,'GUI Proyecto','empty-session LOAD adopts the manifest project name');
+    let shownName='';
+    for(let n=0;n<100;++n){
+        shownName=await evaluate(`document.getElementById('projectName').value`);
+        if(shownName==='GUI Proyecto')break;
+        await delay(50);
+    }
+    assert.equal(shownName,'GUI Proyecto','the ASCII project-name input follows the accepted native name');
+    // Active typing owns the field until its own change command is accepted; a
+    // stale telemetry poll must not overwrite it.
+    await evaluate(`(()=>{const f=document.getElementById('projectName');
+        f.focus();f.value='Typed while focused';f.dispatchEvent(new Event('input',{bubbles:true}));return true;})()`);
+    await delay(400);
+    assert.equal(await evaluate(`document.getElementById('projectName').value`),'Typed while focused',
+        'telemetry polling does not overwrite active typing');
+    assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).projectName,'GUI Proyecto',
+        'uncommitted typing does not change the native owner');
+    await evaluate(`(()=>{const f=document.getElementById('projectName');
+        f.dispatchEvent(new Event('change',{bubbles:true}));f.blur();return true;})()`);
+    let typedName='';
+    for(let n=0;n<100;++n){
+        typedName=(await evaluate(`AionNative.request({operation:'snapshot'})`)).projectName;
+        if(typedName==='Typed while focused')break;
+        await delay(50);
+    }
+    assert.equal(typedName,'Typed while focused','the change command publishes the typed project name');
     // D2b33: the same stopped session replaces only after a real WebView2
     // pointer confirmation naming the chosen archive. Cancel keeps it intact.
     const pointerClick=async selector=>{
@@ -184,6 +216,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     const afterReplace=await evaluate(`AionNative.request({operation:'snapshot'})`);
     assert.equal(afterReplace.tracks[0].name,beforeReplace.tracks[0].name,'replacement keeps the archive names');
     assert.equal(afterReplace.tracks[0].waveformId!==beforeReplace.tracks[0].waveformId,true,'replacement installs a fresh clip identity');
+    assert.equal(afterReplace.projectName,'GUI Proyecto','replacement adopts the archive project name');
+    // Keep a distinct accepted name while a replacement confirmation is cancelled.
+    await evaluate(`(()=>{const f=document.getElementById('projectName');
+        f.value='Cancel Keep';f.dispatchEvent(new Event('input',{bubbles:true}));
+        f.dispatchEvent(new Event('change',{bubbles:true}));f.blur();return true;})()`);
+    let cancelName='';
+    for(let n=0;n<100;++n){
+        cancelName=(await evaluate(`AionNative.request({operation:'snapshot'})`)).projectName;
+        if(cancelName==='Cancel Keep')break;
+        await delay(50);
+    }
+    assert.equal(cancelName,'Cancel Keep','replacement cancel fixture name accepted');
     const beforeCancel=await evaluate(`AionNative.request({operation:'snapshot'})`);
     await evaluate(`document.getElementById('btnLoadProj').click()`);
     await waitConfirmPanel();
@@ -198,8 +242,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     const afterCancel=await evaluate(`AionNative.request({operation:'snapshot'})`);
     assert.equal(afterCancel.tracks[0].waveformId,beforeCancel.tracks[0].waveformId,'CANCEL preserves the clip identity');
     assert.equal(afterCancel.tracks[0].name,beforeCancel.tracks[0].name,'CANCEL preserves the name');
+    assert.equal(afterCancel.projectName,'Cancel Keep','CANCEL preserves the current project name');
     ws.close();
-    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL: enabled #btnSaveProj/#btnLoadProj/#projectName, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel preservation');
+    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL: enabled #btnSaveProj/#btnLoadProj/#projectName, freshly typed manifest name, native name adoption/sync, typing versus stale telemetry, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel preservation');
     // The CDP WebSocket may keep Node's event loop alive after close; all
     // assertions above are complete, so terminate the harness explicitly.
     process.exit(0);

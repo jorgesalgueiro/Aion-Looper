@@ -84,7 +84,123 @@
         const saveProjectButton=document.getElementById('btnSaveProj');
         const loadProjectButton=document.getElementById('btnLoadProj');
         const projectNameInput=document.getElementById('projectName');
-        if(projectNameInput){enable(projectNameInput);projectNameInput.title='Project name saved in the .aionp manifest';}
+        if(projectNameInput){
+            enable(projectNameInput);
+            projectNameInput.title='Project name saved in the .aionp manifest';
+        }
+        // The native owner is authoritative; local text stays intact until its own
+        // accepted command and native revision are observed together. An input
+        // event advances the edit identity so an older delayed acknowledgment can
+        // never release a newer edit, and a successful reply stays pending while
+        // an in-flight stale poll still carries the previous owner.
+        // PROJECT_NAME_EDITOR_BEGIN
+        const createProjectNameEditor=(input,status,readSnapshot,rpcCall,isActive)=>{
+            let dirty=false,editSerial=0,accepted=null,observedRevision=null;
+            // Highest successful native revision not yet seen in telemetry. It
+            // fences snapshot equality independently of local edit identity, so a
+            // success whose text edit is already obsolete still proves that the
+            // pre-command snapshot is stale.
+            let fencedRevision=null;
+            // Dispatched edits remain unconfirmed until their own reply is known.
+            // Snapshot value equality cannot stand in for that identity: while an
+            // older command is in flight (or successful but unpolled) the snapshot
+            // may still carry the pre-command owner, so reverting to it is a new
+            // intent that must still be sent.
+            const unsettled=new Set();
+            const revisionOf=value=>typeof value==='number'&&Number.isFinite(value)?value:null;
+            const staleFence=revision=>fencedRevision!==null
+                &&(revision===null||fencedRevision>revision);
+            const send=async(name,edit)=>{
+                const current=readSnapshot();
+                if(current&&name===(current.projectName??'')
+                    &&unsettled.size===0&&!accepted
+                    &&!staleFence(revisionOf(current.projectNameRevision))){
+                    if(edit===editSerial)dirty=false;
+                    return;
+                }
+                unsettled.add(edit);
+                let replied=false;
+                try{
+                    const reply=await rpcCall({operation:'project',action:'name',projectName:name});
+                    replied=true;
+                    if(!reply.ok)throw Error(reply.error||'Project name was not changed');
+                    // Record every successful native acceptance before ownership
+                    // is considered: an obsolete local edit still advances the
+                    // native revision past the snapshot this command read.
+                    const revision=revisionOf(reply.projectNameRevision);
+                    if(revision!==null&&(fencedRevision===null||revision>fencedRevision))
+                        fencedRevision=revision;
+                    if(edit===editSerial)
+                        accepted={name,revision,edit};
+                }finally{
+                    // A transport throw leaves the command unsettled: it may
+                    // still have reached the native owner, so later equality is
+                    // untrusted until a newer command is dispatched.
+                    if(replied)unsettled.delete(edit);
+                }
+            };
+            if(input){
+                input.addEventListener('input',()=>{dirty=true;++editSerial;});
+                input.addEventListener('change',async()=>{
+                    const name=input.value,edit=++editSerial;
+                    try{
+                        await send(name,edit);
+                    }catch(e){
+                        if(edit!==editSerial)return;
+                        accepted=null;dirty=false;
+                        input.value=readSnapshot()?.projectName??'';
+                        status.textContent=String(e.message);
+                    }
+                });
+            }
+            // LOAD flushes pending typing before its session witness is captured.
+            const flush=async()=>{
+                if(!dirty||!input)return;
+                const name=input.value,edit=++editSerial;
+                await send(name,edit);
+            };
+            const sync=()=>{
+                const current=readSnapshot();
+                const nativeRevision=revisionOf(current?.projectNameRevision);
+                // A poll started before a newer one is not allowed to move the
+                // field; revisions are monotonic for this processor lifetime.
+                if(nativeRevision!==null&&observedRevision!==null
+                    &&nativeRevision<observedRevision)
+                    return;
+                if(nativeRevision!==null)observedRevision=nativeRevision;
+                // A newer proven observation supersedes every acceptance it
+                // covers, keeping the fence a single bounded value.
+                if(nativeRevision!==null&&fencedRevision!==null
+                    &&nativeRevision>=fencedRevision)
+                    fencedRevision=null;
+                if(input&&accepted){
+                    const caughtUp=accepted.revision===null
+                        ?(typeof current?.projectName==='string'&&current.projectName===accepted.name)
+                        :(nativeRevision!==null&&nativeRevision>=accepted.revision);
+                    if(caughtUp){
+                        const pending=accepted;accepted=null;
+                        if(editSerial===pending.edit)dirty=false;
+                    }
+                }
+                if(!input)return;
+                // Equality is not an acknowledgment while a dispatched edit is
+                // still in flight, transport-unknown, successful but not yet
+                // polled, or known to postdate this snapshot.
+                if(dirty&&!accepted&&unsettled.size===0
+                    &&!staleFence(nativeRevision)
+                    &&typeof current?.projectName==='string'
+                    &&current.projectName===input.value)
+                    dirty=false;
+                if(!dirty&&!accepted&&isActive&&!isActive()
+                    &&typeof current?.projectName==='string'
+                    &&input.value!==current.projectName)
+                    input.value=current.projectName;
+            };
+            return {flush,sync,isDirty:()=>dirty};
+        };
+        // PROJECT_NAME_EDITOR_END
+        const projectNameEditor=createProjectNameEditor(projectNameInput,status,()=>snapshot,
+            request=>rpc(request),()=>document.activeElement===projectNameInput);
         if(saveProjectButton){enable(saveProjectButton);saveProjectButton.title='Save an inspectable .aionp project archive';}
         if(loadProjectButton){enable(loadProjectButton);loadProjectButton.title='Open a versioned .aionp project into an empty session or replace an idle stopped session';}
         // D2b33: explicit in-page replacement confirmation. It names the chosen
@@ -263,15 +379,22 @@
                     if(!reply.ok)throw Error(reply.error||'Project save cancellation unavailable');
                     return;
                 }
-                const reply=await rpc({operation:'project',action:'save',
-                    projectName:projectNameInput?.value??'',generation:snapshot.generation,
-                    expiresAt:Date.now()+4000});
+                const request={operation:'project',action:'save',
+                    generation:snapshot.generation,expiresAt:Date.now()+4000};
+                // Omitted means the native owner. Freshly typed text is admitted
+                // as this save's explicit manifest name even before its change
+                // command completes.
+                if(projectNameEditor.isDirty())request.projectName=projectNameInput?.value??'';
+                const reply=await rpc(request);
                 if(!reply.ok)throw Error(reply.error||'Project save unavailable');
             }catch(e){notify(e.message);}
         });
         if(loadProjectButton)loadProjectButton.addEventListener('click',async()=>{
             if(!snapshot)return notify('Audio is not ready to open a project');
             try{
+                // Admit a pending typed name before the open pins its session
+                // witness, so blur-induced typing cannot race the archive read.
+                await projectNameEditor.flush();
                 if(snapshot.projectOpenBusy){
                     if(snapshot.projectOpenState==='awaitingReplace')return notify('Confirm or cancel the project replacement below');
                     const reply=await rpc({operation:'project',action:'cancel'});
@@ -799,6 +922,7 @@
                 snapshot.poolFull?'Recording stopped: session audio memory is full. Clear a loop to free space.':
                 snapshot.audioReset?'Session audio cleared after a sample-rate change.':
                 `INPUT ${db(snapshot.inputPeak)} | OUTPUT ${db(snapshot.outputPeak)} | ${(snapshot.freeFrames/snapshot.sampleRate).toFixed(1)}s recording capacity remaining${busy?' | applying...':''}`);
+            projectNameEditor.sync();
             if(saveProjectButton)saveProjectButton.textContent=snapshot.projectSaveBusy?'CANCEL SAVE':'SAVE PROJ';
             const awaitingReplace=snapshot.projectOpenState==='awaitingReplace';
             projectOpenConfirm.style.display=awaitingReplace?'':'none';
