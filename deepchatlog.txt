@@ -15563,4 +15563,36 @@ ACTIVE ASSIGNMENT (D2b38 S5: post-import contract hardening; no product behavior
 2. Add native exact-capacity coverage: a default-prepared Engine/LoopBank accepts two present clips totaling exactly 2048 blocks (e.g. 1024+1024) and refuses 1025+1024 with ProjectOpenStatus::outOfMemory while leaving the session empty. Keep the fixture bounded and reuse the existing ProjectOpenTests helpers.
 3. Add a drift assertion in tests/ProjectSaveCliTests.py that LEGACY_POOL_BLOCK_FRAMES/LEGACY_POOL_MAX_BLOCKS equal aion::LoopBank::blockFrames/maxBlocks parsed from source/core/LoopBank.h, mirroring the existing LEGACY_DEFAULT_STATE_B64 scaffold drift check.
 4. Re-run AST parse of tools/aion.py; tests/CliDiscoveryTests.py; tests/ProjectSaveCliTests.py --legacy-selftest; aion_core_tests.exe --project-open; aion_dusk_processor_tests.exe --project-save 64 and 128; git diff --check 1d04c9f -- AGENTS.md tests/ProjectSaveCliTests.py tests/ProjectSaveTests.cpp tests/ProjectOpenTests.cpp tools/aion.py. Report exact exit codes and save logs under build.
-5. Do not stage/commit/push/package; do not modify protected/owner paths, deepchat.txt or deepchatlog.txt. Do not claim GUI/OS-dialog/audio-device evidence.
+5. Do not stage/commit/push/package; do not modify protected/owner paths, deepchat.txt or deepchatlog.txt. Do not claim GUI/OS-dialog/audio-device evidence.AUDIT HANDOFF / ACTIVE ASSIGNMENT
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD d53dfc25ad2cddbec5c788e86cf60dd852303533 plus accepted S5 test-only candidate (comparisonBase d53dfc25ad2cddbec5c788e86cf60dd852303533). The 9d9ccb9/1d04c9f line in the prior handoff is stale; S4b is already commit d53dfc2.
+Status: ACCEPTED by independent audit. Coordinator may commit only tests/ProjectOpenTests.cpp and tests/ProjectSaveCliTests.py after its own publish checks; never stage protected/owner paths, deepchat.txt/deepchatlog.txt or build outputs.
+
+ACCEPTED RESULT
+- tests/ProjectOpenTests.cpp adds default-pool exact 2048-block acceptance (1024+1024) and 1025+1024 outOfMemory refusal with the session left empty, at 64/128.
+- tests/ProjectSaveCliTests.py requires archive sampleRate to be a finite integer in 8000..384000, adds a LoopBank blockFrames/maxBlocks drift guard, and keeps the CLI 8000/384000 and 2048-block import regressions.
+- Validation receipt passed/drift-free/current (key d1f626c8491f0821b685714110076338302c854419961436d392f461b91a8197, report sha c21505b8b59fca5ddaebafc2b1d8b307a019c389272b7b491479f02b501c0290); task-file hashes match the audit snapshot; all 60 protected changed/untracked paths still match their snapshot hashes; nothing staged. AST parse 0 and CliDiscoveryTests 6/6 on warm rerun (one cold-run timeout flake passed isolated 3/3).
+
+ACTIVE ASSIGNMENT (D2b38 S6: negative-path coverage for the standalone .aionp sampleRate validator; tests only)
+1. tests/ProjectSaveCliTests.py: add one focused self-test invoked by --legacy-selftest that writes a minimal .aionp ZIP with valid format/formatVersion/state/projectName and a dummy state.bin, then runs the existing ARCHIVE validator in a subprocess for sampleRate values 7999, 384001, 44100.5, true, "48000" and null; assert exit 1, "invalid sampleRate" on stderr, and no traceback. Do not duplicate the full 20-track archive fixture; keep the existing accepted boundary coverage.
+2. Run tests/ProjectSaveCliTests.py --legacy-selftest; AST parse of tools/aion.py; tests/CliDiscoveryTests.py; git diff --check d53dfc2 -- tests/ProjectSaveCliTests.py. Report exact exit codes and save logs under build.
+3. No product behavior change, no staging/commit/push/package, no protected/owner path edits, no GUI/OS-dialog/audio-device claim.CANDIDATE HANDOFF - D2b38 S6 negative sampleRate validator coverage
+From: DeepSeek HIGH implementation - 12 December 2026 UTC
+Source checkpoint: working tree on HEAD 03af24c0eeefd014175e2c761fb964a0cfaf98f1 (accepted S5 commit 03af24c; prior baseline d53dfc2). Nothing staged.
+Status: implementation complete, tests-only, awaiting coordinator deterministic validation and independent audit.
+
+OUTCOME
+tests/ProjectSaveCliTests.py adds archive_sample_rate_negative_selftest, called by --legacy-selftest. It writes a minimal .aionp (valid format/formatVersion/state/projectName, dummy state.bin) and runs the existing ARCHIVE validator in a subprocess for sampleRate 7999, 384001, 44100.5, true, "48000", and null. Every case must exit 1, report "invalid sampleRate" on stderr, and produce no traceback. The accepted 8000/384000 boundary and full 20-track coverage are unchanged. No product behavior changed.
+
+CHANGED FILES
+tests/ProjectSaveCliTests.py (39 insertions, 1 docstring line reflow). No protected/owner path touched; nothing staged.
+
+REPRODUCER / EVIDENCE (configured Python 3.12.16, all exit 0)
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\s6-negative-sample-rate\s6b-legacy-selftest-20261212T183754096528Z-90457702.log
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\s6-negative-sample-rate\s6b-ast-aion-20261212T183816877512Z-358c9100.log
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\s6-negative-sample-rate\s6b-cli-discovery-20261212T183817162456Z-6bdbe050.log
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\s6-negative-sample-rate\s6b-git-diff-check-20261212T183818667411Z-2386d1a1.log
+Commands: ProjectSaveCliTests.py --legacy-selftest; AST parse of tools/aion.py; CliDiscoveryTests.py (6/6 OK); git diff --check d53dfc2 -- tests/ProjectSaveCliTests.py.
+
+REMAINS
+Coordinator mapped project-save-cli/cli-discovery validation, publish checks and independent audit. Stage only tests/ProjectSaveCliTests.py if accepted; never protected/owner paths, deepchat*.txt or build outputs. No commit/push/package. No GUI/OS-dialog/audio-device claim.

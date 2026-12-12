@@ -1,14 +1,14 @@
 AUDIT HANDOFF / ACTIVE ASSIGNMENT
 From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
-Source checkpoint: HEAD d53dfc25ad2cddbec5c788e86cf60dd852303533 plus accepted S5 test-only candidate (comparisonBase d53dfc25ad2cddbec5c788e86cf60dd852303533). The 9d9ccb9/1d04c9f line in the prior handoff is stale; S4b is already commit d53dfc2.
-Status: ACCEPTED by independent audit. Coordinator may commit only tests/ProjectOpenTests.cpp and tests/ProjectSaveCliTests.py after its own publish checks; never stage protected/owner paths, deepchat.txt/deepchatlog.txt or build outputs.
+Source checkpoint: HEAD 03af24c0eeefd014175e2c761fb964a0cfaf98f1 plus accepted S6 test-only candidate (comparisonBase 03af24c0eeefd014175e2c761fb964a0cfaf98f1).
+Status: ACCEPTED by independent audit. Coordinator may commit only tests/ProjectSaveCliTests.py after its own publish checks; never stage protected/owner paths, deepchat.txt/deepchatlog.txt or build outputs.
 
 ACCEPTED RESULT
-- tests/ProjectOpenTests.cpp adds default-pool exact 2048-block acceptance (1024+1024) and 1025+1024 outOfMemory refusal with the session left empty, at 64/128.
-- tests/ProjectSaveCliTests.py requires archive sampleRate to be a finite integer in 8000..384000, adds a LoopBank blockFrames/maxBlocks drift guard, and keeps the CLI 8000/384000 and 2048-block import regressions.
-- Validation receipt passed/drift-free/current (key d1f626c8491f0821b685714110076338302c854419961436d392f461b91a8197, report sha c21505b8b59fca5ddaebafc2b1d8b307a019c389272b7b491479f02b501c0290); task-file hashes match the audit snapshot; all 60 protected changed/untracked paths still match their snapshot hashes; nothing staged. AST parse 0 and CliDiscoveryTests 6/6 on warm rerun (one cold-run timeout flake passed isolated 3/3).
+- tests/ProjectSaveCliTests.py adds archive_sample_rate_negative_selftest, invoked by --legacy-selftest. It writes six minimal .aionp archives with valid format/formatVersion/state/projectName and dummy state.bin, then runs the existing ARCHIVE validator in a subprocess for sampleRate 7999, 384001, 44100.5, true, "48000" and null. Every case must exit 1, print "invalid sampleRate" on stderr and produce no traceback.
+- The accepted 8000/384000 importer boundaries and the full 20-track archive validation remain unchanged; no product behavior changed.
+- Validation receipt passed/drift-free/current (key e1ee9de9a0d6df145ee1526b404bc4d7477a0edb9155989077f007ac047328d0, report sha eefea862096b0abb07f17889d8b19592497cf6954ef8c0dd31ba507570feed73); task-file hash matches the audit snapshot; all 60 protected changed/untracked paths match the prior audit snapshot; nothing staged. Independent --legacy-selftest, AST parse and git diff --check pass.
 
-ACTIVE ASSIGNMENT (D2b38 S6: negative-path coverage for the standalone .aionp sampleRate validator; tests only)
-1. tests/ProjectSaveCliTests.py: add one focused self-test invoked by --legacy-selftest that writes a minimal .aionp ZIP with valid format/formatVersion/state/projectName and a dummy state.bin, then runs the existing ARCHIVE validator in a subprocess for sampleRate values 7999, 384001, 44100.5, true, "48000" and null; assert exit 1, "invalid sampleRate" on stderr, and no traceback. Do not duplicate the full 20-track archive fixture; keep the existing accepted boundary coverage.
-2. Run tests/ProjectSaveCliTests.py --legacy-selftest; AST parse of tools/aion.py; tests/CliDiscoveryTests.py; git diff --check d53dfc2 -- tests/ProjectSaveCliTests.py. Report exact exit codes and save logs under build.
-3. No product behavior change, no staging/commit/push/package, no protected/owner path edits, no GUI/OS-dialog/audio-device claim.
+ACTIVE ASSIGNMENT (supervisor/publish)
+1. Stage exactly tests/ProjectSaveCliTests.py. Verify git diff --cached --name-only is exactly that path and git diff --cached --check is clean; leave all 60 protected owner/Harmony paths, deepchat.txt/deepchatlog.txt and build outputs unstaged.
+2. Commit with: test: cover invalid archive sampleRate values. Push. No package/release.
+3. Do not start a new implementation slice from this audit. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete; the coordinator/owner must select the next owner-approved roadmap slice (12 December direction: small hosting/export slices with shared native GUI/CLI/audio ownership, saved plugin state, timing and safe failure handling).

@@ -12,7 +12,8 @@ This is deliberately independent of the C++ writer; it does not start audio.
 --legacy-selftest exercises the read-only `project inspect-legacy` inventory
 with every legacy top-level section, empty/stopped/duplicate loops, mono/stereo
 PCM16 audio, state/audio warnings, unknown keys, a missing loops key, and
-bounded malformed/base64/oversized/type/header refusals. It also validates the
+bounded malformed/base64/oversized/type/header refusals. It also exercises the
+standalone ARCHIVE validator's sampleRate type/range refusals. It validates the
 local `project import-legacy` mapping: exact native parameters/controls, stable
 loop IDs, PCM16-to-float32 audio, a self-validating version-1 archive, every
 unported/unknown/unmapped refusal, and atomic failure that leaves no session,
@@ -326,6 +327,40 @@ def legacy_pool_constants_drift_selftest():
               '%s drift: tools/aion.py has %d but LoopBank has %d; regenerate '
               'the legacy import pool constants'
               % (name, values[name], expected[name]))
+
+
+def archive_sample_rate_negative_selftest(directory):
+    """Refuse every malformed sampleRate before the standalone ARCHIVE checks."""
+    manifest = {
+        'format': 'aion-project',
+        'formatVersion': 1,
+        'state': 'state.bin',
+        'projectName': 'Negative Sample Rate',
+    }
+    cases = (
+        (7999, '7999'),
+        (384001, '384001'),
+        (44100.5, '44100.5'),
+        (True, 'true'),
+        ('48000', 'string 48000'),
+        (None, 'null'),
+    )
+    for index, (value, label) in enumerate(cases):
+        path = directory / ('bad-sample-rate-%d.aionp' % index)
+        case = dict(manifest, sampleRate=value)
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('manifest.json', json.dumps(case))
+            archive.writestr('state.bin', b'dummy state')
+        run = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), str(path)],
+            capture_output=True, text=True, timeout=60)
+        check(run.returncode == 1,
+              'sampleRate %s: expected exit 1, got %r (%r)'
+              % (label, run.returncode, run.stdout or run.stderr))
+        check('invalid sampleRate' in run.stderr,
+              'sampleRate %s was not refused: %r' % (label, run.stderr))
+        check('Traceback' not in run.stderr and 'Traceback' not in run.stdout,
+              'sampleRate %s produced a traceback' % label)
 
 
 def legacy_import_selftest(directory):
@@ -905,6 +940,7 @@ def legacy_selftest():
         check(run.returncode == 2 and 'must end in .alp' in run.stderr,
               'non-.alp path accepted')
 
+        archive_sample_rate_negative_selftest(directory)
         legacy_import_selftest(directory)
 
     print('PASS legacy .alp read-only inventory: every top-level key, unported '
@@ -923,6 +959,8 @@ def legacy_selftest():
           'scaffold still matches every current APVTS parameter and required '
           'native bank exactly once; legacy pool constants still match the native '
           'LoopBank block size/capacity')
+    print('PASS project archive sampleRate validator: refused 7999, 384001, '
+          '44100.5, true, "48000" and null without a traceback')
 
 
 def main():
