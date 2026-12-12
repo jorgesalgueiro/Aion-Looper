@@ -305,8 +305,59 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(reopenedEmpty.tracks[0].length,8,'empty-session REOPEN LAST restores the take');
     assert.equal(await evaluate(`getComputedStyle(document.getElementById('native-project-replace-confirm')).display`),'none',
         'empty-session REOPEN LAST needs no confirmation');
+    // D2b35: the adjacent FORGET control is visible/enabled only while the single
+    // recent pointer exists. It clears that pointer without touching the archive
+    // or the live session, and reopen becomes a clear refusal.
+    for(let n=0;n<200;++n){
+        const ready=await evaluate(`(()=>{const b=document.getElementById('btnForgetRecentProj');
+            return b?{text:b.textContent.trim(),disabled:b.disabled,display:getComputedStyle(b).display}:null;})()`);
+        if(ready&&ready.text==='FORGET'&&!ready.disabled)break;
+        await delay(50);
+    }
+    const forgetReady=await evaluate(`(()=>{const b=document.getElementById('btnForgetRecentProj');
+        return b?{text:b.textContent.trim(),disabled:b.disabled,display:getComputedStyle(b).display}:null;})()`);
+    assert(forgetReady,'FORGET control exists beside REOPEN LAST');
+    assert.equal(forgetReady.text,'FORGET');
+    assert.equal(forgetReady.disabled,false,'FORGET is enabled while a recent project exists: '+JSON.stringify(forgetReady));
+    assert.notEqual(forgetReady.display,'none','FORGET is visible while a recent project exists');
+    const beforeForget=await evaluate(`AionNative.request({operation:'snapshot'})`);
+    assert.equal(beforeForget.projectReopenAvailable,true,'recent pointer exists before FORGET');
+    const archiveSizeBeforeForget=fs.statSync(archive).size;
+    await pointerClick('#btnForgetRecentProj');
+    let afterForget=null;
+    for(let n=0;n<200;++n){
+        afterForget=await evaluate(`AionNative.request({operation:'snapshot'})`);
+        if(!afterForget.projectReopenAvailable)break;
+        await delay(50);
+    }
+    assert.equal(afterForget.projectReopenAvailable,false,'FORGET clears reopen availability: '+JSON.stringify(afterForget));
+    assert.equal(afterForget.projectReopenForgetOk,true,'FORGET reports success in the snapshot');
+    assert(afterForget.projectReopenForgetStatus.includes('Forgot'),'FORGET publishes a clear status');
+    assert.equal(afterForget.tracks[0].waveformId,beforeForget.tracks[0].waveformId,
+        'FORGET preserves the live clip identity');
+    assert.equal(afterForget.tracks[0].length,beforeForget.tracks[0].length,
+        'FORGET preserves the live take length');
+    assert(fs.existsSync(archive)&&fs.statSync(archive).size===archiveSizeBeforeForget,
+        'FORGET never deletes or rewrites the archive');
+    const afterForgetDocument=JSON.parse(fs.readFileSync(recentPath,'utf8'));
+    assert.equal(afterForgetDocument.format,'aion-project-recent','FORGET keeps the versioned metadata document');
+    assert.equal(afterForgetDocument.version,1,'FORGET keeps metadata version 1');
+    assert.equal(afterForgetDocument.path,'','FORGET writes an empty recent choice');
+    for(let n=0;n<200;++n){
+        const hidden=await evaluate(`(()=>{const b=document.getElementById('btnForgetRecentProj');
+            return {display:getComputedStyle(b).display,disabled:b.disabled};})()`);
+        if(hidden.display==='none')break;
+        await delay(50);
+    }
+    const forgetHidden=await evaluate(`(()=>{const b=document.getElementById('btnForgetRecentProj');
+        return {display:getComputedStyle(b).display,disabled:b.disabled};})()`);
+    assert.equal(forgetHidden.display,'none','FORGET hides when no recent project exists: '+JSON.stringify(forgetHidden));
+    const reopenAfterForget=await evaluate(`AionNative.request({operation:'project',action:'reopen'})`);
+    assert.equal(reopenAfterForget.ok,false,'reopen is refused after FORGET');
+    assert(reopenAfterForget.error.toLowerCase().includes('recent'),
+        'reopen refusal names the missing recent project: '+reopenAfterForget.error);
     ws.close();
-    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL/REOPEN LAST: enabled #btnSaveProj/#btnLoadProj/#btnReopenProj/#projectName, freshly typed manifest name, native name adoption/sync, typing versus stale telemetry, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel preservation, bounded recent metadata and confirmed/empty REOPEN LAST');
+    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL/REOPEN LAST/FORGET: enabled #btnSaveProj/#btnLoadProj/#btnReopenProj/#btnForgetRecentProj/#projectName, freshly typed manifest name, native name adoption/sync, typing versus stale telemetry, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel preservation, bounded recent metadata, confirmed/empty REOPEN LAST, and explicit FORGET hiding with an empty versioned choice and preserved archive/PCM');
     // The CDP WebSocket may keep Node's event loop alive after close; all
     // assertions above are complete, so terminate the harness explicitly.
     process.exit(0);

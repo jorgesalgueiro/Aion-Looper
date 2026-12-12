@@ -214,6 +214,16 @@
         reopenProjectButton.title='No recently saved or opened project is available';
         if(loadProjectButton&&loadProjectButton.parentElement)
             loadProjectButton.insertAdjacentElement('afterend',reopenProjectButton);
+        // D2b35: a tiny adjacent FORGET action for a remembered archive that was
+        // moved or deleted. It only clears the recent-project pointer; the
+        // archive and every live loop remain untouched.
+        const forgetRecentButton=document.createElement('button');
+        forgetRecentButton.id='btnForgetRecentProj';
+        forgetRecentButton.className='std-btn';
+        forgetRecentButton.textContent='FORGET';
+        forgetRecentButton.title='Forget the recent project pointer without deleting the archive or changing the session';
+        forgetRecentButton.style.display='none';
+        reopenProjectButton.insertAdjacentElement('afterend',forgetRecentButton);
         // D2b33: explicit in-page replacement confirmation. It names the chosen
         // archive, shows only while the native state is awaitingReplace, and its
         // CANCEL sends the ordinary project cancellation; nothing is cleared early.
@@ -440,6 +450,15 @@
                 const reply=await rpc({operation:'project',action:'reopen',replace:nonempty,
                     gui:true,generation:snapshot.generation});
                 if(!reply.ok)throw Error(reply.error||'Project reopen unavailable');
+            }catch(e){notify(e.message);}
+        });
+        if(forgetRecentButton)forgetRecentButton.addEventListener('click',async()=>{
+            if(!snapshot)return notify('Audio is not ready to forget a project');
+            if(!snapshot.projectReopenAvailable)return notify('No recently saved or opened project is available');
+            try{
+                const reply=await rpc({operation:'project',action:'forget'});
+                if(!reply.ok)throw Error(reply.error||'Could not forget the recent project');
+                notify(reply.projectReopenForgetStatus||'Forgot the recent project pointer');
             }catch(e){notify(e.message);}
         });
         let projectOpenConfirmPending=false;
@@ -970,6 +989,15 @@
                     ||snapshot.projectOpenBusy||snapshot.projectSaveBusy;
                 reopenProjectButton.title=snapshot.projectReopenAvailable
                     ?`Reopen ${snapshot.projectReopenFilename||'the last project'} without browsing`
+                    :'No recently saved or opened project is available';
+            }
+            if(forgetRecentButton){
+                const recent=!!snapshot.projectReopenAvailable;
+                forgetRecentButton.style.display=recent?'':'none';
+                forgetRecentButton.disabled=!recent
+                    ||snapshot.projectOpenBusy||snapshot.projectSaveBusy;
+                forgetRecentButton.title=recent
+                    ?`Forget ${snapshot.projectReopenFilename||'the recent project'} without deleting the archive`
                     :'No recently saved or opened project is available';
             }
             if(snapshot.projectSaveStatus)status.textContent+=` | ${snapshot.projectSaveStatus}`;

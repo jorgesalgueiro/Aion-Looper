@@ -375,6 +375,101 @@ int projectRecentProcessorTests(int block){
             "missing archive remains remembered for retry after recovery");
     }
 
+    // D2b35 explicit forget: a moved/deleted archive can be cleared, the live
+    // session/archive are untouched, a restart stays cleared, and only a later
+    // successful save/open may repopulate the one recent pointer.
+    {
+        const auto gone=root.getChildFile("gone.aionp");
+        loadCheck(!gone.existsAsFile(),"forgotten archive is genuinely missing");
+        RecentHarness forgotten(metadata,block);
+        auto available=forgotten.pump();
+        loadCheck(static_cast<bool>(available["projectReopenAvailable"]),
+            "missing archive is available before forget");
+        loadCheck(available["projectReopenFilename"].toString()==gone.getFileName(),
+            "missing archive is named before forget");
+        loadCheck(!available.getDynamicObject()->hasProperty("projectReopenForgetOk"),
+            "no forget outcome is published before a forget");
+        forgotten.loadTake(take);
+        auto multiplied=forgotten.send(object({{"operation","loop"},{"track",0},
+            {"action","multiply"},{"value",0}}));
+        loadCheck(multiplied["ok"],"forget fixture history multiply admitted");
+        const auto before=forgotten.waitFor([](const juce::var& value){
+            return static_cast<int>(value["tracks"][0]["undoCount"])==1
+                &&value["tracks"][0]["state"].toString()=="stopped";
+        },"forget fixture history multiply completes");
+        juce::MemoryBlock archiveBytes;
+        loadCheck(archive.loadFileAsData(archiveBytes),"forget archive fixture readable");
+        const auto archiveHash=projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(archiveBytes.getData()),archiveBytes.getSize()));
+        auto reply=forgotten.send(object({{"operation","project"},{"action","forget"}}));
+        loadCheck(reply["ok"]&&static_cast<bool>(reply["forgotten"]),
+            "missing archive can be forgotten");
+        loadCheck(static_cast<bool>(forgotten.pump()["projectReopenForgetOk"]),
+            "forget reply carries the published success");
+        const auto cleared=forgotten.pump();
+        loadCheck(!static_cast<bool>(cleared["projectReopenAvailable"]),
+            "forget removes reopen availability");
+        loadCheck(static_cast<bool>(cleared["projectReopenForgetOk"]),
+            "snapshot reports successful forget");
+        loadCheck(cleared["projectReopenForgetStatus"].toString().containsIgnoreCase("forgot"),
+            "snapshot reports the forget outcome");
+        loadCheck(static_cast<int>(cleared["generation"])==static_cast<int>(before["generation"])
+            &&cleared["projectName"].toString()==before["projectName"].toString()
+            &&static_cast<int>(cleared["tracks"][0]["length"])==static_cast<int>(before["tracks"][0]["length"])
+            &&static_cast<int>(cleared["tracks"][0]["waveformId"])==static_cast<int>(before["tracks"][0]["waveformId"])
+            &&cleared["tracks"][0]["name"].toString()==before["tracks"][0]["name"].toString()
+            &&static_cast<int>(cleared["tracks"][0]["undoCount"])==static_cast<int>(before["tracks"][0]["undoCount"])
+            &&static_cast<int>(cleared["tracks"][0]["redoCount"])==static_cast<int>(before["tracks"][0]["redoCount"]),
+            "forget leaves the live session, PCM and history unchanged");
+        loadCheck(metadata.existsAsFile()&&metadata.getSize()>0
+            &&metadata.getSize()<=aion::ProjectRecentStore::maxMetadataBytes,
+            "forget keeps bounded metadata");
+        const auto document=juce::JSON::parse(metadata.loadFileAsString());
+        loadCheck(document["format"].toString()=="aion-project-recent"
+            &&static_cast<int>(document["version"])==1
+            &&document["path"].toString().isEmpty(),
+            "forget writes an empty versioned choice");
+        juce::MemoryBlock afterArchiveBytes;
+        loadCheck(archive.loadFileAsData(afterArchiveBytes),"forgotten archive remains readable");
+        loadCheck(projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(afterArchiveBytes.getData()),afterArchiveBytes.getSize()))
+            ==archiveHash,"forget never mutates the archive");
+        auto refused=forgotten.send(object({{"operation","project"},{"action","reopen"}}));
+        loadCheck(!refused["ok"]&&refused["error"].toString().containsIgnoreCase("recent"),
+            "reopen is refused after forget");
+        RecentHarness restarted(metadata,block);
+        auto restartedState=restarted.pump();
+        loadCheck(!static_cast<bool>(restartedState["projectReopenAvailable"]),
+            "restart stays cleared after forget");
+        loadCheck(static_cast<int>(restartedState["tracks"][0]["length"])==0,
+            "restart still never auto-loads a project");
+        loadCheck(static_cast<int>(restartedState["tracks"][0]["undoCount"])==0,
+            "restart after forget starts with no history");
+        restarted.loadTake(take);
+        const auto afterForgetArchive=root.getChildFile("after-forget.aionp");
+        auto admitted=restarted.send(object({{"operation","project"},{"action","save"},
+            {"path",afterForgetArchive.getFullPathName()},{"overwrite",false},
+            {"projectName","After Forget"}}));
+        loadCheck(admitted["ok"]&&admitted["queued"],"save after forget admitted");
+        auto saved=waitSave(restarted,admitted,"save after forget completes");
+        loadCheck(saved["projectSaveState"].toString()=="saved","save after forget completes");
+        loadCheck(static_cast<bool>(saved["projectReopenAvailable"]),
+            "successful save repopulates reopen after forget");
+        loadCheck(saved["projectReopenFilename"].toString()==afterForgetArchive.getFileName(),
+            "repopulated reopen names the new archive");
+        RecentHarness reopened(metadata,block);
+        auto reopenedState=reopened.pump();
+        loadCheck(static_cast<bool>(reopenedState["projectReopenAvailable"]),
+            "restart reads the repopulated choice");
+        auto reopenReply=reopened.send(object({{"operation","project"},{"action","reopen"}}));
+        loadCheck(reopenReply["ok"]&&reopenReply["queued"],"fresh reopen after forget admitted");
+        auto opened=waitOpen(reopened,reopenReply,"fresh reopen after forget completes");
+        loadCheck(opened["projectOpenState"].toString()=="opened",
+            "fresh reopen after forget opens the new archive");
+        loadCheck(static_cast<int>(opened["tracks"][0]["length"])==5,
+            "fresh reopen after forget restores the take");
+    }
+
     // Corrupt metadata is a safe "unknown"; a later successful save repairs it.
     {
         const auto corrupt=root.getChildFile("corrupt-recent.json");
@@ -390,6 +485,23 @@ int projectRecentProcessorTests(int block){
         loadCheck(static_cast<bool>(harness.pump()["projectReopenAvailable"]),"repaired save publishes reopen");
         loadCheck(corrupt.loadFileAsString().contains("aion-project-recent"),
             "successful save replaces corrupt metadata atomically");
+        // Forget must also repair an unreadable document into the safe empty form.
+        loadCheck(corrupt.replaceWithText("{not valid json"),"corrupt metadata forget fixture");
+        RecentHarness corruptAgain(corrupt,block);
+        loadCheck(!static_cast<bool>(corruptAgain.pump()["projectReopenAvailable"]),
+            "corrupt metadata stays no-recent before forget");
+        auto corruptForget=corruptAgain.send(object({{"operation","project"},{"action","forget"}}));
+        loadCheck(corruptForget["ok"]&&static_cast<bool>(corruptForget["forgotten"]),
+            "forget repairs corrupt metadata safely");
+        auto corruptCleared=corruptAgain.pump();
+        loadCheck(!static_cast<bool>(corruptCleared["projectReopenAvailable"])
+            &&static_cast<bool>(corruptCleared["projectReopenForgetOk"]),
+            "corrupt forget reports a safe no-recent snapshot");
+        loadCheck(corrupt.loadFileAsString().contains("aion-project-recent"),
+            "corrupt forget writes the bounded versioned document");
+        RecentHarness corruptRestarted(corrupt,block);
+        loadCheck(!static_cast<bool>(corruptRestarted.pump()["projectReopenAvailable"]),
+            "corrupt forget stays cleared across restart");
     }
 
     // Unwritable metadata must not fail the archive or the current session.
@@ -410,6 +522,22 @@ int projectRecentProcessorTests(int block){
         RecentHarness restarted(unwritable,block);
         loadCheck(!static_cast<bool>(restarted.pump()["projectReopenAvailable"]),
             "unwritable metadata restarts as unknown, not corrupt");
+        // An unwritable document cannot be cleared on disk, but the request must
+        // report that honestly and still retire the in-memory choice safely.
+        auto forgetReply=harness.send(object({{"operation","project"},{"action","forget"}}));
+        loadCheck(!forgetReply["ok"],"unwritable metadata reports forget failure");
+        auto failedForget=harness.pump();
+        loadCheck(!static_cast<bool>(failedForget["projectReopenAvailable"]),
+            "failed forget still clears the current session choice");
+        loadCheck(!static_cast<bool>(failedForget["projectReopenForgetOk"]),
+            "snapshot reports failed forget");
+        loadCheck(failedForget["projectReopenForgetStatus"].toString().containsIgnoreCase("could not"),
+            "failed forget reports a bounded status");
+        loadCheck(target.existsAsFile()&&target.getSize()>0,
+            "failed forget preserves the archive");
+        RecentHarness afterFailedForget(unwritable,block);
+        loadCheck(!static_cast<bool>(afterFailedForget.pump()["projectReopenAvailable"]),
+            "unwritable metadata restarts safely after failed forget");
     }
 
     // Admission identity orders completions: a late older result is refused.
@@ -433,7 +561,7 @@ int projectRecentProcessorTests(int block){
 
     root.deleteRecursively();
     std::cout<<"PASS project recent/reopen "<<block
-        <<": isolated bounded atomic metadata, successful save/open only, restart read, no startup autoload, failed/cancelled work ignored, corrupt/unwritable recovery, stale completion ordering, missing-archive preservation and shared GUI confirmation/CLI opt-in guards, zero callback allocation\n";
+        <<": isolated bounded atomic metadata, successful save/open only, restart read, no startup autoload, failed/cancelled work ignored, corrupt/unwritable recovery, stale completion ordering, missing-archive preservation, explicit forget with empty versioned metadata/restart clear/later-save repopulation and shared GUI confirmation/CLI opt-in guards, zero callback allocation\n";
     return 0;
 }
 int projectSaveProcessorTests(int block){
@@ -642,13 +770,110 @@ int projectSaveProcessorTests(int block){
         openAudio.clear();openP->processBlock(openAudio,openMidi);
         aion::LocalCommandServer openServer([&](const juce::var& value){return openP->request({value});},openRoot);
         loadCheck(openServer.ready(),"project open CLI server");
+        // D2b35 real-CLI forget fixtures: one empty session and one stopped take,
+        // each with its own injected recent metadata file and CLI mailbox.
+        const auto emptyForgetRoot=root.getChildFile("cli-forget-empty");
+        loadCheck(emptyForgetRoot.createDirectory().wasOk(),"empty forget CLI root");
+        const auto nonemptyForgetRoot=root.getChildFile("cli-forget-nonempty");
+        loadCheck(nonemptyForgetRoot.createDirectory().wasOk(),"nonempty forget CLI root");
+        auto emptyP=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,
+            root.getChildFile("recent-cli-empty-forget.json"));
+        emptyP->setPlayConfigDetails(2,2,48000,block);emptyP->prepareToPlay(48000,block);
+        auto nonemptyP=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,
+            root.getChildFile("recent-cli-nonempty-forget.json"));
+        nonemptyP->setPlayConfigDetails(2,2,48000,block);nonemptyP->prepareToPlay(48000,block);
+        juce::AudioBuffer<float> emptyAudio(2,block),nonemptyAudio(2,block);
+        juce::MidiBuffer emptyMidi,nonemptyMidi;
+        auto pumpEmpty=[&]{emptyAudio.clear();emptyMidi.clear();emptyP->processBlock(emptyAudio,emptyMidi);};
+        auto pumpNonempty=[&]{nonemptyAudio.clear();nonemptyMidi.clear();nonemptyP->processBlock(nonemptyAudio,nonemptyMidi);};
+        pumpEmpty();pumpNonempty();
+        auto emptySnap=[&]{return emptyP->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+        auto nonemptySnap=[&]{return nonemptyP->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+        auto emptySend=[&](juce::var request){
+            auto* value=request.getDynamicObject();loadCheck(value!=nullptr,"forget CLI request object");
+            if(!value->hasProperty("generation"))value->setProperty("generation",emptySnap()["generation"]);
+            if(!value->hasProperty("expiresAt"))
+                value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return emptyP->request({request});
+        };
+        auto nonemptySend=[&](juce::var request){
+            auto* value=request.getDynamicObject();loadCheck(value!=nullptr,"forget CLI request object");
+            if(!value->hasProperty("generation"))value->setProperty("generation",nonemptySnap()["generation"]);
+            if(!value->hasProperty("expiresAt"))
+                value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return nonemptyP->request({request});
+        };
+        const auto waitCliForgetSave=[&](bool emptySession,const juce::var& reply,const char* why){
+            const auto wanted=static_cast<int>(reply["requestId"]);
+            for(unsigned n=0;n<8000;++n){
+                if(emptySession)pumpEmpty();else pumpNonempty();
+                const auto state=emptySession?emptySnap():nonemptySnap();
+                if(static_cast<int>(state["projectSaveRequest"])==wanted
+                    &&!static_cast<bool>(state["projectSaveBusy"]))return state;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(false,why);return juce::var{};
+        };
+        const auto emptyForgetArchive=root.getChildFile("cli-empty-before-forget.aionp");
+        auto emptySaveReply=emptySend(object({{"operation","project"},{"action","save"},
+            {"path",emptyForgetArchive.getFullPathName()},{"overwrite",false},
+            {"projectName","Empty Before Forget"}}));
+        loadCheck(emptySaveReply["ok"]&&emptySaveReply["queued"],
+            "empty CLI forget fixture save admitted");
+        const auto emptySaved=waitCliForgetSave(true,emptySaveReply,
+            "empty CLI forget fixture save completes");
+        loadCheck(emptySaved["projectSaveState"].toString()=="saved"
+            &&static_cast<bool>(emptySnap()["projectReopenAvailable"]),
+            "empty CLI session remembers a real save before forget");
+        auto nonemptyLoadState=nonemptySnap();
+        auto nonemptyLoadReply=nonemptySend(object({{"operation","loadLoop"},{"track",0},
+            {"path",monoFile.getFullPathName()},{"clearEpoch",nonemptyLoadState["tracks"][0]["clearEpoch"]}}));
+        loadCheck(nonemptyLoadReply["ok"]&&nonemptyLoadReply["queued"],
+            "nonempty CLI forget fixture take admitted");
+        for(unsigned n=0;n<8000;++n){
+            pumpNonempty();const auto loaded=nonemptySnap();
+            if(!static_cast<bool>(loaded["loadBusy"])
+                &&static_cast<int>(loaded["tracks"][0]["length"])>0)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const auto loadedState=nonemptySnap();
+        loadCheck(static_cast<int>(loadedState["tracks"][0]["length"])>0,
+            "nonempty CLI forget fixture take loaded");
+        const auto nonemptyForgetArchive=root.getChildFile("cli-nonempty-before-forget.aionp");
+        auto nonemptySaveReply=nonemptySend(object({{"operation","project"},{"action","save"},
+            {"path",nonemptyForgetArchive.getFullPathName()},{"overwrite",false},
+            {"projectName","Nonempty Before Forget"}}));
+        loadCheck(nonemptySaveReply["ok"]&&nonemptySaveReply["queued"],
+            "nonempty CLI forget fixture save admitted");
+        const auto nonemptySaved=waitCliForgetSave(false,nonemptySaveReply,
+            "nonempty CLI forget fixture save completes");
+        loadCheck(nonemptySaved["projectSaveState"].toString()=="saved"
+            &&static_cast<bool>(nonemptySnap()["projectReopenAvailable"]),
+            "nonempty CLI session remembers a real save before forget");
+        const auto nonemptyBefore=nonemptySnap();
+        juce::MemoryBlock cliForgetArchiveBefore;
+        loadCheck(nonemptyForgetArchive.loadFileAsData(cliForgetArchiveBefore),
+            "CLI forget archive fixture readable");
+        const auto cliForgetArchiveHash=projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(cliForgetArchiveBefore.getData()),
+            cliForgetArchiveBefore.getSize()));
+        aion::LocalCommandServer emptyForgetServer([&](const juce::var& value){return emptyP->request({value});},emptyForgetRoot);
+        aion::LocalCommandServer nonemptyForgetServer([&](const juce::var& value){return nonemptyP->request({value});},nonemptyForgetRoot);
+        loadCheck(emptyForgetServer.ready()&&nonemptyForgetServer.ready(),"project forget CLI servers ready");
         juce::ChildProcess saveChild,inspectChild,missingChild,openChild,refusedChild,replaceChild;
         juce::ChildProcess omittedSaveChild,nameChild,unicodeSaveChild,emptyNameChild,emptySaveChild;
         juce::ChildProcess reopenRefusedChild,reopenReplaceChild;
+        juce::ChildProcess emptyForgetChild,emptyReopenChild,nonemptyForgetChild,nonemptyReopenChild;
+        juce::ChildProcess afterForgetSaveChild,afterForgetReopenChild;
         struct CliOutcome {int exitCode=0;juce::String output;bool timedOut=false;};
         CliOutcome saveResult,inspectResult,missingResult,openResult,refusedResult,replaceResult;
         CliOutcome omittedSaveResult,nameResult,unicodeSaveResult,emptyNameResult,emptySaveResult;
         CliOutcome reopenRefusedResult,reopenReplaceResult;
+        CliOutcome emptyForgetResult,emptyReopenResult,nonemptyForgetResult,nonemptyReopenResult;
+        CliOutcome afterForgetSaveResult,afterForgetReopenResult;
+        juce::var emptyAfterForgetState,nonemptyAfterForgetState;
         const auto cliUnicode=juce::String::fromUTF8("CLI \xC3\x91" "and\xC3\xBA \xF0\x9F\x8E\xB5");
         const auto omittedCliTarget=root.getChildFile("cli-omitted-name.aionp");
         const auto unicodeCliTarget=root.getChildFile("cli-unicode-name.aionp");
@@ -666,11 +891,14 @@ int projectSaveProcessorTests(int block){
         bool omittedSaveSeen=false,nameSeen=false,unicodeSaveSeen=false;
         bool emptyNameSeen=false,emptySaveSeen=false;
         bool reopenRefusedSeen=false,reopenReplaceSeen=false;
+        bool emptyForgetSeen=false,emptyReopenSeen=false,nonemptyForgetSeen=false;
+        bool nonemptyReopenSeen=false,afterForgetSaveSeen=false,afterForgetReopenSeen=false;
         int stage=0;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{
             pump();
             openAudio.clear();openMidi.clear();openP->processBlock(openAudio,openMidi);
+            pumpEmpty();pumpNonempty();
             const auto expired=juce::Time::getMillisecondCounterHiRes()>deadline;
             if(stage==0){
                 const bool running=saveChild.isRunning();
@@ -847,13 +1075,101 @@ int projectSaveProcessorTests(int block){
                         "external project reopen --replace CLI starts");
                     stage=12;
                 }
-            }else{
+            }else if(stage==12){
                 const bool running=reopenReplaceChild.isRunning();
                 if(reopenReplaceSeen=(reopenReplaceSeen||running);(reopenReplaceSeen&&!running)||expired){
                     reopenReplaceResult.timedOut=running;
                     if(running)reopenReplaceChild.kill();
                     reopenReplaceResult.output=reopenReplaceChild.readAllProcessOutput();
                     reopenReplaceResult.exitCode=static_cast<int>(reopenReplaceChild.getExitCode());
+                    if(reopenReplaceResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(emptyForgetChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",emptyForgetRoot.getFullPathName(),"--instance",emptyForgetServer.id(),
+                        "project","forget"}),
+                        "external project forget (empty) CLI starts");
+                    stage=13;
+                }
+            }else if(stage==13){
+                const bool running=emptyForgetChild.isRunning();
+                if(emptyForgetSeen=(emptyForgetSeen||running);(emptyForgetSeen&&!running)||expired){
+                    emptyForgetResult.timedOut=running;
+                    if(running)emptyForgetChild.kill();
+                    emptyForgetResult.output=emptyForgetChild.readAllProcessOutput();
+                    emptyForgetResult.exitCode=static_cast<int>(emptyForgetChild.getExitCode());
+                    if(emptyForgetResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    emptyAfterForgetState=emptySnap();
+                    loadCheck(startCli(emptyReopenChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",emptyForgetRoot.getFullPathName(),"--instance",emptyForgetServer.id(),
+                        "project","reopen"}),
+                        "external project reopen after empty forget CLI starts");
+                    stage=14;
+                }
+            }else if(stage==14){
+                const bool running=emptyReopenChild.isRunning();
+                if(emptyReopenSeen=(emptyReopenSeen||running);(emptyReopenSeen&&!running)||expired){
+                    emptyReopenResult.timedOut=running;
+                    if(running)emptyReopenChild.kill();
+                    emptyReopenResult.output=emptyReopenChild.readAllProcessOutput();
+                    emptyReopenResult.exitCode=static_cast<int>(emptyReopenChild.getExitCode());
+                    if(emptyReopenResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(nonemptyForgetChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",nonemptyForgetRoot.getFullPathName(),"--instance",nonemptyForgetServer.id(),
+                        "project","forget"}),
+                        "external project forget (nonempty) CLI starts");
+                    stage=15;
+                }
+            }else if(stage==15){
+                const bool running=nonemptyForgetChild.isRunning();
+                if(nonemptyForgetSeen=(nonemptyForgetSeen||running);(nonemptyForgetSeen&&!running)||expired){
+                    nonemptyForgetResult.timedOut=running;
+                    if(running)nonemptyForgetChild.kill();
+                    nonemptyForgetResult.output=nonemptyForgetChild.readAllProcessOutput();
+                    nonemptyForgetResult.exitCode=static_cast<int>(nonemptyForgetChild.getExitCode());
+                    if(nonemptyForgetResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    nonemptyAfterForgetState=nonemptySnap();
+                    loadCheck(startCli(nonemptyReopenChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",nonemptyForgetRoot.getFullPathName(),"--instance",nonemptyForgetServer.id(),
+                        "project","reopen"}),
+                        "external project reopen after nonempty forget CLI starts");
+                    stage=16;
+                }
+            }else if(stage==16){
+                const bool running=nonemptyReopenChild.isRunning();
+                if(nonemptyReopenSeen=(nonemptyReopenSeen||running);(nonemptyReopenSeen&&!running)||expired){
+                    nonemptyReopenResult.timedOut=running;
+                    if(running)nonemptyReopenChild.kill();
+                    nonemptyReopenResult.output=nonemptyReopenChild.readAllProcessOutput();
+                    nonemptyReopenResult.exitCode=static_cast<int>(nonemptyReopenChild.getExitCode());
+                    if(nonemptyReopenResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    const auto afterForgetTarget=root.getChildFile("cli-after-forget.aionp");
+                    loadCheck(startCli(afterForgetSaveChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",nonemptyForgetRoot.getFullPathName(),"--instance",nonemptyForgetServer.id(),
+                        "project","save","--path",afterForgetTarget.getFullPathName(),
+                        "--name","After Forget CLI"}),
+                        "external project save after forget CLI starts");
+                    stage=17;
+                }
+            }else if(stage==17){
+                const bool running=afterForgetSaveChild.isRunning();
+                if(afterForgetSaveSeen=(afterForgetSaveSeen||running);(afterForgetSaveSeen&&!running)||expired){
+                    afterForgetSaveResult.timedOut=running;
+                    if(running)afterForgetSaveChild.kill();
+                    afterForgetSaveResult.output=afterForgetSaveChild.readAllProcessOutput();
+                    afterForgetSaveResult.exitCode=static_cast<int>(afterForgetSaveChild.getExitCode());
+                    if(afterForgetSaveResult.timedOut){juce::MessageManager::getInstance()->stopDispatchLoop();return;}
+                    loadCheck(startCli(afterForgetReopenChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
+                        "--root",nonemptyForgetRoot.getFullPathName(),"--instance",nonemptyForgetServer.id(),
+                        "project","reopen","--replace"}),
+                        "external project fresh reopen after forget CLI starts");
+                    stage=18;
+                }
+            }else{
+                const bool running=afterForgetReopenChild.isRunning();
+                if(afterForgetReopenSeen=(afterForgetReopenSeen||running);(afterForgetReopenSeen&&!running)||expired){
+                    afterForgetReopenResult.timedOut=running;
+                    if(running)afterForgetReopenChild.kill();
+                    afterForgetReopenResult.output=afterForgetReopenChild.readAllProcessOutput();
+                    afterForgetReopenResult.exitCode=static_cast<int>(afterForgetReopenChild.getExitCode());
                     juce::MessageManager::getInstance()->stopDispatchLoop();
                 }
             }
@@ -951,6 +1267,72 @@ int projectSaveProcessorTests(int block){
             "external CLI reopen leaves the opened session");
         loadCheck(reopenState["tracks"][0]["name"].toString()==monoName,
             "external CLI reopen restores the archive names");
+        // D2b35 real CLI forget: empty and nonempty sessions clear the pointer
+        // without touching the archive/live take, reopen is refused, and a later
+        // save repopulates the pointer so a fresh reopen succeeds.
+        loadCheck(!emptyForgetResult.timedOut,"external project forget (empty) CLI completed");
+        if(emptyForgetResult.exitCode!=0)std::cerr<<emptyForgetResult.output.toRawUTF8()<<'\n';
+        loadCheck(emptyForgetResult.exitCode==0,"external CLI forget accepts an empty session");
+        const auto emptyForgetJson=juce::JSON::parse(emptyForgetResult.output);
+        loadCheck(static_cast<bool>(emptyForgetJson["ok"])
+            &&static_cast<bool>(emptyForgetJson["forgotten"])
+            &&!static_cast<bool>(emptyForgetJson["projectReopenAvailable"]),
+            "external CLI empty forget clears and reports availability");
+        loadCheck(!static_cast<bool>(emptyAfterForgetState["projectReopenAvailable"]),
+            "external CLI empty forget clears native availability");
+        loadCheck(!emptyReopenResult.timedOut,"external project reopen after empty forget CLI completed");
+        if(emptyReopenResult.exitCode==0)std::cerr<<emptyReopenResult.output.toRawUTF8()<<'\n';
+        loadCheck(emptyReopenResult.exitCode==1,"external CLI reopen after empty forget is refused");
+        const auto emptyReopenJson=juce::JSON::parse(emptyReopenResult.output);
+        loadCheck(!static_cast<bool>(emptyReopenJson["ok"])
+            &&emptyReopenJson["error"].toString().containsIgnoreCase("recent"),
+            "external CLI empty reopen after forget names the missing recent project");
+        loadCheck(!nonemptyForgetResult.timedOut,"external project forget (nonempty) CLI completed");
+        if(nonemptyForgetResult.exitCode!=0)std::cerr<<nonemptyForgetResult.output.toRawUTF8()<<'\n';
+        loadCheck(nonemptyForgetResult.exitCode==0,"external CLI forget accepts a nonempty session");
+        const auto nonemptyForgetJson=juce::JSON::parse(nonemptyForgetResult.output);
+        loadCheck(static_cast<bool>(nonemptyForgetJson["ok"])
+            &&static_cast<bool>(nonemptyForgetJson["forgotten"]),
+            "external CLI nonempty forget replies success");
+        const auto nonemptyAfterForget=nonemptyAfterForgetState;
+        loadCheck(!static_cast<bool>(nonemptyAfterForget["projectReopenAvailable"])
+            &&static_cast<bool>(nonemptyAfterForget["projectReopenForgetOk"]),
+            "external CLI nonempty forget publishes the cleared snapshot");
+        loadCheck(static_cast<int>(nonemptyAfterForget["tracks"][0]["length"])
+            ==static_cast<int>(nonemptyBefore["tracks"][0]["length"])
+            &&static_cast<int>(nonemptyAfterForget["tracks"][0]["waveformId"])
+            ==static_cast<int>(nonemptyBefore["tracks"][0]["waveformId"]),
+            "external CLI forget preserves the live take PCM identity");
+        juce::MemoryBlock cliForgetArchiveAfter;
+        loadCheck(nonemptyForgetArchive.loadFileAsData(cliForgetArchiveAfter),
+            "CLI forget archive still readable");
+        loadCheck(projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(cliForgetArchiveAfter.getData()),cliForgetArchiveAfter.getSize()))
+            ==cliForgetArchiveHash,"external CLI forget never mutates the archive");
+        loadCheck(!nonemptyReopenResult.timedOut,"external project reopen after nonempty forget CLI completed");
+        if(nonemptyReopenResult.exitCode==0)std::cerr<<nonemptyReopenResult.output.toRawUTF8()<<'\n';
+        loadCheck(nonemptyReopenResult.exitCode==1,"external CLI reopen after nonempty forget is refused");
+        const auto nonemptyReopenJson=juce::JSON::parse(nonemptyReopenResult.output);
+        loadCheck(!static_cast<bool>(nonemptyReopenJson["ok"])
+            &&nonemptyReopenJson["error"].toString().containsIgnoreCase("recent"),
+            "external CLI nonempty reopen after forget names the missing recent project");
+        loadCheck(!afterForgetSaveResult.timedOut,"external project save after forget CLI completed");
+        if(afterForgetSaveResult.exitCode!=0)std::cerr<<afterForgetSaveResult.output.toRawUTF8()<<'\n';
+        loadCheck(afterForgetSaveResult.exitCode==0,"external CLI save after forget accepted");
+        const auto afterForgetSaveJson=juce::JSON::parse(afterForgetSaveResult.output);
+        loadCheck(static_cast<bool>(afterForgetSaveJson["applied"]),
+            "external CLI save after forget repopulates the recent pointer");
+        loadCheck(static_cast<bool>(nonemptySnap()["projectReopenAvailable"]),
+            "external CLI save repopulates native reopen availability");
+        loadCheck(!afterForgetReopenResult.timedOut,"external project fresh reopen after forget CLI completed");
+        if(afterForgetReopenResult.exitCode!=0)std::cerr<<afterForgetReopenResult.output.toRawUTF8()<<'\n';
+        loadCheck(afterForgetReopenResult.exitCode==0,"external CLI fresh reopen after forget accepted");
+        const auto afterForgetReopenJson=juce::JSON::parse(afterForgetReopenResult.output);
+        loadCheck(static_cast<bool>(afterForgetReopenJson["applied"])
+            &&afterForgetReopenJson["state"].toString()=="opened",
+            "external CLI fresh reopen after forget opens the new archive");
+        loadCheck(static_cast<int>(nonemptySnap()["tracks"][0]["length"])==5,
+            "external CLI fresh reopen after forget restores the take");
     }
 
     // D2b29 S2a read-only inspect: validate the accepted S1 archive, prove the
@@ -3374,7 +3756,7 @@ int projectSaveProcessorTests(int block){
     }
 
     projectRecentProcessorTests(block);
-    std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, chooser-name admission revisions, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, zero callback allocation\n";
+    std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, chooser-name admission revisions, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, explicit CLI forget on empty/nonempty sessions and fresh save/reopen recovery, zero callback allocation\n";
     root.deleteRecursively();
     return 0;
 }

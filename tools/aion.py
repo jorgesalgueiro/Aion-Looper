@@ -248,6 +248,8 @@ def main(argv=None):
         help='Explicitly replace an entirely idle stopped session; without it a nonempty session is refused')
     project_commands.add_parser('cancel', help='Cancel the active project save, inspect, open or chooser')
     project_commands.add_parser('status', help='Report the native project save/inspect/open state')
+    project_commands.add_parser('forget',
+        help='Forget the most recent saved/opened .aionp pointer without touching the archive or session')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)
     args = parser.parse_args(argv)
@@ -271,6 +273,8 @@ def main(argv=None):
             request = {'operation': 'project', 'action': 'status'}
         elif args.project_action == 'cancel':
             request = {'operation': 'project', 'action': 'cancel'}
+        elif args.project_action == 'forget':
+            request = {'operation': 'project', 'action': 'forget'}
         elif args.project_action == 'name':
             request = {'operation': 'project', 'action': 'name', 'projectName': args.name}
         elif args.project_action in ('inspect', 'open'):

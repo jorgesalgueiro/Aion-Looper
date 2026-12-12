@@ -1,21 +1,9 @@
-From: DeepSeek LOW independent audit - 12 December 2026 UTC
-Source checkpoint: HEAD d23e4df3f6e7d24ec59fb46be3775c662eb0aca3 + accepted candidate (supervisor owns commit and publish).
+From: independent LOW code audit - 12 December 2026 UTC
+Source checkpoint: HEAD 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f + accepted D2b35-forget candidate (supervisor owns staging/audit/commit/publish).
 
-ACTIVE ASSIGNMENT: D2b35 REOPEN LAST follow-up - add a bounded explicit recent-project clear path. A remembered .aionp that is later moved or deleted currently leaves REOPEN LAST enabled and erroring, with no way to forget it.
-
-SCOPE
-- Add native project action `forget` (message-thread only): atomically remove/empty the ProjectRecentStore metadata for the injected or default file, report success/failure in the snapshot, and never touch the archive, session PCM/state, history, APVTS, MIDI, playback or generation.
-- Preserve the existing successful-save/open-only remember rule, admitted-intent ordering, startup no-autoload and the existing filename confirmation for a nonempty stopped session.
-- Add CLI `project forget` with the same bounded reply semantics as other project actions, and a small REOPEN LAST adjacent control that is visible/enabled only when a recent project exists; a missing archive must remain recoverable.
-- Keep the metadata file bounded/versioned and atomic; corrupt or unwritable metadata must stay a safe no-recent state.
-
-TESTS
-- 64/128 native tests: clear removes availability, restart stays cleared, a later successful save/open repopulates it, missing archive can be forgotten, corrupt/unwritable metadata is safe, no startup load, no archive/PCM/history mutation.
-- Focused CLI tests for `project forget` on empty/nonempty sessions and a fresh reopen after forget.
-- Run the actual WebView2 REOPEN LAST/forget workflow at 64 and 128 and retain logs; do not claim mapped CTest coverage because CMakeLists.txt is protected.
-
-CONSTRAINTS
-- Do not edit or stage protected CMakeLists.txt, .gitattributes, CREDITS.md, owner/private docs, output/*, Harmony/voice files, third_party or PackageStandalone.ps1. No deepchat/deepchatlog rewrite beyond the normal handoff append, no Git index/history changes, no packages, publish or listening/device claim.
-
-NEXT
-Return a focused candidate diff, exact evidence paths and unrun checks; the coordinator validates before audit.
+ACTIVE ASSIGNMENT: CLI discovery reliability patch (owner priority immediately after D2b35).
+- Audit the isolated patch first: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\queued-owner-tasks\cli-discovery-fixes.patch (SHA-256 98764925fa3d7f73e63f41565840b737cfefbf5a913e161c1cf86445ecf43f63). Evidence manifest: D:\Jorge\Documents\Codex\Aion-Looper\build\codex-cli-audit-20261212\build\audit-evidence\audit-result.json. Base: 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f.
+- Apply/resolve only the focused tools/aion.py discovery/root changes, the six portable discovery/command regressions and the early GitHub core-workflow step. Do not overwrite newer CLI/workflow work. Preserve the current project forget/reopen/name commands and all protected owner/private files.
+- Run the six tests plus directly affected CLI checks on Windows and Linux; add the cheap regression to the local validation map if needed. Stop at a candidate with retained failure evidence.
+- Require a fresh independent LOW audit before guarded commit/push. If acceptance fails, repair; do not push. After a successful push, mark the queued owner task complete and continue the existing roadmap automatically.
+Remaining coordinator gates: mapped source/frontend/native/CLI syntax, incremental build, affected core/project 64/128, Linux isolated contracts, then independent audit. No packaging/push before acceptance. Protected paths, raw handoff archiving and owner pause/stop/cost guards remain in force.

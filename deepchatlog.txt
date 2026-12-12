@@ -14714,3 +14714,126 @@ REMAINING / UNRUN
 - Full deterministic gate (js_native_metronome, core-project-open, processor-project-64/128, linux-isolated-project-contracts, reference-pin, ci-preset-json) is coordinator work; not claimed run.
 - REOPEN LAST WebView2 is not registered in CTest and CMakeLists.txt is protected, so it remains an unmapped manual gate. No Linux, listening or device claim.
 - Do not stage protected pre-existing modifications; no commit/push.
+From: DeepSeek LOW independent audit - 12 December 2026 UTC
+Source checkpoint: HEAD d23e4df3f6e7d24ec59fb46be3775c662eb0aca3 + accepted candidate (supervisor owns commit and publish).
+
+ACTIVE ASSIGNMENT: D2b35 REOPEN LAST follow-up - add a bounded explicit recent-project clear path. A remembered .aionp that is later moved or deleted currently leaves REOPEN LAST enabled and erroring, with no way to forget it.
+
+SCOPE
+- Add native project action `forget` (message-thread only): atomically remove/empty the ProjectRecentStore metadata for the injected or default file, report success/failure in the snapshot, and never touch the archive, session PCM/state, history, APVTS, MIDI, playback or generation.
+- Preserve the existing successful-save/open-only remember rule, admitted-intent ordering, startup no-autoload and the existing filename confirmation for a nonempty stopped session.
+- Add CLI `project forget` with the same bounded reply semantics as other project actions, and a small REOPEN LAST adjacent control that is visible/enabled only when a recent project exists; a missing archive must remain recoverable.
+- Keep the metadata file bounded/versioned and atomic; corrupt or unwritable metadata must stay a safe no-recent state.
+
+TESTS
+- 64/128 native tests: clear removes availability, restart stays cleared, a later successful save/open repopulates it, missing archive can be forgotten, corrupt/unwritable metadata is safe, no startup load, no archive/PCM/history mutation.
+- Focused CLI tests for `project forget` on empty/nonempty sessions and a fresh reopen after forget.
+- Run the actual WebView2 REOPEN LAST/forget workflow at 64 and 128 and retain logs; do not claim mapped CTest coverage because CMakeLists.txt is protected.
+
+CONSTRAINTS
+- Do not edit or stage protected CMakeLists.txt, .gitattributes, CREDITS.md, owner/private docs, output/*, Harmony/voice files, third_party or PackageStandalone.ps1. No deepchat/deepchatlog rewrite beyond the normal handoff append, no Git index/history changes, no packages, publish or listening/device claim.
+
+NEXT
+Return a focused candidate diff, exact evidence paths and unrun checks; the coordinator validates before audit.From: DeepSeek HIGH implementation - 12 December 2026 UTC
+Source checkpoint: HEAD 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f + uncommitted D2b35-forget candidate (supervisor owns staging/audit/commit/publish).
+
+ACTIVE HANDOFF: D2b35 REOPEN LAST explicit-forget candidate is ready. No further implementation in this session.
+
+OUTCOME
+- Native message-thread `project forget` clears the injected/default ProjectRecentStore choice, atomically rewrites the bounded version-1 metadata with an empty path, publishes projectReopenForgetOk/projectReopenForgetStatus, and invalidates earlier admitted save/open completions. It never touches archives, PCM, history, APVTS, MIDI, playback or generation. A metadata write failure is reported, and unwritable/corrupt metadata remains a safe no-recent state.
+- CLI `project forget` added with ordinary project reply/exit semantics.
+- Adjacent FORGET control (#btnForgetRecentProj) is hidden/disabled unless a recent pointer exists; failure is reported. REOPEN LAST behavior is unchanged.
+- Tests added: 64/128 recent-store clear/restart/later-save-or-open repopulation, missing/corrupt/unwritable metadata, archive-hash/PCM/history identity, no startup load; real CLI forget on empty and nonempty sessions plus refusal and fresh save/reopen; actual WebView2 forget at 64/128.
+
+CHANGED FILES (this session; protected files untouched)
+resources/native/looper.js
+source/plugin/Processor.cpp
+source/plugin/Processor.h
+tests/ProjectSaveTests.cpp
+tests/ProjectSaveUi.cjs
+tools/aion.py
+
+EVIDENCE (full logs in build/agent-automation/runs/d2b35-forget-dev/)
+- build-final-20261212T003151051748Z-194ccfe6.log
+- rebuild-final2-20261212T003255708188Z-9b9c70b0.log
+- project-save-64-final2-20261212T003411242580Z-95b109b0.log
+- project-save-128-final-20261212T003434799573Z-dbff5163.log
+- project-ui-64-final-20261212T003502310946Z-03146727.log
+- project-ui-128-final-20261212T003521407213Z-e5b24cc6.log
+- frontend-logic-20261212T003128580043Z-1583d96e.log
+- syntax-looper-final-20261212T003554455011Z-8513146c.log
+- syntax-ui-final-20261212T003555447059Z-452020a8.log
+- syntax-python-final-20261212T003556445626Z-38c1703f.log
+Earlier failed development logs are retained in the same folder (test-harness timing/intent fixtures); no test was loosened.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+- Coordinator: mapped source-whitespace, frontend-logic, native-ui-syntax, python-cli-syntax and project-persistence profiles; incremental build; core-project-open; project 64/128; Linux isolated project contracts; then independent audit.
+- Not run here: Linux build/tests, mapped CTest rerun, audit, packaging/push. WebView2 UI is manual evidence, not mapped CTest coverage. No listening/device/OS-dialog claim.
+From: DeepSeek HIGH implementation - 12 December 2026 UTC
+Source checkpoint: HEAD 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f + uncommitted D2b35-forget candidate (supervisor owns staging/audit/commit/publish).
+
+ACTIVE HANDOFF: D2b35 REOPEN LAST explicit-forget candidate is ready. No further implementation in this session.
+
+OUTCOME
+- Native message-thread `project forget` clears the injected/default ProjectRecentStore choice, atomically rewrites the bounded version-1 metadata with an empty path, publishes projectReopenForgetOk/projectReopenForgetStatus, and invalidates earlier admitted save/open completions. It never touches archives, PCM, history, APVTS, MIDI, playback or generation. A metadata write failure is reported, and unwritable/corrupt metadata remains a safe no-recent state.
+- CLI `project forget` added with ordinary project reply/exit semantics.
+- Adjacent FORGET control (#btnForgetRecentProj) is hidden/disabled unless a recent pointer exists; failure is reported. REOPEN LAST behavior is unchanged.
+- Tests added: 64/128 recent-store clear/restart/later-save-or-open repopulation, missing/corrupt/unwritable metadata, archive-hash/PCM/history identity, no startup load; real CLI forget on empty and nonempty sessions plus refusal and fresh save/reopen; actual WebView2 forget at 64/128.
+
+CHANGED FILES (this session; protected files untouched)
+resources/native/looper.js
+source/plugin/Processor.cpp
+source/plugin/Processor.h
+tests/ProjectSaveTests.cpp
+tests/ProjectSaveUi.cjs
+tools/aion.py
+
+EVIDENCE (full logs in build/agent-automation/runs/d2b35-forget-dev/)
+- build-final-20261212T003151051748Z-194ccfe6.log
+- rebuild-final2-20261212T003255708188Z-9b9c70b0.log
+- project-save-64-final2-20261212T003411242580Z-95b109b0.log
+- project-save-128-final-20261212T003434799573Z-dbff5163.log
+- project-ui-64-final-20261212T003502310946Z-03146727.log
+- project-ui-128-final-20261212T003521407213Z-e5b24cc6.log
+- frontend-logic-20261212T003128580043Z-1583d96e.log
+- syntax-looper-final-20261212T003554455011Z-8513146c.log
+- syntax-ui-final-20261212T003555447059Z-452020a8.log
+- syntax-python-final-20261212T003556445626Z-38c1703f.log
+Earlier failed development logs are retained in the same folder (test-harness timing/intent fixtures); no test was loosened.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+- Coordinator: mapped source-whitespace, frontend-logic, native-ui-syntax, python-cli-syntax and project-persistence profiles; incremental build; core-project-open; project 64/128; Linux isolated project contracts; then independent audit.
+- Not run here: Linux build/tests, mapped CTest rerun, audit, packaging/push. WebView2 UI is manual evidence, not mapped CTest coverage. No listening/device/OS-dialog claim.
+
+OWNER PRIORITY ORDER - 12 December 2026 (Codex recorded)
+Finish and independently audit the CURRENT D2b35-forget task first; repair it if
+needed. After acceptance/push, the NEXT focused task MUST be the owner-requested
+CLI reliability patch, before any other product feature. Continue automatically.
+
+CLI patch to audit/integrate:
+D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\queued-owner-tasks\cli-discovery-fixes.patch
+Evidence manifest:
+D:\Jorge\Documents\Codex\Aion-Looper\build\codex-cli-audit-20261212\build\audit-evidence\audit-result.json
+Patch SHA-256: 98764925fa3d7f73e63f41565840b737cfefbf5a913e161c1cf86445ecf43f63
+Base: 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f
+
+Codex independently reproduced/fixed corrupt endpoint descriptors hiding healthy
+instances and eager default-root resolution breaking explicit --root/--help.
+The isolated patch changes tools/aion.py, adds six portable discovery/command
+regressions and runs them as an early GitHub core-workflow step. Failed pre-fix
+logs are retained; all six tests pass on Windows and Linux. Patch applies cleanly
+at the time of this order. It is NOT applied/committed in this live checkout.
+
+Next HIGH task: audit the isolated diff first, then apply/resolve only these
+focused changes if valid, preserving current project forget/reopen/name commands.
+Do not overwrite newer CLI/workflow work. Run the six tests and directly affected
+CLI checks, add the cheap test to the local validation map if needed, and stop at
+a candidate. Require a fresh independent LOW audit before guarded commit/push.
+If acceptance fails, repair; do not push. After successful push mark the queued
+owner task complete and continue the existing roadmap automatically. Preserve
+protected files, raw handoff archiving and normal owner pause/stop/cost guards.
+
+RECOVERY NOTE: DeepSeek implementation completed at 00:36 UTC; the validator's
+last surviving log is the project-save128 command at 00:37 UTC. The matching
+Windows validator/test/watcher processes are absent. Interrupted evidence and
+state backup are retained; restart the terminal gate, never claim it passed.

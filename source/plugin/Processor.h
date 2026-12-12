@@ -63,6 +63,16 @@ public:
         path=absolutePath;
         return persist();
     }
+    // D2b35: explicit forget for a moved/deleted archive. The in-memory choice
+    // is always cleared; a present metadata document is atomically replaced by
+    // an empty versioned choice. A failed write is reported to the caller but
+    // never revives or mutates the archive/session.
+    bool forget(){
+        const bool hadChoice=available();
+        path={};
+        if(!hadChoice&&!file.existsAsFile())return true;
+        return persist();
+    }
 private:
     static bool validPath(const juce::String& value){
         if(value.isEmpty()||value.getNumBytesAsUTF8()>maxPathBytes)return false;
@@ -509,6 +519,9 @@ private:
     // D2b35 ordered by admitted intent identity, shared by save and open, so an
     // older asynchronous completion can never overwrite a newer accepted choice.
     std::uint64_t projectRecentIntent=0,projectRecentAcceptedIntent=0;
+    // Last explicit forget outcome, published in the ordinary project snapshot.
+    bool projectReopenForgetSucceeded=false;
+    juce::String projectReopenForgetStatus;
     bool projectSaveChooserOpen=false,projectSaveCancelRequested=false;
     std::uint32_t projectSaveChooserGeneration=0;
     std::atomic<int> projectSaveFailureInjection{0};

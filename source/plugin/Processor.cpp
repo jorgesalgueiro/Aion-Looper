@@ -1711,6 +1711,26 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
     if(action=="cancel"){
         cancelProjectSave();cancelProjectInspect();cancelProjectOpen();publish();return true;
     }
+    if(action=="forget"){
+        // D2b35: an explicit forget supersedes every already-admitted save/open
+        // completion. Only a save/open admitted after this point may remember a
+        // new choice again. The archive, PCM, history, APVTS and MIDI are never
+        // touched; a metadata write failure is reported without reviving it.
+        projectRecentAcceptedIntent=std::max(projectRecentAcceptedIntent,projectRecentIntent);
+        const bool forgotten=projectRecent.forget();
+        projectReopenForgetSucceeded=forgotten;
+        projectReopenForgetStatus=forgotten
+            ?"Forgot the recently saved or opened project"
+            :"Could not clear the recent project metadata";
+        if(!forgotten){
+            result.setProperty("error",projectReopenForgetStatus);
+            publish();
+            return false;
+        }
+        result.setProperty("forgotten",true);
+        publish();
+        return true;
+    }
     if(action=="open"){
         if(hasPendingProjectOpenBarriers()){
             result.setProperty("error","A priority clear is still pending; wait for it to be applied and retry");
@@ -2173,6 +2193,10 @@ void AionProcessor::publishProjectStatus(juce::DynamicObject& result){
         result.setProperty("projectOpenFilename",projectOpenPath);
     result.setProperty("projectReopenAvailable",projectRecent.available());
     if(projectRecent.available())result.setProperty("projectReopenFilename",projectRecent.getFileName());
+    if(projectReopenForgetStatus.isNotEmpty()){
+        result.setProperty("projectReopenForgetOk",projectReopenForgetSucceeded);
+        result.setProperty("projectReopenForgetStatus",projectReopenForgetStatus);
+    }
 }
 void AionProcessor::cancelProjectInspect(){
     if(projectInspectState!=ProjectInspectState::reading)return;
@@ -4017,7 +4041,8 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     // Project actions own their own open/save transaction boundary and none is a
     // durable session edit, so none may bump the replacement revision fence.
     if(operation=="project")return action=="status"||action=="cancel"||action=="open"
-        ||action=="reopen"||action=="confirmOpen"||action=="inspect"||action=="save";
+        ||action=="reopen"||action=="confirmOpen"||action=="inspect"||action=="save"
+        ||action=="forget";
     // Read-only projections are recognized only for the exact operation that
     // implements them. An ignored action field on a mutating operation
     // (renameLoop, loop, setParameter, loadLoop, ...) must stay a durable edit:
