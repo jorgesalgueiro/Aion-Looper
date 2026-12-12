@@ -1,5 +1,34 @@
 From: independent audit lead - 12 December 2026 UTC
-Source checkpoint: HEAD 91e2fb721abb2088a073112a96b17b6ca8873084 + accepted tests/AssetTests.py and tests/DelayMidiReference.cjs (commit pending coordinator).
+Source checkpoint: HEAD 87d0252698f85ec1cbc5a0e90d236e031abbfae8 (origin/main; exact-HEAD core run 48968169478 and capture run 48968169526 are green).
 
-ACTIVE ASSIGNMENT
-After the coordinator commits and pushes this accepted repair and GitHub 'Run core contracts' is green on that commit, execute the queued owner CLI-discovery task recorded in build/agent-automation/queued-owner-tasks/cli-discovery.json: review build/agent-automation/queued-owner-tasks/cli-discovery-fixes.patch against base 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f, apply only valid hunks, preserve CLI discovery and environment handling, and run tests/CliDiscoveryTests.py plus affected checks. If the core run is red, stop and report the failing ctest name and retained log; do not mark cli-discovery complete. Do not touch protected paths, do not package, and do not push. Report outcome, changed files, exact evidence paths and remaining gates.
+ACTIVE ASSIGNMENT: D2b36 bounded project autosave and explicit crash recovery (S3 remaining).
+
+WHY NOW
+The accepted CLI close-out is bookkeeping only. S3 replacement, project-name round-trip, REOPEN LAST and FORGET are already accepted. The remaining user-facing S3 gap is crash/autosave recovery: a stopped or playing session can currently be lost if the application exits before an explicit SAVE PROJ. Implement one small, bounded recovery slice; do not reopen unrelated S2/S3 work.
+
+SCOPE
+- Add one fixed native recovery archive location under the app-data area, plus a constructor/test seam that can redirect it to a temporary directory. It is not a user-chosen project path, is never added to the recent-project pointer and never auto-loads at startup.
+- Reuse the existing accepted project snapshot + versioned archive writer/inspection path. Autosave must capture and write off the audio callback, use one in-flight job at a time, and coalesce edits rather than queueing repeatedly. Use a deterministic, test-adjustable debounce/trigger seam; a sensible production debounce is tens of seconds after the last accepted durable edit.
+- Treat accepted durable edits (loop PCM finalization/DEL, names, controls, FX/AFX, MIDI/global settings, project name, successful open/replacement) as dirtying the session. Do not scan or copy PCM on the audio callback. If capture/finalization/effect restore or another project transaction is busy, defer and retry later without cancelling that work.
+- Publish recovery only after the new archive validates (or after startup inspection validates an existing archive). A failed, cancelled or stale autosave must leave the previous valid recovery archive intact, clean its temporary, and never mutate live PCM/state/history/recent pointer. Atomic sibling replace is required.
+- Expose in snapshots at least recovery availability, a bounded display name/time and terminal status. Add an adjacent native GUI action (for example RECOVER AUTOSAVE) and CLI `project recover`. Recovery must use the existing project-open/reader transaction: empty idle session opens directly; a nonempty stopped session uses the existing explicit replacement confirmation naming the recovery archive; playing/capture/finalizing cases are refused and remain untouched. Do not claim automatic startup load.
+- Preserve SAVE PROJ, LOAD PROJ, REOPEN LAST, FORGET, project-name, recent-pointer, history and autosave/explicit-save separation.
+
+OBSERVABLE ACCEPTANCE
+1. With two non-empty loops (one mono, one stereo), a Unicode project name and distinct controls/FX/AFX/MIDI/global settings, make a durable edit and trigger the deterministic autosave seam. The recovery ZIP validates manifest/hashes/WAVs and a recovery open reproduces exact stored PCM/names/settings.
+2. Autosave can complete while playback continues with no audio callback allocation/free/lock/I/O, no audible interruption from the write, and no change to current clip identities/history.
+3. Inject write/OOM/cancel and hold failures: the previous valid recovery remains byte-identical, the temporary is removed, and a later edit succeeds. Capture/finalization/save/open busy is deferred rather than forced.
+4. Restart with the recovery archive present shows the recovery action; absent, corrupt, incomplete or foreign files are a safe no-recovery state. No startup open occurs. Missing/busy recovery reports a bounded error.
+5. GUI pointer recovery and CLI `project recover` both work; nonempty replacement requires confirmation and CANCEL preserves the live session and recovery archive. Existing SAVE/LOAD/REOPEN/FORGET regressions remain green.
+
+VALIDATION
+- Focused production-processor project tests at 64/128 for autosave dirty/debounce/coalescing, playback, failure/cancel/OOM, atomic replace, restart availability and recovery open/replacement refusal.
+- Exact archive inspection, plus one external CLI `project recover` path and one trusted WebView2 pointer RECOVER AUTOSAVE/replacement-CANCEL path at 64 (and 128 if existing harness supports it).
+- Windows affected project/core checks at 64/128. Run a focused Linux core/project-open check for the new store/recovery path; do not repeat the full matrix. Retain any failure log and report unrun checks honestly.
+
+CONSTRAINTS
+- Do not edit or stage protected CMakeLists.txt, .gitattributes, CREDITS.md, owner/private docs, output/*, Harmony/voice files, third_party or PackageStandalone.ps1. Use existing test targets; no package/release, listening or physical-device claim.
+- Do not auto-load, silently discard the user's current session, add callback I/O/allocations, or replace the explicit SAVE semantics. Preserve owner dirty files and the exact audit identity.
+
+NEXT
+Return a focused candidate diff and exact evidence paths. The coordinator runs mapped acceptance and a fresh independent audit before commit/push; if the fixed-path autosave cannot be implemented without violating callback/ownership constraints, stop and report the concrete blocker rather than weakening them.

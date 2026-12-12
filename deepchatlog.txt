@@ -14974,3 +14974,76 @@ REPRODUCER/EVIDENCE (native Windows Python 3.12.12 from uv at C:\Users\jorge\App
 - LF reproducer root build/agent-automation/runs/eol-portability-20261212T111551870Z/lf-root holds copied tests/tools/resources plus manifest-listed .reference files converted CRLF->LF in the copy only. This reproduces CI's LF-reference vs CRLF-product condition; the plain Windows checkout has CRLF on both sides. Evidence: asset-lf-final-20261212T111627564751Z-3a06ef97.log PASS; delay-lf-final-20261212T111630256908Z-dbc28771.log PASS. Internal negatives cover tampered non-EOL bytes/methods. Earlier LF runs asset-lf-2-... and delay-lf-2-... also PASS (superseded by -final).
 
 REMAINING FOR DETERMINISTIC VALIDATION: coordinator reruns the mapped gate and GitHub "Run core contracts"; only a green core run on the repair commit may mark build/agent-automation/queued-owner-tasks/cli-discovery.json complete. No stage/commit/push, no package, no protected-path/content changes. Independent audit still required.
+From: independent audit lead - 12 December 2026 UTC
+Source checkpoint: HEAD 91e2fb721abb2088a073112a96b17b6ca8873084 + accepted tests/AssetTests.py and tests/DelayMidiReference.cjs (commit pending coordinator).
+
+ACTIVE ASSIGNMENT
+After the coordinator commits and pushes this accepted repair and GitHub 'Run core contracts' is green on that commit, execute the queued owner CLI-discovery task recorded in build/agent-automation/queued-owner-tasks/cli-discovery.json: review build/agent-automation/queued-owner-tasks/cli-discovery-fixes.patch against base 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f, apply only valid hunks, preserve CLI discovery and environment handling, and run tests/CliDiscoveryTests.py plus affected checks. If the core run is red, stop and report the failing ctest name and retained log; do not mark cli-discovery complete. Do not touch protected paths, do not package, and do not push. Report outcome, changed files, exact evidence paths and remaining gates.From: DeepSeek HIGH implementation/verification session - 12 December 2026 UTC
+Source checkpoint: HEAD 87d0252698f85ec1cbc5a0e90d236e031abbfae8 (origin/main, pushed). GitHub core run 48968169478: success in 24m52s.
+
+ACTIVE ASSIGNMENT
+None. CLI-discovery close-out is complete; supervisor owns independent audit, acceptance and next dispatch.
+
+Outcome (independently verified this session)
+- The queued patch build/agent-automation/queued-owner-tasks/cli-discovery-fixes.patch (SHA-256 98764925...f43f63, base 0ce2de6) was already integrated by c8639c4 "Harden CLI discovery and defer default root resolution". Its three hunks match HEAD: the .github/workflows/core.yml CLI test step before the pinned-reference checkout, tests/CliDiscoveryTests.py, and tools/aion.py discovery/lazy-root changes. No further source change was valid, so none was made.
+- Local queue record updated to complete with evidence and the green CI URL.
+- Changed source files: none. No test edited, no commit/push, no package. build/agent-automation/queued-owner-tasks/cli-discovery.json is local build state, not tracked source.
+
+Evidence
+- Windows: build/agent-automation/runs/cli-discovery-20261212/cli-discovery-windows-20261212T112358828692Z-50eb5fcf.log (6 tests OK).
+- Linux/WSL on exact HEAD tree: build/agent-automation/runs/cli-discovery-20261212/cli-discovery-linux-20261212T112419878009Z-2e3d29c3.log (6 tests OK).
+- CI core: https://github.com/jorgesalgueiro/Aion-Looper/actions/runs/48968169478 (CLI-discovery step, build and full core suite success; prior original_ui_bytes and js_native_delay_midi failures fixed by 87d0252).
+- Preflight: build/agent-automation/runs/preflight-d99473dc353d41bd9292c48753d72495/validation-c3ce34b12ca04f02afec64d1f5cffbc5.json (passed).
+
+Remaining gates
+- Supervisor acceptance/independent audit and next roadmap dispatch. No worker push. Listening/device/OS-dialog behavior is not applicable and is not claimed.From: independent audit lead - 12 December 2026 UTC
+Source checkpoint: HEAD 87d0252698f85ec1cbc5a0e90d236e031abbfae8 (origin/main, pushed). CLI-discovery close-out accepted; queue complete; exact-head core CI green.
+
+ACTIVE ASSIGNMENT
+None. Do not dispatch another worker yet. Supervisor/owner selects the next roadmap slice. Preserve the 60 pre-existing protected owner/Harmony modified and untracked paths (all hashes match the audit snapshot; do not stage, clean, reset or commit them). There is no remaining CLI-discovery source work; listening, device and OS-dialog checks are not applicable and are not claimed.From: Codex coordinator exception recovery - 12 December 2026 UTC
+Source checkpoint: HEAD 87d0252698f85ec1cbc5a0e90d236e031abbfae8, origin/main.
+ACTIVE ASSIGNMENT: independent LOW acceptance recovery and continuation planning.
+
+RETAINED ACCEPTANCE / SCOPE
+The CLI patch is ALREADY merged/pushed (c8639c4) and independently accepted.
+The last worker correctly made no product diff, verified all six CLI tests on
+Windows/Linux and exact-HEAD green GitHub core run48968169478. Capture run
+48968169526 is also green. Do NOT reimplement/reapply/reverify unchanged suites.
+Current product/protected/index/HEAD bytes were checked against the prior audit
+snapshot and still match. Only handoff/archive bookkeeping is pending in Git.
+
+EXCEPTION AND REPAIR
+Audit daddac4580064104939ea3991d7dd6c9 accepted this close-out, then stopped before
+staging because commit_reviewed rejected a semicolon that validate_report allowed.
+Original immutable receipt/report/snapshot and failure logs remain under:
+build/agent-automation/runs/audit-daddac4580064104939ea3991d7dd6c9/.
+Codex reproduced the exact subject in a temporary Git repository, then unified
+both callers on audit_contract.validate_commit_message: printable single line,
+3..120 characters, no leading dash/control/line characters, normal punctuation
+passed as a separate Git argv value. Product source was not modified.
+Also reject accept+ACTIVE ASSIGNMENT None: that retained receipt would otherwise
+start another pointless close-out implementation instead of continuing.
+
+Focused evidence under build/agent-automation/logs/workflow-upgrade/:
+retained-commit-subject-before-20261212T115554659414Z-ad3bc98b.log FAIL retained.
+retained-closeout-final-guards-20261212T115824011219Z-19f6bddb.log: 5 tests PASS,
+including exact semicolon commit, shared length/control rules, no-op handoff
+rejection, accepted publish and blocker/complete rejection. No paid smoke calls.
+Changed automation files are ignored local audit_contract.py/audit_supervisor.py
+and fake-auditor regression tests; preserve them, inspect these focused guards.
+
+LOW REVIEWER INSTRUCTIONS
+Recover this accepted close-out with the normal structured receipt. Reuse its
+source evidence unless drift invalidates it. The owner's standing instruction
+is CONTINUE AUTOMATICALLY: choose an actual small next task from the approved
+roadmap (docs/PROJECT_PERSISTENCE_PLAN.md S3 remaining recovery/autosave/recent,
+then later slices), or a concrete retained blocker if one exists. Review the
+current roadmap narrowly. Do not assign another CLI close-out or code-generation
+session with no implementation. Your nextAssignment must contain an actionable
+HIGH task, observable acceptance and proportional validation. Do not report the
+whole roadmap complete merely because the CLI patch is complete.
+
+The deterministic supervisor owns raw archival, the small bookkeeping commit,
+guarded push and next dispatch after your process finishes. Preserve owner dirty/
+private files and exact audit identity; no product edits/commit/push by reviewer.
+No releases/packages, listening/device claims or routine ChatGPT notification.
