@@ -1,14 +1,20 @@
 AUDIT HANDOFF / ACTIVE ASSIGNMENT
 From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
-Source checkpoint: HEAD 03af24c0eeefd014175e2c761fb964a0cfaf98f1 plus accepted S6 test-only candidate (comparisonBase 03af24c0eeefd014175e2c761fb964a0cfaf98f1).
-Status: ACCEPTED by independent audit. Coordinator may commit only tests/ProjectSaveCliTests.py after its own publish checks; never stage protected/owner paths, deepchat.txt/deepchatlog.txt or build outputs.
+Source checkpoint: HEAD 19054670f8659e819823c236eb454f5999b27faf (origin/main identical).
+Status: ACCEPTED close-out. The S6 publish was already complete before the worker run; tests/ProjectSaveCliTests.py is committed and pushed and matches the previously audited candidate. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete. No task-file diff remains against this HEAD.
 
-ACCEPTED RESULT
-- tests/ProjectSaveCliTests.py adds archive_sample_rate_negative_selftest, invoked by --legacy-selftest. It writes six minimal .aionp archives with valid format/formatVersion/state/projectName and dummy state.bin, then runs the existing ARCHIVE validator in a subprocess for sampleRate 7999, 384001, 44100.5, true, "48000" and null. Every case must exit 1, print "invalid sampleRate" on stderr and produce no traceback.
-- The accepted 8000/384000 importer boundaries and the full 20-track archive validation remain unchanged; no product behavior changed.
-- Validation receipt passed/drift-free/current (key e1ee9de9a0d6df145ee1526b404bc4d7477a0edb9155989077f007ac047328d0, report sha eefea862096b0abb07f17889d8b19592497cf6954ef8c0dd31ba507570feed73); task-file hash matches the audit snapshot; all 60 protected changed/untracked paths match the prior audit snapshot; nothing staged. Independent --legacy-selftest, AST parse and git diff --check pass.
+ACTIVE ASSIGNMENT - REAPER single-loop export v1
+Goal: export one committed, stopped loop as a minimal REAPER project plus its WAV media, preserving the loop name, session tempo, sample rate, start offset and length. This is the first increment of the owner-requested individual-loop/track REAPER export. Do not implement complete-performance export, hosted plugins, dry/wet/tail/master policy, a Plugins tab, or a new GUI panel in this slice.
 
-ACTIVE ASSIGNMENT (supervisor/publish)
-1. Stage exactly tests/ProjectSaveCliTests.py. Verify git diff --cached --name-only is exactly that path and git diff --cached --check is clean; leave all 60 protected owner/Harmony paths, deepchat.txt/deepchatlog.txt and build outputs unstaged.
-2. Commit with: test: cover invalid archive sampleRate values. Push. No package/release.
-3. Do not start a new implementation slice from this audit. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete; the coordinator/owner must select the next owner-approved roadmap slice (12 December direction: small hosting/export slices with shared native GUI/CLI/audio ownership, saved plugin state, timing and safe failure handling).
+Scope:
+- Add one shared native command plus the matching development-CLI subcommand. It takes a track index (1..20) and an explicit output path/directory and writes exactly one .rpp and one media file. Reuse the existing committed PCM/WAV encoder; do not add DSP, audio-callback work, or a saved-state schema change.
+- The .rpp must be a valid minimal REAPER project: project tempo from the committed session BPM, the session sample rate, one named track, and one item at the loop's committed start offset with its exact length. Reference the media by a relative path.
+- Preserve UTF-8 names. Escape quotes, backslashes and newlines per .rpp string rules. Derive a deterministic safe media filename and refuse a collision rather than overwrite unrelated files.
+- Refuse empty, uncommitted, recording/finalizing or otherwise unavailable loops and invalid output paths atomically. On any failure leave no partial .rpp/media and no session mutation.
+- Do not change the existing waveform-click WAV export. The shared command layer is the integration point for a later GUI entry.
+
+Acceptance evidence:
+- Exact .rpp text and WAV header/PCM checks for 44100 and 48000 Hz, 60 and 240 BPM, zero and nonzero start offsets, and Unicode/quote/backslash names.
+- Track-index coverage across all 20 slots, deterministic refusal of empty/recording/finalizing/unwritable targets, and no leftover files after failure.
+- CLI and native-command parity; Python AST/syntax and git diff --check; affected build/tests only. Report an actual REAPER open/load check separately if run; do not claim it if unrun.
+- Keep protected/owner paths, deepchat.txt/deepchatlog.txt, Git history and build outputs untouched and unstaged. No package or release. Stop at a candidate handoff with exact evidence paths; coordinator owns validation and publish.

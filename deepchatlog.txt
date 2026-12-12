@@ -15596,3 +15596,17 @@ Commands: ProjectSaveCliTests.py --legacy-selftest; AST parse of tools/aion.py; 
 
 REMAINS
 Coordinator mapped project-save-cli/cli-discovery validation, publish checks and independent audit. Stage only tests/ProjectSaveCliTests.py if accepted; never protected/owner paths, deepchat*.txt or build outputs. No commit/push/package. No GUI/OS-dialog/audio-device claim.
+AUDIT HANDOFF / ACTIVE ASSIGNMENT
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 03af24c0eeefd014175e2c761fb964a0cfaf98f1 plus accepted S6 test-only candidate (comparisonBase 03af24c0eeefd014175e2c761fb964a0cfaf98f1).
+Status: ACCEPTED by independent audit. Coordinator may commit only tests/ProjectSaveCliTests.py after its own publish checks; never stage protected/owner paths, deepchat.txt/deepchatlog.txt or build outputs.
+
+ACCEPTED RESULT
+- tests/ProjectSaveCliTests.py adds archive_sample_rate_negative_selftest, invoked by --legacy-selftest. It writes six minimal .aionp archives with valid format/formatVersion/state/projectName and dummy state.bin, then runs the existing ARCHIVE validator in a subprocess for sampleRate 7999, 384001, 44100.5, true, "48000" and null. Every case must exit 1, print "invalid sampleRate" on stderr and produce no traceback.
+- The accepted 8000/384000 importer boundaries and the full 20-track archive validation remain unchanged; no product behavior changed.
+- Validation receipt passed/drift-free/current (key e1ee9de9a0d6df145ee1526b404bc4d7477a0edb9155989077f007ac047328d0, report sha eefea862096b0abb07f17889d8b19592497cf6954ef8c0dd31ba507570feed73); task-file hash matches the audit snapshot; all 60 protected changed/untracked paths match the prior audit snapshot; nothing staged. Independent --legacy-selftest, AST parse and git diff --check pass.
+
+ACTIVE ASSIGNMENT (supervisor/publish)
+1. Stage exactly tests/ProjectSaveCliTests.py. Verify git diff --cached --name-only is exactly that path and git diff --cached --check is clean; leave all 60 protected owner/Harmony paths, deepchat.txt/deepchatlog.txt and build outputs unstaged.
+2. Commit with: test: cover invalid archive sampleRate values. Push. No package/release.
+3. Do not start a new implementation slice from this audit. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete; the coordinator/owner must select the next owner-approved roadmap slice (12 December direction: small hosting/export slices with shared native GUI/CLI/audio ownership, saved plugin state, timing and safe failure handling).
