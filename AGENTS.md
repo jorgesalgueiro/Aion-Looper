@@ -1,3 +1,38 @@
+# Owner direction: embedded plugin hosting and DAW export - 12 December 2026
+
+Aion is a Standalone performance/looping application with internal third-party
+instruments/effects. Host VST and LV2; CLAP hosting is no longer wanted. Preserve
+existing wrapper code/IDs, but delivering Aion as a DAW plugin and live DAW
+integration are not product goals unless explicitly requested again. Whether
+legacy VST2 compatibility is required remains undecided; do not silently promise it.
+
+REAPER is the target DAW. Support both individual-track/loop export and complete
+performance export into a REAPER project with its audio media. Aligned WAV files
+alone are not the complete project-export requirement. Exact dry/wet, tail and
+master-reference policies remain design decisions.
+
+Hosted VST instruments act as inputs. An armed loop records the instrument's
+resulting audio. Without an armed loop, that instrument still contributes to the
+INPUT-VST track and master recording. Recording lifetime/start-stop semantics
+remain to be agreed; do not silently introduce unlimited always-on disk recording.
+
+An input mixer and router is required. Each input must have its own FX chain
+and access to global presets. Monitoring, loop-capture destinations and master/
+performance recording must have explicit routing. Global preset recall scope
+(shared input-chain presets versus whole-mixer scenes) remains undecided.
+
+For hosted effects, preserve the current chain/control approach. The owner
+suggests user-named references in the library, e.g. C1 (compressor 1), rather
+than only automatic numbers. Retain built-in letter IDs and saved compatibility.
+Reference naming scope, per-placement versus linked instances and the Plugins
+tab layout are still design choices. Keep user-facing references separate from
+stable internal IDs. No speculative plugin-tab implementation before UI agreement.
+
+Finish the current assigned defect repair. Future planning should reflect this
+direction with small hosting/export slices, shared native GUI/CLI/audio ownership,
+saved plugin state, timing and safe failure handling. No broad rewrite or
+unapproved execution-backend migration.
+
 # Owner delegated-audit update - 11 December 2026
 
 Minimize ChatGPT credit use by delegating routine independent code audits and

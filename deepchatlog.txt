@@ -15426,3 +15426,126 @@ CHANGED (uncommitted): build/agent-automation/config.json (ignored coordinator c
 REMAINING DETERMINISTIC VALIDATION: coordinator must rerun its configured acceptance gate after this worker exits. The prior preflight receipt build/agent-automation/runs/d43853695aef4ff4aafffbfdccefe297/validation-d0fbcd5545754c99833fa0b5022995ea.json is stale for this mapping (old plan, unmappedCode both task files). The config change invalidates its key, so the post-worker validate should produce a fresh receipt with project-save-cli-selftest executed and no task-file unmappedCode. This worker cannot invoke `coordinator.py validate` (it requires phase awaiting_audit).
 
 NOT RUN HERE: coordinator acceptance matrix, independent audit, commit/push. No listening/device/OS-dialog claim. Supervisor owns audit/acceptance and S4b dispatch.
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 06f86b64f1373b9e544bb1150f7ddcbad07a9ad6 + accepted uncommitted D2b38 S4a candidate.
+Status: ACCEPTED; validation passed and drift-free.
+
+ACTIVE ASSIGNMENT (supervisor/publish): stage exactly tests/ProjectSaveCliTests.py and tools/aion.py; preserve the deepchat.txt/deepchatlog.txt bookkeeping per owner protocol. Do not stage the 60 protected owner/Harmony paths, build outputs or ignored config. Verify `git diff --cached --name-only` is exactly the two task files and run the staged whitespace check. Commit with: Add bounded read-only legacy .alp inventory CLI self-test. Push. No package/release.
+
+NEXT IMPLEMENTATION SLICE - D2b38 S4b (HIGH): exact legacy .alp field mapping with explicit refusal.
+WHY: S4a now supplies the bounded read-only inventory. The roadmap requires a legacy importer to map only exact native equivalents and never silently drop unsupported data.
+
+SCOPE:
+- Extend the existing bounded `project inspect-legacy` report (or add a sibling local command) to expose exact values only for fields with a native equivalent: project name, sync/BPM/time signature/count-in/metronome/master/input parameters, and per-loop id/name/state/audio plus the saved controls represented by the existing native project transaction. Keep the parser local and bounded; no browser/worklet execution.
+- Add the import mapping through the existing project save/open transaction (no parallel state path, no CMake/protected changes, no new dependency). Refuse the whole file, naming the section/field, when any of the 11 unported sections is non-empty, when a top-level/loop field is unknown or unmapped, or when values are malformed/out of range; never partially apply.
+- Convert reference PCM16 to float32 without changing frame count or stereo/mono identity; preserve stable loop IDs 0-19. Refuse non-canonical WAV, sample-rate mismatch and size violations before mutating session/history/recent/recovery.
+- Add focused fixtures for supported mapping, every unported section, unknown/unmapped fields, malformed/oversized audio, and refusal atomicity (no live state or recent/recovery pointer change). Keep inspect-legacy read-only tests.
+- Run AST, ProjectSaveCliTests.py (both modes), CliDiscoveryTests.py and git diff --check; rely on the mapped coordinator profile and stop at a candidate. No commit/push/package; protected/owner paths untouched.
+
+Do not start S4c or broader persistence work in this slice. Report unrun/native/host checks honestly.From: Implementation worker (DeepSeek HIGH) - 12 December 2026 UTC
+Source checkpoint: HEAD 1d04c9f52829ff9691e574f3eeee7b2dda706116 + uncommitted D2b38 S4b candidate.
+Status: CANDIDATE; no commit/push/package; protected/owner paths untouched.
+
+OUTCOME
+- `tools/aion.py` adds local `project import-legacy --path X.alp --output Y.aionp [--overwrite]`. It maps exactly into the existing version-1 `.aionp` archive consumed by the native `project open` transaction: project name, BPM, time signature, bars, sync mode, count-in, metronome volume, `masterMixVolume`->`masterGain`, auto-play, and per-loop stable IDs 0-19 with name/state/audio plus volume/pan/mute/feedback/rate/startDelay/originalBpm/dynamicRecorded. Reference PCM16 becomes float32 without changing frame count or mono/stereo identity.
+- The whole file is refused, naming the section/field, for unknown top-level/loop fields, any semantically non-empty unported section (all 11), malformed/out-of-range values, non-canonical WAV, >native frame count, mixed sample rates, duplicate/out-of-range IDs, >20 loops, active per-loop effects/custom chain/presets, or non-default unmapped globals. Writes are temp->publish and leave live session/recent/recovery untouched.
+- `project inspect-legacy` remains read-only and now exposes `mapping` with exact native values/sources and refusal reasons. Existing inventory tests retained.
+- `tests/ProjectSaveCliTests.py`: focused fixtures for supported mapping, inert effect catalogs, every unported section, unknown/unmapped fields, malformed/oversized audio, mixed rates, atomic refusal with preserved destination, CLI-root isolation, authorized overwrite, and archive-mode replay.
+
+EVIDENCE (all exit 0, local)
+- build/d2b38-s4b/legacy-selftest-20261212T162114568665Z-4ac6305b.log
+- build/d2b38-s4b/cli-discovery-20261212T162136032019Z-e2bd1d07.log
+- build/d2b38-s4b/python-ast-20261212T162138363519Z-7c5153e6.log
+- build/d2b38-s4b/project-archive-20261212T162137975518Z-1cc5bc7c.log (archive-mode.aionp)
+- `git diff --check -- tools/aion.py tests/ProjectSaveCliTests.py` clean.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+- Coordinator mapped profile: AST/python parse, CliDiscoveryTests, `ProjectSaveCliTests.py --legacy-selftest`, plus archive mode on `build/d2b38-s4b/archive-mode.aionp`.
+- Native `project open` of a generated archive was NOT run. The embedded `state.bin` is the exact native v1 default scaffold with APVTS/MIDI replaced; native open remains the honest gate. No GUI/OS-dialog/listening/device claim.
+- Supervisor owns audit/acceptance and next dispatch. Do not start S4c.
+From: Implementation worker (DeepSeek HIGH) - 12 December 2026 UTC
+Source checkpoint: HEAD 1d04c9f52829ff9691e574f3eeee7b2dda706116 + uncommitted D2b38 S4b candidate.
+Status: CANDIDATE; no commit/push/package; protected/owner paths untouched.
+
+OUTCOME
+- `tools/aion.py` adds local `project import-legacy --path X.alp --output Y.aionp [--overwrite]`. It maps exactly into the existing version-1 `.aionp` archive consumed by the native `project open` transaction: project name, BPM, time signature, bars, sync mode, count-in, metronome volume, `masterMixVolume`->`masterGain`, auto-play, and per-loop stable IDs 0-19 with name/state/audio plus volume/pan/mute/feedback/rate/startDelay/originalBpm/dynamicRecorded. Reference PCM16 becomes float32 without changing frame count or mono/stereo identity.
+- The whole file is refused, naming the section/field, for unknown top-level/loop fields, any semantically non-empty unported section (all 11), malformed/out-of-range values, non-canonical WAV, >native frame count, mixed sample rates, duplicate/out-of-range IDs, >20 loops, active per-loop effects/custom chain/presets, or non-default unmapped globals. Writes are temp->publish and leave live session/recent/recovery untouched.
+- `project inspect-legacy` remains read-only and now exposes `mapping` with exact native values/sources and refusal reasons. Existing inventory tests retained.
+- `tests/ProjectSaveCliTests.py`: focused fixtures for supported mapping, inert effect catalogs, every unported section, unknown/unmapped fields, malformed/oversized audio, mixed rates, atomic refusal with preserved destination, CLI-root isolation, authorized overwrite, and archive-mode replay.
+
+EVIDENCE (all exit 0, local)
+- build/d2b38-s4b/legacy-selftest-20261212T162216687169Z-e0b5195e.log
+- build/d2b38-s4b/cli-discovery-20261212T162136032019Z-e2bd1d07.log
+- build/d2b38-s4b/python-ast-20261212T162232900669Z-5069c68f.log
+- build/d2b38-s4b/project-archive-20261212T162137975518Z-1cc5bc7c.log (archive-mode.aionp)
+- `git diff --check -- tools/aion.py tests/ProjectSaveCliTests.py` clean.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+- Coordinator mapped profile: AST/python parse, CliDiscoveryTests, `ProjectSaveCliTests.py --legacy-selftest`, plus archive mode on `build/d2b38-s4b/archive-mode.aionp`.
+- Native `project open` of a generated archive was NOT run. The embedded `state.bin` is the exact native v1 default scaffold with APVTS/MIDI replaced; native open remains the honest gate. No GUI/OS-dialog/listening/device claim.
+- Supervisor owns audit/acceptance and next dispatch. Do not start S4c.
+AUDIT HANDOFF / ACTIVE ASSIGNMENT
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 1d04c9f52829ff9691e574f3eeee7b2dda706116 + uncommitted D2b38 S4b candidate.
+Status: CANDIDATE UNDER REPAIR. Do not stage/commit/push/package. Protected/owner paths and build outputs are read-only.
+
+AUDIT RESULT
+- Reviewed only tests/ProjectSaveCliTests.py and tools/aion.py. Python mapping/refusal tests pass; the validation receipt is passed and drift-free.
+- No source defect was found in the Python mapping by inspection. The generated archive schema, float32 WAV layout, 12 APVTS parameter IDs, 179 MIDI bindings and required native banks match the current C++ reader.
+- BLOCKER: no native `project inspect` or `project open` evidence exists for an archive produced by `project import-legacy`. Running `tests/ProjectSaveCliTests.py ARCHIVE` exercises a Python validator, not the native reader; native open is the only real consumer and remains unverified.
+- RISK: missing/zero per-loop originalBpm is omitted, but legacy restore uses `loopData.originalBpm || state.bpm` (resources/ui/Modules/projectManager.js:632). After a later BPM change the imported loop will not tempo-follow like the legacy project.
+- RISK: `LEGACY_DEFAULT_STATE_B64` is a captured native state scaffold. Nothing compares it with the current APVTS/banks; future schema changes will fail every import.
+
+ACTIVE ASSIGNMENT (smallest, focused)
+1. Add native acceptance coverage. Prefer tests/ProjectSaveTests.cpp, reusing its existing LocalCommandServer + `project inspect`/`project open` pattern (see tests/ProjectSaveTests.cpp:1756-1823 and 2085-2108). The test must:
+   - write a legacy .alp fixture with one mono and one stereo loop and mapped controls at 44100,
+   - run `tools/aion.py project import-legacy --path ... --output ...`,
+   - validate the generated archive through the actual native project reader and open it into an isolated idle processor at the same sample rate,
+   - assert project name, sampleRate, 20 ordered tracks, exact mono/stereo PCM (frame count and float bits), volume/pan/muted/feedback/playbackRate/startDelay/originalBpm/dynamicRecorded, sync/count-in/metronome/master parameters,
+   - verify refusals are atomic and leave the destination, live session, recent pointer and recovery archive untouched.
+   If a native test is not practical, use an isolated running Standalone and `tools/aion.py --instance <id> project inspect --path <generated.aionp>` plus an isolated empty-session open; capture the exact reply and instance/root isolation. Do not count the Python validator as native evidence.
+   Existing probe candidate: build\d2b38-s4b\archive-mode.aionp (generated from archive-mode.alp) currently passes only the Python validator.
+2. Align missing or <=0 per-loop originalBpm with the reference fallback to project bpm (`resources/ui/Modules/projectManager.js:632`), or obtain an explicit owner decision and document/test the difference. Update tests/ProjectSaveCliTests.py expectations and add a native BPM-change assertion proving tempo-follow.
+3. Add a native or deterministic guard that LEGACY_DEFAULT_STATE_B64 still contains every current APVTS parameter exactly once and every required native bank, with a clear drift failure. Do not edit protected C++/state sources for this.
+4. Re-run AST parse, CliDiscoveryTests, ProjectSaveCliTests.py --legacy-selftest, the relevant native test, and `git diff --check`; save logs under build\d2b38-s4b and report exact exit codes. Do not claim GUI/OS-dialog/audio-device evidence.
+5. Return a CANDIDATE with changed files and evidence. Do not commit/push/stage, do not modify protected/owner paths, deepchat.txt or deepchatlog.txt.
+
+EVIDENCE TO READ
+- Validation receipt: build\agent-automation\runs\424c4239e1654e30b25677785183306e\validation-f06a43e48f1f43be9db7b9565fca02e0.json
+- Native reader: source/plugin/Processor.cpp:3815-4103 (manifest/state/audio validation) and :2443-2572 (state parser)
+- Native open test pattern: tests/ProjectSaveTests.cpp:1756-1823 and :2085-2108
+- Reference fallback: resources/ui/Modules/projectManager.js:632
+AUDIT HANDOFF / ACTIVE ASSIGNMENT
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 1d04c9f52829ff9691e574f3eeee7b2dda706116 + uncommitted D2b38 S4b candidate.
+Status: CANDIDATE UNDER REPAIR. Do not stage/commit/push/package. Protected/owner paths and build outputs are read-only.
+
+AUDIT RESULT
+- Native 64/128 import/open acceptance passes, including exact mono/stereo PCM and controls, the project-tempo fallback for missing/zero originalBpm with native 60/240 BPM tempo-follow, the native APVTS/bank drift guard, and atomic refusal checks. The validation receipt is passed and drift-free.
+- BLOCKER: tools/aion.py accepts any positive WAV sample rate and writes it into the archive. The native reader accepts only integer 8000..384000 (source/plugin/Processor.cpp:3871-3873). A canonical 7999 Hz .alp imports with exit 0; inspect-legacy reports importable=true, but native inspect/open rejects the archive. The same applies above 384000.
+- RISK: tests import only 44100, so there is no boundary/refusal coverage for the native sample-rate contract.
+- NOTE: originalBpm values below -999 are refused by the range check instead of falling back to project BPM like the reference `||` expression; this affects only implausible negative metadata.
+
+ACTIVE ASSIGNMENT (smallest, focused)
+1. In tools/aion.py, validate every audio WAV sample rate against the native integer 8000..384000 bound before creating the destination/temporary archive or returning success. Use a bounded refusal such as `loop N audio sampleRate is outside 8000..384000`; ensure inspect-legacy reports importable=false for the same document.
+2. Add tests: 7999 and 384001 refusal with no destination/temporary archive; accept 8000 and 384000 (at least one boundary) through the Python selftest; extend tests/ProjectSaveTests.cpp to prove a boundary import is read by native inspect/open and an unsupported-rate import is refused atomically. If a 384000 native fixture is too heavy, cover 8000 plus one unsupported rate and state the exact scope.
+3. If you touch originalBpm, normalize any finite <=0 value to project BPM and add a negative-value test; otherwise document the intentional -999 bound.
+4. Re-run AST parse, CliDiscoveryTests, ProjectSaveCliTests.py --legacy-selftest, native --project-save 64/128, and git diff --check; save logs under build\d2b38-s4b and report exact exit codes. Do not claim GUI/OS-dialog/audio-device evidence.
+5. Return a CANDIDATE with changed files and evidence. Do not commit/push/stage, do not modify protected/owner paths, deepchat.txt or deepchatlog.txt.
+AUDIT HANDOFF / ACTIVE ASSIGNMENT
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 9d9ccb99025059bb797401adc54b9d93140d76a0 + uncommitted D2b38 S4b candidate (comparisonBase 1d04c9f52829ff9691e574f3eeee7b2dda706116).
+Status: CANDIDATE UNDER REPAIR. Do not stage/commit/push/package. Protected/owner paths, build outputs, deepchat.txt and deepchatlog.txt are read-only.
+
+AUDIT RESULT
+- Sample-rate blocker is repaired and independently verified: 8000/384000 accepted; 7999/384001 refused with importable=false and no destination/temporary archive; native 8000 Hz inspect/open passes at 64.
+- BLOCKER: tools/aion.py checks only per-loop frames (tools/aion.py:162-163, MAX_PROJECT_FRAMES=8,388,608), but native LoopBank has one shared 64 MiB pool of 2048 blocks (source/core/LoopBank.cpp:108) and prepareProjectOpen refuses when the summed ceil(length/4096) exceeds 2048 (source/core/LoopBank.cpp:769-770). Minimal reproducer: two stopped 44100 Hz mono PCM16 loops (ids 0 and 1) with 4,194,305 frames each (1025 blocks each, 2050 total), duration=frames/44100, in a 21.33 MiB .alp. `python tools/aion.py project import-legacy` exits 0 and creates the archive; inspect-legacy reports importable=true; native inspect validates each track separately (source/plugin/Processor.cpp:3915-3918) but native open returns outOfMemory. Do not trust the current per-loop frame guard as a pool-capacity guard.
+- RISK: the requested negative originalBpm test is missing. tests only cover 98.5, 0 and missing; tools/aion.py:284-289 now normalizes -999..999 values <=0 to project BPM.
+- NOTE: tests/ProjectSaveCliTests.py:831-833 archive validation still accepts any sampleRate>0 instead of the native integer 8000..384000 contract; explicit importer boundary tests cover this, but the standalone validator does not.
+
+ACTIVE ASSIGNMENT (smallest, focused)
+1. In tools/aion.py, before creating the destination directory/temporary archive, sum ceil(audio frames / 4096) over all imported loops and refuse when the total exceeds the native pool of 2048 blocks (aion::LoopBank::maxBlocks). Use a bounded, explicit error such as `total audio exceeds 2048 blocks` (<=240 chars) and keep the existing per-loop frame and sample-rate guards. Ensure inspect-legacy reports importable=false for the same document.
+2. Extend tests/ProjectSaveCliTests.py --legacy-selftest: accept exactly 2048 blocks (e.g. two 4,194,304-frame mono loops, 1024 blocks each) and refuse 2050 blocks (two 4,194,305-frame loops) with exit 2, no destination and no .aionp-import-*.tmp; assert importable=false and the bounded refusal. Keep runtime/memory reasonable.
+3. Add the required negative originalBpm test: a loop with originalBpm=-5 maps to project BPM; if the intentional -999 lower bound remains, add a below--999 refusal assertion and keep the source comment documenting that bound.
+4. Re-run: AST parse of tools/aion.py; tests/CliDiscoveryTests.py; tests/ProjectSaveCliTests.py --legacy-selftest; native aion_dusk_processor_tests.exe --project-save 64 and 128; git diff --check 1d04c9f -- AGENTS.md tests/ProjectSaveCliTests.py tests/ProjectSaveTests.cpp tools/aion.py. Save logs under build\d2b38-s4b and report exact exit codes. Do not claim GUI/OS-dialog/audio-device evidence.
+5. Return a CANDIDATE with changed files and evidence; do not commit/push/stage and do not modify protected/owner paths, deepchat.txt or deepchatlog.txt.

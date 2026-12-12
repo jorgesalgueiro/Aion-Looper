@@ -1,17 +1,16 @@
+AUDIT HANDOFF / ACTIVE ASSIGNMENT
 From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
-Source checkpoint: HEAD 06f86b64f1373b9e544bb1150f7ddcbad07a9ad6 + accepted uncommitted D2b38 S4a candidate.
-Status: ACCEPTED; validation passed and drift-free.
+Source checkpoint: HEAD 9d9ccb99025059bb797401adc54b9d93140d76a0 + accepted uncommitted D2b38 S4b candidate (comparisonBase 1d04c9f52829ff9691e574f3eeee7b2dda706116).
+Status: ACCEPTED by independent audit. Coordinator may commit/push only after its own publish checks; commit only the task files and never protected/owner paths, deepchat.txt/deepchatlog.txt or build outputs.
 
-ACTIVE ASSIGNMENT (supervisor/publish): stage exactly tests/ProjectSaveCliTests.py and tools/aion.py; preserve the deepchat.txt/deepchatlog.txt bookkeeping per owner protocol. Do not stage the 60 protected owner/Harmony paths, build outputs or ignored config. Verify `git diff --cached --name-only` is exactly the two task files and run the staged whitespace check. Commit with: Add bounded read-only legacy .alp inventory CLI self-test. Push. No package/release.
+ACCEPTED RESULT
+- tools/aion.py now refuses legacy .alp documents whose summed ceil(frames/4096) exceeds the native 2048-block LoopBank pool before destination/temp creation; inspect-legacy reports importable=false; per-loop frame and 8000..384000 Hz guards retained.
+- tests/ProjectSaveCliTests.py --legacy-selftest passes exact 2048-block acceptance, 2050-block refusal (exit 2, no destination, no .aionp-import-*.tmp), originalBpm=-5 project-tempo fallback and -1000 refusal.
+- AST parse 0, CliDiscoveryTests 0 (6 tests), ProjectSaveCliTests --legacy-selftest 0 (22.9s), aion_core_tests --project-open 0, aion_dusk_processor_tests --project-save 64/128 both 0, git diff --check 0, nothing staged. Validation receipt passed/drift-free; all changed files match the audit snapshot.
 
-NEXT IMPLEMENTATION SLICE - D2b38 S4b (HIGH): exact legacy .alp field mapping with explicit refusal.
-WHY: S4a now supplies the bounded read-only inventory. The roadmap requires a legacy importer to map only exact native equivalents and never silently drop unsupported data.
-
-SCOPE:
-- Extend the existing bounded `project inspect-legacy` report (or add a sibling local command) to expose exact values only for fields with a native equivalent: project name, sync/BPM/time signature/count-in/metronome/master/input parameters, and per-loop id/name/state/audio plus the saved controls represented by the existing native project transaction. Keep the parser local and bounded; no browser/worklet execution.
-- Add the import mapping through the existing project save/open transaction (no parallel state path, no CMake/protected changes, no new dependency). Refuse the whole file, naming the section/field, when any of the 11 unported sections is non-empty, when a top-level/loop field is unknown or unmapped, or when values are malformed/out of range; never partially apply.
-- Convert reference PCM16 to float32 without changing frame count or stereo/mono identity; preserve stable loop IDs 0-19. Refuse non-canonical WAV, sample-rate mismatch and size violations before mutating session/history/recent/recovery.
-- Add focused fixtures for supported mapping, every unported section, unknown/unmapped fields, malformed/oversized audio, and refusal atomicity (no live state or recent/recovery pointer change). Keep inspect-legacy read-only tests.
-- Run AST, ProjectSaveCliTests.py (both modes), CliDiscoveryTests.py and git diff --check; rely on the mapped coordinator profile and stop at a candidate. No commit/push/package; protected/owner paths untouched.
-
-Do not start S4c or broader persistence work in this slice. Report unrun/native/host checks honestly.
+ACTIVE ASSIGNMENT (D2b38 S5: post-import contract hardening; no product behavior change)
+1. tests/ProjectSaveCliTests.py: change the standalone .aionp archive validator (around line 926) to require an integer sampleRate in 8000..384000, matching source/plugin/Processor.cpp:3870-3873; keep the existing explicit importer boundary tests.
+2. Add native exact-capacity coverage: a default-prepared Engine/LoopBank accepts two present clips totaling exactly 2048 blocks (e.g. 1024+1024) and refuses 1025+1024 with ProjectOpenStatus::outOfMemory while leaving the session empty. Keep the fixture bounded and reuse the existing ProjectOpenTests helpers.
+3. Add a drift assertion in tests/ProjectSaveCliTests.py that LEGACY_POOL_BLOCK_FRAMES/LEGACY_POOL_MAX_BLOCKS equal aion::LoopBank::blockFrames/maxBlocks parsed from source/core/LoopBank.h, mirroring the existing LEGACY_DEFAULT_STATE_B64 scaffold drift check.
+4. Re-run AST parse of tools/aion.py; tests/CliDiscoveryTests.py; tests/ProjectSaveCliTests.py --legacy-selftest; aion_core_tests.exe --project-open; aion_dusk_processor_tests.exe --project-save 64 and 128; git diff --check 1d04c9f -- AGENTS.md tests/ProjectSaveCliTests.py tests/ProjectSaveTests.cpp tests/ProjectOpenTests.cpp tools/aion.py. Report exact exit codes and save logs under build.
+5. Do not stage/commit/push/package; do not modify protected/owner paths, deepchat.txt or deepchatlog.txt. Do not claim GUI/OS-dialog/audio-device evidence.

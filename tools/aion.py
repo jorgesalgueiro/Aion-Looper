@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """Development CLI for the running Aion-Looper Standalone (Python stdlib only)."""
 import argparse
+from array import array
 import base64
 import binascii
 import contextlib
+import gzip
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
+import re
 import struct
 import sys
+import tempfile
 import time
 import uuid
+import zipfile
 
 MAX_REQUEST = 32768
 MAX_REPLY = 2097152
@@ -36,6 +43,65 @@ LEGACY_UNPORTED_SECTIONS = (
     'inputTracks', 'drone', 'samplers', 'tracker', 'keyMapping', 'masterFx',
     'inputChain', 'fxPresets', 'globalPresets', 'effectPresets',
     'customEffects')
+LEGACY_LOOP_KEYS = (
+    'id', 'name', 'state', 'duration', 'volume', 'muted', 'pan',
+    'playbackRate', 'feedback', 'startDelay', 'signalChain', 'effects',
+    'activePresets', 'originalBpm', 'dynamicRecorded', 'params',
+    'audioWavBase64')
+LEGACY_DEFAULT_SIGNAL_CHAIN = 'QCATFODBVKZG'
+LEGACY_DEFAULT_SAMPLE_RATE = 48000
+# Native project inspect/open accepts only this integer range (Processor.cpp).
+LEGACY_MIN_SAMPLE_RATE = 8000
+LEGACY_MAX_SAMPLE_RATE = 384000
+# aion::LoopBank::defaultFrames: 64 MiB of stereo float32 storage.
+MAX_PROJECT_FRAMES = (64 * 1024 * 1024) // 8
+# aion::LoopBank shares one pool of 2048 4096-frame blocks across all 20 tracks
+# (LoopBank.h: blockFrames/maxBlocks) and prepareProjectOpen refuses the whole
+# document when the summed ceil(length/blockFrames) exceeds it. The per-loop
+# frame limit above does not imply this shared-pool capacity.
+LEGACY_POOL_BLOCK_FRAMES = 4096
+LEGACY_POOL_MAX_BLOCKS = 2048
+MAX_PROJECT_STATE = 1024 * 1024
+# Native v1 project state scaffold captured from a fresh default session. The
+# importer replaces every APVTS value and the complete MIDI block before use;
+# all effect banks remain at their exact native defaults. Keeping the native
+# scaffold verbatim avoids inventing a second, drifting state schema here.
+LEGACY_DEFAULT_STATE_B64 = (
+    'H4sIAAAAAAACCu1dXW/buBL9K4bft9ZIoj6AJIts+oHF3dzbNt0+9E21lVioLbmSnG3y6y9J+UOHrhsaWAOSMH4yJZI6c8Y8'
+    'M6Qo+eL3H8vF6DEtq6zIL8f0yhmP0nxazLL84XL896e3v0Xj369GF9fy9F2d1OnVxfvrj9e3o2x2OU7WdfF+kTxd39dp+TGd'
+    'FuVsPHpMFuu06WnSrjwt1nn9Z369nmXFrpZzpNbnrFoni+OdZflqXd8WeVYX5fHOlkklgb1LsvwXddK6LPJimb7Jk6+LdGZR'
+    '83OxWC/TVkWBFaunfPpHUla7Gq7Zla6xWu7tc52fVXmd7oH7P6twW8zSX1/lv+ul2cVtNsvu0rqWHq6kr7XV0opx61fgyR/B'
+    '909lMv2mT3zNcvV7cOQZX+yKpIrxrujKovB2RU8Vw13Rl8WAdkWhivuuAlXcdxXKYrjvKlLFfVexLEb7rshpYySCkgslD0o+'
+    'lASUAiiFUIqgFLdLLmBxAYsLWFzA4gIWF7C4gMUFLC5gcQGLp9wV7Tn2lL+iPcmecljcchgg8gCRB4g8QOQBIg8QeYDIB3Z8'
+    'YMcHdnzA4gMWH7D4gMUHLD5g8QGLACwCsAjAIgCLACwCsAjAIgCLACwCsASAJQAsAWAJAEsAWALAEgCWALAEgCUALCFgCQFL'
+    'CFhCwBIClhCwhIAlBCwhYAkBSwRYIsASAZYIsESAJQIsEWCJAEsEWCLAEgOWGLDEgCUGLDFgiQFLDFhiwBIDlhiwkIOS56Dm'
+    'OSh6Dqqeg7LnoO45KHwOKp+D0ucgKlOIEZUhxYYWG2JsqLEhx4YeG4KMikwoyeQa8QFRoSoTyjKhLhMKM6EyE0ozoTaTh6g8'
+    'ROUZYQtRoTQTajOhOBOqM6E8E+ozoUATKjShRJNvRFNEhSpNKNOEOk0o1IRKTSjVhFpNKNaEak3CCPKICgWbULEJJZtQswlF'
+    'm1C1CWWbULcJhZsCI/dAVKjdhOJNqN6E8k2o34QCTqjghBJOqOEUGikRompkXCaXfxXF6s13mbtnzzKbbKWU46uLNx9G9S6n'
+    'bCeeqzKt0lp/XUzflul3mcyqhHi0qJqSVLymqHL5JjUfrWh3blOGkx/Ut9AJ5VlH8hAEcijIHHLlNq3EppHbbuQea+QZl/La'
+    'rbxjrfytKZtWfruVf6yVaFr521ai3UocaxU0raJtq6DdKjjSal7tyNAV521+59M9/M3sZO9AYgf224EuO7DfDvTYgf12oM8O'
+    '7LcDBTuw3w4M2IH9dmDIDuy3AyN2YL8dGLMDez6R56WYvnuQ12L67kFejOm7B3k1pu8e5OWYvnuQ12P67kFekOm7B3lFpu8e'
+    '5CWZvnuQ12R66cEJbp1pttLcFEvlv6ow99LcvLyVpp7L7/NiIU/8RoG6apnUWdHsAx99y1O18VyjSeq66euV48TNJwwDP3JF'
+    'JKemZbpIk0pvdCdljPyIOHD8QO0Ff9A2qa3no2X2Y7dT/+bljSKdgOd2G57XbXh+t+GJbsMLug0v7Da8qNvw4o7LctfDRsfj'
+    'BnU8cFDHIwd1PHRQx2MHdTx4UMejB3U8fFA348fEmJM0k5TXZfaYGvMT/fCofgrVkaVZVtVFKVHmx6xKlurBXzUzU9es5slq'
+    '82TtqC7ydD9je9TP3qpTEUIr5OVnCsixK+iTMm9QvTR9Bgd9xtjn/fr5+Vh3DUO+eKWfgkiqzcSu6dk76FkYRGp+2jQR02RD'
+    'k8s02dDkMU02NPlMkw1NgmmyoSlgmmxoCpkmG5oipsmGpphpskovOQ2344nzcDueOBG344kzcTueOBW344lzcTueOBm344mz'
+    'cTueOB2344nz8V/wNNkvlzdL53fZQ54sbuayd3ODjzrW2uRTlLO0vBx/uLn+9PZ/r//4/J8v7/Qdg3Y1sqvm2lXz7Kr5dtWE'
+    'XbXArlpoVy2yqxZb0mvrBks/kKUjyNITZOkKsvQFWTqDLL1Blu6g4/6YmIPm6uL6/sfH9EEqTvm0H0Hu9l1U1+Wqah+W9cvV'
+    'y3vnHotsqt+AW5TZQ5arV9Heq9tueox9XS31K1ulcKWpngt5vghC9W7NOmvGv+/gR99vW6V1pkSx0kNQ64NWiqpOnvRVq2my'
+    'SPVJ9erWjVCuFlm9nqX6ymWSPzTf5utlkmfP+mKeH8NH0rxK8rtVurUryV+nq3quZdQA5iuiWpQQU2JS4jIlJiUeU2JS4jMl'
+    'JiWCKTEpCZgSk5KQKTEpiZgSk5KYKTlI1Th9PeSE89dDTjiBPeSEM9hDTjiFPeSEc9hDTjiJPeSEs9hDTjiNPeSE89iGk8l2'
+    'cXbzCEG6SJ6MOyD62MtLtcrIpFb/hHU5vpfX/yrrb4/eNHeZaM+SFwqDFxn1ZtLk5i7OjqOfsHmCgTsyJ4YZNAwz3GGY4Q3D'
+    'DH8YZohhmBEMw4xwGGZEwzAjHkj4G0oYH0gcp4EEchpIJKeBhHIaSCyngQRzGkg0p4GEc+pvPJ/sp+vN1P1jKmftX1tzd/XE'
+    'Q3PwyOS9LIrl5biqm38CT/OHTG2inBa52j+pzABCWsff748uk+lcNnvfXj9pNl/SzmgyFikk6bO1flmC/qdzycEsnap1EFK7'
+    'SxvW9AvZ9PVnysaGnEVSp456HYLYFEgvxjjbc656N9zmu6d3hrqbkn9ssUSdFLv/Dke6iOk6hS6X6TqFLo/pOoUun+k6hS7B'
+    'dJ1CV8B0nUJXyHSdQlfEdJ1CV8x0nZSmclp/Gl+c15/GFyf2p/HFmf1pfHFqfxpfnNufxhcn96fxxdn9aXxxen8aX5zfv8DX'
+    'pLWev9mXt66+mdvy5CGLPx/RNyjUi4XHo4cyyfLbhgzXuLlAm9N3m42F0rR5ou9y6PdCZMulegxc8SpB3f4bNzMmaAL13wS3'
+    '/yZ4/TfB778Jov8mBP03Iey/CVH/TYgHENqGEJ4HEJ9pAAGaBhChaQAhmgYQo2kAQZoGEKVpAGGaehqnJ7vZdTPR/pI9fDEm'
+    '2uqQxeNvcgbf7PrbXi8wlhvkaFvNm3/6UVdud0vn6dY9T7feebr1z9OtOE+3wXm6Dc/TbXSebuMzDYdzDbMzjTM600CjM400'
+    'OtNQozONNTrTYKMzjTY603Cjf3G8TXbRrgl878rsGeOePmIf9/5JHpvl9tkvNrBvX9krdi8GVmP9cXrfbLTXK/nf0vVKd1Qt'
+    '0n/+ypbZZolfv8dXQW8Do64Cc7sKzOsqML+rwERXgQVdBRZ2FVjUVWBxZwW2u9LfWe2nzoo/dVb9qbPyT53Vf+psAKDORgDq'
+    'bAigTsWAyXZSIL9eyznBXS0xXP0fmqZ73qe2AAA=')
 
 def _legacy_error(reason):
     raise ValueError('legacy .alp: ' + reason)
@@ -60,8 +126,12 @@ def _legacy_section(value):
         return {'present': True, 'type': 'number'}
     return {'present': True, 'type': 'unknown'}
 
-def _legacy_wav(encoded, index):
-    """Validate the reference PCM16 RIFF writer's exact canonical layout."""
+def _legacy_wav_data(encoded, index, enforce_rate=True):
+    """Validate the reference PCM16 RIFF writer's exact canonical layout.
+
+    ``enforce_rate=False`` is used only by the read-only inventory so it can
+    still report a document whose mapping the native reader would refuse.
+    """
     if not isinstance(encoded, str):
         _legacy_error('loop %d audio is not a base64 string' % index)
     if len(encoded) > MAX_LEGACY_WAV_BASE64:
@@ -80,6 +150,9 @@ def _legacy_wav(encoded, index):
         _legacy_error('loop %d audio is not PCM16 mono/stereo' % index)
     if rate <= 0 or block_align != channels * 2 or byte_rate != rate * channels * 2:
         _legacy_error('loop %d audio has an inconsistent WAV header' % index)
+    if enforce_rate and not (LEGACY_MIN_SAMPLE_RATE <= rate <= LEGACY_MAX_SAMPLE_RATE):
+        _legacy_error('loop %d audio sampleRate is outside %d..%d'
+                      % (index, LEGACY_MIN_SAMPLE_RATE, LEGACY_MAX_SAMPLE_RATE))
     if data[36:40] != b'data':
         _legacy_error('loop %d audio is not a canonical PCM16 WAV' % index)
     declared = struct.unpack_from('<I', data, 40)[0]
@@ -92,16 +165,21 @@ def _legacy_wav(encoded, index):
     frames = declared // block_align
     if frames * block_align != declared:
         _legacy_error('loop %d audio has a partial frame' % index)
-    return {'valid': True, 'sampleRate': rate, 'channels': channels,
+    if frames > MAX_PROJECT_FRAMES:
+        _legacy_error('loop %d audio exceeds %d frames' % (index, MAX_PROJECT_FRAMES))
+    info = {'valid': True, 'sampleRate': rate, 'channels': channels,
             'frames': frames, 'dataBytes': declared}
+    return info, data[44:]
 
-def inspect_legacy(path_text):
-    """Read-only inventory of one legacy `.alp` JSON project."""
+def _legacy_wav(encoded, index, enforce_rate=True):
+    return _legacy_wav_data(encoded, index, enforce_rate)[0]
+
+def _legacy_load(path_text, command):
     path = Path(path_text).expanduser()
     if not path.is_absolute():
-        raise ValueError('project inspect-legacy --path must be absolute')
+        raise ValueError(command + ' --path must be absolute')
     if path.suffix.lower() != '.alp':
-        raise ValueError('project inspect-legacy --path must end in .alp')
+        raise ValueError(command + ' --path must end in .alp')
     try:
         with path.open('rb') as stream:
             raw = stream.read(MAX_LEGACY_BYTES + 1)
@@ -119,6 +197,431 @@ def inspect_legacy(path_text):
         raise ValueError('legacy .alp: invalid JSON (%s)' % str(error)[:120])
     if not isinstance(data, dict):
         raise ValueError('legacy .alp: document is not a JSON object')
+    return path, raw, data
+
+def _legacy_has_data(value):
+    """True when a section carries state a native project cannot preserve."""
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value != ''
+    if isinstance(value, (list, tuple)):
+        return any(_legacy_has_data(item) for item in value)
+    if isinstance(value, dict):
+        return any(_legacy_has_data(item) for item in value.values())
+    return True
+
+def _legacy_text_field(value, field, limit=4096):
+    if not isinstance(value, str):
+        _legacy_error('%s is not text' % field)
+    if len(value.encode('utf-8')) > limit:
+        _legacy_error('%s exceeds %d UTF-8 bytes' % (field, limit))
+    return value
+
+def _legacy_number_field(value, field, low, high, integer=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        _legacy_error('%s is not a finite number' % field)
+    if integer and int(value) != value:
+        _legacy_error('%s is not an integer' % field)
+    if value < low or value > high:
+        _legacy_error('%s is outside %s..%s' % (field, low, high))
+    return int(value) if integer else float(value)
+
+def _legacy_bool_field(value, field):
+    if type(value) is not bool:
+        _legacy_error('%s is not a boolean' % field)
+    return value
+
+def _legacy_object_field(value, field, keys):
+    if not isinstance(value, dict):
+        _legacy_error('%s is not an object' % field)
+    extra = sorted(key for key in value if key not in keys)
+    if extra:
+        _legacy_error('%s has unsupported field %r' % (field, extra[0]))
+    return value
+
+def _legacy_default_field(data, key, default):
+    if key not in data:
+        return
+    value = data[key]
+    if isinstance(default, bool):
+        if type(value) is not bool or value != default:
+            _legacy_error('%s is not mapped; only the default %r can be imported'
+                          % (key, default))
+    elif isinstance(default, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value != default:
+            _legacy_error('%s is not mapped; only the default %r can be imported'
+                          % (key, default))
+    elif value != default:
+        _legacy_error('%s is not mapped; only the default %r can be imported'
+                      % (key, default))
+
+def _legacy_loop_controls(entry, index, fallback_bpm):
+    controls = {
+        'volume': _legacy_number_field(entry.get('volume', 1.0),
+                                       'loop %d volume' % index, 0, 2),
+        'pan': _legacy_number_field(entry.get('pan', 5.0),
+                                    'loop %d pan' % index, 0, 10),
+        'muted': _legacy_bool_field(entry.get('muted', False),
+                                    'loop %d muted' % index),
+        'feedback': _legacy_number_field(entry.get('feedback', 0.8),
+                                         'loop %d feedback' % index, 0, 1),
+        'playbackRate': _legacy_number_field(entry.get('playbackRate', 1.0),
+                                             'loop %d playbackRate' % index, 0.25, 2),
+        'startDelay': _legacy_number_field(entry.get('startDelay', 0.0),
+                                           'loop %d startDelay' % index, 0, 1),
+        'dynamicRecorded': _legacy_bool_field(entry.get('dynamicRecorded', False),
+                                              'loop %d dynamicRecorded' % index),
+    }
+    original = entry.get('originalBpm')
+    # The reference restore path is `loopData.originalBpm || state.bpm`
+    # (resources/ui/Modules/projectManager.js:632). Mirror that fallback so a
+    # missing, zero or negative legacy value inherits the project tempo and the
+    # imported clip tempo-follows exactly like the legacy restore. Values below
+    # -999 stay an intentional bounded refusal: they are not a plausible tempo
+    # and must not silently become project metadata.
+    if original is None:
+        controls['originalBpm'] = fallback_bpm
+    else:
+        controls['originalBpm'] = _legacy_number_field(
+            original, 'loop %d originalBpm' % index, -999, 999, integer=False)
+        if controls['originalBpm'] <= 0:
+            controls['originalBpm'] = fallback_bpm
+    return controls
+
+def _legacy_import_plan(data):
+    """Build the exact native mapping for one parsed legacy document.
+
+    Only fields with an exact native equivalent are mapped. Any unsupported,
+    unknown, malformed or out-of-range field refuses the whole document before
+    the caller writes anything.
+    """
+    unknown = sorted(key for key in data if key not in LEGACY_TOP_LEVEL_KEYS)
+    if unknown:
+        _legacy_error('unsupported top-level field %r' % unknown[0])
+    for key in LEGACY_UNPORTED_SECTIONS:
+        if key in data and _legacy_has_data(data[key]):
+            _legacy_error('unsupported section %r is not empty' % key)
+    _legacy_default_field(data, 'fxMixTime', '2s')
+    _legacy_default_field(data, 'dynamicSnapWindow', 0.1)
+    _legacy_default_field(data, 'dynamicStartQuantize', True)
+    _legacy_default_field(data, 'inputLatencyMs', 0)
+    _legacy_default_field(data, 'autoRecordNext', False)
+    _legacy_default_field(data, 'masterVolume', 1.0)
+    for key in ('inputParams', 'inputActivePresets', 'effects'):
+        if key in data and not isinstance(data[key], dict):
+            _legacy_error('%s is not an object' % key)
+    if 'inputEffectsState' in data:
+        state = data['inputEffectsState']
+        if not isinstance(state, dict):
+            _legacy_error('inputEffectsState is not an object')
+        for key, value in state.items():
+            if _legacy_has_data(value):
+                _legacy_error('inputEffectsState effect %r is active' % key)
+
+    project_name = _legacy_text_field(data.get('projectName', ''),
+                                      'projectName')
+    if 'version' in data:
+        _legacy_text_field(data['version'], 'version', MAX_LEGACY_NAME)
+    sync_enabled = _legacy_bool_field(data.get('syncEnabled', True), 'syncEnabled')
+    sync_mode = data.get('syncMode', 'dynamic')
+    if sync_mode not in ('off', 'static', 'dynamic'):
+        _legacy_error('syncMode %r is not off/static/dynamic' % (sync_mode,))
+    bpm = _legacy_number_field(data.get('bpm', 120), 'bpm', 10, 999)
+    bars = _legacy_number_field(data.get('bars', 2), 'bars', 1, 64, integer=True)
+    time_sig = _legacy_object_field(data.get('timeSig', {'num': 4, 'den': 4}),
+                                    'timeSig', ('num', 'den'))
+    num = _legacy_number_field(time_sig.get('num'), 'timeSig.num', 1, 32,
+                               integer=True)
+    den = _legacy_number_field(time_sig.get('den'), 'timeSig.den', 1, 32,
+                               integer=True)
+    count_in = _legacy_object_field(
+        data.get('countIn', {'visual': False, 'audio': False}),
+        'countIn', ('visual', 'audio'))
+    visual = _legacy_bool_field(count_in.get('visual'), 'countIn.visual')
+    audio = _legacy_bool_field(count_in.get('audio'), 'countIn.audio')
+    metronome_volume = _legacy_number_field(data.get('metronomeVolume', 0.5),
+                                            'metronomeVolume', 0, 2)
+    master_mix = _legacy_number_field(data.get('masterMixVolume', 1.0),
+                                      'masterMixVolume', 0, 2)
+    auto_play = _legacy_bool_field(data.get('autoPlayAfterRecord', True),
+                                   'autoPlayAfterRecord')
+    if not sync_enabled or sync_mode == 'off':
+        mode = 0
+    elif sync_mode == 'static':
+        mode = 1
+    else:
+        mode = 2
+    parameters = {
+        'inputMonitor': False,
+        'autoPlayAfterRecord': auto_play,
+        'syncMode': mode,
+        'syncBpm': bpm,
+        'syncBars': bars,
+        'syncNum': num,
+        'syncDen': den,
+        'countInVisual': visual,
+        'countInAudio': audio,
+        'metronomeEnabled': False,
+        'metronomeVolume': metronome_volume,
+        'masterGain': master_mix,
+    }
+
+    loops_value = data.get('loops', [])
+    if not isinstance(loops_value, list):
+        _legacy_error('loops is not an array')
+    if len(loops_value) > MAX_LEGACY_LOOPS:
+        _legacy_error('loops contains %d entries; the native limit is %d'
+                      % (len(loops_value), MAX_LEGACY_LOOPS))
+    seen_ids = set()
+    loops = []
+    not_imported = ['version'] if 'version' in data else []
+    for key in ('inputParams', 'inputEffectsState', 'inputActivePresets', 'effects'):
+        if key in data:
+            not_imported.append(key)
+    sample_rates = set()
+    pool_blocks = 0
+    for index, entry in enumerate(loops_value):
+        if not isinstance(entry, dict):
+            _legacy_error('loop %d is not an object' % index)
+        extra = sorted(key for key in entry if key not in LEGACY_LOOP_KEYS)
+        if extra:
+            _legacy_error('loop %d has unsupported field %r' % (index, extra[0]))
+        loop_id = _legacy_number_field(entry.get('id'), 'loop %d id' % index,
+                                       0, MAX_LEGACY_LOOPS - 1, integer=True)
+        if loop_id in seen_ids:
+            _legacy_error('loop %d id %d is duplicated' % (index, loop_id))
+        seen_ids.add(loop_id)
+        name = _legacy_text_field(entry.get('name', ''), 'loop %d name' % index)
+        state = entry.get('state')
+        if state not in ('stopped', 'empty'):
+            _legacy_error('loop %d state is not stopped/empty' % index)
+        chain = entry.get('signalChain', LEGACY_DEFAULT_SIGNAL_CHAIN)
+        if chain != LEGACY_DEFAULT_SIGNAL_CHAIN:
+            _legacy_error('loop %d signalChain is not the default native order'
+                          % index)
+        effects = entry.get('effects', {})
+        if not isinstance(effects, dict):
+            _legacy_error('loop %d effects is not an object' % index)
+        for key, value in effects.items():
+            if _legacy_has_data(value):
+                _legacy_error('loop %d effect %r is enabled' % (index, key))
+        presets = entry.get('activePresets', {})
+        if not isinstance(presets, dict):
+            _legacy_error('loop %d activePresets is not an object' % index)
+        if _legacy_has_data(presets):
+            _legacy_error('loop %d activePresets is not empty' % index)
+        if 'params' in entry:
+            if not isinstance(entry['params'], dict):
+                _legacy_error('loop %d params is not an object' % index)
+            not_imported.append('loop %d params' % index)
+        encoded = entry.get('audioWavBase64')
+        if encoded is None or encoded == '':
+            audio_info, pcm = None, None
+        elif isinstance(encoded, str):
+            audio_info, pcm = _legacy_wav_data(encoded, index)
+            sample_rates.add(audio_info['sampleRate'])
+        else:
+            _legacy_error('loop %d audio is not a base64 string' % index)
+        if audio_info is not None:
+            pool_blocks += ((audio_info['frames'] + LEGACY_POOL_BLOCK_FRAMES - 1)
+                            // LEGACY_POOL_BLOCK_FRAMES)
+        if state == 'stopped' and audio_info is None:
+            _legacy_error('loop %d is stopped without audio' % index)
+        if state == 'empty' and audio_info is not None:
+            _legacy_error('loop %d is empty but has audio' % index)
+        duration = entry.get('duration')
+        if duration is not None:
+            seconds = _legacy_number_field(duration, 'loop %d duration' % index, 0, 1e9)
+            expected = (audio_info['frames'] / audio_info['sampleRate']
+                        if audio_info else 0.0)
+            if abs(seconds - expected) > 1e-3:
+                _legacy_error('loop %d duration does not match its audio' % index)
+        controls = _legacy_loop_controls(entry, index, bpm)
+        loops.append({'id': loop_id, 'name': name, 'state': state,
+                      'audio': audio_info, 'pcm': pcm, 'controls': controls})
+    if pool_blocks > LEGACY_POOL_MAX_BLOCKS:
+        _legacy_error('total audio exceeds %d blocks' % LEGACY_POOL_MAX_BLOCKS)
+    if len(sample_rates) > 1:
+        _legacy_error('sample-rate mismatch between loops: %s'
+                      % ', '.join(str(rate) for rate in sorted(sample_rates)))
+    sample_rate = next(iter(sample_rates), LEGACY_DEFAULT_SAMPLE_RATE)
+    return {'projectName': project_name, 'parameters': parameters,
+            'sampleRate': sample_rate, 'loops': loops,
+            'notImported': not_imported}
+
+def _legacy_state_block(parameters):
+    try:
+        xml = gzip.decompress(base64.b64decode(LEGACY_DEFAULT_STATE_B64)).decode('utf-8')
+    except (OSError, ValueError, UnicodeDecodeError):
+        raise ValueError('legacy .alp: native state scaffold is unreadable')
+    seen = set()
+
+    def replace(match):
+        parameter = match.group(1)
+        if parameter not in parameters:
+            raise ValueError('legacy .alp: native state scaffold contains '
+                             'unknown parameter %r' % parameter)
+        seen.add(parameter)
+        value = parameters[parameter]
+        if isinstance(value, bool):
+            value = 1 if value else 0
+        return '<PARAM id="%s" value="%s"/>' % (parameter, format(value, '.17g'))
+
+    xml = re.sub(r'<PARAM id="([^"]+)" value="[^"]*"/>', replace, xml)
+    if seen != set(parameters):
+        raise ValueError('legacy .alp: native state scaffold lacks parameters: %s'
+                         % ', '.join(sorted(set(parameters) - seen)))
+    bindings = ' '.join('binding%d="0"' % index
+                        for index in range(179))
+    midi = ('<MidiSettings enabled="0" version="13" eqTrack="0" '
+            + bindings + '/>')
+    xml, count = re.subn(r'<MidiSettings\b[^>]*/>', midi, xml, count=1)
+    if count != 1:
+        raise ValueError('legacy .alp: native state scaffold lacks MIDI settings')
+    if '<AfxRegistry version="2"/>' not in xml:
+        raise ValueError('legacy .alp: native state scaffold lacks AFX registry')
+    payload = xml.encode('utf-8')
+    # JUCE AudioProcessor::copyXmlToBinary: magic, UTF-8 length, XML, trailing NUL.
+    return struct.pack('<II', 0x21324356, len(payload)) + payload + b'\0'
+
+def _legacy_float_wav(pcm, channels, sample_rate):
+    count = len(pcm) // 2
+    samples = array('f', (value[0] / 32768.0
+                          for value in struct.iter_unpack('<h', pcm)))
+    if sys.byteorder != 'little':
+        samples.byteswap()
+    data = samples.tobytes()
+    frames = count // channels
+    block = channels * 4
+    return (b'RIFF' + struct.pack('<I', 48 + len(data)) + b'WAVE' +
+            b'fmt ' + struct.pack('<I', 16) +
+            struct.pack('<HHIIHH', 3, channels, sample_rate,
+                        sample_rate * block, block, 32) +
+            b'fact' + struct.pack('<I', 4) + struct.pack('<I', frames) +
+            b'data' + struct.pack('<I', len(data)) + data)
+
+def _legacy_manifest(plan, state_bytes, audio_hashes):
+    tracks = []
+    by_id = {record['id']: record for record in plan['loops']}
+    for track_id in range(MAX_LEGACY_LOOPS):
+        record = by_id.get(track_id)
+        if record is None:
+            tracks.append({
+                'id': track_id, 'name': '', 'sourceChannels': 2, 'length': 0,
+                'volume': 1.0, 'pan': 5.0, 'muted': False,
+                'feedback': 0.8, 'playbackRate': 1.0, 'startDelay': 0.0,
+                'reverse': False, 'dynamicRecorded': False})
+            continue
+        controls = record['controls']
+        audio = record['audio']
+        track = {
+            'id': track_id, 'name': record['name'],
+            'sourceChannels': audio['channels'] if audio else 2,
+            'length': audio['frames'] if audio else 0,
+            'volume': controls['volume'], 'pan': controls['pan'],
+            'muted': controls['muted'], 'feedback': controls['feedback'],
+            'playbackRate': controls['playbackRate'],
+            'startDelay': controls['startDelay'], 'reverse': False,
+            'dynamicRecorded': controls['dynamicRecorded'],
+            'originalBpm': controls['originalBpm']}
+        if audio:
+            path = 'audio/loop-%02d.wav' % track_id
+            track['audio'] = path
+            track['audioSha256'] = audio_hashes[track_id]
+        tracks.append(track)
+    manifest = {
+        'format': 'aion-project', 'formatVersion': 1,
+        'appVersion': 'legacy-alp-import',
+        'createdUtc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'projectName': plan['projectName'],
+        'sampleRate': plan['sampleRate'], 'snapshotFrame': 0,
+        'state': 'state.bin',
+        'stateSha256': hashlib.sha256(state_bytes).hexdigest(),
+        'tracks': tracks,
+    }
+    return json.dumps(manifest, ensure_ascii=False, allow_nan=False,
+                      separators=(',', ':')).encode('utf-8')
+
+def _legacy_publish(temporary, destination, overwrite):
+    if overwrite:
+        os.replace(temporary, destination)
+        return
+    try:
+        os.link(temporary, destination)
+    except FileExistsError:
+        raise ValueError('project import-legacy destination exists; pass --overwrite')
+    except OSError:
+        if destination.exists():
+            raise ValueError('project import-legacy destination exists; pass --overwrite')
+        os.replace(temporary, destination)
+    else:
+        temporary.unlink(missing_ok=True)
+
+def legacy_import(path_text, output_text, overwrite=False):
+    """Map one legacy `.alp` into a version-1 `.aionp` archive.
+
+    The conversion is local and bounded. It never opens a project, touches a
+    running session or changes the recent/recovery pointers; the resulting
+    archive is then handled by the existing native `project open` transaction.
+    """
+    _path, _raw, data = _legacy_load(path_text, 'project import-legacy')
+    destination = Path(output_text).expanduser()
+    if not destination.is_absolute():
+        raise ValueError('project import-legacy --output must be absolute')
+    if destination.suffix.lower() != '.aionp':
+        raise ValueError('project import-legacy --output must end in .aionp')
+    plan = _legacy_import_plan(data)
+    state_bytes = _legacy_state_block(plan['parameters'])
+    if len(state_bytes) > MAX_PROJECT_STATE:
+        raise ValueError('legacy .alp: mapped native state exceeds %d bytes'
+                         % MAX_PROJECT_STATE)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        prefix='.aionp-import-', suffix='.tmp', dir=str(destination.parent),
+        delete=False)
+    temporary = Path(handle.name)
+    handle.close()
+    audio_hashes = {}
+    try:
+        with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_STORED) as archive:
+            archive.writestr('state.bin', state_bytes)
+            for record in plan['loops']:
+                if record['audio'] is None:
+                    continue
+                path = 'audio/loop-%02d.wav' % record['id']
+                wav = _legacy_float_wav(record['pcm'],
+                                        record['audio']['channels'],
+                                        record['audio']['sampleRate'])
+                archive.writestr(path, wav)
+                audio_hashes[record['id']] = hashlib.sha256(wav).hexdigest()
+            archive.writestr('manifest.json',
+                             _legacy_manifest(plan, state_bytes, audio_hashes))
+        _legacy_publish(temporary, destination, overwrite)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
+    return {
+        'ok': True, 'command': 'project import-legacy',
+        'format': 'aion-project', 'formatVersion': 1,
+        'sourcePath': str(_path), 'path': str(destination),
+        'projectName': plan['projectName'], 'sampleRate': plan['sampleRate'],
+        'loops': [{'id': record['id'], 'name': record['name'],
+                   'hasAudio': record['audio'] is not None}
+                  for record in plan['loops']],
+        'notImported': plan['notImported'],
+        'bytes': destination.stat().st_size,
+    }
+
+def inspect_legacy(path_text):
+    """Read-only inventory of one legacy `.alp` JSON project."""
+    path, raw, data = _legacy_load(path_text, 'project inspect-legacy')
 
     recognized = [key for key in LEGACY_TOP_LEVEL_KEYS if key in data]
     unknown = sorted(key for key in data if key not in LEGACY_TOP_LEVEL_KEYS)
@@ -161,7 +664,8 @@ def inspect_legacy(path_text):
         if encoded is None or encoded == '':
             has_audio, audio = False, None
         elif isinstance(encoded, str):
-            has_audio, audio = True, _legacy_wav(encoded, index)
+            has_audio, audio = True, _legacy_wav(encoded, index,
+                                                  enforce_rate=False)
         else:
             _legacy_error('loop %d audio is not a base64 string' % index)
         if state == 'stopped' and not has_audio:
@@ -174,6 +678,39 @@ def inspect_legacy(path_text):
     audio_records = [record['audio'] for record in records if record['audio']]
     project_name, _ = _legacy_text(data.get('projectName'))
     version, _ = _legacy_text(data.get('version'))
+    try:
+        plan = _legacy_import_plan(data)
+        mapping = {
+            'importable': True,
+            'projectName': plan['projectName'],
+            'parameters': plan['parameters'],
+            'sources': {
+                'projectName': 'projectName', 'masterGain': 'masterMixVolume',
+                'syncBpm': 'bpm', 'syncBars': 'bars',
+                'syncNum': 'timeSig.num', 'syncDen': 'timeSig.den',
+                'syncMode': 'syncEnabled + syncMode',
+                'countInVisual': 'countIn.visual',
+                'countInAudio': 'countIn.audio',
+                'metronomeVolume': 'metronomeVolume',
+                'autoPlayAfterRecord': 'autoPlayAfterRecord',
+            },
+            'sampleRate': plan['sampleRate'],
+            'loops': [{'id': record['id'], 'name': record['name'],
+                       'state': record['state'],
+                       'sourceChannels': (record['audio']['channels']
+                                          if record['audio'] else 2),
+                       'length': (record['audio']['frames']
+                                  if record['audio'] else 0),
+                       'duration': (record['audio']['frames']
+                                    / record['audio']['sampleRate']
+                                    if record['audio'] else 0.0),
+                       'audio': record['audio'],
+                       'controls': record['controls']}
+                      for record in plan['loops']],
+            'notImported': plan['notImported'],
+        }
+    except ValueError as error:
+        mapping = {'importable': False, 'refusal': str(error)[:240]}
     return {
         'ok': True,
         'command': 'project inspect-legacy',
@@ -203,6 +740,7 @@ def inspect_legacy(path_text):
             'mono': sum(1 for item in audio_records if item['channels'] == 1),
             'stereo': sum(1 for item in audio_records if item['channels'] == 2),
         },
+        'mapping': mapping,
         'warnings': warnings,
     }
 
@@ -459,6 +997,12 @@ def main(argv=None):
     project_legacy = project_commands.add_parser('inspect-legacy',
         help='Report recognized and unported fields of a legacy .alp document without importing it')
     project_legacy.add_argument('--path', required=True, help='Absolute legacy .alp JSON document path')
+    project_import = project_commands.add_parser('import-legacy',
+        help='Map a supported legacy .alp into a versioned .aionp archive for the native open transaction')
+    project_import.add_argument('--path', required=True, help='Absolute legacy .alp JSON document path')
+    project_import.add_argument('--output', required=True, help='Absolute .aionp destination path')
+    project_import.add_argument('--overwrite', action='store_true',
+                               help='Authorize replacing an existing destination archive')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)
     args = parser.parse_args(argv)
@@ -466,6 +1010,10 @@ def main(argv=None):
         # Local read-only inventory: no running instance, native request,
         # project transaction or recovery/recent state is involved.
         return inspect_legacy(args.path)
+    if args.command == 'project' and args.project_action == 'import-legacy':
+        # Local bounded conversion only; the native open transaction consumes
+        # the resulting archive and owns all session/recent/recovery changes.
+        return legacy_import(args.path, args.output, args.overwrite)
     if args.root is None:
         args.root = default_root()
     found = instances(args.root)

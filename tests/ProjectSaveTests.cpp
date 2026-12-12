@@ -1414,6 +1414,477 @@ int projectRecentProcessorTests(int block){
         <<": isolated bounded atomic metadata, successful save/open only, restart read, no startup autoload, failed/cancelled work ignored, corrupt/unwritable recovery, stale completion ordering, missing-archive preservation, explicit forget with empty versioned metadata/restart clear/later-save repopulation and shared GUI confirmation/CLI opt-in guards, zero callback allocation\n";
     return 0;
 }
+void legacyImportProcessorTests(int block){
+    const auto importRoot=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-legacy-import-"+juce::Uuid().toString());
+    loadCheck(importRoot.createDirectory().wasOk(),"legacy import fixture directory");
+    const auto recentMetadata=importRoot.getChildFile("recent-legacy.json");
+    const auto recoveryDirectory=importRoot.getChildFile("recovery-legacy");
+    auto processor=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,recentMetadata,recoveryDirectory);
+    requireIsolatedProjectRecovery(*processor,importRoot,"legacy import recovery path is isolated");
+    processor->setPlayConfigDetails(2,2,44100,block);
+    processor->prepareToPlay(44100,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;midi.ensureSize(2048);
+    auto snapshot=[&]{return processor->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto pump=[&]{audio.clear();midi.clear();processor->processBlock(audio,midi);return snapshot();};
+    auto post=[&](juce::var request){
+        auto* value=request.getDynamicObject();loadCheck(value!=nullptr,"legacy import request object");
+        if(!value->hasProperty("generation"))value->setProperty("generation",snapshot()["generation"]);
+        if(!value->hasProperty("expiresAt"))
+            value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return processor->request({request});
+    };
+    const auto fileBytes=[](const juce::File& file){
+        juce::MemoryBlock data;if(file.existsAsFile())file.loadFileAsData(data);return data;
+    };
+    const auto recoveryArchive=juce::File(processor->projectRecoveryPathForTest());
+    loadCheck(pump()["audioReady"],"legacy import audio prepared");
+
+    // One bar of 4/4 at 120 BPM is exactly 88200 frames at 44100 Hz (2 s), so
+    // the imported stereo clip has the same duration as the dynamic sync grid
+    // and a project-tempo change has an exact expected playback ratio. The mono
+    // clip keeps a positive legacy originalBpm and dynamicRecorded to prove
+    // those per-loop values survive the import unchanged.
+    constexpr std::uint32_t frames=88200;
+    std::vector<std::int16_t> monoSamples,stereoSamples;
+    monoSamples.reserve(frames);stereoSamples.reserve(frames*2);
+    for(std::uint32_t frame=0;frame<frames;++frame){
+        const auto value=static_cast<std::int16_t>(
+            static_cast<int>((frame*977u)%20000u)-10000);
+        monoSamples.push_back(value);
+        stereoSamples.push_back(value);
+        stereoSamples.push_back(static_cast<std::int16_t>(-value));
+    }
+    const auto monoWav=wav(1,44100,monoSamples);
+    const auto stereoWav=wav(2,44100,stereoSamples);
+    const auto monoBase64=juce::Base64::toBase64(monoWav.data(),monoWav.size());
+    const auto stereoBase64=juce::Base64::toBase64(stereoWav.data(),stereoWav.size());
+    const auto legacyDocument=juce::String(R"JSON({
+ "projectName":"Legacy Native Import","bpm":120,
+ "timeSig":{"num":4,"den":4},"bars":1,"syncEnabled":true,"syncMode":"dynamic",
+ "countIn":{"visual":true,"audio":false},"metronomeVolume":0.25,
+ "masterMixVolume":1.25,"autoPlayAfterRecord":false,
+ "loops":[
+  {"id":0,"name":"Mono","state":"stopped","duration":2.0,"volume":0.25,
+   "muted":true,"pan":7,"playbackRate":0.5,"feedback":0.4,"startDelay":0.25,
+   "originalBpm":98.5,"dynamicRecorded":true,"audioWavBase64":"@MONO@"},
+  {"id":19,"name":"Stereo","state":"stopped","duration":2.0,"volume":1.5,
+   "muted":false,"pan":2,"playbackRate":1.0,"feedback":0.9,"startDelay":0,
+   "originalBpm":0,"dynamicRecorded":false,"audioWavBase64":"@STEREO@"}
+ ]})JSON").replace("@MONO@",monoBase64).replace("@STEREO@",stereoBase64);
+    const auto legacyFile=importRoot.getChildFile("legacy.alp");
+    loadCheck(legacyFile.replaceWithText(legacyDocument),"legacy .alp fixture write");
+    juce::File cliScript(juce::String(__FILE__));
+    cliScript=cliScript.getParentDirectory().getParentDirectory().getChildFile("tools/aion.py");
+    if(!cliScript.existsAsFile())
+        cliScript=juce::File::getCurrentWorkingDirectory().getChildFile("tools/aion.py");
+    loadCheck(cliScript.existsAsFile(),"tools/aion.py present for legacy import");
+    auto runImport=[&](const juce::File& source,const juce::File& destination,bool overwrite,int& exitCode){
+        juce::ChildProcess child;
+        juce::StringArray arguments{AION_CLI_PYTHON,cliScript.getFullPathName(),
+            "project","import-legacy","--path",source.getFullPathName(),
+            "--output",destination.getFullPathName()};
+        if(overwrite)arguments.add("--overwrite");
+        loadCheck(child.start(arguments),"legacy import CLI starts");
+        loadCheck(child.waitForProcessToFinish(120000),"legacy import CLI finishes");
+        const auto output=child.readAllProcessOutput();
+        exitCode=static_cast<int>(child.getExitCode());
+        return output;
+    };
+    const auto archive=importRoot.getChildFile("legacy.aionp");
+    auto recentBefore=fileBytes(recentMetadata);
+    auto recoveryBefore=fileBytes(recoveryArchive);
+    int exitCode=0;
+    auto output=runImport(legacyFile,archive,false,exitCode);
+    if(exitCode!=0)std::cerr<<output.toRawUTF8()<<'\n';
+    loadCheck(exitCode==0,"legacy import CLI acceptance");
+    loadCheck(fileBytes(recentMetadata)==recentBefore&&fileBytes(recoveryArchive)==recoveryBefore,
+        "successful legacy import leaves recent/recovery untouched");
+    const auto importReply=juce::JSON::parse(output);
+    loadCheck(static_cast<bool>(importReply["ok"])
+        &&importReply["command"].toString()=="project import-legacy","legacy import identity");
+    loadCheck(importReply["projectName"].toString()=="Legacy Native Import","legacy import project name");
+    loadCheck(static_cast<int>(importReply["sampleRate"])==44100,"legacy import sample rate");
+    loadCheck(importReply["loops"].getArray()!=nullptr
+        &&importReply["loops"].getArray()->size()==2,"legacy import reports both loops");
+
+    // The actual native reader validates the generated archive before any open.
+    auto inspectReply=post(object({{"operation","project"},{"action","inspect"},
+        {"path",archive.getFullPathName()}}));
+    loadCheck(inspectReply["ok"]&&inspectReply["queued"],"legacy archive inspect admitted");
+    const auto inspectRequest=static_cast<int>(inspectReply["requestId"]);
+    juce::var state;
+    for(unsigned n=0;n<12000;++n){
+        state=pump();
+        if(static_cast<int>(state["projectInspectRequest"])==inspectRequest
+            &&!static_cast<bool>(state["projectInspectBusy"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(state["projectInspectState"].toString()=="validated",
+        (juce::String("legacy archive inspect: ")+state["projectInspectStatus"].toString()).toRawUTF8());
+    const auto summary=state["projectInspectSummary"];
+    loadCheck(summary.isObject(),"legacy inspect summary object");
+    loadCheck(summary["projectName"].toString()=="Legacy Native Import","legacy inspect project name");
+    loadCheck(std::abs(static_cast<double>(summary["sampleRate"])-44100.0)<1e-9,
+        "legacy inspect sample rate");
+    loadCheck(static_cast<int>(summary["trackCount"])==20,"legacy inspect 20 tracks");
+    loadCheck(static_cast<int>(summary["presentTracks"])==2,"legacy inspect two present tracks");
+    loadCheck(static_cast<int>(summary["tracks"][0]["id"])==0
+        &&static_cast<int>(summary["tracks"][19]["id"])==19,
+        "legacy inspect stable ordered native track IDs");
+    loadCheck(!static_cast<bool>(summary["tracks"][1]["present"]),
+        "legacy inspect leaves unlisted native tracks empty");
+    loadCheck(static_cast<int>(summary["tracks"][0]["length"])==static_cast<int>(frames),
+        "legacy inspect mono frame count");
+    loadCheck(static_cast<int>(summary["tracks"][0]["sourceChannels"])==1,
+        "legacy inspect mono channels");
+    loadCheck(static_cast<int>(summary["tracks"][19]["length"])==static_cast<int>(frames),
+        "legacy inspect stereo frame count");
+    loadCheck(static_cast<int>(summary["tracks"][19]["sourceChannels"])==2,
+        "legacy inspect stereo channels");
+    std::vector<float> monoPcm,stereoLeft,stereoRight;
+    monoPcm.reserve(monoSamples.size());
+    stereoLeft.reserve(frames);stereoRight.reserve(frames);
+    for(const auto value:monoSamples)monoPcm.push_back(static_cast<float>(value/32768.0));
+    for(std::size_t frame=0;frame<frames;++frame){
+        stereoLeft.push_back(static_cast<float>(stereoSamples[frame*2]/32768.0));
+        stereoRight.push_back(static_cast<float>(stereoSamples[frame*2+1]/32768.0));
+    }
+    loadCheck(summary["tracks"][0]["pcmSha256"].toString()
+        ==juce::String(projectTestPcmSha256(monoPcm,{})),"legacy inspect mono PCM bits are exact");
+    loadCheck(summary["tracks"][19]["pcmSha256"].toString()
+        ==juce::String(projectTestPcmSha256(stereoLeft,stereoRight)),
+        "legacy inspect stereo PCM bits are exact");
+
+    // Open into an isolated idle processor at the archive's exact sample rate.
+    auto openReply=post(object({{"operation","project"},{"action","open"},
+        {"path",archive.getFullPathName()}}));
+    loadCheck(openReply["ok"]&&openReply["queued"],"legacy archive open admitted");
+    const auto openRequest=static_cast<int>(openReply["requestId"]);
+    for(unsigned n=0;n<20000;++n){
+        state=pump();
+        if(static_cast<int>(state["projectOpenRequest"])==openRequest
+            &&!static_cast<bool>(state["projectOpenBusy"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(state["projectOpenState"].toString()=="opened",
+        (juce::String("legacy archive open: ")+state["projectOpenStatus"].toString()).toRawUTF8());
+    loadCheck(std::abs(static_cast<double>(state["sampleRate"])-44100.0)<1e-9,
+        "legacy open sample rate");
+    loadCheck(std::abs(static_cast<double>(state["masterGain"])-1.25)<1e-6,
+        "legacy open master gain");
+    loadCheck(static_cast<int>(state["syncMode"])==2,"legacy open dynamic sync mode");
+    loadCheck(std::abs(static_cast<double>(state["syncBpm"])-120.0)<1e-9,"legacy open tempo");
+    loadCheck(static_cast<int>(state["syncBars"])==1,"legacy open bars");
+    loadCheck(static_cast<int>(state["syncNum"])==4&&static_cast<int>(state["syncDen"])==4,
+        "legacy open time signature");
+    loadCheck(static_cast<bool>(state["countInVisual"])&&!static_cast<bool>(state["countInAudio"]),
+        "legacy open count-in flags");
+    loadCheck(std::abs(static_cast<double>(state["metronomeVolume"])-0.25)<1e-6,
+        "legacy open metronome volume");
+    loadCheck(!static_cast<bool>(state["metronomeEnabled"]),"legacy open metronome disabled");
+    loadCheck(!static_cast<bool>(state["autoPlayAfterRecord"]),"legacy open auto-play off");
+    loadCheck(!static_cast<bool>(state["inputMonitor"]),"legacy open input monitor off");
+    const auto monoView=state["tracks"][0];
+    loadCheck(monoView["name"].toString()=="Mono","legacy open mono name");
+    loadCheck(static_cast<int>(monoView["length"])==static_cast<int>(frames),"legacy open mono length");
+    loadCheck(static_cast<int>(monoView["sourceChannels"])==1,"legacy open mono channels");
+    loadCheck(std::abs(static_cast<double>(monoView["volume"])-0.25)<1e-6,"legacy open mono volume");
+    loadCheck(std::abs(static_cast<double>(monoView["pan"])-7.0)<1e-6,"legacy open mono pan");
+    loadCheck(static_cast<bool>(monoView["muted"]),"legacy open mono muted");
+    loadCheck(std::abs(static_cast<double>(monoView["feedback"])-0.4)<1e-6,"legacy open mono feedback");
+    loadCheck(std::abs(static_cast<double>(monoView["playbackRate"])-0.5)<1e-6,
+        "legacy open mono playback rate");
+    loadCheck(std::abs(static_cast<double>(monoView["startDelay"])-0.25)<1e-9,
+        "legacy open mono start delay");
+    loadCheck(static_cast<bool>(monoView["dynamicRecorded"]),"legacy open mono dynamic flag");
+    const auto stereoView=state["tracks"][19];
+    loadCheck(stereoView["name"].toString()=="Stereo","legacy open stereo name");
+    loadCheck(static_cast<int>(stereoView["length"])==static_cast<int>(frames),
+        "legacy open stereo length");
+    loadCheck(static_cast<int>(stereoView["sourceChannels"])==2,"legacy open stereo channels");
+    loadCheck(std::abs(static_cast<double>(stereoView["volume"])-1.5)<1e-6,"legacy open stereo volume");
+    loadCheck(std::abs(static_cast<double>(stereoView["pan"])-2.0)<1e-6,"legacy open stereo pan");
+    loadCheck(!static_cast<bool>(stereoView["muted"]),"legacy open stereo unmuted");
+    loadCheck(std::abs(static_cast<double>(stereoView["feedback"])-0.9)<1e-6,
+        "legacy open stereo feedback");
+    loadCheck(std::abs(static_cast<double>(stereoView["playbackRate"])-1.0)<1e-6,
+        "legacy open stereo playback rate");
+    loadCheck(std::abs(static_cast<double>(stereoView["startDelay"]))<1e-9,
+        "legacy open stereo start delay");
+    loadCheck(!static_cast<bool>(stereoView["dynamicRecorded"]),
+        "legacy open stereo dynamic flag");
+
+    // A native save round trip proves the open adopted the exact per-loop
+    // originalBpm values (the live snapshot does not publish that field).
+    const auto roundtrip=importRoot.getChildFile("roundtrip.aionp");
+    auto saveReply=post(object({{"operation","project"},{"action","save"},
+        {"path",roundtrip.getFullPathName()},{"overwrite",false},
+        {"projectName","Legacy Native Import"}}));
+    loadCheck(saveReply["ok"]&&saveReply["queued"],"legacy roundtrip save admitted");
+    const auto saveRequest=static_cast<int>(saveReply["requestId"]);
+    for(unsigned n=0;n<12000;++n){
+        state=pump();
+        if(static_cast<int>(state["projectSaveRequest"])==saveRequest
+            &&!static_cast<bool>(state["projectSaveBusy"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(state["projectSaveState"].toString()=="saved",
+        (juce::String("legacy roundtrip save: ")+state["projectSaveStatus"].toString()).toRawUTF8());
+    {
+        juce::ZipFile roundtripArchive(roundtrip);
+        const auto manifestBytes=readArchiveEntry(roundtripArchive,"manifest.json");
+        const auto manifest=juce::JSON::parse(juce::String::fromUTF8(
+            reinterpret_cast<const char*>(manifestBytes.data()),
+            static_cast<int>(manifestBytes.size())));
+        loadCheck(std::abs(static_cast<double>(manifest["tracks"][0]["originalBpm"])-98.5)<1e-9,
+            "legacy open preserves a positive per-loop originalBpm");
+        loadCheck(std::abs(static_cast<double>(manifest["tracks"][19]["originalBpm"])-120.0)<1e-9,
+            "missing/zero per-loop originalBpm falls back to the project tempo");
+        loadCheck(manifest["tracks"][1]["originalBpm"].isVoid(),
+            "an unlisted empty track keeps the default originalBpm");
+    }
+
+    // A later native BPM change proves the imported clip tempo-follows like the
+    // reference restore instead of staying at its recorded rate.
+    auto setTempo=[&](double bpm){
+        auto reply=post(object({{"operation","setParameter"},{"id","syncBpm"},{"value",bpm}}));
+        loadCheck(reply["ok"],"legacy tempo change admitted");
+        juce::var current;
+        for(unsigned n=0;n<4000;++n){
+            current=pump();
+            if(std::abs(static_cast<double>(current["syncBpm"])-bpm)<1e-9)break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(std::abs(static_cast<double>(current["syncBpm"])-bpm)<1e-9,
+            "legacy tempo change applied");
+        return current;
+    };
+    const auto slow=setTempo(60.0);
+    loadCheck(std::abs(static_cast<double>(slow["tracks"][19]["effectiveRate"])-0.5)<1e-6,
+        "imported loop tempo-follows the project at 60 BPM");
+    const auto fast=setTempo(240.0);
+    loadCheck(std::abs(static_cast<double>(fast["tracks"][19]["effectiveRate"])-2.0)<1e-6,
+        "imported loop tempo-follows the project at 240 BPM");
+
+    // The native reader accepts only integer 8000..384000 Hz. Prove the low
+    // boundary crosses the Python importer, native inspect and native open in
+    // an isolated processor running at that exact rate. The CLI self-test
+    // covers 384000 too: a second full native 384 kHz fixture would be heavy
+    // and would not exercise a different boundary branch here.
+    constexpr std::uint32_t boundaryFrames=40;
+    std::vector<std::int16_t> boundarySamples;
+    boundarySamples.reserve(boundaryFrames);
+    for(std::uint32_t frame=0;frame<boundaryFrames;++frame)
+        boundarySamples.push_back(static_cast<std::int16_t>(
+            static_cast<int>((frame*977u)%20000u)-10000));
+    const auto boundaryWav=wav(1,8000,boundarySamples);
+    const auto boundaryBase64=juce::Base64::toBase64(boundaryWav.data(),boundaryWav.size());
+    const auto boundaryDocument=juce::String(R"JSON({
+ "projectName":"Legacy Boundary Import","bpm":120,
+ "loops":[{"id":0,"name":"Boundary","state":"stopped","duration":0.005,
+  "audioWavBase64":"@WAV@"}]})JSON").replace("@WAV@",boundaryBase64);
+    const auto boundaryFile=importRoot.getChildFile("boundary-8000.alp");
+    loadCheck(boundaryFile.replaceWithText(boundaryDocument),"8000 Hz legacy fixture write");
+    const auto boundaryArchive=importRoot.getChildFile("boundary-8000.aionp");
+    output=runImport(boundaryFile,boundaryArchive,false,exitCode);
+    if(exitCode!=0)std::cerr<<output.toRawUTF8()<<'\n';
+    loadCheck(exitCode==0,"8000 Hz boundary import acceptance");
+    const auto boundaryReply=juce::JSON::parse(output);
+    loadCheck(static_cast<int>(boundaryReply["sampleRate"])==8000,
+        "8000 Hz boundary import sample rate");
+    inspectReply=post(object({{"operation","project"},{"action","inspect"},
+        {"path",boundaryArchive.getFullPathName()}}));
+    loadCheck(inspectReply["ok"]&&inspectReply["queued"],
+        "8000 Hz boundary archive inspect admitted");
+    const auto boundaryInspectRequest=static_cast<int>(inspectReply["requestId"]);
+    for(unsigned n=0;n<12000;++n){
+        state=pump();
+        if(static_cast<int>(state["projectInspectRequest"])==boundaryInspectRequest
+            &&!static_cast<bool>(state["projectInspectBusy"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(state["projectInspectState"].toString()=="validated",
+        (juce::String("8000 Hz boundary inspect: ")
+            +state["projectInspectStatus"].toString()).toRawUTF8());
+    const auto boundarySummary=state["projectInspectSummary"];
+    loadCheck(std::abs(static_cast<double>(boundarySummary["sampleRate"])-8000.0)<1e-9,
+        "8000 Hz boundary inspect sample rate");
+    loadCheck(static_cast<int>(boundarySummary["tracks"][0]["length"])
+        ==static_cast<int>(boundaryFrames),"8000 Hz boundary inspect frame count");
+    std::vector<float> boundaryPcm;
+    boundaryPcm.reserve(boundarySamples.size());
+    for(const auto value:boundarySamples)
+        boundaryPcm.push_back(static_cast<float>(value/32768.0));
+    loadCheck(boundarySummary["tracks"][0]["pcmSha256"].toString()
+        ==juce::String(projectTestPcmSha256(boundaryPcm,{})),
+        "8000 Hz boundary inspect PCM bits are exact");
+
+    auto boundaryProcessor=std::make_unique<AionProcessor>(
+        AionProcessor::ExportDestination{},AionProcessor::OutputLatencyReader{},
+        nullptr,nullptr,importRoot.getChildFile("recent-boundary.json"),
+        importRoot.getChildFile("recovery-boundary"));
+    requireIsolatedProjectRecovery(*boundaryProcessor,importRoot,
+        "8000 Hz boundary recovery path is isolated");
+    boundaryProcessor->setPlayConfigDetails(2,2,8000,block);
+    boundaryProcessor->prepareToPlay(8000,block);
+    juce::AudioBuffer<float> boundaryAudio(2,block);
+    juce::MidiBuffer boundaryMidi;boundaryMidi.ensureSize(2048);
+    auto boundarySnapshot=[&]{return boundaryProcessor->request(
+        {juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    auto boundaryPump=[&]{boundaryAudio.clear();boundaryMidi.clear();
+        boundaryProcessor->processBlock(boundaryAudio,boundaryMidi);
+        return boundarySnapshot();};
+    auto boundaryPost=[&](juce::var request){
+        auto* value=request.getDynamicObject();
+        loadCheck(value!=nullptr,"8000 Hz boundary request object");
+        if(!value->hasProperty("generation"))
+            value->setProperty("generation",boundarySnapshot()["generation"]);
+        if(!value->hasProperty("expiresAt"))
+            value->setProperty("expiresAt",
+                static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return boundaryProcessor->request({request});
+    };
+    loadCheck(boundaryPump()["audioReady"],"8000 Hz boundary audio prepared");
+    auto boundaryOpen=boundaryPost(object({{"operation","project"},{"action","open"},
+        {"path",boundaryArchive.getFullPathName()}}));
+    loadCheck(boundaryOpen["ok"]&&boundaryOpen["queued"],
+        "8000 Hz boundary archive open admitted");
+    const auto boundaryOpenRequest=static_cast<int>(boundaryOpen["requestId"]);
+    juce::var boundaryState;
+    for(unsigned n=0;n<20000;++n){
+        boundaryState=boundaryPump();
+        if(static_cast<int>(boundaryState["projectOpenRequest"])==boundaryOpenRequest
+            &&!static_cast<bool>(boundaryState["projectOpenBusy"]))break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(boundaryState["projectOpenState"].toString()=="opened",
+        (juce::String("8000 Hz boundary open: ")
+            +boundaryState["projectOpenStatus"].toString()).toRawUTF8());
+    loadCheck(std::abs(static_cast<double>(boundaryState["sampleRate"])-8000.0)<1e-9,
+        "8000 Hz boundary open sample rate");
+    loadCheck(boundaryState["tracks"][0]["name"].toString()=="Boundary",
+        "8000 Hz boundary open name");
+    loadCheck(static_cast<int>(boundaryState["tracks"][0]["length"])
+        ==static_cast<int>(boundaryFrames),"8000 Hz boundary open frame count");
+    boundaryProcessor.reset();
+
+    // Refusals are atomic: the destination, the live session, the recent pointer
+    // and the recovery archive are byte/identity unchanged.
+    const auto liveBefore=pump();
+    const auto refusedFile=importRoot.getChildFile("refused.alp");
+    const auto refusedDocument=juce::String(R"JSON({
+ "projectName":"Legacy Native Import","bpm":120,
+ "timeSig":{"num":4,"den":4},"bars":1,"syncEnabled":true,"syncMode":"dynamic",
+ "loops":[{"id":0,"name":"Mono","state":"stopped","volume":3,
+  "audioWavBase64":"@MONO@"}]})JSON").replace("@MONO@",monoBase64);
+    loadCheck(refusedFile.replaceWithText(refusedDocument),"refused legacy fixture write");
+    const auto refusedDestination=importRoot.getChildFile("refused.aionp");
+    recentBefore=fileBytes(recentMetadata);
+    recoveryBefore=fileBytes(recoveryArchive);
+    output=runImport(refusedFile,refusedDestination,false,exitCode);
+    loadCheck(exitCode==2,"legacy import refusal is deterministic");
+    loadCheck(!refusedDestination.exists(),"refused legacy import created no archive");
+    const auto refusalReply=juce::JSON::parse(output);
+    loadCheck(!static_cast<bool>(refusalReply["ok"])
+        &&refusalReply["error"].toString().contains("volume is outside"),
+        "legacy import refusal names the invalid field");
+    loadCheck(fileBytes(recentMetadata)==recentBefore&&fileBytes(recoveryArchive)==recoveryBefore,
+        "refused legacy import leaves recent/recovery untouched");
+    loadCheck(importRoot.findChildFiles(juce::File::findFiles,false,".aionp-import-*.tmp").isEmpty(),
+        "refused legacy import leaves no temporary archive");
+    const auto liveAfterRefusal=pump();
+    loadCheck(static_cast<int>(liveAfterRefusal["generation"])
+        ==static_cast<int>(liveBefore["generation"]),
+        "refused legacy import leaves the live audio generation untouched");
+    for(const auto track:{0,19}){
+        loadCheck(static_cast<juce::int64>(liveAfterRefusal["tracks"][track]["waveformId"])
+            ==static_cast<juce::int64>(liveBefore["tracks"][track]["waveformId"]),
+            "refused legacy import leaves the live clip identity untouched");
+        loadCheck(liveAfterRefusal["tracks"][track]["name"].toString()
+            ==liveBefore["tracks"][track]["name"].toString(),
+            "refused legacy import leaves the live clip name untouched");
+    }
+
+    // Just below the native lower bound the CLI refuses before creating the
+    // destination or a temporary archive; the live session stays untouched.
+    const auto rateRefusedWav=wav(1,7999,boundarySamples);
+    const auto rateRefusedBase64=juce::Base64::toBase64(rateRefusedWav.data(),
+        rateRefusedWav.size());
+    const auto rateRefusedDocument=juce::String(R"JSON({
+ "projectName":"Legacy Unsupported Rate","bpm":120,
+ "loops":[{"id":0,"name":"Refused","state":"stopped",
+  "audioWavBase64":"@WAV@"}]})JSON").replace("@WAV@",rateRefusedBase64);
+    const auto rateRefusedFile=importRoot.getChildFile("rate-7999.alp");
+    loadCheck(rateRefusedFile.replaceWithText(rateRefusedDocument),
+        "7999 Hz refused fixture write");
+    const auto rateRefusedDestination=importRoot.getChildFile("rate-7999.aionp");
+    const auto rateLiveBefore=pump();
+    recentBefore=fileBytes(recentMetadata);
+    recoveryBefore=fileBytes(recoveryArchive);
+    output=runImport(rateRefusedFile,rateRefusedDestination,false,exitCode);
+    loadCheck(exitCode==2,"unsupported sample-rate import refusal is deterministic");
+    loadCheck(!rateRefusedDestination.exists(),
+        "unsupported sample-rate import created no archive");
+    const auto rateRefusalReply=juce::JSON::parse(output);
+    loadCheck(!static_cast<bool>(rateRefusalReply["ok"])
+        &&rateRefusalReply["error"].toString().contains(
+            "sampleRate is outside 8000..384000"),
+        "unsupported sample-rate refusal names the native bound");
+    loadCheck(fileBytes(recentMetadata)==recentBefore
+        &&fileBytes(recoveryArchive)==recoveryBefore,
+        "unsupported sample-rate refusal leaves recent/recovery untouched");
+    loadCheck(importRoot.findChildFiles(juce::File::findFiles,false,
+        ".aionp-import-*.tmp").isEmpty(),
+        "unsupported sample-rate refusal leaves no temporary archive");
+    const auto rateLiveAfter=pump();
+    loadCheck(static_cast<int>(rateLiveAfter["generation"])
+        ==static_cast<int>(rateLiveBefore["generation"]),
+        "unsupported sample-rate refusal leaves the live generation untouched");
+    for(const auto track:{0,19}){
+        loadCheck(static_cast<juce::int64>(rateLiveAfter["tracks"][track]["waveformId"])
+            ==static_cast<juce::int64>(rateLiveBefore["tracks"][track]["waveformId"]),
+            "unsupported sample-rate refusal leaves the live clip identity untouched");
+        loadCheck(rateLiveAfter["tracks"][track]["name"].toString()
+            ==rateLiveBefore["tracks"][track]["name"].toString(),
+            "unsupported sample-rate refusal leaves the live clip name untouched");
+    }
+
+    // A pre-existing destination is never replaced without --overwrite, and an
+    // authorized overwrite publishes a complete valid archive.
+    const auto protectedDestination=importRoot.getChildFile("protected.aionp");
+    loadCheck(protectedDestination.replaceWithText("previous archive"),
+        "protected destination fixture write");
+    const auto protectedBefore=fileBytes(protectedDestination);
+    recentBefore=fileBytes(recentMetadata);
+    recoveryBefore=fileBytes(recoveryArchive);
+    output=runImport(legacyFile,protectedDestination,false,exitCode);
+    loadCheck(exitCode==2&&output.contains("destination exists"),
+        "existing legacy import destination refuses without --overwrite");
+    loadCheck(fileBytes(protectedDestination)==protectedBefore,
+        "refused overwrite preserves the existing destination byte-for-byte");
+    loadCheck(fileBytes(recentMetadata)==recentBefore&&fileBytes(recoveryArchive)==recoveryBefore,
+        "destination refusal leaves recent/recovery untouched");
+    output=runImport(legacyFile,protectedDestination,true,exitCode);
+    loadCheck(exitCode==0,"authorized legacy import overwrite acceptance");
+    loadCheck(juce::ZipFile(protectedDestination).getNumEntries()>=3,
+        "authorized overwrite publishes a complete project archive");
+    loadCheck(fileBytes(recentMetadata)==recentBefore&&fileBytes(recoveryArchive)==recoveryBefore,
+        "authorized overwrite leaves recent/recovery untouched");
+
+    processor.reset();
+    loadCheck(importRoot.deleteRecursively(),"remove only the owned legacy import fixture");
+    std::cout<<"PASS legacy .alp import/native open "<<block
+        <<": CLI-mapped 44100 archive read by the native inspector, opened into an "
+        <<"isolated idle processor with 20 ordered tracks, exact mono/stereo float "
+        <<"PCM bits, project/loop controls and global sync/count-in/metronome/master "
+        <<"parameters, preserved/fallback originalBpm, exact 60/240 BPM tempo-follow, "
+        <<"the 8000 Hz boundary read by native inspect/open, and atomic refusals "
+        <<"for an out-of-range sample rate that preserve the destination/live "
+        <<"session/recent/recovery state\n";
+}
 int projectSaveProcessorTests(int block){
     loadCheck(block==64||block==128,"project save 64/128 only");
     const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
@@ -4684,6 +5155,7 @@ int projectSaveProcessorTests(int block){
 
     projectRecoveryProcessorTests(block);
     projectRecentProcessorTests(block);
+    legacyImportProcessorTests(block);
     std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, chooser-name admission revisions, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, explicit CLI forget on empty/nonempty sessions and fresh save/reopen recovery, zero callback allocation\n";
     root.deleteRecursively();
     deleteProjectTestRecoveryDirectories();
