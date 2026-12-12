@@ -4,6 +4,10 @@ CI checks this repository out beside the product sources. The manifest is the
 authority: every listed original file must exist with its recorded SHA-256, and
 the checkout commit must match the recorded pin. Extra files in the reference
 checkout are permitted (upstream history/tests are not product inputs).
+
+Recorded hashes describe the product copy, which keeps CRLF endings on Windows.
+A checkout whose only difference is LF/CRLF text encoding is accepted so the
+same pin verifies on Windows and Linux.
 """
 import argparse
 import hashlib
@@ -21,6 +25,13 @@ def git_head(reference):
     if result.returncode:
         return None
     return result.stdout.strip()
+
+
+def content_hashes(data):
+    """Hashes of raw, LF and CRLF forms so Git checkout conversion is ignored."""
+    lf = data.replace(b'\r\n', b'\n')
+    forms = {data, lf, lf.replace(b'\n', b'\r\n')}
+    return {hashlib.sha256(form).hexdigest() for form in forms}
 
 
 def main():
@@ -47,8 +58,8 @@ def main():
         path = reference / name
         if not path.is_file():
             raise SystemExit(f'missing pinned reference file: {name}')
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
-        if actual != expected:
+        actual = content_hashes(path.read_bytes())
+        if expected not in actual:
             raise SystemExit(f'pinned reference file changed: {name}')
     print(f'PASS: {len(manifest["files"])} original reference files at {head[:12]}')
 

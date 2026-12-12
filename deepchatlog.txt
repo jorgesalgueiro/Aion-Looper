@@ -14885,3 +14885,40 @@ Evidence (all exit 0):
 - config.json JSON parse OK; git apply --check passed before apply.
 
 Pending deterministic validation: coordinator mapped source-whitespace, python-cli-parse, new cli-discovery, incremental native build, core/project 64/128 and Linux isolated contracts; fresh independent LOW code audit before guarded commit/push. GitHub Actions was not run locally and is not claimed. No packaging/push. No protected owner/private files changed; unrelated worktree modifications were left untouched. No listening, device or OS-dialog claims.
+From: independent LOW code audit - 12 December 2026 UTC
+Source checkpoint: HEAD 6686cd21d25ef7276c2fbc95e6da7966d3826a93 + accepted CLI discovery candidate (supervisor owns staging/audit/commit/publish).
+
+ACTIVE ASSIGNMENT: CLI discovery close-out and first CI verification.
+- Supervisor: stage only .github/workflows/core.yml, tests/CliDiscoveryTests.py and tools/aion.py; never stage the 60 protected owner/private paths, deepchat files or unrelated worktree changes. Re-hash the staged inputs, re-run the mapped gate if staging changes inputs, then guarded commit/push.
+- After push: confirm the committed tree still has the new step before the pinned-reference checkout and that the first GitHub Actions core run is green; if it fails, retain the log and repair only the CLI discovery/workflow path. Mark build/agent-automation/queued-owner-tasks/cli-discovery.json complete only after that.
+- Next worker: resume the next owner-priority roadmap slice selected by the supervisor/owner; do not add new CLI discovery scope unless a user-visible race is reproduced. Require the mapped deterministic gate and a fresh independent LOW audit before commit/push.
+Protected paths, raw handoff archiving, sequential ownership, owner pause/stop and UTC cost guards remain in force. No packaging, listening/device or GitHub Actions claim from local evidence.
+From: implementation worker HIGH - 12 December 2026 UTC
+Source checkpoint: HEAD c8639c4 (pushed) + candidate verifier repair (uncommitted).
+
+ACTIVE ASSIGNMENT (supervisor): stage tools/verify_reference.py as the only new
+candidate (c8639c4 already contains .github/workflows/core.yml,
+tests/CliDiscoveryTests.py and tools/aion.py); re-run the mapped reference-pin gate;
+obtain a fresh independent LOW audit; guard-commit/push; then confirm the first
+core run is green. Mark build/agent-automation/queued-owner-tasks/cli-discovery.json
+complete only after that. Do not start the next roadmap slice before completion.
+
+Outcome/root cause (independently verified):
+- GitHub core run 48963384396 on c8639c4 passed "Check CLI discovery and environment
+  handling", then failed only "Verify pinned reference bytes": pinned reference file
+  changed: LICENSE.
+- Manifest hashes describe the product copies' CRLF bytes; the Linux reference
+  checkout has LF. tools/verify_reference.py now accepts raw/LF/CRLF content forms;
+  a changed byte still fails. No workflow, DSP, state, CLI or test change.
+
+Evidence:
+- Retained failed CI log: build/agent-automation/runs/cli-discovery-closeout-20261212/github-core-48963384396-failed.log
+- Windows reference-pin PASS: same directory, reference-pin-windows-20261212T103329555436Z-54b0f898.log
+- LF checkout + tampered-byte reproducer PASS: same directory, reference-pin-lf-and-tamper-20261212T103329951274Z-b4ec4109.log
+- Reproducer: build/agent-automation/check-verify-reference-line-endings.py
+- CLI discovery Linux step already green in run 48963384396; local CLI pass at HEAD c8639c4.
+
+Not run/remaining: post-repair GitHub core run (push belongs to supervisor), full
+Windows/Linux matrices and independent audit. No packaging, listening, device or
+OS-dialog claims. Protected owner/private paths untouched; cli-discovery.json
+remains pending.
