@@ -300,8 +300,37 @@ def legacy_state_scaffold_drift_selftest():
           'LEGACY_DEFAULT_STATE_B64 must contain every APVTS parameter exactly once')
 
 
+def legacy_pool_constants_drift_selftest():
+    """Keep the pre-import pool bound identical to the native LoopBank."""
+    source = CLIENT.read_text(encoding='utf-8')
+    values = {}
+    for name in ('LEGACY_POOL_BLOCK_FRAMES', 'LEGACY_POOL_MAX_BLOCKS'):
+        assignment = re.search(r'^%s\s*=\s*(\d+)\s*$' % name, source, re.M)
+        check(assignment is not None,
+              '%s assignment is missing from tools/aion.py' % name)
+        values[name] = int(assignment.group(1))
+    bank_path = CLIENT.parent.parent / 'source/core/LoopBank.h'
+    try:
+        bank = bank_path.read_text(encoding='utf-8')
+    except OSError as error:
+        fail('cannot read the native loop bank source: %s' % error)
+    layout = re.search(
+        r'trackCount\s*=\s*\d+\s*,\s*blockFrames\s*=\s*(\d+)\s*,'
+        r'\s*maxBlocks\s*=\s*(\d+)', bank)
+    check(layout is not None,
+          'cannot locate the native LoopBank block pool in source/core/LoopBank.h')
+    expected = {'LEGACY_POOL_BLOCK_FRAMES': int(layout.group(1)),
+                'LEGACY_POOL_MAX_BLOCKS': int(layout.group(2))}
+    for name in ('LEGACY_POOL_BLOCK_FRAMES', 'LEGACY_POOL_MAX_BLOCKS'):
+        check(values[name] == expected[name],
+              '%s drift: tools/aion.py has %d but LoopBank has %d; regenerate '
+              'the legacy import pool constants'
+              % (name, values[name], expected[name]))
+
+
 def legacy_import_selftest(directory):
     legacy_state_scaffold_drift_selftest()
+    legacy_pool_constants_drift_selftest()
     document = legacy_import_document()
     path = directory / 'import.alp'
     path.write_text(json.dumps(document), encoding='utf-8')
@@ -892,7 +921,8 @@ def legacy_selftest():
           'unported/unknown/unmapped field, malformed/oversized audio and atomic '
           'refusal without live state or recent/recovery changes; captured native '
           'scaffold still matches every current APVTS parameter and required '
-          'native bank exactly once')
+          'native bank exactly once; legacy pool constants still match the native '
+          'LoopBank block size/capacity')
 
 
 def main():
@@ -922,8 +952,13 @@ def main():
             fail('state filename mismatch')
         if not isinstance(manifest.get('projectName'), str):
             fail('projectName is not a string')
+        # Match src/plugin/Processor.cpp: finite integral number in range; the
+        # native writer serialises 48000.0, so integral floats are valid.
         sample_rate = manifest.get('sampleRate')
-        if not isinstance(sample_rate, (int, float)) or sample_rate <= 0:
+        if (not isinstance(sample_rate, (int, float))
+                or isinstance(sample_rate, bool)
+                or not 8000 <= sample_rate <= 384000
+                or sample_rate != int(sample_rate)):
             fail('invalid sampleRate')
         frame = manifest.get('snapshotFrame')
         if not isinstance(frame, int) or frame < 0:
