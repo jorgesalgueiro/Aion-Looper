@@ -436,6 +436,28 @@ delimiter; a newline is written as the visible `\n`. Inspect `status` for
 `reaperExportState`/`reaperExportStatus` if the CLI reports an unconfirmed
 outcome.
 
+### REAPER complete-performance export
+
+```sh
+python tools/aion.py reaper export-performance --output "C:/Exports"
+python tools/aion.py reaper export-performance --output "C:/Exports/Set.rpp"
+```
+
+This writes one `.rpp` containing every committed, stopped loop as its own
+track/item, plus one relative media `.wav` per included loop. Tracks appear in
+slot order (`loop-01-...`, `loop-02-...`) and keep their loop name, full committed
+length, and Start phase as `SOFFS` with `LOOP 1`; each item is at the project
+origin. The project stores the session BPM and sample rate, and every media path
+is relative to the `.rpp`. Genuinely unused slots are skipped. The export is
+refused atomically when the session has no committed loops, when any used slot
+is playing, recording, finalizing, armed, stuttering, stop-pending or otherwise
+uncommitted, or when the project or any derived media destination already exists.
+The directory form uses `performance.rpp`; an explicit `.rpp` path names the
+project and keeps media beside it. Names use the same UTF-8/quote/backslash/
+newline handling as the single-loop form. Inspect `status` for
+`reaperExportState`/`reaperExportStatus` and `media` for the media path list if
+the CLI reports an unconfirmed outcome.
+
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
 current engine sample rate (8 kHz through 384 kHz). Conversion between 44.1 and

@@ -130,6 +130,58 @@ class ReaperExportCliTests(unittest.TestCase):
                    'generation': 1, 'expiresAt': 1}
         self.assertEqual(json.loads(json.dumps(request, allow_nan=False)), request)
 
+    def test_performance_request_and_saved_terminal(self):
+        output = self.output
+        project = str(output / 'performance.rpp')
+        media = [str(output / 'loop-01-Name.wav'), str(output / 'loop-03-Other.wav')]
+        result, requests = self.run_main(
+            ['reaper', 'export-performance', '--output', str(output)],
+            [
+                {'ok': True, 'generation': 7},
+                {'ok': True, 'queued': True, 'requestId': 5},
+                {'ok': True, 'generation': 7, 'reaperExportRequest': 5,
+                 'reaperExportBusy': False, 'reaperExportState': 'saved',
+                 'reaperExportStatus': 'REAPER performance project saved: performance.rpp',
+                 'reaperExportProjectPath': project,
+                 'reaperExportMediaPaths': media},
+            ])
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['exported'])
+        self.assertFalse(result['queued'])
+        self.assertEqual(result['project'], project)
+        self.assertEqual(result['media'], media)
+        self.assertEqual(requests[0], {'operation': 'snapshot'})
+        self.assertEqual(requests[1]['operation'], 'reaperExportPerformance')
+        self.assertNotIn('track', requests[1])
+        self.assertEqual(requests[1]['output'], str(output))
+        self.assertEqual(requests[1]['generation'], 7)
+        self.assertGreater(requests[1]['expiresAt'], 0)
+        self.assertEqual(requests[2], {'operation': 'snapshot'})
+
+    def test_performance_failed_terminal_is_not_exported(self):
+        result, requests = self.run_main(
+            ['reaper', 'export-performance', '--output', str(self.output)],
+            [
+                {'ok': True, 'generation': 4},
+                {'ok': True, 'queued': True, 'requestId': 2},
+                {'ok': True, 'generation': 4, 'reaperExportRequest': 2,
+                 'reaperExportBusy': False, 'reaperExportState': 'failed',
+                 'reaperExportStatus': 'REAPER export refused: loop 3: loop is playing; stop it before export'},
+            ])
+        self.assertFalse(result['ok'])
+        self.assertFalse(result['exported'])
+        self.assertIn('loop is playing', result['error'])
+        self.assertEqual(requests[1]['operation'], 'reaperExportPerformance')
+
+    def test_performance_relative_output_is_rejected_before_any_request(self):
+        with mock.patch.object(API, 'default_root', return_value=Path('C:/fixture-root')), \
+             mock.patch.object(API, 'instances',
+                               return_value=[(Path('C:/endpoint'), {'instance': 'x'})]), \
+             mock.patch.object(API, 'invoke') as invoke:
+            with self.assertRaises(ValueError):
+                API.main(['reaper', 'export-performance', '--output', 'relative'])
+            invoke.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

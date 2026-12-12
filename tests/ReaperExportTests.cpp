@@ -50,6 +50,33 @@ std::string expectedProjectText(std::string_view tempo, std::string_view rate,
     text += ">\n";
     return text;
 }
+struct ExpectedPerformanceTrack {
+    std::string quotedName, length, offset, quotedMedia;
+};
+std::string expectedPerformanceProjectText(std::string_view tempo, std::string_view rate,
+    const std::vector<ExpectedPerformanceTrack>& tracks) {
+    std::string text;
+    text += "<REAPER_PROJECT 0.1 \"7.0\" 0\n";
+    text += "  TEMPO "; text += tempo; text += " 4 4 0\n";
+    text += "  SAMPLERATE "; text += rate; text += " 0 0\n";
+    for (const auto& track : tracks) {
+        text += "  <TRACK\n";
+        text += "    NAME " + track.quotedName + "\n";
+        text += "    <ITEM\n";
+        text += "      POSITION 0\n";
+        text += "      LENGTH " + track.length + "\n";
+        text += "      LOOP 1\n";
+        text += "      NAME " + track.quotedName + "\n";
+        text += "      SOFFS " + track.offset + "\n";
+        text += "      <SOURCE WAVE\n";
+        text += "        FILE " + track.quotedMedia + "\n";
+        text += "      >\n";
+        text += "    >\n";
+        text += "  >\n";
+    }
+    text += ">\n";
+    return text;
+}
 struct ReaperProcessorFixture {
     juce::File root;
     std::unique_ptr<AionProcessor> processor;
@@ -154,6 +181,10 @@ struct ReaperProcessorFixture {
     }
     juce::var exportTo(unsigned track, const juce::File& output, const char* why) {
         return send(object({{"operation", "reaperExport"}, {"track", static_cast<int>(track)},
+            {"output", output.getFullPathName()}}));
+    }
+    juce::var exportPerformance(const juce::File& output) {
+        return send(object({{"operation", "reaperExportPerformance"},
             {"output", output.getFullPathName()}}));
     }
     juce::var waitExport(const juce::var& reply, const char* why) {
@@ -312,6 +343,294 @@ void reaperExportWriteFailureTests(int block) {
 #endif
         });
 }
+std::vector<std::uint8_t> performanceWavFile(const juce::File& file, int frames,
+                                             int sampleRate, int seed) {
+    std::vector<std::int16_t> samples;
+    samples.reserve(static_cast<std::size_t>(frames) * 2);
+    for (int i = 0; i < frames; ++i) {
+        samples.push_back(static_cast<std::int16_t>((i * seed) % 20000 - 10000));
+        samples.push_back(static_cast<std::int16_t>(-((i * (seed + 7)) % 18000) + 9000));
+    }
+    const auto bytes = reaperWav(2, static_cast<std::uint32_t>(sampleRate), samples);
+    writeFile(file, bytes);
+    return bytes;
+}
+bool noPerformanceFiles(const juce::File& output) {
+    return output.findChildFiles(juce::File::findFiles, false).isEmpty();
+}
+void waitForNoReaperTemporaries(const juce::File& output, const char* why) {
+    bool gone = false;
+    for (unsigned n = 0; n < 2000 && !gone; ++n) {
+        gone = output.findChildFiles(juce::File::findFiles, false, "*_temp*").isEmpty();
+        if (!gone) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    loadCheck(gone, why);
+}
+void reaperPerformanceExportTests(int block) {
+    // Three committed loops in non-adjacent slots: names, order, lengths and
+    // all three Start phases must survive into one project and three media files.
+    ReaperProcessorFixture fixture(44100, block);
+    const auto output = fixture.root.getChildFile("performance-out");
+    loadCheck(output.createDirectory().wasOk(), "performance output directory");
+    const auto input0 = fixture.root.getChildFile("performance-0.wav");
+    const auto input2 = fixture.root.getChildFile("performance-2.wav");
+    const auto input5 = fixture.root.getChildFile("performance-5.wav");
+    const auto bytes0 = performanceWavFile(input0, 4410, 44100, 37);
+    const auto bytes2 = performanceWavFile(input2, 2205, 44100, 53);
+    const auto bytes5 = performanceWavFile(input5, 8820, 44100, 71);
+    fixture.load(0, input0, "performance fixture load 1");
+    fixture.load(2, input2, "performance fixture load 3");
+    fixture.load(5, input5, "performance fixture load 6");
+    const juce::String name0 = juce::String::fromUTF8("Alpha \"One\" \\ X");
+    const juce::String name2 = juce::String::fromUTF8("Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5");
+    const juce::String name5 = "Slot 6";
+    fixture.rename(0, name0, "performance fixture rename 1");
+    fixture.rename(2, name2, "performance fixture rename 3");
+    fixture.rename(5, name5, "performance fixture rename 6");
+    fixture.tempo(90, "performance fixture tempo");
+    fixture.startDelay(0, 0, "performance fixture phase 1");
+    fixture.startDelay(2, 0.25, "performance fixture phase 3");
+    fixture.startDelay(5, 1, "performance fixture phase 6");
+    const auto before = fixture.snapshot();
+    const auto reply = fixture.exportPerformance(output);
+    loadCheck(reply["ok"] && reply["queued"], "performance export queued");
+    const auto state = fixture.waitExport(reply, "performance export completion");
+    if (state["reaperExportState"].toString() != "saved")
+        std::cerr << "performance export state='" << state["reaperExportState"].toString().toRawUTF8()
+                  << "' status='" << state["reaperExportStatus"].toString().toRawUTF8() << "'\n";
+    loadCheck(state["reaperExportState"].toString() == "saved", "performance export saved");
+    const auto project = output.getChildFile("performance.rpp");
+    const auto media0 = output.getChildFile("loop-01-Alpha_One_X.wav");
+    const auto media2 = output.getChildFile("loop-03-Bater_a.wav");
+    const auto media5 = output.getChildFile("loop-06-Slot_6.wav");
+    loadCheck(project.existsAsFile() && media0.existsAsFile() && media2.existsAsFile()
+        && media5.existsAsFile(), "performance project and per-track media exist");
+    std::vector<ExpectedPerformanceTrack> expected{
+        {"'Alpha \"One\" \\ X'", "0.1", "0", "\"loop-01-Alpha_One_X.wav\""},
+        {"\"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5\"", "0.05", "0.012494331",
+            "\"loop-03-Bater_a.wav\""},
+        {"\"Slot 6\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\""}};
+    loadCheck(reaperText(project) == expectedPerformanceProjectText("90", "44100", expected),
+        "performance exact project text, names, order and phases");
+    const auto checkMedia = [&](const juce::File& file, const std::vector<std::uint8_t>& input,
+            const char* why) {
+        aion::WavData decoded;
+        loadCheck(aion::decodeWavPcm16({input.data(), input.size()}, 44100, 44100, decoded)
+            == aion::WavDecodeStatus::ok, why);
+        loadCheck(reaperFileBytes(file) == aion::encodeWav(decoded.left, decoded.right,
+            44100, 2, aion::WavEncoding::pcm16), why);
+    };
+    checkMedia(media0, bytes0, "performance track 1 media is exact PCM16");
+    checkMedia(media2, bytes2, "performance track 3 media is exact PCM16");
+    checkMedia(media5, bytes5, "performance track 6 media is exact PCM16");
+    loadCheck(!output.getChildFile("loop-02-Alpha_One_X.wav").existsAsFile(),
+        "performance skips an empty slot");
+    const auto mediaPaths = state["reaperExportMediaPaths"];
+    loadCheck(static_cast<int>(mediaPaths.size()) == 3, "performance reports three media paths");
+    const auto after = fixture.snapshot();
+    for (const unsigned track : {0u, 2u, 5u}) {
+        loadCheck(after["tracks"][static_cast<int>(track)]["waveformId"]
+            == before["tracks"][static_cast<int>(track)]["waveformId"],
+            "performance export leaves clip identity unchanged");
+        loadCheck(after["tracks"][static_cast<int>(track)]["name"]
+            == before["tracks"][static_cast<int>(track)]["name"],
+            "performance export leaves loop names unchanged");
+    }
+    loadCheck(after["tracks"][1]["state"].toString() == "empty",
+        "performance export leaves unused slots empty");
+
+    // Existing project and media destinations are refused without overwriting.
+    const auto collisionProjectDir = fixture.root.getChildFile("performance-project-collision");
+    loadCheck(collisionProjectDir.createDirectory().wasOk(), "performance project collision directory");
+    const auto protectedProject = collisionProjectDir.getChildFile("protected-set.rpp");
+    protectedProject.replaceWithText("previous performance");
+    const auto protectedBefore = reaperFileBytes(protectedProject);
+    auto refused = fixture.exportPerformance(protectedProject);
+    loadCheck(!refused["ok"], "performance existing .rpp refused");
+    loadCheck(reaperFileBytes(protectedProject) == protectedBefore,
+        "performance collision preserves the existing .rpp");
+    loadCheck(!collisionProjectDir.getChildFile("loop-01-Alpha_One_X.wav").existsAsFile(),
+        "performance project collision leaves media targets untouched");
+    const auto collisionDir = fixture.root.getChildFile("performance-collision");
+    loadCheck(collisionDir.createDirectory().wasOk(), "performance collision directory");
+    const auto collisionMedia = collisionDir.getChildFile("loop-01-Alpha_One_X.wav");
+    collisionMedia.replaceWithText("other media");
+    const auto collisionBefore = reaperFileBytes(collisionMedia);
+    refused = fixture.exportPerformance(collisionDir);
+    loadCheck(!refused["ok"], "performance existing media refused");
+    loadCheck(reaperFileBytes(collisionMedia) == collisionBefore,
+        "performance collision preserves the existing media");
+    loadCheck(!collisionDir.getChildFile("performance.rpp").existsAsFile()
+        && !collisionDir.getChildFile("loop-03-Bater_a.wav").existsAsFile(),
+        "performance media collision leaves no other files");
+
+    // A playing loop aborts the complete export before any file is created.
+    loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+        {"value", 0}}))["ok"], "performance playing fixture sync off");
+    loadCheck(fixture.send(object({{"operation", "loop"}, {"track", 0},
+        {"action", "play"}}))["ok"], "performance playing fixture admission");
+    fixture.waitFor([](const juce::var& s) {
+        return s["tracks"][0]["state"].toString() == "playing";
+    }, "performance playing fixture");
+    const auto playingOut = fixture.root.getChildFile("performance-playing");
+    loadCheck(playingOut.createDirectory().wasOk(), "performance playing directory");
+    refused = fixture.exportPerformance(playingOut);
+    loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase("playing"),
+        "performance export refuses a playing loop");
+    loadCheck(noPerformanceFiles(playingOut), "performance playing refusal leaves no files");
+    loadCheck(fixture.send(object({{"operation", "loop"}, {"track", 0},
+        {"action", "stopImmediate"}}))["ok"], "performance playing fixture stop");
+    fixture.waitFor([](const juce::var& s) {
+        return s["tracks"][0]["state"].toString() == "stopped";
+    }, "performance playing fixture stopped");
+
+    // An empty session has no complete performance to export.
+    {
+        ReaperProcessorFixture empty(44100, block);
+        const auto emptyOut = empty.root.getChildFile("performance-empty");
+        loadCheck(emptyOut.createDirectory().wasOk(), "performance empty directory");
+        const auto emptyReply = empty.exportPerformance(emptyOut);
+        loadCheck(!emptyReply["ok"]
+            && emptyReply["error"].toString().containsIgnoreCase("no committed"),
+            "performance export refuses an empty session");
+        loadCheck(noPerformanceFiles(emptyOut), "performance empty refusal leaves no files");
+    }
+}
+void reaperPerformanceFailureTests(int block) {
+    ReaperProcessorFixture fixture(44100, block);
+    const auto input0 = fixture.root.getChildFile("failure-0.wav");
+    const auto input1 = fixture.root.getChildFile("failure-1.wav");
+    performanceWavFile(input0, 4410, 44100, 41);
+    performanceWavFile(input1, 4410, 44100, 43);
+    fixture.load(0, input0, "performance failure fixture load 1");
+    fixture.load(1, input1, "performance failure fixture load 2");
+    fixture.rename(0, "First", "performance failure fixture rename 1");
+    fixture.rename(1, "Second", "performance failure fixture rename 2");
+    const auto runFailure = [&](const char* label, AionProcessor::ReaperExportInjectedFailure failure,
+            const char* expected, const std::function<void(const juce::File&)>& verify) {
+        const auto output = fixture.root.getChildFile(juce::String("performance-fail-") + label);
+        loadCheck(output.createDirectory().wasOk(), "performance failure output directory");
+        fixture.processor->injectReaperExportFailureForTest(failure);
+        const auto reply = fixture.exportPerformance(output);
+        loadCheck(reply["ok"] && reply["queued"], "performance failure export queued");
+        const auto state = fixture.waitExport(reply, "performance failure completion");
+        loadCheck(state["reaperExportState"].toString() == "failed",
+            (juce::String("performance injected failure refused: ") + label).toRawUTF8());
+        const auto status = state["reaperExportStatus"].toString();
+        loadCheck(status.containsIgnoreCase(expected),
+            (juce::String("performance failure status names ") + label + ": " + status).toRawUTF8());
+        loadCheck(!static_cast<bool>(state["reaperExportBusy"]),
+            "performance injected failure returns the exporter to idle");
+        waitForNoReaperTemporaries(output, "performance failure temporary cleanup");
+        verify(output);
+    };
+    runFailure("media-write", AionProcessor::ReaperExportInjectedFailure::mediaWrite,
+        "could not write the media file", [](const juce::File& output) {
+            loadCheck(noPerformanceFiles(output), "media write failure leaves no final files");
+        });
+    runFailure("media-write-later", AionProcessor::ReaperExportInjectedFailure::mediaWriteLater,
+        "could not write the media file", [](const juce::File& output) {
+            loadCheck(noPerformanceFiles(output),
+                "later media write failure cleans the earlier temporary");
+        });
+    runFailure("project-write", AionProcessor::ReaperExportInjectedFailure::projectWrite,
+        "could not write the project file", [](const juce::File& output) {
+            loadCheck(noPerformanceFiles(output), "project write failure leaves no final files");
+        });
+    runFailure("destination-appears",
+        AionProcessor::ReaperExportInjectedFailure::destinationAppears,
+        "destination appeared during export", [](const juce::File& output) {
+            const auto competing = output.getChildFile("loop-01-First.wav");
+            loadCheck(reaperText(competing) == "competing export destination",
+                "performance competing media is not overwritten");
+            loadCheck(!output.getChildFile("performance.rpp").existsAsFile(),
+                "performance destination race publishes no project");
+            loadCheck(!output.getChildFile("loop-02-Second.wav").existsAsFile(),
+                "performance destination race publishes no later media");
+            loadCheck(competing.deleteFile(), "performance destination race fixture cleanup");
+        });
+    runFailure("project-publish",
+        AionProcessor::ReaperExportInjectedFailure::projectPublish,
+        "could not publish the project file", [](const juce::File& output) {
+            loadCheck(noPerformanceFiles(output),
+                "failed project publish removes every published media file");
+        });
+    runFailure("media-cleanup", AionProcessor::ReaperExportInjectedFailure::mediaCleanup,
+        "could not publish the project file", [](const juce::File& output) {
+            const auto first = output.getChildFile("loop-01-First.wav");
+            loadCheck(!output.getChildFile("performance.rpp").existsAsFile(),
+                "performance cleanup failure publishes no project");
+#if JUCE_WINDOWS
+            loadCheck(first.existsAsFile(), "read-only performance media survives cleanup failure");
+            first.setReadOnly(false);
+            loadCheck(first.deleteFile(), "performance cleanup failure fixture cleanup");
+#else
+            loadCheck(!first.existsAsFile(), "POSIX performance cleanup removes the media");
+#endif
+            loadCheck(!output.getChildFile("loop-02-Second.wav").existsAsFile(),
+                "performance cleanup failure removes later media");
+        });
+}
+void reaperPerformanceStaleTests(int block) {
+    // A change to an already-encoded track must be caught by the final
+    // whole-performance validation, after its media temporary has been written.
+    {
+        ReaperProcessorFixture fixture(44100, block);
+        const auto input0 = fixture.root.getChildFile("stale-performance-0.wav");
+        const auto input1 = fixture.root.getChildFile("stale-performance-1.wav");
+        performanceWavFile(input0, 4410, 44100, 47);
+        performanceWavFile(input1, 4410, 44100, 49);
+        fixture.load(0, input0, "stale performance fixture load 1");
+        fixture.load(1, input1, "stale performance fixture load 2");
+        fixture.rename(0, "Stale One", "stale performance fixture rename 1");
+        fixture.rename(1, "Stale Two", "stale performance fixture rename 2");
+        const auto output = fixture.root.getChildFile("performance-stale-name");
+        loadCheck(output.createDirectory().wasOk(), "stale performance output directory");
+        fixture.processor->pauseReaperExportCompletionForTest(true);
+        const auto reply = fixture.exportPerformance(output);
+        loadCheck(reply["ok"] && reply["queued"], "stale performance export queued");
+        fixture.waitFor([&](const juce::var&) {
+            return fixture.processor->reaperExportCompletionPausedForTest();
+        }, "stale performance export completion paused");
+        fixture.rename(0, "Renamed During Performance", "stale performance rename");
+        fixture.processor->pauseReaperExportCompletionForTest(false);
+        const auto state = fixture.waitExport(reply, "stale performance export completion");
+        loadCheck(state["reaperExportState"].toString() == "failed",
+            "stale performance export refused");
+        loadCheck(state["reaperExportStatus"].toString().containsIgnoreCase("loop name changed"),
+            "stale performance status names the changed loop");
+        waitForNoReaperTemporaries(output, "stale performance temporary cleanup");
+        loadCheck(noPerformanceFiles(output), "stale performance export leaves no final files");
+    }
+    // A loop loaded into a previously empty slot after admission would make the
+    // exported performance incomplete; the final set check must refuse it.
+    {
+        ReaperProcessorFixture fixture(44100, block);
+        const auto input0 = fixture.root.getChildFile("late-performance-0.wav");
+        const auto input1 = fixture.root.getChildFile("late-performance-1.wav");
+        performanceWavFile(input0, 4410, 44100, 51);
+        performanceWavFile(input1, 2205, 44100, 53);
+        fixture.load(0, input0, "late performance fixture load 1");
+        fixture.rename(0, "Late One", "late performance fixture rename 1");
+        const auto output = fixture.root.getChildFile("performance-stale-set");
+        loadCheck(output.createDirectory().wasOk(), "late performance output directory");
+        fixture.processor->pauseReaperExportCompletionForTest(true);
+        const auto reply = fixture.exportPerformance(output);
+        loadCheck(reply["ok"] && reply["queued"], "late performance export queued");
+        fixture.waitFor([&](const juce::var&) {
+            return fixture.processor->reaperExportCompletionPausedForTest();
+        }, "late performance export completion paused");
+        fixture.load(1, input1, "late performance fixture load 2");
+        fixture.processor->pauseReaperExportCompletionForTest(false);
+        const auto state = fixture.waitExport(reply, "late performance export completion");
+        loadCheck(state["reaperExportState"].toString() == "failed",
+            "late performance loop refused");
+        loadCheck(state["reaperExportStatus"].toString().containsIgnoreCase("loops changed"),
+            "late performance status names the changed loop set");
+        waitForNoReaperTemporaries(output, "late performance temporary cleanup");
+        loadCheck(noPerformanceFiles(output), "late performance export leaves no final files");
+    }
+}
 } // namespace
 
 int reaperExportProcessorTests(int block) {
@@ -421,6 +740,90 @@ int reaperExportProcessorTests(int block) {
         loadCheck(!aion::reaper::buildProject(project, text, error),
             "all three quote characters plus whitespace is refused");
         loadCheck(error.find("quote") != std::string::npos, "unrepresentable name error is specific");
+    }
+    // Complete-performance formatter: slot order, exact bytes, relative media,
+    // Unicode/backslash/newline names and per-track length/Start phase.
+    {
+        aion::reaper::PerformanceProject project;
+        project.bpm = 90; project.sampleRate = 44100;
+        project.tracks.push_back({"Alpha \"One\" \\ X", 44100, 0,
+            "loop-01-Alpha_One_X.wav"});
+        project.tracks.push_back({"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5",
+            22050, 551, "loop-03-Bater_a.wav"});
+        project.tracks.push_back({"line\nbreak", 8820, 8820, "loop-06-Slot_6.wav"});
+        std::string text, error;
+        loadCheck(aion::reaper::buildPerformanceProject(project, text, error),
+            "performance RPP formatting");
+        std::vector<ExpectedPerformanceTrack> expected{
+            {"'Alpha \"One\" \\ X'", "1", "0", "\"loop-01-Alpha_One_X.wav\""},
+            {"\"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5\"", "0.5", "0.012494331",
+                "\"loop-03-Bater_a.wav\""},
+            {"\"line\\nbreak\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\""}};
+        loadCheck(text == expectedPerformanceProjectText("90", "44100", expected),
+            "performance RPP exact text and slot order");
+        // The pure formatter validates the whole project before emitting text.
+        std::string refused;
+        aion::reaper::PerformanceProject empty;
+        empty.bpm = 90; empty.sampleRate = 44100;
+        loadCheck(!aion::reaper::buildPerformanceProject(empty, refused, error)
+            && error.find("no committed") != std::string::npos,
+            "performance formatter refuses an empty session");
+        auto duplicate = project;
+        duplicate.tracks[1].mediaFilename = duplicate.tracks[0].mediaFilename;
+        loadCheck(!aion::reaper::buildPerformanceProject(duplicate, refused, error)
+            && error.find("duplicated") != std::string::npos,
+            "performance formatter refuses duplicate media names");
+        auto unsafe = project;
+        unsafe.tracks[0].mediaFilename = "bad/name.wav";
+        loadCheck(!aion::reaper::buildPerformanceProject(unsafe, refused, error),
+            "performance formatter refuses unsafe media names");
+        auto noAudio = project;
+        noAudio.tracks[0].lengthFrames = 0;
+        loadCheck(!aion::reaper::buildPerformanceProject(noAudio, refused, error),
+            "performance formatter refuses an empty loop");
+        auto badOffset = project;
+        badOffset.tracks[0].startOffsetFrames = 44101;
+        loadCheck(!aion::reaper::buildPerformanceProject(badOffset, refused, error),
+            "performance formatter refuses an out-of-range Start phase");
+        auto allQuotes = project;
+        allQuotes.tracks[0].trackName = "A \" ' ` B";
+        loadCheck(!aion::reaper::buildPerformanceProject(allQuotes, refused, error)
+            && error.find("quote") != std::string::npos,
+            "performance formatter refuses an unrepresentable name");
+    }
+    // Complete-performance admission: unused slots are skipped, every other slot
+    // must satisfy the exact committed/stopped contract.
+    {
+        std::string error;
+        bool include = true;
+        loadCheck(aion::reaper::performanceLoopExportable(0, 0, 0, false, false, false,
+            0, include, error) && !include, "unused performance slot is skipped");
+        for (int state = 1; state <= 10; ++state) {
+            include = false;
+            const bool accepted = aion::reaper::performanceLoopExportable(state, 48000, 7,
+                false, false, false, 0.25, include, error);
+            loadCheck(accepted == (state == 3) && include == true,
+                "only stopped committed performance slots are included");
+            if (!accepted) loadCheck(!error.empty(), "refused performance state has a reason");
+        }
+        include = false;
+        loadCheck(!aion::reaper::performanceLoopExportable(0, 48000, 7, false, false, false,
+            0, include, error), "empty-state slot with a clip is refused");
+        include = false;
+        loadCheck(!aion::reaper::performanceLoopExportable(3, 0, 0, false, false, false,
+            0, include, error), "stopped uncommitted performance slot is refused");
+        include = false;
+        loadCheck(!aion::reaper::performanceLoopExportable(3, 48000, 7, true, false, false,
+            0, include, error), "performance stopPending slot is refused");
+        include = false;
+        loadCheck(!aion::reaper::performanceLoopExportable(3, 48000, 7, false, true, false,
+            0, include, error), "performance stuttering slot is refused");
+        include = false;
+        loadCheck(!aion::reaper::performanceLoopExportable(3, 48000, 7, false, false, true,
+            0, include, error), "performance finalization failure is refused");
+        include = false;
+        loadCheck(!aion::reaper::performanceLoopExportable(3, 48000, 7, false, false, false,
+            1.01, include, error), "performance invalid Start phase is refused");
     }
     // Every LoopState is covered without allocating real takes.
     for (int state = 0; state <= 10; ++state) {
@@ -662,14 +1065,20 @@ int reaperExportProcessorTests(int block) {
 
     reaperExportStaleTests(block);
     reaperExportWriteFailureTests(block);
+    reaperPerformanceExportTests(block);
+    reaperPerformanceFailureTests(block);
+    reaperPerformanceStaleTests(block);
 
-    std::cout << "PASS REAPER single-loop export " << block
-              << ": exact project text at 60/240 BPM and 44.1/48 kHz, zero/quarter/"
-              << "full Start phase, exact committed PCM16 media, UTF-8/quote/"
-              << "backslash names, derived relative media names, all 20 track "
-              << "slots, atomic empty/playing/path/collision refusals with no "
+    std::cout << "PASS REAPER export " << block
+              << ": single-loop exact project text at 60/240 BPM and 44.1/48 kHz, "
+              << "zero/quarter/full Start phase, exact committed PCM16 media, "
+              << "UTF-8/quote/backslash names, derived relative media names, all 20 "
+              << "track slots, atomic empty/playing/path/collision refusals with no "
               << "leftovers, completion stale generation/waveform/name/tempo/rate "
               << "refusals, injected write/publish/destination/cleanup paths, "
-              << "and unchanged session identity\n";
+              << "complete-performance multi-track slot order/names/phases, per-track "
+              << "relative media and exact bytes, empty-slot skipping, stale set/name "
+              << "completion refusal with temporary cleanup, and unchanged session "
+              << "identity\n";
     return 0;
 }

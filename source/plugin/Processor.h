@@ -460,7 +460,7 @@ public:
     bool reaperExportCompletionPausedForTest() const noexcept {
         return reaperExportCompletionReached.load(std::memory_order_acquire);
     }
-    enum class ReaperExportInjectedFailure : int {none=0,mediaWrite=1,projectWrite=2,destinationAppears=3,projectPublish=4,mediaCleanup=5};
+    enum class ReaperExportInjectedFailure : int {none=0,mediaWrite=1,projectWrite=2,destinationAppears=3,projectPublish=4,mediaCleanup=5,mediaWriteLater=6};
     void injectReaperExportFailureForTest(ReaperExportInjectedFailure failure) noexcept {
         reaperExportFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
     }
@@ -551,19 +551,42 @@ private:
     juce::ThreadPool exportWriter{1};
     std::shared_ptr<std::atomic<int>> exportWriteResult=std::make_shared<std::atomic<int>>(0);
     bool exportBusy=false,exportEncoding=false,exportAbandoned=false;
-    // Minimal single-loop REAPER project export. Admission and the RPP formatter
-    // are message-owned; the immutable WAV bytes and text are published by the
-    // existing export writer. No audio callback, session state or GUI panel is
-    // involved, and a refused request leaves both destinations untouched.
+    // Minimal REAPER project export. Admission and the RPP formatter are
+    // message-owned; immutable WAV bytes and text are published by the existing
+    // export writer. No audio callback, session state or GUI panel is involved,
+    // and a refused request leaves every destination untouched. The single-loop
+    // and complete-performance forms share admission helpers, completion
+    // validation, destination refusal and the writer receipt.
     struct ReaperExportWriteResult {
         std::atomic<int> status{0}; // 0 pending, 1 saved, 2 failed
         juce::String error;
     };
+    enum class ReaperExportMode : std::uint8_t {singleLoop,performance};
+    struct ReaperPerformanceTrack {
+        unsigned track=0;
+        juce::String name;
+        std::uint64_t waveformId=0,lengthFrames=0,offsetFrames=0;
+        juce::File mediaFile,tempFile;
+    };
     void serviceReaperExport();
+    void serviceReaperPerformanceExport();
+    void scheduleReaperPerformanceProjectWrite();
+    bool validateReaperPerformanceCompletion(juce::String& error);
+    void failReaperExport(const juce::String& why);
+    void clearReaperPerformanceState();
+    static bool reaperDestinationsAvailable(const juce::File& project,
+        const std::vector<juce::File>& media, juce::String& error);
     std::shared_ptr<ReaperExportWriteResult> reaperExportWrite;
     juce::File reaperExportProject,reaperExportMedia;
     juce::String reaperExportState{"idle"},reaperExportStatus,reaperExportProjectPath,reaperExportMediaPath;
     juce::String reaperExportName;
+    ReaperExportMode reaperExportMode=ReaperExportMode::singleLoop;
+    std::vector<ReaperPerformanceTrack> reaperPerformanceTracks;
+    juce::StringArray reaperExportMediaPaths;
+    std::size_t reaperPerformanceNext=0;
+    bool reaperPerformanceAwaitingWrite=false,reaperPerformancePendingExport=false;
+    std::string reaperPerformanceProjectText;
+    int reaperPerformanceFailureInjection=0;
     std::uint64_t reaperExportRequest=0;
     std::uint64_t reaperExportWaveform=0;
     std::uint32_t reaperExportGeneration=0;

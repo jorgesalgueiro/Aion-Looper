@@ -964,11 +964,15 @@ def main(argv=None):
     export.add_argument('--format', choices=('pcm16', 'float32'), default='pcm16',
                         help='WAV sample encoding: PCM16 (default) or 32-bit IEEE float')
     reaper = commands.add_parser('reaper',
-        help='Export one committed stopped loop as a minimal REAPER .rpp plus WAV media')
+        help='Export committed stopped loops as a minimal REAPER .rpp plus relative WAV media')
     reaper_commands = reaper.add_subparsers(dest='reaper_action', required=True)
     reaper_export = reaper_commands.add_parser('export', help='Write one .rpp and one media WAV')
     reaper_export.add_argument('track', type=track)
     reaper_export.add_argument('--output', required=True,
+        help='Absolute existing directory, or an explicit absolute .rpp path')
+    reaper_export_performance = reaper_commands.add_parser('export-performance',
+        help='Write one .rpp with every committed stopped loop and its own media WAV')
+    reaper_export_performance.add_argument('--output', required=True,
         help='Absolute existing directory, or an explicit absolute .rpp path')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
@@ -1215,13 +1219,18 @@ def main(argv=None):
     elif args.command == 'reaper':
         path = Path(args.output).expanduser()
         if not path.is_absolute():
-            raise ValueError('reaper export --output must be absolute')
+            raise ValueError('reaper --output must be absolute')
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):
             return status
-        request = {'operation': 'reaperExport', 'track': args.track,
-                   'output': str(path), 'generation': status['generation'],
-                   'expiresAt': int(time.time() * 1000) + 4000}
+        if args.reaper_action == 'export':
+            request = {'operation': 'reaperExport', 'track': args.track,
+                       'output': str(path), 'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
+        else:
+            request = {'operation': 'reaperExportPerformance',
+                       'output': str(path), 'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
     elif args.command == 'rename':
         request = {'operation': 'renameLoop', 'track': args.track, 'name': args.name}
     elif args.command == 'afx':
@@ -1355,9 +1364,12 @@ def main(argv=None):
                             error=observed.get('projectSaveStatus') or ('Project save ended as ' + (state or 'unknown')))
             time.sleep(.01)
         return dict(reply, ok=False, error='Project save outcome is unconfirmed; inspect status before retrying')
-    if args.command == 'reaper' and args.reaper_action == 'export' and reply.get('ok') and reply.get('queued'):
+    if args.command == 'reaper' and reply.get('ok') and reply.get('queued'):
         wanted = reply.get('requestId')
-        deadline = time.monotonic() + 30
+        performance = args.reaper_action == 'export-performance'
+        # A complete performance encodes and publishes every loop sequentially;
+        # budget for a full twenty-loop session instead of the single-loop window.
+        deadline = time.monotonic() + (300 if performance else 30)
         while time.monotonic() < deadline:
             observed = invoke(endpoint, {'operation': 'snapshot'})
             if not observed.get('ok'):
@@ -1371,10 +1383,12 @@ def main(argv=None):
             if observed.get('reaperExportRequest') == wanted and not observed.get('reaperExportBusy'):
                 state = str(observed.get('reaperExportState', ''))
                 if state == 'saved':
+                    media = (observed.get('reaperExportMediaPaths') or []) if performance \
+                        else observed.get('reaperExportMediaPath', '')
                     return dict(reply, queued=False, exported=True, state=state,
                                 status=observed.get('reaperExportStatus', ''),
                                 project=observed.get('reaperExportProjectPath', ''),
-                                media=observed.get('reaperExportMediaPath', ''))
+                                media=media)
                 return dict(reply, ok=False, queued=False, exported=False, state=state,
                             error=observed.get('reaperExportStatus')
                             or ('REAPER export ended as ' + (state or 'unknown')))

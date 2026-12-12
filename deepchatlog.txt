@@ -15696,4 +15696,94 @@ build\windows\Release\aion_dusk_processor_tests.exe --reaper-export 64
 build\windows\Release\aion_dusk_processor_tests.exe --reaper-export 128
 $env:AION_REAPER_EXPORT_KEEP='<dir>'; build\windows\Release\aion_dusk_processor_tests.exe --reaper-export 64; python build/reaper-export-render/20261212T203836Z/run_evidence.py
 
-Remaining deterministic validation (coordinator): validate/audit-validate; incremental build, syntax/CLI/project-save 64/128, actual Linux isolated build+project contracts, and independent code audit. Not run here: full project-save matrix, Linux compile, physical listening. The REAPER render is host evidence, not a mapped deterministic gate. No packaging/release.
+Remaining deterministic validation (coordinator): validate/audit-validate; incremental build, syntax/CLI/project-save 64/128, actual Linux isolated build+project contracts, and independent code audit. Not run here: full project-save matrix, Linux compile, physical listening. The REAPER render is host evidence, not a mapped deterministic gate. No packaging/release.ACCEPTED HANDOFF - 12 December 2026 UTC
+From: independent audit 9f8ca42f545846828f98e724b36f08f4
+Source checkpoint: HEAD 57a9f7144a11430ccbe9b3d73629032176c12e55 + accepted candidate; validation-9c01d9b97d7f448b9dc8f14f474f2a2f.json passed/drift-free.
+Status: accepted. Coordinator may commit/push only the nine task files. Never stage the 60 protected owner/private paths, deepchat files or build outputs. The five REAPER 7.82 renders are host evidence, not a CTest gate; physical listening and driver checks remain separate.
+
+ACTIVE ASSIGNMENT
+Next focused slice: complete-performance REAPER export. Add one .rpp containing every committed stopped loop as a track/item with per-track relative media, preserving loop name, session BPM/sample rate, loop length and Start phase, while refusing empty/playing/uncommitted loops and existing destinations. Reuse the accepted formatter where correct; keep the shared CLI/native admission and completion-validation path and zero audio-callback work. Add deterministic 64/128 tests for multi-track names/order/phases, exact project/media bytes, and failure cleanup. No protected-file edits, no user REAPER profile changes, no packaging. Run focused tests, stop at candidate, then coordinator validate/audit.CANDIDATE HANDOFF - 12 December 2026 UTC
+From: implementation session (DeepSeek HIGH)
+Source checkpoint: HEAD 743c4448d5e5f01790689a422ee81f55ff6e5ea1 + uncommitted working-tree candidate
+Status: implementation candidate only. No commit/push. Coordinator owns incremental build, mapped Windows/Linux 64/128 gates, independent audit/acceptance and next dispatch.
+
+ACTIVE ASSIGNMENT
+None for implementation until the coordinator validates/audits this candidate. The next slice must be newly dispatched after that review.
+
+Outcome
+Complete-performance REAPER export is implemented. New CLI: `python tools/aion.py reaper export-performance --output DIR|FILE.rpp`. It writes one `performance.rpp` (or the explicit .rpp name) plus one relative PCM16 media WAV per committed stopped loop, in slot order. The project keeps session BPM/sample rate and each loop's name, full length and Start phase (`POSITION 0`, `LOOP 1`, `SOFFS`). Empty slots are skipped; an empty session is refused. Any used slot that is playing, recording, finalizing, armed, stuttering, stop-pending or otherwise uncommitted aborts the export atomically. Existing project/media destinations are refused. Completion revalidates every captured waveform/length/phase/name plus session BPM/rate and that no new loops appeared. Media is encoded one loop at a time to bounded temporary files, then published media-first/project-last; all failure paths delete temporaries and published media. Single-loop behavior is unchanged.
+
+Changed files (task only)
+source/core/ReaperProject.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tools/aion.py, docs/CLI.md, tests/ReaperExportTests.cpp, tests/ReaperExportCliTests.py.
+
+Local evidence (all passed)
+- build: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-perf-build-04-20261212T214240075732Z-31a8c267.log
+- 64: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-perf-64-03-20261212T214440790155Z-a6c00b84.log
+- 128: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-perf-128-02-20261212T214444816224Z-8675a92b.log
+- CLI contract: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-cli-perf-02-20261212T214527587274Z-8f0e48f4.log
+- CLI discovery: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-cli-discovery-01-20261212T214144826979Z-38a6d0ec.log
+- project-save CLI: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-project-save-cli-01-20261212T214459526212Z-aaf3fb30.log
+- Python parse: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-python-parse-01-20261212T214147068006Z-6780682c.log
+- diff check: D:\Jorge\Documents\Codex\Aion-Looperuildgent-automation\logseaper-diff-check-01-20261212T214150135670Z-7f59a568.log
+
+Coverage added
+Exact multi-track project text/media bytes, slot order, Unicode/quote/backslash/newline names, zero/quarter/full phases, empty-slot skipping, empty/playing/uncommitted/existing-destination refusals, all injected write/publish/destination/cleanup failures, stale name/set completion refusal with temporary cleanup, at 64 and 128. Single-loop stale and write-failure suites remain green.
+
+Remaining for deterministic validation
+Coordinator: incremental reaper-export and project-persistence profiles, CLI syntax/discovery, applicable Windows/Linux 64/128, then independent audit. Physical REAPER host open/render and listening are NOT claimed; no user REAPER profile was touched. No protected-file, package or push work.CANDIDATE HANDOFF - 12 December 2026 UTC
+From: implementation session (DeepSeek HIGH)
+Source checkpoint: HEAD 743c4448d5e5f01790689a422ee81f55ff6e5ea1 + uncommitted working-tree candidate
+Status: implementation candidate only. No commit/push. Coordinator owns incremental build, mapped Windows/Linux 64/128 gates, independent audit/acceptance and next dispatch.
+
+ACTIVE ASSIGNMENT
+None for implementation until the coordinator validates/audits this candidate. The next slice must be newly dispatched after that review.
+
+Outcome
+Complete-performance REAPER export is implemented. New CLI: `python tools/aion.py reaper export-performance --output DIR|FILE.rpp`. It writes one `performance.rpp` (or the explicit .rpp name) plus one relative PCM16 media WAV per committed stopped loop, in slot order. The project keeps session BPM/sample rate and each loop's name, full length and Start phase (`POSITION 0`, `LOOP 1`, `SOFFS`). Empty slots are skipped; an empty session is refused. Any used slot that is playing, recording, finalizing, armed, stuttering, stop-pending or otherwise uncommitted aborts the export atomically. Existing project/media destinations are refused. Completion revalidates every captured waveform/length/phase/name plus session BPM/rate and that no new loops appeared. Media is encoded one loop at a time to bounded temporary files, then published media-first/project-last; all failure paths delete temporaries and published media. Single-loop behavior is unchanged.
+
+Changed files (task only)
+source/core/ReaperProject.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tools/aion.py, docs/CLI.md, tests/ReaperExportTests.cpp, tests/ReaperExportCliTests.py.
+
+Local evidence (all passed)
+- build: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-perf-build-04-20261212T214240075732Z-31a8c267.log
+- 64: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-perf-64-03-20261212T214440790155Z-a6c00b84.log
+- 128: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-perf-128-02-20261212T214444816224Z-8675a92b.log
+- CLI contract: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-cli-perf-02-20261212T214527587274Z-8f0e48f4.log
+- CLI discovery: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-cli-discovery-01-20261212T214144826979Z-38a6d0ec.log
+- project-save CLI: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-project-save-cli-01-20261212T214459526212Z-aaf3fb30.log
+- Python parse: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-python-parse-01-20261212T214147068006Z-6780682c.log
+- diff check: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-diff-check-01-20261212T214150135670Z-7f59a568.log
+
+Coverage added
+Exact multi-track project text/media bytes, slot order, Unicode/quote/backslash/newline names, zero/quarter/full phases, empty-slot skipping, empty/playing/uncommitted/existing-destination refusals, all injected write/publish/destination/cleanup failures, stale name/set completion refusal with temporary cleanup, at 64 and 128. Single-loop stale and write-failure suites remain green.
+
+Remaining for deterministic validation
+Coordinator: incremental reaper-export and project-persistence profiles, CLI syntax/discovery, applicable Windows/Linux 64/128, then independent audit. Physical REAPER host open/render and listening are NOT claimed; no user REAPER profile was touched. No protected-file, package or push work.CANDIDATE HANDOFF - 12 December 2026 UTC
+From: implementation session (DeepSeek HIGH)
+Source checkpoint: HEAD 743c4448d5e5f01790689a422ee81f55ff6e5ea1 + uncommitted working-tree candidate
+Status: implementation candidate only. No commit/push. Coordinator owns incremental build, mapped Windows/Linux 64/128 gates, independent audit/acceptance and next dispatch.
+
+ACTIVE ASSIGNMENT
+None for implementation until the coordinator validates/audits this candidate. The next slice must be newly dispatched after that review.
+
+Outcome
+Complete-performance REAPER export is implemented. New CLI: `python tools/aion.py reaper export-performance --output DIR|FILE.rpp`. It writes one `performance.rpp` (or the explicit .rpp name) plus one relative PCM16 media WAV per committed stopped loop, in slot order. The project keeps session BPM/sample rate and each loop's name, full length and Start phase (`POSITION 0`, `LOOP 1`, `SOFFS`). Empty slots are skipped; an empty session is refused. Any used slot that is playing, recording, finalizing, armed, stuttering, stop-pending or otherwise uncommitted aborts the export atomically. Existing project/media destinations are refused. Completion revalidates every captured waveform/length/phase/name plus session BPM/rate and that no new loops appeared. Media is encoded one loop at a time to bounded temporary files, then published media-first/project-last; all failure paths delete temporaries and published media. Single-loop behavior is unchanged.
+
+Changed files (task only)
+source/core/ReaperProject.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tools/aion.py, docs/CLI.md, tests/ReaperExportTests.cpp, tests/ReaperExportCliTests.py.
+
+Local evidence (all passed)
+- build: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-perf-build-04-20261212T214240075732Z-31a8c267.log
+- 64: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-perf-64-03-20261212T214440790155Z-a6c00b84.log
+- 128: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-perf-128-02-20261212T214444816224Z-8675a92b.log
+- CLI contract: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-cli-perf-02-20261212T214527587274Z-8f0e48f4.log
+- CLI discovery: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-cli-discovery-01-20261212T214144826979Z-38a6d0ec.log
+- project-save CLI: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-project-save-cli-01-20261212T214459526212Z-aaf3fb30.log
+- Python parse: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-python-parse-02-20261212T214610947487Z-24dd414e.log
+- diff check: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\reaper-diff-check-02-20261212T214606295809Z-8c90dc5c.log
+
+Coverage added
+Exact multi-track project text/media bytes, slot order, Unicode/quote/backslash/newline names, zero/quarter/full phases, empty-slot skipping, empty/playing/uncommitted/existing-destination refusals, all injected write/publish/destination/cleanup failures, stale name/set completion refusal with temporary cleanup, at 64 and 128. Single-loop stale and write-failure suites remain green.
+
+Remaining for deterministic validation
+Coordinator: incremental reaper-export and project-persistence profiles, CLI syntax/discovery, applicable Windows/Linux 64/128, then independent audit. Physical REAPER host open/render and listening are NOT claimed; no user REAPER profile was touched. No protected-file, package or push work.

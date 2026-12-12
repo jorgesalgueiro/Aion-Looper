@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 namespace aion::reaper {
 struct SingleLoopProject {
     std::string trackName;
@@ -25,6 +26,20 @@ struct SingleLoopProject {
     std::uint64_t lengthFrames = 0;
     std::uint64_t startOffsetFrames = 0;
     std::string mediaFilename;
+};
+// One committed stopped loop in a complete-performance project. Each track gets
+// its own item at the project origin; the Start phase stays a source offset, so
+// every loop keeps its full committed cycle and phase without a shared timeline.
+struct PerformanceTrack {
+    std::string trackName;
+    std::uint64_t lengthFrames = 0;
+    std::uint64_t startOffsetFrames = 0;
+    std::string mediaFilename;
+};
+struct PerformanceProject {
+    double bpm = 120.0;
+    double sampleRate = 48000.0;
+    std::vector<PerformanceTrack> tracks; // Slot order; never re-sorted here.
 };
 inline bool finitePositive(double value) noexcept {
     return std::isfinite(value) && value > 0.0;
@@ -160,6 +175,76 @@ inline bool buildProject(const SingleLoopProject& project, std::string& text, st
     text += ">\n";
     return true;
 }
+// Complete-performance formatter. It emits one TRACK/ITEM per supplied loop in
+// vector order (the processor supplies slot order) with media paths relative to
+// the .rpp file. Every track is validated before the first byte is emitted, so a
+// refused project never leaves a partially formatted string.
+inline bool buildPerformanceProject(const PerformanceProject& project, std::string& text,
+                                    std::string& error) {
+    if (!finitePositive(project.bpm)) { error = "session tempo is unavailable"; return false; }
+    if (!finitePositive(project.sampleRate)) { error = "session sample rate is unavailable"; return false; }
+    if (project.tracks.empty()) { error = "session has no committed stopped loops"; return false; }
+    struct Formatted {
+        std::string name, file, length, offset;
+    };
+    std::vector<Formatted> formatted;
+    formatted.reserve(project.tracks.size());
+    std::vector<std::string> rawFiles;
+    rawFiles.reserve(project.tracks.size());
+    for (std::size_t index = 0; index < project.tracks.size(); ++index) {
+        const auto& track = project.tracks[index];
+        if (!track.lengthFrames) {
+            error = "loop " + std::to_string(index + 1) + " has no committed audio";
+            return false;
+        }
+        if (track.startOffsetFrames > track.lengthFrames) {
+            error = "loop " + std::to_string(index + 1) + " start offset exceeds its committed length";
+            return false;
+        }
+        if (!safeMediaFilename(track.mediaFilename)) {
+            error = "loop " + std::to_string(index + 1) + " media filename is not a safe relative file name";
+            return false;
+        }
+        for (const auto& earlier : rawFiles) {
+            if (earlier == track.mediaFilename) {
+                error = "loop " + std::to_string(index + 1) + " media filename is duplicated";
+                return false;
+            }
+        }
+        Formatted entry;
+        if (!quoteToken(track.trackName, entry.name, error)) return false;
+        if (!quoteToken(track.mediaFilename, entry.file, error)) return false;
+        entry.length = secondsText(track.lengthFrames, project.sampleRate);
+        entry.offset = secondsText(track.startOffsetFrames, project.sampleRate);
+        if (entry.length.empty() || entry.offset.empty()) {
+            error = "loop " + std::to_string(index + 1) + " timing is invalid";
+            return false;
+        }
+        rawFiles.push_back(track.mediaFilename);
+        formatted.push_back(std::move(entry));
+    }
+    text.clear();
+    text += "<REAPER_PROJECT 0.1 \"7.0\" 0\n";
+    text += "  TEMPO " + decimalText(project.bpm, 6) + " 4 4 0\n";
+    text += "  SAMPLERATE " + decimalText(project.sampleRate, 3) + " 0 0\n";
+    for (const auto& track : formatted) {
+        text += "  <TRACK\n";
+        text += "    NAME " + track.name + "\n";
+        text += "    <ITEM\n";
+        text += "      POSITION 0\n";
+        text += "      LENGTH " + track.length + "\n";
+        text += "      LOOP 1\n";
+        text += "      NAME " + track.name + "\n";
+        text += "      SOFFS " + track.offset + "\n";
+        text += "      <SOURCE WAVE\n";
+        text += "        FILE " + track.file + "\n";
+        text += "      >\n";
+        text += "    >\n";
+        text += "  >\n";
+    }
+    text += ">\n";
+    return true;
+}
 // Admission mirror of the processor check. Kept pure so every LoopState can be
 // exercised deterministically without allocating a recording/finalizing take.
 inline bool loopExportable(int state, std::uint64_t length, std::uint64_t waveformId,
@@ -180,5 +265,24 @@ inline bool loopExportable(int state, std::uint64_t length, std::uint64_t wavefo
     }
     error.clear();
     return true;
+}
+// Complete-performance admission. A genuinely unused slot (empty state with no
+// retained clip/metadata and no transient work) is skipped, because every default
+// session has far more slots than recorded loops. Any other state must satisfy the
+// single-loop contract; a stopped-but-uncommitted slot is therefore refused, not
+// silently omitted, and an armed/recording/finalizing/playing slot aborts the
+// whole performance export before a destination is touched.
+inline bool performanceLoopExportable(int state, std::uint64_t length, std::uint64_t waveformId,
+                                      bool stopPending, bool stuttering, bool finalizationFailed,
+                                      double startDelay, bool& include, std::string& error) {
+    include = false;
+    if (state == 0 && !length && !waveformId && !stopPending && !stuttering
+        && !finalizationFailed) {
+        error.clear();
+        return true;
+    }
+    include = true;
+    return loopExportable(state, length, waveformId, stopPending, stuttering,
+        finalizationFailed, startDelay, error);
 }
 } // namespace aion::reaper

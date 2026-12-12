@@ -82,6 +82,25 @@ juce::String loadLoopLabel(const juce::String& fileName){
         ||!juce::CharPointer_UTF8::isValidString(label.toRawUTF8(),label.getNumBytesAsUTF8()))return {};
     return label;
 }
+// Message-worker only. Shared by every REAPER media/project write so the exact
+// open/write/flush/status contract is identical for one file or a full project.
+bool writeReaperFile(const juce::File& file,const void* data,std::size_t size,juce::String& error){
+    juce::FileOutputStream stream(file);
+    if(!stream.openedOk()){
+        error="open failed: "+stream.getStatus().getErrorMessage();
+        return false;
+    }
+    if(size&&!stream.write(data,static_cast<int>(size))){
+        error="write failed";
+        return false;
+    }
+    stream.flush();
+    if(stream.getStatus().failed()){
+        error=stream.getStatus().getErrorMessage();
+        return false;
+    }
+    return true;
+}
 }
 namespace {
 // Bounded native project archive helpers. All work here is off the audio
@@ -1014,6 +1033,7 @@ void AionProcessor::serviceLoadNaming(){
 }
 void AionProcessor::serviceReaperExport(){
     if(!reaperExportBusy)return;
+    if(reaperExportMode==ReaperExportMode::performance){serviceReaperPerformanceExport();return;}
     if(reaperExportState=="writing"){
         const auto written=reaperExportWrite?reaperExportWrite->status.load(std::memory_order_acquire):2;
         if(written==0)return;
@@ -1157,6 +1177,325 @@ void AionProcessor::serviceReaperExport(){
     reaperExportWrite=write;
     reaperExportState="writing";
     reaperExportStatus="Writing REAPER project";
+}
+void AionProcessor::clearReaperPerformanceState(){
+    for(auto& track:reaperPerformanceTracks)
+        if(track.tempFile!=juce::File{})track.tempFile.deleteFile();
+    reaperPerformanceTracks.clear();
+    reaperPerformanceNext=0;
+    reaperPerformanceAwaitingWrite=false;
+    reaperPerformancePendingExport=false;
+    reaperPerformanceProjectText.clear();
+    reaperPerformanceFailureInjection=0;
+}
+void AionProcessor::failReaperExport(const juce::String& why){
+    reaperExportState="failed";
+    reaperExportStatus=why;
+    reaperExportBusy=false;
+    reaperExportWrite.reset();
+    reaperExportOutputPending=false;
+    clearReaperPerformanceState();
+}
+bool AionProcessor::reaperDestinationsAvailable(const juce::File& project,
+    const std::vector<juce::File>& media, juce::String& error){
+    if(project==juce::File{}||project.getFileName().isEmpty()){
+        error="REAPER export could not derive a project file name";return false;
+    }
+    if(project.exists()||project.isDirectory()){
+        error="REAPER export refused: destination already exists";return false;
+    }
+    if(media.empty()){
+        error="REAPER export refused: session has no committed stopped loops";return false;
+    }
+    std::vector<juce::File> seen;
+    for(const auto& file:media){
+        if(file==juce::File{}||file.getFileName().isEmpty()){
+            error="REAPER export could not derive a media file name";return false;
+        }
+        if(file==project){
+            error="REAPER export could not derive distinct project and media paths";return false;
+        }
+        for(const auto& earlier:seen)
+            if(earlier==file){
+                error="REAPER export could not derive distinct media file names";return false;
+            }
+        if(file.exists()||file.isDirectory()){
+            error="REAPER export refused: destination already exists";return false;
+        }
+        seen.push_back(file);
+    }
+    error.clear();
+    return true;
+}
+bool AionProcessor::validateReaperPerformanceCompletion(juce::String& error){
+    aion::EngineView view{};
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned n=0;n<8&&engine.popView(view);++n)latest=view;
+        if(engine.generation()!=reaperExportGeneration||latest.generation!=reaperExportGeneration){
+            error="audio configuration changed";return false;
+        }
+        if(!std::isfinite(latest.sampleRate)||latest.sampleRate!=reaperExportRate){
+            error="session sample rate changed; retry";return false;
+        }
+        if(!std::isfinite(latest.sync.settings.bpm)
+            ||std::abs(latest.sync.settings.bpm-reaperExportBpm)>1e-9){
+            error="session tempo changed; retry";return false;
+        }
+        std::array<bool,aion::LoopBank::trackCount> captured{};
+        for(const auto& track:reaperPerformanceTracks){
+            captured[track.track]=true;
+            const auto& loop=latest.tracks[track.track];
+            std::string refusal;
+            bool include=false;
+            if(!aion::reaper::performanceLoopExportable(static_cast<int>(loop.state),
+                    loop.length,loop.waveformId,loop.stopPending,loop.stuttering,
+                    loop.finalizationFailed,loop.startDelay,include,refusal)||!include){
+                error=juce::String("loop ")+juce::String(static_cast<int>(track.track)+1)
+                    +": "+(refusal.empty()?"loop is no longer available":refusal);
+                return false;
+            }
+            if(loop.waveformId!=track.waveformId){
+                error="loop changed during export; retry";return false;
+            }
+            if(loop.length!=track.lengthFrames){
+                error="loop length changed during export; retry";return false;
+            }
+            const auto offset=std::min<std::uint64_t>(static_cast<std::uint64_t>(std::llround(
+                std::clamp(loop.startDelay,0.0,1.0)*static_cast<double>(loop.length))),loop.length);
+            if(offset!=track.offsetFrames){
+                error="loop start offset changed during export; retry";return false;
+            }
+            if(trackNames[track.track]!=track.name){
+                error="loop name changed; retry";return false;
+            }
+        }
+        for(unsigned track=0;track<aion::LoopBank::trackCount;++track){
+            if(captured[track])continue;
+            const auto& loop=latest.tracks[track];
+            if(loop.state!=aion::LoopState::empty||loop.length||loop.waveformId){
+                error="session loops changed during export; retry";return false;
+            }
+        }
+    }
+    error.clear();
+    return true;
+}
+void AionProcessor::scheduleReaperPerformanceProjectWrite(){
+    struct PendingMedia {juce::File media,temp;};
+    std::vector<PendingMedia> tracks;
+    tracks.reserve(reaperPerformanceTracks.size());
+    for(const auto& track:reaperPerformanceTracks)
+        tracks.push_back({track.mediaFile,track.tempFile});
+    auto write=std::make_shared<ReaperExportWriteResult>();
+    const auto projectFile=reaperExportProject;
+    const auto injected=static_cast<ReaperExportInjectedFailure>(reaperPerformanceFailureInjection);
+    std::string text=reaperPerformanceProjectText;
+    try {
+        exportWriter.addJob([write,projectFile,tracks=std::move(tracks),injected,
+                text=std::move(text)]() mutable {
+            const auto fail=[&](const juce::String& why){
+                write->error=why;write->status.store(2,std::memory_order_release);
+            };
+            std::vector<juce::File> published;
+            juce::File projectTemp;
+            const auto cleanupTemps=[&](){
+                for(auto& track:tracks)track.temp.deleteFile();
+                if(projectTemp!=juce::File{})projectTemp.deleteFile();
+            };
+            const auto cleanupPublished=[&](){
+                bool all=true;
+                for(auto& file:published)
+                    if(file.existsAsFile())all=file.deleteFile()&&all;
+                published.clear();
+                return all;
+            };
+            try {
+                if(projectFile.exists()||projectFile.isDirectory()){
+                    cleanupTemps();
+                    return fail("REAPER export refused: destination appeared during export");
+                }
+                for(const auto& track:tracks)
+                    if(track.media.exists()||track.media.isDirectory()){
+                        cleanupTemps();
+                        return fail("REAPER export refused: destination appeared during export");
+                    }
+                projectTemp=projectFile.getParentDirectory().getChildFile(
+                    projectFile.getFileName()+"_temp_"+juce::Uuid().toString());
+                juce::String writeError;
+                if(injected==ReaperExportInjectedFailure::projectWrite){
+                    cleanupTemps();
+                    return fail("REAPER export failed: could not write the project file: injected write failure");
+                }
+                if(!writeReaperFile(projectTemp,text.data(),text.size(),writeError)){
+                    cleanupTemps();
+                    return fail("REAPER export failed: could not write the project file: "+writeError);
+                }
+                if(injected==ReaperExportInjectedFailure::destinationAppears&&!tracks.empty())
+                    tracks.front().media.replaceWithText("competing export destination");
+                for(auto& track:tracks){
+                    if(track.media.exists()||track.media.isDirectory()){
+                        cleanupTemps();
+                        const bool cleaned=cleanupPublished();
+                        return fail(cleaned?"REAPER export refused: destination appeared during export"
+                            :"REAPER export refused: destination appeared and its media could not be removed");
+                    }
+                    if(!track.temp.moveFileTo(track.media)){
+                        cleanupTemps();
+                        const bool cleaned=cleanupPublished();
+                        return fail(cleaned?"REAPER export failed: could not publish a media file"
+                            :"REAPER export failed: could not publish a media file or remove the published media");
+                    }
+                    published.push_back(track.media);
+                }
+                bool publishedProject=false;
+                if(injected==ReaperExportInjectedFailure::projectPublish
+                    ||injected==ReaperExportInjectedFailure::mediaCleanup){
+                    // Simulate a failed project rename after every media file has
+                    // been published. The cleanup case makes the first published
+                    // media undeletable where the read-only attribute blocks it.
+                    if(injected==ReaperExportInjectedFailure::mediaCleanup&&!published.empty())
+                        published.front().setReadOnly(true);
+                }else{
+                    if(projectFile.exists()||projectFile.isDirectory()){
+                        cleanupTemps();
+                        const bool cleaned=cleanupPublished();
+                        return fail(cleaned?"REAPER export refused: destination appeared during export"
+                            :"REAPER export refused: destination appeared and its media could not be removed");
+                    }
+                    publishedProject=projectTemp.moveFileTo(projectFile);
+                }
+                if(!publishedProject){
+                    cleanupTemps();
+                    const bool cleaned=cleanupPublished();
+                    return fail(cleaned?"REAPER export failed: could not publish the project file"
+                        :"REAPER export failed: could not publish the project file or remove the media files");
+                }
+                write->status.store(1,std::memory_order_release);
+            }catch(...){
+                cleanupTemps();
+                const bool cleaned=cleanupPublished();
+                fail(cleaned?"REAPER export failed: unexpected file error"
+                    :"REAPER export failed: unexpected file error or could not remove the media files");
+            }
+        });
+    }catch(...){
+        failReaperExport("REAPER export failed: could not start the writer");
+        return;
+    }
+    reaperExportWrite=write;
+    reaperExportState="writing";
+    reaperExportStatus="Writing REAPER project or media";
+}
+void AionProcessor::serviceReaperPerformanceExport(){
+    if(reaperExportState=="writing"){
+        const auto written=reaperExportWrite?reaperExportWrite->status.load(std::memory_order_acquire):2;
+        if(written==0)return;
+        const auto error=reaperExportWrite&&reaperExportWrite->error.isNotEmpty()
+            ?reaperExportWrite->error:juce::String("REAPER export failed");
+        reaperExportWrite.reset();
+        clearReaperPerformanceState();
+        reaperExportBusy=false;
+        if(written==1){
+            reaperExportState="saved";
+            reaperExportStatus="REAPER performance project saved: "+reaperExportProject.getFileName();
+        }else{
+            reaperExportState="failed";
+            reaperExportStatus=error;
+        }
+        return;
+    }
+    if(reaperExportState!="preparing")return;
+    if(reaperPerformanceAwaitingWrite){
+        const auto written=reaperExportWrite?reaperExportWrite->status.load(std::memory_order_acquire):2;
+        if(written==0)return;
+        const auto error=reaperExportWrite&&reaperExportWrite->error.isNotEmpty()
+            ?reaperExportWrite->error:juce::String("REAPER export failed: could not write a media file");
+        reaperExportWrite.reset();
+        reaperPerformanceAwaitingWrite=false;
+        if(written!=1){failReaperExport(error);return;}
+    }
+    if(reaperPerformanceNext>=reaperPerformanceTracks.size()){
+        juce::String error;
+        if(!validateReaperPerformanceCompletion(error)){
+            failReaperExport("REAPER export cancelled: "+error);
+            return;
+        }
+        scheduleReaperPerformanceProjectWrite();
+        return;
+    }
+    if(!reaperPerformancePendingExport){
+        const auto& track=reaperPerformanceTracks[reaperPerformanceNext];
+        if(!engine.enqueueExport({track.track,reaperExportGeneration,track.waveformId,
+                false,aion::WavEncoding::pcm16})){
+            failReaperExport("REAPER export unavailable: audio is not ready");
+            return;
+        }
+        reaperPerformancePendingExport=true;
+    }
+    if(reaperExportPauseForTest.load(std::memory_order_acquire)){
+        if(!reaperExportOutputPending){
+            if(!engine.popExport(reaperExportOutput))return;
+            reaperExportOutputPending=true;
+        }
+        reaperExportCompletionReached.store(true,std::memory_order_release);
+        return;
+    }
+    aion::WavExport output;
+    if(reaperExportOutputPending){
+        output=std::move(reaperExportOutput);reaperExportOutputPending=false;
+    }else if(!engine.popExport(output))return;
+    reaperPerformancePendingExport=false;
+    const auto index=reaperPerformanceNext;
+    const auto& track=reaperPerformanceTracks[index];
+    if(output.bytes.empty()||output.waveformId!=track.waveformId
+        ||engine.generation()!=reaperExportGeneration||output.generation!=reaperExportGeneration){
+        failReaperExport("REAPER export cancelled: loop changed during export; retry");
+        return;
+    }
+    if(!std::isfinite(output.sampleRate)||output.sampleRate!=reaperExportRate){
+        failReaperExport("REAPER export cancelled: session sample rate changed; retry");
+        return;
+    }
+    auto write=std::make_shared<ReaperExportWriteResult>();
+    const auto mediaFile=track.mediaFile,tempFile=track.tempFile;
+    const auto injected=static_cast<ReaperExportInjectedFailure>(reaperPerformanceFailureInjection);
+    std::vector<std::uint8_t> wav(std::move(output.bytes));
+    try {
+        exportWriter.addJob([write,mediaFile,tempFile,injected,
+                order=static_cast<unsigned>(index),wav=std::move(wav)]() mutable {
+            const auto fail=[&](const juce::String& why){
+                write->error=why;write->status.store(2,std::memory_order_release);
+            };
+            try {
+                if(mediaFile.exists()||mediaFile.isDirectory())
+                    return fail("REAPER export refused: destination already exists");
+                if(injected==ReaperExportInjectedFailure::mediaWrite
+                    ||(injected==ReaperExportInjectedFailure::mediaWriteLater&&order==1))
+                    return fail("REAPER export failed: could not write the media file: injected write failure");
+                juce::String writeError;
+                if(!writeReaperFile(tempFile,wav.data(),wav.size(),writeError)){
+                    tempFile.deleteFile();
+                    return fail("REAPER export failed: could not write the media file: "+writeError);
+                }
+                if(mediaFile.exists()||mediaFile.isDirectory()){
+                    tempFile.deleteFile();
+                    return fail("REAPER export refused: destination appeared during export");
+                }
+                write->status.store(1,std::memory_order_release);
+            }catch(...){
+                tempFile.deleteFile();
+                fail("REAPER export failed: unexpected file error");
+            }
+        });
+    }catch(...){
+        failReaperExport("REAPER export failed: could not start the writer");
+        return;
+    }
+    reaperExportWrite=write;
+    reaperPerformanceAwaitingWrite=true;
+    ++reaperPerformanceNext;
+    reaperExportStatus="Writing REAPER media";
 }
 juce::String AionProcessor::loadedLoopNameForTest(const juce::String& fileName){return loadLoopLabel(fileName);}
 bool AionProcessor::beginLoadFile(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation,const juce::String& path,std::optional<std::uint64_t> pinnedBarrier,std::optional<std::uint64_t> pinnedNameSerial){
@@ -4881,6 +5220,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("reaperExportTrack",static_cast<int>(reaperExportTrack));
         result->setProperty("reaperExportProjectPath",reaperExportProjectPath);
         result->setProperty("reaperExportMediaPath",reaperExportMediaPath);
+        {
+            juce::Array<juce::var> mediaPaths;
+            for(const auto& path:reaperExportMediaPaths)mediaPaths.add(path);
+            result->setProperty("reaperExportMediaPaths",mediaPaths);
+        }
         publishProjectStatus(*result);
         result->setProperty("loadBusy",loadBusy);result->setProperty("loadStatus",loadStatus);
         result->setProperty("loadRequest",static_cast<juce::int64>(loadRequest));
@@ -5202,6 +5546,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         // rounding is deterministic and the full committed length stays intact.
         const auto offsetFrames=static_cast<std::uint64_t>(std::llround(
             std::clamp(loop.startDelay,0.0,1.0)*static_cast<double>(loop.length)));
+        reaperExportMode=ReaperExportMode::singleLoop;
+        clearReaperPerformanceState();
+        reaperExportMediaPaths.clear();
+        reaperExportMediaPaths.add(mediaFile.getFullPathName());
         reaperExportBpm=bpm;reaperExportRate=rate;
         reaperExportLengthFrames=loop.length;
         reaperExportOffsetFrames=std::min<std::uint64_t>(offsetFrames,loop.length);
@@ -5223,6 +5571,131 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("track",static_cast<int>(trackIndex));
         result->setProperty("projectPath",reaperExportProjectPath);
         result->setProperty("mediaPath",reaperExportMediaPath);
+    } else if (operation == "reaperExportPerformance") {
+        const auto output=request.getProperty("output",{});
+        const auto generation=request.getProperty("generation",{});
+        if(!generation.isInt()||static_cast<int>(generation)!=static_cast<int>(engine.generation()))
+            return fail("Audio generation changed");
+        if(!output.isString()||output.toString().isEmpty()||output.toString().getNumBytesAsUTF8()>4096)
+            return fail("Expected an absolute output directory or .rpp path");
+        if(reaperExportBusy)return fail("A REAPER export is already in progress");
+        if(exportBusy)return fail("A WAV export is already in progress");
+        if(projectSaveAvailable(projectSaveState)||projectInspectAvailable(projectInspectState)
+            ||projectOpenAvailable(projectOpenState)||projectOpenState==ProjectOpenState::choosing)
+            return fail("A project transaction is in progress; wait and retry");
+        if(loadBusy||loadWorkerState.load(std::memory_order_acquire)!=0)
+            return fail("A WAV load is in progress; wait and retry");
+        aion::EngineView view{};
+        std::array<juce::String,aion::LoopBank::trackCount> names{};
+        std::array<aion::LoopView,aion::LoopBank::trackCount> loops{};
+        double bpm=0,rate=0;
+        {
+            std::lock_guard guard(midiSettingsMutex);
+            for(unsigned n=0;n<8&&engine.popView(view);++n)latest=view;
+            if(latest.generation!=engine.generation())
+                return fail("REAPER export unavailable: audio snapshot is not ready");
+            bpm=latest.sync.settings.bpm;rate=latest.sampleRate;
+            for(unsigned track=0;track<aion::LoopBank::trackCount;++track){
+                names[track]=trackNames[track];
+                loops[track]=latest.tracks[track];
+            }
+        }
+        if(!std::isfinite(rate)||rate<=0)
+            return fail("REAPER export unavailable: session sample rate is invalid");
+        if(!std::isfinite(bpm)||bpm<=0)
+            return fail("REAPER export unavailable: session tempo is invalid");
+        const auto requestedPath=output.toString();
+        if(!juce::File::isAbsolutePath(requestedPath))
+            return fail("REAPER output must be an absolute directory or .rpp path");
+        const juce::File requested(requestedPath);
+        juce::File projectFile;
+        if(requested.isDirectory()){
+            projectFile=requested.getChildFile("performance.rpp");
+        }else if(requested.getFileExtension().equalsIgnoreCase(".rpp")
+            &&requested.getParentDirectory().isDirectory()){
+            projectFile=requested;
+        }else{
+            return fail("REAPER output must be an existing directory or a .rpp path in an existing directory");
+        }
+        if(projectFile.getFileName().isEmpty())
+            return fail("REAPER output .rpp path has no file name");
+        struct PerformanceBuild {
+            unsigned track=0;
+            juce::String name;
+            std::uint64_t waveformId=0,lengthFrames=0,offsetFrames=0;
+            juce::File mediaFile,tempFile;
+        };
+        std::vector<PerformanceBuild> builds;
+        for(unsigned track=0;track<aion::LoopBank::trackCount;++track){
+            const auto& loop=loops[track];
+            std::string refusal;
+            bool include=false;
+            if(!aion::reaper::performanceLoopExportable(static_cast<int>(loop.state),loop.length,
+                    loop.waveformId,loop.stopPending,loop.stuttering,loop.finalizationFailed,
+                    loop.startDelay,include,refusal)){
+                const auto message=juce::String("REAPER export refused: loop ")
+                    +juce::String(static_cast<int>(track)+1)+": "+juce::String(refusal);
+                return fail(message.toRawUTF8());
+            }
+            if(!include)continue;
+            PerformanceBuild build;
+            build.track=track;
+            build.name=names[track];
+            build.waveformId=loop.waveformId;
+            build.lengthFrames=loop.length;
+            build.offsetFrames=std::min<std::uint64_t>(static_cast<std::uint64_t>(std::llround(
+                std::clamp(loop.startDelay,0.0,1.0)*static_cast<double>(loop.length))),loop.length);
+            const auto stem=juce::String(aion::reaper::mediaStem(track,build.name.toStdString()));
+            build.mediaFile=projectFile.getParentDirectory().getChildFile(stem+".wav");
+            build.tempFile=build.mediaFile.getSiblingFile(build.mediaFile.getFileName()
+                +"_temp_"+juce::Uuid().toString());
+            builds.push_back(std::move(build));
+        }
+        if(builds.empty())
+            return fail("REAPER export refused: session has no committed stopped loops");
+        std::vector<juce::File> mediaFiles;
+        mediaFiles.reserve(builds.size());
+        for(const auto& build:builds)mediaFiles.push_back(build.mediaFile);
+        juce::String destinationError;
+        if(!reaperDestinationsAvailable(projectFile,mediaFiles,destinationError))
+            return fail(destinationError.toRawUTF8());
+        aion::reaper::PerformanceProject formatted;
+        formatted.bpm=bpm;formatted.sampleRate=rate;
+        formatted.tracks.reserve(builds.size());
+        for(const auto& build:builds)
+            formatted.tracks.push_back({build.name.toStdString(),build.lengthFrames,
+                build.offsetFrames,build.mediaFile.getFileName().toStdString()});
+        std::string text,formatError;
+        if(!aion::reaper::buildPerformanceProject(formatted,text,formatError))
+            return fail(("REAPER export refused: "+juce::String(formatError)).toRawUTF8());
+        reaperExportMode=ReaperExportMode::performance;
+        clearReaperPerformanceState();
+        reaperPerformanceProjectText=std::move(text);
+        reaperExportBpm=bpm;reaperExportRate=rate;
+        reaperExportGeneration=static_cast<std::uint32_t>(static_cast<int>(generation));
+        reaperExportTrack=builds.front().track;
+        reaperExportWaveform=builds.front().waveformId;
+        reaperExportProject=projectFile;
+        reaperExportProjectPath=projectFile.getFullPathName();
+        reaperExportMediaPaths.clear();
+        for(auto& build:builds){
+            reaperExportMediaPaths.add(build.mediaFile.getFullPathName());
+            reaperPerformanceTracks.push_back({build.track,build.name,build.waveformId,
+                build.lengthFrames,build.offsetFrames,build.mediaFile,build.tempFile});
+        }
+        reaperExportMediaPath=builds.size()==1
+            ?builds.front().mediaFile.getFullPathName():juce::String();
+        reaperPerformanceFailureInjection=reaperExportFailureInjection.exchange(0,std::memory_order_acq_rel);
+        ++reaperExportRequest;
+        reaperExportState="preparing";reaperExportStatus="Preparing REAPER performance project";
+        reaperExportBusy=true;startTimer(25);
+        result->setProperty("ok",true);result->setProperty("queued",true);
+        result->setProperty("requestId",static_cast<juce::int64>(reaperExportRequest));
+        result->setProperty("state","preparing");result->setProperty("status",reaperExportStatus);
+        result->setProperty("projectPath",reaperExportProjectPath);
+        juce::Array<juce::var> mediaPathArray;
+        for(const auto& path:reaperExportMediaPaths)mediaPathArray.add(path);
+        result->setProperty("mediaPaths",mediaPathArray);
     } else if (operation == "chooseLoopFile") {
         const auto id=request.getProperty("track",{}),generation=request.getProperty("generation",{}),epoch=request.getProperty("clearEpoch",{});
         if(!id.isInt()||static_cast<int>(id)<0||static_cast<int>(id)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid load track");
