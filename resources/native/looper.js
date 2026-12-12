@@ -203,6 +203,17 @@
             request=>rpc(request),()=>document.activeElement===projectNameInput);
         if(saveProjectButton){enable(saveProjectButton);saveProjectButton.title='Save an inspectable .aionp project archive';}
         if(loadProjectButton){enable(loadProjectButton);loadProjectButton.title='Open a versioned .aionp project into an empty session or replace an idle stopped session';}
+        // D2b35: one narrow ASCII-style convenience action beside LOAD PROJ. It
+        // only targets the native owner's last SUCCESSFUL save/open; no picker,
+        // automatic startup load or recent-files list is introduced.
+        const reopenProjectButton=document.createElement('button');
+        reopenProjectButton.id='btnReopenProj';
+        reopenProjectButton.className='std-btn btn-orange';
+        reopenProjectButton.textContent='REOPEN LAST';
+        reopenProjectButton.disabled=true;
+        reopenProjectButton.title='No recently saved or opened project is available';
+        if(loadProjectButton&&loadProjectButton.parentElement)
+            loadProjectButton.insertAdjacentElement('afterend',reopenProjectButton);
         // D2b33: explicit in-page replacement confirmation. It names the chosen
         // archive, shows only while the native state is awaitingReplace, and its
         // CANCEL sends the ordinary project cancellation; nothing is cleared early.
@@ -407,6 +418,28 @@
                 if(nonempty&&!idle)return notify('Project open requires idle stopped tracks; stop playback and retry');
                 const reply=await rpc({operation:'project',action:'open',replace:nonempty});
                 if(!reply.ok)throw Error(reply.error||'Project open unavailable');
+            }catch(e){notify(e.message);}
+        });
+        if(reopenProjectButton)reopenProjectButton.addEventListener('click',async()=>{
+            if(!snapshot)return notify('Audio is not ready to reopen a project');
+            if(!snapshot.projectReopenAvailable)return notify('No recently saved or opened project is available');
+            try{
+                await projectNameEditor.flush();
+                if(snapshot.projectOpenBusy){
+                    if(snapshot.projectOpenState==='awaitingReplace')return notify('Confirm or cancel the project replacement below');
+                    const reply=await rpc({operation:'project',action:'cancel'});
+                    if(!reply.ok)throw Error(reply.error||'Project open cancellation unavailable');
+                    return;
+                }
+                const tracks=snapshot.tracks||[];
+                const nonempty=tracks.some(t=>t.state!=='empty'||t.length||t.waveformId);
+                const idle=tracks.every(t=>t.state==='empty'||t.state==='stopped');
+                if(nonempty&&!idle)return notify('Project open requires idle stopped tracks; stop playback and retry');
+                // gui:true asks for the existing explicit filename confirmation on
+                // a nonempty stopped session; replace:nonempty matches LOAD PROJ.
+                const reply=await rpc({operation:'project',action:'reopen',replace:nonempty,
+                    gui:true,generation:snapshot.generation});
+                if(!reply.ok)throw Error(reply.error||'Project reopen unavailable');
             }catch(e){notify(e.message);}
         });
         let projectOpenConfirmPending=false;
@@ -932,6 +965,13 @@
             }
             if(loadProjectButton)loadProjectButton.textContent=snapshot.projectOpenBusy
                 ?(awaitingReplace?'CONFIRM REPLACE':'CANCEL OPEN'):'LOAD PROJ';
+            if(reopenProjectButton){
+                reopenProjectButton.disabled=!snapshot.projectReopenAvailable
+                    ||snapshot.projectOpenBusy||snapshot.projectSaveBusy;
+                reopenProjectButton.title=snapshot.projectReopenAvailable
+                    ?`Reopen ${snapshot.projectReopenFilename||'the last project'} without browsing`
+                    :'No recently saved or opened project is available';
+            }
             if(snapshot.projectSaveStatus)status.textContent+=` | ${snapshot.projectSaveStatus}`;
             if(snapshot.projectOpenStatus)status.textContent+=` | ${snapshot.projectOpenStatus}`;
             if(snapshot.exportStatus)status.textContent+=` | ${snapshot.exportStatus}`;

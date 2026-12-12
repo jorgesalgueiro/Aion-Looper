@@ -1,5 +1,7 @@
 {
   "source": ".reference/Ascii-Looper",
+  "repository": "https://github.com/jorgesalgueiro/Ascii-Looper.git",
+  "commit": "e18749258a504b209b734b41d0dea3db36f1b266",
   "files": {
     "favicon.ico": "b2e253659ca84b213c122a9013b15cf16d5b2ff2059bf780f637ccfd7712b868",
     "harmony-effect.afx": "08a4cfcdc0da23325615d8bedb34de79d73efc52e51821072f3719f2e076a4fc",

@@ -1,11 +1,64 @@
-name: Core contract and partial reference state parity
-on: [push, pull_request]
+name: Core contracts and reference parity
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: core-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  # Pinned independent original checkout. Commit is duplicated in
+  # resources/reference-manifest.json and checked by tools/verify_reference.py.
+  ASCII_REFERENCE_SHA: e18749258a504b209b734b41d0dea3db36f1b266
 jobs:
   core:
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
-      - run: cmake --preset core
-      - run: cmake --build --preset core
-      - run: ctest --preset core
-      - run: node tests/FrontendTests.cjs
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Check out pinned Ascii-Looper reference
+        uses: actions/checkout@v6
+        with:
+          repository: jorgesalgueiro/Ascii-Looper
+          ref: ${{ env.ASCII_REFERENCE_SHA }}
+          path: .reference/Ascii-Looper
+          persist-credentials: false
+      - name: Verify pinned reference bytes
+        run: python3 tools/verify_reference.py --expect-commit "$ASCII_REFERENCE_SHA"
+      - name: Configure optimized core build
+        run: cmake --preset ci -DAION_NODE_EXECUTABLE="$(command -v node)"
+      - name: Build core contracts
+        run: cmake --build --preset ci --parallel 2
+      - name: Run core contracts
+        run: ctest --preset ci --parallel 2
+      - name: Summarize failed tests
+        if: failure()
+        run: |
+          if [ -f build/ci/Testing/Temporary/LastTestsFailed.log ]; then
+            {
+              echo '## Failed core tests'
+              echo '```'
+              cat build/ci/Testing/Temporary/LastTestsFailed.log
+              echo '```'
+              echo 'Full command output is in the core-failed-test-log artifact.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain failed test logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: core-failed-test-log
+          path: |
+            build/ci/Testing/Temporary/LastTest.log
+            build/ci/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: ignore
+          retention-days: 14

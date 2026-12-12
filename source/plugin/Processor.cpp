@@ -735,7 +735,8 @@ struct LoadPreparation {
     aion::WavDecodeStatus decodeStatus=aion::WavDecodeStatus::empty;
     LoadReadStatus readStatus=LoadReadStatus::pending;
 };
-AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader latencyReader,ProcessorClockReader clockReader,aion::DeviceCallbackBinding* controlledOwner)
+AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader latencyReader,ProcessorClockReader clockReader,
+                             aion::DeviceCallbackBinding* controlledOwner,juce::File projectRecentMetadataFile)
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "AionState", {std::make_unique<juce::AudioParameterFloat>(
@@ -750,7 +751,8 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
           std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"countInVisual",1},"Visual count-in",true),
           std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"countInAudio",1},"Sound count-in",false),
           std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"metronomeEnabled",1},"Metronome",false),
-          std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"metronomeVolume",1},"Metronome volume",juce::NormalisableRange<float>{0,2},0.5f)}) {
+          std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"metronomeVolume",1},"Metronome volume",juce::NormalisableRange<float>{0,2},0.5f)}),
+      projectRecent(std::move(projectRecentMetadataFile)) {
     exportDestination=std::move(destination);
     outputLatencyReader=std::move(latencyReader);
     processorClockReader=clockReader?clockReader:&processorClockSeconds;
@@ -1467,6 +1469,7 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
     job->expectedView=latest;job->generation=engine.generation();
     job->request=++projectSaveRequest;
     job->sequence=++projectSaveSequence;
+    job->recentIntent=++projectRecentIntent;
     job->injectedFailure.store(projectSaveFailureInjection.exchange(0,std::memory_order_acq_rel),
                                std::memory_order_release);
     job->holdForTest.store(projectSaveHoldForTest.load(std::memory_order_acquire),std::memory_order_release);
@@ -1665,6 +1668,9 @@ void AionProcessor::serviceProjectSave(){
         const auto result=projectSaveJob->writeResult.load(std::memory_order_acquire);
         if(result==0)return;
         if(result==1){
+            // D2b35: only an archive that actually published is remembered. A
+            // cancelled/failed/older completion never reaches this point.
+            rememberProjectRecent(projectSaveJob->target,projectSaveJob->recentIntent);
             // An explicit save is an intended owner update only while the revision
             // pinned at admission (including chooser admission) is still current.
             // The archive always keeps the admitted name.
@@ -1752,6 +1758,52 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
             }
         }
         if(!admitProjectOpen(target,result,replace,false))return false;
+        publish();return true;
+    }
+    if(action=="reopen"){
+        // D2b35: reuse the ordinary project admission/transaction. There is no
+        // picker fallback and no automatic loading at startup. A GUI reopen of a
+        // nonempty stopped session asks for the same explicit filename
+        // confirmation; the CLI stays opt-in through its --replace flag.
+        if(hasPendingProjectOpenBarriers()){
+            result.setProperty("error","A priority clear is still pending; wait for it to be applied and retry");
+            return false;
+        }
+        bool replace=false;
+        const auto replaceValue=request.getProperty("replace",{});
+        if(!replaceValue.isVoid()){
+            if(!replaceValue.isBool()){
+                result.setProperty("error","Expected a boolean replace flag");return false;
+            }
+            replace=static_cast<bool>(replaceValue);
+        }
+        bool gui=false;
+        const auto guiValue=request.getProperty("gui",{});
+        if(!guiValue.isVoid()){
+            if(!guiValue.isBool()){
+                result.setProperty("error","Expected a boolean gui flag");return false;
+            }
+            gui=static_cast<bool>(guiValue);
+        }
+        if(!projectRecent.available()){
+            result.setProperty("error","No recently saved or opened project is available");
+            return false;
+        }
+        const juce::File target(projectRecent.getPath());
+        if(!target.hasFileExtension("aionp")){
+            result.setProperty("error","The remembered project path is not a .aionp archive");
+            return false;
+        }
+        const auto generation=request.getProperty("generation",{});
+        if(!generation.isVoid()){
+            juce::int64 value=0;
+            if(!projectInteger(generation,value)
+                ||value!=static_cast<juce::int64>(engine.generation())||engine.generation()==0){
+                result.setProperty("error","Audio configuration changed; refresh state before retrying");
+                return false;
+            }
+        }
+        if(!admitProjectOpen(target,result,replace,gui))return false;
         publish();return true;
     }
     if(action=="confirmOpen"){
@@ -2119,6 +2171,8 @@ void AionProcessor::publishProjectStatus(juce::DynamicObject& result){
     result.setProperty("projectOpenRequest",static_cast<juce::int64>(projectOpenRequest));
     if(projectOpenAvailable(projectOpenState)&&projectOpenPath.isNotEmpty())
         result.setProperty("projectOpenFilename",projectOpenPath);
+    result.setProperty("projectReopenAvailable",projectRecent.available());
+    if(projectRecent.available())result.setProperty("projectReopenFilename",projectRecent.getFileName());
 }
 void AionProcessor::cancelProjectInspect(){
     if(projectInspectState!=ProjectInspectState::reading)return;
@@ -2397,6 +2451,7 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     job->forOpen=true;
     job->target=target;
     job->request=++projectOpenRequest;
+    job->recentIntent=++projectRecentIntent;
     job->generation=witness.generation;
     job->cancellation=witness.cancellation;
     job->projectNameRevision=projectNameRevision;
@@ -3157,8 +3212,22 @@ void AionProcessor::serviceProjectOpenConfirming(){
     {std::lock_guard guard(midiSettingsMutex);adoptedRevision=midiSettings.revision;}
     const bool confirmed=latest.generation==engine.generation()
         &&latest.midi.revision>=adoptedRevision;
-    if(confirmed||juce::Time::getMillisecondCounterHiRes()>projectOpenDeadline)
+    if(confirmed||juce::Time::getMillisecondCounterHiRes()>projectOpenDeadline){
+        // D2b35: the archive became the accepted session, so it is the one path
+        // REOPEN LAST may use. A cancelled/failed open never reaches this point.
+        if(projectOpenJob)
+            rememberProjectRecent(projectOpenJob->target,projectOpenJob->recentIntent);
         finishProjectOpen(ProjectOpenState::opened,projectOpenStatus);
+    }
+}
+bool AionProcessor::rememberProjectRecent(const juce::File& target,std::uint64_t intent){
+    if(target==juce::File{}||intent==0)return false;
+    // Ordering is by admitted intent identity, not completion wall-clock: an
+    // older asynchronous save/open finishing later is a harmless refusal.
+    if(projectRecentAcceptedIntent!=0&&intent<=projectRecentAcceptedIntent)return false;
+    projectRecentAcceptedIntent=intent;
+    projectRecent.remember(target.getFullPathName());
+    return true;
 }
 void AionProcessor::cancelProjectOpen(){
     if(projectOpenState==ProjectOpenState::choosing){
@@ -3948,7 +4017,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     // Project actions own their own open/save transaction boundary and none is a
     // durable session edit, so none may bump the replacement revision fence.
     if(operation=="project")return action=="status"||action=="cancel"||action=="open"
-        ||action=="confirmOpen"||action=="inspect"||action=="save";
+        ||action=="reopen"||action=="confirmOpen"||action=="inspect"||action=="save";
     // Read-only projections are recognized only for the exact operation that
     // implements them. An ignored action field on a mutating operation
     // (renameLoop, loop, setParameter, loadLoop, ...) must stay a durable edit:

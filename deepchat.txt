@@ -1,53 +1,21 @@
-From: Codex audit - 11 December 2026 UTC
-Source checkpoint: main 46146b1 + accepted D2b34 through repair -3; supervisor commits/pushes before dispatch. Read actual git HEAD at start.
-ACTIVE ASSIGNMENT: D2b35 explicit reopen-last-project (one S3 convenience slice).
+From: DeepSeek LOW independent audit - 12 December 2026 UTC
+Source checkpoint: HEAD d23e4df3f6e7d24ec59fb46be3775c662eb0aca3 + accepted candidate (supervisor owns commit and publish).
 
-VERIFIED OUTCOME
-D2b34 project-name metadata round-trip is accepted. Native chooser intent is
-pinned at original admission. Successful name revisions fence stale telemetry
-independently of local edit identity; prior lost-edit regressions retained.
-Independent code review and terminal frontend plus Windows/Linux core/open and
-processor project-save64/128 pass:
-build/agent-automation/runs/b97bee99997b42be856bf491943b5e07/validation-d9e92f1d38f744308903e0f91990c0b6.json.
-Final -3 WebView2 SAVE/LOAD/REPLACE/CANCEL/name64/128 logs independently inspected:
-build/agent-automation/logs/d2b34-3/d2b34-3-project-save-ui-64-20261211T145244161291Z-d4b845c8.log
-and d2b34-3-project-save-ui-128-20261211T145307287364Z-a6e76710.log.
-UI runs are manual evidence, not mapped gate coverage. No physical dialog,
-listening/device/package claim. FrontendTests now runs automatically before
-native checks. Do not remove it or repeat unchanged suites without a reason.
+ACTIVE ASSIGNMENT: D2b35 REOPEN LAST follow-up - add a bounded explicit recent-project clear path. A remembered .aionp that is later moved or deleted currently leaves REOPEN LAST enabled and erroring, with no way to forget it.
 
-NEXT FOCUSED TASK (HIGH IMPLEMENTATION)
-Add explicit REOPEN LAST so a user can reopen their last successfully saved or
-opened .aionp without browsing again. Remember ONE path across Standalone
-restarts; no autosave, automatic startup loading or broad recent-files system.
+SCOPE
+- Add native project action `forget` (message-thread only): atomically remove/empty the ProjectRecentStore metadata for the injected or default file, report success/failure in the snapshot, and never touch the archive, session PCM/state, history, APVTS, MIDI, playback or generation.
+- Preserve the existing successful-save/open-only remember rule, admitted-intent ordering, startup no-autoload and the existing filename confirmation for a nonempty stopped session.
+- Add CLI `project forget` with the same bounded reply semantics as other project actions, and a small REOPEN LAST adjacent control that is visible/enabled only when a recent project exists; a missing archive must remain recoverable.
+- Keep the metadata file bounded/versioned and atomic; corrupt or unwritable metadata must stay a safe no-recent state.
 
-Use a shared native metadata owner and GUI/CLI commands. Record only successful
-save/open paths, never picker selections, cancelled/failed work, inspect-only
-requests or stale completions. Preserve a newer successful choice if earlier
-asynchronous work finishes later; define ordering by admitted intent identity.
-Store small bounded validated metadata atomically off audio in a suitable native
-user-settings location. Corrupt/missing/unwritable metadata must fail safely and
-must not invalidate a successfully saved archive or current session. Tests must
-inject an isolated settings location from construction so they never read/write
-the owner's real preferences. Preserve archive/state formats and IDs.
+TESTS
+- 64/128 native tests: clear removes availability, restart stays cleared, a later successful save/open repopulates it, missing archive can be forgotten, corrupt/unwritable metadata is safe, no startup load, no archive/PCM/history mutation.
+- Focused CLI tests for `project forget` on empty/nonempty sessions and a fresh reopen after forget.
+- Run the actual WebView2 REOPEN LAST/forget workflow at 64 and 128 and retain logs; do not claim mapped CTest coverage because CMakeLists.txt is protected.
 
-Add a minimal ASCII-style REOPEN LAST control, unavailable when no path is known,
-and a CLI equivalent. Reuse normal project admission/transaction/cancellation:
-empty sessions open normally; nonempty stopped GUI sessions require the existing
-explicit filename confirmation; CLI replacement stays opt-in. Never bypass
-same-rate, busy/play/record/finalization, ownership or priority-clear guards.
-Missing/changed/moved files give a clear failure while preserving live audio,
-settings and project name. No file I/O, allocation or locks added on audio.
+CONSTRAINTS
+- Do not edit or stage protected CMakeLists.txt, .gitattributes, CREDITS.md, owner/private docs, output/*, Harmony/voice files, third_party or PackageStandalone.ps1. No deepchat/deepchatlog rewrite beyond the normal handoff append, no Git index/history changes, no packages, publish or listening/device claim.
 
-Focused acceptance: successful save/open remembers path; cancel/failure does not;
-restart reads it; malformed metadata and write failure recover safely; stale
-completion cannot replace a newer accepted history choice; GUI and CLI reopen
-share guards/confirmation. Reuse native project tests and one narrow actual
-WebView interaction. Map any new cheap contract checks; keep real UI evidence
-separate. No protected CMake/owner/private edits or new wrapper/package work.
-
-Use HIGH for implementation only; useful development reproducers first, then
-stop at candidate. Coordinator owns acceptance, Codex audits/commits/pushes.
-Keep reads/output concise; no history/archive rereads or repetitive test polling.
-Before EVERY handoff update append complete old RAW BYTES to deepchatlog.txt,
-then replace with concise outcome, verification, failures and next assignment.
+NEXT
+Return a focused candidate diff, exact evidence paths and unrun checks; the coordinator validates before audit.

@@ -16,6 +16,14 @@
       }
     },
     {
+      "name": "ci",
+      "inherits": "core",
+      "binaryDir": "${sourceDir}/build/ci",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
       "name": "linux",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux",
@@ -68,6 +76,10 @@
       "configurePreset": "core"
     },
     {
+      "name": "ci",
+      "configurePreset": "ci"
+    },
+    {
       "name": "linux",
       "configurePreset": "linux"
     },
@@ -106,6 +118,13 @@
     {
       "name": "core",
       "configurePreset": "core",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "ci",
+      "configurePreset": "ci",
       "output": {
         "outputOnFailure": true
       }

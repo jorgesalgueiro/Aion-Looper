@@ -99,21 +99,68 @@ static void connected(unsigned block,double rate){
  ArpDelayGraph arp;SmoothedEqualizer eq;Compressor comp;
  EqSettings qs;qs.enabled=true;qs.values[4]=4;CompressorSettings cs;cs.enabled=true;cs.values[0]=-30;cs.values[5]=1;
  check(arp.prepare(rate,settings.values,settings.seed,frame)&&eq.prepare(rate,qs.values,frame)&&comp.prepare(rate,cs.values,frame),"independent Q/C/A owners");
+ // The independent Q/C owners mirror production's accepted live compressor
+ // lifecycle: short first-enable dezipper, pre-C handoff, bounded removal and
+ // reinsertion, and STOP's transition reset/last-output tail. Exact PCM
+ // tolerance remains unchanged.
+ comp.beginTransitionIn(comp.manualTransitionFrames());
  LoopCommand q{LoopAction::equalizer,0,11,wet->generation()};q.equalizer=qs;LoopCommand c{LoopAction::compressor,0,12,wet->generation()};c.compressor=cs;
  check(wet->enqueueLoop(q)&&wet->enqueueLoop(c),"Q/C alongside A");
- SignalChain order;double error=0,nonzero=0;constexpr float centre=.7071067811865475f;
- std::uint64_t controlAt=UINT64_MAX,gateClosedAt=UINT64_MAX;std::uint32_t controlMask=0;ArpRenderSettings controlSettings;
+ SignalChain order,removalChain;double error=0,nonzero=0;constexpr float centre=.7071067811865475f;
+ bool removing=false;unsigned removalIndex=0;float lastL=0,lastR=0,stoppedL=0,stoppedR=0;unsigned stoppedLength=0,stoppedRemaining=0;
+ const unsigned stopTail=static_cast<unsigned>(std::min(rate*.005,1920.0));
+ std::uint64_t controlAt=UINT64_MAX,gateClosedAt=UINT64_MAX,compResetAt=UINT64_MAX;std::uint32_t controlMask=0;ArpRenderSettings controlSettings;
  auto checkBlock=[&](std::uint64_t begin,const SignalChain& next,std::uint64_t changeAt,bool input=false){
   render(input);
   for(unsigned i=0;i<block;++i){
-   if(begin+i==changeAt){if(next.contains('A')&&!order.contains('A'))check(arp.reset(settings.seed,begin+i),"fresh A on reinsertion");if(next.contains('Q')&&!order.contains('Q'))check(eq.prepare(rate,qs.values,begin+i),"fresh Q on reinsertion");if(next.contains('C')&&!order.contains('C'))check(comp.prepare(rate,cs.values,begin+i),"fresh C on reinsertion");order=next;}
-   if(begin+i==controlAt){for(unsigned p=0;p<12;++p)if(controlMask&(1u<<p))check(arp.setTarget(p,controlSettings.values[p]),"independent masked Arp gesture");settings=controlSettings;controlAt=UINT64_MAX;}
-   float l=dl[i]/centre,r=dr[i]/centre;
-   for(char code:order.text()){
-    if(code=='Q')eq.process(&l,&r,&l,&r,1);else if(code=='C')comp.process(&l,&r,2,&l,&r,1);else if(code=='A')check(arp.process(&l,&r,2,&l,&r,1),"independent A render");
-    if(begin+i>=gateClosedAt)l=r=0;
+   if(begin+i==changeAt){
+    if(next.contains('A')&&!order.contains('A'))check(arp.reset(settings.seed,begin+i),"fresh A on reinsertion");
+    if(next.contains('Q')&&!order.contains('Q'))check(eq.prepare(rate,qs.values,begin+i),"fresh Q on reinsertion");
+    if(next.contains('C')&&!order.contains('C')){
+     // Reinserting during the removal out-glide reverses the same stage in place;
+     // after a completed removal the rebuilt chain prepares a fresh compressor.
+     if(!removing)check(comp.prepare(rate,cs.values,begin+i),"fresh C on reinsertion");
+     comp.beginTransitionIn();removing=false;
+    }else if(next.contains('C')&&order.contains('C')){
+     const auto before=order.text().substr(0,order.text().find('C')),after=next.text().substr(0,next.text().find('C'));
+     // Production glides the pre-C lookahead tap after a pre-stage reorder.
+     if(before!=after)comp.beginPreStageHandoff();
+    }else if(!next.contains('C')&&order.contains('C')&&comp.transitionPositionValue()>0.0){
+     // A removed C keeps its bounded out-glide at the old chain position.
+     removalIndex=static_cast<unsigned>(order.text().find('C'));removalChain=order;removing=true;comp.beginTransitionOut();
+    }
+    order=next;
    }
-   const auto expected=std::clamp((l+r)*.5f*centre,-1.f,1.f);error=std::max({error,std::abs(static_cast<double>(wl[i])-expected),std::abs(static_cast<double>(wr[i])-expected)});nonzero=std::max(nonzero,std::abs(static_cast<double>(wl[i])));
+   if(begin+i==controlAt){for(unsigned p=0;p<12;++p)if(controlMask&(1u<<p))check(arp.setTarget(p,controlSettings.values[p]),"independent masked Arp gesture");settings=controlSettings;controlAt=UINT64_MAX;}
+   if(removing){
+    bool valid=removalIndex<=order.text().size();
+    for(unsigned p=0;p<removalIndex&&valid;++p)valid=order.codes[p]==removalChain.codes[p];
+    if(!valid){removing=false;comp.cancelTransition();}
+   }
+   if(begin+i==compResetAt){
+    // Product STOP fades the actual last audible output instead of reprocessing
+    // the raw source tail whenever a compressor transition owns the output.
+    if(comp.transitioning()||removing){stoppedL=lastL;stoppedR=lastR;stoppedLength=stoppedRemaining=stopTail;}
+    comp.cancelTransition();removing=false;compResetAt=UINT64_MAX;
+   }
+   float l=dl[i]/centre,r=dr[i]/centre;
+   unsigned chainProcessed=0;
+   if(removing&&removalIndex==0)comp.process(&l,&r,2,&l,&r,1);
+   for(char code:order.text()){
+    if(code=='Q')eq.process(&l,&r,&l,&r,1);
+    else if(code=='C')comp.process(&l,&r,2,&l,&r,1);
+    else if(code=='A')check(arp.process(&l,&r,2,&l,&r,1),"independent A render");
+    if(begin+i>=gateClosedAt)l=r=0;
+    ++chainProcessed;
+    if(removing&&chainProcessed==removalIndex)comp.process(&l,&r,2,&l,&r,1);
+   }
+   if(removing&&chainProcessed<removalIndex)comp.process(&l,&r,2,&l,&r,1);
+   if(removing&&!comp.transitioning())removing=false;
+   const bool overridden=stoppedRemaining>0;
+   if(overridden){const float gain=static_cast<float>(--stoppedRemaining)/static_cast<float>(std::max(1u,stoppedLength));l=stoppedL*gain;r=stoppedR*gain;}
+   const auto mixed=std::clamp((l+r)*.5f*centre,-1.f,1.f);const float expectedL=overridden?l:mixed,expectedR=overridden?r:mixed;const double d0=std::abs(static_cast<double>(wl[i])-expectedL),d1=std::abs(static_cast<double>(wr[i])-expectedR);
+   error=std::max({error,d0,d1});nonzero=std::max(nonzero,std::abs(static_cast<double>(wl[i])));
+   lastL=wl[i];lastR=wr[i];
   }
   const auto info=wet->inspectAudioThread().track;PreparedArpInspection actual;{AudioScope guard;actual=wet->inspectPreparedArpAudioThread(0);}
   check(info.arp==settings&&actual.targets==settings.values&&actual.frame==arp.position(),"render settings/automation clock follow live owner and omission");
@@ -159,11 +206,11 @@ static void connected(unsigned block,double rate){
  for(auto* e:{dry.get(),wet.get()})e->configureSync(SyncSettings{});
  // Ordinary STOP/PLAY retain delay/STAY/modulation; panic resets runtime in
  // constant work but keeps settings and prepared allocation. Both gate tails.
- paired(LoopAction::stopImmediate,33);gateClosedAt=frame+static_cast<unsigned>(rate*.005);
+ paired(LoopAction::stopImmediate,33);compResetAt=frame;gateClosedAt=frame+static_cast<unsigned>(rate*.005);
  for(unsigned n=0;n<1024/block;++n)checkBlock(frame,order,UINT64_MAX);
  for(unsigned i=0;i<block;++i)check(wl[i]==0&&wr[i]==0,"enabled Arp cannot revive ordinary STOP");
  paired(LoopAction::play,34);gateClosedAt=UINT64_MAX;for(unsigned n=0;n<1024/block;++n)checkBlock(frame,order,UINT64_MAX);
- paired(LoopAction::stopAll,35);gateClosedAt=frame+static_cast<unsigned>(rate*.005);
+ paired(LoopAction::stopAll,35);compResetAt=frame;gateClosedAt=frame+static_cast<unsigned>(rate*.005);
  check(eq.prepare(rate,qs.values,frame)&&comp.prepare(rate,cs.values,frame)&&arp.reset(settings.seed,frame),"independent panic resets, without reallocating A");
  for(unsigned n=0;n<1024/block;++n)checkBlock(frame,order,UINT64_MAX);
  for(unsigned i=0;i<block;++i)check(wl[i]==0&&wr[i]==0,"enabled Arp cannot revive STOP ALL");

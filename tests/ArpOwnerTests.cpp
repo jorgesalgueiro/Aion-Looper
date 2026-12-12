@@ -180,7 +180,29 @@ static void organicPcm(unsigned block){
  check(actual.owner.enable(0,true,137,2001),"organic PCM product enable");actual.done(0,true);
  auto bank=actual.originals();check(reference.owner.restore(bank,2002),"explicit loose reference bank");
  wait([&]{reference.pump(true);reference.service();return !reference.owner.restoring();},"loose PCM restore ready");
- check(actual.engine->clock()==reference.engine->clock(),"paired source/graph clocks");double energy=0;
+ check(actual.engine->clock()==reference.engine->clock(),"paired source/graph clocks");
+ // The full-bank restore starts its established anti-click crossfade from the
+ // pre-restore output. Keep an independent oracle for that bounded transition:
+ // at 8 kHz it blends the previous rendered tail toward the new chain for
+ // exactly 4 * fadeLength = 160 frames. The actual fixture installed the same
+ // bank through the per-track preparation path, so its zero-input PCM is the
+ // unfaded new-chain reference; both engines advance by the same frames.
+ const float fadeFromLeft=reference.l[block-1],fadeFromRight=reference.r[block-1];
+ check(fadeFromLeft==actual.l[block-1]&&fadeFromRight==actual.r[block-1],"paired pre-restore output seeds the crossfade oracle");
+ constexpr unsigned settleFrames=160;
+ unsigned faded=0;
+ for(unsigned n=0;n<(settleFrames+block-1)/block;++n){
+  for(auto* f:{&actual,&reference}){f->l.fill(0);f->r.fill(0);f->pump();}
+  for(unsigned i=0;i<block&&faded<settleFrames;++i,++faded){
+   const float progress=1.f-static_cast<float>(settleFrames-(faded+1))/static_cast<float>(settleFrames);
+   const float expectedLeft=fadeFromLeft+(actual.l[i]-fadeFromLeft)*progress;
+   const float expectedRight=fadeFromRight+(actual.r[i]-fadeFromRight)*progress;
+   check(reference.l[i]==expectedLeft&&reference.r[i]==expectedRight,"exact independent bounded restore crossfade, including sample 0");
+  }
+ }
+ actual.service();reference.service();
+ check(faded==settleFrames,"complete bounded restore crossfade observed");
+ check(actual.engine->clock()==reference.engine->clock(),"paired settled clocks");double energy=0;
  for(auto mode:{ArpVoicing::loose,ArpVoicing::original,ArpVoicing::loose}){
   const auto at=actual.engine->clock()+13;check(actual.owner.voice(0,mode,2003,at),"tracked sample-offset mode");
   const auto info=reference.engine->inspectAudioThread().track;LoopCommand c{LoopAction::arpDelay,0,2003,reference.engine->generation(),at};c.arp=info.arp;c.arp.voicing=mode;c.arpMask=0;c.arpClearEpoch=info.clearEpoch;c.arpSettingsRevision=info.arpSettingsRevision;

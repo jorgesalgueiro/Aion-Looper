@@ -1,3 +1,17 @@
+# Owner delegated-audit update - 11 December 2026
+
+Minimize ChatGPT credit use by delegating routine independent code audits and
+handoff planning to fresh DeepSeek sessions. This supersedes requirements that
+Codex personally perform every audit; retain independent audits for audio/DSP,
+saved state and concurrency. The implementation session cannot approve itself.
+Use LOW for read-only audits/triage and HIGH for code generation. Deterministic
+checks, evidence/protected-file/identity guards and publish checks remain local.
+Routine successful checks/audits must not wake ChatGPT merely to repeat them.
+Escalate genuine blockers, uncertain acceptance, permission/protected-file
+conflicts or repeated failures to Codex/the owner. Preserve fresh full access,
+sequential ownership, UTC cost deferrals, raw handoff archiving, meaningful
+quality checks, retained failure evidence and push after accepted tasks.
+
 # Owner deterministic validation and role policy - 11 December 2026
 
 Codex must also minimize tokens: brief replies/progress, targeted code/diff

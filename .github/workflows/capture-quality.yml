@@ -1,12 +1,39 @@
-name: Capture audio acceptance gate
-on: [push, pull_request, workflow_dispatch]
+name: Capture audio acceptance
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: capture-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   capture-audio:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - run: cmake --preset core
-      - run: cmake --build --preset core
-      - run: ctest --preset core
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Configure optimized core build
+        run: cmake --preset ci -DAION_NODE_EXECUTABLE="$(command -v node)"
+      - name: Build native capture probe
+        run: cmake --build --preset ci --target aion_reference_probe --parallel 2
       - name: Native capture/overdub comparison against unchanged JS
-        run: node tests/AudioParityAudit.cjs build/core/aion_reference_probe
+        run: node tests/AudioParityAudit.cjs build/ci/aion_reference_probe 2>&1 | tee build/ci/capture-audit.log
+      - name: Retain failed build/test output
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: capture-failed-output
+          path: |
+            build/ci/Testing/Temporary/LastTest.log
+            build/ci/capture-audit.log
+          if-no-files-found: ignore
+          retention-days: 14

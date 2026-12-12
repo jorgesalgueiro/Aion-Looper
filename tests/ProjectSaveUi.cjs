@@ -243,8 +243,70 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(afterCancel.tracks[0].waveformId,beforeCancel.tracks[0].waveformId,'CANCEL preserves the clip identity');
     assert.equal(afterCancel.tracks[0].name,beforeCancel.tracks[0].name,'CANCEL preserves the name');
     assert.equal(afterCancel.projectName,'Cancel Keep','CANCEL preserves the current project name');
+    // D2b35: one narrow actual WebView interaction for REOPEN LAST. The native
+    // owner remembers only successful save/open paths; the control is disabled
+    // with no choice and reuses the existing filename confirmation for a
+    // nonempty stopped session. The C++ project test covers restart reading.
+    const waitReopen=async()=>{
+        let sawBusy=false,state=null;
+        for(let n=0;n<600;++n){
+            state=await evaluate(`AionNative.request({operation:'snapshot'})`);
+            if(state.projectOpenBusy||state.projectOpenState==='awaitingReplace')sawBusy=true;
+            if(sawBusy&&state.projectOpenState==='opened'&&!state.projectOpenBusy)return state;
+            await delay(50);
+        }
+        return state;
+    };
+    for(let n=0;n<200;++n){
+        const ready=await evaluate(`(()=>{const b=document.getElementById('btnReopenProj');
+            return b?{text:b.textContent.trim(),disabled:b.disabled,title:b.title}:null;})()`);
+        if(ready&&ready.text==='REOPEN LAST'&&!ready.disabled)break;
+        await delay(50);
+    }
+    const reopenReady=await evaluate(`(()=>{const b=document.getElementById('btnReopenProj');
+        return b?{text:b.textContent.trim(),disabled:b.disabled,title:b.title}:null;})()`);
+    assert(reopenReady,'REOPEN LAST control exists');
+    assert.equal(reopenReady.text,'REOPEN LAST');
+    assert.equal(reopenReady.disabled,false,'REOPEN LAST is enabled after a successful save/open: '+JSON.stringify(reopenReady));
+    assert(reopenReady.title.includes('project-ui.aionp'),'REOPEN LAST names the remembered archive: '+reopenReady.title);
+    const recentPath=path.join(directory,'project-recent.json');
+    assert(fs.existsSync(recentPath),'successful GUI work records bounded recent metadata');
+    const recentDocument=JSON.parse(fs.readFileSync(recentPath,'utf8'));
+    assert.equal(recentDocument.format,'aion-project-recent');
+    assert.equal(recentDocument.version,1);
+    assert.equal(path.resolve(recentDocument.path),path.resolve(archive),'recent metadata stores the saved archive path');
+    assert(fs.existsSync(recentDocument.path),'recent metadata path exists');
+    // Nonempty stopped session: the remembered archive still needs the explicit
+    // filename confirmation before its PCM replaces the live session.
+    await pointerClick('#btnReopenProj');
+    await waitConfirmPanel();
+    const reopenPanel=await evaluate(`document.getElementById('native-project-replace-text').textContent`);
+    assert(reopenPanel.includes('project-ui.aionp'),'REOPEN LAST confirmation names the archive: '+reopenPanel);
+    await pointerClick('#native-project-replace-accept');
+    const reopenedState=await waitReopen();
+    assert.equal(reopenedState.projectOpenState,'opened','confirmed REOPEN LAST completes: '+JSON.stringify(reopenedState));
+    await waitLoadLabel('LOAD PROJ');
+    assert.equal(reopenedState.tracks[0].length,8,'REOPEN LAST restores the stored take');
+    assert.equal(reopenedState.tracks[0].name,'UI Take','REOPEN LAST restores the take name');
+    assert.equal(reopenedState.projectName,'GUI Proyecto','REOPEN LAST adopts the archive project name');
+    // Empty session: one click, no confirmation panel.
+    const clearReopen=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});
+        return AionNative.request({operation:'loop',track:0,action:'clearAll',value:0,
+            generation:s.generation,expiresAt:Date.now()+4000});})()`);
+    assert(clearReopen.ok&&clearReopen.queued,'REOPEN LAST fixture clear admitted: '+JSON.stringify(clearReopen));
+    for(let n=0;n<200;++n){
+        const view=await evaluate(`AionNative.request({operation:'snapshot'})`);
+        if(view.tracks.every(t=>t.length===0&&t.waveformId===0))break;
+        await delay(50);
+    }
+    await pointerClick('#btnReopenProj');
+    const reopenedEmpty=await waitReopen();
+    assert.equal(reopenedEmpty.projectOpenState,'opened','empty-session REOPEN LAST completes: '+JSON.stringify(reopenedEmpty));
+    assert.equal(reopenedEmpty.tracks[0].length,8,'empty-session REOPEN LAST restores the take');
+    assert.equal(await evaluate(`getComputedStyle(document.getElementById('native-project-replace-confirm')).display`),'none',
+        'empty-session REOPEN LAST needs no confirmation');
     ws.close();
-    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL: enabled #btnSaveProj/#btnLoadProj/#projectName, freshly typed manifest name, native name adoption/sync, typing versus stale telemetry, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel preservation');
+    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL/REOPEN LAST: enabled #btnSaveProj/#btnLoadProj/#btnReopenProj/#projectName, freshly typed manifest name, native name adoption/sync, typing versus stale telemetry, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel preservation, bounded recent metadata and confirmed/empty REOPEN LAST');
     // The CDP WebSocket may keep Node's event loop alive after close; all
     // assertions above are complete, so terminate the harness explicitly.
     process.exit(0);

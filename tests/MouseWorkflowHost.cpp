@@ -32,6 +32,9 @@ public:
         for(const auto* name:{"state-save","state-load","state-save-ack","state-load-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
         for(const auto* name:{"load-picker.json","load-picker-ack"})(void)pcmDirectory.getChildFile(name).deleteFile();
         (void)exportDirectory.getChildFile("project-ui.aionp").deleteFile();
+        // D2b35 recent-project metadata is isolated to this fixture directory, so
+        // the test never reads or writes the owner's real settings.
+        (void)exportDirectory.getChildFile("project-recent.json").deleteFile();
         AionProcessor::ExportDestination picker=[this,exportDirectory](const juce::String& filename,std::function<void(juce::File)> done){
             choices.push_back({exportDirectory,filename,std::move(done)});
         };
@@ -47,7 +50,9 @@ public:
         for(const auto* name:{"output-capture-start","output-capture-stop","output-capture-started","output-capture-armed","output-capture-rejected.json","output-capture.json","output-capture.bin",
             "clip-float-request","clip-float.json","clip-float.bin"})
             (void)pcmDirectory.getChildFile(name).deleteFile();
-        processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker));
+        processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker),
+            AionProcessor::OutputLatencyReader{}, nullptr, nullptr,
+            exportDirectory.getChildFile("project-recent.json"));
         processor->setProjectSaveDestinationForTest([exportDirectory](const juce::String&,bool,std::function<void(juce::File)> done){
             done(exportDirectory.getChildFile("project-ui.aionp"));
         });

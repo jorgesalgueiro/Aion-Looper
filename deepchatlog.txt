@@ -14204,4 +14204,513 @@ REMAINING for coordinator/Codex:
 2. Report explicitly: the real-WebView2 name check is NOT mapped in preflight; it
    was run manually here and must not be counted as mapped coverage.
 3. Independent audit of the fence. Native chooser remains reviewed; do not refactor.
-4. No package/commit/push. Supervisor owns acceptance and next dispatch.
+4. No package/commit/push. Supervisor owns acceptance and next dispatch.From: Codex audit - 11 December 2026 UTC
+Source checkpoint: main 46146b1 + accepted D2b34 through repair -3; supervisor commits/pushes before dispatch. Read actual git HEAD at start.
+ACTIVE ASSIGNMENT: D2b35 explicit reopen-last-project (one S3 convenience slice).
+
+VERIFIED OUTCOME
+D2b34 project-name metadata round-trip is accepted. Native chooser intent is
+pinned at original admission. Successful name revisions fence stale telemetry
+independently of local edit identity; prior lost-edit regressions retained.
+Independent code review and terminal frontend plus Windows/Linux core/open and
+processor project-save64/128 pass:
+build/agent-automation/runs/b97bee99997b42be856bf491943b5e07/validation-d9e92f1d38f744308903e0f91990c0b6.json.
+Final -3 WebView2 SAVE/LOAD/REPLACE/CANCEL/name64/128 logs independently inspected:
+build/agent-automation/logs/d2b34-3/d2b34-3-project-save-ui-64-20261211T145244161291Z-d4b845c8.log
+and d2b34-3-project-save-ui-128-20261211T145307287364Z-a6e76710.log.
+UI runs are manual evidence, not mapped gate coverage. No physical dialog,
+listening/device/package claim. FrontendTests now runs automatically before
+native checks. Do not remove it or repeat unchanged suites without a reason.
+
+NEXT FOCUSED TASK (HIGH IMPLEMENTATION)
+Add explicit REOPEN LAST so a user can reopen their last successfully saved or
+opened .aionp without browsing again. Remember ONE path across Standalone
+restarts; no autosave, automatic startup loading or broad recent-files system.
+
+Use a shared native metadata owner and GUI/CLI commands. Record only successful
+save/open paths, never picker selections, cancelled/failed work, inspect-only
+requests or stale completions. Preserve a newer successful choice if earlier
+asynchronous work finishes later; define ordering by admitted intent identity.
+Store small bounded validated metadata atomically off audio in a suitable native
+user-settings location. Corrupt/missing/unwritable metadata must fail safely and
+must not invalidate a successfully saved archive or current session. Tests must
+inject an isolated settings location from construction so they never read/write
+the owner's real preferences. Preserve archive/state formats and IDs.
+
+Add a minimal ASCII-style REOPEN LAST control, unavailable when no path is known,
+and a CLI equivalent. Reuse normal project admission/transaction/cancellation:
+empty sessions open normally; nonempty stopped GUI sessions require the existing
+explicit filename confirmation; CLI replacement stays opt-in. Never bypass
+same-rate, busy/play/record/finalization, ownership or priority-clear guards.
+Missing/changed/moved files give a clear failure while preserving live audio,
+settings and project name. No file I/O, allocation or locks added on audio.
+
+Focused acceptance: successful save/open remembers path; cancel/failure does not;
+restart reads it; malformed metadata and write failure recover safely; stale
+completion cannot replace a newer accepted history choice; GUI and CLI reopen
+share guards/confirmation. Reuse native project tests and one narrow actual
+WebView interaction. Map any new cheap contract checks; keep real UI evidence
+separate. No protected CMake/owner/private edits or new wrapper/package work.
+
+Use HIGH for implementation only; useful development reproducers first, then
+stop at candidate. Coordinator owns acceptance, Codex audits/commits/pushes.
+Keep reads/output concise; no history/archive rereads or repetitive test polling.
+Before EVERY handoff update append complete old RAW BYTES to deepchatlog.txt,
+then replace with concise outcome, verification, failures and next assignment.
+From: DeepSeek implementation candidate - 11 December 2026 UTC
+Source checkpoint: main d23e4df + uncommitted D2b35 candidate. Supervisor commits/pushes after audit.
+ACTIVE ASSIGNMENT: D2b35 explicit reopen-last-project (S3 convenience slice). Candidate complete; awaiting deterministic acceptance.
+
+OUTCOME
+Added one native metadata owner for the SINGLE last successfully saved/opened
+.aionp. Message-thread only; bounded versioned JSON (format/version/path),
+validated absolute .aionp path, atomic temp-file replace in the native user
+settings location (Windows app data, Linux XDG_CONFIG_HOME/~/.config). No audio
+I/O/allocation/lock. Corrupt/missing/unwritable metadata is "unknown"; a failed
+metadata write still keeps the in-memory choice and never fails the archive or
+session. Completion ordering uses admitted intent identity shared by save/open,
+so a late older completion cannot overwrite a newer accepted choice. Records
+only successful save/open, never picker choices, inspect, cancel/fail.
+
+Shared `project` action `reopen` reuses admitProjectOpen. GUI sends
+replace+gui:true so a nonempty stopped session gets the existing explicit
+filename confirmation; CLI `project reopen` stays opt-in behind `--replace`.
+Empty sessions open directly. Missing/moved files fail clearly and preserve
+audio/settings/name. Same-rate/busy/play/record/finalization/priority guards
+unchanged. Added disabled-when-unknown ASCII `REOPEN LAST` next to LOAD PROJ.
+
+FILES
+source/plugin/Processor.h/.cpp, resources/native/looper.js, tools/aion.py,
+tests/ProjectSaveTests.cpp, tests/ProjectSaveUi.cjs, tests/MouseWorkflowHost.cpp
+(test-host metadata isolation). No CMake/config/owner/private edits; archive
+and state formats unchanged; no package.
+
+VERIFICATION (independently run on final source)
+- aion_dusk_processor_tests --project-save 64/128 PASS:
+  build/agent-automation/logs/d2b35-1/d2b35-project-64-*.log and -128-*.log
+- Actual WebView2 (manual evidence, not mapped coverage) 64 PASS:
+  build/agent-automation/logs/d2b35-1/d2b35-project-ui-64-*.log
+- JS syntax looper/ProjectSaveUi, tools/aion.py parse, FrontendTests PASS:
+  d2b35-js-looper-*.log, d2b35-js-ui-*.log, d2b35-py-cli-*.log,
+  d2b35-frontend-*.log (same d2b35-1 directory)
+Covers save/open remember, restart read, no autoload, fail/cancel ignored,
+malformed/unwritable recovery, stale ordering, missing-file preservation,
+GUI confirmation and real external CLI reopen 64/128, zero callback alloc.
+
+NOT RUN / REMAINING
+128 actual WebView UI, Linux processor/CLI, coordinator core/open reuse, full
+acceptance matrix, physical dialog/listening/device/package claims. Run
+coordinator project-persistence (core-project-open + processor 64/128).
+MouseWorkflowHost.cpp is not a mapped config path; its UI evidence is manual.
+
+Next: supervisor audit/acceptance. Do not start another feature or push.
+From: Codex owner-priority handoff - 11 December 2026 UTC
+Source checkpoint: main d23e4df plus PARKED uncommitted D2b35 reopen-last candidate.
+ACTIVE ASSIGNMENT: D2b36 CI recovery + delegated DeepSeek audit automation.
+
+OWNER UPDATE
+Resume the workflow, but reduce ChatGPT credit consumption by delegating
+independent code audits and routine handoff/publish coordination to DeepSeek.
+AGENTS.md now records this superseding policy. HIGH for implementation, LOW for
+read-only independent audits/triage. Keep meaningful audio/state/concurrency code
+audits in a FRESH session; the implementation session cannot approve itself.
+Terminal checks/caching remain model-free. Wake Codex only for real exceptions,
+uncertain acceptance, owner decisions, protected conflicts or repeated failures.
+
+CURRENT WORK / PRESERVATION
+D2b35 candidate completed run612ac5c07df44088bfe4037fa0af72c0 while owner paused.
+It remains uncommitted/unaudited. Original worker handoff is archived verbatim;
+read the previous-handoff.bin in this priority audit folder ONLY if necessary,
+not the historical archive. Preserve its source/plugin/Processor.*, native
+looper.js, tools/aion.py, ProjectSaveTests/Ui and MouseWorkflowHost changes.
+Do not add another product feature or publish D2b35 without its independent
+audit and passing mapped evidence. This assignment edits CI/orchestration only.
+
+CI FACTS / EVIDENCE
+.github/workflows/core.yml and capture-quality.yml both use checkout@v4 and run
+the entire Debug core suite redundantly. Node20 warning is NOT the job failure.
+Downloaded full logs (retain):
+build/agent-automation/github-core-failed.log (run48816555305)
+build/agent-automation/github-capture-failed.log (run48816554982).
+Failures include missing test executables, missing independent .reference files,
+arp_connected_contract and arp_owner_contract assertions, core_realtime timeout,
+reference-based JS and frontend failures. Diagnose exact failures, not just tags.
+Verified official checkout@v6 and setup-node@v6 action.yml use node24; set project
+Node24 explicitly, no insecure-Node opt-outs. Sources:
+https://raw.githubusercontent.com/actions/checkout/v6/action.yml
+https://raw.githubusercontent.com/actions/setup-node/v6/action.yml
+https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+Local independent Ascii reference HEAD is e18749258a504b209b734b41d0dea3db36f1b266;
+resources/reference-manifest.json pins original files. Preserve unchanged source
+and verify required hashes when restoring CI reference setup.
+
+IMPLEMENT CI RECOVERY
+Fix workflow runtime/setup, use appropriate optimized native checks and bounded
+parallelism, avoid repeating the same whole suite in two jobs, cancel superseded
+runs and keep failed logs/artifacts/summaries. Preserve meaningful coverage;
+never skip a real failure, loosen tolerances or suppress required tests to green.
+Separate setup defects, real assertions and diagnostic-only PCM evidence honestly.
+Default/conditional target registration must match what is actually built.
+CMakeLists.txt has unrelated protected owner edits: do NOT overwrite or stage
+those. If CMake changes are essential, prepare a focused patch against committed
+HEAD in an isolated checkout plus evidence; report the overlap for Codex review.
+Other task-owned fixes may edit focused tests/tools/workflows as justified, but
+preserve all parked D2b35 changes. Do not blanket stage/reset/clean or publish.
+
+IMPLEMENT DELEGATED AUDITS (ignored local build/agent-automation)
+Extend the existing sequential coordinator, preferably a small isolated audit
+supervisor/adapter, not a rewrite. After terminal validation, a fresh full-access
+DeepSeek LOW session independently reads actual task diff/evidence, investigates
+meaningful risks, and emits a bounded structured decision plus findings/evidence
+and next focused handoff/repair assignment. This agent is READ-ONLY for product
+source, tests, policy and current handoff/archive; use before/after hashes of
+tracked/untracked task inputs, protected dirty files, HEAD/index and handoffs.
+Reject drift, incomplete/invalid receipts, wrong run/checkpoint, unknown outcome,
+missing/stale passing gate, failed checks or missing required coverage. Failed
+checks need repair, never auto-acceptance. Preserve exact identity/ownership.
+
+After reviewer process has COMPLETED, deterministic code validates its report,
+archives old deepchat RAW BYTES and writes the compact next assignment. On an
+accepted task only, explicitly stage reviewed task-owned files (including new
+files when justified), commit and use existing guarded publish; verify origin.
+On repair, write the focused HIGH assignment and launch only when allowed.
+Keep owner pause/stop (including the audit subprocess), UTC cost deferrals,
+protected paths, no-progress bounds, sequential claims and publish failure guards.
+Never have an implementation/audit process or overlapping auditor publish its
+own unchecked changes. No credentials/profile changes; use existing role overlay
+and fresh session (never --session-id), full-access/approval never as authorized.
+Routine successes should NOT queue ChatGPT completion events. Exceptions only;
+keep compact local status/logs showing audit verdicts, commits and next task.
+
+CONFIGURATION / VERIFICATION
+Test the orchestration with fake Harness processes and temporary local Git
+repos: pass/publish, repair, failed/stale validation, source/protected/handoff
+mutation, malformed/wrong receipt, cost deferral, pause/stop during audit,
+process exit/overlap, push failure and zero routine GPT notifications. No paid
+model calls merely for smoke tests. Keep terminal validation mapped/fail-fast.
+Stage activation/config changes for the supervisor to apply AFTER this worker
+finishes; do not restart/replace a live watcher while owning this task. Keep the
+bootstrap completion notification to this chat so installation gets checked once.
+After activation, first independently audit parked D2b35 and CI changes before
+publishing; do not silently certify the current combined dirty checkout.
+Document commands, recovery, failure summaries and reduced-notification policy.
+
+Stop at candidate with exact verification and remaining failures. Do not spend
+model turns polling broad tests. Supervisor handles deterministic waiting/checks.
+Before EVERY deepchat update append its COMPLETE old RAW BYTES to deepchatlog.txt,
+verify history preservation, then replace with concise current context. Respect
+all protected/private work. No packages/releases/commits/push from this worker.
+
+PARKED CANDIDATE GATE: passed, zero model calls. Report: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\612ac5c07df44088bfe4037fa0af72c0\validation-d451e48f10d948b18304fdf3715a9fa1.json
+Original D2b35 handoff copy: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\audit-aa0d6f3c2f104fb3b070b4084733dbf9/previous-handoff.bin
+From: DeepSeek implementation - 11 December 2026 UTC
+Source checkpoint: main d23e4df plus parked D2b35 product changes and this CI/audit candidate; uncommitted/unaudited, HEAD d23e4df.
+ACTIVE ASSIGNMENT: D2b36 candidate pending independent audit; supervisor owns deterministic validation, commit and guarded publish.
+
+OUTCOME
+CI workflows recovered: Node24 checkout/setup-node/upload-artifact v6, pinned independent reference checkout plus SHA256 verification, optimized Release ci preset, bounded parallel ctest, one full core job, capture job builds only its probe, concurrency cancellation, failure summaries/artifacts. A delegated independent LOW audit adapter is implemented and tested; activation is staged, NOT enabled. Real Arp failures remain: do not publish as green.
+
+CHANGED (task-owned)
+.github/workflows/core.yml and capture-quality.yml; CMakePresets.json (ci); resources/reference-manifest.json (repo/commit pin); tools/verify_reference.py (new); tests/MetronomeParity.cjs (production softLimit oracle, exact 1e-6); docs/CI_AND_AUTOMATION.md, docs/BUILDING.md.
+Ignored local automation: build/agent-automation/{audit_contract,audit_supervisor,fake_harness,test_audit_supervisor,activate-delegated-audit}.py, coordinator.py, watchdog.py, completion_notify.py, README, patches/d2b36-cmake-node-discovery.patch, repro scripts. Parked D2b35 and protected owner files untouched.
+
+EVIDENCE (under build/agent-automation)
+- logs/d2b36-audit-tests-11-20261211T222228617561Z-74541b5b.log: 20/20 fake-harness/temp-Git cases pass (accept+publish, repair, complete, blocked, failed/stale validation, source/protected/handoff drift, malformed/wrong receipt, stop/pause, process exit, overlap, publish failure, cost deferral, zero routine GPT notifications).
+- logs/d2b36-automation-regression-final-20261211T222049933631Z-7286e7b6.log: 42 existing automation tests pass.
+- test-runs/d2b36-linux-ci-preset.log: ci Release; explicit node resolves previously "Not Run" JS tests.
+- test-runs/d2b36-linux-cmake-patch.log: focused CMake patch applies to committed HEAD; default node discovery registers tests. Owner CMakeLists edit was NOT modified.
+- logs/d2b36-ci-config-checks-20261211T222148391878Z-9053cb32.log and d2b36-workflow-yaml-check.log: JSON/YAML parse plus 16 reference hashes at e1874925.
+- test-runs/d2b36-metronome-fixed-20261211T221831567730Z-430efaf2.log and d2b36-linux-metronome-softlimit.log: pass, max error 4.8e-8.
+- test-runs/d2b36-arp-*-fresh (Windows) and d2b36-linux-arp-*-release.log: retained failures. First-mismatch diagnostics in d2b36-linux-arp-*-debug.log.
+
+REMAINING / UNMAPPED
+Arp connected/owner fail on fresh Windows and Linux; CI stays red until repaired. No test skipped or tolerance loosened. Workflow YAML, CMakePresets, verify tool and MetronomeParity are not mapped by validationGate; direct checks above; activation adds a future ci-reference-pin profile. GitHub Actions was not run. No listening/device claim.
+
+NEXT
+Supervisor: run deterministic validation, check the one bootstrap completion, then only after review run activate-delegated-audit.py and restart the watcher. The first delegated audit must cover parked D2b35 plus CI before any publish. Repair Arp separately.
+From: Codex bootstrap audit - 11 December 2026 UTC
+Source checkpoint: main d23e4df + parked D2b35 + D2b36 CI/automation candidate.
+NOT committed/pushed. ACTIVE ASSIGNMENT: D2b36-1 repair audit decision guards and failed-gate routing before activation.
+
+OUTCOME
+Worker receipt verified, mapped terminal validation passes:
+build/agent-automation/runs/4f95532d2245447fae90265eec40396f/validation-8464f52afded48f48d091f139a9397b9.json.
+CI setup candidates use Node24-compatible v6 actions, pinned reference/hash checks,
+Release/bounded tests and nonduplicated capture coverage. Real Arp connected and
+owner tests still fail on fresh Windows/Linux. CI is NOT green; no publish.
+D2b35 product candidate remains parked/unaudited. Protected owner edits untouched.
+Delegated audit activation remains OFF; preserve that until bootstrap review.
+
+INDEPENDENT BOOTSTRAP FAILURES (fake Harness, NO model/network calls)
+Codex added two tests to test_audit_supervisor.py. Both FAIL:
+1. test_repair_with_a_real_blocker_remains_an_automatic_repair: report decision
+repair with a blocker is rejected as if accepted, causing an unnecessary GPT
+escalation instead of focused automatic repair.
+2. test_complete_with_a_blocker_cannot_commit_or_publish: decision complete with
+a blocker actually commits/pushes in the temporary repo. Must fail closed.
+Exact immutable log:
+build/agent-automation/logs/workflow-upgrade/audit-decision-repro-20261211T223744052851Z-2085dc38.log.
+Cause: audit_contract.validate_report checks blockers inside accept/repair branch
+but excludes complete. Check coverageGaps for complete too; it cannot bypass
+acceptance obligations by choosing another terminal decision. Retain all cases.
+
+FOCUSED HIGH REPAIR
+Fix these guards: repair may contain blocker findings and next repair assignment;
+accept AND complete must reject unresolved blockers/required coverage gaps and
+failed/stale/drifting validation. No commit/push on rejected terminal decisions.
+Keep existing exact reviewed/protected-file/identity/receipt/publish contracts.
+
+Also close failed-gate routing: start_audit/main currently refuse any failed
+validation and stop the loop, rather than delegate LOW failure diagnosis for a
+focused HIGH repair. Allow fresh failed evidence to reach a READ-ONLY repair-only
+LOW reviewer; never treat it as acceptance. Prove evidence freshness/identity and
+honor pause/cost/overlap. A failed gate may yield repair or real owner blocker,
+never accept/complete; ordinary test failures should not wake GPT just to read
+logs. Missing/stale/drifting evidence still fails closed. Test this without paid
+calls, including failed-to-repair and failed-to-accept/complete rejection.
+
+Map the KNOWN failing arp_connected_contract/arp_owner_contract plus the changed
+metronome oracle into applicable acceptance checks so automatic acceptance cannot
+ignore them merely because the existing project-persistence profile is green.
+Keep necessary builds and checks proportional/fail-fast. Do not repair DSP or
+loosen tests in this bootstrap slice; the first independent delegated reviewer
+must audit parked D2b35/CI and dispatch the focused Arp implementation repair.
+Preserve its Windows/Linux failure logs and diagnostics. Do not claim CI green.
+
+Use the existing staged activation script; do not activate/restart while this
+worker is running. Stop at candidate after the reproducer, fake-auditor tests
+and relevant orchestration regressions. Codex will check this bootstrap once,
+then activate LOW independent audits/HIGH repairs with exceptions-only GPT wakes.
+Keep owner pause/stop, UTC windows, fresh full access and raw handoff archiving.
+No code/file overlap with parked product/private changes, no packages/releases,
+no commit/push from worker. CMake protected patch stays separate; workflow node
+cache override avoids needing that patch now. Retain all failure evidence.
+Before EVERY handoff update append complete old RAW BYTES to deepchatlog.txt,
+then replace with concise outcome, verification, blockers and next assignment.
+From: DeepSeek HIGH D2b36-1 repair - 11 December 2026 UTC
+Source checkpoint: main d23e4df + parked D2b35 + local D2b36 automation changes.
+NOT committed/pushed. ACTIVE ASSIGNMENT: Codex bootstrap review of D2b36-1, then
+activate LOW audits; the first reviewer audits parked D2b35/CI and dispatches the
+focused Arp/metronome HIGH repair.
+
+OUTCOME (candidate only, implemented by this worker)
+- audit_contract: repair may carry blocker findings/coverage gaps; accept AND
+  complete reject blockers, unresolved coverage gaps and failed/drifting
+  receipts. Failed-evidence audits may only repair or block; terminal decisions
+  are rejected before any commit/push. apply_decision and coordinator.finish_audit
+  repeat the guard for defence in depth.
+- Failed-gate routing: coordinator.start_audit and audit_supervisor.main accept
+  fresh failed evidence only after exact report hash/key/HEAD/drift checks
+  (validation_gate.evidence_is_current); missing/stale/drifting evidence fails
+  closed. The LOW reviewer runs READ-ONLY repair-only; repair writes a HIGH
+  assignment without commit, blocked is the only owner escalation. Pause and
+  overlap are refused; the subsequent HIGH launch keeps existing cost-window
+  deferral. Ordinary failures queue no completion event.
+- Live config maps Processor/Arp paths to build+ctest
+  arp_connected_contract/arp_owner_contract and Metronome/Engine/
+  MetronomeParity.cjs to aion_metronome_probe+js_native_metronome, ahead of
+  project-persistence, so a green persistence profile cannot hide them.
+
+VERIFIED LOCALLY (fake harness only; no paid calls)
+- build/agent-automation/logs/workflow-upgrade/orchestration-final2-20261211T225056892987Z-dec9fbad.log:
+  80 tests OK (test_validation_gate, test_audit_supervisor, test_coordinator,
+  test_roles, test_cost_policy, test_completion_notify, test_watchdog).
+- .../mapped-ctest-list-20261211T224742691235Z-b7381541.log: build/windows
+  resolves Test #115 arp_connected_contract, #154 arp_owner_contract,
+  #237 js_native_metronome.
+- .../live-plan-mapping-20261211T224751958176Z-a56c347c.log: current plan
+  includes both mapped checks; Processor.cpp and MetronomeParity.cjs are covered.
+- Pre-fix repro retained: .../audit-decision-repro2-20261211T224105427371Z-9ec8bff5.log
+  (both new guards failed before the fix). Earlier gate run failure retained:
+  .../gate-tests1-20261211T224614160069Z-111e705c.log (fixture missing tests dir;
+  fixed in the test, not by weakening an assertion).
+
+NOT RUN / PENDING
+- arp_connected_contract, arp_owner_contract and js_native_metronome were not
+  executed here (known red at d23e4df; parked D2b35 may change them). Linux
+  Arp/metronome, native builds, 64/128 matrices, independent audit, activation,
+  commit/push and release checks remain coordinator/Codex work.
+- Preflight validation-8464f52afded48f48d091f139a9397b9.json is prior-candidate
+  evidence. The added acceptance profiles invalidate that plan identity; rerun
+  the deterministic gate. No CI-green claim.
+
+CHANGED (all under ignored build/; docs untracked)
+build/agent-automation/{audit_contract.py,audit_supervisor.py,coordinator.py,
+validation_gate.py,config.json,test_audit_supervisor.py,test_validation_gate.py};
+docs/CI_AND_AUTOMATION.md. No product/DSP/test-loosening, packages, protected
+owner edits, commit or push. Delegated audit activation remains OFF.
+
+NEXT
+Codex checks this bootstrap once, then runs the staged activation script and
+restarts the watcher. The first LOW audit must review parked D2b35/CI and
+dispatch the focused Arp/metronome HIGH repair; keep the known failure logs and
+do not claim CI green.
+From: DeepSeek HIGH D2b36-1 repair - 11 December 2026 UTC
+Source checkpoint: main d23e4df + parked D2b35 + local D2b36 automation changes.
+NOT committed/pushed. ACTIVE ASSIGNMENT: Codex bootstrap review of D2b36-1, then
+activate LOW audits; the first reviewer audits parked D2b35/CI and dispatches the
+focused Arp/metronome HIGH repair.
+
+OUTCOME (candidate only, implemented by this worker)
+- audit_contract: repair may carry blocker findings/coverage gaps; accept AND
+  complete reject blockers, unresolved coverage gaps and failed/drifting
+  receipts. Failed-evidence audits may only repair or block; terminal decisions
+  are rejected before any commit/push. apply_decision and coordinator.finish_audit
+  repeat the guard for defence in depth.
+- Failed-gate routing: coordinator.start_audit and audit_supervisor.main accept
+  fresh failed evidence only after exact report hash/key/HEAD/drift checks
+  (validation_gate.evidence_is_current); missing/stale/drifting evidence fails
+  closed. The LOW reviewer runs READ-ONLY repair-only; repair writes a HIGH
+  assignment without commit, blocked is the only owner escalation. Pause and
+  overlap are refused; the subsequent HIGH launch keeps existing cost-window
+  deferral. Ordinary failures queue no completion event.
+- Live config maps Processor/Arp paths to build+ctest
+  arp_connected_contract/arp_owner_contract and Metronome/Engine/
+  MetronomeParity.cjs to aion_metronome_probe+js_native_metronome, ahead of
+  project-persistence, so a green persistence profile cannot hide them. The
+  config generator carries the same profiles so a regeneration keeps the map.
+
+VERIFIED LOCALLY (fake harness only; no paid calls)
+- build/agent-automation/logs/workflow-upgrade/orchestration-final2-20261211T225056892987Z-dec9fbad.log:
+  80 tests OK (test_validation_gate, test_audit_supervisor, test_coordinator,
+  test_roles, test_cost_policy, test_completion_notify, test_watchdog).
+- .../mapped-ctest-list-20261211T224742691235Z-b7381541.log: build/windows
+  resolves Test #115 arp_connected_contract, #154 arp_owner_contract,
+  #237 js_native_metronome.
+- .../live-plan-mapping-20261211T224751958176Z-a56c347c.log: current plan
+  includes both mapped checks; Processor.cpp and MetronomeParity.cjs are covered.
+- Pre-fix repro retained: .../audit-decision-repro2-20261211T224105427371Z-9ec8bff5.log
+  (both new guards failed before the fix). Earlier gate run failure retained:
+  .../gate-tests1-20261211T224614160069Z-111e705c.log (fixture missing tests dir;
+  fixed in the test, not by weakening an assertion).
+
+NOT RUN / PENDING
+- arp_connected_contract, arp_owner_contract and js_native_metronome were not
+  executed here (known red at d23e4df; parked D2b35 may change them). Linux
+  Arp/metronome, native builds, 64/128 matrices, independent audit, activation,
+  commit/push and release checks remain coordinator/Codex work.
+- Preflight validation-8464f52afded48f48d091f139a9397b9.json is prior-candidate
+  evidence. The added acceptance profiles invalidate that plan identity; rerun
+  the deterministic gate. No CI-green claim.
+
+CHANGED (all under ignored build/; docs untracked)
+build/agent-automation/{audit_contract.py,audit_supervisor.py,coordinator.py,
+validation_gate.py,config.json,configure_validation.py,test_audit_supervisor.py,
+test_validation_gate.py}; docs/CI_AND_AUTOMATION.md. No product/DSP/test-loosening,
+packages, protected owner edits, commit or push. Delegated audit activation
+remains OFF.
+
+NEXT
+Codex checks this bootstrap once, then runs the staged activation script and
+restarts the watcher. The first LOW audit must review parked D2b35/CI and
+dispatch the focused Arp/metronome HIGH repair; keep the known failure logs and
+do not claim CI green.
+From: DeepSeek LOW independent repair-only audit - 11 December 2026 UTC
+Source checkpoint: main d23e4df + parked D2b35 project-recent changes + local D2b36 automation changes. Not committed or pushed.
+ACTIVE ASSIGNMENT: HIGH Arp exact-PCM contract repair for the known-red tests exposed by the deterministic gate. Do not accept, commit or publish until the full gate passes.
+
+FAILURE (fresh, reproducible)
+- Gate check `arp-connected-owner-contracts` exited 8. CTest #115 `arp_connected_contract` and #154 `arp_owner_contract` both failed.
+- `build/windows/Release/aion_arp_connected_tests.exe` exits 1 and prints:
+  `connected user-ordered Q/C/A and persistent source/history PCM`
+  That is `tests/ArpConnectedTests.cpp:171`, `check(error<=1e-6&&nonzero>.001,...)`.
+- `build/windows/Release/aion_arp_owner_tests.exe` exits 1 and prints:
+  `exact nonzero stereo PCM for prepared/restored/live organic modes`
+  That is `tests/ArpOwnerTests.cpp:189`, exact actual-vs-reference stereo sample equality in `organicPcm`.
+- Gate evidence: `build/agent-automation/runs/9d366d07e064429daeef12a40c394261/validation-28ea3879d5634f0c8c260fea5f3f1ffd.json` (status failed, key c9a2f375c0976e02ad3f3a858d6edf1f47611b5133d8f63e95e888f0d1be6beb, sha256 fb42a81271176b2545d2f5b848a5ac1241ab204321617e9bf26a9cf79fcafdc3) and `check-17e2f81f70424de79003cb62c2853e3a.log`.
+
+REQUIRED DIAGNOSIS
+- Reproduce only these two binaries first, then instrument the smallest failing path to print the first divergent block/sample, expected/native PCM, source-active state and Arp graph state. The tests currently abort without numeric diagnostics.
+- Determine whether the fault is in product PCM (`LoopBankArp.cpp` / `ArpDelayGraph` / `ArpDelay` / owner edit ordering) or in a stale test oracle. Do not assume the root cause.
+- `docs/CI_AND_AUTOMATION.md:45-51` claims the connected failure first diverges after a `QCATFODBVKZG` chain at block 10304 with a 0.00114473 tail. That claim does not match the current test's chains (`QCA`, `AQC`, `QAC`, `CQA`, `CAQ`, `A`, `QC`, `QCA` at `tests/ArpConnectedTests.cpp:127`) and is not in the gate log. Re-derive it; do not trust it.
+- Check the production 5 ms source-active gate around `stopImmediate`/`stopAll`, `LoopBank::tickArp` return gating, the 128-frame Arp modulation/worklet boundary, and `ArpSettingsOwner::voice`/`restore` versus the direct `Engine` reference path.
+- Both Arp tests link only `aion_core` (`CMakeLists.txt:335-337`, `389-391`). The D2b35 `Processor` recent-project hunk is not on their link path, so do not assume it caused this failure.
+
+CONSTRAINTS
+- Read-only until the focused repair is authorized; the current candidate is not accepted.
+- Do not weaken `error<=1e-6&&nonzero>.001` or exact stereo equality. If a test oracle is wrong, prove replacement PCM with a separate independent oracle and retain the old coverage at its proper layer.
+- Do not touch protected owner/private paths: `.gitattributes`, `CMakeLists.txt`, `CREDITS.md`, `docs/DEEPSEEK_*`, `docs/DUSK_IMPLEMENTATION_PLAN.md`, `docs/FULL_PRESETS_HANDOFF.txt`, `docs/HARMONY.md`, `docs/LICENSING.md`, `docs/MIGRATION_CURRENT.md`, `docs/ZIGZ_IMPLEMENTATION_PLAN.md`, `output/*`, `source/core/VocalPitch*`, `tests/Harmony*`, `tests/VocalPitchTests.cpp`, `third_party/signalsmith-stretch/*`, `tools/Harmony*`, `tools/PackageStandalone.ps1`, `voice.wav`. Do not stage them.
+- Do not edit build outputs, deepchat.txt/deepchatlog.txt, Git index/history, credentials or permissions. No commit/push/publish and no paid calls.
+
+VERIFICATION
+- After the fix, rerun `ctest --test-dir build/windows -C Release -R "^(arp_connected_contract|arp_owner_contract)$" --output-on-failure --no-tests=error` and report both exit codes with full logs.
+- Then rerun the entire deterministic gate from scratch so the unrun `js_native_metronome`, `core-project-open`, `processor-project-64`, `processor-project-128`, `linux-isolated-project-contracts`, `reference-pin` and `ci-preset-json` checks are executed. A green partial subset is not acceptance.
+- Leave all failures and logs retained. Report unrun Linux/listening/device checks honestly.
+
+NEXT
+Return a focused candidate diff and evidence. The coordinator must run the full gate before any audit can accept or commit. No publish from the worker.From: DeepSeek LOW independent audit - 11 December 2026 UTC
+Source checkpoint: main d23e4df + parked D2b35 project-recent changes + local D2b36 automation changes. Not committed or pushed.
+ACTIVE ASSIGNMENT: HIGH complete the two audit findings before any acceptance: replace the stale Arp failure evidence in docs/CI_AND_AUTOMATION.md with the current re-derived result, restore/prove the removed ArpOwner restore-transition coverage, then run the actual WebView2 REOPEN LAST test at 64/128 and the full deterministic gate from scratch. Do not accept, commit or publish until all pass.
+
+FINDINGS TO FIX
+- docs/CI_AND_AUTOMATION.md:39-62 still says arp_connected_contract and arp_owner_contract fail at d23e4df, cites a QCATFODBVKZG chain at block 10304 with a 0.00114473 tail, and calls these retained failures. The current focused ctest passes 2/2 (build/agent-automation/runs/4efc1dbdd2404d7f8bdf010f305eeb17/check-6e3dce7b4bb8429ea294e257527b2d39.log) and the current chains are QCA/AQC/QAC/CQA/CAQ/A/QC/QCA. Re-derive the original failing block/sample from the actual test/log or remove the unsupported claim; state the repaired state accurately.
+- tests/ArpOwnerTests.cpp:184-190 adds a 160-frame settle after restore and only then asserts exact PCM. This drops the previously failing sample-0 restored-voicing comparison without an independent replacement oracle, contrary to the assignment's "retain old coverage at its proper layer". Add a separate independent oracle for the bounded restore crossfade (or compare its formula exactly) while keeping exact stereo equality and the settled/live mode checks. Do not simply widen the settle.
+- tests/ProjectSaveUi.cjs:246-311 adds a real REOPEN LAST WebView2 workflow, but validation only runs `node --check tests/ProjectSaveUi.cjs` and `ProjectSaveUi` is not registered in CTest. Rebuild aion_mouse_host and run tools/TestProjectSaveUi.ps1 -Block 64 and -Block 128 (or the equivalent actual WebView2 host), retain logs, and fix any failure. Do not weaken the button/metadata/empty/nonempty/confirmation assertions.
+
+CONSTRAINTS
+- Read-only until the focused repair is authorized; current candidate is not accepted.
+- Exact PCM thresholds remain: error<=1e-6 && nonzero>.001 and exact stereo equality. No test skips, filters or tolerance changes.
+- Do not touch protected owner/private paths: .gitattributes, CMakeLists.txt, CREDITS.md, docs/DEEPSEEK_*, docs/DUSK_IMPLEMENTATION_PLAN.md, docs/FULL_PRESETS_HANDOFF.txt, docs/HARMONY.md, docs/LICENSING.md, docs/MIGRATION_CURRENT.md, docs/ZIGZ_IMPLEMENTATION_PLAN.md, output/*, source/core/VocalPitch*, tests/Harmony*, tests/VocalPitchTests.cpp, third_party/signalsmith-stretch/*, tools/Harmony*, tools/PackageStandalone.ps1, voice.wav. Do not stage them.
+- Do not edit build outputs, deepchat.txt/deepchatlog.txt, Git index/history, credentials or permissions. No commit/push/publish and no paid calls.
+
+VERIFICATION
+- Rebuild/rebuild the touched targets, then rerun `ctest --test-dir build/windows -C Release -R "^(arp_connected_contract|arp_owner_contract)$" --output-on-failure --no-tests=error` and report both exit codes with full logs.
+- Run the actual WebView2 project-save UI test at 64/128 with a freshly rebuilt aion_mouse_host; retain the full output.
+- Rerun the entire deterministic gate from scratch so js_native_metronome, core-project-open, processor-project-64, processor-project-128, linux-isolated-project-contracts, reference-pin and ci-preset-json are executed. A green subset is not acceptance.
+- Leave all failures and logs retained. Report unrun Linux/listening/device checks honestly.
+
+NEXT
+Return a focused candidate diff and evidence. The coordinator must run the full gate before any audit can accept or commit. No publish from the worker.From: DeepSeek HIGH implementation - 12 December 2026 UTC
+Source checkpoint: HEAD d23e4df3f6e7d24ec59fb46be3775c662eb0aca3 + working candidate. Not committed or pushed.
+
+ACTIVE ASSIGNMENT: candidate handoff for the three audit findings. Supervisor owns audit, acceptance, commit and publish.
+
+OUTCOME
+- tests/ArpOwnerTests.cpp: replaced the 160-frame skip-only settle with an exact independent oracle for the full-bank restore crossfade. It captures the pre-restore rendered tail, checks sample 0 and all 160 faded frames against the production formula (1 - remaining/160), then keeps the settled loose/original exact-stereo PCM and live mode checks. No threshold, test or case was removed.
+- docs/CI_AND_AUTOMATION.md: removed the unsupported QCATFODBVKZG / block 10304 / 0.00114473 retained-failure claim. It now documents the repaired state, actual chains QCA/AQC/QAC/CQA/CAQ/A/QC/QCA, exact thresholds, the softLimit metronome oracle and the unregistered WebView2 gate.
+- tests/ProjectSaveUi.cjs and tests/MouseWorkflowHost.cpp: reviewed only; no assertion weakened. Rebuilt aion_mouse_host and ran the actual WebView2 REOPEN LAST workflow at 64 and 128; both pass.
+
+EVIDENCE (all under build/agent-automation/runs/arpui-repair/)
+- build-mouse-host-20261211T235652157175Z-59a819cb.log exit 0
+- project-save-ui-64-20261211T235713589722Z-d3359704.log exit 0
+- project-save-ui-128-20261211T235746697650Z-3e439a6c.log exit 0
+- build-arp-both-final-20261211T235834119778Z-4d67533f.log exit 0
+- arp-both-final-20261211T235848267998Z-552b3b0a.log exit 0, ctest 2/2 passed
+Retained oracle-development failures:
+- arp-owner-contract-20261211T235731515254Z-786b0891.log exit 8 (first oracle used 1/160 rounding; not a product failure)
+- run-arp-owner-diag-20261211T235758135591Z-c30bad1e.log exit 1 (diagnostic exposed the last-bit mismatch; fixed by matching 1 - 159/160)
+
+FILES CHANGED BY THIS SLICE
+tests/ArpOwnerTests.cpp, docs/CI_AND_AUTOMATION.md. The parked D2b35/D2b36 candidate files are unchanged by this slice. No protected file was staged or edited by this slice.
+
+REMAINING / UNRUN
+- Full deterministic gate (js_native_metronome, core-project-open, processor-project-64/128, linux-isolated-project-contracts, reference-pin, ci-preset-json) is coordinator work; not claimed run.
+- REOPEN LAST WebView2 is not registered in CTest and CMakeLists.txt is protected, so it remains an unmapped manual gate. No Linux, listening or device claim.
+- Do not stage protected pre-existing modifications; no commit/push.
+From: DeepSeek HIGH implementation - 11 December 2026 UTC
+Source checkpoint: HEAD d23e4df3f6e7d24ec59fb46be3775c662eb0aca3 + working candidate. Not committed or pushed.
+
+ACTIVE ASSIGNMENT: candidate handoff for the three audit findings. Supervisor owns audit, acceptance, commit and publish.
+
+OUTCOME
+- tests/ArpOwnerTests.cpp: replaced the 160-frame skip-only settle with an exact independent oracle for the full-bank restore crossfade. It captures the pre-restore rendered tail, checks sample 0 and all 160 faded frames against the production formula (1 - remaining/160), then keeps the settled loose/original exact-stereo PCM and live mode checks. No threshold, test or case was removed.
+- docs/CI_AND_AUTOMATION.md: removed the unsupported QCATFODBVKZG / block 10304 / 0.00114473 retained-failure claim. It now documents the repaired state, actual chains QCA/AQC/QAC/CQA/CAQ/A/QC/QCA, exact thresholds, the softLimit metronome oracle and the unregistered WebView2 gate.
+- tests/ProjectSaveUi.cjs and tests/MouseWorkflowHost.cpp: reviewed only; no assertion weakened. Rebuilt aion_mouse_host and ran the actual WebView2 REOPEN LAST workflow at 64 and 128; both pass.
+
+EVIDENCE (all under build/agent-automation/runs/arpui-repair/)
+- build-mouse-host-20261211T235652157175Z-59a819cb.log exit 0
+- project-save-ui-64-20261211T235713589722Z-d3359704.log exit 0
+- project-save-ui-128-20261211T235746697650Z-3e439a6c.log exit 0
+- build-arp-both-final-20261211T235834119778Z-4d67533f.log exit 0
+- arp-both-final-20261211T235848267998Z-552b3b0a.log exit 0, ctest 2/2 passed
+Retained oracle-development failures:
+- arp-owner-contract-20261211T235731515254Z-786b0891.log exit 8 (first oracle used 1/160 rounding; not a product failure)
+- run-arp-owner-diag-20261211T235758135591Z-c30bad1e.log exit 1 (diagnostic exposed the last-bit mismatch; fixed by matching 1 - 159/160)
+
+FILES CHANGED BY THIS SLICE
+tests/ArpOwnerTests.cpp, docs/CI_AND_AUTOMATION.md. The parked D2b35/D2b36 candidate files are unchanged by this slice. No protected file was staged or edited by this slice.
+
+REMAINING / UNRUN
+- Full deterministic gate (js_native_metronome, core-project-open, processor-project-64/128, linux-isolated-project-contracts, reference-pin, ci-preset-json) is coordinator work; not claimed run.
+- REOPEN LAST WebView2 is not registered in CTest and CMakeLists.txt is protected, so it remains an unmapped manual gate. No Linux, listening or device claim.
+- Do not stage protected pre-existing modifications; no commit/push.

@@ -24,6 +24,104 @@ struct DevicePlaybackObservation {
     aion::CallbackAudibleTime time{};
     bool operator==(const DevicePlaybackObservation&) const noexcept = default;
 };
+namespace aion {
+// D2b35: ONE "last successfully saved or opened project" pointer. Message
+// thread only; no audio callback, APVTS state or archive format depends on it.
+// The file is a small versioned JSON document written atomically beside a
+// caller-injected settings path. Corrupt/missing/unwritable metadata is a safe
+// "no recent project", never an error for an already saved archive or session.
+class ProjectRecentStore final {
+public:
+    static constexpr int maxMetadataBytes=8192;
+    static constexpr int maxPathBytes=4096;
+    static juce::File defaultFile(){
+       #if JUCE_LINUX || JUCE_BSD
+        const auto config=juce::SystemStats::getEnvironmentVariable("XDG_CONFIG_HOME",{});
+        const auto base=config.isEmpty()?juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".config")
+            :juce::File::isAbsolutePath(config)?juce::File(config):juce::File{};
+        return base==juce::File{}?base:base.getChildFile("Aion-Looper/project-recent.json");
+       #else
+        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Aion-Looper/project-recent.json");
+       #endif
+    }
+    explicit ProjectRecentStore(juce::File metadataFile={})
+        : file(metadataFile==juce::File{}?defaultFile():std::move(metadataFile)){
+        load();
+    }
+    const juce::File& getFile() const noexcept {return file;}
+    bool available() const noexcept {return path.isNotEmpty();}
+    juce::String getPath() const {return path;}
+    juce::String getFileName() const {
+        return path.isEmpty()?juce::String{}:juce::File(path).getFileName();
+    }
+    // A metadata failure must not invalidate the archive or the current
+    // session: the in-memory choice advances regardless and only the restart
+    // copy is lost. Returns whether the bounded atomic write succeeded.
+    bool remember(const juce::String& absolutePath){
+        if(!validPath(absolutePath))return false;
+        path=absolutePath;
+        return persist();
+    }
+private:
+    static bool validPath(const juce::String& value){
+        if(value.isEmpty()||value.getNumBytesAsUTF8()>maxPathBytes)return false;
+        if(value.indexOfChar(0)>=0||!juce::File::isAbsolutePath(value))return false;
+        const juce::File candidate(value);
+        return candidate.getFileName().isNotEmpty()&&candidate.hasFileExtension("aionp");
+    }
+    void load(){
+        path={};
+        // A malformed or inaccessible document is simply no remembered choice.
+        try {
+            if(file==juce::File{})return;
+            const auto size=file.getSize();
+            if(!file.existsAsFile()||size<=0||size>maxMetadataBytes)return;
+            juce::FileInputStream stream(file);
+            if(!stream.openedOk())return;
+            juce::MemoryBlock bytes;
+            if(!stream.readIntoMemoryBlock(bytes,maxMetadataBytes+1))return;
+            if(bytes.getSize()==0||bytes.getSize()>maxMetadataBytes)return;
+            const auto* raw=static_cast<const char*>(bytes.getData());
+            const auto length=static_cast<int>(bytes.getSize());
+            if(!juce::CharPointer_UTF8::isValidString(raw,length))return;
+            const auto value=juce::JSON::parse(juce::String::fromUTF8(raw,length));
+            if(!value.isObject()||value.getProperty("format",{}).toString()!="aion-project-recent")return;
+            const auto version=value.getProperty("version",{});
+            if(!version.isInt()||static_cast<int>(version)!=1)return;
+            const auto stored=value.getProperty("path",{});
+            if(!stored.isString()||!validPath(stored.toString()))return;
+            path=stored.toString();
+        } catch(...) { path={}; }
+    }
+    bool persist() const {
+        try {
+            if(file==juce::File{})return false;
+            const auto parent=file.getParentDirectory();
+            if(!parent.isDirectory()&&parent.createDirectory().failed())return false;
+            auto* document=new juce::DynamicObject();
+            document->setProperty("format","aion-project-recent");
+            document->setProperty("version",1);
+            document->setProperty("path",path);
+            juce::var root(document);
+            const auto text=juce::JSON::toString(root,false);
+            const auto bytes=text.getNumBytesAsUTF8();
+            if(bytes<=0||bytes>maxMetadataBytes)return false;
+            juce::TemporaryFile temporary(file);
+            {
+                juce::FileOutputStream stream(temporary.getFile());
+                if(!stream.openedOk())return false;
+                if(!stream.write(text.toRawUTF8(),bytes))return false;
+                stream.flush();
+                if(stream.getStatus().failed())return false;
+            }
+            return temporary.overwriteTargetFileWithTemporary();
+        } catch(...) { return false; }
+    }
+    juce::File file;
+    juce::String path;
+};
+}
 // Native diagnostics, never an IPC meter level or proof of audible playback.
 struct MeterServiceStatus {
     std::uint32_t generation=0;
@@ -72,6 +170,7 @@ public:
         juce::String error,status;
         juce::String projectName,appVersion,createdUtc,stateSha256;
         std::uint64_t projectNameRevision=0; // Message-owned name identity captured at open admission.
+        std::uint64_t recentIntent=0; // D2b35 admission identity for the recent-project pointer.
         int formatVersion=0;
         double sampleRate=0;
         std::int64_t snapshotFrame=0;
@@ -106,6 +205,7 @@ public:
         aion::LoopBank::ProjectSnapshotResult snapshot{};
         std::uint32_t request=0,generation=0;
         std::uint64_t sequence=0;
+        std::uint64_t recentIntent=0; // D2b35 admission identity for the recent-project pointer.
         bool validationPending=false;
         std::atomic<bool> cancel{false},holdForTest{false},holdReached{false};
         std::atomic<bool> commitHoldForTest{false},commitReached{false};
@@ -115,7 +215,11 @@ public:
     };
     using OutputLatencyReader = std::function<aion::DeviceOutputLatency()>; // Optional controlled prepare-time IO.
     using ProcessorClockReader = double (*)() noexcept; // Immutable native test seam, never IPC.
-    explicit AionProcessor(ExportDestination = {},OutputLatencyReader = {},ProcessorClockReader = nullptr,aion::DeviceCallbackBinding* controlledDeviceClockOwner = nullptr);
+    // The optional metadata file is an isolated test/product injection point for
+    // the ONE recent-project pointer. Empty selects the native user-settings file.
+    explicit AionProcessor(ExportDestination = {},OutputLatencyReader = {},ProcessorClockReader = nullptr,
+                           aion::DeviceCallbackBinding* controlledDeviceClockOwner = nullptr,
+                           juce::File projectRecentMetadataFile = {});
     ~AionProcessor() override;
     void prepareToPlay(double, int) override;
     void releaseResources() override;
@@ -264,6 +368,11 @@ public:
         if(!pause)projectSaveValidationReached.store(false,std::memory_order_release);
     }
     bool projectSaveValidationPausedForTest() const noexcept {return projectSaveValidationReached.load(std::memory_order_acquire);}
+    // D2b35 deterministic recent-pointer ordering/read seam. Message thread only.
+    bool rememberProjectRecentForTest(const juce::File& file,std::uint64_t intent){
+        return rememberProjectRecent(file,intent);
+    }
+    juce::String projectRecentPathForTest() const {return projectRecent.getPath();}
     // D2b20 native picker lifetime hooks. They drive the same completion path as
     // the OS dialog and never replace a dialog-visible test.
     unsigned beginLoadChooserForTest(unsigned track,std::uint64_t clearEpoch,std::uint32_t generation);
@@ -340,6 +449,7 @@ public:
     bool afxChooserOpenForTest();
     juce::AudioProcessorValueTreeState parameters;
 private:
+    aion::ProjectRecentStore projectRecent; // D2b35 message-owned recent pointer; never audio/state.
     friend struct AionDelayProcessorTestAccess; // Native test access only; no RPC or product control.
     friend struct AionJointEffectsProcessorTestAccess;
     friend struct AionReverbStateTestAccess;
@@ -396,6 +506,9 @@ private:
     std::uint64_t projectSaveChooserNameRevision=0; // Owner revision pinned with the chooser name.
     std::uint32_t projectSaveRequest=0,projectSaveGeneration=0,projectSaveChooserToken=0;
     std::uint64_t projectSaveSequence=0;
+    // D2b35 ordered by admitted intent identity, shared by save and open, so an
+    // older asynchronous completion can never overwrite a newer accepted choice.
+    std::uint64_t projectRecentIntent=0,projectRecentAcceptedIntent=0;
     bool projectSaveChooserOpen=false,projectSaveCancelRequested=false;
     std::uint32_t projectSaveChooserGeneration=0;
     std::atomic<int> projectSaveFailureInjection{0};
@@ -562,6 +675,7 @@ private:
     bool captureProjectMessageState(juce::MemoryBlock&,std::array<juce::String,aion::LoopBank::trackCount>&,
                                     std::array<std::uint64_t,aion::LoopBank::trackCount>&);
     bool validateProjectSnapshot(const ProjectSaveJob&,juce::String&);
+    bool rememberProjectRecent(const juce::File&,std::uint64_t intent);
     static void runProjectSaveWorker(std::shared_ptr<ProjectSaveJob>) noexcept;
     bool clipFloatBusy=false; // Test-only exact float reference request ownership.
     unsigned clipFloatTrack=0;

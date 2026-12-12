@@ -45,8 +45,10 @@ const run=spawnSync(process.argv[2],[],{input:commands.join('\n')+'\n',encoding:
 const values=run.stdout.trim().split(/\s+/).map(Number);assert.equal(values.length,n);
 for(let i=0;i<n;++i){const error=Math.abs(values[i]-out[0][i]);maximum=Math.max(maximum,error);assert(error<=1e-6,'A-rate metronome parity');}
 // Connected native Engine: use its accepted master-clock telemetry as the worklet
-// parameters, then compare the actual output pipeline (including output protection).
+// parameters, then compare the actual output pipeline (including the production
+// soft output protection, not the retired hard clamp).
 let connected=0;
+const softLimit=v=>{if(!Number.isFinite(v))return 0;const knee=.95,width=.03;const m=Math.abs(v);if(m<=knee)return v;return Math.sign(v)*(knee+width*(m-knee)/((m-knee)+width));};
 for(const sr of [8000,48000])for(const block of [64,128]){
  rate=sr;const processor=new Processor();
  const commands=[`prepare ${sr}`,'engine 8192 120 4 0.5 1 '+block+' 0','engine 10001 73.7 7 0.37 1 '+block+' 1','engine 5000 999 1 2 1 '+block+' 2','engine 1001 137.3 5 0.8 0 '+block+' 0','engine 16001 137.3 5 0.8 1 '+block+' 0'];
@@ -55,7 +57,7 @@ for(const sr of [8000,48000])for(const block of [64,128]){
   const [frame,count,bpm,origin,meter,volume,playing,...actual]=line.split(' ').map(Number);assert.equal(actual.length,count);context.currentFrame=frame;
   const output=[new Float32Array(count),new Float32Array(count)];
   processor.process([], [output],{bpm:Float32Array.of(bpm),origin:Float32Array.of(origin),beatsPerBar:Float32Array.of(meter),volume:Float32Array.of(volume),playing:Float32Array.of(playing)});
-  for(let i=0;i<count;++i){const expected=Math.max(-1,Math.min(1,output[0][i]));const error=Math.abs(actual[i]-expected);maximum=Math.max(maximum,error);assert(error<=1e-6,`Connected metronome ${sr}/${block} frame ${frame+i}: ${actual[i]} vs ${expected}`);samples++;}
+  for(let i=0;i<count;++i){const expected=softLimit(output[0][i]);const error=Math.abs(actual[i]-expected);maximum=Math.max(maximum,error);assert(error<=1e-6,`Connected metronome ${sr}/${block} frame ${frame+i}: ${actual[i]} vs ${expected}`);samples++;}
  }
  connected++;
 }

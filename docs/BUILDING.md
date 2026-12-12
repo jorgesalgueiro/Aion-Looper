@@ -35,6 +35,25 @@ Tests cover bounded/concurrent SPSC, sample-deadline gain, smoothing, 64/128 blo
 invariance, nonfinite input and no C++ new/delete in core processing. They do not
 certify all host/JUCE paths, hardware latency or full feature parity.
 
+## Optimized CI and GitHub Actions
+
+The `ci` preset is the Release variant used by both GitHub workflows:
+
+```sh
+cmake --preset ci -DAION_NODE_EXECUTABLE="$(command -v node)"
+cmake --build --preset ci --parallel 2
+ctest --preset ci --parallel 2
+```
+
+The explicit Node cache value matters because several committed JS-oracle tests
+are registered before the in-file `find_program` call. The `core` workflow also
+checks out the pinned independent Ascii-Looper reference and verifies its
+manifest hashes; the `capture-audio` workflow builds only the capture probe and
+does not repeat the full suite. Failure logs are uploaded as artifacts. See
+[CI_AND_AUTOMATION.md](CI_AND_AUTOMATION.md) for the delegated audit workflow
+and known retained failures. These commands do not certify a green CI run,
+listening, device or release acceptance.
+
 ## Ubuntu/Linux
 
 ```sh
