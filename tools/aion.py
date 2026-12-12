@@ -1,16 +1,210 @@
 #!/usr/bin/env python3
 """Development CLI for the running Aion-Looper Standalone (Python stdlib only)."""
 import argparse
+import base64
+import binascii
 import contextlib
 import json
 import os
 from pathlib import Path
+import struct
 import sys
 import time
 import uuid
 
 MAX_REQUEST = 32768
 MAX_REPLY = 2097152
+
+# Legacy `.alp` documents are one JSON text file with base64 PCM16 per loop.
+# Inventory is read-only and bounded: no project is opened, no audio is kept,
+# and custom-effect source is never evaluated.
+MAX_LEGACY_BYTES = 64 * 1024 * 1024
+MAX_LEGACY_WAV_BYTES = 48 * 1024 * 1024
+MAX_LEGACY_WAV_BASE64 = (MAX_LEGACY_WAV_BYTES // 3 + 1) * 4
+MAX_LEGACY_NAME = 256
+MAX_LEGACY_LOOPS = 20
+LEGACY_TOP_LEVEL_KEYS = (
+    'version', 'projectName', 'bpm', 'fxMixTime', 'timeSig', 'bars',
+    'syncEnabled', 'syncMode', 'dynamicSnapWindow', 'dynamicStartQuantize',
+    'inputLatencyMs', 'autoPlayAfterRecord', 'autoRecordNext',
+    'metronomeVolume', 'countIn', 'inputParams', 'inputChain',
+    'inputEffectsState', 'inputActivePresets', 'masterVolume', 'masterFx',
+    'masterMixVolume', 'inputTracks', 'drone', 'effects', 'customEffects',
+    'tracker', 'keyMapping', 'loops', 'samplers', 'fxPresets',
+    'globalPresets', 'effectPresets')
+LEGACY_UNPORTED_SECTIONS = (
+    'inputTracks', 'drone', 'samplers', 'tracker', 'keyMapping', 'masterFx',
+    'inputChain', 'fxPresets', 'globalPresets', 'effectPresets',
+    'customEffects')
+
+def _legacy_error(reason):
+    raise ValueError('legacy .alp: ' + reason)
+
+def _legacy_text(value, limit=MAX_LEGACY_NAME):
+    if not isinstance(value, str):
+        return None, False
+    return (value, False) if len(value) <= limit else (value[:limit], True)
+
+def _legacy_section(value):
+    if isinstance(value, list):
+        return {'present': True, 'type': 'array', 'count': len(value)}
+    if isinstance(value, dict):
+        return {'present': True, 'type': 'object', 'count': len(value)}
+    if value is None:
+        return {'present': True, 'type': 'null'}
+    if isinstance(value, bool):
+        return {'present': True, 'type': 'boolean'}
+    if isinstance(value, str):
+        return {'present': True, 'type': 'string'}
+    if isinstance(value, (int, float)):
+        return {'present': True, 'type': 'number'}
+    return {'present': True, 'type': 'unknown'}
+
+def _legacy_wav(encoded, index):
+    """Validate the reference PCM16 RIFF writer's exact canonical layout."""
+    if not isinstance(encoded, str):
+        _legacy_error('loop %d audio is not a base64 string' % index)
+    if len(encoded) > MAX_LEGACY_WAV_BASE64:
+        _legacy_error('loop %d audio exceeds %d bytes' % (index, MAX_LEGACY_WAV_BYTES))
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        _legacy_error('loop %d audio is invalid base64' % index)
+    if len(data) > MAX_LEGACY_WAV_BYTES:
+        _legacy_error('loop %d audio exceeds %d bytes' % (index, MAX_LEGACY_WAV_BYTES))
+    if len(data) < 44 or data[0:4] != b'RIFF' or data[8:12] != b'WAVE' \
+            or data[12:16] != b'fmt ' or struct.unpack_from('<I', data, 16)[0] != 16:
+        _legacy_error('loop %d audio is not a canonical PCM16 WAV' % index)
+    audio_format, channels, rate, byte_rate, block_align, bits = struct.unpack_from('<HHIIHH', data, 20)
+    if audio_format != 1 or channels not in (1, 2) or bits != 16:
+        _legacy_error('loop %d audio is not PCM16 mono/stereo' % index)
+    if rate <= 0 or block_align != channels * 2 or byte_rate != rate * channels * 2:
+        _legacy_error('loop %d audio has an inconsistent WAV header' % index)
+    if data[36:40] != b'data':
+        _legacy_error('loop %d audio is not a canonical PCM16 WAV' % index)
+    declared = struct.unpack_from('<I', data, 40)[0]
+    if declared > MAX_LEGACY_WAV_BYTES:
+        _legacy_error('loop %d audio exceeds %d bytes' % (index, MAX_LEGACY_WAV_BYTES))
+    if struct.unpack_from('<I', data, 4)[0] != len(data) - 8 or declared != len(data) - 44:
+        _legacy_error('loop %d audio length does not match its WAV header' % index)
+    if declared == 0:
+        _legacy_error('loop %d audio is empty' % index)
+    frames = declared // block_align
+    if frames * block_align != declared:
+        _legacy_error('loop %d audio has a partial frame' % index)
+    return {'valid': True, 'sampleRate': rate, 'channels': channels,
+            'frames': frames, 'dataBytes': declared}
+
+def inspect_legacy(path_text):
+    """Read-only inventory of one legacy `.alp` JSON project."""
+    path = Path(path_text).expanduser()
+    if not path.is_absolute():
+        raise ValueError('project inspect-legacy --path must be absolute')
+    if path.suffix.lower() != '.alp':
+        raise ValueError('project inspect-legacy --path must end in .alp')
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(MAX_LEGACY_BYTES + 1)
+    except OSError:
+        raise ValueError('legacy .alp: file is not readable')
+    if len(raw) > MAX_LEGACY_BYTES:
+        raise ValueError('legacy .alp: document exceeds %d bytes' % MAX_LEGACY_BYTES)
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise ValueError('legacy .alp: document is not valid UTF-8')
+    try:
+        data = strict_json(text)
+    except ValueError as error:
+        raise ValueError('legacy .alp: invalid JSON (%s)' % str(error)[:120])
+    if not isinstance(data, dict):
+        raise ValueError('legacy .alp: document is not a JSON object')
+
+    recognized = [key for key in LEGACY_TOP_LEVEL_KEYS if key in data]
+    unknown = sorted(key for key in data if key not in LEGACY_TOP_LEVEL_KEYS)
+    absent = [key for key in LEGACY_TOP_LEVEL_KEYS if key not in data]
+    unsupported = {}
+    for key in LEGACY_UNPORTED_SECTIONS:
+        value = data.get(key)
+        entry = _legacy_section(value) if key in data else {'present': False}
+        entry['executed'] = False  # Unported state/source is never run or imported.
+        if key == 'customEffects' and isinstance(value, dict):
+            names = sorted(name[:64] for name in value if isinstance(name, str))
+            entry['names'] = names[:MAX_LEGACY_LOOPS]
+            entry['namesTruncated'] = len(names) > MAX_LEGACY_LOOPS
+        unsupported[key] = entry
+
+    warnings = []
+    if 'loops' not in data:
+        loops_value = []
+    else:
+        loops_value = data['loops']
+        if not isinstance(loops_value, list):
+            raise ValueError('legacy .alp: loops is not an array')
+    records = []
+    seen_ids = set()
+    duplicate_ids = []
+    for index, entry in enumerate(loops_value):
+        if index >= MAX_LEGACY_LOOPS:
+            break
+        if not isinstance(entry, dict):
+            raise ValueError('legacy .alp: loop %d is not an object' % index)
+        loop_id = entry.get('id')
+        if type(loop_id) is not int:
+            raise ValueError('legacy .alp: loop %d id is not an integer' % index)
+        if loop_id in seen_ids:
+            duplicate_ids.append(loop_id)
+        seen_ids.add(loop_id)
+        name, name_truncated = _legacy_text(entry.get('name'))
+        state = entry.get('state') if isinstance(entry.get('state'), str) else None
+        encoded = entry.get('audioWavBase64')
+        if encoded is None or encoded == '':
+            has_audio, audio = False, None
+        elif isinstance(encoded, str):
+            has_audio, audio = True, _legacy_wav(encoded, index)
+        else:
+            _legacy_error('loop %d audio is not a base64 string' % index)
+        if state == 'stopped' and not has_audio:
+            warnings.append('loop %d is stopped without audio' % index)
+        elif state == 'empty' and has_audio:
+            warnings.append('loop %d is empty but has audio' % index)
+        records.append({'id': loop_id, 'name': name, 'nameTruncated': name_truncated,
+                        'state': state, 'hasAudio': has_audio, 'audio': audio})
+
+    audio_records = [record['audio'] for record in records if record['audio']]
+    project_name, _ = _legacy_text(data.get('projectName'))
+    version, _ = _legacy_text(data.get('version'))
+    return {
+        'ok': True,
+        'command': 'project inspect-legacy',
+        'format': 'legacy-alp-json',
+        'readOnly': True,
+        'path': str(path),
+        'bytes': len(raw),
+        'version': version,
+        'projectName': project_name,
+        'topLevelKeys': {
+            'recognized': recognized,
+            'unknown': unknown,
+            'absent': absent,
+            'unsupported': list(unsupported),
+        },
+        'unsupportedSections': unsupported,
+        'loops': {
+            'count': len(loops_value),
+            'reported': len(records),
+            'omitted': max(0, len(loops_value) - len(records)),
+            'duplicateIds': duplicate_ids,
+            'records': records,
+        },
+        'audio': {
+            'present': len(audio_records),
+            'valid': len(audio_records),
+            'mono': sum(1 for item in audio_records if item['channels'] == 1),
+            'stereo': sum(1 for item in audio_records if item['channels'] == 2),
+        },
+        'warnings': warnings,
+    }
 
 def strict_json(text):
     def invalid(value):
@@ -262,9 +456,16 @@ def main(argv=None):
     project_commands.add_parser('status', help='Report the native project save/inspect/open state')
     project_commands.add_parser('forget',
         help='Forget the most recent saved/opened .aionp pointer without touching the archive or session')
+    project_legacy = project_commands.add_parser('inspect-legacy',
+        help='Report recognized and unported fields of a legacy .alp document without importing it')
+    project_legacy.add_argument('--path', required=True, help='Absolute legacy .alp JSON document path')
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)
     args = parser.parse_args(argv)
+    if args.command == 'project' and args.project_action == 'inspect-legacy':
+        # Local read-only inventory: no running instance, native request,
+        # project transaction or recovery/recent state is involved.
+        return inspect_legacy(args.path)
     if args.root is None:
         args.root = default_root()
     found = instances(args.root)

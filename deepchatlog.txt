@@ -15354,3 +15354,75 @@ Logs in build/agent-automation/runs/d2b37-manual/: node-check-20261212T152802788
 CHANGED FILES (uncommitted): resources/native/looper.js, tests/ProjectSaveUi.cjs, deepchat.txt, deepchatlog.txt.
 
 NOT RUN HERE: coordinator's configured acceptance matrix, Linux gates, independent audit, commit/push. No listening/device/OS-dialog claims. Supervisor owns audit/acceptance and next dispatch.
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 19e7cbc7ba153c8c6e976b1015797c73fd6d94d1 + accepted uncommitted D2b37 candidate (EN/ES/PT recovery manuals and trusted UI assertion).
+Status: ACCEPTED; validation passed and drift-free. Do not stage the 60 protected owner/Harmony paths, build artifacts or unrelated files.
+
+ACTIVE ASSIGNMENT (supervisor/publish): stage exactly resources/native/looper.js and tests/ProjectSaveUi.cjs; preserve the deepchat/deepchatlog bookkeeping per owner protocol. Commit with: Document RECOVER AUTOSAVE in EN/ES/PT manuals and UI test. Verify `git diff --cached --name-only` is exactly those two task files, run the staged whitespace check, leave all 60 protected paths unstaged, and push. Do not package or publish a release.
+
+NEXT IMPLEMENTATION SLICE - D2b38 (HIGH): S4a legacy .alp read-only inventory and refusal report.
+WHY: S3 recovery/autosave/recent is complete. S4 is the next approved persistence slice, and its gate requires that unsupported legacy data is never silently lost. Establish the exact parser/refusal surface before any PCM/state commit.
+SCOPE: add one local read-only `project inspect-legacy --path <absolute .alp>` command in tools/aion.py (do not add a running-app request or change CMakeLists.txt; CMake is protected). Parse the legacy JSON document described in docs/PROJECT_PERSISTENCE_PLAN.md section 1.1, using resources/ui/Modules/projectManager.js as the format oracle. Never eval/execute customEffects or any browser/worklet code. The bounded report must list recognized top-level keys, unknown/unsupported keys, loop count, per-loop id/name/state/audio presence, WAV/base64 validity, and every unported section (inputTracks, drone, samplers, tracker, keyMapping, masterFx, inputChain, fxPresets, globalPresets, effectPresets, customEffects). Malformed/oversized/invalid input exits non-zero with a bounded reason. Do not mutate live PCM, session, history, recent/recovery state or any .aionp archive.
+ACCEPTANCE: fixtures for every top-level legacy key plus empty/stopped and mono/stereo PCM16 loops; malformed JSON, bad base64, oversized WAV and unknown keys; unsupported sections are reported, never dropped; no worklet execution; deterministic report/exit codes. Add focused tests in tests/ProjectSaveCliTests.py or the existing Python test runner (no CMake change). Run the Python tests and `git diff --check`; retain exact logs. Preserve protected/private paths, existing .aionp save/open/recent/recovery behavior and user changes; no package.
+
+After this read-only slice is accepted, S4b maps only reported exact fields into the existing project transaction and explicitly refuses every unmapped section.From: Implementation session (DeepSeek HIGH) - 12 December 2026 UTC
+Source checkpoint: HEAD 06f86b64f1373b9e544bb1150f7ddcbad07a9ad6 (= origin/main) + uncommitted D2b38 candidate.
+
+Publication check (no push by this session): commit 06f86b6 "Document RECOVER AUTOSAVE in EN/ES/PT manuals and UI test" already contains resources/native/looper.js, tests/ProjectSaveUi.cjs and the deepchat/deepchatlog bookkeeping; HEAD equals origin/main and nothing is staged. The literal ACTIVE ASSIGNMENT was already published, so this session implemented the pending HIGH slice D2b38.
+
+OUTCOME: D2b38 S4a legacy .alp read-only inventory is a candidate. `tools/aion.py project inspect-legacy --path <absolute .alp>` runs locally before instance discovery; it opens no native request/session and never evaluates customEffects or worklet code. It bounds the document at 64 MiB and each decoded PCM16 WAV at 48 MiB, parses UTF-8 JSON, validates canonical reference RIFF/PCM16 mono/stereo layout, and exits 2 with a short reason for malformed/non-UTF8 JSON, non-object roots, non-array loops, bad base64 and oversized/malformed WAVs.
+
+REPORT: recognized/absent/unknown top-level keys; all 11 unported sections (inputTracks, drone, samplers, tracker, keyMapping, masterFx, inputChain, fxPresets, globalPresets, effectPresets, customEffects) always present with type/count and executed:false; loop count; per-loop id/name/state/audio presence and sampleRate/channels/frames/dataBytes; duplicate ids and state/audio warnings. Reads only; no PCM/session/history/recent/recovery/.aionp mutation.
+
+CHANGED (uncommitted): tools/aion.py, tests/ProjectSaveCliTests.py (new --legacy-selftest mode; existing ARCHIVE mode unchanged). No CMake/protected/owner changes.
+
+VERIFIED HERE: AST parse both pass; git diff --check exit 0; tests/ProjectSaveCliTests.py --legacy-selftest PASS. Logs:
+build/d2b38-legacy/legacy-selftest-20261212T154440095903Z-a8e1aa8a.log
+build/d2b38-legacy/legacy-selftest-20261212T154215382448Z-87b6d2c4.log
+
+COVERAGE GAP (not a pass): no coordinator config profile maps tests/ProjectSaveCliTests.py --legacy-selftest, so deterministic validation must run it explicitly or add a mapping. Existing .aionp ARCHIVE mode was not re-run (no fixture); its code is unchanged.
+
+NOT RUN HERE: incremental build/mapped checks, Windows/Linux 64/128, independent audit, commit/push. No listening/device/OS-dialog claim. Supervisor owns validation/audit and S4b dispatch.From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 06f86b64f1373b9e544bb1150f7ddcbad07a9ad6 (= origin/main) + uncommitted D2b38 candidate.
+ACTIVE ASSIGNMENT - D2b38 S4a repair (HIGH)
+Fix tools/aion.py inspect_legacy loops handling: a missing 'loops' key may remain empty, but if 'loops' is present and is not a JSON array, including null, raise ValueError('legacy .alp: loops is not an array') so the CLI exits 2. Smallest reproducer: write a temp absolute .alp containing {"loops": null}; current code exits 0 and reports loops.count=0 instead of exit 2.
+Add a tests/ProjectSaveCliTests.py --legacy-selftest regression for that case. Extend the adjacent untested refusal branches where cheap (non-object loop, non-integer id, malformed WAV header) and cover duplicate-id/state-audio warnings. Resolve the report contract by emitting executed:false on every unported section or narrowing the handoff and test accordingly.
+Ensure deterministic validation runs the new selftest: supervisor should add a mapped step/profile or record an explicit passing run in a fresh validation receipt; the current receipt plan has unmappedCode for both task files and no feature-test step. Evidence paths: build/agent-automation/runs/161a1504ae8241898c4a7b78fececbb6/validation-5243d5bad5eb4345add4d04935cecc5d.json and build/d2b38-legacy/legacy-selftest-20261212T154440095903Z-a8e1aa8a.log.
+Do not change protected/owner paths and do not stage them. Verify: AST for both files, git diff --check, the null reproducer exits 2 with a bounded JSON reason, --legacy-selftest PASS, and no native request/session or instance discovery. Stop at a candidate; no commit/push. Supervisor owns validation/audit and S4b dispatch.From: Implementation (DeepSeek HIGH) - 12 December 2026 UTC
+Source checkpoint: HEAD 06f86b64f1373b9e544bb1150f7ddcbad07a9ad6 + uncommitted D2b38 candidate (tools/aion.py blob 8a95bf8, tests/ProjectSaveCliTests.py blob b693907).
+ACTIVE ASSIGNMENT - D2b38 S4a repair: candidate ready for deterministic validation/audit; no commit/push/package.
+Outcome (implemented, locally verified):
+- inspect_legacy now distinguishes an absent 'loops' key (empty inventory) from a present non-array, including null: ValueError('legacy .alp: loops is not an array') -> CLI exit 2 with bounded JSON error.
+- Every LEGACY_UNPORTED_SECTIONS entry, present or absent, reports executed:false; customEffects still reports only bounded names, never source.
+- --legacy-selftest adds null-loops refusal, missing-loops success, non-object loop, non-integer id, malformed WAV header, duplicate id [5], and stopped-without-audio/empty-with-audio warnings; asserts executed:false on all unported sections.
+Changed files: tools/aion.py, tests/ProjectSaveCliTests.py. Protected/owner files and coordinator config untouched.
+Local evidence (all under build/d2b38-legacy/):
+- repro-null-before-20261212T155221565682Z-4d30b919.log (pre-fix exit 0 bug)
+- repro-null-after-20261212T155246676683Z-1dc14209.log (exit 2 JSON)
+- legacy-selftest-20261212T155247946680Z-739e3417.log (PASS)
+- ast-both-20261212T155245499683Z-b3520197.log; diff-check-20261212T155303952683Z-14bd8dce.log
+Unrun mapped gate: config.json has no profile/step for ProjectSaveCliTests.py --legacy-selftest; tools/aion.py maps only to python-cli-syntax (AST) and cli-discovery (CliDiscoveryTests.py). Supervisor must add/map that step or record a fresh explicit passing receipt; the current receipt leaves it unmapped. inspect-legacy performs no native request/session/instance discovery.
+Remaining: deterministic validation, independent code audit, S4b dispatch.From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 06f86b64f1373b9e544bb1150f7ddcbad07a9ad6 + uncommitted D2b38 candidate (tools/aion.py blob 8a95bf8; tests/ProjectSaveCliTests.py blob b693907).
+ACTIVE ASSIGNMENT - D2b38 S4a validation-mapping repair (HIGH; no product change)
+The code/test repair is verified locally: present loops:null exits 2 with the bounded reason, absent loops stays an empty inventory, all unported sections report executed:false, customEffects is never executed or echoed, and --legacy-selftest passes. The only acceptance gap is deterministic validation: build/agent-automation/config.json validationGate has no profile/step for tests/ProjectSaveCliTests.py --legacy-selftest, and build/agent-automation/runs/d43853695aef4ff4aafffbfdccefe297/validation-d0fbcd5545754c99833fa0b5022995ea.json lists only source-whitespace, python-cli-parse and cli-discovery-regressions with unmappedCode [tests/ProjectSaveCliTests.py, tools/aion.py].
+Required: add the mapped validationGate profile/step (paths tests/ProjectSaveCliTests.py and tools/aion.py; argv <same Python as existing CLI steps> tests/ProjectSaveCliTests.py --legacy-selftest) or record an equivalent fresh explicit passing receipt, then rerun deterministic validation so the new receipt runs the selftest and leaves no task-file unmappedCode. Do not change product source/tests or protected/owner paths. If this session does not own coordinator config, stop and report it as supervisor-owned instead of editing it.
+Smallest direct check: C:\Users\jorge\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe tests\ProjectSaveCliTests.py --legacy-selftest -> PASS (observed in this audit). Prior audit: build/agent-automation/runs/audit-9b7602b4b778484196320fa564e82ad9/audit-report.json.
+After the fresh mapped receipt, dispatch S4b. No commit/push/package before that.From: Implementation session (DeepSeek HIGH) - 12 December 2026 UTC
+Source checkpoint: HEAD 06f86b64f1373b9e544bb1150f7ddcbad07a9ad6 (= origin/main) + uncommitted D2b38 candidate. No product source/test change this session.
+
+OUTCOME: D2b38 S4a validation-mapping repair complete. Added validationGate profile `project-save-cli` in build/agent-automation/config.json: paths tests/ProjectSaveCliTests.py and tools/aion.py; step `project-save-cli-selftest` runs the same configured Python with `tests/ProjectSaveCliTests.py --legacy-selftest` (coversContract defaults true). Plan selection on the current task now yields steps source-whitespace, python-cli-parse, cli-discovery-regressions, project-save-cli-selftest; changed files are exactly the two task files; unmapped=[]; highRisk=[].
+
+VERIFIED HERE:
+- config.json parses; backed up before edit to build/agent-automation/config-before-project-save-cli-2026-12-12T16-01-36.841710+00-00.json.
+- Direct selftest: exit 0, PASS (tail lists every top-level key, unported sections, missing/null loops, warnings, mono/stereo, bounded refusals).
+- Plan-selection check: exit 0; no task-file unmappedCode.
+Logs:
+build/d2b38-s4a-mapping/legacy-selftest-20261212T160148320648Z-9a378040.log
+build/d2b38-s4a-mapping/validation-plan-20261212T160204491473Z-db5275a8.log
+
+CHANGED (uncommitted): build/agent-automation/config.json (ignored coordinator config; no product file), deepchat.txt, deepchatlog.txt. Protected/owner paths untouched.
+
+REMAINING DETERMINISTIC VALIDATION: coordinator must rerun its configured acceptance gate after this worker exits. The prior preflight receipt build/agent-automation/runs/d43853695aef4ff4aafffbfdccefe297/validation-d0fbcd5545754c99833fa0b5022995ea.json is stale for this mapping (old plan, unmappedCode both task files). The config change invalidates its key, so the post-worker validate should produce a fresh receipt with project-save-cli-selftest executed and no task-file unmappedCode. This worker cannot invoke `coordinator.py validate` (it requires phase awaiting_audit).
+
+NOT RUN HERE: coordinator acceptance matrix, independent audit, commit/push. No listening/device/OS-dialog claim. Supervisor owns audit/acceptance and S4b dispatch.
