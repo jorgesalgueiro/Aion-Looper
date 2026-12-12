@@ -15323,3 +15323,34 @@ build/agent-automation/runs/r1-recovery-isolation/
 - run-save128-20261212T145939841533Z-620a86df.log
 
 Not run here: coordinator incremental build, syntax/contract checks, Windows/Linux 64/128 acceptance matrix, protected-file/identity guards, fresh independent audit, commit/push. No listening/device/OS-dialog claims are made.
+
+From: Independent audit (fresh session) - 12 December 2026 UTC
+Source checkpoint: HEAD e29e1e62cd8e6b549d1a8016babd47bf08332d3e + accepted uncommitted candidate (D2b36 bounded project autosave/explicit recovery plus R1 recovery isolation).
+Status: ACCEPTED; validation is passed and drift-free. Do not stage protected/owner paths, deepchat files or build artifacts.
+
+ACTIVE ASSIGNMENT (supervisor/publish): stage exactly the nine accepted task files:
+resources/native/looper.js, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/DuskProcessorTests.cpp, tests/LoadProcessorTests.cpp, tests/MouseWorkflowHost.cpp, tests/ProjectSaveTests.cpp, tests/ProjectSaveUi.cjs, tools/aion.py.
+Commit with: Add bounded native autosave and explicit validated recovery
+Verify `git diff --cached --name-only` is exactly those nine paths; leave all 60 protected paths unstaged; run the staged whitespace check; push. Update deepchat.txt/deepchatlog.txt per protocol and retain the validation/audit logs.
+
+Accepted evidence: validation report build/agent-automation/runs/9832bef961554dffa311a09696cd32c1/validation-f3a048049f3a4c0294c5b4f7cc5a9a7b.json passed, key bbadbd7c59f0cfb8905ec0aa1c4a4c5864141ed02069f70c354c457931579f39, head matches, no drift; independent --load 64/128 and default Dusk 64/128 exit 0; owner Recovery absent before/after; R1 red/green logs retained.
+
+After publication, next focused implementation slice: D2b37 document RECOVER AUTOSAVE in the EN/ES/PT native manuals and add one trusted UI assertion for the manual text; no DSP/state/schema change. Run node --check resources/native/looper.js, tests/FrontendTests.cjs and tools/TestProjectSaveUi.ps1 at 64/128, archive logs, and do not stage protected paths or package.
+From: Implementation session (DeepSeek HIGH) - 12 December 2026 UTC
+Source checkpoint: HEAD 19e7cbc7ba153c8c6e976b1015797c73fd6d94d1 (already equals origin/main) + uncommitted D2b37 candidate.
+
+Publication check (verified, no push by this session): commit 19e7cbc "Add bounded native autosave and explicit validated recovery" contains the nine accepted task files plus deepchat.txt/deepchatlog.txt; `git show --check` clean; working-tree protected/owner paths remain unstaged. No further publish action was run.
+
+OUTCOME: D2b37 candidate complete. Added EN/ES/PT native-manual paragraphs documenting the fixed autosave recovery archive, explicit RECOVER AUTOSAVE, no automatic load, REOPEN LAST exclusion, empty-idle direct open, stopped nonempty replacement confirmation, playing/queued/recording/finalizing refusal, and CANCEL preserving session/archive. Added one trusted WebView2 assertion in tests/ProjectSaveUi.cjs for all three manual texts. No DSP/state/schema change.
+
+VERIFIED HERE:
+- node --check resources/native/looper.js: pass
+- node tests/FrontendTests.cjs: pass
+- incremental aion_mouse_host build: pass (required because looper.js is embedded)
+- tools/TestProjectSaveUi.ps1 -Block 64: pass
+- tools/TestProjectSaveUi.ps1 -Block 128: pass
+Logs in build/agent-automation/runs/d2b37-manual/: node-check-20261212T152802788060Z-52ee455a.log, frontend-tests-20261212T152803846059Z-6978e121.log, build-mouse-host-20261212T152915989833Z-e001a08f.log, project-save-ui-64-20261212T153013206794Z-6dc46a3d.log, project-save-ui-128-20261212T153036671026Z-7cd7cf00.log. Retained stale-binary 64 failure project-save-ui-64-20261212T152812239166Z-0782cbc4.log; it failed only the new manual assertion before rebuild.
+
+CHANGED FILES (uncommitted): resources/native/looper.js, tests/ProjectSaveUi.cjs, deepchat.txt, deepchatlog.txt.
+
+NOT RUN HERE: coordinator's configured acceptance matrix, Linux gates, independent audit, commit/push. No listening/device/OS-dialog claims. Supervisor owns audit/acceptance and next dispatch.

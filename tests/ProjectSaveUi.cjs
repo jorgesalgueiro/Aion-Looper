@@ -377,6 +377,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
         'recovery snapshot names the fixed archive');
     assert(recoverySnapshot.projectRecoveryDisplayName.length>0,
         'recovery snapshot exposes a bounded display name');
+    const recoveryManual=await evaluate(`['en','es','pt'].map(language=>document.getElementById('native-hold-manual-'+language)?.textContent||'')`);
+    assert(recoveryManual.length===3&&recoveryManual.every(text=>text.includes('RECOVER AUTOSAVE')&&text.includes('REOPEN LAST')),
+        'Autosave recovery instructions must appear in all three native manuals: '+JSON.stringify(recoveryManual));
     let recoverReady=null;
     for(let n=0;n<200;++n){
         recoverReady=await evaluate(`(()=>{const b=document.getElementById('btnRecoverProj');
