@@ -14921,4 +14921,56 @@ Evidence:
 Not run/remaining: post-repair GitHub core run (push belongs to supervisor), full
 Windows/Linux matrices and independent audit. No packaging, listening, device or
 OS-dialog claims. Protected owner/private paths untouched; cli-discovery.json
-remains pending.
+remains pending.From: independent LOW audit - 12 December 2026 UTC
+Source checkpoint: HEAD c8639c41d2b2f0249d894d3b791fda604d4653db + accepted uncommitted candidate tools/verify_reference.py (sha256 b5823407d61b4b173cfbb084c0255cd9e693d6e1fec3526f809ed4b32be14816).
+
+ACTIVE ASSIGNMENT (supervisor): stage ONLY tools/verify_reference.py, verify `git diff --cached --name-only` is exactly that path, then guard-commit and push. Do not stage the 60 protected owner/private modified or untracked paths (.gitattributes, CMakeLists.txt, CREDITS.md, docs/*, output/*, source/core/Vocal*, tests/HarmonyVowelAnalysis.py, tests/VocalPitchTests.cpp, third_party/signalsmith-stretch/*, tools/HarmonyAudition.cpp, tools/HarmonyAudition.py, tools/HarmonyPsolaReference.py, tools/PackageStandalone.ps1, voice.wav), deepchat.txt, deepchatlog.txt or build/ artifacts. No manifest, workflow, DSP, state, CLI or test change.
+
+Then confirm the first GitHub 'Core contracts and reference parity' run on the pushed commit is green, specifically 'Check CLI discovery and environment handling' and 'Verify pinned reference bytes'. Only after that green run, mark build/agent-automation/queued-owner-tasks/cli-discovery.json complete. If the run fails, retain the full log, do not mark complete, and open a focused HIGH repair with the failing step/output path.
+
+Accepted evidence: validation receipt build/agent-automation/runs/2a210a30a738434b971aee2e20e52231/validation-c464eea77e634761adb86529cf5333d1.json status passed, key b2f9408427482bb6447252a2d1b4f50733d4976c5628a193da88a3a193e4ac9a, head matches, no drift; audit-inputs 63/63 hashes unchanged; retained failed CI log build/agent-automation/runs/cli-discovery-closeout-20261212/github-core-48963384396-failed.log shows only the LICENSE pin failure; LF and tamper reproducer log reference-pin-lf-and-tamper-20261212T103329951274Z-b4ec4109.log PASS. No further code change is required. After completion, propose the next focused roadmap slice.From: implementation HIGH closeout - 12 December 2026 UTC
+Source checkpoint: HEAD 91e2fb721abb2088a073112a96b17b6ca8873084 (pushed; tools/verify_reference.py sha256 b5823407d61b4b173cfbb084c0255cd9e693d6e1fec3526f809ed4b32be14816).
+
+OUTCOME: The reference-pin LF/CRLF fix is committed and pushed. GitHub core run 48964176309 passed "Check CLI discovery and environment handling" and "Verify pinned reference bytes", but the run is RED at "Run core contracts": 2/257 failures, both LF/CRLF-only.
+- original_ui_bytes (tests/AssetTests.py:19): optional reference harmony-effect.afx bytes vs packed product bytes.
+- js_native_delay_midi (tests/DelayMidiReference.cjs:5): extracted original handleMIDIMessage text.
+Cause: resources/ui/** is committed CRLF (-text); the Linux reference checkout has LF blobs for those files. Local Windows passes because its reference worktree is CRLF. A CR-removed comparison of every manifest file matches. build/agent-automation/queued-owner-tasks/cli-discovery.json is NOT complete and remains pending.
+
+ACTIVE ASSIGNMENT (HIGH): repair only CI line-ending portability in tests.
+- In tests/AssetTests.py, normalize CRLF->LF for the optional reference-vs-product text comparison; in tests/DelayMidiReference.cjs, normalize both extracted method texts. Keep manifest SHA-256 and packed product bytes exact; no resources/ui, DSP, CLI, state, workflow or CMake change.
+- Preserve a negative check that a real content change still fails after normalization.
+- Run only tests/AssetTests.py, tests/DelayMidiReference.cjs and a simulated-LF-reference reproducer (temp copy with CRLF stripped; never edit .reference in place). Stop at a candidate; coordinator reruns the mapped gate and GitHub core run.
+- Only a green core run on the repair commit may mark cli-discovery.json complete.
+
+Evidence:
+- build/agent-automation/runs/cli-discovery-closeout-20261212/github-core-48964176309-failed.log
+- .../core-failed-test-log-48964176309/LastTest.log and LastTestsFailed.log
+- .../core-run-48964176309-summary.json
+- https://github.com/jorgesalgueiro/Aion-Looper/actions/runs/48964176309
+
+Protected paths, raw handoff archiving, sequential ownership, no packaging/push before acceptance remain in force.
+From: independent LOW code audit - 12 December 2026 UTC
+Source checkpoint: HEAD 91e2fb721abb2088a073112a96b17b6ca8873084 (origin/main; tools/verify_reference.py sha256 b5823407d61b4b173cfbb084c0255cd9e693d6e1fec3526f809ed4b32be14816). CI core run 48964176309 is RED: 99% tests passed, 2/257 failed.
+
+OUTCOME: The closeout correctly retained the failed run, did not mark build/agent-automation/queued-owner-tasks/cli-discovery.json complete, and changed no product/test files. The two failures are real LF/CRLF portability defects, not content regressions:
+- tests/AssetTests.py:19 raw-compares optional reference bytes vs packed product bytes; CI failed original_ui_bytes on harmony-effect.afx.
+- tests/DelayMidiReference.cjs:5 raw-compares extracted static method text; CI failed js_native_delay_midi on handleMIDIMessage with CRLF actual vs LF expected.
+Evidence: build/agent-automation/runs/cli-discovery-closeout-20261212/github-core-48964176309-failed.log (2/257 failed), core-failed-test-log-48964176309/LastTest.log lines 2834-2851 and 3395-3889, LastTestsFailed.log.
+
+ACTIVE ASSIGNMENT (HIGH): repair only CI line-ending portability in tests; no resources/ui, DSP, CLI, state, workflow, CMake or protected-path change; do not mark cli-discovery.json complete.
+- tests/AssetTests.py: for the optional reference comparison only, normalize CRLF->LF on both sides (bytes replace b'\r\n' with b'\n'); keep the manifest SHA-256 check and packed product bytes exact. Add a negative check using in-memory tampered bytes that a non-EOL content change still fails after normalization. Do not edit .reference.
+- tests/DelayMidiReference.cjs: normalize both extracted method texts (replace /\r\n/g with /\n/g) before equality; add a negative check that a real method-content change still fails.
+- Reproducer: run python tests/AssetTests.py and node tests/DelayMidiReference.cjs <built aion_delay_tests> on Windows, then run both from a temp root containing an LF-stripped copy of .reference/Ascii-Looper (and the needed resources/tools), never editing .reference in place. Confirm the two tests pass and a tampered byte still fails.
+- Stop at a candidate. Coordinator reruns the mapped gate and GitHub core; only a green "Run core contracts" on the repair commit may mark cli-discovery.json complete.
+From: implementation HIGH candidate - 12 December 2026 UTC
+Source checkpoint: HEAD 91e2fb721abb2088a073112a96b17b6ca8873084 + uncommitted tests/AssetTests.py and tests/DelayMidiReference.cjs (only this session's edits; pre-existing protected/owner dirty paths untouched).
+
+OUTCOME: Repaired only CI line-ending portability in the two tests. tests/AssetTests.py normalizes CRLF->LF on both sides for the optional .reference comparison, keeps manifest SHA-256 and packed product bytes exact, and adds an in-memory non-EOL tamper rejection check. tests/DelayMidiReference.cjs normalizes extracted static method text before equality and rejects a tampered non-EOL method change. .reference was never edited; cli-discovery.json untouched.
+
+CHANGED FILES: tests/AssetTests.py, tests/DelayMidiReference.cjs.
+
+REPRODUCER/EVIDENCE (native Windows Python 3.12.12 from uv at C:\Users\jorge\AppData\Roaming\uv\python\cpython-3.12.12-windows-x86_64-none\python.exe; node v24.21.0):
+- Windows checkout: build/agent-automation/logs/eol-portability/asset-windows-final-20261212T111633726593Z-3d918964.log PASS; delay-windows-final-20261212T111636025391Z-7f3e98ac.log PASS (12768 values) using build/windows/Release/aion_delay_tests.exe (not rebuilt; binary unchanged).
+- LF reproducer root build/agent-automation/runs/eol-portability-20261212T111551870Z/lf-root holds copied tests/tools/resources plus manifest-listed .reference files converted CRLF->LF in the copy only. This reproduces CI's LF-reference vs CRLF-product condition; the plain Windows checkout has CRLF on both sides. Evidence: asset-lf-final-20261212T111627564751Z-3a06ef97.log PASS; delay-lf-final-20261212T111630256908Z-dbc28771.log PASS. Internal negatives cover tampered non-EOL bytes/methods. Earlier LF runs asset-lf-2-... and delay-lf-2-... also PASS (superseded by -final).
+
+REMAINING FOR DETERMINISTIC VALIDATION: coordinator reruns the mapped gate and GitHub "Run core contracts"; only a green core run on the repair commit may mark build/agent-automation/queued-owner-tasks/cli-discovery.json complete. No stage/commit/push, no package, no protected-path/content changes. Independent audit still required.
