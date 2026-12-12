@@ -54,6 +54,33 @@ juce::File projectRecentTestFile(const juce::String& tag){
     return juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-project-recent-"+tag+"-"+juce::Uuid().toString()+".json");
 }
+// D2b37: the production recovery default is the owner's app-data archive. Every
+// test processor injects a temporary recovery directory and proves the resolved
+// path stayed there, so a test can never validate or replace owner data.
+std::vector<juce::File>& projectTestRecoveryDirectories(){
+    static std::vector<juce::File> directories;
+    return directories;
+}
+juce::File projectRecoveryTestDirectory(const juce::String& tag){
+    const auto directory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-project-recovery-"+tag+"-"+juce::Uuid().toString());
+    loadCheck(directory.createDirectory().wasOk(),"isolated project recovery directory");
+    projectTestRecoveryDirectories().push_back(directory);
+    return directory;
+}
+void deleteProjectTestRecoveryDirectories(){
+    for(auto& directory:projectTestRecoveryDirectories())directory.deleteRecursively();
+    projectTestRecoveryDirectories().clear();
+}
+juce::File projectOwnerRecoveryFile(){
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("Aion-Looper").getChildFile("Recovery").getChildFile("recovery.aionp");
+}
+void requireIsolatedProjectRecovery(const AionProcessor& processor,const juce::File& root,const char* why){
+    const auto path=juce::File(processor.projectRecoveryPathForTest());
+    loadCheck(path!=projectOwnerRecoveryFile(),why);
+    loadCheck(path.isAChildOf(root),why);
+}
 // Independent test SHA-256 for rewritten fixture manifests. It deliberately does
 // not call the product helper, so the inspect reader and this fixture builder
 // still agree only through the written bytes.
@@ -187,6 +214,826 @@ void inspectArchiveWithExternalPython(const juce::File& archive){
     loadCheck(child.getExitCode()==0,"independent archive/hash inspection");
 }
 } // namespace
+// D2b36 focused bounded autosave / explicit recovery contract. Every processor
+// uses an isolated recovery directory and settings file; the owner's real
+// app-data recovery archive is never read or written.
+int projectRecoveryProcessorTests(int block){
+    loadCheck(block==64||block==128,"project recovery 64/128 only");
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-project-recovery-"+juce::Uuid().toString());
+    loadCheck(root.createDirectory().wasOk(),"project recovery fixture directory");
+    const auto recoveryDirectory=root.getChildFile("recovery");
+    const auto corruptDirectory=root.getChildFile("recovery-corrupt");
+    loadCheck(corruptDirectory.createDirectory().wasOk(),"corrupt recovery fixture directory");
+    loadCheck(corruptDirectory.getChildFile("recovery.aionp").replaceWithText("not a project"),
+        "corrupt recovery fixture written");
+    const auto monoFile=root.getChildFile("mono.wav");
+    const auto stereoFile=root.getChildFile("stereo.wav");
+    const std::vector<std::int16_t> monoSamples{-32768,-1,0,1,32767};
+    const std::vector<std::int16_t> stereoSamples{-32768,-32767,-12345,12345,-1,0,1,32767,
+        1111,-2222,3333,-4444,5555,-6666,7777,-8888};
+    writeFile(monoFile,wav(1,48000,monoSamples));
+    writeFile(stereoFile,wav(2,48000,stereoSamples));
+    const juce::String monoName=juce::String::fromUTF8("Bajo \xC3\x91" "and\xC3\xBA");
+    const juce::String stereoName=juce::String::fromUTF8("Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5");
+    const juce::String projectName=juce::String::fromUTF8("Recuperaci\xC3\xB3n \xF0\x9F\x8E\xB5");
+    struct RecoveryHarness {
+        std::unique_ptr<AionProcessor> processor;
+        juce::AudioBuffer<float> audio;
+        juce::MidiBuffer midi;
+        RecoveryHarness(const juce::File& metadata,const juce::File& recovery,int blockSize){
+            processor=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadata,recovery);
+            requireIsolatedProjectRecovery(*processor,recovery,"recovery harness path is isolated");
+            audio.setSize(2,blockSize);
+            processor->setPlayConfigDetails(2,2,48000,blockSize);
+            processor->prepareToPlay(48000,blockSize);
+            pump();
+        }
+        juce::var snapshot(){return processor->request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
+        juce::var pump(){
+            audio.clear();midi.clear();
+            const auto before=operations;watching=true;
+            processor->processBlock(audio,midi);watching=false;
+            loadCheck(operations==before,"project recovery zero callback allocation/free");
+            return snapshot();
+        }
+        juce::var send(juce::var request){
+            auto* value=request.getDynamicObject();loadCheck(value!=nullptr,"recovery request object");
+            if(!value->hasProperty("generation"))value->setProperty("generation",snapshot()["generation"]);
+            return deliver(request);
+        }
+        juce::var deliver(juce::var request){
+            auto* value=request.getDynamicObject();loadCheck(value!=nullptr,"recovery request object");
+            if(!value->hasProperty("expiresAt"))
+                value->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            return processor->request({request});
+        }
+        juce::var sendMidi(const juce::MidiMessage& message){
+            midi.addEvent(message,0);
+            audio.clear();
+            const auto before=operations;watching=true;
+            processor->processBlock(audio,midi);watching=false;
+            loadCheck(operations==before,"recovery MIDI callback allocation");
+            midi.clear();
+            return snapshot();
+        }
+        juce::var pumpInput(double& phase,float amplitude=0.25f){
+            audio.clear();
+            for(int i=0;i<audio.getNumSamples();++i){
+                phase+=0.031;
+                const auto sample=amplitude*static_cast<float>(std::sin(phase));
+                audio.setSample(0,i,sample);audio.setSample(1,i,-sample);
+            }
+            const auto before=operations;watching=true;processor->processBlock(audio,midi);watching=false;
+            loadCheck(operations==before,"recovery input callback allocation");
+            return snapshot();
+        }
+        juce::var waitFor(std::function<bool(const juce::var&)> predicate,const char* why){
+            for(unsigned n=0;n<12000;++n){
+                auto state=pump();
+                if(predicate(state))return state;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const auto state=snapshot();
+            std::cerr<<"timeout: "<<why
+                <<" save="<<state["projectSaveState"].toString().toRawUTF8()
+                <<" inspect="<<state["projectInspectState"].toString().toRawUTF8()
+                <<" open="<<state["projectOpenState"].toString().toRawUTF8()
+                <<" autosave="<<state["projectAutosaveState"].toString().toRawUTF8()
+                <<" attempts="<<static_cast<int>(state["projectAutosaveAttempts"])
+                <<" deferred="<<static_cast<int>(state["projectAutosaveDeferred"])<<'\n';
+            loadCheck(false,why);return snapshot();
+        }
+    };
+    auto loadTake=[&](RecoveryHarness& harness,unsigned track,const juce::File& file,const char* why){
+        const auto state=harness.snapshot();
+        auto reply=harness.send(object({{"operation","loadLoop"},{"track",static_cast<int>(track)},
+            {"path",file.getFullPathName()},{"clearEpoch",state["tracks"][track]["clearEpoch"]}}));
+        loadCheck(reply["ok"]&&reply["queued"],why);
+        harness.waitFor([&](const juce::var& value){
+            return !static_cast<bool>(value["loadBusy"])
+                &&static_cast<int>(value["tracks"][track]["length"])>0;
+        },why);
+    };
+    auto recoveryFile=recoveryDirectory.getChildFile("recovery.aionp");
+    {
+        RecoveryHarness harness(root.getChildFile("recent-main.json"),recoveryDirectory,block);
+        loadTake(harness,0,monoFile,"recovery fixture mono loads");
+        loadTake(harness,1,stereoFile,"recovery fixture stereo loads");
+        loadCheck(harness.send(object({{"operation","renameLoop"},{"track",0},{"name",monoName}}))["ok"],
+            "recovery mono rename");
+        loadCheck(harness.send(object({{"operation","renameLoop"},{"track",1},{"name",stereoName}}))["ok"],
+            "recovery stereo rename");
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.25}}))["ok"],
+            "recovery mono volume");
+        loadCheck(harness.send(object({{"operation","loop"},{"track",1},{"action","feedback"},{"value",0.9}}))["ok"],
+            "recovery stereo feedback");
+        loadCheck(harness.send(object({{"operation","project"},{"action","name"},{"projectName",projectName}}))["ok"],
+            "recovery Unicode project name");
+        auto before=harness.pump();
+        loadCheck(!static_cast<bool>(before["projectRecoveryAvailable"]),
+            "autosave recovery is unavailable before the first durable edit");
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        harness.processor->triggerProjectAutosaveForTest();
+        auto saved=harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"autosave recovery publishes");
+        loadCheck(static_cast<bool>(saved["projectRecoveryAvailable"]),
+            "published autosave is an available recovery");
+        loadCheck(saved["projectRecoveryDisplayName"].toString()==projectName,
+            "recovery display name is the bounded project name");
+        loadCheck(saved["projectRecoveryCreatedUtc"].toString().isNotEmpty(),
+            "recovery snapshot exposes the archive creation time");
+        loadCheck(recoveryFile.existsAsFile()&&recoveryFile.getSize()>0,
+            "fixed recovery archive exists");
+        inspectArchiveWithExternalPython(recoveryFile);
+        juce::MemoryBlock savedBytes;loadCheck(recoveryFile.loadFileAsData(savedBytes),
+            "recovery archive read for hash");
+        const auto baselineHash=projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(savedBytes.getData()),savedBytes.getSize()));
+        // Playback continues while the same archive job writes again.
+        loadCheck(harness.send(object({{"operation","setParameter"},{"id","syncMode"},{"value",0}}))["ok"],
+            "recovery playback sync off");
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","play"},{"value",0}}))["ok"],
+            "recovery playback starts");
+        harness.waitFor([](const juce::var& value){
+            return value["tracks"][0]["state"].toString()=="playing";
+        },"recovery playback running");
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.3}}))["ok"],
+            "recovery playing edit");
+        harness.processor->triggerProjectAutosaveForTest();
+        auto playingSaved=harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"autosave while playing publishes");
+        loadCheck(playingSaved["tracks"][0]["state"].toString()!="stopped",
+            "autosave does not interrupt playback");
+        loadCheck(static_cast<int>(playingSaved["tracks"][0]["waveformId"])>0,
+            "autosave preserves the playing clip identity");
+        juce::MemoryBlock playingBytes;loadCheck(recoveryFile.loadFileAsData(playingBytes),
+            "playing recovery archive read");
+        const auto playingHash=projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(playingBytes.getData()),playingBytes.getSize()));
+        loadCheck(playingHash!=baselineHash,"a durable edit rewrites the recovery archive");
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","stop"},{"value",0}}))["ok"],
+            "recovery playback stops before replacement");
+        harness.waitFor([](const juce::var& value){
+            return value["tracks"][0]["state"].toString()=="stopped";
+        },"recovery playback stopped");
+        harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"autosave after stop publishes before recovery admission");
+        // A nonempty stopped recovery open must use the explicit replacement
+        // confirmation; CANCEL keeps the live session and the archive.
+        auto confirmation=harness.send(object({{"operation","project"},{"action","recover"},
+            {"replace",true},{"gui",true}}));
+        if(!confirmation["ok"])
+            std::cerr<<"recovery admission error: "<<confirmation["error"].toString().toRawUTF8()
+                <<" state="<<juce::JSON::toString(harness.pump())<<'\n';
+        loadCheck(confirmation["ok"]&&confirmation["queued"],
+            "GUI recovery replacement admission");
+        harness.waitFor([](const juce::var& value){
+            return value["projectOpenState"].toString()=="awaitingReplace";
+        },"GUI recovery replacement confirmation is pending");
+        const auto beforeCancel=harness.pump();
+        loadCheck(harness.send(object({{"operation","project"},{"action","cancel"}}))["ok"],
+            "recovery replacement cancellation admitted");
+        harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectOpenBusy"]);
+        },"recovery replacement cancellation settles");
+        const auto afterCancel=harness.pump();
+        loadCheck(static_cast<int>(afterCancel["tracks"][0]["waveformId"])
+            ==static_cast<int>(beforeCancel["tracks"][0]["waveformId"]),
+            "recovery CANCEL preserves the live clip");
+        loadCheck(afterCancel["projectName"].toString()==projectName,
+            "recovery CANCEL preserves the live project name");
+        loadCheck(recoveryFile.existsAsFile(),"recovery CANCEL preserves the archive");
+        // Held explicit save: autosave defers instead of cancelling that work.
+        harness.processor->holdProjectSaveWorkerForTest(true);
+        const auto explicitTarget=root.getChildFile("explicit-busy.aionp");
+        const auto explicitState=harness.pump();
+        auto explicitReply=harness.send(object({{"operation","project"},{"action","save"},
+            {"path",explicitTarget.getFullPathName()},{"overwrite",false},
+            {"projectName",projectName},{"generation",explicitState["generation"]}}));
+        if(!explicitReply["ok"]){
+            const auto status=harness.snapshot();
+            std::cerr<<"busy explicit save error: "<<explicitReply["error"].toString().toRawUTF8()
+                <<" autosave="<<status["projectAutosaveState"].toString().toRawUTF8()
+                <<" open="<<status["projectOpenState"].toString().toRawUTF8()
+                <<" saveStatus="<<status["projectSaveStatus"].toString().toRawUTF8()<<'\n';
+        }
+        loadCheck(explicitReply["ok"]&&explicitReply["queued"],"busy explicit save admitted");
+        for(unsigned n=0;n<12000&&!harness.processor->projectSaveWorkerHeldForTest();++n){
+            harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(harness.processor->projectSaveWorkerHeldForTest(),"busy explicit save worker held");
+        loadCheck(harness.send(object({{"operation","loop"},{"track",1},{"action","volume"},{"value",1.1}}))["ok"],
+            "busy autosave edit accepted");
+        harness.processor->triggerProjectAutosaveForTest();
+        harness.waitFor([](const juce::var& value){
+            return value["projectAutosaveState"].toString()=="deferred";
+        },"autosave defers while an explicit save is writing");
+        loadCheck(recoveryFile.existsAsFile(),"deferred autosave keeps the recovery archive");
+        harness.processor->holdProjectSaveWorkerForTest(false);
+        harness.waitFor([&](const juce::var& value){
+            return static_cast<int>(value["projectSaveRequest"])==static_cast<int>(explicitReply["requestId"])
+                &&!static_cast<bool>(value["projectSaveBusy"]);
+        },"busy explicit save completes");
+        harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"deferred autosave retries and publishes");
+        // Pre-commit cancellation and injected failures preserve the previous
+        // valid archive byte-for-byte and clean their sibling temporary.
+        juce::MemoryBlock previousBytes;loadCheck(recoveryFile.loadFileAsData(previousBytes),
+            "pre-cancel recovery baseline read");
+        const auto previousHash=projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(previousBytes.getData()),previousBytes.getSize()));
+        harness.processor->holdProjectSaveCommitForTest(true);
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.4}}))["ok"],
+            "cancel autosave edit accepted");
+        harness.processor->triggerProjectAutosaveForTest();
+        for(unsigned n=0;n<12000&&!harness.processor->projectSaveCommitHeldForTest();++n){
+            harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(harness.processor->projectSaveCommitHeldForTest(),"autosave pre-commit hold reached");
+        juce::MemoryBlock heldBytes;loadCheck(recoveryFile.loadFileAsData(heldBytes),
+            "held recovery archive read");
+        loadCheck(projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(heldBytes.getData()),heldBytes.getSize()))==previousHash,
+            "held autosave has not replaced the previous archive");
+        harness.processor->cancelProjectAutosave();
+        harness.processor->holdProjectSaveCommitForTest(false);
+        harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"]);
+        },"cancelled autosave settles");
+        juce::MemoryBlock cancelledBytes;loadCheck(recoveryFile.loadFileAsData(cancelledBytes),
+            "cancelled recovery archive read");
+        loadCheck(projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(cancelledBytes.getData()),cancelledBytes.getSize()))==previousHash,
+            "cancelled autosave leaves the previous archive byte-identical");
+        for(auto failure:{AionProcessor::ProjectSaveInjectedFailure::write,
+                          AionProcessor::ProjectSaveInjectedFailure::outOfMemory}){
+            harness.processor->injectProjectSaveFailureForTest(failure);
+            loadCheck(harness.send(object({{"operation","loop"},{"track",1},{"action","pan"},{"value",3}}))["ok"],
+                "failed autosave edit accepted");
+            harness.processor->triggerProjectAutosaveForTest();
+            harness.waitFor([](const juce::var& value){
+                return !static_cast<bool>(value["projectAutosaveBusy"])
+                    &&value["projectAutosaveState"].toString()=="failed";
+            },"injected autosave failure is terminal");
+            juce::MemoryBlock failedBytes;loadCheck(recoveryFile.loadFileAsData(failedBytes),
+                "failed recovery archive read");
+            loadCheck(projectTestSha256(std::span<const std::uint8_t>(
+                static_cast<const std::uint8_t*>(failedBytes.getData()),failedBytes.getSize()))==previousHash,
+                "failed autosave leaves the previous archive byte-identical");
+        }
+        loadCheck(harness.send(object({{"operation","loop"},{"track",1},{"action","pan"},{"value",4}}))["ok"],
+            "later autosave edit accepted");
+        harness.processor->triggerProjectAutosaveForTest();
+        harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"later edit publishes a fresh recovery archive");
+        juce::MemoryBlock recoveredBytes;loadCheck(recoveryFile.loadFileAsData(recoveredBytes),
+            "recovered archive read");
+        loadCheck(projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(recoveredBytes.getData()),recoveredBytes.getSize()))!=previousHash,
+            "later edit replaces the recovery archive");
+        inspectArchiveWithExternalPython(recoveryFile);
+    }
+    // D2b36-R1: a foreground project transaction takes the boundary from an
+    // autosave that is due, capturing or writing. The background job is cancelled
+    // and settles through its ordinary service path; the explicit action is
+    // admitted with a queued reply instead of a retry refusal.
+    const auto arbitrationTarget=root.getChildFile("autosave-arbitration.aionp");
+    loadCheck(recoveryFile.copyFileTo(arbitrationTarget),"immutable arbitration archive copied");
+    const auto archiveHash=[](const juce::File& file){
+        juce::MemoryBlock bytes;
+        if(!file.existsAsFile())return std::string{};
+        loadCheck(file.loadFileAsData(bytes),"archive bytes readable");
+        return projectTestSha256(std::span<const std::uint8_t>(
+            static_cast<const std::uint8_t*>(bytes.getData()),bytes.getSize()));
+    };
+    auto publishAutosave=[&](RecoveryHarness& harness,const char* why){
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        harness.processor->triggerProjectAutosaveForTest();
+        return harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },why);
+    };
+    auto startCapturing=[&](RecoveryHarness& harness,const char* why){
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        harness.processor->triggerProjectAutosaveForTest();
+        harness.deliver(object({{"operation","snapshot"}}));
+        loadCheck(harness.processor->projectAutosaveActiveForTest(),why);
+    };
+    auto startWriting=[&](RecoveryHarness& harness,const char* why){
+        harness.processor->holdProjectSaveWorkerForTest(true);
+        startCapturing(harness,why);
+        for(unsigned n=0;n<12000&&!harness.processor->projectSaveWorkerHeldForTest();++n){
+            harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(harness.processor->projectSaveWorkerHeldForTest(),why);
+        loadCheck(harness.deliver(object({{"operation","snapshot"}}))["projectAutosaveState"].toString()=="writing",why);
+    };
+    // Due: the request preamble must not start the background copy.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-due.json"),root.getChildFile("recovery-due"),block);
+        loadTake(harness,0,monoFile,"due autosave fixture");
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        const auto generation=harness.snapshot()["generation"];
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.4}}))["ok"],
+            "due autosave edit accepted");
+        harness.processor->triggerProjectAutosaveForTest();
+        const auto attempts=harness.processor->projectAutosaveAttemptsForTest();
+        const auto target=root.getChildFile("foreground-due.aionp");
+        auto reply=harness.deliver(object({{"operation","project"},{"action","save"},
+            {"path",target.getFullPathName()},{"overwrite",true},{"projectName","Due"},
+            {"generation",generation}}));
+        loadCheck(reply["ok"]&&reply["queued"],"foreground SAVE during due autosave admitted");
+        loadCheck(!harness.processor->projectAutosaveActiveForTest(),
+            "request preamble did not start the due autosave");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "due autosave never started an attempt");
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        harness.processor->setProjectAutosaveRetryDelayForTest(3600000);
+        harness.waitFor([&](const juce::var& value){
+            return value["projectSaveState"].toString()=="saved";
+        },"foreground SAVE during due autosave completes");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "foreground SAVE completed without a due autosave attempt");
+        loadCheck(target.existsAsFile(),"foreground due SAVE archive exists");
+    }
+    // Capturing and writing: explicit SAVE cancels the background job, waits for
+    // it to settle, then captures its own snapshot; the previous recovery bytes
+    // and availability remain intact.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-save-capture.json"),root.getChildFile("recovery-save-capture"),block);
+        loadTake(harness,0,monoFile,"save-capture fixture");
+        publishAutosave(harness,"save-capture baseline autosave publishes");
+        const juce::File recovery(harness.processor->projectRecoveryPathForTest());
+        const auto baseline=archiveHash(recovery);
+        const auto generation=harness.snapshot()["generation"];
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.5}}))["ok"],
+            "save-capture edit accepted");
+        harness.pump();
+        startCapturing(harness,"foreground SAVE runs while autosave is capturing");
+        const auto attempts=harness.processor->projectAutosaveAttemptsForTest();
+        const auto target=root.getChildFile("foreground-capture.aionp");
+        auto reply=harness.deliver(object({{"operation","project"},{"action","save"},
+            {"path",target.getFullPathName()},{"overwrite",true},{"projectName","Capture"},
+            {"generation",generation}}));
+        loadCheck(reply["ok"]&&reply["queued"],"foreground SAVE during autosave capture admitted");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "capturing autosave did not start a second attempt at admission");
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        harness.processor->setProjectAutosaveRetryDelayForTest(3600000);
+        harness.waitFor([&](const juce::var& value){return value["projectSaveState"].toString()=="saved";},
+            "foreground SAVE during autosave capture completes");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "capturing autosave did not start a second attempt");
+        loadCheck(!harness.processor->projectAutosaveActiveForTest(),"capturing autosave settled");
+        loadCheck(archiveHash(recovery)==baseline,"capturing autosave preserves previous recovery bytes");
+        loadCheck(static_cast<bool>(harness.snapshot()["projectRecoveryAvailable"]),
+            "recovery stays available after capture cancellation");
+    }
+    {
+        RecoveryHarness harness(root.getChildFile("recent-save-writing.json"),root.getChildFile("recovery-save-writing"),block);
+        loadTake(harness,0,monoFile,"save-writing fixture");
+        publishAutosave(harness,"save-writing baseline autosave publishes");
+        const juce::File recovery(harness.processor->projectRecoveryPathForTest());
+        const auto baseline=archiveHash(recovery);
+        const auto generation=harness.snapshot()["generation"];
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.55}}))["ok"],
+            "save-writing edit accepted");
+        harness.pump();
+        startWriting(harness,"foreground SAVE runs while autosave is writing");
+        const auto attempts=harness.processor->projectAutosaveAttemptsForTest();
+        const auto target=root.getChildFile("foreground-writing.aionp");
+        auto reply=harness.deliver(object({{"operation","project"},{"action","save"},
+            {"path",target.getFullPathName()},{"overwrite",true},{"projectName","Writing"},
+            {"generation",generation}}));
+        loadCheck(reply["ok"]&&reply["queued"],"foreground SAVE during autosave write admitted");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "writing autosave did not start a second attempt at admission");
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        harness.processor->setProjectAutosaveRetryDelayForTest(3600000);
+        harness.processor->holdProjectSaveWorkerForTest(false);
+        harness.waitFor([&](const juce::var& value){return value["projectSaveState"].toString()=="saved";},
+            "foreground SAVE during autosave write completes");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "writing autosave did not start a second attempt");
+        loadCheck(!harness.processor->projectAutosaveActiveForTest(),"writing autosave settled");
+        loadCheck(archiveHash(recovery)==baseline,"cancelled writing autosave preserves previous recovery bytes");
+        loadCheck(static_cast<bool>(harness.snapshot()["projectRecoveryAvailable"]),
+            "recovery stays available after write cancellation");
+    }
+    // INSPECT takes the same boundary in both states.
+    for(int holdWrite=0;holdWrite<2;++holdWrite){
+        RecoveryHarness harness(root.getChildFile("recent-inspect-"+juce::String(holdWrite)+".json"),
+            root.getChildFile("recovery-inspect-"+juce::String(holdWrite)),block);
+        loadTake(harness,0,monoFile,"inspect arbitration fixture");
+        publishAutosave(harness,"inspect arbitration baseline publishes");
+        const juce::File recovery(harness.processor->projectRecoveryPathForTest());
+        const auto baseline=archiveHash(recovery);
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},{"value",0.6}}))["ok"],
+            "inspect arbitration edit accepted");
+        harness.pump();
+        if(holdWrite)startWriting(harness,"autosave is writing before INSPECT");
+        else startCapturing(harness,"autosave is capturing before INSPECT");
+        const auto attempts=harness.processor->projectAutosaveAttemptsForTest();
+        auto reply=harness.deliver(object({{"operation","project"},{"action","inspect"},
+            {"path",arbitrationTarget.getFullPathName()}}));
+        loadCheck(reply["ok"],holdWrite?"foreground INSPECT during autosave write admitted"
+            :"foreground INSPECT during autosave capture admitted");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "INSPECT did not start a second autosave attempt at admission");
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        harness.processor->setProjectAutosaveRetryDelayForTest(3600000);
+        harness.waitFor([](const juce::var& value){
+            return value["projectInspectState"].toString()=="validated";
+        },holdWrite?"foreground INSPECT during write completes":"foreground INSPECT during capture completes");
+        if(holdWrite)harness.processor->holdProjectSaveWorkerForTest(false);
+        harness.waitFor([](const juce::var& value){return !static_cast<bool>(value["projectAutosaveBusy"]);},
+            "autosave settles after INSPECT");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "INSPECT did not start a second autosave attempt");
+        loadCheck(archiveHash(recovery)==baseline,"INSPECT cancellation preserves previous recovery bytes");
+    }
+    // OPEN takes the boundary from an empty-session autosave in both states.
+    for(int holdWrite=0;holdWrite<2;++holdWrite){
+        RecoveryHarness harness(root.getChildFile("recent-open-"+juce::String(holdWrite)+".json"),
+            root.getChildFile("recovery-open-"+juce::String(holdWrite)),block);
+        loadCheck(harness.send(object({{"operation","project"},{"action","name"},{"projectName","Open Arbitration"}}))["ok"],
+            "open arbitration name accepted");
+        if(holdWrite)startWriting(harness,"autosave is writing before OPEN");
+        else startCapturing(harness,"autosave is capturing before OPEN");
+        const auto attempts=harness.processor->projectAutosaveAttemptsForTest();
+        const auto generation=harness.snapshot()["generation"];
+        auto reply=harness.deliver(object({{"operation","project"},{"action","open"},
+            {"path",arbitrationTarget.getFullPathName()},{"replace",false},{"generation",generation}}));
+        loadCheck(reply["ok"]&&reply["queued"],holdWrite?"foreground OPEN during autosave write admitted"
+            :"foreground OPEN during autosave capture admitted");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "OPEN did not start a second autosave attempt at admission");
+        harness.processor->setProjectAutosaveDebounceForTest(3600000);
+        harness.processor->setProjectAutosaveRetryDelayForTest(3600000);
+        if(holdWrite)harness.processor->holdProjectSaveWorkerForTest(false);
+        auto opened=harness.waitFor([](const juce::var& value){
+            return value["projectOpenState"].toString()=="opened"&&!static_cast<bool>(value["projectOpenBusy"]);
+        },holdWrite?"foreground OPEN during write completes":"foreground OPEN during capture completes");
+        loadCheck(static_cast<int>(opened["tracks"][0]["length"])==static_cast<int>(monoSamples.size()),
+            "foreground OPEN installed the arbitration archive");
+        harness.waitFor([](const juce::var& value){return !static_cast<bool>(value["projectAutosaveBusy"]);},
+            "autosave settles after OPEN");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "OPEN did not start a second autosave attempt");
+    }
+    // A foreground INSPECT/OPEN in progress defers autosave without cancelling it.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-inspect-deferred.json"),
+            root.getChildFile("recovery-inspect-deferred"),block);
+        loadTake(harness,0,monoFile,"inspect deferral fixture");
+        harness.processor->holdProjectInspectForTest(true);
+        auto reply=harness.deliver(object({{"operation","project"},{"action","inspect"},
+            {"path",arbitrationTarget.getFullPathName()}}));
+        loadCheck(reply["ok"],"held INSPECT admitted");
+        for(unsigned n=0;n<12000&&!harness.processor->projectInspectHeldForTest();++n){
+            harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(harness.processor->projectInspectHeldForTest(),"held INSPECT reached its gate");
+        harness.processor->triggerProjectAutosaveForTest();
+        auto state=harness.deliver(object({{"operation","snapshot"}}));
+        loadCheck(state["projectAutosaveState"].toString()=="deferred","autosave defers during INSPECT");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==0,"deferred autosave did not start during INSPECT");
+        harness.processor->holdProjectInspectForTest(false);
+        harness.waitFor([](const juce::var& value){return value["projectInspectState"].toString()=="validated";},
+            "held INSPECT completes");
+        harness.waitFor([](const juce::var& value){return value["projectAutosaveState"].toString()=="published";},
+            "deferred autosave publishes after INSPECT");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,"one attempt after INSPECT deferral");
+    }
+    // A held INSPECT longer than the retry delay must still resume autosave one
+    // delay after the transaction ends, instead of racing the pass that ends it.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-inspect-long.json"),
+            root.getChildFile("recovery-inspect-long"),block);
+        loadTake(harness,0,monoFile,"long inspect deferral fixture");
+        harness.processor->holdProjectInspectForTest(true);
+        auto reply=harness.deliver(object({{"operation","project"},{"action","inspect"},
+            {"path",arbitrationTarget.getFullPathName()}}));
+        loadCheck(reply["ok"],"long held INSPECT admitted");
+        for(unsigned n=0;n<12000&&!harness.processor->projectInspectHeldForTest();++n){
+            harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(harness.processor->projectInspectHeldForTest(),"long held INSPECT reached its gate");
+        harness.processor->setProjectAutosaveRetryDelayForTest(1000);
+        harness.processor->triggerProjectAutosaveForTest();
+        auto state=harness.deliver(object({{"operation","snapshot"}}));
+        loadCheck(state["projectAutosaveState"].toString()=="deferred","autosave defers for long INSPECT");
+        const auto holdStart=juce::Time::getMillisecondCounterHiRes();
+        while(juce::Time::getMillisecondCounterHiRes()-holdStart<1200){
+            harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==0,
+            "long INSPECT starts no autosave while held");
+        harness.processor->holdProjectInspectForTest(false);
+        harness.waitFor([](const juce::var& value){return value["projectInspectState"].toString()=="validated";},
+            "long held INSPECT completes");
+        // The pass that observes the completed INSPECT must not also start the
+        // autosave: one retry delay is still owed, measured from the held end.
+        const auto ended=harness.pump();
+        loadCheck(ended["projectAutosaveState"].toString()=="deferred",
+            "long INSPECT leaves autosave deferred after the transaction ends");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==0,
+            "autosave does not race the pass that ends a long INSPECT");
+        harness.waitFor([](const juce::var& value){return value["projectAutosaveState"].toString()=="published";},
+            "deferred autosave publishes after a long INSPECT");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,
+            "one attempt after a long INSPECT deferral");
+    }
+    {
+        RecoveryHarness harness(root.getChildFile("recent-open-deferred.json"),
+            root.getChildFile("recovery-open-deferred"),block);
+        loadCheck(harness.send(object({{"operation","project"},{"action","name"},{"projectName","Deferred Open"}}))["ok"],
+            "open deferral name accepted");
+        harness.processor->holdProjectOpenStageForTest(1);
+        auto reply=harness.deliver(object({{"operation","project"},{"action","open"},
+            {"path",arbitrationTarget.getFullPathName()},{"replace",false}}));
+        loadCheck(reply["ok"]&&reply["queued"],"held OPEN admitted");
+        for(unsigned n=0;n<12000&&!harness.processor->projectOpenStageHeldForTest();++n){
+            harness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        loadCheck(harness.processor->projectOpenStageHeldForTest(),"held OPEN reached its stage");
+        harness.processor->triggerProjectAutosaveForTest();
+        auto state=harness.deliver(object({{"operation","snapshot"}}));
+        loadCheck(state["projectAutosaveState"].toString()=="deferred","autosave defers during OPEN");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==0,"deferred autosave did not start during OPEN");
+        harness.processor->holdProjectOpenStageForTest(0);
+        harness.waitFor([](const juce::var& value){
+            return value["projectOpenState"].toString()=="opened"&&!static_cast<bool>(value["projectOpenBusy"]);
+        },"held OPEN completes");
+        harness.waitFor([](const juce::var& value){return value["projectAutosaveState"].toString()=="published";},
+            "deferred autosave publishes after OPEN");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,"one attempt after OPEN deferral");
+    }
+    // An effect edit awaiting its audio acknowledgement also defers, then a
+    // single attempt publishes.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-effect-deferred.json"),
+            root.getChildFile("recovery-effect-deferred"),block);
+        loadTake(harness,0,monoFile,"effect deferral fixture");
+        loadCheck(harness.send(object({{"operation","equalizer"},{"track",0},{"action","set"},
+            {"values",juce::JSON::parse(R"({"p1Gain":3})")}}))["ok"],"effect deferral edit accepted");
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        harness.processor->triggerProjectAutosaveForTest();
+        auto state=harness.deliver(object({{"operation","snapshot"}}));
+        loadCheck(state["projectAutosaveState"].toString()=="deferred","autosave defers on a pending effect");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==0,"pending effect did not start autosave");
+        harness.waitFor([](const juce::var& value){return value["projectAutosaveState"].toString()=="published";},
+            "autosave publishes after the effect settles");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,"one attempt after effect deferral");
+    }
+    // Rapid edits under a short debounce coalesce to one attempt.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-rapid.json"),root.getChildFile("recovery-rapid"),block);
+        loadTake(harness,0,monoFile,"rapid edit fixture");
+        harness.processor->setProjectAutosaveDebounceForTest(2000);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        for(unsigned n=0;n<6;++n)
+            loadCheck(harness.send(object({{"operation","loop"},{"track",0},{"action","volume"},
+                {"value",0.2+n*0.05}}))["ok"],"rapid edit accepted");
+        harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"rapid edits publish once");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,
+            "rapid edits produce exactly one autosave attempt");
+        loadCheck(harness.processor->projectAutosaveDeferredForTest()==0,
+            "rapid edits need no transaction deferral");
+    }
+    // A repeated trigger while a job is capturing/writing never starts a second
+    // in-flight job.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-double.json"),root.getChildFile("recovery-double"),block);
+        loadTake(harness,0,monoFile,"double trigger fixture");
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        harness.processor->triggerProjectAutosaveForTest();
+        harness.processor->triggerProjectAutosaveForTest();
+        harness.deliver(object({{"operation","snapshot"}}));
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,
+            "double trigger starts one autosave job");
+        loadCheck(harness.processor->projectAutosaveActiveForTest(),"double trigger job is in flight");
+        harness.processor->triggerProjectAutosaveForTest();
+        harness.deliver(object({{"operation","snapshot"}}));
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,
+            "second trigger while busy retains one in-flight job");
+        loadCheck(harness.processor->projectAutosaveActiveForTest(),"second trigger keeps the job in flight");
+    }
+    // MIDI-owned capture/finalization is deliberately excluded from autosave
+    // dirtiness. A prior message edit schedules the attempt; it defers through
+    // recording/finalization and then publishes the exact recorded PCM. A later
+    // MIDI-only take does not schedule another attempt, but an explicit SAVE
+    // captures it exactly.
+    {
+        RecoveryHarness harness(root.getChildFile("recent-midi.json"),root.getChildFile("recovery-midi"),block);
+        loadCheck(harness.send(object({{"operation","setParameter"},{"id","syncMode"},{"value",0}}))["ok"],
+            "MIDI autosave fixture sync off");
+        loadCheck(harness.send(object({{"operation","midiConfig"},{"action","enable"},{"enabled",true}}))["ok"],
+            "MIDI autosave fixture enabled");
+        harness.processor->setProjectAutosaveDebounceForTest(0);
+        harness.processor->setProjectAutosaveRetryDelayForTest(0);
+        harness.processor->triggerProjectAutosaveForTest();
+        auto recording=harness.sendMidi(juce::MidiMessage::noteOn(1,36,juce::uint8{100}));
+        loadCheck(recording["tracks"][0]["state"].toString()=="recording","MIDI autosave fixture records");
+        loadCheck(recording["projectAutosaveState"].toString()=="deferred",
+            "autosave defers while MIDI recording");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==0,
+            "deferral while recording is not an attempt");
+        double phase=0;
+        for(unsigned n=0;n<16;++n)harness.pumpInput(phase,0.2f);
+        harness.sendMidi(juce::MidiMessage::noteOff(1,36));
+        harness.sendMidi(juce::MidiMessage::noteOn(1,36,juce::uint8{100}));
+        auto stopped=harness.waitFor([](const juce::var& value){
+            const auto state=value["tracks"][0]["state"].toString();
+            return (state=="stopped"||state=="playing"||state=="stopping")
+                &&static_cast<int>(value["tracks"][0]["waveformId"])>0;
+        },"MIDI fixture finalizes");
+        loadCheck(static_cast<int>(stopped["tracks"][0]["length"])>0,"MIDI fixture stored PCM");
+        auto exportFloat=[&](RecoveryHarness& targetHarness,unsigned track){
+            loadCheck(targetHarness.processor->exportClipFloatForTest(track),"MIDI PCM export starts");
+            aion::WavExport output;
+            for(unsigned n=0;n<12000;++n){
+                if(targetHarness.processor->takeClipFloatForTest(track,output))break;
+                targetHarness.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            loadCheck(!output.floatLeft.empty(),"MIDI PCM export completed");
+            return output;
+        };
+        const auto livePcm=exportFloat(harness,0);
+        auto published=harness.waitFor([](const juce::var& value){
+            return !static_cast<bool>(value["projectAutosaveBusy"])
+                &&value["projectAutosaveState"].toString()=="published";
+        },"autosave publishes after MIDI finalization");
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==1,
+            "mid-recording deferral publishes exactly one attempt");
+        loadCheck(harness.processor->projectAutosaveDeferredForTest()>0,
+            "recording/finalization deferral is asserted");
+        loadCheck(static_cast<bool>(published["projectRecoveryAvailable"]),
+            "MIDI recording preserves recovery availability");
+        const juce::File recordedRecovery(harness.processor->projectRecoveryPathForTest());
+        RecoveryHarness restored(root.getChildFile("recent-midi-restored.json"),
+            recordedRecovery.getParentDirectory(),block);
+        restored.waitFor([](const juce::var& value){
+            return static_cast<bool>(value["projectRecoveryAvailable"]);
+        },"MIDI recording recovery archive validates after restart");
+        auto recover=restored.send(object({{"operation","project"},{"action","recover"},{"replace",false}}));
+        loadCheck(recover["ok"]&&recover["queued"],"MIDI recording recovery admission");
+        restored.waitFor([](const juce::var& value){
+            return value["projectOpenState"].toString()=="opened"&&!static_cast<bool>(value["projectOpenBusy"]);
+        },"MIDI recording recovery opens");
+        const auto restoredPcm=exportFloat(restored,0);
+        loadCheck(restoredPcm.floatLeft.size()==livePcm.floatLeft.size()
+            &&restoredPcm.floatRight.size()==livePcm.floatRight.size(),"MIDI recording recovery PCM length");
+        for(std::size_t i=0;i<livePcm.floatLeft.size();++i)
+            loadCheck(std::bit_cast<std::uint32_t>(restoredPcm.floatLeft[i])
+                ==std::bit_cast<std::uint32_t>(livePcm.floatLeft[i]),"MIDI recording recovery left PCM bits exact");
+        for(std::size_t i=0;i<livePcm.floatRight.size();++i)
+            loadCheck(std::bit_cast<std::uint32_t>(restoredPcm.floatRight[i])
+                ==std::bit_cast<std::uint32_t>(livePcm.floatRight[i]),"MIDI recording recovery right PCM bits exact");
+        // Second MIDI-only take without any message-owned edit: autosave stays
+        // published and does not attempt. An explicit SAVE captures it.
+        const auto attempts=harness.processor->projectAutosaveAttemptsForTest();
+        harness.sendMidi(juce::MidiMessage::noteOn(1,37,juce::uint8{100}));
+        for(unsigned n=0;n<12;++n)harness.pumpInput(phase,0.15f);
+        harness.sendMidi(juce::MidiMessage::noteOff(1,37));
+        harness.sendMidi(juce::MidiMessage::noteOn(1,37,juce::uint8{100}));
+        harness.waitFor([](const juce::var& value){
+            const auto state=value["tracks"][1]["state"].toString();
+            return (state=="stopped"||state=="playing"||state=="stopping")
+                &&static_cast<int>(value["tracks"][1]["waveformId"])>0;
+        },"second MIDI-only take finalizes");
+        for(unsigned n=0;n<20;++n)harness.pump();
+        loadCheck(harness.processor->projectAutosaveAttemptsForTest()==attempts,
+            "MIDI-only take is excluded from autosave dirtiness");
+        const auto secondLivePcm=exportFloat(harness,1);
+        const auto explicitTarget=root.getChildFile("midi-explicit.aionp");
+        auto save=harness.send(object({{"operation","project"},{"action","save"},
+            {"path",explicitTarget.getFullPathName()},{"overwrite",true},
+            {"projectName","MIDI Exclusion"}}));
+        loadCheck(save["ok"]&&save["queued"],"explicit SAVE after MIDI-only take admitted");
+        harness.waitFor([&](const juce::var& value){return value["projectSaveState"].toString()=="saved";},
+            "explicit SAVE after MIDI-only take completes");
+        RecoveryHarness reopened(root.getChildFile("recent-midi-explicit.json"),
+            root.getChildFile("recovery-midi-explicit"),block);
+        auto open=reopened.deliver(object({{"operation","project"},{"action","open"},
+            {"path",explicitTarget.getFullPathName()},{"replace",false}}));
+        loadCheck(open["ok"]&&open["queued"],"MIDI-only explicit archive open admitted");
+        reopened.waitFor([](const juce::var& value){
+            return value["projectOpenState"].toString()=="opened"&&!static_cast<bool>(value["projectOpenBusy"]);
+        },"MIDI-only explicit archive opens");
+        const auto explicitPcm=exportFloat(reopened,1);
+        loadCheck(explicitPcm.floatLeft.size()==secondLivePcm.floatLeft.size()
+            &&explicitPcm.floatRight.size()==secondLivePcm.floatRight.size(),
+            "MIDI-only explicit archive carries the second take");
+        for(std::size_t n=0;n<secondLivePcm.floatLeft.size();++n)
+            loadCheck(std::bit_cast<std::uint32_t>(explicitPcm.floatLeft[n])
+                ==std::bit_cast<std::uint32_t>(secondLivePcm.floatLeft[n]),
+                "MIDI-only explicit left PCM bits exact");
+        for(std::size_t n=0;n<secondLivePcm.floatRight.size();++n)
+            loadCheck(std::bit_cast<std::uint32_t>(explicitPcm.floatRight[n])
+                ==std::bit_cast<std::uint32_t>(secondLivePcm.floatRight[n]),
+                "MIDI-only explicit right PCM bits exact");
+    }
+    // A fresh restart validates the existing archive, does not auto-load it, and
+    // recreates exact stored PCM/names/settings through explicit recovery.
+    RecoveryHarness restarted(root.getChildFile("recent-restart.json"),recoveryDirectory,block);
+    auto restartedState=restarted.waitFor([](const juce::var& value){
+        return static_cast<bool>(value["projectRecoveryAvailable"]);
+    },"restart validates the existing recovery archive");
+    loadCheck(restartedState["tracks"][0]["length"].isVoid()
+        ||static_cast<int>(restartedState["tracks"][0]["length"])==0,
+        "restart never auto-loads the recovery archive");
+    loadCheck(!static_cast<bool>(restartedState["projectReopenAvailable"]),
+        "recovery archive is not a recent-project choice");
+    auto recoverReply=restarted.send(object({{"operation","project"},{"action","recover"},
+        {"replace",false},{"generation",restartedState["generation"]}}));
+    loadCheck(recoverReply["ok"]&&recoverReply["queued"],"explicit recovery admission");
+    auto opened=restarted.waitFor([](const juce::var& value){
+        return value["projectOpenState"].toString()=="opened"
+            &&!static_cast<bool>(value["projectOpenBusy"]);
+    },"explicit recovery opens the archive");
+    loadCheck(static_cast<int>(opened["tracks"][0]["length"])==static_cast<int>(monoSamples.size()),
+        "recovery restores the mono length");
+    loadCheck(static_cast<int>(opened["tracks"][1]["length"])==static_cast<int>(stereoSamples.size()/2),
+        "recovery restores the stereo length");
+    loadCheck(static_cast<int>(opened["tracks"][0]["sourceChannels"])==1
+        &&static_cast<int>(opened["tracks"][1]["sourceChannels"])==2,
+        "recovery restores mono/stereo identity");
+    loadCheck(opened["tracks"][0]["name"].toString()==monoName
+        &&opened["tracks"][1]["name"].toString()==stereoName,
+        "recovery restores the stored names");
+    loadCheck(opened["projectName"].toString()==projectName,
+        "recovery restores the stored project name");
+    loadCheck(!static_cast<bool>(opened["projectReopenAvailable"]),
+        "recovery open never populates the recent pointer");
+    auto exportExact=[&](unsigned track){
+        loadCheck(restarted.processor->exportClipFloatForTest(track),"recovery PCM export starts");
+        aion::WavExport output;
+        for(unsigned n=0;n<12000;++n){
+            if(restarted.processor->takeClipFloatForTest(track,output))break;
+            restarted.pump();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return output;
+    };
+    const auto monoOut=exportExact(0);
+    loadCheck(monoOut.floatLeft.size()==monoSamples.size(),"recovery mono PCM length");
+    for(std::size_t i=0;i<monoSamples.size();++i)
+        loadCheck(std::bit_cast<std::uint32_t>(monoOut.floatLeft[i])
+            ==std::bit_cast<std::uint32_t>(static_cast<float>(monoSamples[i]/32768.0f)),
+            "recovery mono PCM bits exact");
+    const auto stereoOut=exportExact(1);
+    loadCheck(stereoOut.floatLeft.size()==stereoSamples.size()/2
+        &&stereoOut.floatRight.size()==stereoSamples.size()/2,"recovery stereo PCM length");
+    for(std::size_t i=0;i<stereoSamples.size()/2;++i){
+        loadCheck(std::bit_cast<std::uint32_t>(stereoOut.floatLeft[i])
+            ==std::bit_cast<std::uint32_t>(static_cast<float>(stereoSamples[i*2]/32768.0f)),
+            "recovery stereo left PCM bits exact");
+        loadCheck(std::bit_cast<std::uint32_t>(stereoOut.floatRight[i])
+            ==std::bit_cast<std::uint32_t>(static_cast<float>(stereoSamples[i*2+1]/32768.0f)),
+            "recovery stereo right PCM bits exact");
+    }
+    // Corrupt/foreign archives are a safe no-recovery state with a bounded error.
+    RecoveryHarness corrupt(root.getChildFile("recent-corrupt.json"),corruptDirectory,block);
+    auto corruptState=corrupt.waitFor([](const juce::var& value){
+        return value["projectRecoveryStatus"].toString().containsIgnoreCase("No valid");
+    },"corrupt recovery is rejected");
+    loadCheck(!static_cast<bool>(corruptState["projectRecoveryAvailable"]),
+        "corrupt recovery is not available");
+    auto corruptRecover=corrupt.send(object({{"operation","project"},{"action","recover"}}));
+    loadCheck(!corruptRecover["ok"]&&corruptRecover["error"].toString().isNotEmpty()
+        &&corruptRecover["error"].toString().length()<=240,
+        "missing/corrupt recovery reports a bounded explicit error");
+    loadCheck(static_cast<int>(corrupt.pump()["tracks"][0]["length"])==0,
+        "corrupt recovery never mutates the live session");
+    root.deleteRecursively();
+    std::cout<<"PASS project autosave/recovery "<<block
+        <<": fixed validated sibling-replace recovery, debounce coalescing and single in-flight trigger, recording/finalization deferral with exact recovered PCM, foreground SAVE/INSPECT/OPEN precedence over due/capturing/writing autosave with preserved previous recovery bytes/availability and no refusal, open/inspect/effect deferral, MIDI-owned recording excluded from autosave dirtiness with exact explicit-save PCM, playback writes off callback, restart availability without autoload, exact PCM/names/settings recovery, nonempty confirmation cancel, recent-pointer isolation and bounded corrupt/missing refusal, zero callback allocation\n";
+    return 0;
+}
 // D2b35 focused recent-project metadata / REOPEN LAST contract. Every processor
 // here is constructed with its own settings file, so the owner's real
 // preferences are never read or written. The archive format is untouched.
@@ -199,12 +1046,14 @@ int projectRecentProcessorTests(int block){
     const auto take=root.getChildFile("take.wav");
     writeFile(take,wav(1,48000,{-32768,-1,0,1,32767}));
     struct RecentHarness {
+        juce::File recoveryDirectory=projectRecoveryTestDirectory("recent");
         std::unique_ptr<AionProcessor> processor;
         juce::AudioBuffer<float> audio;
         juce::MidiBuffer midi;
         RecentHarness(const juce::File& metadataFile,int blockSize,double rate=48000){
             processor=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
-                AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadataFile);
+                AionProcessor::OutputLatencyReader{},nullptr,nullptr,metadataFile,recoveryDirectory);
+            requireIsolatedProjectRecovery(*processor,recoveryDirectory,"recent project path is isolated");
             audio.setSize(2,blockSize);
             processor->setPlayConfigDetails(2,2,rate,blockSize);
             processor->prepareToPlay(rate,blockSize);
@@ -560,6 +1409,7 @@ int projectRecentProcessorTests(int block){
     }
 
     root.deleteRecursively();
+    deleteProjectTestRecoveryDirectories();
     std::cout<<"PASS project recent/reopen "<<block
         <<": isolated bounded atomic metadata, successful save/open only, restart read, no startup autoload, failed/cancelled work ignored, corrupt/unwritable recovery, stale completion ordering, missing-archive preservation, explicit forget with empty versioned metadata/restart clear/later-save repopulation and shared GUI confirmation/CLI opt-in guards, zero callback allocation\n";
     return 0;
@@ -570,8 +1420,10 @@ int projectSaveProcessorTests(int block){
         .getChildFile("aion-project-save-"+juce::Uuid().toString());
     loadCheck(root.createDirectory().wasOk(),"project fixture directory");
     const auto recentMetadata=root.getChildFile("recent-main.json");
+    const auto mainRecovery=root.getChildFile("recovery-main");
     auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
-        AionProcessor::OutputLatencyReader{},nullptr,nullptr,recentMetadata);
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,recentMetadata,mainRecovery);
+    requireIsolatedProjectRecovery(*p,root,"project save fixture recovery path is isolated");
     p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
     juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(2048);
     auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
@@ -764,7 +1616,8 @@ int projectSaveProcessorTests(int block){
         const auto openRoot=root.getChildFile("cli-open");loadCheck(openRoot.createDirectory().wasOk(),"project open CLI root");
         auto openP=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
             AionProcessor::OutputLatencyReader{},nullptr,nullptr,
-            root.getChildFile("recent-cli-open.json"));
+            root.getChildFile("recent-cli-open.json"),root.getChildFile("recovery-cli-open"));
+        requireIsolatedProjectRecovery(*openP,root,"CLI open fixture recovery path is isolated");
         openP->setPlayConfigDetails(2,2,48000,block);openP->prepareToPlay(48000,block);
         juce::AudioBuffer<float> openAudio(2,block);juce::MidiBuffer openMidi;
         openAudio.clear();openP->processBlock(openAudio,openMidi);
@@ -778,11 +1631,13 @@ int projectSaveProcessorTests(int block){
         loadCheck(nonemptyForgetRoot.createDirectory().wasOk(),"nonempty forget CLI root");
         auto emptyP=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
             AionProcessor::OutputLatencyReader{},nullptr,nullptr,
-            root.getChildFile("recent-cli-empty-forget.json"));
+            root.getChildFile("recent-cli-empty-forget.json"),root.getChildFile("recovery-cli-empty"));
+        requireIsolatedProjectRecovery(*emptyP,root,"empty forget fixture recovery path is isolated");
         emptyP->setPlayConfigDetails(2,2,48000,block);emptyP->prepareToPlay(48000,block);
         auto nonemptyP=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
             AionProcessor::OutputLatencyReader{},nullptr,nullptr,
-            root.getChildFile("recent-cli-nonempty-forget.json"));
+            root.getChildFile("recent-cli-nonempty-forget.json"),root.getChildFile("recovery-cli-nonempty"));
+        requireIsolatedProjectRecovery(*nonemptyP,root,"nonempty forget fixture recovery path is isolated");
         nonemptyP->setPlayConfigDetails(2,2,48000,block);nonemptyP->prepareToPlay(48000,block);
         juce::AudioBuffer<float> emptyAudio(2,block),nonemptyAudio(2,block);
         juce::MidiBuffer emptyMidi,nonemptyMidi;
@@ -867,12 +1722,13 @@ int projectSaveProcessorTests(int block){
         juce::ChildProcess reopenRefusedChild,reopenReplaceChild;
         juce::ChildProcess emptyForgetChild,emptyReopenChild,nonemptyForgetChild,nonemptyReopenChild;
         juce::ChildProcess afterForgetSaveChild,afterForgetReopenChild;
+        juce::ChildProcess recoveryCliChild;
         struct CliOutcome {int exitCode=0;juce::String output;bool timedOut=false;};
         CliOutcome saveResult,inspectResult,missingResult,openResult,refusedResult,replaceResult;
         CliOutcome omittedSaveResult,nameResult,unicodeSaveResult,emptyNameResult,emptySaveResult;
         CliOutcome reopenRefusedResult,reopenReplaceResult;
         CliOutcome emptyForgetResult,emptyReopenResult,nonemptyForgetResult,nonemptyReopenResult;
-        CliOutcome afterForgetSaveResult,afterForgetReopenResult;
+        CliOutcome afterForgetSaveResult,afterForgetReopenResult,recoveryCliResult;
         juce::var emptyAfterForgetState,nonemptyAfterForgetState;
         const auto cliUnicode=juce::String::fromUTF8("CLI \xC3\x91" "and\xC3\xBA \xF0\x9F\x8E\xB5");
         const auto omittedCliTarget=root.getChildFile("cli-omitted-name.aionp");
@@ -881,6 +1737,26 @@ int projectSaveProcessorTests(int block){
         const auto startCli=[&](juce::ChildProcess& process,const juce::StringArray& arguments){
             return process.start(arguments,juce::ChildProcess::wantStdOut|juce::ChildProcess::wantStdErr);
         };
+        // External CLI recovery fixture: a fixed recovery archive validated from
+        // disk by the same product processor and opened through tools/aion.py.
+        const auto recoveryCliRoot=root.getChildFile("cli-recovery");
+        loadCheck(recoveryCliRoot.createDirectory().wasOk(),"recovery CLI mailbox root");
+        const auto recoveryArchiveRoot=recoveryCliRoot.getChildFile("archive");
+        loadCheck(recoveryArchiveRoot.createDirectory().wasOk(),"recovery CLI archive root");
+        const auto recoveryCliArchive=recoveryArchiveRoot.getChildFile("recovery.aionp");
+        loadCheck(target.copyFileTo(recoveryCliArchive),"recovery CLI archive fixture");
+        auto recoverP=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,
+            root.getChildFile("recent-cli-recovery.json"),recoveryArchiveRoot);
+        requireIsolatedProjectRecovery(*recoverP,root,"recovery CLI fixture recovery path is isolated");
+        recoverP->setPlayConfigDetails(2,2,48000,block);recoverP->prepareToPlay(48000,block);
+        juce::AudioBuffer<float> recoverAudio(2,block);juce::MidiBuffer recoverMidi;
+        auto pumpRecover=[&]{recoverAudio.clear();recoverMidi.clear();recoverP->processBlock(recoverAudio,recoverMidi);};
+        pumpRecover();
+        aion::LocalCommandServer recoveryServer([&](const juce::var& value){
+            return recoverP->request({value});
+        },recoveryCliRoot);
+        loadCheck(recoveryServer.ready(),"recovery CLI server ready");
         loadCheck(startCli(saveChild,juce::StringArray{AION_CLI_PYTHON,cliScript.getFullPathName(),
             "--root",cliRoot.getFullPathName(),"--instance",server.id(),
             "project","save","--path",cliTarget.getFullPathName(),"--name","CLI Project"}),
@@ -893,12 +1769,13 @@ int projectSaveProcessorTests(int block){
         bool reopenRefusedSeen=false,reopenReplaceSeen=false;
         bool emptyForgetSeen=false,emptyReopenSeen=false,nonemptyForgetSeen=false;
         bool nonemptyReopenSeen=false,afterForgetSaveSeen=false,afterForgetReopenSeen=false;
+        bool recoveryCliStarted=false,recoveryCliSeen=false;
         int stage=0;
         struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} timer;
         timer.tick=[&]{
             pump();
             openAudio.clear();openMidi.clear();openP->processBlock(openAudio,openMidi);
-            pumpEmpty();pumpNonempty();
+            pumpEmpty();pumpNonempty();pumpRecover();
             const auto expired=juce::Time::getMillisecondCounterHiRes()>deadline;
             if(stage==0){
                 const bool running=saveChild.isRunning();
@@ -1163,14 +2040,39 @@ int projectSaveProcessorTests(int block){
                         "external project fresh reopen after forget CLI starts");
                     stage=18;
                 }
-            }else{
+            }else if(stage==18){
                 const bool running=afterForgetReopenChild.isRunning();
                 if(afterForgetReopenSeen=(afterForgetReopenSeen||running);(afterForgetReopenSeen&&!running)||expired){
                     afterForgetReopenResult.timedOut=running;
                     if(running)afterForgetReopenChild.kill();
                     afterForgetReopenResult.output=afterForgetReopenChild.readAllProcessOutput();
                     afterForgetReopenResult.exitCode=static_cast<int>(afterForgetReopenChild.getExitCode());
-                    juce::MessageManager::getInstance()->stopDispatchLoop();
+                    stage=19;
+                }
+            }else{
+                if(!recoveryCliStarted){
+                    const auto recoveryState=recoverP->request(
+                        {juce::JSON::parse(R"({"operation":"snapshot"})")});
+                    if(static_cast<bool>(recoveryState["projectRecoveryAvailable"])){
+                        recoveryCliStarted=true;
+                        loadCheck(startCli(recoveryCliChild,juce::StringArray{AION_CLI_PYTHON,
+                            cliScript.getFullPathName(),"--root",recoveryCliRoot.getFullPathName(),
+                            "--instance",recoveryServer.id(),
+                            "project","recover","--replace"}),
+                            "external project recover CLI starts");
+                    }else if(expired){
+                        juce::MessageManager::getInstance()->stopDispatchLoop();return;
+                    }
+                }else{
+                    const bool running=recoveryCliChild.isRunning();
+                    if(running)recoveryCliSeen=true;
+                    if((recoveryCliSeen&&!running)||expired){
+                        recoveryCliResult.timedOut=running;
+                        if(running)recoveryCliChild.kill();
+                        recoveryCliResult.output=recoveryCliChild.readAllProcessOutput();
+                        recoveryCliResult.exitCode=static_cast<int>(recoveryCliChild.getExitCode());
+                        juce::MessageManager::getInstance()->stopDispatchLoop();
+                    }
                 }
             }
         };
@@ -1333,6 +2235,25 @@ int projectSaveProcessorTests(int block){
             "external CLI fresh reopen after forget opens the new archive");
         loadCheck(static_cast<int>(nonemptySnap()["tracks"][0]["length"])==5,
             "external CLI fresh reopen after forget restores the take");
+        loadCheck(recoveryCliStarted&&recoveryCliSeen,
+            "external project recover CLI ran");
+        loadCheck(!recoveryCliResult.timedOut,"external project recover CLI completed");
+        if(recoveryCliResult.exitCode!=0)std::cerr<<recoveryCliResult.output.toRawUTF8()<<'\n';
+        loadCheck(recoveryCliResult.exitCode==0,"external project recover CLI acceptance");
+        const auto recoveryCliJson=juce::JSON::parse(recoveryCliResult.output);
+        loadCheck(static_cast<bool>(recoveryCliJson["ok"])
+            &&static_cast<bool>(recoveryCliJson["applied"])
+            &&recoveryCliJson["state"].toString()=="opened",
+            "external CLI recover reports the opened recovery archive");
+        const auto recoveredCliState=recoverP->request(
+            {juce::JSON::parse(R"({"operation":"snapshot"})")});
+        loadCheck(recoveredCliState["tracks"][0]["name"].toString()==monoName,
+            "external CLI recover restores the stored names");
+        loadCheck(static_cast<int>(recoveredCliState["tracks"][1]["length"])
+            ==static_cast<int>(stereoSamples.size()/2),
+            "external CLI recover restores the stored stereo PCM");
+        loadCheck(!static_cast<bool>(recoveredCliState["projectReopenAvailable"]),
+            "external CLI recover never adds the recovery archive to recent projects");
     }
 
     // D2b29 S2a read-only inspect: validate the accepted S1 archive, prove the
@@ -1786,7 +2707,9 @@ int projectSaveProcessorTests(int block){
     // Native state parser round-trip: the exact state block still restores the
     // global/MIDI/AFX values through the ordinary host-state entry.
     {
-        AionProcessor restored;
+        AionProcessor restored(AionProcessor::ExportDestination{},AionProcessor::OutputLatencyReader{},
+            nullptr,nullptr,root.getChildFile("recent-restored.json"),root.getChildFile("recovery-restored"));
+        requireIsolatedProjectRecovery(restored,root,"state round-trip recovery path is isolated");
         restored.setPlayConfigDetails(2,2,48000,block);restored.prepareToPlay(48000,block);
         restored.setStateInformation(stateBytes.data(),static_cast<int>(stateBytes.size()));
         juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;
@@ -2114,12 +3037,14 @@ int projectSaveProcessorTests(int block){
     // MIDI and global APVTS state. Reopen it in fresh production processors.
     {
         struct OpenHarness {
+            juce::File recoveryDirectory=projectRecoveryTestDirectory("open");
             std::unique_ptr<AionProcessor> processor=std::make_unique<AionProcessor>(
                 AionProcessor::ExportDestination{},AionProcessor::OutputLatencyReader{},
-                nullptr,nullptr,projectRecentTestFile("open"));
+                nullptr,nullptr,projectRecentTestFile("open"),recoveryDirectory);
             juce::AudioBuffer<float> audio;
             juce::MidiBuffer midi;
             OpenHarness(int blockSize,double rate){
+                requireIsolatedProjectRecovery(*processor,recoveryDirectory,"open harness path is isolated");
                 audio.setSize(2,blockSize);
                 processor->setPlayConfigDetails(2,2,rate,blockSize);
                 processor->prepareToPlay(rate,blockSize);
@@ -2719,12 +3644,14 @@ int projectSaveProcessorTests(int block){
     // Unicode names, controls, EQ/AFX, MIDI and global APVTS state.
     {
         struct ReplaceHarness {
+            juce::File recoveryDirectory=projectRecoveryTestDirectory("replace");
             std::unique_ptr<AionProcessor> processor=std::make_unique<AionProcessor>(
                 AionProcessor::ExportDestination{},AionProcessor::OutputLatencyReader{},
-                nullptr,nullptr,projectRecentTestFile("replace"));
+                nullptr,nullptr,projectRecentTestFile("replace"),recoveryDirectory);
             juce::AudioBuffer<float> audio;
             juce::MidiBuffer midi;
             ReplaceHarness(int blockSize,double rate){
+                requireIsolatedProjectRecovery(*processor,recoveryDirectory,"replace harness path is isolated");
                 audio.setSize(2,blockSize);
                 // No native input: MULT value 0 exercises the stored-double edit
                 // (and its history lease) instead of starting a capture.
@@ -3755,8 +4682,10 @@ int projectSaveProcessorTests(int block){
             "cross-rate replacement preserves the stopped take");
     }
 
+    projectRecoveryProcessorTests(block);
     projectRecentProcessorTests(block);
     std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, chooser-name admission revisions, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, explicit CLI forget on empty/nonempty sessions and fresh save/reopen recovery, zero callback allocation\n";
     root.deleteRecursively();
+    deleteProjectTestRecoveryDirectories();
     return 0;
 }

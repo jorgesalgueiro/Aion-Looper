@@ -224,6 +224,17 @@
         forgetRecentButton.title='Forget the recent project pointer without deleting the archive or changing the session';
         forgetRecentButton.style.display='none';
         reopenProjectButton.insertAdjacentElement('afterend',forgetRecentButton);
+        // D2b36: explicit crash recovery of the one fixed native autosave. It is
+        // hidden unless a validated recovery archive exists; it never runs at
+        // startup and never becomes a recent-project choice.
+        const recoverProjectButton=document.createElement('button');
+        recoverProjectButton.id='btnRecoverProj';
+        recoverProjectButton.className='std-btn btn-green';
+        recoverProjectButton.textContent='RECOVER AUTOSAVE';
+        recoverProjectButton.disabled=true;
+        recoverProjectButton.style.display='none';
+        recoverProjectButton.title='No validated autosave recovery is available';
+        forgetRecentButton.insertAdjacentElement('afterend',recoverProjectButton);
         // D2b33: explicit in-page replacement confirmation. It names the chosen
         // archive, shows only while the native state is awaitingReplace, and its
         // CANCEL sends the ordinary project cancellation; nothing is cleared early.
@@ -459,6 +470,26 @@
                 const reply=await rpc({operation:'project',action:'forget'});
                 if(!reply.ok)throw Error(reply.error||'Could not forget the recent project');
                 notify(reply.projectReopenForgetStatus||'Forgot the recent project pointer');
+            }catch(e){notify(e.message);}
+        });
+        recoverProjectButton.addEventListener('click',async()=>{
+            if(!snapshot)return notify('Audio is not ready to recover an autosave');
+            if(!snapshot.projectRecoveryAvailable)return notify('No autosave recovery is available');
+            try{
+                await projectNameEditor.flush();
+                if(snapshot.projectOpenBusy){
+                    if(snapshot.projectOpenState==='awaitingReplace')return notify('Confirm or cancel the project replacement below');
+                    const reply=await rpc({operation:'project',action:'cancel'});
+                    if(!reply.ok)throw Error(reply.error||'Project open cancellation unavailable');
+                    return;
+                }
+                const tracks=snapshot.tracks||[];
+                const nonempty=tracks.some(t=>t.state!=='empty'||t.length||t.waveformId);
+                const idle=tracks.every(t=>t.state==='empty'||t.state==='stopped');
+                if(nonempty&&!idle)return notify('Project recovery requires idle stopped tracks; stop playback and retry');
+                const reply=await rpc({operation:'project',action:'recover',replace:nonempty,
+                    gui:true,generation:snapshot.generation});
+                if(!reply.ok)throw Error(reply.error||'Autosave recovery unavailable');
             }catch(e){notify(e.message);}
         });
         let projectOpenConfirmPending=false;
@@ -990,6 +1021,15 @@
                 reopenProjectButton.title=snapshot.projectReopenAvailable
                     ?`Reopen ${snapshot.projectReopenFilename||'the last project'} without browsing`
                     :'No recently saved or opened project is available';
+            }
+            if(recoverProjectButton){
+                const recover=!!snapshot.projectRecoveryAvailable;
+                recoverProjectButton.style.display=recover?'':'none';
+                recoverProjectButton.disabled=!recover||snapshot.projectOpenBusy
+                    ||snapshot.projectSaveBusy||snapshot.projectAutosaveBusy;
+                recoverProjectButton.title=recover
+                    ?`Recover ${snapshot.projectRecoveryDisplayName||snapshot.projectRecoveryFilename||'the autosave'}${snapshot.projectRecoveryCreatedUtc?` from ${snapshot.projectRecoveryCreatedUtc}`:''}`
+                    :'No validated autosave recovery is available';
             }
             if(forgetRecentButton){
                 const recent=!!snapshot.projectReopenAvailable;

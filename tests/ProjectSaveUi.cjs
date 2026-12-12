@@ -175,7 +175,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
         await delay(20);
         await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:r.x,y:r.y,button:'left',buttons:0,clickCount:1});
     };
-    const waitConfirmPanel=async()=>{
+    const waitConfirmPanel=async(expected='project-ui.aionp')=>{
         let panel=null;
         for(let n=0;n<600;++n){
             panel=await evaluate(`(()=>{const p=document.getElementById('native-project-replace-confirm');
@@ -188,7 +188,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
             await delay(50);
         }
         assert(panel&&panel.display!=='none','replacement confirmation panel must be visible: '+JSON.stringify(panel));
-        assert(panel.text.includes('project-ui.aionp'),'confirmation names the chosen archive: '+panel.text);
+        assert(panel.text.includes(expected),'confirmation names the chosen archive: '+panel.text);
         assert(panel.button==='CONFIRM REPLACE','LOAD button reports the confirmation state: '+panel.button);
     };
     const beforeReplace=await evaluate(`AionNative.request({operation:'snapshot'})`);
@@ -356,8 +356,75 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(reopenAfterForget.ok,false,'reopen is refused after FORGET');
     assert(reopenAfterForget.error.toLowerCase().includes('recent'),
         'reopen refusal names the missing recent project: '+reopenAfterForget.error);
+    // D2b36: a validated native autosave becomes an explicit RECOVER AUTOSAVE
+    // action. It is never a recent-project choice and never auto-loads; a
+    // nonempty stopped session reuses the filename confirmation, and CANCEL
+    // preserves both the live session and the recovery archive.
+    const recoveryDirectory=path.join(directory,'recovery');
+    fs.mkdirSync(recoveryDirectory,{recursive:true});
+    const recoveryArchive=path.join(recoveryDirectory,'recovery.aionp');
+    fs.copyFileSync(archive,recoveryArchive);
+    let recoverySnapshot=null;
+    for(let n=0;n<600;++n){
+        recoverySnapshot=await evaluate(`AionNative.request({operation:'snapshot'})`);
+        if(recoverySnapshot.projectRecoveryAvailable)break;
+        await delay(50);
+    }
+    assert(recoverySnapshot&&recoverySnapshot.projectRecoveryAvailable,
+        'validated autosave recovery becomes available: '+JSON.stringify(recoverySnapshot&&{
+            status:recoverySnapshot.projectRecoveryStatus,state:recoverySnapshot.projectAutosaveState}));
+    assert.equal(recoverySnapshot.projectRecoveryFilename,'recovery.aionp',
+        'recovery snapshot names the fixed archive');
+    assert(recoverySnapshot.projectRecoveryDisplayName.length>0,
+        'recovery snapshot exposes a bounded display name');
+    let recoverReady=null;
+    for(let n=0;n<200;++n){
+        recoverReady=await evaluate(`(()=>{const b=document.getElementById('btnRecoverProj');
+            return b?{text:b.textContent.trim(),disabled:b.disabled,display:getComputedStyle(b).display,title:b.title}:null;})()`);
+        if(recoverReady&&!recoverReady.disabled&&recoverReady.display!=='none')break;
+        await delay(50);
+    }
+    assert(recoverReady,'RECOVER AUTOSAVE control exists');
+    assert.equal(recoverReady.text,'RECOVER AUTOSAVE');
+    assert.equal(recoverReady.disabled,false,'RECOVER AUTOSAVE is enabled for a validated archive: '+JSON.stringify(recoverReady));
+    assert.notEqual(recoverReady.display,'none','RECOVER AUTOSAVE is visible for a validated archive');
+    const beforeRecoveryCancel=await evaluate(`AionNative.request({operation:'snapshot'})`);
+    await pointerClick('#btnRecoverProj');
+    await waitConfirmPanel('recovery.aionp');
+    await pointerClick('#native-project-replace-cancel');
+    for(let n=0;n<300;++n){
+        status=await evaluate(`document.getElementById('native-status')?.textContent||''`);
+        const hidden=await evaluate(`getComputedStyle(document.getElementById('native-project-replace-confirm')).display==='none'`);
+        if(status.includes('Project open cancelled')&&hidden)break;
+        await delay(100);
+    }
+    assert(status.includes('Project open cancelled'),'recovery CANCEL returns to the live session; status='+status);
+    const afterRecoveryCancel=await evaluate(`AionNative.request({operation:'snapshot'})`);
+    assert.equal(afterRecoveryCancel.tracks[0].waveformId,beforeRecoveryCancel.tracks[0].waveformId,
+        'recovery CANCEL preserves the live clip identity');
+    assert.equal(afterRecoveryCancel.tracks[0].name,beforeRecoveryCancel.tracks[0].name,
+        'recovery CANCEL preserves the live take name');
+    assert.equal(afterRecoveryCancel.projectName,beforeRecoveryCancel.projectName,
+        'recovery CANCEL preserves the live project name');
+    assert(fs.existsSync(recoveryArchive),'recovery CANCEL preserves the recovery archive');
+    await pointerClick('#btnRecoverProj');
+    await waitConfirmPanel('recovery.aionp');
+    await pointerClick('#native-project-replace-accept');
+    let recovered=null;
+    for(let n=0;n<600;++n){
+        recovered=await evaluate(`AionNative.request({operation:'snapshot'})`);
+        if(recovered.projectOpenState==='opened'&&!recovered.projectOpenBusy)break;
+        await delay(50);
+    }
+    assert.equal(recovered.projectOpenState,'opened','confirmed RECOVER AUTOSAVE opens the recovery archive');
+    await waitLoadLabel('LOAD PROJ');
+    assert.equal(recovered.tracks[0].length,8,'recovery open restores the stored take length');
+    assert.equal(recovered.tracks[0].name,'UI Take','recovery open restores the stored take name');
+    assert.equal(recovered.projectName,'GUI Proyecto','recovery open restores the archived project name');
+    assert.equal(recovered.projectReopenAvailable,false,
+        'the recovery archive is never added to the recent-project pointer');
     ws.close();
-    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL/REOPEN LAST/FORGET: enabled #btnSaveProj/#btnLoadProj/#btnReopenProj/#btnForgetRecentProj/#projectName, freshly typed manifest name, native name adoption/sync, typing versus stale telemetry, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel preservation, bounded recent metadata, confirmed/empty REOPEN LAST, and explicit FORGET hiding with an empty versioned choice and preserved archive/PCM');
+    console.log('PASS trusted WebView2 project SAVE/LOAD plus pointer REPLACE/CANCEL/REOPEN LAST/FORGET/RECOVER AUTOSAVE: enabled #btnSaveProj/#btnLoadProj/#btnReopenProj/#btnForgetRecentProj/#btnRecoverProj/#projectName, freshly typed manifest name, native name adoption/sync, typing versus stale telemetry, injected destinations, terminal save/open status, exact archive/hash inspection, stopped-session replacement confirmation and cancel/accept preservation, bounded recent metadata, confirmed/empty REOPEN LAST, explicit FORGET hiding, and validated autosave discovery with recovery CANCEL preserving the live session and recovery archive while confirmed recovery restores the take without becoming a recent project');
     // The CDP WebSocket may keep Node's event loop alive after close; all
     // assertions above are complete, so terminate the harness explicitly.
     process.exit(0);

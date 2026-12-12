@@ -35,6 +35,10 @@ public:
         // D2b35 recent-project metadata is isolated to this fixture directory, so
         // the test never reads or writes the owner's real settings.
         (void)exportDirectory.getChildFile("project-recent.json").deleteFile();
+        // D2b36: the fixed recovery archive is isolated to this fixture directory
+        // so the test never reads or writes the owner's real app-data recovery.
+        const auto recoveryDirectory=exportDirectory.getChildFile("recovery");
+        (void)recoveryDirectory.deleteRecursively();
         AionProcessor::ExportDestination picker=[this,exportDirectory](const juce::String& filename,std::function<void(juce::File)> done){
             choices.push_back({exportDirectory,filename,std::move(done)});
         };
@@ -52,7 +56,7 @@ public:
             (void)pcmDirectory.getChildFile(name).deleteFile();
         processor = std::make_unique<AionProcessor>(nativePicker?AionProcessor::ExportDestination{}:std::move(picker),
             AionProcessor::OutputLatencyReader{}, nullptr, nullptr,
-            exportDirectory.getChildFile("project-recent.json"));
+            exportDirectory.getChildFile("project-recent.json"),recoveryDirectory);
         processor->setProjectSaveDestinationForTest([exportDirectory](const juce::String&,bool,std::function<void(juce::File)> done){
             done(exportDirectory.getChildFile("project-ui.aionp"));
         });

@@ -216,6 +216,16 @@ public:
         std::uint32_t request=0,generation=0;
         std::uint64_t sequence=0;
         std::uint64_t recentIntent=0; // D2b35 admission identity for the recent-project pointer.
+        // D2b36: a recovery/autosave job reuses this exact bounded snapshot and
+        // versioned writer but never publishes the recent pointer or owner name.
+        // It validates the completed sibling archive before the atomic replace.
+        bool recovery=false;
+        // A foreground SAVE admitted while autosave is active first lets the
+        // background capture/writer settle its cancellation, then requests its
+        // own snapshot. This is message-thread state, never read by audio.
+        bool waitingForAutosave=false;
+        AionProcessor* owner=nullptr;
+        juce::String createdUtc;
         bool validationPending=false;
         std::atomic<bool> cancel{false},holdForTest{false},holdReached{false};
         std::atomic<bool> commitHoldForTest{false},commitReached{false};
@@ -229,7 +239,8 @@ public:
     // the ONE recent-project pointer. Empty selects the native user-settings file.
     explicit AionProcessor(ExportDestination = {},OutputLatencyReader = {},ProcessorClockReader = nullptr,
                            aion::DeviceCallbackBinding* controlledDeviceClockOwner = nullptr,
-                           juce::File projectRecentMetadataFile = {});
+                           juce::File projectRecentMetadataFile = {},
+                           juce::File projectRecoveryDirectory = {});
     ~AionProcessor() override;
     void prepareToPlay(double, int) override;
     void releaseResources() override;
@@ -341,36 +352,42 @@ public:
     void holdProjectSaveWorkerForTest(bool hold) noexcept {
         projectSaveHoldForTest.store(hold,std::memory_order_release);
         if(!hold)projectSaveHoldReached.store(false,std::memory_order_release);
-        if(projectSaveJob){
-            projectSaveJob->holdForTest.store(hold,std::memory_order_release);
-            if(!hold)projectSaveJob->holdReached.store(false,std::memory_order_release);
+        for(auto* job:projectSaveJobs()){
+            if(!job)continue;
+            job->holdForTest.store(hold,std::memory_order_release);
+            if(!hold)job->holdReached.store(false,std::memory_order_release);
         }
     }
     bool projectSaveWorkerHeldForTest() const noexcept {
-        return projectSaveJob&&projectSaveJob->holdReached.load(std::memory_order_acquire);
+        return (projectSaveJob&&projectSaveJob->holdReached.load(std::memory_order_acquire))
+            ||(projectAutosaveJob&&projectAutosaveJob->holdReached.load(std::memory_order_acquire));
     }
     // Deterministic no-replace race seam: hold after the archive is written to
     // its temporary file and before the atomic publication point.
     void holdProjectSaveCommitForTest(bool hold) noexcept {
         projectSaveCommitHold.store(hold,std::memory_order_release);
-        if(projectSaveJob){
-            projectSaveJob->commitHoldForTest.store(hold,std::memory_order_release);
-            if(!hold)projectSaveJob->commitReached.store(false,std::memory_order_release);
+        for(auto* job:projectSaveJobs()){
+            if(!job)continue;
+            job->commitHoldForTest.store(hold,std::memory_order_release);
+            if(!hold)job->commitReached.store(false,std::memory_order_release);
         }
     }
     bool projectSaveCommitHeldForTest() const noexcept {
-        return projectSaveJob&&projectSaveJob->commitReached.load(std::memory_order_acquire);
+        return (projectSaveJob&&projectSaveJob->commitReached.load(std::memory_order_acquire))
+            ||(projectAutosaveJob&&projectAutosaveJob->commitReached.load(std::memory_order_acquire));
     }
     // Deterministic post-publication seam: cancellation here cannot undo success.
     void holdProjectSavePublicationForTest(bool hold) noexcept {
         projectSavePublicationHold.store(hold,std::memory_order_release);
-        if(projectSaveJob){
-            projectSaveJob->publicationHoldForTest.store(hold,std::memory_order_release);
-            if(!hold)projectSaveJob->publicationReached.store(false,std::memory_order_release);
+        for(auto* job:projectSaveJobs()){
+            if(!job)continue;
+            job->publicationHoldForTest.store(hold,std::memory_order_release);
+            if(!hold)job->publicationReached.store(false,std::memory_order_release);
         }
     }
     bool projectSavePublicationHeldForTest() const noexcept {
-        return projectSaveJob&&projectSaveJob->publicationReached.load(std::memory_order_acquire);
+        return (projectSaveJob&&projectSaveJob->publicationReached.load(std::memory_order_acquire))
+            ||(projectAutosaveJob&&projectAutosaveJob->publicationReached.load(std::memory_order_acquire));
     }
     bool projectSnapshotReadyForTest() const noexcept {return engine.projectSnapshotReadyForTest();}
     void pauseProjectSaveValidationForTest(bool pause) noexcept {
@@ -378,6 +395,29 @@ public:
         if(!pause)projectSaveValidationReached.store(false,std::memory_order_release);
     }
     bool projectSaveValidationPausedForTest() const noexcept {return projectSaveValidationReached.load(std::memory_order_acquire);}
+    // D2b36 bounded project autosave. The fixed recovery archive is never a
+    // recent-project choice and never auto-loads. Debounce/retry seams are
+    // message-thread only and exist for deterministic production-processor tests.
+    enum class ProjectAutosaveState : std::uint8_t {idle,capturing,writing,published,deferred,failed};
+    static const char* projectAutosaveStateName(ProjectAutosaveState) noexcept;
+    void setProjectAutosaveDebounceForTest(int milliseconds) noexcept {
+        projectAutosaveDebounceMs=juce::jlimit(0,3600000,milliseconds);
+    }
+    void setProjectAutosaveRetryDelayForTest(int milliseconds) noexcept {
+        projectAutosaveRetryDelayMs=juce::jlimit(0,600000,milliseconds);
+    }
+    void triggerProjectAutosaveForTest() noexcept {
+        noteProjectAutosaveDirty();projectAutosaveNotBefore=0;
+    }
+    unsigned projectAutosaveAttemptsForTest() const noexcept {return projectAutosaveAttempts;}
+    unsigned projectAutosaveDeferredForTest() const noexcept {return projectAutosaveDeferred;}
+    bool projectAutosaveActiveForTest() const noexcept {
+        return projectAutosaveState==ProjectAutosaveState::capturing
+            ||projectAutosaveState==ProjectAutosaveState::writing;
+    }
+    bool projectRecoveryAvailableForTest() const noexcept {return projectRecoveryAvailable;}
+    juce::String projectRecoveryPathForTest() const {return projectRecoveryFile.getFullPathName();}
+    void cancelProjectAutosave();
     // D2b35 deterministic recent-pointer ordering/read seam. Message thread only.
     bool rememberProjectRecentForTest(const juce::File& file,std::uint64_t intent){
         return rememberProjectRecent(file,intent);
@@ -690,6 +730,42 @@ private:
     bool validateProjectSnapshot(const ProjectSaveJob&,juce::String&);
     bool rememberProjectRecent(const juce::File&,std::uint64_t intent);
     static void runProjectSaveWorker(std::shared_ptr<ProjectSaveJob>) noexcept;
+    std::array<ProjectSaveJob*,2> projectSaveJobs() noexcept {
+        return {projectSaveJob.get(),projectAutosaveJob.get()};
+    }
+    void noteProjectAutosaveDirty() noexcept;
+    // Foreground SAVE/INSPECT/OPEN cancels an in-flight background recovery and
+    // takes the project transaction boundary. An admitted SAVE may wait for the
+    // cancellation to settle before requesting its snapshot. Message thread only.
+    void yieldProjectAutosaveForForeground();
+    void serviceProjectAutosave();
+    bool projectAutosaveSessionSettled();
+    void serviceProjectRecoveryInspection();
+    bool validateProjectArchiveFile(const juce::File&,juce::String&);
+    void finishProjectAutosave(ProjectAutosaveState,const juce::String&);
+    std::shared_ptr<ProjectSaveJob> projectAutosaveJob;
+    ProjectAutosaveState projectAutosaveState=ProjectAutosaveState::idle;
+    juce::String projectAutosaveStatus;
+    std::uint32_t projectAutosaveRequest=0;
+    // Autosave dirtiness is message-owned: accepted GUI/CLI durable edits, MIDI
+    // binding changes, project names and successful opens bump this revision.
+    // Audio/MIDI-only performance changes (a MIDI-owned record/finalize, CC
+    // mixer moves) are deliberately not observed here: they never allocate or
+    // scan PCM on audio and are captured by the next explicit SAVE, open or
+    // message-owned edit. The exclusion is asserted by the processor tests.
+    std::uint64_t projectAutosaveEditRevision=0,projectAutosavePublishedRevision=0;
+    std::uint64_t projectAutosaveAttemptRevision=0;
+    double projectAutosaveNotBefore=0,projectRecoveryNextCheck=0;
+    int projectAutosaveDebounceMs=30000,projectAutosaveRetryDelayMs=1000;
+    unsigned projectAutosaveAttempts=0,projectAutosaveDeferred=0;
+    juce::File projectRecoveryFile;
+    bool projectRecoveryAvailable=false;
+    juce::String projectRecoveryDisplayName,projectRecoveryCreatedUtc,projectRecoveryStatus;
+    std::uint64_t projectRecoveryBytes=0;
+    std::shared_ptr<ProjectInspectJob> projectRecoveryCheck;
+    std::uint32_t projectRecoveryCheckRequest=0;
+    bool projectRecoveryCheckReading=false;
+    bool projectOpenRecovery=false;
     bool clipFloatBusy=false; // Test-only exact float reference request ownership.
     unsigned clipFloatTrack=0;
     std::uint32_t clipFloatGeneration=0;

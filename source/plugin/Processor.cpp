@@ -180,7 +180,8 @@ juce::var projectManifest(const AionProcessor::ProjectSaveJob& job,
     root->setProperty("format","aion-project");
     root->setProperty("formatVersion",1);
     root->setProperty("appVersion",projectAppVersion());
-    root->setProperty("createdUtc",juce::Time::getCurrentTime().toISO8601(true));
+    root->setProperty("createdUtc",job.createdUtc.isNotEmpty()
+        ?job.createdUtc:juce::Time::getCurrentTime().toISO8601(true));
     root->setProperty("projectName",job.projectName);
     root->setProperty("sampleRate",job.snapshot.sampleRate);
     root->setProperty("snapshotFrame",static_cast<juce::int64>(job.snapshot.frame));
@@ -258,7 +259,9 @@ bool publishProjectArchiveWithoutReplace(const juce::TemporaryFile& temporary,
 // cancellation failure. The caller additionally checks the injected failure
 // seam before opening any destination-visible temporary.
 bool writeProjectArchive(AionProcessor::ProjectSaveJob& job,
-                         std::vector<ProjectArchiveEntry>& allEntries,juce::String& error){
+                         std::vector<ProjectArchiveEntry>& allEntries,
+                         const std::function<bool(const juce::File&,juce::String&)>& validateRecovery,
+                         juce::String& error){
     const auto injected=job.injectedFailure.load(std::memory_order_acquire);
     if(injected==static_cast<int>(AionProcessor::ProjectSaveInjectedFailure::outOfMemory))
         throw std::bad_alloc();
@@ -298,6 +301,25 @@ bool writeProjectArchive(AionProcessor::ProjectSaveJob& job,
     }
     if(injected==static_cast<int>(AionProcessor::ProjectSaveInjectedFailure::rename)){
         temporary.deleteTemporaryFile();error="project save failed: injected rename failure";return false;
+    }
+    // D2b36: a recovery archive is published only after the same bounded reader
+    // proves the completed sibling temporary is a complete version-1 project.
+    // Failure deletes only that temporary; the previous recovery stays intact.
+    if(job.recovery){
+        if(!validateRecovery){
+            temporary.deleteTemporaryFile();
+            error="project autosave failed: recovery validation is unavailable";return false;
+        }
+        juce::String validationError;
+        if(!validateRecovery(temporary.getFile(),validationError)){
+            temporary.deleteTemporaryFile();
+            error=validationError.isNotEmpty()
+                ?"project autosave failed validation: "+validationError
+                :juce::String("project autosave failed validation");return false;
+        }
+        if(job.cancel.load(std::memory_order_acquire)){
+            temporary.deleteTemporaryFile();error="Project autosave cancelled";return false;
+        }
     }
     // Deterministic post-write/pre-commit hold. A destination created by another
     // owner in this window must make the no-replace publication fail.
@@ -736,7 +758,8 @@ struct LoadPreparation {
     LoadReadStatus readStatus=LoadReadStatus::pending;
 };
 AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader latencyReader,ProcessorClockReader clockReader,
-                             aion::DeviceCallbackBinding* controlledOwner,juce::File projectRecentMetadataFile)
+                             aion::DeviceCallbackBinding* controlledOwner,juce::File projectRecentMetadataFile,
+                             juce::File projectRecoveryDirectory)
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                        .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, "AionState", {std::make_unique<juce::AudioParameterFloat>(
@@ -753,6 +776,16 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
           std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"metronomeEnabled",1},"Metronome",false),
           std::make_unique<juce::AudioParameterFloat>(juce::ParameterID{"metronomeVolume",1},"Metronome volume",juce::NormalisableRange<float>{0,2},0.5f)}),
       projectRecent(std::move(projectRecentMetadataFile)) {
+    // One fixed native recovery archive under app data; it is never a
+    // recent-project choice and never auto-loads. The optional directory is a
+    // construction/test seam only.
+    const auto recoveryRoot=projectRecoveryDirectory==juce::File{}
+        ? juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+              .getChildFile("Aion-Looper").getChildFile("Recovery")
+        : projectRecoveryDirectory;
+    projectRecoveryFile=recoveryRoot.getChildFile("recovery.aionp");
+    projectRecoveryStatus="No autosave recovery is available";
+    projectAutosaveStatus="Autosave recovery is not running";
     exportDestination=std::move(destination);
     outputLatencyReader=std::move(latencyReader);
     processorClockReader=clockReader?clockReader:&processorClockSeconds;
@@ -789,8 +822,12 @@ AionProcessor::~AionProcessor(){
     engine.cancelDelayEdit();
     cancelProjectSaveChooser();
     if(projectSaveJob)projectSaveJob->cancel.store(true,std::memory_order_release);
+    if(projectAutosaveJob)projectAutosaveJob->cancel.store(true,std::memory_order_release);
     projectWriter.removeAllJobs(true,-1);
-    projectSaveJob.reset();projectSaveChooser.reset();projectSaveLifetime.reset();
+    projectSaveJob.reset();projectAutosaveJob.reset();
+    projectSaveChooser.reset();projectSaveLifetime.reset();
+    if(projectRecoveryCheck)projectRecoveryCheck->cancel.store(true,std::memory_order_release);
+    projectRecoveryCheck.reset();projectRecoveryCheckReading=false;
     cancelProjectInspect();
     if(projectInspectJob)projectInspectJob->cancel.store(true,std::memory_order_release);
     projectInspectJob.reset();
@@ -836,7 +873,11 @@ void AionProcessor::serviceMidi(){
         else if(!engine.midiLearnCurrent(learned)){pendingMidiLearn.reset();cancelMidiLearn();}
         else {auto next=midiSettings;next.bindings[static_cast<unsigned>(learned.target)]=learned.binding;next.learnTarget=-1;++next.learnToken;
             const bool valid=aion::MidiController::valid(next);if(!valid)next.bindings=midiSettings.bindings;
-            if(updateMidi(next)){midiStatus=valid?"MIDI binding learned":"MIDI binding already assigned; previous mapping kept";pendingMidiLearn.reset();}
+            if(updateMidi(next)){
+                midiStatus=valid?"MIDI binding learned":"MIDI binding already assigned; previous mapping kept";
+                pendingMidiLearn.reset();
+                if(valid)noteProjectAutosaveDirty();
+            }
         }
     }
     if(midiSettings.learnTarget>=0&&!pendingMidiLearn&&latest.midi.revision==midiSettings.revision&&latest.midi.learnTarget<0){midiSettings.learnTarget=-1;++midiSettings.learnToken;midiStatus="MIDI learn cancelled";}
@@ -1451,6 +1492,13 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
         return fail("Project destination exists; authorize overwrite");
     juce::String nameError;
     if(!validProjectName(name,nameError))return fail(nameError.toRawUTF8());
+    // A valid foreground save owns the boundary. Cancel the background recovery;
+    // the admitted save waits for its exact cancellation to settle before it
+    // requests the single S0 snapshot, so this never reports a user-visible
+    // refusal and never races the autosave's in-flight request.
+    const bool autosaveBusy=projectAutosaveState==ProjectAutosaveState::capturing
+        ||projectAutosaveState==ProjectAutosaveState::writing;
+    if(autosaveBusy)yieldProjectAutosaveForForeground();
     // Refresh the accepted view first; getStateInformation does another bounded
     // refresh and serializes the accepted caches without mutating audio.
     for(unsigned n=0;n<8&&engine.popView(latest);++n){}
@@ -1470,24 +1518,27 @@ bool AionProcessor::admitProjectSave(const juce::File& target,bool overwriteAuth
     job->request=++projectSaveRequest;
     job->sequence=++projectSaveSequence;
     job->recentIntent=++projectRecentIntent;
+    job->waitingForAutosave=autosaveBusy;
     job->injectedFailure.store(projectSaveFailureInjection.exchange(0,std::memory_order_acq_rel),
                                std::memory_order_release);
     job->holdForTest.store(projectSaveHoldForTest.load(std::memory_order_acquire),std::memory_order_release);
     job->commitHoldForTest.store(projectSaveCommitHold.load(std::memory_order_acquire),std::memory_order_release);
     job->publicationHoldForTest.store(projectSavePublicationHold.load(std::memory_order_acquire),std::memory_order_release);
-    std::array<aion::LoopBank::ProjectSnapshotPin,aion::LoopBank::trackCount> pins{};
-    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
-        pins[id].clearEpoch=latest.tracks[id].clearEpoch;
-        pins[id].waveformId=latest.tracks[id].waveformId;
+    if(!job->waitingForAutosave){
+        std::array<aion::LoopBank::ProjectSnapshotPin,aion::LoopBank::trackCount> pins{};
+        for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+            pins[id].clearEpoch=latest.tracks[id].clearEpoch;
+            pins[id].waveformId=latest.tracks[id].waveformId;
+        }
+        if(!engine.requestProjectSnapshot(job->request,pins))
+            return fail("Project save unavailable: snapshot request was refused; retry when settled");
     }
-    if(!engine.requestProjectSnapshot(job->request,pins))
-        return fail("Project save unavailable: snapshot request was refused; retry when settled");
     projectSaveJob=std::move(job);
     projectSaveGeneration=projectSaveJob->generation;
     projectSaveChooserName=name;
     projectSaveChooserNameExplicit=projectNameExplicit;
     projectSaveState=ProjectSaveState::capturing;
-    projectSaveStatus="Capturing project snapshot";
+    projectSaveStatus=autosaveBusy?"Waiting for autosave recovery to yield":"Capturing project snapshot";
     startTimer(25);
     result.setProperty("queued",true);
     result.setProperty("requestId",static_cast<juce::int64>(projectSaveRequest));
@@ -1545,9 +1596,10 @@ bool AionProcessor::validateProjectSnapshot(const ProjectSaveJob& job,juce::Stri
 void AionProcessor::runProjectSaveWorker(std::shared_ptr<ProjectSaveJob> job) noexcept {
     try {
         if(job->cancel.load(std::memory_order_acquire)){
-            job->writeError="Project save cancelled";
+            job->writeError=job->recovery?"Project autosave cancelled":"Project save cancelled";
             job->writeResult.store(3,std::memory_order_release);return;
         }
+        if(job->createdUtc.isEmpty())job->createdUtc=juce::Time::getCurrentTime().toISO8601(true);
         std::vector<ProjectArchiveEntry> audio;
         audio.reserve(aion::LoopBank::trackCount);
         for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
@@ -1583,19 +1635,23 @@ void AionProcessor::runProjectSaveWorker(std::shared_ptr<ProjectSaveJob> job) no
         }
         juce::String error;
         if(job->cancel.load(std::memory_order_acquire)){
-            job->writeError="Project save cancelled";job->writeResult.store(3,std::memory_order_release);return;
+            job->writeError=job->recovery?"Project autosave cancelled":"Project save cancelled";
+            job->writeResult.store(3,std::memory_order_release);return;
         }
-        if(!writeProjectArchive(*job,entries,error)){
+        const auto validateRecovery=[owner=job->owner](const juce::File& file,juce::String& reason){
+            return owner!=nullptr&&owner->validateProjectArchiveFile(file,reason);
+        };
+        if(!writeProjectArchive(*job,entries,validateRecovery,error)){
             job->writeError=error;
             job->writeResult.store(job->cancel.load(std::memory_order_acquire)?3:2,std::memory_order_release);
             return;
         }
         job->writeResult.store(1,std::memory_order_release);
     } catch(const std::bad_alloc&) {
-        job->writeError="Project save failed: out of memory";
+        job->writeError=job->recovery?"Project autosave failed: out of memory":"Project save failed: out of memory";
         job->writeResult.store(2,std::memory_order_release);
     } catch(...) {
-        job->writeError="Project save failed: archive worker error";
+        job->writeError=job->recovery?"Project autosave failed: archive worker error":"Project save failed: archive worker error";
         job->writeResult.store(2,std::memory_order_release);
     }
 }
@@ -1605,6 +1661,26 @@ void AionProcessor::serviceProjectSave(){
         auto& job=*projectSaveJob;
         const bool cancelled=projectSaveCancelRequested
             ||job.cancel.load(std::memory_order_acquire);
+        if(job.waitingForAutosave){
+            if(cancelled){
+                finishProjectSave(ProjectSaveState::cancelled,"Project save cancelled");return;
+            }
+            if(projectAutosaveState==ProjectAutosaveState::capturing
+                ||projectAutosaveState==ProjectAutosaveState::writing){
+                yieldProjectAutosaveForForeground();return;
+            }
+            std::array<aion::LoopBank::ProjectSnapshotPin,aion::LoopBank::trackCount> pins{};
+            for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+                pins[id].clearEpoch=job.expectedView.tracks[id].clearEpoch;
+                pins[id].waveformId=job.expectedView.tracks[id].waveformId;
+            }
+            if(!engine.requestProjectSnapshot(job.request,pins)){
+                finishProjectSave(ProjectSaveState::failed,
+                    "Project save unavailable: snapshot request was refused; retry when settled");return;
+            }
+            job.waitingForAutosave=false;
+            projectSaveStatus="Capturing project snapshot";
+        }
         if(cancelled)engine.requestProjectSnapshotCancellation();
         // Always consume an S0 terminal receipt, including a ready result that an
         // earlier cancel raced. The response request id is the transaction
@@ -1704,6 +1780,347 @@ bool AionProcessor::projectSaveAvailable(ProjectSaveState state) noexcept {
     return state==ProjectSaveState::choosing||state==ProjectSaveState::capturing
         ||state==ProjectSaveState::writing;
 }
+const char* AionProcessor::projectAutosaveStateName(ProjectAutosaveState state) noexcept {
+    switch(state){
+        case ProjectAutosaveState::idle:return "idle";
+        case ProjectAutosaveState::capturing:return "capturing";
+        case ProjectAutosaveState::writing:return "writing";
+        case ProjectAutosaveState::published:return "published";
+        case ProjectAutosaveState::deferred:return "deferred";
+        case ProjectAutosaveState::failed:return "failed";
+    }
+    return "failed";
+}
+void AionProcessor::noteProjectAutosaveDirty() noexcept {
+    ++projectAutosaveEditRevision;
+    projectAutosaveNotBefore=juce::Time::getMillisecondCounterHiRes()+projectAutosaveDebounceMs;
+    if(projectAutosaveState==ProjectAutosaveState::failed)
+        projectAutosaveState=ProjectAutosaveState::idle;
+}
+void AionProcessor::cancelProjectAutosave(){
+    if(!projectAutosaveJob)return;
+    projectAutosaveJob->cancel.store(true,std::memory_order_release);
+    if(projectAutosaveState==ProjectAutosaveState::capturing)
+        engine.requestProjectSnapshotCancellation();
+    if(projectAutosaveState==ProjectAutosaveState::capturing
+        ||projectAutosaveState==ProjectAutosaveState::writing)
+        projectAutosaveStatus="Cancelling project autosave";
+}
+void AionProcessor::yieldProjectAutosaveForForeground(){
+    if(projectAutosaveState==ProjectAutosaveState::capturing
+        ||projectAutosaveState==ProjectAutosaveState::writing)
+        cancelProjectAutosave();
+}
+void AionProcessor::finishProjectAutosave(ProjectAutosaveState state,const juce::String& status){
+    projectAutosaveState=state;
+    projectAutosaveStatus=status.substring(0,240);
+    projectAutosaveJob.reset();
+    const auto now=juce::Time::getMillisecondCounterHiRes();
+    // Busy/cancel is retried automatically; a terminal I/O failure waits for a
+    // newer accepted edit instead of hammering the filesystem.
+    projectAutosaveNotBefore=now+(state==ProjectAutosaveState::failed
+        ?60000.0:static_cast<double>(projectAutosaveRetryDelayMs));
+}
+bool AionProcessor::projectAutosaveSessionSettled(){
+    if(!engine.projectSnapshotIdle())return false;
+    if(!engine.generation()||engine.sampleRate()<=0)return false;
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+        if(latest.generation!=engine.generation())return false;
+        for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+            const auto state=latest.tracks[id].state;
+            if(state==aion::LoopState::recording||state==aion::LoopState::overdubbing
+                ||state==aion::LoopState::substituting||state==aion::LoopState::multiplying
+                ||state==aion::LoopState::finalizing||state==aion::LoopState::armed
+                ||state==aion::LoopState::queued)return false;
+        }
+    }
+    return true;
+}
+void AionProcessor::serviceProjectRecoveryInspection(){
+    // The project writer validates/publishes a recovery temporary while this
+    // state is active; do not start a competing reader on the old target.
+    if(projectAutosaveState==ProjectAutosaveState::capturing
+        ||projectAutosaveState==ProjectAutosaveState::writing)return;
+    if(projectRecoveryCheck){
+        const auto result=projectRecoveryCheck->result.load(std::memory_order_acquire);
+        if(result==0)return;
+        const auto job=projectRecoveryCheck;
+        if(result==1){
+            projectRecoveryAvailable=true;
+            projectRecoveryDisplayName=job->projectName.trim();
+            if(projectRecoveryDisplayName.isEmpty())
+                projectRecoveryDisplayName=job->target.getFileName();
+            if(projectRecoveryDisplayName.getNumBytesAsUTF8()>256)
+                projectRecoveryDisplayName=projectRecoveryDisplayName.substring(0,120);
+            projectRecoveryCreatedUtc=job->createdUtc;
+            projectRecoveryBytes=job->archiveBytes;
+            projectRecoveryStatus="Autosave recovery is available";
+            projectRecoveryNextCheck=0;
+        }else{
+            projectRecoveryAvailable=false;
+            projectRecoveryDisplayName={};
+            projectRecoveryCreatedUtc={};
+            projectRecoveryBytes=0;
+            projectRecoveryStatus=result==3
+                ?"Autosave recovery check was interrupted"
+                :"No valid autosave recovery is available";
+            projectRecoveryNextCheck=juce::Time::getMillisecondCounterHiRes()+5000.0;
+        }
+        projectRecoveryCheck.reset();
+        projectRecoveryCheckReading=false;
+        return;
+    }
+    if(projectRecoveryAvailable)return;
+    const auto now=juce::Time::getMillisecondCounterHiRes();
+    if(now<projectRecoveryNextCheck)return;
+    // Missing/invalid archives remain a safe no-recovery state. A bounded
+    // existence recheck lets an archive that appears later become available
+    // without ever auto-loading it.
+    projectRecoveryNextCheck=now+1000.0;
+    if(!projectRecoveryFile.existsAsFile()){
+        projectRecoveryAvailable=false;
+        projectRecoveryStatus="No autosave recovery is available";
+        return;
+    }
+    const auto size=projectRecoveryFile.getSize();
+    if(size<=0||static_cast<std::uint64_t>(size)>projectArchiveLimit){
+        projectRecoveryAvailable=false;
+        projectRecoveryStatus="No valid autosave recovery is available";
+        projectRecoveryNextCheck=now+5000.0;
+        return;
+    }
+    auto job=std::make_shared<ProjectInspectJob>();
+    job->target=projectRecoveryFile;
+    job->request=++projectRecoveryCheckRequest;
+    job->forOpen=false;
+    job->archiveBytes=static_cast<std::uint64_t>(size);
+    projectRecoveryCheck=job;
+    projectRecoveryCheckReading=true;
+    try{
+        projectReader.addJob([this,job]{AionProcessor::runProjectInspectWorker(this,job);});
+    }catch(...){
+        projectRecoveryCheck.reset();
+        projectRecoveryCheckReading=false;
+        projectRecoveryAvailable=false;
+        projectRecoveryStatus="Autosave recovery check could not start";
+        projectRecoveryNextCheck=now+5000.0;
+    }
+}
+void AionProcessor::serviceProjectAutosave(){
+    serviceProjectRecoveryInspection();
+    if(projectAutosaveState==ProjectAutosaveState::capturing&&projectAutosaveJob){
+        auto& job=*projectAutosaveJob;
+        const bool cancelled=job.cancel.load(std::memory_order_acquire);
+        if(cancelled)engine.requestProjectSnapshotCancellation();
+        if(!job.validationPending){
+            aion::LoopBank::ProjectSnapshotResult snapshot;
+            if(engine.popProjectSnapshot(snapshot)){
+                if(snapshot.requestId!=job.request){
+                    finishProjectAutosave(ProjectAutosaveState::failed,
+                        "Project autosave failed: snapshot request identity mismatch");return;
+                }
+                job.snapshot=std::move(snapshot);
+                job.validationPending=true;
+            }
+        }
+        if(!job.validationPending){
+            if(engine.generation()!=job.generation&&engine.projectSnapshotIdle()){
+                ++projectAutosaveDeferred;
+                finishProjectAutosave(ProjectAutosaveState::deferred,
+                    "Project autosave deferred: audio configuration changed");
+            }
+            return;
+        }
+        if(cancelled){
+            ++projectAutosaveDeferred;
+            finishProjectAutosave(ProjectAutosaveState::deferred,"Project autosave cancelled");
+            return;
+        }
+        if(engine.generation()!=job.generation){
+            ++projectAutosaveDeferred;
+            finishProjectAutosave(ProjectAutosaveState::deferred,
+                "Project autosave deferred: audio configuration changed");
+            return;
+        }
+        juce::String reason;
+        if(!validateProjectSnapshot(job,reason)){
+            const auto status=job.snapshot.status;
+            const bool retry=status==aion::LoopBank::ProjectSnapshotStatus::busy
+                ||status==aion::LoopBank::ProjectSnapshotStatus::stale
+                ||status==aion::LoopBank::ProjectSnapshotStatus::cancelled;
+            if(retry){
+                ++projectAutosaveDeferred;
+                finishProjectAutosave(ProjectAutosaveState::deferred,reason);
+            }else{
+                finishProjectAutosave(ProjectAutosaveState::failed,reason);
+            }
+            return;
+        }
+        projectAutosaveState=ProjectAutosaveState::writing;
+        projectAutosaveStatus="Writing autosave recovery";
+        job.holdForTest.store(projectSaveHoldForTest.load(std::memory_order_acquire),
+                              std::memory_order_release);
+        job.commitHoldForTest.store(projectSaveCommitHold.load(std::memory_order_acquire),
+                                    std::memory_order_release);
+        job.publicationHoldForTest.store(projectSavePublicationHold.load(std::memory_order_acquire),
+                                         std::memory_order_release);
+        auto writerJob=projectAutosaveJob;
+        try{
+            projectWriter.addJob([writerJob]{AionProcessor::runProjectSaveWorker(writerJob);});
+        }catch(...){
+            finishProjectAutosave(ProjectAutosaveState::failed,
+                "Project autosave failed: could not start the writer");
+        }
+        return;
+    }
+    if(projectAutosaveState==ProjectAutosaveState::writing&&projectAutosaveJob){
+        const auto& job=*projectAutosaveJob;
+        const auto result=job.writeResult.load(std::memory_order_acquire);
+        if(result==0)return;
+        if(result==1){
+            projectRecoveryAvailable=true;
+            projectRecoveryDisplayName=job.projectName.trim();
+            if(projectRecoveryDisplayName.isEmpty())
+                projectRecoveryDisplayName=job.target.getFileName();
+            if(projectRecoveryDisplayName.getNumBytesAsUTF8()>256)
+                projectRecoveryDisplayName=projectRecoveryDisplayName.substring(0,120);
+            projectRecoveryCreatedUtc=job.createdUtc;
+            projectRecoveryBytes=static_cast<std::uint64_t>(std::max<juce::int64>(0,job.target.getSize()));
+            projectRecoveryStatus="Autosave recovery is available";
+            projectRecoveryNextCheck=0;
+            projectAutosavePublishedRevision=projectAutosaveAttemptRevision;
+            const bool newer=projectAutosaveEditRevision!=projectAutosaveAttemptRevision;
+            if(newer){
+                projectAutosaveState=ProjectAutosaveState::idle;
+                projectAutosaveStatus="Autosave recovery saved; newer edits are pending";
+                projectAutosaveNotBefore=juce::Time::getMillisecondCounterHiRes()
+                    +projectAutosaveDebounceMs;
+                projectAutosaveJob.reset();
+            }else{
+                projectAutosaveState=ProjectAutosaveState::published;
+                projectAutosaveStatus="Autosave recovery saved";
+                projectAutosaveJob.reset();
+            }
+        }else{
+            const bool cancelled=result==3||job.cancel.load(std::memory_order_acquire);
+            const auto message=job.writeError.isNotEmpty()
+                ?job.writeError:juce::String("Project autosave failed");
+            if(cancelled){
+                ++projectAutosaveDeferred;
+                finishProjectAutosave(ProjectAutosaveState::deferred,message);
+            }else{
+                finishProjectAutosave(ProjectAutosaveState::failed,message);
+            }
+        }
+        return;
+    }
+    if(projectAutosaveEditRevision<=projectAutosavePublishedRevision)return;
+    const auto now=juce::Time::getMillisecondCounterHiRes();
+    if(now<projectAutosaveNotBefore)return;
+    if(projectRecoveryCheckReading)return;
+    if(projectSaveAvailable(projectSaveState)||projectSaveState==ProjectSaveState::choosing
+        ||projectInspectAvailable(projectInspectState)
+        ||projectOpenAvailable(projectOpenState)||projectOpenState==ProjectOpenState::choosing
+        ||hasPendingProjectOpenBarriers()
+        ||projectOpenCommitFence.load(std::memory_order_acquire)){
+        if(projectAutosaveState!=ProjectAutosaveState::deferred){
+            projectAutosaveState=ProjectAutosaveState::deferred;
+            projectAutosaveStatus="Project autosave deferred: another project transaction is active";
+            ++projectAutosaveDeferred;
+        }
+        // Refresh on every deferral pass, not just the first: a long SAVE/INSPECT/
+        // OPEN keeps moving the retry to one configured delay after its latest
+        // service pass, so autosave cannot race the pass that ends the transaction.
+        // A foreground SAVE/OPEN remains the owner even when it is that pass.
+        projectAutosaveNotBefore=now+static_cast<double>(projectAutosaveRetryDelayMs);
+        return;
+    }
+    juce::String pending;
+    if(projectSavePendingReason(pending)){
+        ++projectAutosaveDeferred;
+        finishProjectAutosave(ProjectAutosaveState::deferred,"Project autosave deferred: "+pending);
+        return;
+    }
+    if(!projectAutosaveSessionSettled()){
+        ++projectAutosaveDeferred;
+        finishProjectAutosave(ProjectAutosaveState::deferred,
+            "Project autosave deferred: capture or finalization is active");
+        return;
+    }
+    if(!engine.projectSnapshotIdle()){
+        ++projectAutosaveDeferred;
+        finishProjectAutosave(ProjectAutosaveState::deferred,
+            "Project autosave deferred: a project snapshot is still pending");
+        return;
+    }
+    const auto parent=projectRecoveryFile.getParentDirectory();
+    if(!parent.isDirectory()&&!parent.createDirectory().wasOk()){
+        finishProjectAutosave(ProjectAutosaveState::failed,
+            "Project autosave failed: the recovery folder is unavailable");
+        return;
+    }
+    auto job=std::make_shared<ProjectSaveJob>();
+    job->recovery=true;
+    job->owner=this;
+    job->target=projectRecoveryFile;
+    job->overwriteAuthorized=true;
+    job->projectName=projectName;
+    job->projectNameExplicit=false;
+    job->projectNameRevision=projectNameRevision;
+    job->createdUtc=juce::Time::getCurrentTime().toISO8601(true);
+    try{
+        if(!captureProjectMessageState(job->state,job->names,job->nameSerials)){
+            finishProjectAutosave(ProjectAutosaveState::failed,
+                "Project autosave failed: project state is unavailable");return;
+        }
+    }catch(...){
+        finishProjectAutosave(ProjectAutosaveState::failed,
+            "Project autosave failed: out of memory while capturing state");return;
+    }
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        for(unsigned n=0;n<8&&engine.popView(latest);++n){}
+    }
+    if(!latest.generation||latest.generation!=engine.generation()
+        ||!std::isfinite(latest.sampleRate)||latest.sampleRate<=0){
+        ++projectAutosaveDeferred;
+        finishProjectAutosave(ProjectAutosaveState::deferred,
+            "Project autosave deferred: audio snapshot is not ready");
+        return;
+    }
+    job->expectedView=latest;
+    job->generation=engine.generation();
+    job->request=++projectAutosaveRequest;
+    if(!job->request)job->request=++projectAutosaveRequest;
+    job->sequence=++projectSaveSequence;
+    projectAutosaveAttemptRevision=projectAutosaveEditRevision;
+    job->injectedFailure.store(projectSaveFailureInjection.exchange(0,std::memory_order_acq_rel),
+                               std::memory_order_release);
+    job->holdForTest.store(projectSaveHoldForTest.load(std::memory_order_acquire),
+                           std::memory_order_release);
+    job->commitHoldForTest.store(projectSaveCommitHold.load(std::memory_order_acquire),
+                                 std::memory_order_release);
+    job->publicationHoldForTest.store(projectSavePublicationHold.load(std::memory_order_acquire),
+                                      std::memory_order_release);
+    std::array<aion::LoopBank::ProjectSnapshotPin,aion::LoopBank::trackCount> pins{};
+    for(unsigned id=0;id<aion::LoopBank::trackCount;++id){
+        pins[id].clearEpoch=latest.tracks[id].clearEpoch;
+        pins[id].waveformId=latest.tracks[id].waveformId;
+    }
+    if(!engine.requestProjectSnapshot(job->request,pins)){
+        ++projectAutosaveDeferred;
+        finishProjectAutosave(ProjectAutosaveState::deferred,
+            "Project autosave deferred: the snapshot request was refused");
+        return;
+    }
+    projectAutosaveJob=std::move(job);
+    projectAutosaveState=ProjectAutosaveState::capturing;
+    projectAutosaveStatus="Capturing autosave recovery";
+    ++projectAutosaveAttempts;
+    startTimer(25);
+}
 bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject& result){
     const auto action=request.getProperty("action",{}).toString();
     const auto publish=[&]{publishProjectStatus(result);};
@@ -1777,6 +2194,7 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
                 return false;
             }
         }
+        projectOpenRecovery=false;
         if(!admitProjectOpen(target,result,replace,false))return false;
         publish();return true;
     }
@@ -1823,7 +2241,58 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
                 return false;
             }
         }
+        projectOpenRecovery=false;
         if(!admitProjectOpen(target,result,replace,gui))return false;
+        publish();return true;
+    }
+    if(action=="recover"){
+        // D2b36: explicit crash recovery reuses the ordinary project admission
+        // and reader transaction. The fixed recovery archive is never a recent
+        // choice and is never opened at startup.
+        if(hasPendingProjectOpenBarriers()){
+            result.setProperty("error","A priority clear is still pending; wait for it to be applied and retry");
+            return false;
+        }
+        yieldProjectAutosaveForForeground();
+        serviceProjectRecoveryInspection();
+        if(projectRecoveryCheckReading){
+            result.setProperty("error","The autosave recovery archive is still being validated; retry");
+            return false;
+        }
+        if(!projectRecoveryAvailable||!projectRecoveryFile.existsAsFile()){
+            result.setProperty("error","No autosave recovery is available");
+            return false;
+        }
+        bool replace=false;
+        const auto replaceValue=request.getProperty("replace",{});
+        if(!replaceValue.isVoid()){
+            if(!replaceValue.isBool()){
+                result.setProperty("error","Expected a boolean replace flag");return false;
+            }
+            replace=static_cast<bool>(replaceValue);
+        }
+        bool gui=false;
+        const auto guiValue=request.getProperty("gui",{});
+        if(!guiValue.isVoid()){
+            if(!guiValue.isBool()){
+                result.setProperty("error","Expected a boolean gui flag");return false;
+            }
+            gui=static_cast<bool>(guiValue);
+        }
+        const auto generation=request.getProperty("generation",{});
+        if(!generation.isVoid()){
+            juce::int64 value=0;
+            if(!projectInteger(generation,value)
+                ||value!=static_cast<juce::int64>(engine.generation())||engine.generation()==0){
+                result.setProperty("error","Audio configuration changed; refresh state before retrying");
+                return false;
+            }
+        }
+        projectOpenRecovery=true;
+        if(!admitProjectOpen(projectRecoveryFile,result,replace,gui)){
+            projectOpenRecovery=false;
+            return false;
+        }
         publish();return true;
     }
     if(action=="confirmOpen"){
@@ -1907,6 +2376,7 @@ bool AionProcessor::projectRequest(const juce::var& request,juce::DynamicObject&
         if(projectName!=value.toString()){
             projectName=value.toString();
             ++projectNameRevision;
+            noteProjectAutosaveDirty();
         }
         result.setProperty("projectName",projectName);
         result.setProperty("projectNameRevision",static_cast<juce::int64>(projectNameRevision));
@@ -2177,6 +2647,21 @@ void AionProcessor::publishProjectStatus(juce::DynamicObject& result){
     result.setProperty("projectSaveRequest",static_cast<juce::int64>(projectSaveRequest));
     if(projectSaveJob&&projectSaveState==ProjectSaveState::writing)
         result.setProperty("projectSaveFilename",projectSaveJob->target.getFileName());
+    result.setProperty("projectAutosaveState",projectAutosaveStateName(projectAutosaveState));
+    result.setProperty("projectAutosaveStatus",projectAutosaveStatus);
+    result.setProperty("projectAutosaveBusy",
+        projectAutosaveState==ProjectAutosaveState::capturing
+        ||projectAutosaveState==ProjectAutosaveState::writing);
+    result.setProperty("projectAutosaveAttempts",static_cast<int>(projectAutosaveAttempts));
+    result.setProperty("projectAutosaveDeferred",static_cast<int>(projectAutosaveDeferred));
+    result.setProperty("projectRecoveryAvailable",projectRecoveryAvailable);
+    result.setProperty("projectRecoveryStatus",projectRecoveryStatus);
+    if(projectRecoveryAvailable){
+        result.setProperty("projectRecoveryFilename",projectRecoveryFile.getFileName());
+        result.setProperty("projectRecoveryDisplayName",projectRecoveryDisplayName);
+        result.setProperty("projectRecoveryCreatedUtc",projectRecoveryCreatedUtc);
+        result.setProperty("projectRecoveryBytes",static_cast<juce::int64>(projectRecoveryBytes));
+    }
     result.setProperty("projectInspectState",projectInspectStateName(projectInspectState));
     result.setProperty("projectInspectStatus",projectInspectStatus);
     result.setProperty("projectInspectBusy",projectInspectAvailable(projectInspectState));
@@ -2218,6 +2703,10 @@ bool AionProcessor::admitProjectInspect(const juce::File& target,juce::DynamicOb
     const auto size=target.getSize();
     if(size<=0||static_cast<std::uint64_t>(size)>projectArchiveLimit)
         return fail("Project archive size is outside the supported bound");
+    // INSPECT is read-only but still takes the project boundary: cancel the
+    // background recovery and admit the explicit archive read without a retry
+    // refusal. The cancelled recovery preserves the previous archive.
+    yieldProjectAutosaveForForeground();
     auto job=std::make_shared<ProjectInspectJob>();
     job->target=target;
     job->request=++projectInspectRequest;
@@ -2432,6 +2921,10 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     const auto size=target.getSize();
     if(size<=0||static_cast<std::uint64_t>(size)>projectArchiveLimit)
         return fail("Project archive size is outside the supported bound");
+    // OPEN owns the boundary: cancel an in-flight recovery before pinning the
+    // session. Its writer/capture settles through the ordinary service path and
+    // the previous recovery archive remains byte-identical on cancellation.
+    yieldProjectAutosaveForForeground();
     // D2b33: pin the exact session once. A GUI chooser captured its own witness
     // before launching the picker, so any edit during the picker rejects here
     // instead of silently replacing a newer session. Admission then captures the
@@ -2514,6 +3007,9 @@ bool AionProcessor::admitProjectOpen(const juce::File& target,juce::DynamicObjec
     return true;
 }
 unsigned AionProcessor::beginProjectOpenChooser(bool replace){
+    // The chooser is a foreground open gesture; a background recovery must yield
+    // before the picker pins its replacement witness.
+    yieldProjectAutosaveForForeground();
     // Fail closed: a replacement chooser must never launch without the exact
     // session witness it is authorized to replace. Leave the live session and
     // its pending/terminal state untouched; the caller reports the refusal.
@@ -2583,6 +3079,7 @@ void AionProcessor::completeProjectOpenChooser(unsigned token,const juce::File& 
         return;
     }
     projectOpenState=ProjectOpenState::idle;projectOpenStatus={};
+    projectOpenRecovery=false;
     juce::DynamicObject result;
     if(!admitProjectOpen(selected,result,projectOpenChooserReplace,true))
         finishProjectOpen(ProjectOpenState::failed,result.getProperty("error").toString());
@@ -2614,6 +3111,10 @@ void AionProcessor::finishProjectOpen(ProjectOpenState state,const juce::String&
     // apply to the installed session; a rejected/cancelled install leaves the old
     // session in place and gets the same barrier.
     flushProjectOpenBarriers(true);
+    // A successful open/replacement is a durable session edit. The recovery
+    // archive itself is never a recent-project choice and never auto-loads.
+    if(state==ProjectOpenState::opened)noteProjectAutosaveDirty();
+    projectOpenRecovery=false;
 }
 bool AionProcessor::dispatchLoopBarrier(aion::LoopAction action,std::uint32_t track,
                                         std::uint32_t requestId,std::uint32_t generation,float value){
@@ -3239,7 +3740,9 @@ void AionProcessor::serviceProjectOpenConfirming(){
     if(confirmed||juce::Time::getMillisecondCounterHiRes()>projectOpenDeadline){
         // D2b35: the archive became the accepted session, so it is the one path
         // REOPEN LAST may use. A cancelled/failed open never reaches this point.
-        if(projectOpenJob)
+        // D2b36: the fixed recovery archive is never remembered as a project
+        // choice even though it opened through the same transaction.
+        if(projectOpenJob&&!projectOpenRecovery)
             rememberProjectRecent(projectOpenJob->target,projectOpenJob->recentIntent);
         finishProjectOpen(ProjectOpenState::opened,projectOpenStatus);
     }
@@ -3599,6 +4102,21 @@ void AionProcessor::runProjectInspectWorker(AionProcessor* self,std::shared_ptr<
         job->result.store(2,std::memory_order_release);
     }
 }
+// D2b36 synchronous validation of a just-written sibling temporary. This runs on
+// the single project writer (never audio) and reuses the exact accepted reader.
+bool AionProcessor::validateProjectArchiveFile(const juce::File& file,juce::String& error){
+    auto job=std::make_shared<ProjectInspectJob>();
+    job->target=file;
+    job->request=1;
+    job->forOpen=false;
+    runProjectInspectWorker(this,job);
+    const auto result=job->result.load(std::memory_order_acquire);
+    if(result!=1){
+        error=job->error.isNotEmpty()?job->error:juce::String("Project archive did not validate");
+        return false;
+    }
+    error={};return true;
+}
 void AionProcessor::timerCallback(){
    #if JucePlugin_Build_Standalone && ! JUCE_IOS && ! JUCE_ANDROID
     if(!cliServer)if(auto* holder=juce::StandalonePluginHolder::getInstance())if(holder->processor.get()==this)
@@ -3610,6 +4128,7 @@ void AionProcessor::timerCallback(){
     serviceLoadResult();
     serviceLoadNaming();
     serviceProjectSave();
+    serviceProjectAutosave();
     serviceProjectInspect();
     serviceProjectOpen();
     serviceProjectOpenBarrierReceipts();
@@ -4042,7 +4561,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
     // durable session edit, so none may bump the replacement revision fence.
     if(operation=="project")return action=="status"||action=="cancel"||action=="open"
         ||action=="reopen"||action=="confirmOpen"||action=="inspect"||action=="save"
-        ||action=="forget";
+        ||action=="forget"||action=="recover";
     // Read-only projections are recognized only for the exact operation that
     // implements them. An ignored action field on a mutating operation
     // (renameLoop, loop, setParameter, loadLoop, ...) must stay a durable edit:
@@ -4070,6 +4589,20 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     serviceMeters();
     serviceLoadResult();
     serviceProjectSave();
+    // A foreground project SAVE/INSPECT/OPEN transaction owns the boundary. Do
+    // not start a background recovery from this preamble; the transaction's own
+    // admission cancels and settles an already-active one without refusing.
+    juce::String operation,requestAction;
+    const bool validEnvelope=args.size()==1&&args[0].getDynamicObject()!=nullptr;
+    if(validEnvelope){
+        operation=args[0].getProperty("operation",{}).toString();
+        requestAction=args[0].getProperty("action",{}).toString();
+    }
+    const bool foregroundProjectTransaction=validEnvelope&&operation=="project"
+        &&(requestAction=="save"||requestAction=="inspect"||requestAction=="open"
+           ||requestAction=="reopen"||requestAction=="recover"
+           ||requestAction=="confirmOpen"||requestAction=="cancel");
+    if(!foregroundProjectTransaction)serviceProjectAutosave();
     serviceProjectInspect();
     serviceProjectOpen();
     // Release a retained priority clear only from a consumed audio view whose
@@ -4078,15 +4611,13 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     auto* result = new juce::DynamicObject(); juce::var reply(result);
     result->setProperty("protocol", 1); result->setProperty("ok", false);
     const auto fail = [result, &reply](const char* reason) { result->setProperty("error", reason); return reply; };
-    if (args.size() != 1 || args[0].getDynamicObject() == nullptr) return fail("Expected one request object");
+    if (!validEnvelope) return fail("Expected one request object");
     const auto& request = args[0];
     const auto session=request.getProperty("_aionSession",{});
     if(!session.isVoid()){
         if(!session.isString()||session.toString().isEmpty()||session.toString().length()>128)return fail("Invalid bridge session");
         result->setProperty("_aionSession",session); // Echo on success AND failure, message thread only.
     }
-    const auto operation = request.getProperty("operation", {}).toString();
-    const auto requestAction = request.getProperty("action", {}).toString();
     const bool projectOpenReadOnly=projectOpenReadOnlyRequest(operation,requestAction);
     // Priority owner barriers are never durable edits: STOP ALL/DEL/DEL ALL must
     // remain available while an open owns the commit boundary. They are routed
@@ -4100,7 +4631,12 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     // destructor runs on every return path and only observes an ok reply.
     struct ProjectOpenEditNote {
         AionProcessor& owner; const juce::DynamicObject& reply; bool active;
-        ~ProjectOpenEditNote(){if(active&&static_cast<bool>(reply.getProperty("ok")))owner.noteProjectOpenEdit();}
+        ~ProjectOpenEditNote(){
+            if(active&&static_cast<bool>(reply.getProperty("ok"))){
+                owner.noteProjectOpenEdit();
+                owner.noteProjectAutosaveDirty();
+            }
+        }
     } projectOpenEditNote{*this,*result,projectOpenRevisionEditRequest(operation,requestAction)};
     // Cancel owns the boundary before ordinary service can read/import a
     // completed picker selection. Validate the envelope/session first so an

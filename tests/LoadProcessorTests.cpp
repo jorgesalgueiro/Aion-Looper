@@ -127,9 +127,14 @@ struct AionLoadProcessorTestAccess {
 int loadProcessorTests(int block){
     loadCheck(block==64||block==128,"64/128 only");
     auto exportDirectory=std::make_shared<juce::File>();
+    // The external-CLI wait can outlive the 30 s autosave debounce. Keep this
+    // long-lived processor away from the owner's real app-data recovery archive.
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-load-recovery-"+juce::Uuid().toString());
     auto p=std::make_unique<AionProcessor>([exportDirectory](const juce::String& filename,std::function<void(juce::File)> choose){
         choose(exportDirectory->getChildFile(filename));
-    });p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
+    },AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    p->setPlayConfigDetails(2,2,48000,block);p->prepareToPlay(48000,block);
     juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;midi.ensureSize(2048);
     auto snapshot=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
     auto pump=[&]{
@@ -806,7 +811,15 @@ int loadProcessorTests(int block){
     // still-current source. A receipt alone never renames, the intent is consumed
     // once, and clear/reconfigure/newer-name retire it instead of recapturing.
     {
-        auto naming=std::make_unique<AionProcessor>();
+        auto naming=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+            recoveryDirectory.getChildFile("recovery-naming"));
+        const auto namingRecovery=juce::File(naming->projectRecoveryPathForTest());
+        loadCheck(namingRecovery.isAChildOf(recoveryDirectory.getChildFile("recovery-naming")),
+            "naming processor recovery archive is isolated under the fixture root");
+        loadCheck(namingRecovery!=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Aion-Looper").getChildFile("Recovery").getChildFile("recovery.aionp"),
+            "naming processor recovery archive is not the owner app-data archive");
         naming->setPlayConfigDetails(2,2,48000,block);naming->prepareToPlay(48000,block);
         audio.clear();naming->processBlock(audio,midi);midi.clear();
         auto nSnap=[&]{return naming->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
@@ -882,7 +895,16 @@ int loadProcessorTests(int block){
     // Destruction while preparation is paused must cancel and join promptly,
     // matching editor-close cleanup rather than blocking on the message owner.
     {
-        auto closing=std::make_unique<AionProcessor>();closing->setPlayConfigDetails(2,2,48000,block);
+        auto closing=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},
+            recoveryDirectory.getChildFile("recovery-closing"));
+        const auto closingRecovery=juce::File(closing->projectRecoveryPathForTest());
+        loadCheck(closingRecovery.isAChildOf(recoveryDirectory.getChildFile("recovery-closing")),
+            "closing processor recovery archive is isolated under the fixture root");
+        loadCheck(closingRecovery!=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+            .getChildFile("Aion-Looper").getChildFile("Recovery").getChildFile("recovery.aionp"),
+            "closing processor recovery archive is not the owner app-data archive");
+        closing->setPlayConfigDetails(2,2,48000,block);
         closing->prepareToPlay(48000,block);juce::AudioBuffer<float> closeAudio(2,block);closing->processBlock(closeAudio,midi);
         auto closeState=closing->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
         closing->pauseLoadPreparationForTest(true);
@@ -899,6 +921,7 @@ int loadProcessorTests(int block){
         loadCheck(juce::Time::getMillisecondCounterHiRes()-closeStart<2000.0,"destruction cancels and joins preparation");
     }
     temp.deleteRecursively();
+    recoveryDirectory.deleteRecursively();
     std::cout<<"PASS load processor "<<block<<": async worker admission, exact PCM16/PCM24/float32 PCM/length/channels, stopped start0, preserved mixer/FX, whole-import nonfinite/out-of-range float rejection without target mutation, held cancel/busy admission/no-join, missing/allocation/over-limit/grown-file terminal statuses with fresh recovery, STOP/MIDI Stop/CC panic/picker cancellation barrier, malformed/rate/nonempty, actual PCM24/float32 CLI and zero callback allocation\n";
     return 0;
 }

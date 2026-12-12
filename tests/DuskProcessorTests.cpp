@@ -27,7 +27,12 @@ int main(int argc, char **argv) {
         return projectSaveProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     const int block = argc == 2 ? juce::String(argv[1]).getIntValue() : 64;
     check(block == 64 || block == 128, "block");
-    auto p = std::make_unique<AionProcessor>();
+    // The external-CLI wait can outlive the 30 s autosave debounce. Keep this
+    // long-lived processor away from the owner's real app-data recovery archive.
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-dusk-recovery-"+juce::Uuid().toString());
+    auto p = std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
     p->setPlayConfigDetails(2, 2, 8000, block);
     p->prepareToPlay(8000, block);
     juce::AudioBuffer<float> audio(2, block);
@@ -176,5 +181,6 @@ int main(int argc, char **argv) {
         check(!timedOut && child.getExitCode() == 0, "external CLI acceptance");
     }
     check(root.deleteRecursively(), "remove only owned CLI fixture");
+    recoveryDirectory.deleteRecursively();
     std::cout << "PASS Dusk production commands/presets/state/legacy/MidiBuffer learn at " << block << '\n';
 }

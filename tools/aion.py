@@ -233,7 +233,8 @@ def main(argv=None):
                         help='WAV sample encoding: PCM16 (default) or 32-bit IEEE float')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
-    project = commands.add_parser('project', help='Save, inspect, open or reopen a versioned .aionp archive')
+    project = commands.add_parser('project',
+        help='Save, inspect, open, reopen or recover a versioned .aionp archive')
     project_commands = project.add_subparsers(dest='project_action', required=True)
     project_save = project_commands.add_parser('save', help='Save the current session as a versioned .aionp archive')
     project_save.add_argument('--path', required=True, help='Absolute .aionp destination path')
@@ -252,6 +253,10 @@ def main(argv=None):
     project_reopen = project_commands.add_parser('reopen',
         help='Reopen the last successfully saved or opened .aionp without browsing')
     project_reopen.add_argument('--replace', action='store_true',
+        help='Explicitly replace an entirely idle stopped session; without it a nonempty session is refused')
+    project_recover = project_commands.add_parser('recover',
+        help='Open the validated native autosave recovery archive; never auto-loads at startup')
+    project_recover.add_argument('--replace', action='store_true',
         help='Explicitly replace an entirely idle stopped session; without it a nonempty session is refused')
     project_commands.add_parser('cancel', help='Cancel the active project save, inspect, open or chooser')
     project_commands.add_parser('status', help='Report the native project save/inspect/open state')
@@ -309,6 +314,18 @@ def main(argv=None):
             if not status.get('projectReopenAvailable'):
                 return {'ok': False, 'error': 'No recently saved or opened project is available'}
             request = {'operation': 'project', 'action': 'reopen',
+                       'generation': status['generation']}
+            if args.replace:
+                request['replace'] = True
+        elif args.project_action == 'recover':
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            if not status.get('projectRecoveryAvailable'):
+                return {'ok': False,
+                        'error': status.get('projectRecoveryStatus')
+                                 or 'No autosave recovery is available'}
+            request = {'operation': 'project', 'action': 'recover',
                        'generation': status['generation']}
             if args.replace:
                 request['replace'] = True
@@ -522,7 +539,7 @@ def main(argv=None):
             time.sleep(.01)
         return dict(reply, ok=False, queued=False,
                     error='Project inspect outcome is unconfirmed; inspect status before retrying')
-    if (args.command == 'project' and args.project_action in ('open', 'reopen')
+    if (args.command == 'project' and args.project_action in ('open', 'reopen', 'recover')
             and reply.get('ok') and reply.get('queued')):
         wanted = reply.get('requestId')
         generation = request.get('generation')
@@ -541,6 +558,8 @@ def main(argv=None):
                 state = str(observed.get('projectOpenState', ''))
                 if state == 'opened':
                     opened_path = (str(Path(request['path'])) if 'path' in request
+                                   else observed.get('projectRecoveryFilename', '')
+                                   if args.project_action == 'recover'
                                    else observed.get('projectReopenFilename', ''))
                     return dict(reply, queued=False, applied=True, state=state,
                                 status=observed.get('projectOpenStatus', ''), path=opened_path)
