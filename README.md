@@ -9,15 +9,51 @@ Record a phrase, layer another, reshape the arrangement, and turn a small idea
 into a whole piece — from a guitar or voice to a keyboard or an ambient texture.
 
 It brings the character of Jorge Salgueiro's **Ascii-Looper** into a native
-C++ audio engine, with a Standalone app and plugins for your DAW. The long-term
-vision combines looping, drones, sampling, sequencing and effects in one musical
-workspace, playable with a mouse, keyboard, MIDI controller or command line.
+C++ audio engine and a **Standalone app**. The direction is a self-contained
+musical workspace: play and capture instruments, mix inputs, shape loops with
+effects, and take separate tracks or a complete performance into **REAPER**.
+Mouse, keyboard, MIDI controller and command-line workflows share the native
+engine. Hosting third-party plugins inside Aion is planned; delivering Aion
+itself as a DAW plugin is no longer the product goal.
 
 > **Current status: native development preview, version 0.4.3 plus ongoing source
 > updates.** The core looper is playable; the complete workstation is still being
 > ported. Older downloadable builds may lack features described here. For the
-> current implementation, build from source. **Recorded audio is temporary and
-> is not yet saved inside projects or DAW sessions. Export loops before closing.**
+> current implementation, build from source. Native **`.aionp` projects save
+> recorded loop audio, names and supported settings**. Save important sessions;
+> third-party plugin hosting, the input mixer/router and REAPER project export
+> described below are **planned features**, not claims about the current preview.
+
+## The direction: inputs, plugins and REAPER
+
+- **An input mixer and router.** Each input will have its own FX chain and access
+  to global presets. Route input audio to the master and to loop capture, with
+  clear monitoring and recording controls. Preset recall scope and the final
+  mixer/router layout are still being designed.
+- **Instruments as inputs.** Hosted VST instruments will produce audio on
+  INPUT-VST tracks. An armed loop captures the resulting sound. Without an
+  armed loop, instrument audio still belongs to the INPUT-VST and master
+  performance recordings. The exact recording start/stop workflow remains a
+  design decision; this does not imply unlimited always-on disk recording.
+- **VST and LV2 hosting.** A Plugins tab will provide access to instruments and
+  effects inside Aion. CLAP hosting is out of scope. The tab layout, plugin
+  editor presentation and legacy VST2 compatibility are not yet settled.
+- **User-named plugin references.** Preserve the familiar native effect-chain
+  approach and add library references chosen by the user, such as **`C1`** for
+  a compressor. A chain could combine native effects and hosted references:
+  **`Q → C1 → D`**. Existing built-in IDs and project compatibility remain intact;
+  instance sharing and detailed library behavior still need design.
+- **Two REAPER export modes.** Export individual loops/tracks or a complete
+  performance as a **REAPER project (`.rpp`) with its audio media**. Track names
+  and timing must survive the handoff. Dry/wet rendering, effect tails and
+  master-reference handling are still being designed. Exporting aligned WAVs
+  alone is not the complete project-export goal.
+
+The ASCII interface and useful looping workflows remain central. Ascii-Looper
+is a reference and starting sketch, not a ceiling: musical sound quality,
+accurate timing, responsiveness and reliable sessions take priority over matching
+its internal implementation or reproducing its limitations. The hosting backend
+and export contract can be designed before the Plugins tab layout is finalized.
 
 ## What you can play today
 
@@ -34,6 +70,12 @@ workspace, playable with a mouse, keyboard, MIDI controller or command line.
   for supported audio edits.
 - **See and keep your takes.** Recorded-loop waveforms, a DYNAMIC recording
   trace, editable loop names, and WAV export of each loop's stored audio.
+- **Save and reopen native projects.** `.aionp` archives retain recorded audio,
+  names and supported session settings. Open into an empty session or explicitly
+  confirm replacement of an idle stopped session. Shared GUI/CLI commands also
+  support project names and reopening the last project. Native autosave recovery
+  is available in current source with explicit recovery rather than startup
+  auto-loading; see [the CLI guide](docs/CLI.md) for scope and commands.
 - **Perform with MIDI.** Note, CC and Program Change looper actions, MIDI Learn
   on supported loop controls, CC volume/pan control, and saved MIDI mappings.
 - **Shape each loop with eQ.** Ten native EQ bands, the original presets and
@@ -60,24 +102,27 @@ workspace, playable with a mouse, keyboard, MIDI controller or command line.
 - **Control the running app from a terminal.** The development CLI shares the
   Standalone's session, devices and native command layer.
 
-The original ASCII layout, loop cards and familiar controls remain the design
-contract. Controls whose engines have not been ported stay disabled. Drone voices,
-sampler/tracker/sequencing engines, the remaining effects, full project persistence, remaining
-import/export workflows and full DAW/MIDI-clock following are still ahead.
+The ASCII character, loop cards and useful controls remain the foundation.
+Controls whose engines have not been ported stay disabled. Drone voices,
+sampler/tracker/sequencing engines, remaining effects and import/export paths,
+third-party plugin hosting, the input mixer/router and REAPER project export
+are still ahead. Live DAW integration is not a current product goal.
 See the [feature-by-feature parity checklist](docs/PARITY.md) for exact coverage.
 
 ## Choose how to run it
 
-| Platform | Standalone | Plugin formats in scope | Validation / availability |
-| --- | --- | --- | --- |
-| Windows x64 | Yes | VST3 (deferred/opt-in) | Development builds; scoped REAPER checks recorded |
-| Linux | Yes | LV2 (deferred/opt-in) | Development builds; scoped Ardour LV2 checks recorded |
-| macOS | Future | AU | Build configuration prepared; platform acceptance pending |
-| iOS | Future | AUv3 | Build configuration prepared; device acceptance pending |
+| Platform | Delivery | Validation / availability |
+| --- | --- | --- |
+| Windows x64 | Standalone | Development preview builds; scoped native GUI/CLI tests |
+| Linux x64 | Standalone | Development preview builds; native regressions and source-build instructions |
+| macOS | Future Standalone | Platform acceptance pending |
+| iOS | Future | Device acceptance and final delivery scope pending |
 
-Format availability does not mean every workflow has passed in every host: [validation notes](docs/VALIDATION.md) describe
-the checks actually run. Current development targets Windows and Linux Standalone.
-VST3, LV2 and CLAP are deferred/opt-in; Apple delivery is future work.
+[Validation notes](docs/VALIDATION.md) describe the checks actually run. Current
+delivery targets Windows and Linux Standalone. Hosting VST/LV2 plugins inside
+Aion is a future capability, separate from the retained legacy DAW wrappers.
+Historical wrapper code, IDs and validation evidence remain available for
+explicit developer tasks; they are not the current delivery roadmap.
 
 ### Your first loop: Windows or Linux
 
@@ -106,27 +151,19 @@ Same-rate audio-device reinitialization retains recorded audio but stops loops;
 changing the sample rate clears recorded audio. Export important takes first.
 The in-app manuals explain the original controls and workflows.
 
-### Use it in a DAW
+### Take your session to REAPER (planned)
 
-For an explicitly relevant plugin task, configure Windows with
-`cmake --preset windows -DAION_BUILD_VST3=ON` or Linux with
-`cmake --preset linux -DAION_BUILD_LV2=ON`, then build that preset. Add the relevant output folder to your
-host's plugin search paths and rescan:
+The planned DAW workflow is **perform in Aion, then export into REAPER**.
+Individual-loop/track export and complete-performance export will create a
+REAPER project and its separate audio files, with coherent timing and names.
+Live DAW hosting, transport integration and transferring editable third-party
+plugin instances into REAPER are not promised by this audio-project export.
 
-| System | Build output folders | Suggested workflow |
-| --- | --- | --- |
-| Windows | `build/windows/AionLooper_artefacts/Release/VST3` | Load VST3 in REAPER |
-| Linux | `build/linux/AionLooper_artefacts/Release/LV2` | Load LV2 in Ardour |
-
-Route the track's audio and MIDI into the plugin, open its editor, and raise
-MASTER VOLUME. The plugin uses the **DAW's routing and devices**; configure
-physical inputs in the DAW. Host transport information can be observed, but full
-musical host synchronization and MIDI Clock are not implemented yet: use the
-internal master grid for the currently supported timing workflow.
-
-DAW session recall does **not** currently restore recorded loop audio. Export
-your takes separately. Plugin installation and host-specific validation details
-are in the [build guide](docs/BUILDING.md) and [validation notes](docs/VALIDATION.md).
+Today, use native `.aionp` projects to retain sessions and individual WAV export
+for stored loop audio. The `.rpp` export and multitrack performance-recording
+workflow are not implemented yet. Legacy wrapper build instructions and
+historical host evidence remain in the [build guide](docs/BUILDING.md) and
+[validation notes](docs/VALIDATION.md).
 
 ### Use it from the command line
 
@@ -183,7 +220,8 @@ ctest --preset linux
 ./build/linux/AionLooper_artefacts/Release/Standalone/Aion-Looper
 ```
 
-This builds Standalone. LV2 and CLAP are opt-in/deferred. ALSA/JACK
+This builds Standalone. Legacy wrapper targets remain optional developer code,
+not the active delivery goal. ALSA/JACK
 development libraries enable the corresponding JUCE backends; physical device
 and low-latency performance still need testing with your own setup.
 
@@ -199,7 +237,7 @@ builds are not release-ready products.
 | Interface | Original **HTML/CSS/JavaScript ASCII presentation**, embedded as offline assets in `juce::WebBrowserComponent`; WebView2 on Windows and WebKit on Linux |
 | Native integration | Validated JS/C++ commands and state synchronization; `AudioProcessorValueTreeState` for host parameters and state |
 | Audio engine | Preallocated capture storage, bounded queues, sample-based scheduling, smoothing, and worker-side audio edits/finalization |
-| Plugin formats | JUCE wrappers, **clap-juce-extensions** for CLAP, and JUCE's native LV2 support |
+| Plugins | Built-in native effects and file-defined native AFX; third-party VST/LV2 hosting is planned. Legacy wrapper code is retained separately |
 | Verification | Native tests, unchanged-JavaScript comparisons, allocation checks, UI/PCM workflows and scoped plugin-validator/DAW checks |
 
 Audio processing belongs in C++; JavaScript handles presentation and interaction.
@@ -209,21 +247,20 @@ physical round-trip latency or production readiness.
 
 ## Roadmap
 
-✅ implemented for the stated scope · 🔜 next / in progress · ⬜ planned.
-Future version numbers are provisional milestones, not release dates or promises.
-Each feature must pass its reference, audio and interaction checks before the
-next slice advances. Every newly ported feature also gets CLI access.
+Milestones describe scope, not release dates or a fixed UI design. Finish each
+assigned slice and its meaningful audio/state/interaction checks before advancing.
+Reuse valid evidence, keep failures visible, and extend the shared GUI/CLI path.
 
-| Version | Theme | Contents | Status |
-| --- | --- | --- | --- |
-| **0.4.3 + development** | Native looper preview | Capture/playback, OD/SUB, mixer, Undo/Redo, MULT/MERGE, WAV export, original gestures, waveforms, live recording trace, internal timing, selected MIDI Learn and running-Standalone development CLI | ✅ Preview scope; full application parity remains pending |
-| **0.4.4** | Faithful performance and feedback | Finish queued source transitions, overlap/late-phase comparisons and remaining visual metering; retain original controls, sound comparisons and 64/128-sample acceptance | 🔜 |
-| **0.5.0** | Projects, editing and routing | Save/reload recorded audio with sessions, remaining import/export paths and original routing workflows; shared GUI/CLI commands | ⬜ |
-| **0.6.0** | The full instrument workspace | Native ports for the default ten-drone and ten-sampler banks, tracker/sequencing and effects, preserving the original musical behavior | ⬜ |
-| **0.7.0** | Connected performance | Full host/MIDI-clock synchronization, remaining MIDI Learn targets, controller workflows and HID/gamepad mapping; wider physical-device coverage | ⬜ |
-| **0.8.0** | Windows and Linux hardening | Standalone, Windows VST3 and Linux LV2; CLAP deferred; real-device stress, long sessions, REAPER/Ardour workflows, bundled CLI, installers and licensing checks | ⬜ |
-| **1.0.0** | Stable Windows and Linux release | Complete reference parity for the agreed scope, documented workflows, passing release gates and reproducible packages | ⬜ |
-| **Later — version TBD** | macOS and iOS | macOS Standalone/AU, iOS Standalone/AUv3, device/host lifecycle, permissions and signing; prepared configuration still needs platform acceptance | ⬜ |
+| Milestone | Scope | Status |
+| --- | --- | --- |
+| Native performance foundation | Looping, native effects, MIDI workflows, metering, WAV workflows, `.aionp` projects and explicit recovery | Implemented for documented preview/source scopes; hardening continues |
+| Input mixer and router | Separate inputs, per-input FX chains, global presets, monitoring and loop-capture destinations | Planned; workflow/layout being designed |
+| Native plugin hosting | VST/LV2 instruments and effects, safe scanning, state restoration, latency and missing-plugin handling | Planned; no CLAP hosting |
+| Plugin library and references | User-named references such as `C1`, native/hosted effect chains and plugin-editor access | Planned; Plugins tab layout undecided |
+| REAPER project export | Individual tracks/loops and complete performances, with separate media and preserved timing/names | Planned |
+| Expanded musical workspace | Drone/sampler banks, sequencing and additional controller workflows where useful | Future work |
+| Windows/Linux release hardening | Real-device stress, long sessions, recovery, reproducible packages, installers and licensing checks | Ongoing alongside feature work |
+| Other platforms | macOS/iOS delivery, lifecycle, permissions and signing | Future work; final scope undecided |
 
 ## Follow the project
 
@@ -234,8 +271,8 @@ next slice advances. Every newly ported feature also gets CLI access.
 - [Development workflow](docs/DEVELOPMENT_WORKFLOW.md) and [reusable task prompt](docs/DEVELOPMENT_PROMPT.md).
 - [Build guide](docs/BUILDING.md) and [CLI guide](docs/CLI.md): reproducible commands and usage.
 
-When reporting a problem, include your OS, build/commit, Standalone or plugin
-format, DAW version if applicable, audio device, sample rate, buffer size, and
+When reporting a problem, include your OS, build/commit, audio device, sample
+rate, buffer size, and any relevant plugin/export details once those features exist, plus
 the shortest steps that reproduce it.
 
 ## Credits and licensing
