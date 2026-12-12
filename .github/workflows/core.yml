@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Check CLI discovery and environment handling
+        run: python3 tests/CliDiscoveryTests.py
       - name: Check out pinned Ascii-Looper reference
         uses: actions/checkout@v6
         with:

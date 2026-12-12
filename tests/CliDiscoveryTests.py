@@ -1,0 +1,120 @@
+"""Portable CLI discovery regressions; no running app or audio device needed."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+CLIENT = Path(__file__).resolve().parents[1] / 'tools' / 'aion.py'
+SPEC = importlib.util.spec_from_file_location('aion_cli_discovery', CLIENT)
+API = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(API)
+
+
+class CliDiscoveryTests(unittest.TestCase):
+    def test_external_status_reaches_healthy_peer_beside_corrupt_endpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bad = root / '000-bad'; bad.mkdir()
+            (bad / 'endpoint.json').write_text('{', encoding='utf-8')
+            healthy = root / 'healthy'; healthy.mkdir()
+            (healthy / 'endpoint.json').write_text(json.dumps(
+                {'protocol': 1, 'instance': 'healthy', 'token': 'valid-token'}), encoding='utf-8')
+            errors = []
+            stop = threading.Event()
+            def respond():
+                try:
+                    while not stop.wait(.005):
+                        try:
+                            packet = json.loads((healthy / 'request.json').read_text(encoding='utf-8'))
+                        except FileNotFoundError:
+                            continue
+                        self.assertEqual(packet['token'], 'valid-token')
+                        self.assertEqual(packet['request'], {'operation': 'snapshot'})
+                        self.assertGreater(packet['expiresAt'], int(time.time() * 1000))
+                        temporary = healthy / 'reply.tmp'
+                        temporary.write_text(json.dumps({'protocol': 1, 'id': packet['id'],
+                            'result': {'ok': True, 'generation': 7}}), encoding='utf-8')
+                        os.replace(temporary, healthy / 'response.json')
+                        return
+                except Exception as error:
+                    errors.append(error)
+            server = threading.Thread(target=respond)
+            server.start()
+            try:
+                result = subprocess.run([sys.executable, str(CLIENT), '--root', directory,
+                                         'status'], capture_output=True, text=True, timeout=8)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {'ok': True, 'generation': 7})
+            finally:
+                stop.set(); server.join(timeout=2)
+            self.assertFalse(server.is_alive())
+            self.assertEqual(errors, [])
+
+    def test_bad_endpoint_does_not_hide_a_healthy_instance(self):
+        invalid = [b'{', b'\xff', b'[]', b'null',
+                   b'{"protocol":true,"instance":"000-bad","token":"x"}',
+                   b'{"protocol":1,"instance":"000-bad"}',
+                   b'{"protocol":1,"instance":"000-bad","token":null}',
+                   b'{"protocol":1,"instance":"000-bad","token":{}}',
+                   b'{"protocol":1,"instance":"000-bad","token":""}',
+                   b'{"protocol":1,"instance":"000-bad","token":NaN}',
+                   b'x' * 2049]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bad = root / '000-bad'; bad.mkdir()
+            healthy = root / 'healthy'; healthy.mkdir()
+            info = {'protocol': 1, 'instance': 'healthy', 'token': 'valid-token'}
+            (healthy / 'endpoint.json').write_text(json.dumps(info), encoding='utf-8')
+            for data in invalid:
+                with self.subTest(data=data[:100]):
+                    (bad / 'endpoint.json').write_bytes(data)
+                    self.assertEqual(API.instances(root), [(healthy, info)])
+
+    def test_endpoint_disappearing_during_scan_does_not_hide_healthy_instance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bad = root / '000-bad'; bad.mkdir()
+            stale = bad / 'endpoint.json'; stale.write_text('{}', encoding='utf-8')
+            healthy = root / 'healthy'; healthy.mkdir()
+            info = {'protocol': 1, 'instance': 'healthy', 'token': 'valid-token'}
+            (healthy / 'endpoint.json').write_text(json.dumps(info), encoding='utf-8')
+            original = Path.open
+            def open_endpoint(path, *args, **kwargs):
+                if path == stale:
+                    raise FileNotFoundError('App closed during discovery')
+                return original(path, *args, **kwargs)
+            with mock.patch.object(Path, 'open', open_endpoint):
+                self.assertEqual(API.instances(root), [(healthy, info)])
+
+    def test_explicit_root_works_with_invalid_default_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = dict(os.environ, AION_CLI_DIR='invalid-relative-default')
+            result = subprocess.run([sys.executable, str(CLIENT), '--root', directory,
+                                     'instances'], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), [])
+
+    def test_help_does_not_require_a_valid_runtime_environment(self):
+        result = subprocess.run([sys.executable, str(CLIENT), '--help'],
+                                env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--root', result.stdout)
+
+    def test_invalid_default_still_fails_without_an_explicit_root(self):
+        result = subprocess.run([sys.executable, str(CLIENT), 'instances'],
+                                env=dict(os.environ, AION_CLI_DIR='invalid-relative-default'),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('absolute directory', json.loads(result.stderr)['error'])
+
+
+if __name__ == '__main__':
+    unittest.main()

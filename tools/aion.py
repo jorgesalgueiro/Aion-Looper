@@ -36,12 +36,19 @@ def default_root():
 def instances(root):
     found = []
     for path in sorted(root.glob('*/endpoint.json')):
-        with path.open('rb') as stream:
-            data = stream.read(2049)
-        if len(data) > 2048:
+        try:
+            with path.open('rb') as stream:
+                data = stream.read(2049)
+            if len(data) > 2048:
+                continue
+            info = strict_json(data)
+        except (OSError, ValueError):
+            # Another app may close during discovery, or leave an incomplete
+            # descriptor after a crash. Keep other valid instances discoverable.
             continue
-        info = strict_json(data)
-        if info.get('protocol') == 1 and info.get('instance') == path.parent.name:
+        if (isinstance(info, dict) and type(info.get('protocol')) is int
+                and info['protocol'] == 1 and info.get('instance') == path.parent.name
+                and isinstance(info.get('token'), str) and info['token']):
             found.append((path.parent, info))
     return found
 
@@ -124,7 +131,7 @@ def track(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=default_root())
+    parser.add_argument('--root', type=Path)
     parser.add_argument('--instance', help='Instance ID from the instances command')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('instances')
@@ -253,6 +260,8 @@ def main(argv=None):
     raw = commands.add_parser('request', help='Any existing native JSON operation, with unchanged native field conventions')
     raw.add_argument('json', type=strict_json)
     args = parser.parse_args(argv)
+    if args.root is None:
+        args.root = default_root()
     found = instances(args.root)
     if args.command == 'instances':
         return [{'instance': info['instance'], 'directory': str(path)} for path, info in found]

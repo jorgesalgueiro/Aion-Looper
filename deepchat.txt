@@ -1,9 +1,8 @@
 From: independent LOW code audit - 12 December 2026 UTC
-Source checkpoint: HEAD 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f + accepted D2b35-forget candidate (supervisor owns staging/audit/commit/publish).
+Source checkpoint: HEAD 6686cd21d25ef7276c2fbc95e6da7966d3826a93 + accepted CLI discovery candidate (supervisor owns staging/audit/commit/publish).
 
-ACTIVE ASSIGNMENT: CLI discovery reliability patch (owner priority immediately after D2b35).
-- Audit the isolated patch first: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\queued-owner-tasks\cli-discovery-fixes.patch (SHA-256 98764925fa3d7f73e63f41565840b737cfefbf5a913e161c1cf86445ecf43f63). Evidence manifest: D:\Jorge\Documents\Codex\Aion-Looper\build\codex-cli-audit-20261212\build\audit-evidence\audit-result.json. Base: 0ce2de6ab94c83d4d9c6a4a9d77c96c8d41d483f.
-- Apply/resolve only the focused tools/aion.py discovery/root changes, the six portable discovery/command regressions and the early GitHub core-workflow step. Do not overwrite newer CLI/workflow work. Preserve the current project forget/reopen/name commands and all protected owner/private files.
-- Run the six tests plus directly affected CLI checks on Windows and Linux; add the cheap regression to the local validation map if needed. Stop at a candidate with retained failure evidence.
-- Require a fresh independent LOW audit before guarded commit/push. If acceptance fails, repair; do not push. After a successful push, mark the queued owner task complete and continue the existing roadmap automatically.
-Remaining coordinator gates: mapped source/frontend/native/CLI syntax, incremental build, affected core/project 64/128, Linux isolated contracts, then independent audit. No packaging/push before acceptance. Protected paths, raw handoff archiving and owner pause/stop/cost guards remain in force.
+ACTIVE ASSIGNMENT: CLI discovery close-out and first CI verification.
+- Supervisor: stage only .github/workflows/core.yml, tests/CliDiscoveryTests.py and tools/aion.py; never stage the 60 protected owner/private paths, deepchat files or unrelated worktree changes. Re-hash the staged inputs, re-run the mapped gate if staging changes inputs, then guarded commit/push.
+- After push: confirm the committed tree still has the new step before the pinned-reference checkout and that the first GitHub Actions core run is green; if it fails, retain the log and repair only the CLI discovery/workflow path. Mark build/agent-automation/queued-owner-tasks/cli-discovery.json complete only after that.
+- Next worker: resume the next owner-priority roadmap slice selected by the supervisor/owner; do not add new CLI discovery scope unless a user-visible race is reproduced. Require the mapped deterministic gate and a fresh independent LOW audit before commit/push.
+Protected paths, raw handoff archiving, sequential ownership, owner pause/stop and UTC cost guards remain in force. No packaging, listening/device or GitHub Actions claim from local evidence.
