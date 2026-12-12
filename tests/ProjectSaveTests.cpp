@@ -23,6 +23,7 @@
 #ifndef AION_CLI_PYTHON
 #define AION_CLI_PYTHON "python"
 #endif
+#include "ReaperExportTests.cpp"
 namespace {
 std::string projectAfxDocument(std::string_view name,std::string_view code,double gain,double pan){
     const auto number=[](double value){char buffer[32]{};std::snprintf(buffer,sizeof buffer,"%.6g",value);return std::string(buffer);};
@@ -5156,6 +5157,7 @@ int projectSaveProcessorTests(int block){
     projectRecoveryProcessorTests(block);
     projectRecentProcessorTests(block);
     legacyImportProcessorTests(block);
+    reaperExportProcessorTests(block);
     std::cout<<"PASS project save/inspect/open "<<block<<": coherent 20-track manifest/state/float32 WAVs, Unicode names, controls/FX/AFX/MIDI/global, exact bytes, overwrite/failure/cancel/chooser/race, chooser-name admission revisions, STOP ALL/DEL/re-prepare, read-only inspect with malformed hash/size/entry/schema/state/WAV/nonfinite and >16-bit-exact PCM, OOM/cancel/reconfigure recovery, live state unchanged, empty-session same-rate open with exact PCM/names/controls/FX/AFX/MIDI/global, nonempty/rate/prepare/cancel/chooser refusal and fresh recovery, confirmed stopped-session replacement with exact PCM/state/name/FX/MIDI/history retirement, default refusal, OOM/corrupt preservation, GUI confirm/cancel/edit/STOP ALL/DEL/late-callback rejection, preparation-stage name/APVTS/MIDI edit fencing, post-submission refusal/APVTS preservation, chooser witness fail-closed recovery, explicit CLI forget on empty/nonempty sessions and fresh save/reopen recovery, zero callback allocation\n";
     root.deleteRecursively();
     deleteProjectTestRecoveryDirectories();

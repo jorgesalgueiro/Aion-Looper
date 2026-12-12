@@ -450,6 +450,23 @@ public:
     bool exportClipFloatForTest(unsigned track);
     // true = consumed terminal result; an empty payload is a stale/failed export.
     bool takeClipFloatForTest(unsigned track,aion::WavExport& out);
+    // Deterministic REAPER-export seams. Completion validation runs only after
+    // the bounded encoder output is ready; the pause below keeps that output and
+    // lets a test apply a stale session/clip change at the owner boundary.
+    void pauseReaperExportCompletionForTest(bool pause) noexcept {
+        reaperExportPauseForTest.store(pause,std::memory_order_release);
+        if(!pause)reaperExportCompletionReached.store(false,std::memory_order_release);
+    }
+    bool reaperExportCompletionPausedForTest() const noexcept {
+        return reaperExportCompletionReached.load(std::memory_order_acquire);
+    }
+    enum class ReaperExportInjectedFailure : int {none=0,mediaWrite=1,projectWrite=2,destinationAppears=3,projectPublish=4,mediaCleanup=5};
+    void injectReaperExportFailureForTest(ReaperExportInjectedFailure failure) noexcept {
+        reaperExportFailureInjection.store(static_cast<int>(failure),std::memory_order_release);
+    }
+    // A real rate change also advances the audio generation, which is refused
+    // first. This isolates the independent captured-rate guard.
+    void setReaperExportExpectedRateForTest(double rate) noexcept {reaperExportRate=rate;}
     void cancelMidiLearn(); // MIDI performance continues without an editor.
     void programInputOverflow() noexcept override {vst3ProgramOverflow.store(true,std::memory_order_release);}
     aion::AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {return engine.inspectAudioThread(track);}
@@ -534,6 +551,30 @@ private:
     juce::ThreadPool exportWriter{1};
     std::shared_ptr<std::atomic<int>> exportWriteResult=std::make_shared<std::atomic<int>>(0);
     bool exportBusy=false,exportEncoding=false,exportAbandoned=false;
+    // Minimal single-loop REAPER project export. Admission and the RPP formatter
+    // are message-owned; the immutable WAV bytes and text are published by the
+    // existing export writer. No audio callback, session state or GUI panel is
+    // involved, and a refused request leaves both destinations untouched.
+    struct ReaperExportWriteResult {
+        std::atomic<int> status{0}; // 0 pending, 1 saved, 2 failed
+        juce::String error;
+    };
+    void serviceReaperExport();
+    std::shared_ptr<ReaperExportWriteResult> reaperExportWrite;
+    juce::File reaperExportProject,reaperExportMedia;
+    juce::String reaperExportState{"idle"},reaperExportStatus,reaperExportProjectPath,reaperExportMediaPath;
+    juce::String reaperExportName;
+    std::uint64_t reaperExportRequest=0;
+    std::uint64_t reaperExportWaveform=0;
+    std::uint32_t reaperExportGeneration=0;
+    unsigned reaperExportTrack=0;
+    double reaperExportBpm=0,reaperExportRate=0;
+    std::uint64_t reaperExportLengthFrames=0,reaperExportOffsetFrames=0;
+    bool reaperExportBusy=false;
+    aion::WavExport reaperExportOutput;
+    bool reaperExportOutputPending=false;
+    std::atomic<bool> reaperExportPauseForTest{false},reaperExportCompletionReached{false};
+    std::atomic<int> reaperExportFailureInjection{0};
     // D2b28 native project save-only archive. The destination chooser and
     // admission fence are message-owned; snapshot encode/ZIP/write run on one
     // bounded worker. The audio callback only pins immutable clip leases and

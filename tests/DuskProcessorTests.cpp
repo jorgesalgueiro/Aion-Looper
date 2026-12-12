@@ -25,6 +25,8 @@ int main(int argc, char **argv) {
         return loadProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--project-save")
         return projectSaveProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--reaper-export")
+        return reaperExportProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     const int block = argc == 2 ? juce::String(argv[1]).getIntValue() : 64;
     check(block == 64 || block == 128, "block");
     // The external-CLI wait can outlive the 30 s autosave debounce. Keep this

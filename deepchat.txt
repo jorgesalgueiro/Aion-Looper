@@ -1,20 +1,7 @@
-AUDIT HANDOFF / ACTIVE ASSIGNMENT
-From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
-Source checkpoint: HEAD 19054670f8659e819823c236eb454f5999b27faf (origin/main identical).
-Status: ACCEPTED close-out. The S6 publish was already complete before the worker run; tests/ProjectSaveCliTests.py is committed and pushed and matches the previously audited candidate. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete. No task-file diff remains against this HEAD.
+ACCEPTED HANDOFF - 12 December 2026 UTC
+From: independent audit 9f8ca42f545846828f98e724b36f08f4
+Source checkpoint: HEAD 57a9f7144a11430ccbe9b3d73629032176c12e55 + accepted candidate; validation-9c01d9b97d7f448b9dc8f14f474f2a2f.json passed/drift-free.
+Status: accepted. Coordinator may commit/push only the nine task files. Never stage the 60 protected owner/private paths, deepchat files or build outputs. The five REAPER 7.82 renders are host evidence, not a CTest gate; physical listening and driver checks remain separate.
 
-ACTIVE ASSIGNMENT - REAPER single-loop export v1
-Goal: export one committed, stopped loop as a minimal REAPER project plus its WAV media, preserving the loop name, session tempo, sample rate, start offset and length. This is the first increment of the owner-requested individual-loop/track REAPER export. Do not implement complete-performance export, hosted plugins, dry/wet/tail/master policy, a Plugins tab, or a new GUI panel in this slice.
-
-Scope:
-- Add one shared native command plus the matching development-CLI subcommand. It takes a track index (1..20) and an explicit output path/directory and writes exactly one .rpp and one media file. Reuse the existing committed PCM/WAV encoder; do not add DSP, audio-callback work, or a saved-state schema change.
-- The .rpp must be a valid minimal REAPER project: project tempo from the committed session BPM, the session sample rate, one named track, and one item at the loop's committed start offset with its exact length. Reference the media by a relative path.
-- Preserve UTF-8 names. Escape quotes, backslashes and newlines per .rpp string rules. Derive a deterministic safe media filename and refuse a collision rather than overwrite unrelated files.
-- Refuse empty, uncommitted, recording/finalizing or otherwise unavailable loops and invalid output paths atomically. On any failure leave no partial .rpp/media and no session mutation.
-- Do not change the existing waveform-click WAV export. The shared command layer is the integration point for a later GUI entry.
-
-Acceptance evidence:
-- Exact .rpp text and WAV header/PCM checks for 44100 and 48000 Hz, 60 and 240 BPM, zero and nonzero start offsets, and Unicode/quote/backslash names.
-- Track-index coverage across all 20 slots, deterministic refusal of empty/recording/finalizing/unwritable targets, and no leftover files after failure.
-- CLI and native-command parity; Python AST/syntax and git diff --check; affected build/tests only. Report an actual REAPER open/load check separately if run; do not claim it if unrun.
-- Keep protected/owner paths, deepchat.txt/deepchatlog.txt, Git history and build outputs untouched and unstaged. No package or release. Stop at a candidate handoff with exact evidence paths; coordinator owns validation and publish.
+ACTIVE ASSIGNMENT
+Next focused slice: complete-performance REAPER export. Add one .rpp containing every committed stopped loop as a track/item with per-track relative media, preserving loop name, session BPM/sample rate, loop length and Start phase, while refusing empty/playing/uncommitted loops and existing destinations. Reuse the accepted formatter where correct; keep the shared CLI/native admission and completion-validation path and zero audio-callback work. Add deterministic 64/128 tests for multi-track names/order/phases, exact project/media bytes, and failure cleanup. No protected-file edits, no user REAPER profile changes, no packaging. Run focused tests, stop at candidate, then coordinator validate/audit.

@@ -415,6 +415,27 @@ controller advances past its outcome before it can be observed. `applied:true`
 means the engine accepted the action, not that recording/finalization/export has
 finished. Inspect `status` for those longer workflows.
 
+### REAPER single-loop export
+
+```sh
+python tools/aion.py reaper export 1 --output "C:/Exports"
+python tools/aion.py reaper export 20 --output "C:/Exports/My Loop.rpp"
+```
+
+This writes exactly one `.rpp` and one relative media `.wav` for a committed,
+stopped loop. The project stores the committed session BPM and sample rate, the
+loop name as the track/item name, and the loop length. The loop's Start phase is
+the item's REAPER source offset (`SOFFS`) with `LOOP 1`, so one complete cycle
+plays from the same phase; the item is at the project origin. The directory form
+derives `loop-NN-<safe-name>.rpp/.wav`; an explicit `.rpp` path uses that name and
+its parent directory. Existing destinations are refused, never overwritten.
+Names are UTF-8 with quote/backslash/newline handling; the command does not add a
+GUI panel, DSP work or saved-state fields. REAPER has no backslash escape in RPP
+tokens, so backslashes stay literal and embedded quotes use an alternate RPP
+delimiter; a newline is written as the visible `\n`. Inspect `status` for
+`reaperExportState`/`reaperExportStatus` if the CLI reports an unconfirmed
+outcome.
+
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
 current engine sample rate (8 kHz through 384 kHz). Conversion between 44.1 and

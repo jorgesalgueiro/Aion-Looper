@@ -15609,4 +15609,91 @@ ACCEPTED RESULT
 ACTIVE ASSIGNMENT (supervisor/publish)
 1. Stage exactly tests/ProjectSaveCliTests.py. Verify git diff --cached --name-only is exactly that path and git diff --cached --check is clean; leave all 60 protected owner/Harmony paths, deepchat.txt/deepchatlog.txt and build outputs unstaged.
 2. Commit with: test: cover invalid archive sampleRate values. Push. No package/release.
-3. Do not start a new implementation slice from this audit. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete; the coordinator/owner must select the next owner-approved roadmap slice (12 December direction: small hosting/export slices with shared native GUI/CLI/audio ownership, saved plugin state, timing and safe failure handling).
+3. Do not start a new implementation slice from this audit. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete; the coordinator/owner must select the next owner-approved roadmap slice (12 December direction: small hosting/export slices with shared native GUI/CLI/audio ownership, saved plugin state, timing and safe failure handling).AUDIT HANDOFF / ACTIVE ASSIGNMENT
+From: Independent audit (DeepSeek LOW) - 12 December 2026 UTC
+Source checkpoint: HEAD 19054670f8659e819823c236eb454f5999b27faf (origin/main identical).
+Status: ACCEPTED close-out. The S6 publish was already complete before the worker run; tests/ProjectSaveCliTests.py is committed and pushed and matches the previously audited candidate. The D2b38 legacy .alp import/save/open hardening (S4-S6) is complete. No task-file diff remains against this HEAD.
+
+ACTIVE ASSIGNMENT - REAPER single-loop export v1
+Goal: export one committed, stopped loop as a minimal REAPER project plus its WAV media, preserving the loop name, session tempo, sample rate, start offset and length. This is the first increment of the owner-requested individual-loop/track REAPER export. Do not implement complete-performance export, hosted plugins, dry/wet/tail/master policy, a Plugins tab, or a new GUI panel in this slice.
+
+Scope:
+- Add one shared native command plus the matching development-CLI subcommand. It takes a track index (1..20) and an explicit output path/directory and writes exactly one .rpp and one media file. Reuse the existing committed PCM/WAV encoder; do not add DSP, audio-callback work, or a saved-state schema change.
+- The .rpp must be a valid minimal REAPER project: project tempo from the committed session BPM, the session sample rate, one named track, and one item at the loop's committed start offset with its exact length. Reference the media by a relative path.
+- Preserve UTF-8 names. Escape quotes, backslashes and newlines per .rpp string rules. Derive a deterministic safe media filename and refuse a collision rather than overwrite unrelated files.
+- Refuse empty, uncommitted, recording/finalizing or otherwise unavailable loops and invalid output paths atomically. On any failure leave no partial .rpp/media and no session mutation.
+- Do not change the existing waveform-click WAV export. The shared command layer is the integration point for a later GUI entry.
+
+Acceptance evidence:
+- Exact .rpp text and WAV header/PCM checks for 44100 and 48000 Hz, 60 and 240 BPM, zero and nonzero start offsets, and Unicode/quote/backslash names.
+- Track-index coverage across all 20 slots, deterministic refusal of empty/recording/finalizing/unwritable targets, and no leftover files after failure.
+- CLI and native-command parity; Python AST/syntax and git diff --check; affected build/tests only. Report an actual REAPER open/load check separately if run; do not claim it if unrun.
+- Keep protected/owner paths, deepchat.txt/deepchatlog.txt, Git history and build outputs untouched and unstaged. No package or release. Stop at a candidate handoff with exact evidence paths; coordinator owns validation and publish.CANDIDATE HANDOFF / ACTIVE ASSIGNMENT
+From: DeepSeek HIGH implementation - 12 December 2026 UTC
+Source checkpoint: HEAD 57a9f7144a11430ccbe9b3d73629032176c12e55 (uncommitted candidate; no push).
+Status: REAPER single-loop export v1 implemented. One shared native command `reaperExport` plus CLI `reaper export TRACK --output DIR|PATH.rpp`.
+
+Outcome (verified locally):
+- Committed stopped loop only; empty/recording/playing/finalizing/etc., invalid/relative/missing output, generation/name/tempo/identity changes, and existing .rpp/.wav destinations are refused atomically with no session mutation.
+- Writes one .rpp and one relative media .wav. Tempo/sample rate from the committed session, track/item name from the loop, LENGTH exact, Start phase as REAPER take SOFFS with LOOP 1, POSITION 0. Reuses the existing PCM16 WAV worker; no DSP/callback/schema/GUI-panel changes.
+- Deterministic media stem `loop-NN-<safe-name>`; an explicit .rpp path uses its stem. UTF-8 names preserved; embedded quotes choose an alternate RPP delimiter; backslashes stay literal (REAPER has no backslash escape); newlines are emitted as `\n`. Names containing all three quote characters plus whitespace refuse rather than corrupt.
+- Existing waveform-click WAV export unchanged; mutual exclusion added.
+
+Changed files:
+source/core/ReaperProject.h (new), source/plugin/Processor.cpp, source/plugin/Processor.h, tools/aion.py, tests/ReaperExportTests.cpp (new), tests/ReaperExportCliTests.py (new), tests/ProjectSaveTests.cpp, tests/DuskProcessorTests.cpp, docs/CLI.md.
+
+Coverage/evidence:
+- aion_dusk_processor_tests --reaper-export 64/128 pass: exact RPP text at 60/240 BPM, 44100/48000, zero/nonzero SOFFS, Unicode/quote/backslash names, exact committed PCM16, all 20 slots, refusals and no leftovers.
+  build/reaper-export-dev/reaper-64-final2-20261212T195246759516Z-2457558d.log
+  build/reaper-export-dev/reaper-128-final3-20261212T195248216479Z-76f81e22.log
+- Full project-persistence regression 64 passes:
+  build/reaper-export-dev/project-save-64-final3-20261212T195252426186Z-9f8364d6.log
+- CLI unit test: build/reaper-export-dev/cli-unit-3-20261212T194352403945Z-3e961ce6.log; CliDiscovery/CliFinalization logs alongside.
+- Actual REAPER 7.82 open/load (not listening/rendering): generated projects loaded/saved with names, POSITION/LENGTH/SOFFS/LOOP and relative media preserved:
+  build/reaper-export-dev/reaper-load-final2/ (saved-final2-44.rpp, saved-final2-48.rpp, splash-final2-*.log)
+
+Deterministic validation remaining:
+- Coordinator to rebuild/run mapped project-persistence 64/128 and CLI profiles. tests/ReaperExportCliTests.py is not mapped in config; report explicitly. Linux build/tests and real REAPER render/listening are unrun.
+- Candidate is uncommitted; owner/private files and build outputs remain untouched/unstaged. No package, release or push.
+REPAIR ASSIGNMENT - 12 December 2026 UTC
+From: independent audit 9a25bbb21a82493495a183e35ce2c021
+Source checkpoint: HEAD 57a9f7144a11430ccbe9b3d73629032176c12e55 (uncommitted candidate; no push).
+Status: deterministic validation FAILED only on linux-isolated-project-contracts. The cause is untracked task files, not a Linux compile failure; no Linux compile/test has run yet.
+
+ACTIVE ASSIGNMENT
+1. Stage exactly the reviewed new task files and nothing else: `git add -- source/core/ReaperProject.h tests/ReaperExportCliTests.py tests/ReaperExportTests.cpp`. Confirm `git status` shows no other unprotected staged path. Never stage the 60 protected owner/private paths, deepchat files, or build outputs.
+2. Rerun the full deterministic validation (coordinator: validate/audit-validate) so linux_gate.py can build tracked HEAD plus the three patches, and capture the new report. Do not reuse the failed receipt. Require linux-isolated-project-contracts to complete its actual 64/128 Linux build and project-contract run; the 0.36 s preflight refusal is not a pass.
+3. Fix tests/ReaperExportCliTests.py portability: Path('C:/tmp/...') is relative on POSIX and raises ValueError before invoke. Use a platform-absolute temp/output path (or split Windows/POSIX cases), run the test on Windows and Linux, and have the coordinator map it in validationGate profiles (config change) or explicitly record it as unmapped.
+4. Close the DAW evidence gap: export a committed non-zero-Start-phase loop (e.g. 0.25) at 44.1 and 48 kHz, render it with the installed REAPER 7.82, and verify the first cycle starts at the requested phase and the media/timing are preserved. Include startDelay=1.0 (SOFFS == LENGTH) and record exact logs/paths; do not claim playback acceptance from text open/save alone.
+5. Add the smallest deterministic coverage for the untested completion-time stale-change refusals (generation, waveformId, name, sample rate, BPM) and for worker write/publish failure (media write failure, project publish failure, destination appearing during write, media cleanup failure). If a seam is not practical, report the exact untested path and do not claim atomicity.
+Constraints: no protected-file edits; no commit/push/package or REAPER user-profile changes; preserve failed evidence; report unrun/listening checks honestly. Stop at candidate and write a concise handoff with the new validation report and exact reproducer commands.CANDIDATE HANDOFF - 12 December 2026 UTC
+From: implementation session repairing audit 9a25bbb21a82493495a183e35ce2c021
+Source checkpoint: HEAD 57a9f7144a11430ccbe9b3d73629032176c12e55 + uncommitted candidate; no commit/push/package.
+Status: candidate ready; full deterministic validation NOT rerun here (coordinator-owned). The supplied preflight report (build/agent-automation/runs/preflight-d985613ae41140bb82717d18d125427f/validation-1f0d445bba8b4a6ab02d073a2fc77ad1.json) still shows only linux-isolated-project-contracts failed because linux_gate.py refused untracked task files. That refusal is cleared: the three files are staged exactly and a linux_gate protectedPaths pre-check now reports no unknown task file. A new validation report must be produced by coordinator validate/audit-validate.
+
+Staged (index; only these): source/core/ReaperProject.h, tests/ReaperExportCliTests.py, tests/ReaperExportTests.cpp. No protected owner/private path, deepchat file or build output staged.
+Unstaged tracked task changes: source/plugin/Processor.cpp, source/plugin/Processor.h, tests/DuskProcessorTests.cpp, tests/ProjectSaveTests.cpp, tools/aion.py, docs/CLI.md.
+No protected file was edited.
+
+Done:
+1. CLI portability: tests/ReaperExportCliTests.py now uses tempfile-based platform-absolute output paths instead of "C:/tmp/..."; 6/6 pass Windows and WSL Linux.
+2. Mapping: local git-ignored build/agent-automation/config.json has validationGate profile reaper-export covering the two new tests, source/core/ReaperProject.h and tests/DuskProcessorTests.cpp with build + reaper-export-cli + --reaper-export 64/128 steps. validation_gate.select_plan now reports unmappedCode=[] (contract mapping, not line coverage).
+3. Deterministic coverage: completion-time stale generation/waveformId/name/BPM/rate refusals plus injected media-write, project-write, destination-appears, project-publish and media-cleanup paths. 64/128 focused runs pass.
+4. REAPER 7.82 host renders: 44.1 kHz phase 0.25 and 1.0; 48 kHz phase 0, 0.25 and 1.0. All five renders are bit-exact against the rotated committed media (maxPcmError=0); item position 0, length 1.0, source length/rate preserved, SOFFS preserved (1.0 == LENGTH). REAPER reported D_LOOPSRC=0 yet wrapped exactly, so the PCM, not the property, proves the loop. Each case logged PASS in an isolated profile; the isolated instance was terminated after PASS because its hidden quit prompt did not complete. No user profile, fixture bytes or user REAPER instance was modified.
+
+Evidence:
+- logs/reaper-cli-win2-20261212T210051757205Z-83984519.log
+- logs/reaper-cli-linux-20261212T2101Z.log
+- logs/reaper-build7-20261212T210504515482Z-90af9e05.log
+- logs/reaper-export-64f-20261212T210824398599Z-1de96f25.log
+- logs/reaper-export-128c-20261212T210826754033Z-dbe72c74.log
+- build/reaper-export-render/20261212T203836Z/result.json (sha256 F051551C6B183C58EC562AD159A3CE05223188CE7CAD5A548E28AA14ECFB6F51) plus fixtures/, reaper/*/events.txt and renders/.
+
+Exact reproducers:
+python tests/ReaperExportCliTests.py
+wsl -d Ubuntu --exec bash -lc 'cd /mnt/d/Jorge/Documents/Codex/Aion-Looper && python3 tests/ReaperExportCliTests.py'
+build\windows\Release\aion_dusk_processor_tests.exe --reaper-export 64
+build\windows\Release\aion_dusk_processor_tests.exe --reaper-export 128
+$env:AION_REAPER_EXPORT_KEEP='<dir>'; build\windows\Release\aion_dusk_processor_tests.exe --reaper-export 64; python build/reaper-export-render/20261212T203836Z/run_evidence.py
+
+Remaining deterministic validation (coordinator): validate/audit-validate; incremental build, syntax/CLI/project-save 64/128, actual Linux isolated build+project contracts, and independent code audit. Not run here: full project-save matrix, Linux compile, physical listening. The REAPER render is host evidence, not a mapped deterministic gate. No packaging/release.

@@ -963,6 +963,13 @@ def main(argv=None):
     export.add_argument('track', type=track); export.add_argument('filename')
     export.add_argument('--format', choices=('pcm16', 'float32'), default='pcm16',
                         help='WAV sample encoding: PCM16 (default) or 32-bit IEEE float')
+    reaper = commands.add_parser('reaper',
+        help='Export one committed stopped loop as a minimal REAPER .rpp plus WAV media')
+    reaper_commands = reaper.add_subparsers(dest='reaper_action', required=True)
+    reaper_export = reaper_commands.add_parser('export', help='Write one .rpp and one media WAV')
+    reaper_export.add_argument('track', type=track)
+    reaper_export.add_argument('--output', required=True,
+        help='Absolute existing directory, or an explicit absolute .rpp path')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
     project = commands.add_parser('project',
@@ -1205,6 +1212,16 @@ def main(argv=None):
                 request['values'] = args.values
         elif args.action == 'width':
             request.update(band=args.band, edge=args.edge)
+    elif args.command == 'reaper':
+        path = Path(args.output).expanduser()
+        if not path.is_absolute():
+            raise ValueError('reaper export --output must be absolute')
+        status = invoke(endpoint, {'operation': 'snapshot'})
+        if not status.get('ok'):
+            return status
+        request = {'operation': 'reaperExport', 'track': args.track,
+                   'output': str(path), 'generation': status['generation'],
+                   'expiresAt': int(time.time() * 1000) + 4000}
     elif args.command == 'rename':
         request = {'operation': 'renameLoop', 'track': args.track, 'name': args.name}
     elif args.command == 'afx':
@@ -1338,6 +1355,32 @@ def main(argv=None):
                             error=observed.get('projectSaveStatus') or ('Project save ended as ' + (state or 'unknown')))
             time.sleep(.01)
         return dict(reply, ok=False, error='Project save outcome is unconfirmed; inspect status before retrying')
+    if args.command == 'reaper' and args.reaper_action == 'export' and reply.get('ok') and reply.get('queued'):
+        wanted = reply.get('requestId')
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            if observed.get('generation') != request.get('generation'):
+                return dict(reply, ok=False, queued=False, exported=False,
+                            error='Audio configuration changed before the REAPER export completed')
+            if observed.get('reaperExportRequest', 0) > wanted:
+                return dict(reply, ok=False, queued=False, exported=False,
+                            error='REAPER export outcome was superseded by another export')
+            if observed.get('reaperExportRequest') == wanted and not observed.get('reaperExportBusy'):
+                state = str(observed.get('reaperExportState', ''))
+                if state == 'saved':
+                    return dict(reply, queued=False, exported=True, state=state,
+                                status=observed.get('reaperExportStatus', ''),
+                                project=observed.get('reaperExportProjectPath', ''),
+                                media=observed.get('reaperExportMediaPath', ''))
+                return dict(reply, ok=False, queued=False, exported=False, state=state,
+                            error=observed.get('reaperExportStatus')
+                            or ('REAPER export ended as ' + (state or 'unknown')))
+            time.sleep(.01)
+        return dict(reply, ok=False, queued=False, exported=False,
+                    error='REAPER export outcome is unconfirmed; inspect status before retrying')
     if args.command == 'afx' and reply.get('ok') and reply.get('afxStatus') == 'no_change':
         # Already the accepted registry: no audio transaction is required and the
         # requested publication is the current state.
