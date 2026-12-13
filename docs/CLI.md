@@ -448,7 +448,15 @@ track/item, plus one relative media `.wav` per included loop. Tracks appear in
 slot order (`loop-01-...`, `loop-02-...`) and keep their loop name, full committed
 length, and Start phase as `SOFFS` with `LOOP 1`; each item is at the project
 origin. The project stores the session BPM and sample rate, and every media path
-is relative to the `.rpp`. Genuinely unused slots are skipped. The export is
+is relative to the `.rpp`. Immediately after each track `NAME` it also stores the
+committed loop mixer state as `VOLPAN <gain> <pan>` (gain 0..2 where 1 is unity;
+pan -1..+1 where 5 is centre) and `MUTESOLO <mute> 0 0`. REAPER 7.82 reads the
+two-token `VOLPAN` form with the project-default pan law (`D_PANLAW=-1`) and
+normalizes it to `-1 -1 1` when saving; the emitted gain and pan are preserved
+exactly. Track mixer state is `MUTESOLO`; a bare track-scope `MUTE` is item state
+that REAPER ignores, so exports before this repair opened unmuted. Genuinely
+unused slots are skipped.
+The export is
 refused atomically when the session has no committed loops, when any used slot
 is playing, recording, finalizing, armed, stuttering, stop-pending or otherwise
 uncommitted, or when the project or any derived media destination already exists.

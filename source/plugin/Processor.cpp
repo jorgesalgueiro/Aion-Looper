@@ -1266,6 +1266,15 @@ bool AionProcessor::validateReaperPerformanceCompletion(juce::String& error){
             if(offset!=track.offsetFrames){
                 error="loop start offset changed during export; retry";return false;
             }
+            if(loop.volume!=track.volume){
+                error="loop volume changed during export; retry";return false;
+            }
+            if(loop.pan!=track.pan){
+                error="loop pan changed during export; retry";return false;
+            }
+            if(loop.muted!=track.muted){
+                error="loop mute changed during export; retry";return false;
+            }
             if(trackNames[track.track]!=track.name){
                 error="loop name changed; retry";return false;
             }
@@ -5623,6 +5632,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             unsigned track=0;
             juce::String name;
             std::uint64_t waveformId=0,lengthFrames=0,offsetFrames=0;
+            float volume=1,pan=5;
+            bool muted=false;
             juce::File mediaFile,tempFile;
         };
         std::vector<PerformanceBuild> builds;
@@ -5645,6 +5656,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             build.lengthFrames=loop.length;
             build.offsetFrames=std::min<std::uint64_t>(static_cast<std::uint64_t>(std::llround(
                 std::clamp(loop.startDelay,0.0,1.0)*static_cast<double>(loop.length))),loop.length);
+            build.volume=loop.volume;
+            build.pan=loop.pan;
+            build.muted=loop.muted;
             const auto stem=juce::String(aion::reaper::mediaStem(track,build.name.toStdString()));
             build.mediaFile=projectFile.getParentDirectory().getChildFile(stem+".wav");
             build.tempFile=build.mediaFile.getSiblingFile(build.mediaFile.getFileName()
@@ -5664,7 +5678,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         formatted.tracks.reserve(builds.size());
         for(const auto& build:builds)
             formatted.tracks.push_back({build.name.toStdString(),build.lengthFrames,
-                build.offsetFrames,build.mediaFile.getFileName().toStdString()});
+                build.offsetFrames,build.mediaFile.getFileName().toStdString(),
+                build.volume,build.pan,build.muted});
         std::string text,formatError;
         if(!aion::reaper::buildPerformanceProject(formatted,text,formatError))
             return fail(("REAPER export refused: "+juce::String(formatError)).toRawUTF8());
@@ -5681,7 +5696,8 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         for(auto& build:builds){
             reaperExportMediaPaths.add(build.mediaFile.getFullPathName());
             reaperPerformanceTracks.push_back({build.track,build.name,build.waveformId,
-                build.lengthFrames,build.offsetFrames,build.mediaFile,build.tempFile});
+                build.lengthFrames,build.offsetFrames,build.volume,build.pan,build.muted,
+                build.mediaFile,build.tempFile});
         }
         reaperExportMediaPath=builds.size()==1
             ?builds.front().mediaFile.getFullPathName():juce::String();

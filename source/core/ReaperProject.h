@@ -35,6 +35,12 @@ struct PerformanceTrack {
     std::uint64_t lengthFrames = 0;
     std::uint64_t startOffsetFrames = 0;
     std::string mediaFilename;
+    // Captured committed mixer state. The formatter clamps defensive values to
+    // the native ranges: linear gain 0..2 (1 = unity) and pan 0..10, mapped to
+    // REAPER's -1..+1 stereo pan with 5 = centre.
+    double volume = 1.0;
+    double pan = 5.0;
+    bool muted = false;
 };
 struct PerformanceProject {
     double bpm = 120.0;
@@ -57,6 +63,15 @@ inline std::string decimalText(double value, int maxDecimals) {
     if (!text.empty() && text.back() == '.') text.pop_back();
     if (text == "-0") text = "0";
     return text;
+}
+// REAPER track gain and pan are emitted as two decimal tokens. Values outside
+// the native ranges are clamped rather than refused, matching the product rule;
+// non-finite values cannot be represented and are rejected by the formatter.
+inline std::string performanceGainText(double volume) {
+    return decimalText(std::clamp(volume, 0.0, 2.0), 6);
+}
+inline std::string performancePanText(double pan) {
+    return decimalText(std::clamp((pan - 5.0) / 5.0, -1.0, 1.0), 6);
 }
 inline std::string secondsText(std::uint64_t frames, double sampleRate) {
     if (!finitePositive(sampleRate)) return {};
@@ -185,7 +200,8 @@ inline bool buildPerformanceProject(const PerformanceProject& project, std::stri
     if (!finitePositive(project.sampleRate)) { error = "session sample rate is unavailable"; return false; }
     if (project.tracks.empty()) { error = "session has no committed stopped loops"; return false; }
     struct Formatted {
-        std::string name, file, length, offset;
+        std::string name, file, length, offset, gain, pan;
+        bool muted = false;
     };
     std::vector<Formatted> formatted;
     formatted.reserve(project.tracks.size());
@@ -220,6 +236,21 @@ inline bool buildPerformanceProject(const PerformanceProject& project, std::stri
             error = "loop " + std::to_string(index + 1) + " timing is invalid";
             return false;
         }
+        if (!std::isfinite(track.volume)) {
+            error = "loop " + std::to_string(index + 1) + " volume is invalid";
+            return false;
+        }
+        if (!std::isfinite(track.pan)) {
+            error = "loop " + std::to_string(index + 1) + " pan is invalid";
+            return false;
+        }
+        entry.gain = performanceGainText(track.volume);
+        entry.pan = performancePanText(track.pan);
+        if (entry.gain.empty() || entry.pan.empty()) {
+            error = "loop " + std::to_string(index + 1) + " mixer state is invalid";
+            return false;
+        }
+        entry.muted = track.muted;
         rawFiles.push_back(track.mediaFilename);
         formatted.push_back(std::move(entry));
     }
@@ -230,6 +261,14 @@ inline bool buildPerformanceProject(const PerformanceProject& project, std::stri
     for (const auto& track : formatted) {
         text += "  <TRACK\n";
         text += "    NAME " + track.name + "\n";
+        // REAPER 7.82 reads the two-token VOLPAN form with the project-default
+        // pan law (D_PANLAW=-1) and normalizes it to `-1 -1 1` on save. The
+        // source form is therefore the existing gain/pan mapping, unchanged.
+        text += "    VOLPAN " + track.gain + " " + track.pan + "\n";
+        // Track mixer state is MUTESOLO. The older bare MUTE token is item
+        // state: REAPER ignored it at track scope, leaving B_MUTE=0 (verified
+        // by opening the previous export in REAPER 7.82).
+        text += "    MUTESOLO " + std::string(track.muted ? "1" : "0") + " 0 0\n";
         text += "    <ITEM\n";
         text += "      POSITION 0\n";
         text += "      LENGTH " + track.length + "\n";

@@ -15786,4 +15786,88 @@ Coverage added
 Exact multi-track project text/media bytes, slot order, Unicode/quote/backslash/newline names, zero/quarter/full phases, empty-slot skipping, empty/playing/uncommitted/existing-destination refusals, all injected write/publish/destination/cleanup failures, stale name/set completion refusal with temporary cleanup, at 64 and 128. Single-loop stale and write-failure suites remain green.
 
 Remaining for deterministic validation
-Coordinator: incremental reaper-export and project-persistence profiles, CLI syntax/discovery, applicable Windows/Linux 64/128, then independent audit. Physical REAPER host open/render and listening are NOT claimed; no user REAPER profile was touched. No protected-file, package or push work.
+Coordinator: incremental reaper-export and project-persistence profiles, CLI syntax/discovery, applicable Windows/Linux 64/128, then independent audit. Physical REAPER host open/render and listening are NOT claimed; no user REAPER profile was touched. No protected-file, package or push work.CANDIDATE HANDOFF - 12 December 2026 UTC
+From: independent delegated audit (LOW), audit token 39a55a07dc034b9680257189bceaa60c
+Source checkpoint: base 743c4448d5e5f01790689a422ee81f55ff6e5ea1. This audit accepts; the coordinator commits the seven reviewed files plus the handoff before dispatching.
+Status: ACCEPTED. Complete-performance REAPER export is implemented and independently verified on the reviewed bytes.
+Evidence: validation-44e0e47caecc4281b27641007d4894a3.json (sha256 efb233dc482b1d3261fb062b73348ca303441e2051fcca4ea1176452438a8d11) status passed, drift-free, includes reaper-export-cli, reaper-export-64/128, project-persistence 64/128 and the Linux gate. Independent rerun of the built processor tests --reaper-export 64 and 128 both PASS; ReaperExportCliTests.py 9 OK; CliDiscoveryTests.py 6 OK; ast parse OK; git diff --check clean. Only docs/CLI.md, source/core/ReaperProject.h, source/plugin/Processor.cpp/h, tests/ReaperExportCliTests.py, tests/ReaperExportTests.cpp and tools/aion.py are in this commit.
+Honest limits: no physical REAPER host open/render or listening claim; no user REAPER profile was touched. Owner/private dirty paths are pre-existing and must stay unstaged.
+
+ACTIVE ASSIGNMENT
+Add the committed per-loop mixer state to the complete-performance REAPER export only; leave the accepted single-loop export unchanged. Policy: for each included performance track, emit REAPER track `VOLPAN <gain> <pan>` and `MUTE <0|1>` immediately after `NAME`. gain is the captured native committed loop volume clamped to 0..2 as linear gain (1 = unity); pan maps the captured native 0..10 pan to -1..+1 (5 = centre) and clamps; mute is the captured committed muted flag. Capture all three at admission alongside name/length/offset, carry them in ReaperPerformanceTrack, and revalidate them at completion exactly like name/length/phase; on any change refuse the whole export atomically with temporary cleanup and no final project/media. Update the independent expected-performance text helper so tests do not call buildPerformanceProject. Do not change media bytes, destinations, BPM/rate/name/length/SOFFS behavior, the single-loop formatter or its exact bytes, or add CLI flags. Out of scope: master gain, input tracks, FX/dry-wet/tail rendering, region/marker policy, file-layout changes and publish work.
+Required acceptance:
+- exact performance project text for default volume 1 / pan 5 / unmuted, for zero and clamped volume, for pan 0 and 10, and for muted tracks, all in slot order with exact relative media names;
+- completion-time stale volume, pan or mute refusal with temporary cleanup and no final files (reuse the paused-completion fixture);
+- unchanged exact media bytes and unchanged exact default single-loop project bytes;
+- existing REAPER export, CLI, python and project-persistence checks green at 64/128 on Windows plus the applicable Linux project gate;
+- no protected-file edits; report physical REAPER open/render/listening honestly as unrun unless actually exercised in an isolated profile.CANDIDATE HANDOFF - 13 December 2026 UTC
+From: implementation session (HIGH), root lead
+Source checkpoint: HEAD 73bb142a694aaaf6e598bc8788ee8c01c1a5a34f plus the five working-tree files below. Prior accepted audit base: 743c4448d5e5f01790689a422ee81f55ff6e5ea1.
+Status: implemented; focused Windows checks pass; not independently audited or coordinator-accepted.
+
+ACTIVE ASSIGNMENT (implemented slice)
+Committed per-loop mixer state now appears in the complete-performance REAPER export only. Each included track emits `VOLPAN <gain> <pan>` and `MUTE <0|1>` immediately after `NAME`. Gain is the captured committed volume clamped 0..2 (1 = unity); pan maps the captured native 0..10 to -1..+1 (5 = centre) and clamps. Admission captures volume/pan/muted alongside name/length/offset; completion revalidates all three with the existing name/length/phase checks, refusing the whole export atomically with temporary cleanup and no final project/media. The single-loop formatter and its bytes are unchanged. No CLI flags, media bytes, destination policy, BPM/rate/name/length/SOFFS behaviour, FX, master or input-track changes.
+
+Changed files: docs/CLI.md, source/core/ReaperProject.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/ReaperExportTests.cpp.
+
+Coverage added: the independent expected-performance helper now emits VOLPAN/MUTE. Pure-formatter exact text covers default 1/5/unmuted, zero volume, clamped 3.5->2, pan 0 and 10, muted tracks, slot order and exact relative media names. The integration fixture sets zero/full volume, pan ends and mute, then checks exact project text and unchanged exact media bytes. Paused-completion stale volume, pan and mute cases assert failed status, temporary cleanup and no final files. Non-finite volume/pan are refused.
+
+Verified locally (not coordinator acceptance):
+- aion_dusk_processor_tests incremental build PASS: build/agent-automation/runs/reaper-mixer-20261212/reaper-mixer-build-20261213T131839996716Z-3829d03d.log
+- --reaper-export 64 PASS: build/agent-automation/runs/reaper-mixer-20261212/reaper-mixer-64-20261213T132236789700Z-b74f57b6.log
+- --reaper-export 128 PASS: build/agent-automation/runs/reaper-mixer-20261212/reaper-mixer-128-20261213T132236857728Z-94e39d2b.log
+- tests/ReaperExportCliTests.py: 9 tests OK: build/agent-automation/runs/reaper-mixer-20261212/reaper-mixer-cli-20261213T132245305163Z-16048371.log
+
+Remaining deterministic validation: coordinator should rerun the reaper-export profile; because Processor.cpp/h changed, also run project-persistence (Windows project-save 64/128, core project-open) and linux-isolated-project-contracts. Python syntax/CLI discovery do not trigger because tools/aion.py is unchanged. Physical REAPER open/render and listening were not run. No protected-file edits; pre-existing owner/private dirty paths remain unstaged. Supervisor owns audit, acceptance and next dispatch.
+CANDIDATE REPAIR HANDOFF - 13 December 2026 UTC
+From: independent audit (LOW)
+Source checkpoint: HEAD 73bb142a694aaaf6e598bc8788ee8c01c1a5a34f plus the five task working-tree files.
+Status: product diff reviewed and focused, but the deterministic gate FAILED before compiling because its saved CMake argv is malformed. Not accepted.
+
+ACTIVE ASSIGNMENT (harness repair only; no product change)
+Do not edit source, tests, resources, docs, protected paths, or the five task files. Fix the coordinator plan that produced the failure.
+
+Evidence: build/agent-automation/runs/8b9d33a0ee704ded9d790a8634723554/validation-239da04fc2264af7903c686a94f12c47.json, check incremental-reaper-export-build exit 1; log check-0d26a08ebb774367a4a182c37a516353.log line 2: "Unknown argument /p:TrackFileAccess=false". build/agent-automation/config.json steps incremental-reaper-export-build (lines 104-116), incremental-arp-build (251-263) and incremental-native-build (342-355) put "/p:TrackFileAccess=false" and "/p:CL_MPCount=2" before CMake's "--". implementation-instructions.txt line 33 defines the correct form: "--parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2". The config-before-delegated-audit-2026-12-11T22-58-00 backup has no /p options, proving these steps previously ran.
+
+Required:
+1. In build/agent-automation/config.json (ignored coordinator metadata, not a product file) insert "--" immediately before "/p:TrackFileAccess=false" in all three build argv arrays. Change nothing else.
+2. Run the exact fixed incremental-reaper-export-build command once; confirm exit 0 and save the log under build/agent-automation/runs/.
+3. Report the fixed argv, log path and exit code. Do not loosen tests, ignore the stale failed receipt, commit, push or claim acceptance.
+
+Already observed (not acceptance): sources at 13:15, Release test binary at 13:22:32; archived 13:18:39-13:22:33 build linked aion_dusk_processor_tests.exe; archived 64/128 PASS and ReaperExportCliTests 9 OK; independent --reaper-export 64 PASS. Diff is limited to the five files; VOLPAN/MUTE after NAME, admission capture and completion revalidation look correct; single-loop bytes untouched; protected paths untouched.
+
+After the argv repair the coordinator must rerun the full reaper-export plus project-persistence and linux-isolated-project-contracts profile from fresh evidence. Physical REAPER open/render remains unrun.REPAIR HANDOFF - 13 December 2026 UTC
+From: independent audit (LOW)
+Source checkpoint: HEAD 73bb142a694aaaf6e598bc8788ee8c01c1a5a34f plus the five task working-tree files (hashes match audit-inputs.json).
+Status: not accepted. Validation is passed and drift-free, but the RPP mixer serialization is not valid REAPER track state.
+
+ACTIVE ASSIGNMENT (product repair, HIGH)
+Do not edit protected owner/private paths or unrelated dirty files (CMakeLists.txt, .gitattributes, CREDITS.md, docs prompts/Harmony, output/, voice.wav, tools/PackageStandalone.ps1, etc.). Do not commit, push, publish or claim acceptance.
+
+1. In source/core/ReaperProject.h `buildPerformanceProject` (currently lines 264-265), replace the track-scope `MUTE <0|1>` line with REAPER's track token `MUTESOLO <mute> 0 0` immediately before `<ITEM`. Keep `VOLPAN <gain> <pan>` mapping unchanged.
+2. Verify the VOLPAN token contract against REAPER: field 3 is pan law and canonical projects commonly use `VOLPAN <gain> <pan> -1 -1 0`. Decide and implement a form REAPER accepts with project-default pan law, or prove the two-token form with a real parser/readback. Document the choice.
+3. Update docs/CLI.md (line 451-453) and the independent expected helper/tests (tests/ReaperExportTests.cpp lines 63-67 and expected track values) to `MUTESOLO`; add a deterministic assertion that rejects `MUTE` at track scope. Do not change media bytes, single-loop bytes, destinations, BPM/rate/name/length/SOFFS, or add CLI flags.
+4. Smallest reproducer: generate the complete-performance .rpp for a track with muted=true. Current text contains `  <TRACK ... MUTE 1` and no `MUTESOLO 1`, so REAPER opens it with B_MUTE=0. After the fix the chunk must contain `MUTESOLO 1 0 0`; if REAPER/ReaScript is available, open/inspect the file and assert B_MUTE=1, D_VOL and D_PAN.
+5. Rebuild aion_dusk_processor_tests with the corrected argv `... --parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2`; rerun tests/ReaperExportCliTests.py, --reaper-export 64 and --reaper-export 128. Report exact argv, exit codes and log paths. Report physical REAPER open/render honestly if still unrun.
+
+Evidence to start: source/core/ReaperProject.h:264-265; tests/ReaperExportTests.cpp:66-67; docs/CLI.md:451-453. The passing exact-text checks are insufficient because they encode the wrong token. Reuse the current drift-free validation only for unchanged checks; do not use the stale 8b9d33a0 failed receipt as current evidence.CANDIDATE REPAIR HANDOFF - 13 December 2026 UTC
+From: implementation (HIGH)
+Source checkpoint: HEAD 73bb142a694aaaf6e598bc8788ee8c01c1a5a34f plus the five task working-tree files (docs/CLI.md, source/core/ReaperProject.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/ReaperExportTests.cpp).
+Status: candidate repair ready; focused checks pass. Not accepted; coordinator matrices, audit and physical render/listening remain.
+
+Outcome:
+- buildPerformanceProject now emits `MUTESOLO <mute> 0 0` immediately before `<ITEM>`; no track-scope `MUTE`.
+- `VOLPAN <gain> <pan>` stays unchanged. REAPER 7.82 readback proved this two-token form loads with project-default pan law (`D_PANLAW=-1`) and normalizes to `-1 -1 1` on save; emitted gain/pan survive exactly.
+- Tests expect `MUTESOLO` and deterministically reject a bare track-scope `MUTE` token, including a negative control. docs/CLI.md documents both choices.
+- Media, single-loop bytes, destinations, BPM/rate/name/length/SOFFS and CLI flags unchanged.
+
+Exact focused evidence:
+- Build argv: `D:\Jorge\Documents\Codex\Aion-Looper\.toolchain\vs2022\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe --build build/windows --config Release --target aion_dusk_processor_tests --parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2`; exit 0; log `build/agent-automation/logs/reaper-mutesolo-build-20261213T140942947121Z-c6b5d905.log`.
+- `build\windows\Release\aion_dusk_processor_tests.exe --reaper-export 64`; exit 0; log `build/agent-automation/logs/reaper-export-64-20261213T141311533966Z-63988c7e.log`.
+- Same at `--reaper-export 128`; exit 0; log `build/agent-automation/logs/reaper-export-128-20261213T141317406714Z-3def727a.log`.
+- `tests/ReaperExportCliTests.py`; exit 0, 9 tests OK; log `build/agent-automation/logs/reaper-export-cli-20261213T141323202471Z-d6d063df.log`.
+- Reproducer: `build/reaper-rpp-probe/emit_performance_rpp.cpp` calls the production formatter and generated `build/reaper-rpp-probe/fixtures/performance.rpp` (track 1 `MUTESOLO 1 0 0`, track 2 `MUTESOLO 0 0 0`).
+- REAPER 7.82 readback: `build/reaper-rpp-probe/logs/reaper-performance-readback-20261213T141020428305Z-4d1f93cb.log` and `build/reaper-rpp-probe/result.json`: muted track B_MUTE=1 D_VOL=0.5 D_PAN=-0.6; open track B_MUTE=0 D_VOL=2 D_PAN=1; saved tokens show `VOLPAN 0.5 -0.6 -1 -1 1` / `2 1 -1 -1 1` and the matching MUTESOLO lines. Old `MUTE` control (`reaper-token-old-ignore-20261213T140719676989Z-4270f4f7.log`) reads B_MUTE=0. Probe wrapper exit 0; owned REAPER child was terminated after PASS (child exit 1).
+- Performance render/listening not run.
+
+Remaining deterministic validation: coordinator reruns the reaper-export profile; because Processor.cpp/h are part of the working-tree candidate, also the mapped project-persistence and Linux checks. Audit/acceptance/push remain supervisor-owned. No protected or unrelated dirty files touched.

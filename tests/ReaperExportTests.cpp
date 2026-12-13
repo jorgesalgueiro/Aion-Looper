@@ -26,6 +26,25 @@ std::string reaperText(const juce::File& file) {
     const auto bytes = reaperFileBytes(file);
     return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
+// True only for a complete RPP token at the start of a line. This distinguishes
+// the item-scope MUTE token from the track-scope MUTESOLO token, whose name
+// starts with the same four characters.
+bool hasRppTokenLine(std::string_view text, std::string_view token) {
+    std::size_t start = 0;
+    while (start < text.size()) {
+        const auto end = text.find('\n', start);
+        const auto line = text.substr(start, end == std::string_view::npos
+            ? std::string_view::npos : end - start);
+        const auto first = line.find_first_not_of(" \t");
+        if (first != std::string_view::npos
+            && line.substr(first, token.size()) == token
+            && (line.size() == first + token.size() || line[first + token.size()] == ' '))
+            return true;
+        if (end == std::string_view::npos) break;
+        start = end + 1;
+    }
+    return false;
+}
 // Independent spec text: it deliberately does not call buildProject.
 std::string expectedProjectText(std::string_view tempo, std::string_view rate,
                                 std::string_view length, std::string_view offset,
@@ -52,6 +71,7 @@ std::string expectedProjectText(std::string_view tempo, std::string_view rate,
 }
 struct ExpectedPerformanceTrack {
     std::string quotedName, length, offset, quotedMedia;
+    std::string gain = "1", pan = "0", mute = "0";
 };
 std::string expectedPerformanceProjectText(std::string_view tempo, std::string_view rate,
     const std::vector<ExpectedPerformanceTrack>& tracks) {
@@ -62,6 +82,8 @@ std::string expectedPerformanceProjectText(std::string_view tempo, std::string_v
     for (const auto& track : tracks) {
         text += "  <TRACK\n";
         text += "    NAME " + track.quotedName + "\n";
+        text += "    VOLPAN " + track.gain + " " + track.pan + "\n";
+        text += "    MUTESOLO " + track.mute + " 0 0\n";
         text += "    <ITEM\n";
         text += "      POSITION 0\n";
         text += "      LENGTH " + track.length + "\n";
@@ -177,6 +199,20 @@ struct ReaperProcessorFixture {
             {"action", "startDelay"}, {"value", value}}))["ok"], why);
         waitFor([&](const juce::var& state) {
             return std::abs(static_cast<double>(state["tracks"][track]["startDelay"]) - value) < 1e-9;
+        }, why);
+    }
+    void mixer(unsigned track, const char* action, double value, const char* why) {
+        loadCheck(send(object({{"operation", "loop"}, {"track", static_cast<int>(track)},
+            {"action", action}, {"value", value}}))["ok"], why);
+        waitFor([&](const juce::var& state) {
+            return std::abs(static_cast<double>(state["tracks"][track][action]) - value) < 1e-6;
+        }, why);
+    }
+    void muted(unsigned track, bool value, const char* why) {
+        loadCheck(send(object({{"operation", "loop"}, {"track", static_cast<int>(track)},
+            {"action", "mute"}, {"value", value ? 1 : 0}}))["ok"], why);
+        waitFor([&](const juce::var& state) {
+            return static_cast<bool>(state["tracks"][track]["muted"]) == value;
         }, why);
     }
     juce::var exportTo(unsigned track, const juce::File& output, const char* why) {
@@ -391,6 +427,11 @@ void reaperPerformanceExportTests(int block) {
     fixture.startDelay(0, 0, "performance fixture phase 1");
     fixture.startDelay(2, 0.25, "performance fixture phase 3");
     fixture.startDelay(5, 1, "performance fixture phase 6");
+    fixture.mixer(2, "volume", 0, "performance fixture zero volume");
+    fixture.mixer(2, "pan", 0, "performance fixture pan left");
+    fixture.muted(2, true, "performance fixture mute");
+    fixture.mixer(5, "volume", 2, "performance fixture full volume");
+    fixture.mixer(5, "pan", 10, "performance fixture pan right");
     const auto before = fixture.snapshot();
     const auto reply = fixture.exportPerformance(output);
     loadCheck(reply["ok"] && reply["queued"], "performance export queued");
@@ -406,12 +447,19 @@ void reaperPerformanceExportTests(int block) {
     loadCheck(project.existsAsFile() && media0.existsAsFile() && media2.existsAsFile()
         && media5.existsAsFile(), "performance project and per-track media exist");
     std::vector<ExpectedPerformanceTrack> expected{
-        {"'Alpha \"One\" \\ X'", "0.1", "0", "\"loop-01-Alpha_One_X.wav\""},
+        {"'Alpha \"One\" \\ X'", "0.1", "0", "\"loop-01-Alpha_One_X.wav\"", "1", "0", "0"},
         {"\"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5\"", "0.05", "0.012494331",
-            "\"loop-03-Bater_a.wav\""},
-        {"\"Slot 6\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\""}};
-    loadCheck(reaperText(project) == expectedPerformanceProjectText("90", "44100", expected),
+            "\"loop-03-Bater_a.wav\"", "0", "-1", "1"},
+        {"\"Slot 6\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\"", "2", "1", "0"}};
+    const auto performanceText = reaperText(project);
+    loadCheck(performanceText == expectedPerformanceProjectText("90", "44100", expected),
         "performance exact project text, names, order and phases");
+    loadCheck(!hasRppTokenLine(performanceText, "MUTE"),
+        "performance export never writes a track-scope MUTE token");
+    loadCheck(performanceText.find("    MUTESOLO 1 0 0\n") != std::string::npos,
+        "performance export writes the muted track as MUTESOLO 1");
+    loadCheck(performanceText.find("    MUTESOLO 0 0 0\n") != std::string::npos,
+        "performance export writes unmuted tracks as MUTESOLO 0");
     const auto checkMedia = [&](const juce::File& file, const std::vector<std::uint8_t>& input,
             const char* why) {
         aion::WavData decoded;
@@ -572,6 +620,51 @@ void reaperPerformanceFailureTests(int block) {
         });
 }
 void reaperPerformanceStaleTests(int block) {
+    // A mixer change to an already-encoded track is caught by the same final
+    // whole-performance validation as a name or phase change. The paused
+    // completion fixture leaves the earlier media temporary on disk, so these
+    // cases also prove atomic refusal and temporary cleanup.
+    const auto runStaleMixer = [&](const char* label, const char* expected,
+            const std::function<void(ReaperProcessorFixture&)>& mutate) {
+        ReaperProcessorFixture fixture(44100, block);
+        const auto input0 = fixture.root.getChildFile(
+            juce::String("stale-mixer-") + label + "-0.wav");
+        const auto input1 = fixture.root.getChildFile(
+            juce::String("stale-mixer-") + label + "-1.wav");
+        performanceWavFile(input0, 4410, 44100, 61);
+        performanceWavFile(input1, 2205, 44100, 67);
+        fixture.load(0, input0, "stale mixer fixture load 1");
+        fixture.load(1, input1, "stale mixer fixture load 2");
+        fixture.rename(0, "Mixer One", "stale mixer fixture rename 1");
+        fixture.rename(1, "Mixer Two", "stale mixer fixture rename 2");
+        const auto output = fixture.root.getChildFile(
+            juce::String("performance-stale-") + label);
+        loadCheck(output.createDirectory().wasOk(), "stale mixer output directory");
+        fixture.processor->pauseReaperExportCompletionForTest(true);
+        const auto reply = fixture.exportPerformance(output);
+        loadCheck(reply["ok"] && reply["queued"], "stale mixer export queued");
+        fixture.waitFor([&](const juce::var&) {
+            return fixture.processor->reaperExportCompletionPausedForTest();
+        }, "stale mixer export completion paused");
+        mutate(fixture);
+        fixture.processor->pauseReaperExportCompletionForTest(false);
+        const auto state = fixture.waitExport(reply, "stale mixer export completion");
+        loadCheck(state["reaperExportState"].toString() == "failed",
+            "stale mixer export refused");
+        loadCheck(state["reaperExportStatus"].toString().containsIgnoreCase(expected),
+            "stale mixer status names the changed state");
+        waitForNoReaperTemporaries(output, "stale mixer temporary cleanup");
+        loadCheck(noPerformanceFiles(output), "stale mixer export leaves no final files");
+    };
+    runStaleMixer("volume", "loop volume changed", [](ReaperProcessorFixture& fixture) {
+        fixture.mixer(0, "volume", 0.5, "stale mixer volume change");
+    });
+    runStaleMixer("pan", "loop pan changed", [](ReaperProcessorFixture& fixture) {
+        fixture.mixer(0, "pan", 2, "stale mixer pan change");
+    });
+    runStaleMixer("mute", "loop mute changed", [](ReaperProcessorFixture& fixture) {
+        fixture.muted(0, true, "stale mixer mute change");
+    });
     // A change to an already-encoded track must be caught by the final
     // whole-performance validation, after its media temporary has been written.
     {
@@ -749,18 +842,31 @@ int reaperExportProcessorTests(int block) {
         project.tracks.push_back({"Alpha \"One\" \\ X", 44100, 0,
             "loop-01-Alpha_One_X.wav"});
         project.tracks.push_back({"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5",
-            22050, 551, "loop-03-Bater_a.wav"});
-        project.tracks.push_back({"line\nbreak", 8820, 8820, "loop-06-Slot_6.wav"});
+            22050, 551, "loop-03-Bater_a.wav", 0, 0, true});
+        project.tracks.push_back({"line\nbreak", 8820, 8820, "loop-06-Slot_6.wav",
+            3.5, 10, false});
         std::string text, error;
         loadCheck(aion::reaper::buildPerformanceProject(project, text, error),
             "performance RPP formatting");
         std::vector<ExpectedPerformanceTrack> expected{
             {"'Alpha \"One\" \\ X'", "1", "0", "\"loop-01-Alpha_One_X.wav\""},
             {"\"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5\"", "0.5", "0.012494331",
-                "\"loop-03-Bater_a.wav\""},
-            {"\"line\\nbreak\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\""}};
+                "\"loop-03-Bater_a.wav\"", "0", "-1", "1"},
+            {"\"line\\nbreak\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\"", "2", "1", "0"}};
         loadCheck(text == expectedPerformanceProjectText("90", "44100", expected),
             "performance RPP exact text and slot order");
+        loadCheck(!hasRppTokenLine(text, "MUTE"),
+            "performance project never emits a track-scope MUTE token");
+        loadCheck(hasRppTokenLine(text, "MUTESOLO")
+            && text.find("    MUTESOLO 1 0 0\n") != std::string::npos
+            && text.find("    MUTESOLO 0 0 0\n") != std::string::npos,
+            "performance project uses track-scope MUTESOLO for both mixer states");
+        // Negative control: the detector really rejects the old token and does
+        // not mistake MUTESOLO for its prefix.
+        loadCheck(hasRppTokenLine("  <TRACK\n    MUTE 1\n", "MUTE"),
+            "track-scope MUTE detector catches the old token");
+        loadCheck(!hasRppTokenLine("  <TRACK\n    MUTESOLO 1 0 0\n", "MUTE"),
+            "track-scope MUTE detector does not match MUTESOLO");
         // The pure formatter validates the whole project before emitting text.
         std::string refused;
         aion::reaper::PerformanceProject empty;
@@ -785,6 +891,16 @@ int reaperExportProcessorTests(int block) {
         badOffset.tracks[0].startOffsetFrames = 44101;
         loadCheck(!aion::reaper::buildPerformanceProject(badOffset, refused, error),
             "performance formatter refuses an out-of-range Start phase");
+        auto badVolume = project;
+        badVolume.tracks[0].volume = std::nan("");
+        loadCheck(!aion::reaper::buildPerformanceProject(badVolume, refused, error)
+            && error.find("volume") != std::string::npos,
+            "performance formatter refuses a non-finite volume");
+        auto badPan = project;
+        badPan.tracks[0].pan = std::nan("");
+        loadCheck(!aion::reaper::buildPerformanceProject(badPan, refused, error)
+            && error.find("pan") != std::string::npos,
+            "performance formatter refuses a non-finite pan");
         auto allQuotes = project;
         allQuotes.tracks[0].trackName = "A \" ' ` B";
         loadCheck(!aion::reaper::buildPerformanceProject(allQuotes, refused, error)
