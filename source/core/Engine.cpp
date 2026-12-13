@@ -50,6 +50,14 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
         loops.prepare(poolFrames, static_cast<std::uint32_t>(rate * 0.005), rate);
     else (void) loops.apply(LoopAction::stopAll, 0);
     loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);preparedRate = rate;
+    // Prepared bounded recorder storage: several seconds of unread performed mix
+    // plus a hard per-take limit. Allocated only here, never in the callback.
+    {
+        const auto ringSeconds=6.0;
+        const auto ring=static_cast<std::uint32_t>(std::clamp(rate*ringSeconds,4096.0,1048576.0));
+        const auto maxFrames=static_cast<std::uint64_t>(rate*1800.0);
+        masterRecorder.prepare(rate,ring,maxFrames);
+    }
     LoopCommand oldCommand{}; while (loopCommands->pop(oldCommand)) {};
     // Retire unprocessed requests, but retain an already completed receipt.
     // Its registry survives prepare, so the message owner must still reconcile
@@ -252,7 +260,10 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         midi->tick(midiContext,nonRealtime);
         if(nonRealtime)loops.completeOfflineEdits();
     }
+    // A host flush may carry a start/stop at the current sample boundary.
+    if(frames==0)masterRecorder.applyRequests(frame,generation());
     for (int i = 0; i < frames; ++i, ++frame) {
+        masterRecorder.applyRequests(frame,generation());
         if (!hasPending) hasPending = commands.pop(pending);
         while (hasPending && pending.frame <= frame && applied < 128) {
             setTarget(pending.gain); ++applied; hasPending = commands.pop(pending);
@@ -360,6 +371,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // feed clicks to capture, and keep its volume independent of MASTER.
         const float click=metronome.tick(frame)+countIn.tick(frame);
         if (remaining > 0) { gain += increment; if (--remaining == 0) gain = target; }
+        float recordLeft=0.0f,recordRight=0.0f;
         for (int c = 0; c < count; ++c) {
             if (channels[c] == nullptr) continue;
             const float value = std::isfinite(channels[c][i]) ? channels[c][i] : 0.0f;
@@ -376,7 +388,14 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
                 : softLimit(static_cast<float>(combined));
             channels[c][i] = output;
             peak = std::max(peak, std::abs(channels[c][i]));
+            if(c==0)recordLeft=static_cast<float>(mainScaled);
+            else if(c==1)recordRight=static_cast<float>(mainScaled);
         }
+        if(count<2)recordRight=recordLeft;
+        // Performed master mix after fader/pan/mute and master gain, before the
+        // monitor-only click/count-in and before the output limiter. This keeps
+        // the take unmastered and independent of the click.
+        masterRecorder.write(recordLeft,recordRight,frame);
     }
     // Telemetry is lossy by design; never wait when the editor is closed/slow.
     renderedMasterPeak=masterPeak;

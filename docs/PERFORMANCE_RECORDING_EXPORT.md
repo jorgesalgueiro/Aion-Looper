@@ -22,3 +22,48 @@ Each physical or hosted-instrument input has its own FX chain and access to glob
 Present a small signal-flow proposal and explicitly identify decisions requiring owner agreement: whether dry is before/after input trim, whether wet includes channel fader/pan, whether mute affects recording or monitoring, supported capture routing, and whether global presets recall one chain or a whole mixer scene. Do not silently decide these policies. Explain what future input/instrument/loop/drone/sampler paths require without claiming they already exist. Establish stable routing identities and saved compatibility before building dependent recording/export features.
 
 Next planning order: inspect existing routing, propose this mixer/tap contract for owner review, then assign the smallest agreed implementation slice feeding RECORD MASTER and exports. Continue unrelated accepted work normally, but do not implement unresolved routing semantics merely to keep automation busy.
+
+## Owner-approved defaults — 13 December 2026
+
+These decisions supersede the earlier unresolved tap/preset list and design-only gate:
+- Dry: after source/channel selection, before input trim, FX, fader and pan.
+- Wet: after trim and FX, before fader, pan and mute, so stems remain remixable.
+- Master recording: performed mix including faders, pans and mutes; exclude metronome/count-in. Mastering occurs on export without changing live sound.
+- Monitoring: separate listening controls; headphone level changes must not affect recordings.
+- Presets: input FX-chain presets first; whole-mixer scenes later.
+- First delivery: explicit start/stop RECORD MASTER and reliable WAV capture. Maximization, input/track dry/wet stems and `.trk` replay follow. Mastering targets and tracker details are deferred to their slices, not blockers to this recorder.
+
+The owner approved these defaults and continuation. Other future routing/plugin/device decisions should be addressed when affected; do not require all fourteen earlier design questions to be answered before the first recorder slice. Preserve the shared timeline, native ownership, existing IDs and saved compatibility.
+
+## RECORD MASTER first delivery — candidate 13 December 2026
+
+Implemented on the shared production processor/editor/CLI path:
+
+- Explicit `RECORD MASTER` / `STOP MASTER` through a native GUI control and the
+  `master record|stop|status` CLI. Audio applies start/stop at exact rendered
+  sample boundaries and publishes the frame receipts.
+- The tap is the performed input+loop mix after per-loop fader/pan/mute and the
+  MASTER fader, before the output limiter and before monitor-only metronome/
+  count-in. A mute still records its exact frame count as silence.
+- Audio writes only into prepared bounded storage; the message timer drains it
+  to a temporary sibling of the chosen destination. Header finalize + atomic
+  publish happen after stop. Disk/write/header failure, storage overflow, an
+  explicit cancel, a stale chooser completion or a closed processor delete the
+  temporary file and never publish a partial destination. One take is capped at
+  30 minutes.
+- The first WAV is canonical format-3 32-bit IEEE float with no normalization,
+  limiting or clipping, and the UI/status labels it unmastered. It is not the
+  future maximized EXP MASTER.
+- Native chooser/status and direct CLI destination paths share one admission.
+  Existing destinations require explicit overwrite authorization. Editor
+  navigation only cancels an unchosen dialog; closing the processor during an
+  active take discards its temporary file rather than publishing a partial WAV.
+
+Honest limits of this delivery: there is no separate headphone/monitor volume
+control, so only the existing monitor toggle/MASTER routing is isolated from
+capture; physical device, driver-latency, listening and other-platform checks
+remain separate. EXP INPUT dry/wet stems, EXP ALL, mastering/normalization,
+loudness targets, tails, `.trk` replay, hosting/instrument tracks and the input
+mixer/router are not implemented by this slice. No claim is made that a saved
+RECORD MASTER take is tracked, aligned to the future common performance timeline,
+or included in project-save state.

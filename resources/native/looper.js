@@ -20,6 +20,24 @@
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
             <output id="native-master-value">MUTED</output>`;
         document.querySelector('#mod-master .module-content').append(output);
+        // Explicit performed-master recording. The native processor owns the
+        // destination dialog, sample-accurate start/stop, the performed-mix tap
+        // and the off-audio WAV writer; this control only orders those commands.
+        const masterRecordButton=document.createElement('button');
+        masterRecordButton.type='button';
+        masterRecordButton.id='native-record-master';
+        masterRecordButton.className='std-btn';
+        masterRecordButton.textContent='RECORD MASTER';
+        masterRecordButton.title='Record the performed input+loop mix, excluding metronome/count-in, to an unmastered float32 WAV';
+        masterRecordButton.disabled=true;
+        const masterRecordStatusLine=document.createElement('p');
+        masterRecordStatusLine.id='native-record-master-status';
+        masterRecordStatusLine.setAttribute('role','status');
+        masterRecordStatusLine.setAttribute('aria-live','polite');
+        masterRecordStatusLine.style.cssText='font-size:11px;color:#4fd;margin-top:4px;';
+        masterRecordStatusLine.textContent='RECORD MASTER: idle (unmastered float32 WAV)';
+        output.insertAdjacentElement('afterend',masterRecordButton);
+        masterRecordButton.insertAdjacentElement('afterend',masterRecordStatusLine);
         const masterHeader=document.querySelector('#mod-master .module-header span:first-child');
         const masterLabel=masterHeader?.textContent??'MASTER OUTPUT';
         // Capture original semantic selectors before stripping inline browser audio handlers.
@@ -690,6 +708,19 @@
             finally {busy=false;refresh();}
         }
         master.addEventListener('input', () => {output.querySelector('#native-master-value').textContent=Number(master.value).toFixed(2);setParameter('masterGain',Number(master.value));});
+        masterRecordButton.addEventListener('click',async()=>{
+            if(!enabled()||!snapshot)return;
+            const state=snapshot.masterRecordState||'idle';
+            const active=state==='starting'||state==='recording'||state==='stopping';
+            error='';
+            try{
+                const reply=await rpc(active
+                    ?{operation:'masterRecord',action:'stop'}
+                    :{operation:'masterRecord',action:'start',choose:true,generation:snapshot.generation});
+                if(!reply.ok)throw Error(reply.error||'RECORD MASTER was not accepted');
+            }catch(e){notify(e.message);}
+            refresh();
+        });
         monitor.addEventListener('change', () => setParameter('inputMonitor',monitor.checked?1:0));
         autoPlay.addEventListener('change',()=>setParameter('autoPlayAfterRecord',autoPlay.checked?1:0));
         const releaseStutter=track=>{if(snapshot)rpc({operation:'releaseStutter',track,generation:snapshot.generation}).catch(e=>notify(e.message));};
@@ -923,6 +954,22 @@
             if(document.activeElement!==master)master.value=snapshot.masterGain;
             if(document.activeElement!==monitor)monitor.checked=snapshot.inputMonitor;
             output.querySelector('#native-master-value').textContent=snapshot.masterGain===0?'MUTED':snapshot.masterGain.toFixed(2);
+            {
+                const state=snapshot.masterRecordState||'idle';
+                const recording=state==='recording'||state==='starting'||state==='stopping';
+                const choosing=state==='choosing';
+                masterRecordButton.disabled=!active||choosing;
+                masterRecordButton.textContent=recording?'STOP MASTER':'RECORD MASTER';
+                masterRecordButton.style.color=recording?'#f00':'#0f0';
+                masterRecordButton.setAttribute('aria-pressed',String(recording));
+                masterRecordButton.title=recording
+                    ?'Stop and finalize the current unmastered master take'
+                    :'Record the performed input+loop mix, excluding metronome/count-in, to an unmastered float32 WAV';
+                masterRecordStatusLine.textContent=snapshot.masterRecordStatus
+                    ||(state==='idle'?'RECORD MASTER: idle (unmastered float32 WAV)':state);
+                if(snapshot.masterRecordFrames)
+                    masterRecordStatusLine.textContent+=' | '+(snapshot.masterRecordSeconds||0).toFixed(1)+' s';
+            }
             const metroOn=!!snapshot.metronomeEnabled,metroFlash=metroOn&&!!snapshot.metronomeFlash;
             metroButton.textContent=metroOn?`${metroLabel} [ON]`:metroLabel;metroButton.setAttribute('aria-pressed',String(metroOn));
             metroButton.style.color=metroOn?(metroFlash?'#000':'#0f0'):'inherit';metroButton.style.borderColor=metroOn?'#0f0':'currentColor';metroButton.style.backgroundColor=metroFlash?'#0f0':'transparent';
@@ -1076,6 +1123,7 @@
             if(snapshot.projectSaveStatus)status.textContent+=` | ${snapshot.projectSaveStatus}`;
             if(snapshot.projectOpenStatus)status.textContent+=` | ${snapshot.projectOpenStatus}`;
             if(snapshot.exportStatus)status.textContent+=` | ${snapshot.exportStatus}`;
+            if(snapshot.masterRecordStatus)status.textContent+=` | ${snapshot.masterRecordStatus}`;
             if(snapshot.reaperExportStatus)status.textContent+=` | ${snapshot.reaperExportStatus}`;
             if(snapshot.loadStatus)status.textContent+=` | ${snapshot.loadStatus}`;
         }

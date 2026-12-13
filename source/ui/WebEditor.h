@@ -22,6 +22,7 @@ private:
         bool pageAboutToLoad(const juce::String& url) override {
             owner.releaseStutter(); // Navigation must not depend on unload RPC/new-page bootstrap.
             owner.cancelExport();
+            owner.cancelMasterRecordChooser();
             owner.cancelReaperExportChooser();
             owner.cancelMidiLearn();
             owner.cancelAfxChooser();
@@ -46,7 +47,7 @@ private:
                 if(wasHidden){restoring=true;if(blankLoaded)restoreDocument();}
             }else{
                 wasHidden=true;restoring=true;blankPending=true;blankLoaded=false;
-                owner.releaseStutter();owner.cancelExport();owner.cancelReaperExportChooser();owner.cancelMidiLearn();owner.cancelAfxChooser();
+                owner.releaseStutter();owner.cancelExport();owner.cancelMasterRecordChooser();owner.cancelReaperExportChooser();owner.cancelMidiLearn();owner.cancelAfxChooser();
                 goToURL("about:blank");
             }
         }

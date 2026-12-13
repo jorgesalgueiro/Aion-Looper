@@ -467,6 +467,35 @@ newline handling as the single-loop form. Inspect `status` for
 `reaperExportState`/`reaperExportStatus` and `media` for the media path list if
 the CLI reports an unconfirmed outcome.
 
+### RECORD MASTER (first delivery)
+
+```sh
+python tools/aion.py master record --output "C:/Exports/Set-master.wav"
+python tools/aion.py master status
+python tools/aion.py master stop
+```
+
+`master record` starts an explicit performed-master take at the next rendered
+sample; `master stop` stops it at an exact sample boundary and waits for the
+finalized file. The GUI master panel exposes the same `RECORD MASTER` /
+`STOP MASTER` control and uses the native save dialog; no second recorder or
+DSP graph exists. Capture is the performed input+loop mix after loop gain/pan/
+mute and the MASTER fader, before the output limiter, and excludes the metronome
+and count-in. The first delivery writes canonical format-3 32-bit IEEE float WAV
+without normalization or limiting, so headroom above 0 dBFS is preserved; it is
+deliberately labelled unmastered and is not the future maximized EXP MASTER.
+
+The audio callback writes only to prepared bounded storage; the message timer
+drains it to a temporary sibling and atomically publishes the destination after
+a successful header finalize. Disk/write/header failure, prepared-storage
+overflow or an explicit cancel deletes the temporary file and never leaves a
+partial destination. A take stops automatically at 30 minutes. `--overwrite`
+authorizes replacing an existing file; the GUI chooser uses the native overwrite
+confirmation. Live input is part of the performed mix only while native monitor
+is enabled. There is no separate headphone-volume control in this build, so
+monitoring isolation beyond that monitor/MASTER routing is not claimed; physical
+device and listening checks remain separate.
+
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the
 current engine sample rate (8 kHz through 384 kHz). Conversion between 44.1 and

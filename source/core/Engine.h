@@ -3,6 +3,7 @@
 #include "core/Transport.h"
 #include "core/OutputLatency.h"
 #include "core/LoopBank.h"
+#include "core/MasterRecorder.h"
 #include "core/ArpSettings.h"
 #include "core/Metronome.h"
 #include "core/CountIn.h"
@@ -345,6 +346,23 @@ public:
         return requestedGeneration==generation();
     }
     bool enqueueExport(ExportRequest request) noexcept; // Message owner, separate from performance FIFO.
+    // Explicit RECORD MASTER. The audio owner applies start/stop at the exact
+    // rendered sample; the message owner drains bounded prepared storage and
+    // writes the WAV off audio. Never a second DSP graph or a background recorder.
+    bool startMasterRecord(std::uint64_t token) noexcept { return masterRecorder.enqueueStart(token,generation()); }
+    bool stopMasterRecord(std::uint64_t token) noexcept { return masterRecorder.enqueueStop(token,generation()); }
+    void cancelMasterRecord(std::uint64_t token) noexcept { masterRecorder.enqueueCancel(token,generation()); }
+    bool popMasterRecordEvent(MasterRecordEvent& event) noexcept { return masterRecorder.popEvent(event); }
+    bool drainMasterRecord(float* left,float* right,unsigned capacity,unsigned& frames) noexcept {
+        return masterRecorder.drain(left,right,capacity,frames);
+    }
+    void discardMasterRecord() noexcept { masterRecorder.discard(); }
+    std::uint64_t availableMasterRecord() const noexcept { return masterRecorder.available(); }
+    double masterRecordRate() const noexcept { return masterRecorder.sampleRate(); }
+    // Stopped message-owner test seam for bounded-ring/limit checks.
+    void prepareMasterRecorderForTest(double rate,std::uint32_t ringFrames,std::uint64_t maxFrames) noexcept {
+        masterRecorder.prepare(rate,ringFrames,maxFrames);
+    }
     // D2b20: message owner supplies fully decoded PCM. `generation` and
     // `sampleRate` are the immutable values admitted before preparation, never
     // recaptured as current; submission and audio adoption reject a mismatch.
@@ -686,6 +704,7 @@ private:
     void serviceArpBank() noexcept;
     void cancelQueuedArpBank() noexcept; // stopped owner
     SpscQueue<ExportRequest,2> exportRequests;
+    MasterRecorder masterRecorder; // Prepared storage/queues; never audio-allocated.
     SpscQueue<LoopBank::LoadRequest*,2> loadRequests; // Message owner -> audio adoption.
     void clearPendingLoads() noexcept; // Stopped lifecycle only.
     bool exportOutstanding=false; // Message thread only, retained across prepare.

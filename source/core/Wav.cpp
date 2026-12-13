@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <new>
 #include <numeric>
@@ -359,5 +360,83 @@ std::vector<std::uint8_t> encodeWav(std::span<const float> left,std::span<const 
         put(offset,static_cast<std::uint16_t>(value),2);offset+=2;
     }
     return bytes;
+}
+WavFloat32StreamWriter::~WavFloat32StreamWriter(){close();}
+bool WavFloat32StreamWriter::write32(std::uint32_t value) noexcept {
+    const std::uint8_t bytes[4]{static_cast<std::uint8_t>(value),static_cast<std::uint8_t>(value>>8),
+        static_cast<std::uint8_t>(value>>16),static_cast<std::uint8_t>(value>>24)};
+    stream.write(reinterpret_cast<const char*>(bytes),4);
+    return stream.good();
+}
+bool WavFloat32StreamWriter::writePlaceholderHeader() noexcept {
+    const auto tag=[&](const char* text){
+        stream.write(text,4);return stream.good();
+    };
+    return tag("RIFF")&&write32(0)&&tag("WAVE")&&tag("fmt ")&&write32(16)
+        &&[&]{const std::uint8_t fmt[2]{3,0};stream.write(reinterpret_cast<const char*>(fmt),2);return stream.good();}()
+        &&[&]{const std::uint8_t channels[2]{2,0};stream.write(reinterpret_cast<const char*>(channels),2);return stream.good();}()
+        &&write32(static_cast<std::uint32_t>(rate))&&write32(static_cast<std::uint32_t>(rate*8.0))
+        &&[&]{const std::uint8_t align[2]{8,0};stream.write(reinterpret_cast<const char*>(align),2);return stream.good();}()
+        &&[&]{const std::uint8_t bits[2]{32,0};stream.write(reinterpret_cast<const char*>(bits),2);return stream.good();}()
+        &&tag("fact")&&write32(4)&&write32(0)&&tag("data")&&write32(0);
+}
+bool WavFloat32StreamWriter::open(const std::string& utf8Path,double sampleRate) noexcept {
+    close();
+    if(utf8Path.empty()||!std::isfinite(sampleRate)||sampleRate<=0
+        ||sampleRate>static_cast<double>((std::numeric_limits<std::uint32_t>::max()-48u)/8u)){failure=true;return false;}
+    try {
+        scratch.resize(16384u*8u);
+        std::u8string utf8;
+        utf8.reserve(utf8Path.size());
+        for(const auto byte:utf8Path)utf8.push_back(static_cast<char8_t>(static_cast<unsigned char>(byte)));
+        stream.open(std::filesystem::path(utf8),std::ios::binary|std::ios::trunc);
+    } catch(...) {failure=true;return false;}
+    rate=sampleRate;frames=0;failure=false;
+    if(!stream.is_open()||!writePlaceholderHeader()){failure=true;return false;}
+    return true;
+}
+bool WavFloat32StreamWriter::append(const float* left,const float* right,unsigned count) noexcept {
+    if(failure)return false;
+    if(!stream.is_open()){failure=true;return false;}
+    if(!count)return true;
+    if(!left||!right){failure=true;return false;}
+    if(frames+count>((std::uint64_t{0xffffffffu}-48u)/8u)){failure=true;return false;}
+    while(count){
+        const auto chunk=static_cast<unsigned>(std::min<std::size_t>(count,scratch.size()/8u));
+        std::size_t offset=0;
+        for(unsigned i=0;i<chunk;++i){
+            const float pair[2]{left[i],right[i]};
+            for(const float value:pair){
+                if(!std::isfinite(value)){failure=true;return false;}
+                const auto bits=std::bit_cast<std::uint32_t>(value);
+                for(unsigned byte=0;byte<4;++byte)scratch[offset++]=static_cast<std::uint8_t>(bits>>(byte*8));
+            }
+        }
+        stream.write(reinterpret_cast<const char*>(scratch.data()),static_cast<std::streamsize>(offset));
+        if(!stream.good()){failure=true;return false;}
+        frames+=chunk;left+=chunk;right+=chunk;count-=chunk;
+    }
+    return true;
+}
+bool WavFloat32StreamWriter::patchHeader() noexcept {
+    const auto dataBytes=static_cast<std::uint32_t>(frames*8u);
+    const auto factFrames=static_cast<std::uint32_t>(frames);
+    stream.seekp(4,std::ios::beg);if(!write32(48u+dataBytes))return false;
+    stream.seekp(44,std::ios::beg);if(!write32(factFrames))return false;
+    stream.seekp(52,std::ios::beg);if(!write32(dataBytes))return false;
+    stream.seekp(0,std::ios::end);
+    stream.flush();
+    return stream.good();
+}
+bool WavFloat32StreamWriter::finalize() noexcept {
+    if(failure||!stream.is_open())return false;
+    if(!patchHeader()){failure=true;return false;}
+    stream.close();
+    if(stream.fail()){failure=true;return false;}
+    return true;
+}
+void WavFloat32StreamWriter::close() noexcept {
+    if(stream.is_open())stream.close();
+    scratch.clear();
 }
 }

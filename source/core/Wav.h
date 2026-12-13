@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <fstream>
 #include <span>
 #include <string>
 #include <vector>
@@ -74,4 +75,35 @@ WavDecodeStatus decodeWavProjectFloat32(std::span<const std::uint8_t> bytes, dou
 WavDecodeStatus decodeWavPcmForRate(std::span<const std::uint8_t> bytes, double requiredSampleRate,
                                     std::uint32_t maxFrames, WavData& output,
                                     const std::atomic<bool>* cancel = nullptr) noexcept;
+// Streaming float32 RIFF/WAVE writer for bounded recordings that must not hold
+// the complete take in memory. Message/worker thread only (never the audio
+// callback): open() writes a placeholder header, append() writes interleaved
+// format-3 IEEE float frames, and finalize() patches the RIFF/fact/data sizes.
+// Samples must be finite; any write/finalize failure leaves failed() true and
+// the caller must discard the temporary output rather than publish it. The
+// byte layout is the same canonical format produced by encodeWav(float32).
+class WavFloat32StreamWriter final {
+public:
+    WavFloat32StreamWriter() = default;
+    ~WavFloat32StreamWriter();
+    WavFloat32StreamWriter(const WavFloat32StreamWriter&) = delete;
+    WavFloat32StreamWriter& operator=(const WavFloat32StreamWriter&) = delete;
+    bool open(const std::string& utf8Path, double sampleRate) noexcept;
+    bool append(const float* left, const float* right, unsigned frames) noexcept;
+    bool finalize() noexcept;
+    void close() noexcept;
+    bool isOpen() const noexcept { return stream.is_open(); }
+    bool failed() const noexcept { return failure; }
+    std::uint64_t framesWritten() const noexcept { return frames; }
+    double sampleRate() const noexcept { return rate; }
+private:
+    bool write32(std::uint32_t value) noexcept;
+    bool writePlaceholderHeader() noexcept;
+    bool patchHeader() noexcept;
+    std::ofstream stream;
+    std::vector<std::uint8_t> scratch;
+    double rate = 0;
+    std::uint64_t frames = 0;
+    bool failure = false;
+};
 }

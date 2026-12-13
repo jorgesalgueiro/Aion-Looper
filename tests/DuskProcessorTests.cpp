@@ -13,6 +13,9 @@
 #define AION_PROJECT_SAVE_TESTS_EMBEDDED
 #include "ProjectSaveTests.cpp"
 #undef AION_PROJECT_SAVE_TESTS_EMBEDDED
+#define AION_MASTER_RECORD_TESTS_EMBEDDED
+#include "MasterRecordTests.cpp"
+#undef AION_MASTER_RECORD_TESTS_EMBEDDED
 static void check(bool b, const char *why) {
     if (!b) {
         std::cerr << why << '\n';
@@ -23,8 +26,17 @@ int main(int argc, char **argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc >= 2 && juce::String(argv[1]) == "--load")
         return loadProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
-    if (argc >= 2 && juce::String(argv[1]) == "--project-save")
-        return projectSaveProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--project-save") {
+        const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
+        // The coordinator's project-persistence profile reuses this existing
+        // production-processor target; run the focused master-recording checks
+        // after the unchanged save suite so the new native slice is mapped.
+        const auto result=projectSaveProcessorTests(block);
+        if(result)return result;
+        return masterRecordProcessorTests(block);
+    }
+    if (argc >= 2 && juce::String(argv[1]) == "--master-record")
+        return masterRecordProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--reaper-export")
         return reaperExportProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     const int block = argc == 2 ? juce::String(argv[1]).getIntValue() : 64;

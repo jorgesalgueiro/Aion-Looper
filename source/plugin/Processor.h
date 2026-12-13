@@ -262,6 +262,9 @@ public:
     void setStateInformation(const void*, int) override;
     void releaseStutter() noexcept {engine.cancelStutter();}
     void cancelExport(); // Editor close cancels an unchosen destination.
+    // Explicit master recording. Only an unchosen destination is retired by
+    // navigation/editor close; an accepted take remains governed by stop/cancel.
+    void cancelMasterRecordChooser();
     // Editor close/navigation also retires an unchosen .rpp destination. A
     // chooser callback that arrives after this cannot admit an export.
     void cancelReaperExportChooser();
@@ -476,6 +479,15 @@ public:
     // A real rate change also advances the audio generation, which is refused
     // first. This isolates the independent captured-rate guard.
     void setReaperExportExpectedRateForTest(double rate) noexcept {reaperExportRate=rate;}
+    // Deterministic RECORD MASTER chooser/writer seams. They exercise the same
+    // admission/service paths as the GUI, never a second recorder.
+    enum class MasterRecordState : std::uint8_t {idle,choosing,starting,recording,stopping,saved,failed,cancelled};
+    void setMasterRecordDestinationForTest(std::function<void(const juce::String&,std::function<void(juce::File)>)> destination) {
+        masterRecordDestination=std::move(destination);
+    }
+    void injectMasterRecordFailureForTest(int failure) noexcept {masterRecordFailureInjection.store(failure,std::memory_order_release);}
+    MasterRecordState masterRecordStateForTest() const noexcept {return masterRecordState;}
+    std::uint64_t masterRecordFramesForTest() const noexcept {return masterRecordFrames;}
     void cancelMidiLearn(); // MIDI performance continues without an editor.
     void programInputOverflow() noexcept override {vst3ProgramOverflow.store(true,std::memory_order_release);}
     aion::AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {return engine.inspectAudioThread(track);}
@@ -870,6 +882,35 @@ private:
     std::uint32_t exportGeneration=0;
     std::uint64_t exportSequence=0;
     juce::String exportFilename,exportStatus;
+    // Explicit RECORD MASTER: one native take. Admission opens a temporary
+    // sibling of the chosen destination; the audio owner publishes exact
+    // start/stop frames and the message timer drains bounded prepared frames to
+    // the streaming float32 writer. Only a fully finalized temp file is
+    // atomically moved to the destination.
+    MasterRecordState masterRecordState=MasterRecordState::idle;
+    juce::String masterRecordStatus,masterRecordPath;
+    std::unique_ptr<juce::FileChooser> masterRecordChooser;
+    std::unique_ptr<juce::TemporaryFile> masterRecordTemp;
+    std::unique_ptr<aion::WavFloat32StreamWriter> masterRecordWriter;
+    std::function<void(const juce::String&,std::function<void(juce::File)>)> masterRecordDestination;
+    std::shared_ptr<int> masterRecordLifetime=std::make_shared<int>(0);
+    std::uint64_t masterRecordToken=0,masterRecordFrames=0,masterRecordStartFrame=0;
+    juce::File masterRecordTarget;
+    std::uint32_t masterRecordGeneration=0,masterRecordChooserToken=0;
+    bool masterRecordChooserOpen=false,masterRecordAudioStopped=false,masterRecordLimitReached=false;
+    bool masterRecordCancelRequested=false,masterRecordOverwrite=false;
+    std::vector<float> masterRecordChunkLeft,masterRecordChunkRight;
+    std::atomic<int> masterRecordFailureInjection{0};
+    void serviceMasterRecord();
+    bool beginMasterRecordChooser(std::uint32_t generation,juce::String& error);
+    void launchMasterRecordChooser(std::uint32_t generation);
+    void completeMasterRecordChooser(std::uint32_t chooserToken,const juce::File& selected);
+    bool beginMasterRecord(const juce::File& target,bool overwriteAuthorized,std::uint32_t generation,juce::String& error);
+    bool stopMasterRecord(juce::String& error);
+    void cancelMasterRecord(bool userCancel);
+    void abortMasterRecord(const juce::String& status,bool userCancel=false);
+    bool drainMasterRecordWriter();
+    void finishMasterRecordWriter();
     // D2b20 WAV import. The chooser and admission are message-owned. Bounded
     // file reading/decoding/allocation run on one owned worker; completion is
     // revalidated against the immutable admitted generation/rate/epoch before

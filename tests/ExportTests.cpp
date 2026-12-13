@@ -3,10 +3,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 extern thread_local bool watch;
@@ -134,6 +137,69 @@ void exportTests(){
   check(engine->enqueueExport({0,engine->generation(),latest.tracks[0].waveformId}),"request before prepare");engine->prepare(48000,8192);watch=true;engine->process(nullptr,0,0);watch=false;
   ready=false;for(unsigned n=0;n<10000&&!ready;++n){ready=engine->popExport(exported);if(!ready)std::this_thread::sleep_for(std::chrono::milliseconds(1));}check(ready&&exported.bytes.empty(),"generation reset rejects queued old export");
  }
+ // Streaming float32 writer: canonical bytes, exact finite bits and safe
+ // invalid-destination failure. Message-thread only; no audio allocation.
+ {
+  const std::vector<std::uint32_t> bits{0x00000000u,0x80000000u,0x3F800000u,0xBF800000u,0x40800000u,0xC0800000u,0x00000001u,0x80000001u};
+  std::vector<float> left,right;for(std::size_t i=0;i<bits.size();i+=2){left.push_back(std::bit_cast<float>(bits[i]));right.push_back(std::bit_cast<float>(bits[i+1]));}
+  const auto path=(std::filesystem::temp_directory_path()/("aion-master-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".wav")).string();
+  aion::WavFloat32StreamWriter writer;check(writer.open(path,48000),"master stream opens");check(writer.append(left.data(),right.data(),4),"master stream appends");check(writer.finalize(),"master stream finalizes");
+  std::ifstream input(path,std::ios::binary);std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),{});
+  check(bytes==expectedFloatWav(2,48000,bits),"master stream canonical float32 header/data");input.close();std::filesystem::remove(path);
+  aion::WavFloat32StreamWriter invalid;check(!invalid.open((std::filesystem::temp_directory_path()/"aion-missing-dir"/"x.wav").string(),48000),"master stream rejects missing destination");check(invalid.failed(),"master stream failure is terminal");
+ }
+ // Explicit RECORD MASTER: exact start/stop frames, stereo performed input,
+ // master gain/mute, click exclusion and bounded overflow/limit. The same
+ // production Engine callback is used; only the tap is observed.
+ for(const int block:{64,128}){
+  auto engine=std::make_unique<Engine>();engine->prepare(48000,8192);engine->setMonitoring(true);engine->setTarget(1.0f);engine->setMetronome(true,1.0f);
+  engine->prepareMasterRecorderForTest(48000,65536,100000);
+  std::vector<float> l(128),r(128);float* channels[]={l.data(),r.data()};
+  for(int n=0;n<2048;n+=block){for(int i=0;i<block;++i){l[i]=0.0f;r[i]=0.0f;}engine->process(channels,2,block);}
+  constexpr int captureFrames=48000;
+  std::vector<float> expectedLeft(captureFrames),expectedRight(captureFrames);
+  bool clickObserved=false;
+  const auto startFrame=engine->clock();
+  check(engine->startMasterRecord(1),"master record start admitted");
+  for(int n=0;n<captureFrames;n+=block){
+   for(int i=0;i<block;++i){
+    const auto index=static_cast<float>(n+i);
+    expectedLeft[static_cast<std::size_t>(n+i)]=0.1f*std::sin(0.01f*index);
+    expectedRight[static_cast<std::size_t>(n+i)]=-0.2f*std::cos(0.01f*index);
+    l[i]=expectedLeft[static_cast<std::size_t>(n+i)];r[i]=expectedRight[static_cast<std::size_t>(n+i)];
+   }
+   watch=true;engine->process(channels,2,block);watch=false;
+   for(int i=0;i<block;++i)if(l[i]!=expectedLeft[static_cast<std::size_t>(n+i)]||r[i]!=expectedRight[static_cast<std::size_t>(n+i)])clickObserved=true;
+  }
+  check(clickObserved,"master fixture actually renders a monitor-only click");
+  check(engine->stopMasterRecord(1),"master record stop admitted");
+  aion::MasterRecordEvent event{};bool gotStart=false,gotStop=false;std::uint64_t stopFrame=0;
+  for(unsigned n=0;n<10000&&!gotStop;++n){engine->process(nullptr,0,0);while(engine->popMasterRecordEvent(event)){if(event.kind==aion::MasterRecordEventKind::started){gotStart=true;check(event.frame==startFrame,"master record exact start frame");}if(event.kind==aion::MasterRecordEventKind::stopped){gotStop=true;stopFrame=event.frame;check(event.frames==captureFrames,"master record exact written frame count");}}if(!gotStop)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+  check(gotStart&&gotStop,"master record start/stop receipts");check(stopFrame-startFrame==captureFrames,"master record stop boundary is exclusive");
+  std::vector<float> recordedLeft(captureFrames),recordedRight(captureFrames);unsigned drained=0,total=0;
+  while(engine->availableMasterRecord()&&drained<recordedLeft.size()){
+   check(engine->drainMasterRecord(recordedLeft.data()+total,recordedRight.data()+total,static_cast<unsigned>(recordedLeft.size()-total),drained),"master record drains");total+=drained;
+  }
+  check(total==captureFrames,"master record preserves every frame");
+  for(int i=0;i<captureFrames;++i){
+   check(recordedLeft[static_cast<std::size_t>(i)]==expectedLeft[static_cast<std::size_t>(i)]&&recordedRight[static_cast<std::size_t>(i)]==expectedRight[static_cast<std::size_t>(i)],"master record exact stereo performed input, click excluded");}
+  // Master mute still writes the exact performed frame count as silence; it
+  // never stops or skips ownership.
+  engine->setTarget(0.0f);for(int n=0;n<2048;n+=block){engine->process(channels,2,block);}
+  check(engine->startMasterRecord(2),"master mute record start");for(int i=0;i<block;++i){l[i]=0.5f;r[i]=-0.5f;}watch=true;engine->process(channels,2,block);watch=false;check(engine->stopMasterRecord(2),"master mute record stop");
+  bool mutedStop=false;for(unsigned n=0;n<10000&&!mutedStop;++n){engine->process(nullptr,0,0);while(engine->popMasterRecordEvent(event)){if(event.kind==aion::MasterRecordEventKind::stopped){mutedStop=true;check(event.frames==block,"master mute keeps frame ownership");}}if(!mutedStop)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+  total=0;while(engine->availableMasterRecord()&&total<block){check(engine->drainMasterRecord(recordedLeft.data()+total,recordedRight.data()+total,static_cast<unsigned>(block-total),drained),"master mute drain");total+=drained;}
+  check(total==block,"master mute drains all frames");for(unsigned i=0;i<block;++i)check(recordedLeft[i]==0.0f&&recordedRight[i]==0.0f,"master mute captures silence");
+  // Bound: unread storage overflow is explicit, never silent loss.
+  engine->prepareMasterRecorderForTest(48000,64,100000);engine->setTarget(1.0f);for(int n=0;n<2048;n+=block)engine->process(channels,2,block);
+  check(engine->startMasterRecord(3),"master overflow start");bool overflow=false;
+  for(int n=0;n<2;++n){for(int i=0;i<block;++i){l[i]=0.25f;r[i]=0.25f;}watch=true;engine->process(channels,2,block);watch=false;while(engine->popMasterRecordEvent(event))if(event.kind==aion::MasterRecordEventKind::overflow)overflow=true;}
+  check(overflow,"master unread overflow is reported");
+  engine->prepareMasterRecorderForTest(48000,4096,32);engine->discardMasterRecord();
+  check(engine->startMasterRecord(4),"master limit start");for(int i=0;i<block;++i){l[i]=0.25f;r[i]=0.25f;}watch=true;engine->process(channels,2,block);watch=false;
+  bool limited=false;for(unsigned n=0;n<10000&&!limited;++n){while(engine->popMasterRecordEvent(event))if(event.kind==aion::MasterRecordEventKind::limitReached){limited=true;check(event.frames==32,"master take limit is exact");}if(!limited)std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+  check(limited,"master take limit is reported, never unlimited");
+ }
  check(allocations.load()==0,"export zero callback new/delete");
- std::cout<<"PASS: WAV pin/DEL/reset/OOM/identity, bounded independent requests, zero-block/64/128 and no callback new/delete\n";
+ std::cout<<"PASS: WAV pin/DEL/reset/OOM/identity, bounded independent requests, zero-block/64/128, streamed master writer and exact RECORD MASTER frames/no callback new/delete\n";
 }

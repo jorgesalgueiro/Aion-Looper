@@ -15917,4 +15917,109 @@ Accepted: the REAPER 7.82 complete-performance Start offset/length physical clai
 ACTIVE ASSIGNMENT - Complete-performance REAPER export GUI action (HIGH; product improvement)
 Add one native GUI action that exports every committed stopped loop to a user-chosen .rpp plus relative media through the existing verified reaperExportPerformance IPC. Reuse the current FileChooser, export lifetime/sequence/cancellation, and status-text patterns; do not duplicate the formatter, DSP, or CLI. Refuse empty/playing/recording sessions with the existing backend error. Keep the existing single-loop WAV export action and all saved-state/APVTS schema unchanged. Never allocate, lock, or open a chooser on the audio callback.
 Required checks: 64/128 production-processor/editor tests with picker injection for success, user cancel, and a replacement export while the chooser is pending; assert no clip/state/transport mutation, no partial media/project files on failure or cancel, exact exported .rpp/media bytes on success, and accurate SAVING/SAVED/FAILED status. Rerun existing reaper-export gates only if the formatter is touched (it must not be). Do not touch protected/owner paths, deepchat files or build outputs; do not package, commit or push.
-Smallest check: invoke the new action from the real UI with an injected output directory, parse the produced performance.rpp, and verify item POSITION/LENGTH/SOFFS plus media bytes.
+Smallest check: invoke the new action from the real UI with an injected output directory, parse the produced performance.rpp, and verify item POSITION/LENGTH/SOFFS plus media bytes.From: Independent audit (DeepSeek LOW) - 13 December 2026 UTC
+Source checkpoint: HEAD 9d72e58dccb6646c0687798068476b235ce9522d (candidate working tree)
+Accepted: Complete-performance REAPER export GUI action. One EXPORT RPP button drives reaperExportPerformance choose=true through the production FileChooser/token admission, exports every committed stopped loop with relative media, and preserves clip/state/transport and saved-state schema. Exact bytes, cancel, stale-callback and failure paths pass at 64/128; real-editor 64/128 logs pass. Existing single-loop WAV export and formatter are unchanged.
+
+ACTIVE ASSIGNMENT - Input mixer/router signal-flow contract (HIGH; read-only design prerequisite; no product code)
+Read docs/PERFORMANCE_RECORDING_EXPORT.md, especially "Input mixer/router foundation". Before any RECORD MASTER implementation, assess the existing native routing, input/hosted-instrument paths, recorder primitives and tracker replay capability, then return one compact proposal (no source edits, no schema changes, no protected/deepchat/build-output edits).
+
+Cover: per-input FX chain and global-preset attachment points; source/channel mapping, trim/pan and meter positions; exact dry and wet tap points relative to FX, fader and pan; monitoring; armed-loop, input-track and master-recording destinations; mute/solo/monitor semantics at each destination; double-sum/feedback and plugin latency/tail handling; stable routing identities and saved compatibility; current tracker limits and unresolved mastering policy.
+
+Explicitly list every decision requiring owner agreement (for example: dry before/after trim, wet before/after fader/pan, mute effect on recording vs monitoring, supported capture routing, preset scope one-chain vs whole-mixer scene). Do not silently choose any of them and do not implement dependent code until the owner answers.
+
+Finish with the smallest proposed RECORD MASTER slice consistent with those decisions: explicit user-facing start/stop lifetime (no unlimited background recording), bounded real-time work, off-audio disk writing, disk-error/cancellation handling, and required 64/128 production-processor/editor checks. State unrun/listening evidence honestly.From: Independent audit (DeepSeek LOW) - 13 December 2026 UTC
+Source checkpoint: HEAD 7707444b45019104891238e8ff9be53b47a39d43 (no task diff; 60 pre-existing protected owner paths remain uncommitted)
+Repair reason: the design-only proposal is not ready for owner review. Its flow diagram fixes [DRY] after trim, [WET] after FX before fader/pan, and [monitor send] after pan, while the same proposal lists those positions as unresolved owner decisions (items 1, 2, 7). Evidence: build/agent-automation/runs/0997267199b74d359af73b725369e4c5/events.jsonl final event. No product code was changed.
+
+ACTIVE ASSIGNMENT - Input mixer/router signal-flow proposal revision (HIGH; read-only design; no product code)
+Re-read docs/PERFORMANCE_RECORDING_EXPORT.md, especially "Input mixer/router foundation". Return a revised compact proposal only. No source/tests/resources/schema/CMake/protected/deepchat/build-output edits, no install/config/credentials changes, no implementation.
+1. Replace the fixed-order diagram with neutral tap placeholders for source/channel mapping, trim, per-input FX, fader, pan, monitor send, and armed-loop/input-track/master capture. Do not imply where DRY, WET, or monitor taps sit. Mark only genuine invariants separately (one native audio owner, shared sample timeline, no master-to-input feedback, each source summed once).
+2. Keep/expand the explicit owner-decision list: dry before/after trim; wet before/after fader/pan; mute/solo/monitor effect per destination; armed-loop/input-track/master taps and supported capture routing; master pre/post gain and soft-limit, click/tail; monitor tap; preset scope one chain vs whole-mixer scene and attachment points; routing matrix/multiple inputs; plugin latency/tail/bypass; meter positions; stable routing identities, additive/versioned saved compatibility preserving loop/APVTS IDs; missing devices; mastering policy (loudness/true-peak, limiting/normalization, bit depth/rate, dither); tracker replay scope. Do not choose any of them.
+3. Assess the reference recorder precedent honestly: reference InputManager/master input bus, toggleMasterRecording MediaRecorder master/input/loop-wet paths, and ProjectManager.exportMasterOnly master WAV + .trk (main.js:1498-1620 and 2394-2395; Modules/projectManager.js:878-895). Distinguish native absence (Processor.cpp/Engine.cpp have no master recorder) from reference behavior; state reuse limits, not claims.
+4. Finish with the smallest RECORD MASTER slice conditional on owner answers: user-facing [M]ASTER REC plus CLI, explicit start/stop frames, bounded preallocated SPSC writes with no audio callback allocation/lock, off-audio temporary WAV and atomic replace, disk-error/cancel/stale-callback terminal status, no unlimited background recording; required 64/128 production-processor/editor checks. State unrun/listening/device evidence honestly.
+Stop after the revised proposal; request owner answers before any dependent implementation. Smallest reproducer: read the final event text and compare its flow line with decisions 1, 2, 7; no build needed.From: Codex / owner approval — 13 December 2026 UTC
+Source checkpoint: 7707444b45019104891238e8ff9be53b47a39d43
+Owner approved the mixer defaults and continuation. Prior design-only block is resolved, not a failed product test. Read docs/PERFORMANCE_RECORDING_EXPORT.md, especially Owner-approved defaults, which supersede earlier undecided taps. No claim that recording already exists.
+
+ACTIVE ASSIGNMENT - RECORD MASTER first delivery (HIGH implementation)
+Implement explicit start/stop master recording through the shared native processor, real GUI control and CLI. Capture the performed input+loop mix including current gain/pan/mute, excluding metronome/count-in; monitor/headphone adjustments must not change capture. Locate the correct native tap before adding click, preserving live playback and existing output safety. Do not invent unavailable instruments/drones/samplers or a second DSP graph.
+Audio owns start/stop sample boundaries. Use bounded prepare-time storage/SPSC transfer and off-audio WAV writing; no callback allocations/free/locks/file I/O. Preserve recording headroom with a lossless floating-point intermediate if needed; clearly label this first WAV as unmastered, not the finished maximized EXP MASTER. Implement a destination chooser/status and explicit success/failure, overflow/disk-error/cancel/lifetime handling; no silent sample loss or unlimited recording. Keep GUI/CLI behavior consistent, preserve IDs/state compatibility and unrelated WAV/REAPER export.
+Acceptance: focused production processor/editor checks at 64/128 for exact start/stop frames, stereo input+loop PCM, click/count-in exclusion, master gain/mute behavior, monitoring independence where available, bounded ownership and writer drain, disk/overflow/cancel/close/stale completion, no partial published file on failure, GUI/CLI command/status parity. State honestly what monitoring isolation and platform/device checks exist. Add required acceptance mapping locally if new checks are otherwise unmapped, preserving all guards. Run direct development checks then stop at candidate for coordinator validation and fresh independent audio/concurrency audit.
+Out of scope: mastering targets/limiter/normalization, EXP INPUT/ALL stems, .trk replay, hosting/mixer UI overhaul, packages/releases, commit/push. Carry these requirements forward. Future unresolved mastering/tracker decisions do not block this slice. Preserve protected files. Test builds and unique evidence under build/ are allowed; never modify owner data. Before every deepchat update archive exact previous raw bytes to deepchatlog. Keep handoff concise.
+From: DeepSeek implementation — 13 December 2026 UTC
+Source checkpoint: 7707444b45019104891238e8ff9be53b47a39d43 + uncommitted working tree
+CANDIDATE HANDOFF — RECORD MASTER first delivery
+
+Outcome: explicit start/stop performed-master recording now runs through the shared production processor, native GUI and CLI.
+- Audio applies start/stop at exact rendered samples and publishes exact frame receipts.
+- Tap is the performed input+loop mix after loop gain/pan/mute and MASTER gain, before the output limiter and before monitor-only metronome/count-in.
+- Prepared bounded ring (6 s unread, 30-minute hard take limit); the message timer drains it to a temporary sibling and atomically publishes a canonical format-3 float32 WAV after finalize. No normalization/limiting; UI/status label it unmastered.
+- Disk/write/header failure, ring overflow, explicit cancel, stale chooser completion or processor close delete the temp file; no partial destination. Direct CLI start requires --overwrite for existing files; the GUI chooser uses native overwrite confirmation.
+- GUI: RECORD MASTER / STOP MASTER in the MASTER panel plus status. CLI: master record --output ABS.wav [--overwrite], master stop, master status.
+
+Changed: source/core/MasterRecorder.h (new), Engine.h/.cpp, Wav.h/.cpp; source/plugin/Processor.h/.cpp; source/ui/WebEditor.h/.cpp; resources/native/looper.js; tools/aion.py; tests/MasterRecordTests.cpp (new, embedded), ExportTests.cpp, DuskProcessorTests.cpp; docs/CLI.md; docs/PERFORMANCE_RECORDING_EXPORT.md.
+
+Evidence passed (full logs):
+- build/agent-automation/runs/master-record-final/core-export-*.log — exact 64/128 start/stop, stereo performed input, observed metronome click excluded, gain/mute, ring overflow/limit, streamed writer, zero callback new/delete.
+- master-record-final/proc-master-64/128-*.log — production processor exact input+loop PCM, writer drain/finalize, disk failure, explicit cancel, chooser cancel/stale; no partial files.
+- master-record-final/project-save-64/128-*.log — mapped project-persistence profile passes with embedded master checks.
+- Earlier core --project-open/--load passed; JS syntax/frontend, CLI AST/discovery and git diff --check passed.
+
+Honest gaps: WebView2 GUI button not executed (ProjectSaveUi.cjs inconclusive: no native page); no dedicated count-in fixture (it shares the same pre-tap click path); no physical device/listening/headphone-volume evidence (there is no separate headphone control). The full aggregate core suite was not completed; focused modes above were used. No config profile is named RECORD MASTER; coverage is embedded in project-persistence.
+
+Coordinator still must run mapped incremental build, syntax/contract checks, 64/128 and Linux gates, then a fresh independent audio/concurrency/state audit. No commit/push/packages. Next after audit: owner GUI click/listen/device check. Carry forward EXP INPUT/ALL, mastering, taps, .trk replay and the input mixer/router.
+From: Independent delegated audit - 13 December 2026 UTC
+Source checkpoint: 7707444b45019104891238e8ff9be53b47a39d43 + uncommitted working tree
+
+ACTIVE ASSIGNMENT - REPAIR (validation-evidence gate; no acceptance yet)
+
+The only failing deterministic check is linux-isolated-project-contracts (exit 1, no Linux build executed):
+`Linux gate requires new task files to be reviewed/staged first: source/core/MasterRecorder.h, tests/MasterRecordTests.cpp`.
+
+Cause: both are new task files but remain untracked; linux_gate.py builds its patch from `git diff HEAD` and deliberately refuses unknown untracked source/test files. Windows 64/128 --project-save already passed and includes the embedded RECORD MASTER checks, but that is not Linux evidence.
+
+Repair (smallest):
+1. `git add source/core/MasterRecorder.h tests/MasterRecordTests.cpp` - staging only; do not commit or push.
+2. `python build/agent-automation/linux_gate.py`; retain the full new log.
+3. If the gate now fails in configure/build/test, capture the exact Linux failure and repair only that incompatibility; do not weaken tests, edit protected paths, or change linux_gate.py exclusions.
+4. If source changes, rerun the focused Windows 64/128 --project-save / --master-record checks.
+5. Update the handoff with exact commands, exit codes and log paths. Do not claim acceptance; the coordinator must revalidate and request a fresh audit.
+
+Known non-gate gaps to keep honest: WebView2 GUI button click, physical device/listening and other-platform checks were not executed. Do not stage any protected owner/private path.From: Implementation worker - 13 December 2026 UTC
+Source checkpoint: 7707444b45019104891238e8ff9be53b47a39d43 + uncommitted working tree; task files now staged
+
+ACTIVE: candidate handoff for validation-evidence repair. Not accepted.
+
+Outcome: staged source/core/MasterRecorder.h and tests/MasterRecordTests.cpp with
+`git add -- source/core/MasterRecorder.h tests/MasterRecordTests.cpp` (staging only;
+no commit/push; no content change; `git diff --cached --name-status` = A/A). The Linux
+isolated gate then passed.
+
+Exact commands / evidence:
+1. `git add -- ...` -> exit 0.
+2. `python build/agent-automation/linux_gate.py` -> exit 0.
+   Full log (5489 lines, 682013 bytes):
+   build/agent-automation/runs/linux-gate-20261213-222242/linux-gate.log
+   Gate work dir (task.patch/source.tar only):
+   build/agent-automation/runs/linux-gate-0fed1f617c8640509953e8c85df4d4ce/
+
+Gate scope proven by the log: isolated WSL configure + build of aion_core_tests and
+aion_dusk_processor_tests; `aion_core_tests --project-open` PASS; `--project-save 64`
+and `--project-save 128` PASS (save/inspect/open, autosave/recovery, recent/reopen,
+legacy .alp, REAPER export, and "RECORD MASTER production processor at 64/128 frames");
+ends "Successful isolated workspace removed". Only compiler warnings (float-equal,
+test-allocator mismatched-new-delete); no errors.
+
+No source changed after staging, so the preflight Windows 64/128 --project-save runs
+remain valid exact-input evidence (check-09a6317af7944eea9ff9916fdee559bc.log,
+check-5d7293a5ceef46a28feb50522f0472a1.log); not rerun.
+
+Remaining for coordinator: deterministic revalidation from this checkpoint must show
+linux-isolated-project-contracts exit 0, then request a fresh independent audit
+(high risk: MasterRecorder.h/Engine wiring, saved state). Known non-gate gaps
+unchanged: WebView2 GUI button click, physical device/listening and other-platform
+checks not executed. No protected owner/private path staged.
+
+Env note: local pwsh inherited GIT_CONFIG_COUNT=10 without GIT_CONFIG_KEY_*; cleared
+per command only. No git config/credential change.

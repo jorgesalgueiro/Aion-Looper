@@ -974,6 +974,15 @@ def main(argv=None):
         help='Write one .rpp with every committed stopped loop and its own media WAV')
     reaper_export_performance.add_argument('--output', required=True,
         help='Absolute existing directory, or an explicit absolute .rpp path')
+    master = commands.add_parser('master', help='Explicit performed-master recording (unmastered float32 WAV)')
+    master_commands = master.add_subparsers(dest='master_action', required=True)
+    master_record = master_commands.add_parser('record', help='Start recording the performed input+loop mix')
+    master_record.add_argument('--output', required=True,
+        help='Absolute .wav destination for the unmastered master take')
+    master_record.add_argument('--overwrite', action='store_true',
+        help='Allow replacing an existing destination')
+    master_commands.add_parser('stop', help='Stop and finalize the current master take')
+    master_commands.add_parser('status', help='Report the current master-recording state')
     load = commands.add_parser('load', help='Load a PCM16/PCM24/32-bit float mono/stereo RIFF/WAVE file into an empty loop')
     load.add_argument('track', type=track); load.add_argument('path')
     project = commands.add_parser('project',
@@ -1231,6 +1240,26 @@ def main(argv=None):
             request = {'operation': 'reaperExportPerformance',
                        'output': str(path), 'generation': status['generation'],
                        'expiresAt': int(time.time() * 1000) + 4000}
+    elif args.command == 'master':
+        if args.master_action == 'record':
+            path = Path(args.output).expanduser()
+            if not path.is_absolute():
+                raise ValueError('master record --output must be absolute')
+            if path.suffix.lower() != '.wav':
+                raise ValueError('master record --output must end in .wav')
+            if path.exists() and not args.overwrite:
+                return {'ok': False, 'error': 'Master destination exists; pass --overwrite to authorize replacement'}
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            request = {'operation': 'masterRecord', 'action': 'start',
+                       'output': str(path), 'overwrite': bool(args.overwrite),
+                       'generation': status['generation'],
+                       'expiresAt': int(time.time() * 1000) + 4000}
+        elif args.master_action == 'stop':
+            request = {'operation': 'masterRecord', 'action': 'stop'}
+        else:
+            request = {'operation': 'masterRecord', 'action': 'status'}
     elif args.command == 'rename':
         request = {'operation': 'renameLoop', 'track': args.track, 'name': args.name}
     elif args.command == 'afx':
@@ -1364,6 +1393,43 @@ def main(argv=None):
                             error=observed.get('projectSaveStatus') or ('Project save ended as ' + (state or 'unknown')))
             time.sleep(.01)
         return dict(reply, ok=False, error='Project save outcome is unconfirmed; inspect status before retrying')
+    if args.command == 'master' and args.master_action == 'stop' and reply.get('ok'):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            state = str(observed.get('masterRecordState', ''))
+            if state in ('saved', 'failed', 'cancelled'):
+                result = dict(reply, stopped=True, state=state,
+                              status=observed.get('masterRecordStatus', ''),
+                              path=observed.get('masterRecordPath', ''),
+                              frames=observed.get('masterRecordFrames', 0),
+                              seconds=observed.get('masterRecordSeconds', 0))
+                if state != 'saved':
+                    result['ok'] = False
+                    result['error'] = observed.get('masterRecordStatus') or ('Master recording ended as ' + state)
+                return result
+            time.sleep(.02)
+        return dict(reply, ok=False, stopped=False,
+                    error='Master recording outcome is unconfirmed; inspect status before retrying')
+    if args.command == 'master' and args.master_action == 'record' and reply.get('ok'):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            observed = invoke(endpoint, {'operation': 'snapshot'})
+            if not observed.get('ok'):
+                break
+            state = str(observed.get('masterRecordState', ''))
+            if state in ('recording', 'stopping', 'saved', 'failed', 'cancelled'):
+                result = dict(reply, state=state, status=observed.get('masterRecordStatus', ''),
+                              path=observed.get('masterRecordPath', ''))
+                if state in ('failed', 'cancelled'):
+                    result['ok'] = False
+                    result['error'] = observed.get('masterRecordStatus') or ('Master recording ended as ' + state)
+                return result
+            time.sleep(.02)
+        return dict(reply, ok=False, state='unconfirmed',
+                    error='Master recording did not become observable; inspect status before retrying')
     if args.command == 'reaper' and reply.get('ok') and reply.get('queued'):
         wanted = reply.get('requestId')
         performance = args.reaper_action == 'export-performance'

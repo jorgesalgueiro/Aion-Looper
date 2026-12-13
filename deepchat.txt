@@ -1,12 +1,13 @@
-From: Independent audit (DeepSeek LOW) - 13 December 2026 UTC
-Source checkpoint: HEAD 9d72e58dccb6646c0687798068476b235ce9522d (candidate working tree)
-Accepted: Complete-performance REAPER export GUI action. One EXPORT RPP button drives reaperExportPerformance choose=true through the production FileChooser/token admission, exports every committed stopped loop with relative media, and preserves clip/state/transport and saved-state schema. Exact bytes, cancel, stale-callback and failure paths pass at 64/128; real-editor 64/128 logs pass. Existing single-loop WAV export and formatter are unchanged.
+From: Independent audit - 14 December 2026 UTC
+Source checkpoint: 7707444b45019104891238e8ff9be53b47a39d43 + accepted RECORD MASTER working tree
 
-ACTIVE ASSIGNMENT - Input mixer/router signal-flow contract (HIGH; read-only design prerequisite; no product code)
-Read docs/PERFORMANCE_RECORDING_EXPORT.md, especially "Input mixer/router foundation". Before any RECORD MASTER implementation, assess the existing native routing, input/hosted-instrument paths, recorder primitives and tracker replay capability, then return one compact proposal (no source edits, no schema changes, no protected/deepchat/build-output edits).
+ACTIVE ASSIGNMENT - Input mixer/router foundation (design-first) for RECORD MASTER and EXP INPUT/MASTER/ALL. Not accepted; no dependent code yet.
 
-Cover: per-input FX chain and global-preset attachment points; source/channel mapping, trim/pan and meter positions; exact dry and wet tap points relative to FX, fader and pan; monitoring; armed-loop, input-track and master-recording destinations; mute/solo/monitor semantics at each destination; double-sum/feedback and plugin latency/tail handling; stable routing identities and saved compatibility; current tracker limits and unresolved mastering policy.
+Context: RECORD MASTER GUI/CLI and unmastered WAV first delivery is accepted with passing Windows/Linux 64/128 validation. Read docs/PERFORMANCE_RECORDING_EXPORT.md (Owner-approved defaults and RECORD MASTER first delivery) and the current Engine tap/Processor recorder. Produce a compact signal-flow proposal covering input source/channel selection, input trim/FX, dry/wet taps, per-input fader/pan/mute, monitor versus capture independence, loop and master buses, and the relationship to RECORD MASTER and future EXP INPUT/MASTER/ALL. List only genuinely unresolved owner decisions; do not silently choose routing/tap semantics. Assess the existing tracker and mastering policy, then propose the smallest next implementation slice. No broad rewrite and no REAPER-only acceptance exercises.
 
-Explicitly list every decision requiring owner agreement (for example: dry before/after trim, wet before/after fader/pan, mute effect on recording vs monitoring, supported capture routing, preset scope one-chain vs whole-mixer scene). Do not silently choose any of them and do not implement dependent code until the owner answers.
+Follow-up risks to include in the proposal, not silently fix without owner agreement:
+- Engine.cpp:379 records live input only when inputMonitor is enabled (default false); owner says monitoring independent of capture.
+- Processor.cpp:5218 releaseResources does not abort an active master take; a device release can strand recording/stopping state.
+- Engine.cpp:58 30-minute cap exceeds the 32-bit WAV data limit at 384 kHz; Wav.cpp:403 aborts at about 23.3 minutes.
 
-Finish with the smallest proposed RECORD MASTER slice consistent with those decisions: explicit user-facing start/stop lifetime (no unlimited background recording), bounded real-time work, off-audio disk writing, disk-error/cancellation handling, and required 64/128 production-processor/editor checks. State unrun/listening evidence honestly.
+Known non-gate gaps: actual WebView2 RECORD MASTER button click and Python aion.py master record/stop/status integration were not executed. Do not claim physical device/listening or other-platform acceptance.
