@@ -11,8 +11,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));let socket;
  const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout '+method));},10000);pending.set(id,r=>{pending.delete(id);clearTimeout(timer);r.error?reject(Error(JSON.stringify(r.error))):resolve(r.result);});ws.send(JSON.stringify({id,method,params}));});
  const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});assert(!r.exceptionDetails,JSON.stringify(r.exceptionDetails));return r.result.value;};
  const rpc=async request=>evaluate(`AionNative.request(${JSON.stringify(request)})`),snapshot=()=>rpc({operation:'snapshot'});
- const wait=async(predicate,label)=>{let s;for(let n=0;n<150;++n){s=await snapshot();if(predicate(s))return s;await delay(40);}assert.fail(label+': '+JSON.stringify({state:s.tracks[0].state,exportBusy:s.exportBusy,exportStatus:s.exportStatus}));};
- const choose=filename=>fs.writeFileSync(path.join(directory,filename+'.choose'),'');
+ const wait=async(predicate,label)=>{let s;for(let n=0;n<150;++n){s=await snapshot();if(predicate(s))return s;await delay(40);}assert.fail(label+': '+JSON.stringify({state:s.tracks[0].state,exportBusy:s.exportBusy,exportStatus:s.exportStatus,reaperBusy:s.reaperExportBusy,reaperState:s.reaperExportState,reaperStatus:s.reaperExportStatus}));};
+ const waitDom=async(expression,predicate,label)=>{let value;for(let n=0;n<150;++n){value=await evaluate(expression);if(predicate(value))return value;await delay(40);}assert.fail(label+': '+JSON.stringify(value));};
+ const choose=(filename,content='')=>fs.writeFileSync(path.join(directory,filename+'.choose'),content);
  const click=async(selector,modifiers=0)=>{const r=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);const down=call('Input.dispatchMouseEvent',{type:'mousePressed',...r,button:'left',clickCount:1,modifiers});await delay(20);const up=call('Input.dispatchMouseEvent',{type:'mouseReleased',...r,button:'left',clickCount:1,modifiers});await Promise.all([down,up]);};
  await call('Runtime.enable');await call('Page.enable');await call('Emulation.setFocusEmulationEnabled',{enabled:true});
  for(let n=0;n<100;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
@@ -139,6 +140,48 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));let socket;
  assert((await rpc({operation:'exportLoop',track:0,generation:s.generation,waveformId:currentIdentity,filename:'Overwrite.wav'})).ok);
  choose('Overwrite.wav');
  await wait(s=>!s.exportBusy,'overwrite');assert.equal(fs.readFileSync(overwrite).toString('ascii',0,4),'RIFF');
+ // Complete-performance .rpp GUI action: real button -> native chooser seam ->
+ // existing reaperExportPerformance admission. The picker substitutes only the
+ // destination; parsing, media rendering and file writes are production code.
+ assert((await rpc({operation:'loop',action:'stopImmediate',track:0,generation:s.generation,expiresAt:Date.now()+3000,value:0})).ok);
+ const stoppedRpp=await wait(s=>s.tracks[0].state==='stopped','stop before RPP export');
+ const rppIdentity=stoppedRpp.tracks[0].waveformId,rppLength=stoppedRpp.tracks[0].length,rppRate=stoppedRpp.sampleRate,rppUndo=stoppedRpp.tracks[0].undoCount,rppLastRequest=stoppedRpp.lastRequestId;
+ const rppDirect=path.join(directory,'rpp-direct');fs.rmSync(rppDirect,{recursive:true,force:true});fs.mkdirSync(rppDirect);
+ for(const name of fs.readdirSync(directory))if(/^performance(?:-.*)?\.rpp$/.test(name)||/^loop-\d\d-.*\.wav$/.test(name))fs.rmSync(path.join(directory,name),{force:true});
+ // OS picker cancel: the button's status is live and no file is written.
+ await click('#btnExportRpp');
+ const rppChoosing=await wait(s=>s.reaperExportBusy&&s.reaperExportState==='choosing','RPP chooser');
+ assert.equal(rppChoosing.reaperExportStatus,'Choose a REAPER project destination');
+ choose('performance.rpp','cancel');
+ const rppCancelled=await wait(s=>!s.reaperExportBusy&&s.reaperExportState==='cancelled','RPP chooser cancel');
+ assert.equal(rppCancelled.reaperExportStatus,'REAPER export cancelled');
+ assert(!fs.existsSync(path.join(directory,'performance.rpp')),'picker cancel writes no project');
+ assert((await waitDom(`document.getElementById('native-status').textContent`,v=>v.includes('REAPER export cancelled'),'cancelled RPP status')).includes('REAPER export cancelled'),'cancelled RPP status is visible');
+ // A new chooser after the cancelled one still exports the same live clip.
+ await waitDom(`document.getElementById('btnExportRpp').textContent.trim()`,v=>v==='EXPORT RPP','RPP reopened button');
+ await click('#btnExportRpp');await wait(s=>s.reaperExportState==='choosing','RPP replacement chooser');
+ choose('performance.rpp');
+ const rppSaved=await wait(s=>!s.reaperExportBusy&&s.reaperExportState==='saved','RPP saved');
+ assert.equal(rppSaved.reaperExportStatus,'REAPER performance project saved: performance.rpp');
+ assert.equal(await waitDom(`document.getElementById('btnExportRpp').textContent.trim()`,v=>v==='EXPORT RPP','RPP saved button'),'EXPORT RPP');
+ assert((await waitDom(`document.getElementById('native-status').textContent`,v=>v.includes('REAPER performance project saved'),'saved RPP status')).includes('REAPER performance project saved'),'saved RPP status is visible');
+ const rppPath=path.join(directory,'performance.rpp'),rppText=fs.readFileSync(rppPath,'utf8');
+ assert(/      POSITION 0\n/.test(rppText),'RPP item position');
+ const rppLengthToken=rppText.match(/      LENGTH ([^\n]+)\n/),rppOffsetToken=rppText.match(/      SOFFS ([^\n]+)\n/);
+ assert(rppLengthToken&&rppOffsetToken,'RPP item length and source offset');
+ assert(Math.abs(Number(rppLengthToken[1])-rppLength/rppRate)<1e-9,'RPP item length matches the committed loop');
+ assert.equal(Number(rppOffsetToken[1]),0,'RPP source offset is zero for this take');
+ const rppMediaToken=rppText.match(/        FILE ([^\n]+)\n/);assert(rppMediaToken,'RPP relative media token');
+ const rppMediaName=JSON.parse(rppMediaToken[1]),rppMediaPath=path.join(directory,rppMediaName);
+ assert(fs.existsSync(rppMediaPath),'RPP relative media exists');
+ assert((await rpc({operation:'reaperExportPerformance',generation:rppSaved.generation,output:rppDirect})).ok);
+ await wait(s=>s.reaperExportState==='saved'&&String(s.reaperExportProjectPath).startsWith(rppDirect),'RPP direct export');
+ assert.deepEqual(fs.readFileSync(rppPath),fs.readFileSync(path.join(rppDirect,'performance.rpp')),'GUI and direct RPP bytes are identical');
+ assert.deepEqual(fs.readFileSync(rppMediaPath),fs.readFileSync(path.join(rppDirect,rppMediaName)),'GUI and direct performance media bytes are identical'); const rppAfter=await snapshot();
+ assert.equal(rppAfter.tracks[0].waveformId,rppIdentity,'RPP export leaves clip identity unchanged');
+ assert.equal(rppAfter.tracks[0].state,'stopped','RPP export leaves transport state unchanged');
+ assert.equal(rppAfter.tracks[0].undoCount,rppUndo,'RPP export leaves loop history unchanged');
+ assert.equal(rppAfter.lastRequestId,rppLastRequest,'RPP export issues no transport command');
  // Deleting after the clip has been pinned must not corrupt the saved snapshot.
  assert((await rpc({operation:'exportLoop',track:0,generation:s.generation,waveformId:currentIdentity,filename:'Pinned.wav'})).ok);
  await wait(s=>s.exportStatus==='Choose a WAV destination','pinned before DEL');

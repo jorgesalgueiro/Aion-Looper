@@ -737,6 +737,272 @@ void reaperPerformanceStaleTests(int block) {
         loadCheck(noPerformanceFiles(output), "late performance export leaves no final files");
     }
 }
+void reaperPerformanceChooserTests(int block) {
+    struct Pending {juce::String suggested;std::function<void(juce::File)> done;};
+    // Success: the GUI action opens the production chooser seam, then the same
+    // path-taking admission queues the exact performance bytes.
+    {
+        ReaperProcessorFixture fixture(44100, block);
+        std::vector<Pending> pending;
+        fixture.processor->setReaperExportDestinationForTest(
+            [&pending](const juce::String& suggested,std::function<void(juce::File)> done){
+                pending.push_back({suggested,std::move(done)});
+            });
+        const auto input0 = fixture.root.getChildFile("chooser-0.wav");
+        const auto input1 = fixture.root.getChildFile("chooser-1.wav");
+        const auto bytes0 = performanceWavFile(input0, 4410, 44100, 91);
+        const auto bytes1 = performanceWavFile(input1, 2205, 44100, 93);
+        fixture.load(0, input0, "chooser fixture load 1");
+        fixture.load(1, input1, "chooser fixture load 2");
+        fixture.rename(0, "Chooser One", "chooser fixture rename 1");
+        fixture.rename(1, "Chooser Two", "chooser fixture rename 2");
+        fixture.startDelay(0, 0.25, "chooser fixture phase 1");
+        fixture.tempo(90, "chooser fixture tempo");
+        const auto before = fixture.snapshot();
+        const auto choice = fixture.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}));
+        loadCheck(choice["ok"] && static_cast<bool>(choice["choosing"]),
+            "chooser action accepted");
+        loadCheck(pending.size() == 1 && pending.front().suggested == "performance.rpp",
+            "chooser suggests performance.rpp");
+        auto choosing = fixture.snapshot();
+        loadCheck(choosing["reaperExportState"].toString() == "choosing"
+            && static_cast<bool>(choosing["reaperExportBusy"]),
+            "chooser publishes its live state");
+        loadCheck(choosing["reaperExportStatus"].toString() == "Choose a REAPER project destination",
+            "chooser publishes its status");
+        const auto output = fixture.root.getChildFile("chooser-out");
+        loadCheck(output.createDirectory().wasOk(), "chooser output directory");
+        pending.front().done(output.getChildFile("performance.rpp"));
+        pending.clear();
+        const auto saved = fixture.waitFor([](const juce::var& s) {
+            return s["reaperExportState"].toString() == "saved"
+                && !static_cast<bool>(s["reaperExportBusy"]);
+        }, "chooser export saved");
+        loadCheck(saved["reaperExportStatus"].toString()
+            == "REAPER performance project saved: performance.rpp",
+            "chooser success status");
+        const auto project = output.getChildFile("performance.rpp");
+        const auto media0 = output.getChildFile("loop-01-Chooser_One.wav");
+        const auto media1 = output.getChildFile("loop-02-Chooser_Two.wav");
+        loadCheck(project.existsAsFile() && media0.existsAsFile() && media1.existsAsFile(),
+            "chooser project and media exist");
+        const auto text = reaperText(project);
+        loadCheck(text.find("      POSITION 0\n") != std::string::npos,
+            "chooser item position");
+        loadCheck(text.find("      LENGTH 0.1\n") != std::string::npos,
+            "chooser item length");
+        loadCheck(text.find("      SOFFS 0.025011338\n") != std::string::npos,
+            "chooser item source offset");
+        std::vector<ExpectedPerformanceTrack> expected{
+            {"\"Chooser One\"", "0.1", "0.025011338", "\"loop-01-Chooser_One.wav\""},
+            {"\"Chooser Two\"", "0.05", "0", "\"loop-02-Chooser_Two.wav\""}};
+        loadCheck(text == expectedPerformanceProjectText("90", "44100", expected),
+            "chooser exact project bytes");
+        const auto exactMedia = [&](const juce::File& file,
+                const std::vector<std::uint8_t>& input, const char* why) {
+            aion::WavData decoded;
+            loadCheck(aion::decodeWavPcm16({input.data(), input.size()},
+                44100, 44100, decoded) == aion::WavDecodeStatus::ok, why);
+            loadCheck(reaperFileBytes(file) == aion::encodeWav(decoded.left, decoded.right,
+                44100, 2, aion::WavEncoding::pcm16), why);
+        };
+        exactMedia(media0, bytes0, "chooser media 1 exact PCM16");
+        exactMedia(media1, bytes1, "chooser media 2 exact PCM16");
+        const auto after = fixture.snapshot();
+        for (const unsigned track : {0u, 1u}) {
+            loadCheck(after["tracks"][static_cast<int>(track)]["waveformId"]
+                == before["tracks"][static_cast<int>(track)]["waveformId"],
+                "chooser leaves clip identity unchanged");
+            loadCheck(after["tracks"][static_cast<int>(track)]["name"]
+                == before["tracks"][static_cast<int>(track)]["name"],
+                "chooser leaves loop names unchanged");
+            loadCheck(after["tracks"][static_cast<int>(track)]["state"]
+                == before["tracks"][static_cast<int>(track)]["state"],
+                "chooser leaves loop state unchanged");
+            loadCheck(after["tracks"][static_cast<int>(track)]["undoCount"]
+                == before["tracks"][static_cast<int>(track)]["undoCount"],
+                "chooser leaves loop history unchanged");
+        }
+        loadCheck(after["lastRequestId"] == before["lastRequestId"],
+            "chooser leaves transport commands unchanged");
+    }
+    // Native picker cancellation: no files, no export, no session mutation.
+    {
+        ReaperProcessorFixture fixture(44100, block);
+        std::vector<Pending> pending;
+        fixture.processor->setReaperExportDestinationForTest(
+            [&pending](const juce::String& suggested,std::function<void(juce::File)> done){
+                pending.push_back({suggested,std::move(done)});
+            });
+        const auto input = fixture.root.getChildFile("chooser-cancel.wav");
+        performanceWavFile(input, 4410, 44100, 97);
+        fixture.load(0, input, "chooser cancel fixture load");
+        const auto before = fixture.snapshot();
+        const auto choice = fixture.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}));
+        loadCheck(choice["ok"] && pending.size() == 1, "chooser cancel admitted");
+        pending.front().done(juce::File{});
+        const auto cancelled = fixture.waitFor([](const juce::var& s) {
+            return s["reaperExportState"].toString() == "cancelled"
+                && !static_cast<bool>(s["reaperExportBusy"]);
+        }, "chooser user cancel");
+        loadCheck(cancelled["reaperExportStatus"].toString() == "REAPER export cancelled",
+            "chooser cancel status");
+        loadCheck(fixture.root.findChildFiles(juce::File::findFiles, false, "*.rpp").isEmpty()
+            && fixture.root.findChildFiles(juce::File::findFiles, false, "*.wav").size() == 1,
+            "chooser cancel writes no project or media");
+        const auto after = fixture.snapshot();
+        loadCheck(after["tracks"][0]["waveformId"] == before["tracks"][0]["waveformId"]
+            && after["tracks"][0]["state"] == before["tracks"][0]["state"],
+            "chooser cancel leaves the clip unchanged");
+    }
+    // Replacement while a chooser is pending: the retired callback cannot write
+    // anything or alter the new picker; an explicit export is refused meanwhile.
+    {
+        ReaperProcessorFixture fixture(44100, block);
+        std::vector<Pending> pending;
+        fixture.processor->setReaperExportDestinationForTest(
+            [&pending](const juce::String& suggested,std::function<void(juce::File)> done){
+                pending.push_back({suggested,std::move(done)});
+            });
+        const auto input = fixture.root.getChildFile("chooser-replace.wav");
+        const auto bytes = performanceWavFile(input, 4410, 44100, 101);
+        fixture.load(0, input, "chooser replace fixture load");
+        fixture.rename(0, "Replace One", "chooser replace fixture rename");
+        const auto output = fixture.root.getChildFile("chooser-replace-out");
+        loadCheck(output.createDirectory().wasOk(), "chooser replacement output directory");
+        loadCheck(fixture.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}))["ok"] && pending.size() == 1,
+            "chooser replacement old picker");
+        const auto direct = fixture.exportPerformance(fixture.root.getChildFile("chooser-blocked"));
+        loadCheck(!direct["ok"] && direct["error"].toString().containsIgnoreCase("already in progress"),
+            "explicit export is refused while a chooser is pending");
+        loadCheck(fixture.send(object({{"operation", "cancelExport"}}))["ok"],
+            "chooser replacement cancel");
+        fixture.waitFor([](const juce::var& s) {
+            return s["reaperExportState"].toString() == "cancelled";
+        }, "chooser replacement old cancelled");
+        loadCheck(fixture.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}))["ok"] && pending.size() == 2,
+            "chooser replacement new picker");
+        auto obsolete = std::move(pending.front());
+        pending.erase(pending.begin());
+        obsolete.done(output.getChildFile("performance.rpp"));
+        const auto still = fixture.pump();
+        loadCheck(still["reaperExportState"].toString() == "choosing"
+            && static_cast<bool>(still["reaperExportBusy"]),
+            "obsolete callback cannot finish the replacement picker");
+        loadCheck(!output.getChildFile("performance.rpp").existsAsFile()
+            && output.findChildFiles(juce::File::findFiles, false, "*.wav").isEmpty(),
+            "obsolete callback writes no files");
+        pending.front().done(output.getChildFile("performance.rpp"));
+        fixture.waitFor([](const juce::var& s) {
+            return s["reaperExportState"].toString() == "saved"
+                && !static_cast<bool>(s["reaperExportBusy"]);
+        }, "chooser replacement saved");
+        loadCheck(reaperFileBytes(output.getChildFile("loop-01-Replace_One.wav"))
+            == [&]{
+                aion::WavData decoded;
+                loadCheck(aion::decodeWavPcm16({bytes.data(), bytes.size()},
+                    44100, 44100, decoded) == aion::WavDecodeStatus::ok,
+                    "replacement fixture decodes");
+                return aion::encodeWav(decoded.left, decoded.right, 44100, 2,
+                    aion::WavEncoding::pcm16);
+            }(),
+            "replacement media is the exact committed PCM16");
+    }
+    // Injected failure after the picker returns leaves no project or partial
+    // media and publishes the exact existing failure status.
+    {
+        ReaperProcessorFixture fixture(44100, block);
+        std::vector<Pending> pending;
+        fixture.processor->setReaperExportDestinationForTest(
+            [&pending](const juce::String& suggested,std::function<void(juce::File)> done){
+                pending.push_back({suggested,std::move(done)});
+            });
+        const auto input = fixture.root.getChildFile("chooser-fail.wav");
+        performanceWavFile(input, 4410, 44100, 103);
+        fixture.load(0, input, "chooser failure fixture load");
+        fixture.rename(0, "Fail One", "chooser failure fixture rename");
+        const auto output = fixture.root.getChildFile("chooser-fail-out");
+        loadCheck(output.createDirectory().wasOk(), "chooser failure output directory");
+        loadCheck(fixture.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}))["ok"] && pending.size() == 1,
+            "chooser failure admitted");
+        fixture.processor->injectReaperExportFailureForTest(
+            AionProcessor::ReaperExportInjectedFailure::mediaWrite);
+        pending.front().done(output.getChildFile("performance.rpp"));
+        fixture.waitFor([](const juce::var& s) {
+            return s["reaperExportState"].toString() == "failed"
+                && !static_cast<bool>(s["reaperExportBusy"]);
+        }, "chooser failure completion");
+        waitForNoReaperTemporaries(output, "chooser failure temporary cleanup");
+        loadCheck(noPerformanceFiles(output), "chooser failure leaves no final files");
+    }
+    // Session admission still refuses empty/playing/recording before a dialog.
+    {
+        std::vector<Pending> pending;
+        ReaperProcessorFixture empty(44100, block);
+        empty.processor->setReaperExportDestinationForTest(
+            [&pending](const juce::String& suggested,std::function<void(juce::File)> done){
+                pending.push_back({suggested,std::move(done)});
+            });
+        const auto refused = empty.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}));
+        loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase("no committed")
+            && pending.empty(), "chooser refuses an empty session before the picker");
+    }
+    {
+        std::vector<Pending> pending;
+        ReaperProcessorFixture fixture(44100, block);
+        fixture.processor->setReaperExportDestinationForTest(
+            [&pending](const juce::String& suggested,std::function<void(juce::File)> done){
+                pending.push_back({suggested,std::move(done)});
+            });
+        const auto input = fixture.root.getChildFile("chooser-playing.wav");
+        performanceWavFile(input, 4410, 44100, 107);
+        fixture.load(0, input, "chooser playing fixture load");
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+            {"value", 0}}))["ok"], "chooser playing fixture sync off");
+        loadCheck(fixture.send(object({{"operation", "loop"}, {"track", 0},
+            {"action", "play"}}))["ok"], "chooser playing fixture play");
+        fixture.waitFor([](const juce::var& s) {
+            return s["tracks"][0]["state"].toString() == "playing";
+        }, "chooser playing fixture");
+        const auto refused = fixture.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}));
+        loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase("playing")
+            && pending.empty(), "chooser refuses a playing loop before the picker");
+        loadCheck(fixture.send(object({{"operation", "loop"}, {"track", 0},
+            {"action", "stopImmediate"}}))["ok"], "chooser playing fixture stop");
+        fixture.waitFor([](const juce::var& s) {
+            return s["tracks"][0]["state"].toString() == "stopped";
+        }, "chooser playing fixture stopped");
+    }
+    {
+        std::vector<Pending> pending;
+        ReaperProcessorFixture fixture(44100, block);
+        fixture.processor->setReaperExportDestinationForTest(
+            [&pending](const juce::String& suggested,std::function<void(juce::File)> done){
+                pending.push_back({suggested,std::move(done)});
+            });
+        const auto input = fixture.root.getChildFile("chooser-recording.wav");
+        performanceWavFile(input, 4410, 44100, 109);
+        fixture.load(0, input, "chooser recording fixture load");
+        loadCheck(fixture.send(object({{"operation", "setParameter"}, {"id", "syncMode"},
+            {"value", 0}}))["ok"], "chooser recording fixture sync off");
+        loadCheck(fixture.send(object({{"operation", "loop"}, {"track", 1},
+            {"action", "record"}}))["ok"], "chooser recording fixture record");
+        fixture.waitFor([](const juce::var& s) {
+            return s["tracks"][1]["state"].toString() == "recording";
+        }, "chooser recording fixture");
+        const auto refused = fixture.send(object({{"operation", "reaperExportPerformance"},
+            {"choose", true}}));
+        loadCheck(!refused["ok"] && refused["error"].toString().containsIgnoreCase("recording")
+            && pending.empty(), "chooser refuses a recording loop before the picker");
+    }
+}
 } // namespace
 
 int reaperExportProcessorTests(int block) {
@@ -1196,6 +1462,7 @@ int reaperExportProcessorTests(int block) {
     reaperExportStaleTests(block);
     reaperExportWriteFailureTests(block);
     reaperPerformanceExportTests(block);
+    reaperPerformanceChooserTests(block);
     reaperPerformanceFailureTests(block);
     reaperPerformanceStaleTests(block);
 
@@ -1209,7 +1476,8 @@ int reaperExportProcessorTests(int block) {
               << "complete-performance multi-track slot order/names/phases, per-track "
               << "relative media and exact bytes, per-track volume/pan/mute/solo mixer "
               << "state with stale mixer completion refusal, empty-slot skipping, stale "
-              << "set/name completion refusal with temporary cleanup, and unchanged "
-              << "session identity\n";
+              << "set/name completion refusal with temporary cleanup, native performance "
+              << ".rpp chooser success/cancel/replacement/failure with exact media, and "
+              << "unchanged session identity\n";
     return 0;
 }

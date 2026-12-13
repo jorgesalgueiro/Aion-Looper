@@ -235,6 +235,16 @@
         recoverProjectButton.style.display='none';
         recoverProjectButton.title='No validated autosave recovery is available';
         forgetRecentButton.insertAdjacentElement('afterend',recoverProjectButton);
+        // One native complete-performance export action. The chooser, admission
+        // and every file writer stay in the production processor; this button
+        // only orders the existing reaperExportPerformance request.
+        const exportRppButton=document.createElement('button');
+        exportRppButton.id='btnExportRpp';
+        exportRppButton.className='std-btn btn-green';
+        exportRppButton.textContent='EXPORT RPP';
+        exportRppButton.disabled=true;
+        exportRppButton.title='Export every committed stopped loop to a REAPER .rpp project plus relative WAV media';
+        recoverProjectButton.insertAdjacentElement('afterend',exportRppButton);
         // D2b33: explicit in-page replacement confirmation. It names the chosen
         // archive, shows only while the native state is awaitingReplace, and its
         // CANCEL sends the ordinary project cancellation; nothing is cleared early.
@@ -442,6 +452,17 @@
                 if(nonempty&&!idle)return notify('Project open requires idle stopped tracks; stop playback and retry');
                 const reply=await rpc({operation:'project',action:'open',replace:nonempty});
                 if(!reply.ok)throw Error(reply.error||'Project open unavailable');
+            }catch(e){notify(e.message);}
+        });
+        if(exportRppButton)exportRppButton.addEventListener('click',async()=>{
+            if(!snapshot)return notify('Audio is not ready to export a REAPER project');
+            try{
+                if(snapshot.reaperExportBusy)
+                    return notify('A REAPER export is already in progress');
+                const reply=await rpc({operation:'reaperExportPerformance',
+                    generation:snapshot.generation,choose:true});
+                if(!reply.ok)throw Error(reply.error||'REAPER export unavailable');
+                error='';
             }catch(e){notify(e.message);}
         });
         if(reopenProjectButton)reopenProjectButton.addEventListener('click',async()=>{
@@ -1034,6 +1055,15 @@
                     ?`Recover ${snapshot.projectRecoveryDisplayName||snapshot.projectRecoveryFilename||'the autosave'}${snapshot.projectRecoveryCreatedUtc?` from ${snapshot.projectRecoveryCreatedUtc}`:''}`
                     :'No validated autosave recovery is available';
             }
+            if(exportRppButton){
+                const rppBusy=!!snapshot.reaperExportBusy;
+                const rppChoosing=rppBusy&&snapshot.reaperExportState==='choosing';
+                exportRppButton.textContent=rppBusy?(rppChoosing?'CHOOSING...':'SAVING RPP'):'EXPORT RPP';
+                exportRppButton.disabled=!active||rppBusy;
+                exportRppButton.title=rppChoosing
+                    ?'Choose a REAPER project destination in the native dialog'
+                    :'Export every committed stopped loop to a REAPER .rpp project plus relative WAV media';
+            }
             if(forgetRecentButton){
                 const recent=!!snapshot.projectReopenAvailable;
                 forgetRecentButton.style.display=recent?'':'none';
@@ -1046,6 +1076,7 @@
             if(snapshot.projectSaveStatus)status.textContent+=` | ${snapshot.projectSaveStatus}`;
             if(snapshot.projectOpenStatus)status.textContent+=` | ${snapshot.projectOpenStatus}`;
             if(snapshot.exportStatus)status.textContent+=` | ${snapshot.exportStatus}`;
+            if(snapshot.reaperExportStatus)status.textContent+=` | ${snapshot.reaperExportStatus}`;
             if(snapshot.loadStatus)status.textContent+=` | ${snapshot.loadStatus}`;
         }
         async function poll() {

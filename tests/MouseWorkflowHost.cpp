@@ -60,6 +60,12 @@ public:
         processor->setProjectSaveDestinationForTest([exportDirectory](const juce::String&,bool,std::function<void(juce::File)> done){
             done(exportDirectory.getChildFile("project-ui.aionp"));
         });
+        // Same host-owned picker mechanism for the complete-performance .rpp
+        // action. Only destination selection is substituted; native admission,
+        // formatting and writing stay in the production processor.
+        processor->setReaperExportDestinationForTest([this,exportDirectory](const juce::String& filename,std::function<void(juce::File)> done){
+            choices.push_back({exportDirectory,filename,std::move(done)});
+        });
         processor->setProjectOpenDestinationForTest([exportDirectory](const juce::String&,std::function<void(juce::File)> done){
             done(exportDirectory.getChildFile("project-ui.aionp"));
         });
@@ -549,8 +555,12 @@ private:
         for(std::size_t i=0;i<choices.size();){
             auto& choice=choices[i];const auto marker=choice.directory.getChildFile(choice.filename+".choose");
             if(!marker.existsAsFile()){++i;continue;}
+            // The fixture's ordinary marker selects the suggested file name.
+            // The word "cancel" reproduces the native picker's empty result
+            // without adding any product branch.
+            const bool cancelled=marker.loadFileAsString().trim().equalsIgnoreCase("cancel");
             (void)marker.deleteFile();auto completed=std::move(choice);choices.erase(choices.begin()+static_cast<std::ptrdiff_t>(i));
-            completed.done(completed.filename.startsWith("Cancel_")?juce::File{}:(completed.filename.startsWith("Fail_")?completed.directory.getChildFile("missing-directory"):completed.directory).getChildFile(completed.filename));
+            completed.done(cancelled?juce::File{}:(completed.filename.startsWith("Cancel_")?juce::File{}:(completed.filename.startsWith("Fail_")?completed.directory.getChildFile("missing-directory"):completed.directory).getChildFile(completed.filename)));
         }
     }
     struct Window : juce::DocumentWindow {

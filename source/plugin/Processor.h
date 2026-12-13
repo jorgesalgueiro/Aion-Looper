@@ -262,6 +262,9 @@ public:
     void setStateInformation(const void*, int) override;
     void releaseStutter() noexcept {engine.cancelStutter();}
     void cancelExport(); // Editor close cancels an unchosen destination.
+    // Editor close/navigation also retires an unchosen .rpp destination. A
+    // chooser callback that arrives after this cannot admit an export.
+    void cancelReaperExportChooser();
     void cancelLoadChooser(); // Editor close cancels an unchosen WAV import.
     // D2b28 project save-only archive. One bounded asynchronous save intent is
     // shared by the GUI and CLI; the editor close only cancels an unchosen dialog.
@@ -344,6 +347,12 @@ public:
     }
     void setProjectSaveDestinationForTest(std::function<void(const juce::String&,bool,std::function<void(juce::File)>)> destination) {
         projectSaveDestination=std::move(destination);
+    }
+    // Test-host-only destination for the same native complete-performance .rpp
+    // chooser completion/admission. The production FileChooser and every file
+    // writer remain unchanged.
+    void setReaperExportDestinationForTest(std::function<void(const juce::String&,std::function<void(juce::File)>)> destination) {
+        reaperExportDestination=std::move(destination);
     }
     enum class ProjectSaveInjectedFailure : int {none=0,outOfMemory=1,encode=2,write=3,rename=4};
     void injectProjectSaveFailureForTest(ProjectSaveInjectedFailure failure) noexcept {
@@ -575,10 +584,31 @@ private:
     void serviceReaperPerformanceExport();
     void scheduleReaperPerformanceProjectWrite();
     bool validateReaperPerformanceCompletion(juce::String& error);
+    // Complete-performance admission is shared by the existing path-taking IPC
+    // and the native .rpp chooser. The preflight validates the exact live session
+    // before a dialog opens and again when its destination arrives.
+    bool reaperPerformancePreflight(std::uint32_t generation,
+        std::array<juce::String,aion::LoopBank::trackCount>& names,
+        std::array<aion::LoopView,aion::LoopBank::trackCount>& loops,
+        std::vector<unsigned>& included,double& bpm,double& rate,juce::String& error);
+    bool admitReaperPerformanceExport(const juce::File& requested,std::uint32_t generation,
+        juce::String& error,juce::DynamicObject& result);
+    bool beginReaperPerformanceChooser(const juce::var& generation,juce::String& error,
+        juce::DynamicObject& result);
+    bool launchReaperPerformanceChooser(std::uint64_t token,const juce::String& suggestedName,
+        juce::String& error);
+    void completeReaperPerformanceChooser(std::uint64_t token,const juce::File& selected);
     void failReaperExport(const juce::String& why);
     void clearReaperPerformanceState();
     static bool reaperDestinationsAvailable(const juce::File& project,
         const std::vector<juce::File>& media, juce::String& error);
+    using ReaperExportDestination = std::function<void(const juce::String&,std::function<void(juce::File)>)>;
+    ReaperExportDestination reaperExportDestination; // Optional host/test picker, never exposed through IPC.
+    std::shared_ptr<int> reaperExportLifetime=std::make_shared<int>(0);
+    std::unique_ptr<juce::FileChooser> reaperExportChooser;
+    std::uint64_t reaperExportChooserToken=0;
+    std::uint32_t reaperExportChooserGeneration=0;
+    bool reaperExportChooserOpen=false;
     std::shared_ptr<ReaperExportWriteResult> reaperExportWrite;
     juce::File reaperExportProject,reaperExportMedia;
     juce::String reaperExportState{"idle"},reaperExportStatus,reaperExportProjectPath,reaperExportMediaPath;
