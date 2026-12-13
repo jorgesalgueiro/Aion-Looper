@@ -37,10 +37,12 @@ struct PerformanceTrack {
     std::string mediaFilename;
     // Captured committed mixer state. The formatter clamps defensive values to
     // the native ranges: linear gain 0..2 (1 = unity) and pan 0..10, mapped to
-    // REAPER's -1..+1 stereo pan with 5 = centre.
+    // REAPER's -1..+1 stereo pan with 0 = centre. Mute and solo are emitted as
+    // the two flags of the track-scope MUTESOLO token.
     double volume = 1.0;
     double pan = 5.0;
     bool muted = false;
+    bool solo = false;
 };
 struct PerformanceProject {
     double bpm = 120.0;
@@ -201,7 +203,7 @@ inline bool buildPerformanceProject(const PerformanceProject& project, std::stri
     if (project.tracks.empty()) { error = "session has no committed stopped loops"; return false; }
     struct Formatted {
         std::string name, file, length, offset, gain, pan;
-        bool muted = false;
+        bool muted = false, solo = false;
     };
     std::vector<Formatted> formatted;
     formatted.reserve(project.tracks.size());
@@ -251,6 +253,7 @@ inline bool buildPerformanceProject(const PerformanceProject& project, std::stri
             return false;
         }
         entry.muted = track.muted;
+        entry.solo = track.solo;
         rawFiles.push_back(track.mediaFilename);
         formatted.push_back(std::move(entry));
     }
@@ -265,10 +268,11 @@ inline bool buildPerformanceProject(const PerformanceProject& project, std::stri
         // pan law (D_PANLAW=-1) and normalizes it to `-1 -1 1` on save. The
         // source form is therefore the existing gain/pan mapping, unchanged.
         text += "    VOLPAN " + track.gain + " " + track.pan + "\n";
-        // Track mixer state is MUTESOLO. The older bare MUTE token is item
-        // state: REAPER ignored it at track scope, leaving B_MUTE=0 (verified
-        // by opening the previous export in REAPER 7.82).
-        text += "    MUTESOLO " + std::string(track.muted ? "1" : "0") + " 0 0\n";
+        // Track mixer state is MUTESOLO with mute and solo flags. The older bare
+        // MUTE token is item state: REAPER ignored it at track scope, leaving
+        // B_MUTE=0 (verified by opening the previous export in REAPER 7.82).
+        text += "    MUTESOLO " + std::string(track.muted ? "1" : "0") + " "
+            + std::string(track.solo ? "1" : "0") + " 0\n";
         text += "    <ITEM\n";
         text += "      POSITION 0\n";
         text += "      LENGTH " + track.length + "\n";

@@ -568,6 +568,7 @@ private:
         std::uint64_t waveformId=0,lengthFrames=0,offsetFrames=0;
         float volume=1,pan=5;
         bool muted=false;
+        bool solo=false;
         juce::File mediaFile,tempFile;
     };
     void serviceReaperExport();

@@ -71,7 +71,7 @@ std::string expectedProjectText(std::string_view tempo, std::string_view rate,
 }
 struct ExpectedPerformanceTrack {
     std::string quotedName, length, offset, quotedMedia;
-    std::string gain = "1", pan = "0", mute = "0";
+    std::string gain = "1", pan = "0", mute = "0", solo = "0";
 };
 std::string expectedPerformanceProjectText(std::string_view tempo, std::string_view rate,
     const std::vector<ExpectedPerformanceTrack>& tracks) {
@@ -83,7 +83,7 @@ std::string expectedPerformanceProjectText(std::string_view tempo, std::string_v
         text += "  <TRACK\n";
         text += "    NAME " + track.quotedName + "\n";
         text += "    VOLPAN " + track.gain + " " + track.pan + "\n";
-        text += "    MUTESOLO " + track.mute + " 0 0\n";
+        text += "    MUTESOLO " + track.mute + " " + track.solo + " 0\n";
         text += "    <ITEM\n";
         text += "      POSITION 0\n";
         text += "      LENGTH " + track.length + "\n";
@@ -213,6 +213,13 @@ struct ReaperProcessorFixture {
             {"action", "mute"}, {"value", value ? 1 : 0}}))["ok"], why);
         waitFor([&](const juce::var& state) {
             return static_cast<bool>(state["tracks"][track]["muted"]) == value;
+        }, why);
+    }
+    void soloed(unsigned track, bool value, const char* why) {
+        loadCheck(send(object({{"operation", "loop"}, {"track", static_cast<int>(track)},
+            {"action", "solo"}, {"value", value ? 1 : 0}}))["ok"], why);
+        waitFor([&](const juce::var& state) {
+            return static_cast<bool>(state["tracks"][track]["solo"]) == value;
         }, why);
     }
     juce::var exportTo(unsigned track, const juce::File& output, const char* why) {
@@ -432,6 +439,7 @@ void reaperPerformanceExportTests(int block) {
     fixture.muted(2, true, "performance fixture mute");
     fixture.mixer(5, "volume", 2, "performance fixture full volume");
     fixture.mixer(5, "pan", 10, "performance fixture pan right");
+    fixture.soloed(5, true, "performance fixture solo");
     const auto before = fixture.snapshot();
     const auto reply = fixture.exportPerformance(output);
     loadCheck(reply["ok"] && reply["queued"], "performance export queued");
@@ -450,7 +458,7 @@ void reaperPerformanceExportTests(int block) {
         {"'Alpha \"One\" \\ X'", "0.1", "0", "\"loop-01-Alpha_One_X.wav\"", "1", "0", "0"},
         {"\"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5\"", "0.05", "0.012494331",
             "\"loop-03-Bater_a.wav\"", "0", "-1", "1"},
-        {"\"Slot 6\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\"", "2", "1", "0"}};
+        {"\"Slot 6\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\"", "2", "1", "0", "1"}};
     const auto performanceText = reaperText(project);
     loadCheck(performanceText == expectedPerformanceProjectText("90", "44100", expected),
         "performance exact project text, names, order and phases");
@@ -460,6 +468,8 @@ void reaperPerformanceExportTests(int block) {
         "performance export writes the muted track as MUTESOLO 1");
     loadCheck(performanceText.find("    MUTESOLO 0 0 0\n") != std::string::npos,
         "performance export writes unmuted tracks as MUTESOLO 0");
+    loadCheck(performanceText.find("    MUTESOLO 0 1 0\n") != std::string::npos,
+        "performance export writes the soloed track as MUTESOLO solo 1");
     const auto checkMedia = [&](const juce::File& file, const std::vector<std::uint8_t>& input,
             const char* why) {
         aion::WavData decoded;
@@ -665,6 +675,9 @@ void reaperPerformanceStaleTests(int block) {
     runStaleMixer("mute", "loop mute changed", [](ReaperProcessorFixture& fixture) {
         fixture.muted(0, true, "stale mixer mute change");
     });
+    runStaleMixer("solo", "loop solo changed", [](ReaperProcessorFixture& fixture) {
+        fixture.soloed(0, true, "stale mixer solo change");
+    });
     // A change to an already-encoded track must be caught by the final
     // whole-performance validation, after its media temporary has been written.
     {
@@ -844,7 +857,7 @@ int reaperExportProcessorTests(int block) {
         project.tracks.push_back({"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5",
             22050, 551, "loop-03-Bater_a.wav", 0, 0, true});
         project.tracks.push_back({"line\nbreak", 8820, 8820, "loop-06-Slot_6.wav",
-            3.5, 10, false});
+            3.5, 10, false, true});
         std::string text, error;
         loadCheck(aion::reaper::buildPerformanceProject(project, text, error),
             "performance RPP formatting");
@@ -852,15 +865,16 @@ int reaperExportProcessorTests(int block) {
             {"'Alpha \"One\" \\ X'", "1", "0", "\"loop-01-Alpha_One_X.wav\""},
             {"\"Bater\xC3\xAD" "a \xF0\x9F\x8E\xB5\"", "0.5", "0.012494331",
                 "\"loop-03-Bater_a.wav\"", "0", "-1", "1"},
-            {"\"line\\nbreak\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\"", "2", "1", "0"}};
+            {"\"line\\nbreak\"", "0.2", "0.2", "\"loop-06-Slot_6.wav\"", "2", "1", "0", "1"}};
         loadCheck(text == expectedPerformanceProjectText("90", "44100", expected),
             "performance RPP exact text and slot order");
         loadCheck(!hasRppTokenLine(text, "MUTE"),
             "performance project never emits a track-scope MUTE token");
         loadCheck(hasRppTokenLine(text, "MUTESOLO")
             && text.find("    MUTESOLO 1 0 0\n") != std::string::npos
-            && text.find("    MUTESOLO 0 0 0\n") != std::string::npos,
-            "performance project uses track-scope MUTESOLO for both mixer states");
+            && text.find("    MUTESOLO 0 0 0\n") != std::string::npos
+            && text.find("    MUTESOLO 0 1 0\n") != std::string::npos,
+            "performance project uses track-scope MUTESOLO for mute and solo states");
         // Negative control: the detector really rejects the old token and does
         // not mistake MUTESOLO for its prefix.
         loadCheck(hasRppTokenLine("  <TRACK\n    MUTE 1\n", "MUTE"),
@@ -1193,8 +1207,9 @@ int reaperExportProcessorTests(int block) {
               << "leftovers, completion stale generation/waveform/name/tempo/rate "
               << "refusals, injected write/publish/destination/cleanup paths, "
               << "complete-performance multi-track slot order/names/phases, per-track "
-              << "relative media and exact bytes, empty-slot skipping, stale set/name "
-              << "completion refusal with temporary cleanup, and unchanged session "
-              << "identity\n";
+              << "relative media and exact bytes, per-track volume/pan/mute/solo mixer "
+              << "state with stale mixer completion refusal, empty-slot skipping, stale "
+              << "set/name completion refusal with temporary cleanup, and unchanged "
+              << "session identity\n";
     return 0;
 }
