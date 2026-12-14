@@ -8,10 +8,11 @@ namespace aion {
 // One-strip input mixer/router foundation. InputId 0 is the stable logical
 // input strip; device/channel indices are never identities. All processing and
 // meter taps are bounded, allocation-free and lock-free on the audio owner.
+inline constexpr std::uint32_t primaryInputId=0;
 enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2};
 enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 struct InputStripSettings {
-    std::uint32_t inputId=0;
+    std::uint32_t inputId=primaryInputId;
     InputSourceMode sourceMode=InputSourceMode::stereo;
     float trim=1.0f;
     float fader=1.0f;
@@ -29,7 +30,7 @@ struct MixerSettings {
 inline bool validMixerSettings(const MixerSettings& s) noexcept {
     if(s.nextInputId<1)return false;
     if(!std::isfinite(s.monitorLevel)||s.monitorLevel<0.0f||s.monitorLevel>2.0f)return false;
-    if(s.input.inputId!=0)return false;
+    if(s.input.inputId!=primaryInputId)return false;
     if(s.input.sourceMode!=InputSourceMode::stereo&&s.input.sourceMode!=InputSourceMode::monoLeft
         &&s.input.sourceMode!=InputSourceMode::monoRight)return false;
     if(!std::isfinite(s.input.trim)||s.input.trim<0.0f||s.input.trim>2.0f)return false;

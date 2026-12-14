@@ -13,6 +13,7 @@
 #include "plugin/Vst3ProgramRouting.h"
 #include "plugin/LoopMeterClearDispatcher.h"
 #include "plugin/ProcessorMessageLifetime.h"
+#include <array>
 #include <mutex>
 #include <thread>
 static_assert(std::atomic<float>::is_always_lock_free, "Audio parameter loads must be lock-free");
@@ -883,34 +884,43 @@ private:
     std::uint32_t exportGeneration=0;
     std::uint64_t exportSequence=0;
     juce::String exportFilename,exportStatus;
-    // Explicit RECORD MASTER: one native take. Admission opens a temporary
-    // sibling of the chosen destination; the audio owner publishes exact
-    // start/stop frames and the message timer drains bounded prepared frames to
-    // the streaming float32 writer. Only a fully finalized temp file is
-    // atomically moved to the destination.
+    // Explicit RECORD MASTER: one native take writes the performed master plus
+    // input 0 DRY/WET stems (EXP INPUT). Admission opens temporary siblings of
+    // the chosen destination and derived stem names; the audio owner publishes
+    // exact start/stop frames and the message timer drains bounded prepared
+    // frames to the streaming float32 writers. Only fully finalized temp files
+    // are published as a complete set; failures/cancel publish no partial set.
+    enum MasterRecordOutputIndex : std::size_t {masterOutput=0,inputDryOutput=1,inputWetOutput=2};
+    struct MasterRecordOutput {
+        juce::File target;
+        juce::String path;
+        std::unique_ptr<juce::TemporaryFile> temp;
+        std::unique_ptr<aion::WavFloat32StreamWriter> writer;
+    };
     MasterRecordState masterRecordState=MasterRecordState::idle;
-    juce::String masterRecordStatus,masterRecordPath;
+    juce::String masterRecordStatus;
+    std::array<MasterRecordOutput,3> masterRecordOutputs{};
     std::unique_ptr<juce::FileChooser> masterRecordChooser;
-    std::unique_ptr<juce::TemporaryFile> masterRecordTemp;
-    std::unique_ptr<aion::WavFloat32StreamWriter> masterRecordWriter;
     std::function<void(const juce::String&,std::function<void(juce::File)>)> masterRecordDestination;
     std::shared_ptr<int> masterRecordLifetime=std::make_shared<int>(0);
     std::uint64_t masterRecordToken=0,masterRecordFrames=0,masterRecordStartFrame=0;
-    juce::File masterRecordTarget;
     std::uint32_t masterRecordGeneration=0;
     std::atomic<std::uint32_t> masterRecordChooserToken{0};
     bool masterRecordChooserOpen=false,masterRecordAudioStopped=false,masterRecordLimitReached=false;
-    bool masterRecordCancelRequested=false,masterRecordOverwrite=false;
-    std::vector<float> masterRecordChunkLeft,masterRecordChunkRight;
+    bool masterRecordCancelRequested=false,masterRecordOverwrite=false,masterRecordStemOverwrite=false;
+    std::array<std::vector<float>,3> masterRecordChunkLeft{},masterRecordChunkRight{};
     std::atomic<int> masterRecordFailureInjection{0};
     // Device release may run on the audio/host thread. It publishes only this
     // lock-free terminal request; the message timer owns chooser/file cleanup.
     std::atomic<bool> masterRecordReleaseRequested{false};
     void serviceMasterRecord();
+    juce::Array<juce::var> masterRecordStemSnapshot() const;
+    void discardMasterRecordOutputs() noexcept;
     bool beginMasterRecordChooser(std::uint32_t generation,juce::String& error);
     void launchMasterRecordChooser(std::uint32_t generation);
     void completeMasterRecordChooser(std::uint32_t chooserToken,const juce::File& selected);
-    bool beginMasterRecord(const juce::File& target,bool overwriteAuthorized,std::uint32_t generation,juce::String& error);
+    bool beginMasterRecord(const juce::File& target,bool overwriteAuthorized,bool overwriteStemsAuthorized,
+        std::uint32_t generation,juce::String& error);
     bool stopMasterRecord(juce::String& error);
     void cancelMasterRecord(bool userCancel);
     void abortMasterRecord(const juce::String& status,bool userCancel=false);

@@ -423,8 +423,11 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         inputMixer.pushRecordMeter(recordLeft,recordRight);
         // Performed master mix after fader/pan/mute and master gain, before the
         // monitor-only click/count-in and before the output limiter. This keeps
-        // the take unmastered and independent of the click.
-        masterRecorder.write(recordLeft,recordRight,frame);
+        // the take unmastered and independent of the click. The input 0 DRY/WET
+        // stems are written in the same sample frame from the approved taps
+        // (DRY pre-trim/FX; WET post-trim/FX, pre-fader/pan/mute/solo/monitor).
+        masterRecorder.write(recordLeft,recordRight,taps.dry.left,taps.dry.right,
+            taps.wet.left,taps.wet.right,frame);
     }
     // Telemetry is lossy by design; never wait when the editor is closed/slow.
     renderedMasterPeak=masterPeak;

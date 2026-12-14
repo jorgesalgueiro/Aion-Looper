@@ -974,9 +974,9 @@ def main(argv=None):
         help='Write one .rpp with every committed stopped loop and its own media WAV')
     reaper_export_performance.add_argument('--output', required=True,
         help='Absolute existing directory, or an explicit absolute .rpp path')
-    master = commands.add_parser('master', help='Explicit performed-master recording (unmastered float32 WAV)')
+    master = commands.add_parser('master', help='Explicit performed-master and input 0 DRY/WET stem recording (unmastered float32 WAVs)')
     master_commands = master.add_subparsers(dest='master_action', required=True)
-    master_record = master_commands.add_parser('record', help='Start recording the performed input+loop mix')
+    master_record = master_commands.add_parser('record', help='Start recording the performed input+loop mix plus input 0 DRY/WET stems')
     master_record.add_argument('--output', required=True,
         help='Absolute .wav destination for the unmastered master take')
     master_record.add_argument('--overwrite', action='store_true',
@@ -1404,6 +1404,7 @@ def main(argv=None):
                 result = dict(reply, stopped=True, state=state,
                               status=observed.get('masterRecordStatus', ''),
                               path=observed.get('masterRecordPath', ''),
+                              stems=observed.get('masterRecordStems', []),
                               frames=observed.get('masterRecordFrames', 0),
                               seconds=observed.get('masterRecordSeconds', 0))
                 if state != 'saved':
@@ -1422,7 +1423,8 @@ def main(argv=None):
             state = str(observed.get('masterRecordState', ''))
             if state in ('recording', 'stopping', 'saved', 'failed', 'cancelled'):
                 result = dict(reply, state=state, status=observed.get('masterRecordStatus', ''),
-                              path=observed.get('masterRecordPath', ''))
+                              path=observed.get('masterRecordPath', ''),
+                              stems=observed.get('masterRecordStems', []))
                 if state in ('failed', 'cancelled'):
                     result['ok'] = False
                     result['error'] = observed.get('masterRecordStatus') or ('Master recording ended as ' + state)

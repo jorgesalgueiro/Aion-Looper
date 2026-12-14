@@ -4,11 +4,12 @@
 #include <cstdint>
 #include <vector>
 namespace aion {
-// Explicit RECORD MASTER ownership. The audio callback is the sole producer of
-// the performed-mix ring and the sole authority for start/stop sample frames.
-// The message thread consumes bounded events and drains the ring to disk. All
-// storage (ring, command/event queues) is allocated at prepare time; the audio
-// path never allocates, frees, locks, waits or performs I/O.
+// Explicit RECORD MASTER + EXP INPUT ownership. The audio callback is the sole
+// producer of the sample-aligned ring (performed master and input 0 DRY/WET
+// stems) and the sole authority for start/stop frames. The message thread
+// consumes bounded events and drains the ring to disk. All storage (ring,
+// command/event queues) is allocated at prepare time; the audio path never
+// allocates, frees, locks, waits or performs I/O.
 enum class MasterRecordEventKind : std::uint8_t {
     started, stopped, cancelled, rejected, overflow, limitReached
 };
@@ -29,8 +30,7 @@ public:
         if (frames > (1u << 24)) frames = 1u << 24;
         std::uint32_t capacity = 1;
         while (capacity < frames && capacity < (1u << 30)) capacity <<= 1;
-        left_.assign(capacity, 0.0f);
-        right_.assign(capacity, 0.0f);
+        frames_.assign(capacity, Frame{});
         mask_ = capacity - 1;
         maxFrames_ = maxFrames < 2 ? 2 : maxFrames;
         write_.store(0, std::memory_order_relaxed);
@@ -89,8 +89,13 @@ public:
         }
     }
     // Audio owner, after the performed master mix for this sample is known.
-    // `left`/`right` are the pre-limiter, pre-click performed mix.
+    // `left`/`right` are the pre-limiter, pre-click performed mix; the dry/wet
+    // pairs are the approved input 0 stem taps for the exact same sample frame.
     void write(float left, float right, std::uint64_t frame) noexcept {
+        write(left, right, 0.0f, 0.0f, 0.0f, 0.0f, frame);
+    }
+    void write(float left, float right, float dryLeft, float dryRight,
+               float wetLeft, float wetRight, std::uint64_t frame) noexcept {
         if (!active_) return;
         if (writtenFrames_ >= maxFrames_) {
             active_ = false;
@@ -105,28 +110,26 @@ public:
             return;
         }
         const auto index = static_cast<std::uint32_t>(writeCount) & mask_;
-        left_[index] = left;
-        right_[index] = right;
+        frames_[index] = Frame{left, right, dryLeft, dryRight, wetLeft, wetRight};
         writtenFrames_++;
         write_.store(writeCount + 1, std::memory_order_release);
     }
     // Message owner. Copies at most `capacity` published frames. Never waits.
     bool drain(float* left, float* right, unsigned capacity, unsigned& frames) noexcept {
-        frames = 0;
-        if (!left || !right || !capacity) return true;
-        const auto readCount = read_.load(std::memory_order_relaxed);
-        const auto writeCount = write_.load(std::memory_order_acquire);
-        const auto available = writeCount - readCount;
-        if (!available) return true;
-        const auto count = static_cast<unsigned>(available < capacity ? available : capacity);
-        for (unsigned i = 0; i < count; ++i) {
-            const auto index = static_cast<std::uint32_t>(readCount + i) & mask_;
-            left[i] = left_[index];
-            right[i] = right_[index];
+        if (!left || !right || !capacity) {
+            frames = 0;
+            return true;
         }
-        read_.store(readCount + count, std::memory_order_release);
-        frames = count;
-        return true;
+        return drainImpl(left, right, nullptr, nullptr, nullptr, nullptr, capacity, frames);
+    }
+    bool drainStems(float* left, float* right, float* dryLeft, float* dryRight,
+                    float* wetLeft, float* wetRight, unsigned capacity,
+                    unsigned& frames) noexcept {
+        if (!left || !right || !dryLeft || !dryRight || !wetLeft || !wetRight || !capacity) {
+            frames = 0;
+            return true;
+        }
+        return drainImpl(left, right, dryLeft, dryRight, wetLeft, wetRight, capacity, frames);
     }
     void discard() noexcept {
         const auto writeCount = write_.load(std::memory_order_acquire);
@@ -142,6 +145,32 @@ public:
     std::uint64_t token() const noexcept { return token_; }
     std::uint64_t framesWritten() const noexcept { return writtenFrames_; }
 private:
+    struct Frame {
+        float left = 0, right = 0, dryLeft = 0, dryRight = 0, wetLeft = 0, wetRight = 0;
+    };
+    bool drainImpl(float* left, float* right, float* dryLeft, float* dryRight,
+                   float* wetLeft, float* wetRight, unsigned capacity,
+                   unsigned& frames) noexcept {
+        frames = 0;
+        const auto readCount = read_.load(std::memory_order_relaxed);
+        const auto writeCount = write_.load(std::memory_order_acquire);
+        const auto available = writeCount - readCount;
+        if (!available) return true;
+        const auto count = static_cast<unsigned>(available < capacity ? available : capacity);
+        for (unsigned i = 0; i < count; ++i) {
+            const auto index = static_cast<std::uint32_t>(readCount + i) & mask_;
+            const auto& frame = frames_[index];
+            left[i] = frame.left;
+            right[i] = frame.right;
+            if (dryLeft) dryLeft[i] = frame.dryLeft;
+            if (dryRight) dryRight[i] = frame.dryRight;
+            if (wetLeft) wetLeft[i] = frame.wetLeft;
+            if (wetRight) wetRight[i] = frame.wetRight;
+        }
+        read_.store(readCount + count, std::memory_order_release);
+        frames = count;
+        return true;
+    }
     enum class CommandKind : std::uint8_t {start, stop, cancel};
     struct Command {
         std::uint64_t token = 0;
@@ -161,7 +190,7 @@ private:
     }
     SpscQueue<Command, 16> commands_{};
     SpscQueue<MasterRecordEvent, 32> events_{};
-    std::vector<float> left_, right_;
+    std::vector<Frame> frames_;
     std::uint32_t mask_ = 0;
     std::uint64_t maxFrames_ = 0;
     double sampleRate_ = 48000;

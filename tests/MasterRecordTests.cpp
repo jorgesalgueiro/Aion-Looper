@@ -996,6 +996,270 @@ int masterRecordProcessorTests(int block){
         masterCheck(decoded.left[static_cast<std::size_t>(i)]==0.1f+0.001f*index,"master exact left performed mix");
         masterCheck(decoded.right[static_cast<std::size_t>(i)]==-0.2f-0.001f*index,"master exact right performed mix");
     }
+    // EXP INPUT: every master take writes sample-aligned InputId 0 DRY/WET stems
+    // beside the master destination. DRY is after source/channel select and
+    // before trim/FX/fader/pan/mute/solo/monitor; WET is trim * DRY here (empty
+    // FX slot). Mute/solo/unmonitored input still produce full-length stems.
+    {
+        const auto stemMixer=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");
+            object.setProperty("action","set");
+            object.setProperty("inputId",0);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("sourceMode","mono-left");
+            object.setProperty("trim",0.5);
+            object.setProperty("fader",0.25);
+            object.setProperty("pan",0.0);
+            object.setProperty("mute",true);
+            object.setProperty("solo",true);
+        });
+        masterCheck(static_cast<bool>(stemMixer.getProperty("ok",{})),"stem mixer config accepted");
+        const auto stemMonitor=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");
+            object.setProperty("action","monitor");
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("monitorLevel",0.1);
+        });
+        masterCheck(static_cast<bool>(stemMonitor.getProperty("ok",{})),"stem monitor config accepted");
+        setParameter("inputMonitor",0.0);
+        for(int n=0;n<2048;n+=block)pump();
+        const auto stemTarget=root.getChildFile("master-stems.wav");
+        const auto dryFile=root.getChildFile("master-stems.input0-dry.wav");
+        const auto wetFile=root.getChildFile("master-stems.input0-wet.wav");
+        reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",stemTarget.getFullPathName());
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),reply.getProperty("error",{}).toString().toRawUTF8());
+        waitState("recording","stem take records",true);
+        const auto stemsActive=snapshot();
+        auto* activeStems=stemsActive.getProperty("masterRecordStems",{}).getArray();
+        masterCheck(activeStems&&activeStems->size()==2,"stem snapshot exposes two entries");
+        const auto activeDry=(*activeStems)[0],activeWet=(*activeStems)[1];
+        masterCheck(static_cast<int>(activeDry.getProperty("inputId",-1))==0
+            &&activeDry.getProperty("tap",{}).toString()=="dry"
+            &&static_cast<juce::File>(activeDry.getProperty("path",{}).toString())==dryFile,
+            "dry stem stable identity and derived path");
+        masterCheck(static_cast<int>(activeWet.getProperty("inputId",-1))==0
+            &&activeWet.getProperty("tap",{}).toString()=="wet"
+            &&static_cast<juce::File>(activeWet.getProperty("path",{}).toString())==wetFile,
+            "wet stem stable identity and derived path");
+        const int stemFrames=blocks*block;
+        std::vector<float> sourceLeft(static_cast<std::size_t>(stemFrames));
+        for(int n=0;n<stemFrames;n+=block){
+            for(int i=0;i<block;++i){
+                const auto index=static_cast<float>(n+i);
+                sourceLeft[static_cast<std::size_t>(n+i)]=0.4f+0.001f*index;
+                audio.setSample(0,i,sourceLeft[static_cast<std::size_t>(n+i)]);
+                audio.setSample(1,i,-0.2f-0.001f*index);
+            }
+            p->processBlock(audio,midi);midi.clear();
+        }
+        reply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"stem take stops");
+        p->processBlock(flush,midi);midi.clear();
+        const auto stemsSaved=waitState("saved","stem take finalizes");
+        masterCheck(stemTarget.existsAsFile()&&dryFile.existsAsFile()&&wetFile.existsAsFile(),
+            "master and both input stems publish together");
+        auto* savedStems=stemsSaved.getProperty("masterRecordStems",{}).getArray();
+        masterCheck(savedStems&&savedStems->size()==2
+            &&static_cast<juce::File>((*savedStems)[0].getProperty("path",{}).toString())==dryFile
+            &&static_cast<juce::File>((*savedStems)[1].getProperty("path",{}).toString())==wetFile,
+            "saved snapshot retains stem paths");
+        const auto decodeStem=[&](const juce::File& file,const char* why,int expectedFrames){
+            const auto bytes=readMasterFile(file);
+            WavData decoded;
+            masterCheck(decodeWavProjectFloat32(std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+                48000,static_cast<std::uint32_t>(expectedFrames),decoded)==WavDecodeStatus::ok,why);
+            masterCheck(decoded.channels==2&&decoded.left.size()==static_cast<std::size_t>(expectedFrames)
+                &&decoded.right.size()==static_cast<std::size_t>(expectedFrames),why);
+            return decoded;
+        };
+        const auto masterDecoded=decodeStem(stemTarget,"stem master WAV decodes",stemFrames);
+        const auto dryDecoded=decodeStem(dryFile,"dry stem WAV decodes",stemFrames);
+        const auto wetDecoded=decodeStem(wetFile,"wet stem WAV decodes",stemFrames);
+        for(int i=0;i<stemFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const auto dry=sourceLeft[index];
+            masterCheck(masterDecoded.left[index]==0.0f&&masterDecoded.right[index]==0.0f,
+                "muted input leaves master stem silent");
+            masterCheck(dryDecoded.left[index]==dry&&dryDecoded.right[index]==dry,
+                "dry stem is mono-left source before trim/fader/pan/mute/solo/monitor");
+            masterCheck(wetDecoded.left[index]==dry*0.5f&&wetDecoded.right[index]==dry*0.5f,
+                "wet stem is trim-applied source ignoring mute/solo/monitor");
+        }
+        // A conflicting derived stem requires explicit overwrite and is never
+        // replaced by a rejected admission.
+        const auto conflictTarget=root.getChildFile("master-stem-conflict.wav");
+        const auto conflictDry=root.getChildFile("master-stem-conflict.input0-dry.wav");
+        const auto conflictWet=root.getChildFile("master-stem-conflict.input0-wet.wav");
+        masterCheck(conflictDry.replaceWithText("old-dry"),"stem conflict fixture");
+        reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",conflictTarget.getFullPathName());
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(!static_cast<bool>(reply.getProperty("ok",{}))
+            &&reply.getProperty("error",{}).toString().containsIgnoreCase("input stem destination exists"),
+            "existing derived stem requires overwrite authorization");
+        masterCheck(!conflictTarget.existsAsFile()&&!conflictWet.existsAsFile()
+            &&conflictDry.loadFileAsString()=="old-dry","rejected stem conflict leaves files untouched");
+        reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",conflictTarget.getFullPathName());
+            object.setProperty("overwrite",true);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"stem overwrite take admitted");
+        waitState("recording","stem overwrite take records",true);
+        for(int i=0;i<block;++i){audio.setSample(0,i,0.2f);audio.setSample(1,i,0.2f);}
+        p->processBlock(audio,midi);midi.clear();
+        reply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"stem overwrite take stops");
+        p->processBlock(flush,midi);midi.clear();
+        waitState("saved","stem overwrite take finalizes");
+        masterCheck(conflictTarget.existsAsFile()&&conflictDry.existsAsFile()&&conflictWet.existsAsFile(),
+            "authorized overwrite publishes the complete replacement set");
+        const auto overwrittenDry=decodeStem(conflictDry,"overwritten dry stem decodes",block);
+        masterCheck(overwrittenDry.left.size()==static_cast<std::size_t>(block)
+            &&overwrittenDry.left[0]==0.2f,"authorized overwrite replaces derived dry stem");
+        // Native chooser confirmation covers the selected master path only; an
+        // existing derived stem is rejected rather than silently replaced.
+        {
+            auto chooser=std::make_shared<std::function<void(juce::File)>>();
+            p->setMasterRecordDestinationForTest([chooser](const juce::String&,std::function<void(juce::File)> complete){
+                *chooser=std::move(complete);
+            });
+            const auto guiTarget=root.getChildFile("master-gui-stem.wav");
+            const auto guiDry=root.getChildFile("master-gui-stem.input0-dry.wav");
+            const auto guiWet=root.getChildFile("master-gui-stem.input0-wet.wav");
+            masterCheck(guiDry.replaceWithText("keep-gui-dry"),"gui stem conflict fixture");
+            reply=call([&](juce::DynamicObject& object){
+                object.setProperty("operation","masterRecord");
+                object.setProperty("action","start");
+                object.setProperty("choose",true);
+                object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            });
+            masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"gui stem chooser opens");
+            masterCheck(chooser&&*chooser,"gui stem chooser callback captured");
+            (*chooser)(guiTarget);
+            const auto guiState=snapshot();
+            masterCheck(stateOf(guiState)=="failed"
+                &&guiState.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("input stem destination exists"),
+                "gui chooser rejects existing derived stem without overwrite authorization");
+            masterCheck(!guiTarget.existsAsFile()&&!guiWet.existsAsFile()
+                &&guiDry.loadFileAsString()=="keep-gui-dry",
+                "gui stem conflict leaves files untouched");
+            p->setMasterRecordDestinationForTest({});
+        }
+        // Stem write, finalize and mid-publish failures discard the whole take
+        // and leave no destinations or temporary files behind.
+        const auto failureDir=root.getChildFile("stem-failures");
+        masterCheck(failureDir.createDirectory().wasOk(),"stem failure directory");
+        const auto runFailedStemTake=[&](const char* name,int injection,const char* expected){
+            const auto target=failureDir.getChildFile(name);
+            const auto dry=failureDir.getChildFile(juce::String(name).dropLastCharacters(4)+".input0-dry.wav");
+            const auto wet=failureDir.getChildFile(juce::String(name).dropLastCharacters(4)+".input0-wet.wav");
+            auto startReply=call([&](juce::DynamicObject& object){
+                object.setProperty("operation","masterRecord");
+                object.setProperty("action","start");
+                object.setProperty("output",target.getFullPathName());
+                object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            });
+            masterCheck(static_cast<bool>(startReply.getProperty("ok",{})),expected);
+            waitState("recording",expected,true);
+            for(int i=0;i<block;++i){audio.setSample(0,i,0.3f);audio.setSample(1,i,-0.3f);}
+            p->processBlock(audio,midi);midi.clear();
+            auto stopReply=call([](juce::DynamicObject& object){
+                object.setProperty("operation","masterRecord");
+                object.setProperty("action","stop");
+            });
+            masterCheck(static_cast<bool>(stopReply.getProperty("ok",{})),expected);
+            p->processBlock(flush,midi);midi.clear();
+            p->injectMasterRecordFailureForTest(injection);
+            const auto failedSnapshot=waitState("failed",expected,true);
+            masterCheck(failedSnapshot.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(expected),
+                expected);
+            masterCheck(!target.existsAsFile()&&!dry.existsAsFile()&&!wet.existsAsFile(),
+                "failed stem take publishes no partial destination");
+            masterCheck(failureDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+                "failed stem take removes all temporaries");
+        };
+        runFailedStemTake("stem-write-fail.wav",4,"could not write");
+        runFailedStemTake("stem-finalize-fail.wav",5,"could not finalize");
+        runFailedStemTake("stem-publish-fail.wav",6,"could not publish");
+        // A mid-publish failure during an authorized overwrite restores the
+        // complete previous master+stems set and removes all backups/temporaries.
+        const auto rollbackDir=root.getChildFile("stem-rollback");
+        masterCheck(rollbackDir.createDirectory().wasOk(),"stem rollback directory");
+        const auto rollbackTarget=rollbackDir.getChildFile("stem-rollback.wav");
+        const auto rollbackDry=rollbackDir.getChildFile("stem-rollback.input0-dry.wav");
+        const auto rollbackWet=rollbackDir.getChildFile("stem-rollback.input0-wet.wav");
+        masterCheck(rollbackTarget.replaceWithText("previous-master")
+            &&rollbackDry.replaceWithText("previous-dry")
+            &&rollbackWet.replaceWithText("previous-wet"),"stem rollback fixture");
+        reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",rollbackTarget.getFullPathName());
+            object.setProperty("overwrite",true);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"stem rollback take admitted");
+        waitState("recording","stem rollback take records",true);
+        for(int i=0;i<block;++i){audio.setSample(0,i,0.3f);audio.setSample(1,i,-0.3f);}
+        p->processBlock(audio,midi);midi.clear();
+        reply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"stem rollback take stops");
+        p->processBlock(flush,midi);midi.clear();
+        p->injectMasterRecordFailureForTest(6);
+        const auto rollbackSnapshot=waitState("failed","stem rollback mid-publish failure",true);
+        masterCheck(rollbackSnapshot.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+            "could not publish the input stem WAV file"),
+            "stem rollback reports the mid-publish stem failure");
+        masterCheck(rollbackTarget.existsAsFile()&&rollbackDry.existsAsFile()&&rollbackWet.existsAsFile()
+            &&rollbackTarget.loadFileAsString()=="previous-master"
+            &&rollbackDry.loadFileAsString()=="previous-dry"
+            &&rollbackWet.loadFileAsString()=="previous-wet",
+            "stem rollback restores the previous master and stems");
+        masterCheck(rollbackDir.getNumberOfChildFiles(juce::File::findFiles)==3,
+            "stem rollback removes temporary and backup files");
+        const auto resetMixer=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");
+            object.setProperty("action","set");
+            object.setProperty("inputId",0);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("sourceMode","stereo");
+            object.setProperty("trim",1.0);
+            object.setProperty("fader",1.0);
+            object.setProperty("pan",5.0);
+            object.setProperty("mute",false);
+            object.setProperty("solo",false);
+        });
+        masterCheck(static_cast<bool>(resetMixer.getProperty("ok",{})),"stem mixer reset");
+        const auto resetMonitor=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");
+            object.setProperty("action","monitor");
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("monitorLevel",1.0);
+        });
+        masterCheck(static_cast<bool>(resetMonitor.getProperty("ok",{})),"stem monitor reset");
+        setParameter("inputMonitor",1.0);
+        for(int n=0;n<2048;n+=block)pump();
+    }
     // The same tap captures a playing loop, not just live input. Compare the
     // decoded take with the actual stereo output rendered in the same frames.
     setParameter("autoPlayAfterRecord",1.0);
@@ -1280,6 +1544,7 @@ int masterRecordProcessorTests(int block){
     p->setMasterRecordDestinationForTest({});
     cleanup();
     std::cout<<"PASS: RECORD MASTER production processor at "<<block<<" frames: exact start/stop performed input+loop mix,"
+        " sample-aligned InputId 0 DRY/WET EXP INPUT stems with overwrite/rollback cleanup,"
         " finalize-only publication, disk failure, explicit cancel, chooser cancel/stale fencing,"
         " device release during chooser/start/record/stop with temporary cleanup and recovery,"
         " and the rate-aware 384 kHz WAV take cap\n";

@@ -370,6 +370,10 @@ public:
     bool drainMasterRecord(float* left,float* right,unsigned capacity,unsigned& frames) noexcept {
         return masterRecorder.drain(left,right,capacity,frames);
     }
+    bool drainMasterRecordWithStems(float* left,float* right,float* dryLeft,float* dryRight,
+            float* wetLeft,float* wetRight,unsigned capacity,unsigned& frames) noexcept {
+        return masterRecorder.drainStems(left,right,dryLeft,dryRight,wetLeft,wetRight,capacity,frames);
+    }
     void discardMasterRecord() noexcept { masterRecorder.discard(); }
     std::uint64_t availableMasterRecord() const noexcept { return masterRecorder.available(); }
     double masterRecordRate() const noexcept { return masterRecorder.sampleRate(); }

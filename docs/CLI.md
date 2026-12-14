@@ -485,16 +485,28 @@ and count-in. The first delivery writes canonical format-3 32-bit IEEE float WAV
 without normalization or limiting, so headroom above 0 dBFS is preserved; it is
 deliberately labelled unmastered and is not the future maximized EXP MASTER.
 
-The audio callback writes only to prepared bounded storage; the message timer
-drains it to a temporary sibling and atomically publishes the destination after
-a successful header finalize. Disk/write/header failure, prepared-storage
-overflow or an explicit cancel deletes the temporary file and never leaves a
-partial destination. A take stops automatically at 30 minutes. `--overwrite`
-authorizes replacing an existing file; the GUI chooser uses the native overwrite
-confirmation. Live input is part of the performed mix only while native monitor
-is enabled. There is no separate headphone-volume control in this build, so
-monitoring isolation beyond that monitor/MASTER routing is not claimed; physical
-device and listening checks remain separate.
+Each take also writes the approved InputId 0 dry/wet EXP INPUT stems beside the
+master destination as `<master-base>.input0-dry.wav` and
+`<master-base>.input0-wet.wav`, in the same rendered sample frames and with the
+exact take duration. DRY is after source/channel selection and before input
+trim, FX, fader, pan and mute; WET is after trim/empty FX and before fader, pan,
+mute, solo and monitor. Input mute, monitor-only solo, `inputMonitor` and monitor
+level never gate the stems. `master stop` and `master status` report `stems`
+entries with stable `inputId:0`, `tap` and `path`; snapshots expose the same
+`masterRecordStems`. `--overwrite` authorizes replacing the complete set; the
+native chooser confirmation covers the selected master destination and rejects
+an existing derived stem rather than silently replacing it. The audio callback
+writes only to prepared
+bounded storage; the message timer drains it to temporary siblings and publishes
+the complete master + stem set after successful header finalizes. Disk/write/
+header/finalize/publish failure, prepared-storage overflow or an explicit cancel
+deletes the temporaries and never leaves a partial set; a failed authorized
+overwrite restores the previous set. A take stops automatically at 30 minutes or
+the float32 WAV frame ceiling. Live input is part of the performed mix only while
+native monitor is enabled, but unmonitored non-muted input remains in the master
+take and both stems. Only InputId 0 exists and its input FX slot is empty, so
+`WET = trim * DRY`. EXP ALL, hosted FX, mastering, `.trk` replay and physical
+device/listening checks remain separate.
 
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts
 RIFF/WAVE signed PCM16, PCM24 or format-3 32-bit IEEE float, mono or stereo, at the

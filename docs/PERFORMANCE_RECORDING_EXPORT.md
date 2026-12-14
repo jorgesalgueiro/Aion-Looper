@@ -90,3 +90,36 @@ Proceed automatically: fix confirmed recorder safety defects (release-abort and 
 - New transient meters: input meter post-trim/FX/fader/pan before mute/solo and a separate pre-limiter REC meter from the exact `M` tap (excluding click), both with the existing fixed-window RMS/held-peak/clip latch. They are never saved.
 - Saved state: no APVTS parameters were added; existing `masterGain` and `inputMonitor` IDs/defaults are unchanged. A new versioned `MixerState` v1 child in `AionState` (also carried in project `state.bin`) stores `nextInputId=1`, `monitorLevel`, and one `InputStrip` (`inputId=0`, source mode, trim, fader, pan, mute, solo, loopCaptureTap) with an empty `FxSlots` container. Legacy states without `MixerState` load the previous single-input defaults; unsupported versions or invalid values reject the whole restore without mutating existing state. Project open adopts the validated mixer state in the same audio install boundary.
 - Protocol: new `mixer` operation with `action:"set"` (requires `inputId:0`, current `generation`, optional strip fields) or `action:"monitor"` (`generation`, `monitorLevel`). Snapshot adds `mixer`, `inputMeter` and `recordMeter` while retaining existing fields. The native GUI exposes the input strip controls, input meter and a separate pre-limiter REC meter; the deferred native CLI and physical device/listening validation remain separate.
+
+## EXP INPUT dry/wet stems — candidate 14 December 2026
+
+- Every explicit RECORD MASTER take now writes the performed master plus the
+  approved one-strip dry/wet stems for stable `InputId` 0 in the same audio
+  callback frames and the same prepared bounded ring. Stem destinations are
+  derived beside the master destination as `<master-base>.input0-dry.wav` and
+  `<master-base>.input0-wet.wav`; no second recorder, mixer or DSP graph exists.
+- `DRY` is the same approved tap used for armed-loop dry capture: after
+  source/channel selection, before trim, FX, fader, pan, trim/mute/solo and
+  monitor. `WET` is after trim and the empty input FX slot, before fader, pan,
+  mute, solo and monitor. Input mute, monitor-only solo, `inputMonitor` and
+  `monitorLevel` never gate either stem; all three files always have the exact
+  master take frame count and hard cut at the same stop/limit boundary.
+- Admission rejects an existing stem destination unless overwrite is explicitly
+  authorized (`--overwrite`/request flag); the GUI chooser's overwrite
+  confirmation covers only the selected master path and rejects a name whose
+  derived stem already exists instead of replacing it silently. All three
+  temporary files are
+  written off-audio, finalized, then published as one set; write/header/finalize/
+  publish failure, overflow, cancel, device release or processor close removes
+  temporaries and publishes no partial set (an authorized overwrite rolls back
+  to the previous set if publishing fails).
+- Snapshot adds `masterRecordStems` with `{inputId:0, tap:"dry"|"wet", path}`;
+  `masterRecord` start/status replies include the same `stems` array and the CLI
+  prints it on stop. The native RECORD MASTER control remains the shared
+  GUI/CLI entry and its status identifies the input 0 stems.
+- Honest limits: only InputId 0 exists and its input FX slot is still empty, so
+  `WET = trim * DRY` with zero reported latency (`Lmax=0`). EXP ALL, hosted/FX
+  chains, mastering/normalization, `.trk` replay, the common performance timeline
+  across separate exports and physical device/listening checks remain separate.
+  Hardware-free processor tests cover 64/128 exact stem/rollback behavior; no
+  listening, device or OS-dialog claim follows from them.

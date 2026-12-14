@@ -41,14 +41,14 @@
         masterRecordButton.id='native-record-master';
         masterRecordButton.className='std-btn';
         masterRecordButton.textContent='RECORD MASTER';
-        masterRecordButton.title='Record the performed input+loop mix, excluding metronome/count-in, to an unmastered float32 WAV';
+        masterRecordButton.title='Record the performed input+loop mix plus input 0 DRY/WET stems, excluding metronome/count-in, as unmastered float32 WAVs';
         masterRecordButton.disabled=true;
         const masterRecordStatusLine=document.createElement('p');
         masterRecordStatusLine.id='native-record-master-status';
         masterRecordStatusLine.setAttribute('role','status');
         masterRecordStatusLine.setAttribute('aria-live','polite');
         masterRecordStatusLine.style.cssText='font-size:11px;color:#4fd;margin-top:4px;';
-        masterRecordStatusLine.textContent='RECORD MASTER: idle (unmastered float32 WAV)';
+        masterRecordStatusLine.textContent='RECORD MASTER: idle (unmastered float32 master + input 0 DRY/WET stems)';
         const recordMeterLine=document.createElement('p');
         recordMeterLine.id='native-rec-meter';
         recordMeterLine.setAttribute('role','meter');
@@ -1047,10 +1047,10 @@
                 masterRecordButton.style.color=recording?'#f00':'#0f0';
                 masterRecordButton.setAttribute('aria-pressed',String(recording));
                 masterRecordButton.title=recording
-                    ?'Stop and finalize the current unmastered master take'
-                    :'Record the performed input+loop mix, excluding metronome/count-in, to an unmastered float32 WAV';
+                    ?'Stop and finalize the current unmastered master take and input 0 stems'
+                    :'Record the performed input+loop mix plus input 0 DRY/WET stems, excluding metronome/count-in, as unmastered float32 WAVs';
                 masterRecordStatusLine.textContent=snapshot.masterRecordStatus
-                    ||(state==='idle'?'RECORD MASTER: idle (unmastered float32 WAV)':state);
+                    ||(state==='idle'?'RECORD MASTER: idle (unmastered float32 master + input 0 DRY/WET stems)':state);
                 if(snapshot.masterRecordFrames)
                     masterRecordStatusLine.textContent+=' | '+(snapshot.masterRecordSeconds||0).toFixed(1)+' s';
             }
