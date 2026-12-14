@@ -104,7 +104,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  // Native INPUT strip controls, meters and the persistent unmonitored-input
  // capture warning; snapshots are only presented, no OS dialog/recording starts.
  {
-  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id);return {present:['native-input-source','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent};})()`);
+  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id);return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent};})()`);
   assert(strip.present&&strip.enabled,JSON.stringify(strip));
   assert(strip.meter.includes('INPUT METER')&&strip.recMeter.includes('REC METER'),JSON.stringify(strip));
   const originalInput=await evaluate(`AionNative.request({operation:'snapshot'})`);
@@ -144,8 +144,21 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert(warning.warning.includes('INPUT UNMONITORED BUT RECORDED')&&warning.warning.includes('active master take')&&!warning.warningHidden,JSON.stringify(warning));
   assert(warning.indicator.includes('CAPTURE')&&warning.indicator.includes('unmonitored input')&&!warning.indicatorHidden,JSON.stringify(warning));
   await evaluate(`__JUCE__.backend.emitByBackend=window.savedInputEmit;delete window.savedInputEmit;`);
+  const originalTap=inputState.mixer.inputs[0].loopCaptureTap;
+  assert(originalTap==='wet'||originalTap==='dry','input strip snapshot exposes loop capture tap');
+  await evaluate(`(()=>{const t=document.getElementById('native-input-loop-tap');t.focus();t.value='dry';t.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  let tapState;
+  for(let n=0;n<60;++n){tapState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(tapState.mixer?.inputs?.[0]?.loopCaptureTap==='dry')break;await delay(50);}
+  assert.equal(tapState.mixer.inputs[0].loopCaptureTap,'dry','INPUT loop capture selector reaches native mixer');
+  assert(await evaluate(`document.getElementById('native-input-loop-tap').value==='dry'&&document.activeElement===document.getElementById('native-input-loop-tap')`),'Focused DRY selection is retained in the GUI');
+  await evaluate(`(()=>{const t=document.getElementById('native-input-loop-tap');t.value='wet';t.dispatchEvent(new Event('change',{bubbles:true}));t.blur();})()`);
+  let wetTapState;
+  for(let n=0;n<60;++n){wetTapState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(wetTapState.mixer?.inputs?.[0]?.loopCaptureTap==='wet')break;await delay(50);}
+  assert.equal(wetTapState.mixer.inputs[0].loopCaptureTap,'wet','INPUT loop capture selector restores WET');
+  for(let n=0;n<60;++n){if(await evaluate(`document.getElementById('native-input-loop-tap').value==='wet'`))break;await delay(50);}
+  assert.equal(await evaluate(`document.getElementById('native-input-loop-tap').value`),'wet','restored WET tap is shown after polling');
   assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:${originalInput.inputMonitor?1:0}})`)).ok,'restore input monitor parameter');
-  console.log('PASS: actual native INPUT strip controls, input/REC meters and persistent unmonitored-input warning/capture indicator');
+  console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input/REC meters and persistent unmonitored-input warning/capture indicator');
  }
  // Exercise the original sync controls through APVTS and coherent audio snapshots.
  const timingBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);

@@ -16359,3 +16359,28 @@ Local evidence (all exit 0, build\agent-automation\logs\):
 - source-whitespace git diff --check clean.
 
 Pending deterministic validation: coordinator mapped incremental build and source-whitespace/frontend-logic/native-ui-syntax/project-persistence/master-record profiles at 64/128 plus Linux gates. Native WebView2 smoke is not mapped in config validationGate profiles; run manually with tools/TestAfxStandalone.ps1 -IncludeNativeUi, so report that mapping gap explicitly. No staging/push, device/listening/OS-dialog claims, or acceptance-matrix reruns. Next: coordinator acceptance and independent audit.
+CANDIDATE HANDOFF - 14 December 2026 UTC (independent audit 27985c87764a4b809006cff90a8c9c1b accepted)
+Author: independent LOW read-only audit. Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus accepted candidate working tree; protected owner/Harmony paths untouched and unstaged.
+
+Outcome:
+- Accepted D4 unmonitored-input warning/capture indicator in resources/native/looper.js, plus InputMixer::adopt pre-install queue drain and atomic Engine::requestProjectOpen MIDI/mixer pending flags; one-strip input router/meter slice, saved MixerState v1, processor project state and paired host restore reviewed. All 15 task files reviewed; validation passed/drift-free/current. Coordinator must stage the current working-tree source/core/InputMixer.h (currently AM with older staged copy) before committing; do not commit stale index copy.
+- Honest limits: tests/NativeUiSmoke.cjs is unmapped in validationGate profiles; manual WebView2/Standalone smoke log passed. No physical device/listening/OS-dialog/acceptance-matrix reruns claimed.
+
+ACTIVE ASSIGNMENT (HIGH, focused next product slice):
+Expose the already-persisted loopCaptureTap choice in the native INPUT strip GUI. Add a minimal DRY/WET selector (stable id e.g. native-input-loop-tap) in resources/native/looper.js, enabled with accepted audio readiness, wired through the existing mixer action "set" field loopCaptureTap with generation fencing, snapshot refresh, and focused-element ownership so polling does not fight active selection; no new APVTS parameters, no state-schema change, no DSP rewrite and no parallel mixer. Update tests/FrontendTests.cjs production update-block assertions (tap value refresh/focused ownership, request shape for dry/wet, warning/meter behavior unaffected) and tests/NativeUiSmoke.cjs real-bridge smoke (switch to DRY, verify native snapshot, armed-loop capture tap smoke if bounded/reliable, restore WET). Run frontend-logic, native-js-syntax, NativeUiSmoke syntax and manual tools/TestAfxStandalone.ps1 -IncludeNativeUi smoke; report the unmapped NativeUiSmoke validationGate gap explicitly. Preserve protected files, all existing controls/meter/warning contracts, and saved compatibility.CANDIDATE HANDOFF - 14 December 2026 UTC (implementation worker HIGH)
+Source checkpoint: git HEAD 8ad5cfeb4f80509e88ad43f55be5e4ff42693c97 plus uncommitted candidate working tree; protected owner/Harmony paths untouched and unstaged.
+
+Outcome:
+- Exposed already-persisted loopCaptureTap in the native INPUT strip: stable id native-input-loop-tap, LOOP CAPTURE selector with WET/DRY values, enabled with accepted audio readiness. Change handler sends existing mixer action "set" field loopCaptureTap via sendMixer with snapshot generation and post-reply refresh. Snapshot polling updates selector from snapshot.mixer.inputs[0].loopCaptureTap unless it is document.activeElement, preserving active selection. No new APVTS parameter, saved-state schema change, DSP rewrite or parallel mixer; meter/warning behavior unchanged.
+- Changed files: resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs.
+- Coverage: FrontendTests production assertions now verify markup/enable/wiring, exact generation-bound dry/wet "set" request shapes, unfocused snapshot refresh, focused ownership, blur refresh, and unchanged meter/unmonitored warning. NativeUiSmoke real WebView2/Standalone smoke verifies selector presence/enabled, DRY switch reaching native snapshot with focus retained, WET restore and polling refresh. Existing MasterRecordTests already cover armed-loop WET=trim*DRY Engine capture tap; unchanged and not rerun here. Actual armed-loop audio capture was not added to NativeUiSmoke because it is a non-capturing UI smoke requiring physical input; no device/listening claims.
+
+Local evidence (all exit 0):
+- frontend-logic: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\frontend-logic-20261214T145934011245Z-41c8c03b.log
+- native-js-syntax: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\native-js-syntax-20261214T145939719964Z-450768e8.log
+- NativeUiSmoke syntax: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\native-ui-smoke-syntax-20261214T145939970915Z-32efcb41.log
+- Standalone incremental rebuild: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\standalone-ui-build-20261214T145954630394Z-4e952f9c.log
+- Manual TestAfxStandalone.ps1 -IncludeNativeUi (NativeUiSmoke + AfxStandaloneSmoke): D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\native-ui-smoke-20261214T150358207612Z-6c9033b9.log
+
+Remaining for deterministic validation/audit:
+- Coordinator should run configured incremental build and mapped checks on the final tree (frontend-logic, native-js-syntax/native-ui-syntax; source-whitespace as configured) and independent audit. tests/NativeUiSmoke.cjs remains unmapped in validationGate profiles (explicit gap); it requires desktop WebView2 manual smoke. No physical device/listening/OS-dialog/acceptance-matrix checks run.

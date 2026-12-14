@@ -13,6 +13,7 @@
             <div class="mixer-label">NATIVE AUDIO INPUT · INPUT 0</div>
             <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
                 <label>SOURCE <select id="native-input-source" aria-label="Input source mode"><option value="stereo">STEREO</option><option value="mono-left">MONO L</option><option value="mono-right">MONO R</option></select></label>
+                <label>LOOP CAPTURE <select id="native-input-loop-tap" aria-label="Armed-loop input capture tap (WET includes input trim/FX; DRY is unprinted input)"><option value="wet">WET</option><option value="dry">DRY</option></select></label>
                 <label>TRIM <input id="native-input-trim" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input trim"><output id="native-input-trim-value">1.00</output></label>
                 <label>FADER <input id="native-input-fader" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input fader"><output id="native-input-fader-value">1.00</output></label>
                 <label>PAN <input id="native-input-pan" class="mixer-slider" type="range" min="0" max="10" step="0.5" value="5" aria-label="Input pan"><output id="native-input-pan-value">5.0</output></label>
@@ -113,7 +114,7 @@
         document.querySelectorAll('button,input,select,textarea').forEach(e => {e.disabled=true; e.title='Unavailable in this preview';});
         const status = input.querySelector('#native-status');
         const master = output.querySelector('#native-master'), monitor = input.querySelector('#native-monitor');
-        const inputSource=input.querySelector('#native-input-source'),inputTrim=input.querySelector('#native-input-trim');
+        const inputSource=input.querySelector('#native-input-source'),inputLoopTap=input.querySelector('#native-input-loop-tap'),inputTrim=input.querySelector('#native-input-trim');
         const inputTrimValue=input.querySelector('#native-input-trim-value'),inputFader=input.querySelector('#native-input-fader');
         const inputFaderValue=input.querySelector('#native-input-fader-value'),inputPan=input.querySelector('#native-input-pan');
         const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
@@ -124,7 +125,7 @@
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume].forEach(enable);
         const saveProjectButton=document.getElementById('btnSaveProj');
         const loadProjectButton=document.getElementById('btnLoadProj');
         const projectNameInput=document.getElementById('projectName');
@@ -724,6 +725,7 @@
             refresh();
         }
         inputSource.addEventListener('change',()=>sendMixer({sourceMode:inputSource.value}));
+        inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}));
         inputTrim.addEventListener('input',()=>{inputTrimValue.textContent=Number(inputTrim.value).toFixed(2);sendMixer({trim:Number(inputTrim.value)});});
         inputFader.addEventListener('input',()=>{inputFaderValue.textContent=Number(inputFader.value).toFixed(2);sendMixer({fader:Number(inputFader.value)});});
         inputPan.addEventListener('input',()=>{inputPanValue.textContent=Number(inputPan.value).toFixed(1);sendMixer({pan:Number(inputPan.value)});});
@@ -1002,6 +1004,7 @@
                 const strip=snapshot.mixer?.inputs?.[0];
                 if(strip){
                     if(document.activeElement!==inputSource)inputSource.value=strip.sourceMode;
+                    if(document.activeElement!==inputLoopTap)inputLoopTap.value=strip.loopCaptureTap;
                     if(document.activeElement!==inputTrim){inputTrim.value=strip.trim;inputTrimValue.textContent=Number(strip.trim).toFixed(2);}
                     if(document.activeElement!==inputFader){inputFader.value=strip.fader;inputFaderValue.textContent=Number(strip.fader).toFixed(2);}
                     if(document.activeElement!==inputPan){inputPan.value=strip.pan;inputPanValue.textContent=Number(strip.pan).toFixed(1);}

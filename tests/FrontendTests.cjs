@@ -1646,14 +1646,18 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
 // production snapshot/update logic, including focused-slider ownership.
 {
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
- for(const id of ['native-input-source','native-input-trim','native-input-fader','native-input-pan',
+ for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan',
   'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
   'native-input-capture-indicator','native-input-capture-warning'])
   assert(source.includes(`id="${id}"`),'input strip markup control '+id);
+ assert(source.includes('<option value="wet">WET</option><option value="dry">DRY</option></select></label>'),
+  'loop capture selector exposes WET/DRY');
  assert(source.includes("recordMeterLine.id='native-rec-meter'"),
   'record meter element has stable id');
- assert(source.includes('[master,monitor,inputSource,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume].forEach(enable)'),
+ assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume].forEach(enable)'),
   'input strip controls enable with accepted audio readiness');
+ assert(source.includes("inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}))"),
+  'loop capture selector sends loopCaptureTap through the mixer set action');
  (async()=>{
   const sendStart=source.indexOf('        async function sendMixer(');
   const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
@@ -1672,13 +1676,21 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),
    {operation:'mixer',action:'monitor',generation:7,monitorLevel:0.25},
    'monitor level uses the monitor action');
+  await sendMixer({loopCaptureTap:'dry'});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2])),
+   {operation:'mixer',action:'set',inputId:0,generation:7,loopCaptureTap:'dry'},
+   'dry loop capture tap sends generation-bound mixer set');
+  await sendMixer({loopCaptureTap:'wet'});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[3])),
+   {operation:'mixer',action:'set',inputId:0,generation:7,loopCaptureTap:'wet'},
+   'wet loop capture tap sends generation-bound mixer set');
   rpcHandler=async()=>({ok:false,error:'Input mixer command rejected'});
   await sendMixer({fader:1.5});
   assert.equal(errors.at(-1),'Input mixer command rejected','native mixer rejection surfaces');
   rpcHandler=async()=>{throw Error('transport');};
   await sendMixer({pan:3});
   assert.equal(errors.at(-1),'transport','mixer transport failure surfaces');
-  assert.equal(refreshes,4,'every attempted mixer send refreshes telemetry');
+  assert.equal(refreshes,6,'every attempted mixer send refreshes telemetry');
   snapshot=null;const beforeNull=calls.length;await sendMixer({mute:true});
   assert.equal(calls.length,beforeNull,'no snapshot sends no mixer request');
   const updateStart=source.indexOf('                const strip=snapshot.mixer?.inputs?.[0];');
@@ -1686,21 +1698,22 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert(updateStart>=0&&updateEnd>updateStart,'locate production mixer UI update');
   const updateBlock=source.slice(updateStart,updateEnd);
   const makeEl=()=>({value:'',textContent:'',style:{},attrs:{},setAttribute(name,value){this.attrs[name]=value;}});
-  const inputSource=makeEl(),inputTrim=makeEl(),inputTrimValue=makeEl(),inputFader=makeEl(),
+  const inputSource=makeEl(),inputLoopTap=makeEl(),inputTrim=makeEl(),inputTrimValue=makeEl(),inputFader=makeEl(),
    inputFaderValue=makeEl(),inputPan=makeEl(),inputPanValue=makeEl(),inputMute=makeEl(),
    inputSolo=makeEl(),monitorLevel=makeEl(),monitorLevelValue=makeEl(),inputMeterLine=makeEl(),
    recordMeterLine=makeEl(),inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
   const updateContext={document:{activeElement:null},snapshot:{},
-   inputSource,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
+   inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
    inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
    inputCaptureIndicator,inputCaptureWarning};
   vm.createContext(updateContext);
   updateContext.snapshot={mixer:{monitorLevel:0.5,inputs:[
-    {sourceMode:'mono-right',trim:0.75,fader:1.25,pan:3.0,mute:true,solo:false}]},
+    {sourceMode:'mono-right',trim:0.75,fader:1.25,pan:3.0,mute:true,solo:false,loopCaptureTap:'dry'}]},
    inputMonitor:false,masterRecordState:'idle',
    inputMeter:{peak:0.5,clipped:false},recordMeter:{peak:0,clipped:true}};
   vm.runInContext('{'+updateBlock,updateContext);
   assert.equal(inputSource.value,'mono-right');
+  assert.equal(inputLoopTap.value,'dry','unfocused selector refreshes to native loop capture tap');
   assert.equal(inputTrim.value,0.75);assert.equal(inputTrimValue.textContent,'0.75');
   assert.equal(inputFader.value,1.25);assert.equal(inputFaderValue.textContent,'1.25');
   assert.equal(inputPan.value,3);assert.equal(inputPanValue.textContent,'3.0');
@@ -1715,13 +1728,14 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputCaptureIndicator.hidden,true);
   updateContext.document.activeElement=inputTrim;
   updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:true}]},
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:true,loopCaptureTap:'wet'}]},
    inputMonitor:false,masterRecordState:'recording',
    inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
   vm.runInContext('{'+updateBlock,updateContext);
   assert.equal(inputTrim.value,0.75,'focused trim keeps its local slider value');
   assert.equal(inputTrimValue.textContent,'0.75','focused trim keeps its local readout');
   assert.equal(inputSource.value,'mono-left');
+  assert.equal(inputLoopTap.value,'wet');
   assert.equal(inputFader.value,0.5);assert.equal(inputPan.value,8);
   assert.equal(inputMute.attrs['aria-pressed'],'false');
   assert.equal(inputSolo.attrs['aria-pressed'],'true');assert.equal(inputSolo.style.background,'#ff0');
@@ -1733,17 +1747,30 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputCaptureWarning.hidden,false);
   assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.textContent.includes('unmonitored input'),'recording shows unmonitored capture indicator');
   assert.equal(inputCaptureIndicator.hidden,false);
+  updateContext.document.activeElement=inputLoopTap;
+  inputLoopTap.value='dry';
+  updateContext.snapshot={mixer:{monitorLevel:0.5,inputs:[
+    {sourceMode:'stereo',trim:1.0,fader:1.0,pan:5.0,mute:false,solo:false,loopCaptureTap:'wet'}]},
+   inputMonitor:false,masterRecordState:'idle',
+   inputMeter:{peak:0.5,clipped:false},recordMeter:{peak:0,clipped:false}};
+  vm.runInContext('{'+updateBlock,updateContext);
+  assert.equal(inputLoopTap.value,'dry','focused loop capture selector keeps its local selection');
+  assert.equal(inputMeterLine.textContent,'INPUT METER | -6.0 dBFS','tap selection leaves input meter unchanged');
+  assert.equal(recordMeterLine.textContent,'REC METER (pre-limiter) | -inf dBFS');
+  assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED')&&!inputCaptureWarning.hidden,'tap selection leaves unmonitored warning unchanged');
+  updateContext.document.activeElement=inputTrim;
   updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false}]},
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false,loopCaptureTap:'wet'}]},
    inputMonitor:false,masterRecordState:'idle',
    inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
   vm.runInContext('{'+updateBlock,updateContext);
+  assert.equal(inputLoopTap.value,'wet','blurred selector refreshes to the native tap');
   assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED')&&inputCaptureWarning.textContent.includes('contributes to M'),'idle unmonitored non-muted input keeps a persistent warning');
   assert.equal(inputCaptureWarning.hidden,false);
   assert.equal(inputCaptureIndicator.textContent,'','idle unmonitored input has no capture indicator');
   assert.equal(inputCaptureIndicator.hidden,true);
   updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false}]},
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false,loopCaptureTap:'wet'}]},
    inputMonitor:true,masterRecordState:'recording',
    inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
   vm.runInContext('{'+updateBlock,updateContext);
@@ -1752,7 +1779,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.textContent.includes('performed mix'),'recording still shows capture indicator when monitored');
   assert.equal(inputCaptureIndicator.hidden,false);
   updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:true,solo:false}]},
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:true,solo:false,loopCaptureTap:'dry'}]},
    inputMonitor:false,masterRecordState:'starting',
    inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
   vm.runInContext('{'+updateBlock,updateContext);
