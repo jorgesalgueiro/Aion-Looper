@@ -16073,4 +16073,102 @@ Verification for this repair:
 - No build or test run is required for this docs-only change; report honestly that no product source, tests or build outputs changed.
 - Evidence: the corrected document only.
 
-Next after repair: owner review/decision of D1-D8. Then dispatch NEXT-1 (policy-free RECORD MASTER release-abort + rate-aware WAV cap) or NEXT-2 (one-strip router) only as the owner directs. Do not implement router/capture semantics before D1-D5.
+Next after repair: owner review/decision of D1-D8. Then dispatch NEXT-1 (policy-free RECORD MASTER release-abort + rate-aware WAV cap) or NEXT-2 (one-strip router) only as the owner directs. Do not implement router/capture semantics before D1-D5.From: Independent audit (accept) - 14 December 2026 UTC
+Source checkpoint: a9513478dc66892e4038ac50d1d2f5737784aa30 + accepted RECORD MASTER working tree
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Owner decision gate for the input mixer/router D1-D8 (read-only; no product code). Review docs/INPUT_MIXER_ROUTER_PROPOSAL.md and answer D1-D8, especially D1 armed-loop capture tap, D3 solo/stem mute, D4 monitoring-vs-capture, and D5 input inventory. Confirm or amend the section 3 owner-approved defaults. Do not implement router, capture, mixer, exporter or recorder semantics until D1-D5 are decided. After the decisions, dispatch NEXT-1 (policy-free RECORD MASTER release-abort + rate-aware WAV cap) or NEXT-2 (one-strip router) only as the owner directs. No build/test is required for this read-only gate; no implementation is authorized by this assignment.
+From: Implementation session (owner decision brief) - 14 December 2026 UTC
+Source checkpoint: db83d4db1286c0b8ccae05462d1273b8c5d19323 (+ accepted RECORD MASTER tree)
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Completed read-only owner decision gate for input mixer/router D1-D8. No product code, tests or build changed.
+
+Deliverable: docs/INPUT_MIXER_ROUTER_DECISIONS.md (new). It answers D1-D8 with concrete recommendations, a normative control-to-destination matrix, section 3 clarifications and a NEXT-1/NEXT-2 scope statement. The recommendations are not owner approval; behavior-changing items await sign-off.
+
+Key answers:
+- D1: armed-loop capture WET (post trim/FX, pre fader/pan/mute), mute/solo ignored; persist a per-strip tap enum, default wet. Input FX are printed; DRY is the only unprinted source and only during a master take.
+- D2: one global monitor level after M; retain inputMonitor as a monitor-only live-input enable; per-input sends later.
+- D3: input solo is monitor-only true solo (other inputs and loops muted in MON only); input mute affects M/MON; DRY/WET stems ignore mute/solo and always write the exact take duration; existing loop solo unchanged.
+- D4: capture is independent of monitoring; M includes unmonitored non-muted inputs. R1 is a defect, fixed in NEXT-2; the UI must warn.
+- D5: first slice is one stereo strip, InputId 0, with stereo/mono-left/mono-right on the current device's main pair; no multi-strip, arbitrary channel pairs or hosting yet.
+- D6: bounded latency compensation plus stored offsets; unknown latency is unaligned; all files cut at the exact take frame.
+- D7: no master FX now; a later take is after master FX, pre-limiter.
+- D8: input meter post-FX/fader/pan and pre-mute/solo; loop meters unchanged; output meter post-limiter plus a separate pre-limiter REC meter.
+
+Section 3 defaults are confirmed; amendments requiring sign-off: WET loop capture, monitor-only solo with pre-mute stems, capture independence, retained monitor enable, REC meter, future latency/tail rules.
+
+Status: NEXT-2 (one-strip router) remains blocked until the owner confirms D1-D5. NEXT-1 (R2 release-abort and rate-aware WAV cap) is policy-free and can be dispatched independently. Do not implement router, capture, mixer, exporter or recorder semantics from this brief.
+
+Evidence: docs/INPUT_MIXER_ROUTER_DECISIONS.md sections 1-6. Reviewed the proposal in full; source checks: Engine.cpp 40-89 and 350-404, Processor.cpp 775-796, 5208-5235 and 5435-5452, LoopBank.cpp 2598-2633, Wav.cpp 392-411. R1-R3 confirmed. No build/test run required; no listening or device claim.
+
+Next: owner sign-off on D1-D5, then dispatch NEXT-1 or NEXT-2 per owner direction.
+From: Implementation session (owner decision brief) - 14 December 2026 UTC
+Source checkpoint: db83d4db1286c0b8ccae05462d1273b8c5d19323 (+ accepted RECORD MASTER tree)
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Completed read-only owner decision gate for input mixer/router D1-D8. No product code, tests or build changed.
+
+Deliverable: docs/INPUT_MIXER_ROUTER_DECISIONS.md (new). It answers D1-D8 with concrete recommendations, a normative control-to-destination matrix, section 3 clarifications and a NEXT-1/NEXT-2 scope statement. The recommendations are not owner approval; behavior-changing items await sign-off.
+
+Key answers:
+- D1: armed-loop capture WET (post trim/FX, pre fader/pan/mute), mute/solo ignored; persist a per-strip tap enum, default wet. Input FX are printed; DRY is the only unprinted source and only during a master take.
+- D2: one global monitor level after M; retain inputMonitor as a monitor-only live-input enable; per-input sends later.
+- D3: input solo is monitor-only true solo (other inputs and loops muted in MON only); input mute affects M/MON; DRY/WET stems ignore mute/solo and always write the exact take duration; existing loop solo unchanged.
+- D4: capture is independent of monitoring; M includes unmonitored non-muted inputs. R1 is a defect, fixed in NEXT-2; the UI must warn.
+- D5: first slice is one stereo strip, InputId 0, with stereo/mono-left/mono-right on the current device's main pair; no multi-strip, arbitrary channel pairs or hosting yet.
+- D6: bounded latency compensation plus stored offsets; unknown latency is unaligned; all files cut at the exact take frame.
+- D7: no master FX now; a later take is after master FX, pre-limiter.
+- D8: input meter post-FX/fader/pan and pre-mute/solo; loop meters unchanged; output meter post-limiter plus a separate pre-limiter REC meter.
+
+Section 3 defaults are retained as the baseline; proposed amendments require owner sign-off: WET loop capture, monitor-only solo with pre-mute stems, capture independence, retained monitor enable, REC meter, future latency/tail rules.
+
+Status: NEXT-2 (one-strip router) remains blocked until the owner confirms D1-D5. NEXT-1 (R2 release-abort and rate-aware WAV cap) is policy-free and can be dispatched independently. Do not implement router, capture, mixer, exporter or recorder semantics from this brief.
+
+Evidence: docs/INPUT_MIXER_ROUTER_DECISIONS.md sections 1-6. Reviewed the proposal in full; source checks: Engine.cpp 40-89 and 350-404, Processor.cpp 775-796, 5208-5235 and 5435-5452, LoopBank.cpp 2598-2633, Wav.cpp 392-411. R1-R3 confirmed. No build/test run required; no listening or device claim.
+
+Next: owner sign-off on D1-D5, then dispatch NEXT-1 or NEXT-2 per owner direction.
+From: Implementation session (owner decision brief) - 14 December 2026 UTC
+Source checkpoint: db83d4db1286c0b8ccae05462d1273b8c5d19323 (+ accepted RECORD MASTER tree)
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Completed read-only owner decision gate for input mixer/router D1-D8. No product code, tests or build changed.
+
+Deliverable: docs/INPUT_MIXER_ROUTER_DECISIONS.md (new). It answers D1-D8 with concrete recommendations, a normative control-to-destination matrix, section 3 clarifications and a NEXT-1/NEXT-2 scope statement. The recommendations are not owner approval; behavior-changing items await sign-off.
+
+Key answers:
+- D1: armed-loop capture WET (post trim/FX, pre fader/pan/mute), mute/solo ignored; persist a per-strip tap enum, default wet. Input FX are printed; the dry stem is the only unprinted recording source and exists only during a master take.
+- D2: one global monitor level after M; retain inputMonitor as a monitor-only live-input enable; per-input sends later.
+- D3: input solo is monitor-only true solo (other inputs and loops muted in MON only); input mute affects M/MON; DRY/WET stems ignore mute/solo and always write the exact take duration; existing loop solo unchanged.
+- D4: capture is independent of monitoring; M includes unmonitored non-muted inputs. R1 is a defect, fixed in NEXT-2; the UI must warn.
+- D5: first slice is one stereo strip, InputId 0, with stereo/mono-left/mono-right on the current device's main pair; no multi-strip, arbitrary channel pairs or hosting yet.
+- D6: bounded latency compensation plus stored offsets; unknown latency is unaligned; all files cut at the exact take frame.
+- D7: no master FX now; a later take is after master FX, pre-limiter.
+- D8: input meter post-FX/fader/pan and pre-mute/solo; loop meters unchanged; output meter post-limiter plus a separate pre-limiter REC meter.
+
+Section 3 defaults are retained as the baseline; proposed amendments require owner sign-off: WET loop capture, monitor-only solo with pre-mute stems, capture independence, retained monitor enable, REC meter, future latency/tail rules.
+
+Status: NEXT-2 (one-strip router) remains blocked until the owner confirms D1-D5. NEXT-1 (R2 release-abort and rate-aware WAV cap) is policy-free and can be dispatched independently. Do not implement router, capture, mixer, exporter or recorder semantics from this brief.
+
+Evidence: docs/INPUT_MIXER_ROUTER_DECISIONS.md sections 1-6. Reviewed the proposal in full; source checks: Engine.cpp 40-89 and 350-404, Processor.cpp 775-796, 5208-5235 and 5435-5452, LoopBank.cpp 2598-2633, Wav.cpp 392-411. R1-R3 confirmed. No build/test run required; no listening or device claim.
+
+Next: owner sign-off on D1-D5, then dispatch NEXT-1 or NEXT-2 per owner direction.
+From: Independent audit (repair) - 14 December 2026 UTC
+Source checkpoint: db83d4db1286c0b8ccae05462d1273b8c5d19323 + accepted RECORD MASTER working tree
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Correct the input mixer/router owner decision brief (documentation only; no product code).
+
+Repair docs/INPUT_MIXER_ROUTER_DECISIONS.md:
+1. Blocker, lines 360-362: section 5 says NEXT-2 should treat D6-D8 as 'the agreed future rules', but D8 is SIGN-OFF (UI) at line 34, section 4 lines 350-351 requires owner sign-off for the REC meter, and D8 line 325 says sign-off is required. Change to: NEXT-2 treats D6-D7 as future rules; D8 remains subject to owner sign-off and is out of NEXT-2 until confirmed. Do not call D8 agreed.
+2. Risk, lines 260-263: 'If a chain reports no latency' conflates a reported 0 with an unknown/missing report. State that a reported 0-sample latency keeps alignment; only an unknown/unreported latency is marked unaligned. Keep the stored Lmax/offset rule.
+3. Risk, lines 198-204: D4 asserts R1 is a defect but does not cite docs/CLI.md:494 ('Live input is part of the performed mix only while native monitor is enabled') or docs/PERFORMANCE_RECORDING_EXPORT.md:62-64. Cite that current delivery behavior and present D4 as an owner policy change/confirmation, not an established defect. Keep the recommendation and SIGN-OFF.
+4. Note: R3 also fails at supported 352.8 kHz (352800*1800 = 635,040,000 > 536,870,905 frames, about 25:22); confirm NEXT-1's rate-aware cap covers 352.8 kHz, not only 384 kHz.
+Keep the rest of the brief, its D1-D8 answers, matrix and section 3 baseline unchanged. Do not edit the proposal, product source, tests, resources, build outputs, deepchat files or protected owner/private paths.
+
+Verification:
+- Re-read lines 30-34, 198-215, 260-264, 325-353 and 355-365; confirm no 'agreed' claim for D8 and no zero-vs-unknown latency ambiguity.
+- Re-hash docs/INPUT_MIXER_ROUTER_DECISIONS.md and confirm only this task file changed; no build/test is required for a docs-only repair.
+- Record that no product source, tests or build outputs changed.
+
+Next after repair: owner sign-off on D1-D5, then dispatch NEXT-1 (R2/R3) or NEXT-2 per owner direction; NEXT-2 remains blocked.
