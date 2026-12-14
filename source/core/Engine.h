@@ -3,6 +3,7 @@
 #include "core/Transport.h"
 #include "core/OutputLatency.h"
 #include "core/LoopBank.h"
+#include "core/InputMixer.h"
 #include "core/MasterRecorder.h"
 #include "core/ArpSettings.h"
 #include "core/Metronome.h"
@@ -227,7 +228,12 @@ struct LoopFxSettings {
  DelaySettings delay{};ReverbSettings reverb{};DuskSettings dusk{};ZigZSettings zigZ{};GrizSettings griz{};ArpRenderSettings arp{};
 };
 struct PreparedArpInspection {bool active=false;ArpModValues targets{};ArpState state{};std::uint64_t frame=0;};
-struct AudioInspection {LoopView track{};std::uint64_t frame=0;float masterPeak=0;unsigned countInFlash=0;float preClampPeak=0;};
+struct AudioInspection {
+    LoopView track{};std::uint64_t frame=0;float masterPeak=0;unsigned countInFlash=0;float preClampPeak=0;
+    InputStripView inputStrip{};
+    LoopMeter::Reading inputMeter{},recordMeter{};
+    InputTapSample inputTaps{};
+};
 struct EngineView {
     std::array<LoopView, LoopBank::trackCount> tracks{};
     std::uint64_t frame = 0;
@@ -255,6 +261,10 @@ struct EngineView {
     // it, so an owner guard can prove its own admitted command ran instead of
     // inferring success from a generic clear-epoch change.
     std::array<std::uint32_t,LoopBank::trackCount> clearRequestReceipts{};
+    // Transient audio-owned meters and applied input-strip settings. Never
+    // part of saved state or parameter automation.
+    InputStripView inputStrip{};
+    LoopMeter::Reading inputMeter{},recordMeter{};
 };
 // Identity validation only: not an analyser reset decision or audible-time gate.
 inline bool sameLoopMeterSource(const MeterWindowEvent& event,const EngineView& view) noexcept {
@@ -281,6 +291,7 @@ public:
     void prepare(double sampleRate, std::uint32_t poolFrames = LoopBank::defaultFrames,DeviceOutputLatency outputLatency = {});
     void configureSync(SyncSettings settings) noexcept {loops.configureSync(settings);}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
+    bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
     void setAutoPlay(bool enabled) noexcept { loops.setAutoPlay(enabled); }
     bool enqueueLoop(LoopCommand command) noexcept;
@@ -416,7 +427,8 @@ public:
                             const LoopBank::ProjectOpenEffects* effects=nullptr,
                             const MidiSettings* midi=nullptr,
                             LoopBank::ProjectOpenPolicy policy=LoopBank::ProjectOpenPolicy::emptySession,
-                            std::uint64_t editRevision=0,bool editFence=false) noexcept;
+                            std::uint64_t editRevision=0,bool editFence=false,
+                            const MixerSettings* mixer=nullptr) noexcept;
     bool popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept;
     void noteProjectOpenEdit() noexcept {loops.noteProjectOpenEdit();}
     std::uint64_t projectOpenEditRevision() const noexcept {return loops.projectOpenEditRevisionValue();}
@@ -512,6 +524,20 @@ public:
     bool enqueue(GainCommand command) noexcept;
     void process(float* const* channels, int channelCount, int frames,std::span<const MidiEvent> midiEvents={}, bool nonRealtime = false,ProcessorClockObservation processorEntry = {},DeviceCallbackObservation deviceEntry = {}) noexcept;
     bool configureMidi(const MidiSettings& settings) noexcept {return midi->configure(settings);}
+    // Paired host-restore publication: sole-producer preflight ensures both
+    // bounded queues have room before either value can become visible to audio.
+    bool canConfigureMidiAndMixer(const MidiSettings& settings,const MixerSettings& mixerSettings) const noexcept {
+        return MidiController::valid(settings)&&validMixerSettings(mixerSettings)
+            &&midi->canConfigure()&&inputMixer.canConfigure();
+    }
+    bool configureMidiAndMixer(const MidiSettings& settings,const MixerSettings& mixerSettings) noexcept {
+        if(!canConfigureMidiAndMixer(settings,mixerSettings))return false;
+        // Both pushes are guaranteed by the sole-producer capacity checks; the
+        // consumer can only increase available room.
+        const bool midiPushed=midi->configure(settings);
+        const bool mixerPushed=inputMixer.configure(mixerSettings);
+        return midiPushed&&mixerPushed;
+    }
     bool popMidiLearn(MidiLearnResult& result) noexcept {return midi->popLearn(result);}
     bool popArpMidi(ArpMidiReceipt& result) noexcept {return arpMidiResults->pop(result);}
     bool popDelayMidi(DelayMidiReceipt& result) noexcept {return delayMidiResults->pop(result);}
@@ -548,7 +574,9 @@ public:
     void setCompressorHandoffForTest(bool enabled) noexcept { loops.setCompressorHandoffForTest(enabled); }
     // Audio owner only, after process. Passive diagnostics; never call from UI.
     AudioInspection inspectAudioThread(std::uint32_t track=0) const noexcept {
-        return {track<LoopBank::trackCount?loops.view()[track]:LoopView{},frame,renderedMasterPeak,countIn.flash(frame),renderedPreClampPeak};
+        return {track<LoopBank::trackCount?loops.view()[track]:LoopView{},frame,renderedMasterPeak,
+                countIn.flash(frame),renderedPreClampPeak,inputMixer.view(),
+                inputMixer.inputMeterReading(),inputMixer.recordMeterReading(),inputMixer.lastTaps()};
     }
     // Raw post-fader/pan loop PCM; audio owner only, no UI/IPC publication yet.
     bool copyLoopMeterWindow(std::uint32_t track,std::span<float,MeterWindow::size> output) const noexcept {return loops.copyMeterWindow(track,output);}
@@ -568,6 +596,9 @@ private:
     MidiSettings projectOpenMidi{};
     std::atomic<bool> projectOpenMidiPending{false};
     static void commitProjectOpenMidi(void*,std::uint32_t&,std::uint32_t&) noexcept;
+    MixerSettings projectOpenMixer{};
+    std::atomic<bool> projectOpenMixerPending{false};
+    static void commitProjectOpenMixer(void*) noexcept;
     std::atomic<std::uint32_t> midiCancellation{0};
     std::uint32_t seenMidiCancellation=0;
     std::atomic<std::uint32_t> midiLearnCancellation{0};
@@ -741,6 +772,9 @@ private:
     std::array<std::uint32_t,LoopBank::trackCount> seenStutterRevisions{};
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     std::array<std::atomic<std::uint64_t>,LoopBank::trackCount> sourceRetirements{};
+    InputMixer inputMixer;
+    float monitorLoopGate=1.0f;
+    bool monitorLoopGateInitialized=false;
     std::unique_ptr<LiveInput> liveInput=std::make_unique<LiveInput>();
     static_assert(LoopBank::trackCount==MeterTransfer::trackCount);
     std::unique_ptr<MeterTransfer> meterTransfer=std::make_unique<MeterTransfer>();

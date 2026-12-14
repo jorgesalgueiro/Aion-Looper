@@ -35,6 +35,8 @@ public:
     static bool valid(const MidiSettings&) noexcept;
     static int targetFor(const MidiSettings&,const MidiEvent&) noexcept;
     bool configure(const MidiSettings& value) noexcept {return valid(value)&&configs.push(value);}
+    // Sole message producer capacity check; audio only frees room.
+    bool canConfigure() const noexcept {return configs.canPush();}
     // D2b31-2: the one project-audio boundary adopts a prevalidated intent.
     // Drains older queued configurations and retires every held/learn owner at
     // that same sample, then returns the exact revision the message owner uses.

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -757,6 +758,191 @@ bool parseMidiSettingsState(const juce::ValueTree& state,aion::MidiSettings& nex
     }
     return true;
 }
+bool mixerNumber(const juce::var& value,double& out){
+    if(value.isDouble()||value.isInt()||value.isInt64()){
+        out=static_cast<double>(value);
+        return std::isfinite(out);
+    }
+    return projectStrictNumber(value,out);
+}
+bool mixerUnsigned(const juce::var& value,std::uint64_t maximum,std::uint64_t& out){
+    if(value.isInt()||value.isInt64()){
+        const auto number=static_cast<juce::int64>(value);
+        if(number<0||static_cast<std::uint64_t>(number)>maximum)return false;
+        out=static_cast<std::uint64_t>(number);
+        return true;
+    }
+    if(!value.isString())return false;
+    const auto text=value.toString();
+    if(text.isEmpty())return false;
+    const auto raw=text.toStdString();
+    unsigned long long parsed=0;
+    const auto result=std::from_chars(raw.data(),raw.data()+raw.size(),parsed);
+    if(result.ec!=std::errc{}||result.ptr!=raw.data()+raw.size()||parsed>maximum)return false;
+    out=static_cast<std::uint64_t>(parsed);
+    return true;
+}
+bool mixerBoolean(const juce::var& value,bool& out){
+    if(value.isBool()){out=static_cast<bool>(value);return true;}
+    const auto text=value.toString();
+    if(text=="0"){out=false;return true;}
+    if(text=="1"){out=true;return true;}
+    return false;
+}
+juce::String mixerExact(float value){
+    char buffer[64];
+    const auto result=std::to_chars(buffer,buffer+sizeof(buffer),static_cast<double>(value),
+        std::chars_format::general,std::numeric_limits<double>::max_digits10);
+    return juce::String::fromUTF8(buffer,static_cast<int>(result.ptr-buffer));
+}
+const char* mixerSourceModeName(aion::InputSourceMode mode) noexcept {
+    switch(mode){
+    case aion::InputSourceMode::monoLeft:return "mono-left";
+    case aion::InputSourceMode::monoRight:return "mono-right";
+    case aion::InputSourceMode::stereo:return "stereo";
+    }
+    return "stereo";
+}
+const char* mixerLoopCaptureTapName(aion::LoopCaptureTap tap) noexcept {
+    return tap==aion::LoopCaptureTap::dry?"dry":"wet";
+}
+// Versioned MixerState v1: one persisted InputId 0 strip with an explicit empty
+// FX slot container. Legacy host/project states without this section load the
+// exact existing single-input defaults. Validation stages everything before any
+// live parameter/MIDI/mixer mutation.
+bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& next,juce::String& reason){
+    next={};
+    unsigned count=0;
+    for(const auto& child:state)if(child.hasType("MixerState"))++count;
+    if(count==0)return true;
+    if(count>1){reason="Project mixer state appears more than once";return false;}
+    const auto stored=state.getChildWithName("MixerState");
+    if(stored.getProperty("version").toString()!="1"){
+        reason="Project mixer state uses an unsupported version";return false;
+    }
+    if(stored.getNumProperties()!=3||!stored.hasProperty("version")
+        ||!stored.hasProperty("nextInputId")||!stored.hasProperty("monitorLevel")){
+        reason="Project mixer state has unsupported properties";return false;
+    }
+    std::uint64_t nextInputId=0;
+    double monitorLevel=0;
+    if(!mixerUnsigned(stored.getProperty("nextInputId"),0xffffffffull,nextInputId)||nextInputId<1){
+        reason="Project mixer state has an invalid next input ID";return false;
+    }
+    if(!mixerNumber(stored.getProperty("monitorLevel"),monitorLevel)){
+        reason="Project mixer state has an invalid monitor level";return false;
+    }
+    if(stored.getNumChildren()!=1){
+        reason="Project mixer state requires one input strip";return false;
+    }
+    const auto strip=stored.getChild(0);
+    if(!strip.hasType("InputStrip")||strip.getNumProperties()!=8
+        ||!strip.hasProperty("inputId")||!strip.hasProperty("sourceMode")
+        ||!strip.hasProperty("trim")||!strip.hasProperty("fader")
+        ||!strip.hasProperty("pan")||!strip.hasProperty("mute")
+        ||!strip.hasProperty("solo")||!strip.hasProperty("loopCaptureTap")){
+        reason="Project mixer input strip has unsupported properties";return false;
+    }
+    if(strip.getNumChildren()!=1){
+        reason="Project mixer input strip requires one FX slot container";return false;
+    }
+    const auto fxSlots=strip.getChild(0);
+    if(!fxSlots.hasType("FxSlots")||fxSlots.getNumProperties()!=0||fxSlots.getNumChildren()!=0){
+        reason="Project mixer FX slot container is invalid";return false;
+    }
+    std::uint64_t inputId=0;
+    if(!mixerUnsigned(strip.getProperty("inputId"),0xffffffffull,inputId)||inputId!=0){
+        reason="Project mixer input ID is unsupported";return false;
+    }
+    aion::InputStripSettings input{};
+    input.inputId=0;
+    const auto sourceMode=strip.getProperty("sourceMode").toString();
+    if(sourceMode=="stereo")input.sourceMode=aion::InputSourceMode::stereo;
+    else if(sourceMode=="mono-left")input.sourceMode=aion::InputSourceMode::monoLeft;
+    else if(sourceMode=="mono-right")input.sourceMode=aion::InputSourceMode::monoRight;
+    else {reason="Project mixer source mode is invalid";return false;}
+    double trim=0,fader=0,pan=0;
+    if(!mixerNumber(strip.getProperty("trim"),trim)
+        ||!mixerNumber(strip.getProperty("fader"),fader)
+        ||!mixerNumber(strip.getProperty("pan"),pan)){
+        reason="Project mixer input gain is invalid";return false;
+    }
+    bool mute=false,solo=false;
+    if(!mixerBoolean(strip.getProperty("mute"),mute)
+        ||!mixerBoolean(strip.getProperty("solo"),solo)){
+        reason="Project mixer mute/solo flag is invalid";return false;
+    }
+    const auto tap=strip.getProperty("loopCaptureTap").toString();
+    if(tap=="dry")input.loopCaptureTap=aion::LoopCaptureTap::dry;
+    else if(tap=="wet")input.loopCaptureTap=aion::LoopCaptureTap::wet;
+    else {reason="Project mixer loop capture tap is invalid";return false;}
+    input.trim=static_cast<float>(trim);
+    input.fader=static_cast<float>(fader);
+    input.pan=static_cast<float>(pan);
+    input.mute=mute;
+    input.solo=solo;
+    next.nextInputId=static_cast<std::uint32_t>(nextInputId);
+    next.monitorLevel=static_cast<float>(monitorLevel);
+    next.input=input;
+    if(!aion::validMixerSettings(next)){
+        reason="Project mixer state has out-of-range values";return false;
+    }
+    return true;
+}
+juce::ValueTree makeMixerStateTree(const aion::MixerSettings& settings){
+    juce::ValueTree mixer("MixerState");
+    mixer.setProperty("version","1",nullptr);
+    mixer.setProperty("nextInputId",juce::String(static_cast<juce::int64>(settings.nextInputId)),nullptr);
+    mixer.setProperty("monitorLevel",mixerExact(settings.monitorLevel),nullptr);
+    juce::ValueTree strip("InputStrip");
+    const auto& s=settings.input;
+    strip.setProperty("inputId",juce::String(static_cast<juce::int64>(s.inputId)),nullptr);
+    strip.setProperty("sourceMode",mixerSourceModeName(s.sourceMode),nullptr);
+    strip.setProperty("trim",mixerExact(s.trim),nullptr);
+    strip.setProperty("fader",mixerExact(s.fader),nullptr);
+    strip.setProperty("pan",mixerExact(s.pan),nullptr);
+    strip.setProperty("mute",s.mute?"1":"0",nullptr);
+    strip.setProperty("solo",s.solo?"1":"0",nullptr);
+    strip.setProperty("loopCaptureTap",mixerLoopCaptureTapName(s.loopCaptureTap),nullptr);
+    juce::ValueTree fxSlots("FxSlots");
+    strip.appendChild(fxSlots,nullptr);
+    mixer.appendChild(strip,nullptr);
+    return mixer;
+}
+juce::var mixerStateValue(const aion::MixerSettings& settings,bool available){
+    auto* root=new juce::DynamicObject();
+    juce::var value(root);
+    root->setProperty("version",static_cast<int>(aion::MixerSettings::version));
+    root->setProperty("nextInputId",static_cast<int>(settings.nextInputId));
+    root->setProperty("monitorLevel",static_cast<double>(settings.monitorLevel));
+    juce::Array<juce::var> inputs;
+    auto* strip=new juce::DynamicObject();
+    const auto& s=settings.input;
+    strip->setProperty("inputId",static_cast<int>(s.inputId));
+    strip->setProperty("sourceMode",mixerSourceModeName(s.sourceMode));
+    strip->setProperty("trim",static_cast<double>(s.trim));
+    strip->setProperty("fader",static_cast<double>(s.fader));
+    strip->setProperty("pan",static_cast<double>(s.pan));
+    strip->setProperty("mute",s.mute);
+    strip->setProperty("solo",s.solo);
+    strip->setProperty("loopCaptureTap",mixerLoopCaptureTapName(s.loopCaptureTap));
+    strip->setProperty("fxSlot","empty");
+    strip->setProperty("available",available);
+    inputs.add(juce::var(strip));
+    root->setProperty("inputs",inputs);
+    return value;
+}
+juce::var meterReadingValue(const aion::LoopMeter::Reading& reading){
+    auto* object=new juce::DynamicObject();
+    juce::var value(object);
+    object->setProperty("rmsLeft",static_cast<double>(reading.rmsLeft));
+    object->setProperty("rmsRight",static_cast<double>(reading.rmsRight));
+    object->setProperty("peakLeft",static_cast<double>(reading.peakLeft));
+    object->setProperty("peakRight",static_cast<double>(reading.peakRight));
+    object->setProperty("peak",static_cast<double>(std::max(reading.peakLeft,reading.peakRight)));
+    object->setProperty("clipped",reading.clipped);
+    return value;
+}
 } // namespace
 bool AionProcessor::validProjectName(const juce::String& name,juce::String& error){
     if(name.getNumBytesAsUTF8()>4096){error="Project name exceeds 4096 UTF-8 bytes";return false;}
@@ -869,10 +1055,10 @@ AionProcessor::~AionProcessor(){
     loadPreparation.reset();loadWorkerState.store(0,std::memory_order_release);
     loadLifetime.reset();loadChooser.reset();
 }
-bool AionProcessor::updateMidi(aion::MidiSettings next){
+bool AionProcessor::updateMidi(aion::MidiSettings next,const aion::MixerSettings* mixer){
     std::lock_guard guard(midiSettingsMutex);
     next.revision=midiSettings.revision+1;if(!next.revision)++next.revision;
-    if(!engine.configureMidi(next))return false;
+    if(mixer? !engine.configureMidiAndMixer(next,*mixer) : !engine.configureMidi(next))return false;
     bool replacedShapeBinding=false;
     for(unsigned id=aion::MidiSettings::reverbBase;id<aion::MidiSettings::duskBase;++id)
         replacedShapeBinding|=midiSettings.bindings[id]&&midiSettings.bindings[id]!=next.bindings[id];
@@ -3555,6 +3741,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
     }
     aion::MidiSettings midi;
     if(!parseMidiSettingsState(state,midi,true,reason))return false;
+    aion::MixerSettings mixer;
+    if(!parseMixerSettingsState(state,mixer,reason))return false;
     // APVTS parameter values are real required state, not an XML tag check: every
     // PARAM node must name one existing parameter exactly once and carry a
     // finite denormalized value inside that parameter's immutable range. Check
@@ -3607,7 +3795,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         }else if(type=="MidiSettings"||type=="LoopEqualizers"||type=="LoopCompressors"
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
-            ||type=="LoopGriz"||type=="FullPresetIntent"){
+            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"){
             // Validated above by the shared section readers.
         }else{
             reason="Project state contains unsupported section '"+type+"'";return false;
@@ -3647,6 +3835,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->grizs=restoredGriz;
         staged->afx=restoredAfx;
         staged->midi=midi;
+        staged->mixer=mixer;
         staged->intent=restoredIntent;
         // Compile the Arp originals into the exact render bank the prepared
         // storage owner will build. This is detached arithmetic only.
@@ -4412,6 +4601,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
                 ++projectNameRevision;
             }
         }
+        mixerSettings=staged.mixer;
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
         chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
@@ -4699,7 +4889,7 @@ void AionProcessor::serviceProjectOpen(){
                 &projectOpenStaged->midi,
                 projectOpenReplace?aion::LoopBank::ProjectOpenPolicy::replaceStopped
                                   :aion::LoopBank::ProjectOpenPolicy::emptySession,
-                job->editRevision,true)){
+                job->editRevision,true,&projectOpenStaged->mixer)){
             abortProjectOpen("Project open failed: the install transaction was refused");
             return;
         }
@@ -5296,6 +5486,7 @@ void AionProcessor::prepareToPlay(double rate, int) {
       for(unsigned id=0;id<aion::LoopBank::trackCount;++id)
        if(reverbOwner.track(id)->pending)reverbSettings[id]=reverbOwner.track(id)->committed;
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
+     (void)engine.configureMixer(mixerSettings);
      // A reconfigure retires preparation/admission with the old generation. An
      // open chooser stays message-owned and its completion will fail the
      // generation check; the worker observes cancellation at its next check.
@@ -5539,6 +5730,8 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     // currently active, still-valid request may publish one.
     state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);
     saveFullPresetIntent(state); // Still-valid accepted intent only; never adoption.
+    state.removeChild(state.getChildWithName("MixerState"),nullptr);
+    state.appendChild(makeMixerStateTree(mixerSettings),nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
@@ -5561,13 +5754,25 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         // Shared staged parser: host load still tolerates a legacy tree with no
         // MIDI settings, while project inspect requires the complete v1 block.
         if(!parseMidiSettingsState(state,next,false,midiReason))return;
+        aion::MixerSettings restoredMixer;
+        juce::String mixerReason;
+        if(!parseMixerSettingsState(state,restoredMixer,mixerReason))return;
         {
-            std::lock_guard guard(midiSettingsMutex);next.learnToken=midiSettings.learnToken+1;
-            tapTempo.reset(); // A host state load replaces the tempo authority too.
+            std::lock_guard guard(midiSettingsMutex);
+            // Reject before any live mutation when either bounded queue is full
+            // or the staged pair is invalid. Both queues have one message-side
+            // producer, so preflight remains valid through the paired push.
+            if(!engine.canConfigureMidiAndMixer(next,restoredMixer))return;
+            next.learnToken=midiSettings.learnToken+1;
             const bool duskMidiWasEnabled=engine.duskMidiEnabled();engine.enableDuskMidi(false);
             const bool zigZMidiWasEnabled=engine.zigZMidiEnabled();engine.enableZigZMidi(false);
             const bool grizMidiWasEnabled=engine.grizMidiEnabled();engine.enableGrizMidi(false);
-            if(!updateMidi(next)){engine.enableDuskMidi(duskMidiWasEnabled);engine.enableZigZMidi(zigZMidiWasEnabled);engine.enableGrizMidi(grizMidiWasEnabled);return;}
+            if(!updateMidi(next,&restoredMixer)){
+                engine.enableDuskMidi(duskMidiWasEnabled);engine.enableZigZMidi(zigZMidiWasEnabled);engine.enableGrizMidi(grizMidiWasEnabled);
+                return;
+            }
+            tapTempo.reset(); // A host state load replaces the tempo authority too.
+            mixerSettings=restoredMixer;
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -5795,6 +6000,13 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("sampleRate", latest.sampleRate);
         result->setProperty("freeFrames", static_cast<int>(latest.freeFrames));
         result->setProperty("inputPeak", latest.inputPeak); result->setProperty("outputPeak", latest.outputPeak);result->setProperty("masterPeak",latest.masterPeak);result->setProperty("preClampPeak",latest.preClampPeak);
+        {
+            aion::MixerSettings mixerCopy;
+            {std::lock_guard guard(midiSettingsMutex);mixerCopy=mixerSettings;}
+            result->setProperty("mixer",mixerStateValue(mixerCopy,inputAvailable(*this)));
+            result->setProperty("inputMeter",meterReadingValue(latest.inputMeter));
+            result->setProperty("recordMeter",meterReadingValue(latest.recordMeter));
+        }
         result->setProperty("lastRequestId", static_cast<juce::int64>(latest.lastRequestId));
         result->setProperty("lastAppliedAction", static_cast<int>(latest.lastAppliedAction));
         result->setProperty("lastAppliedTrack", static_cast<int>(latest.lastAppliedTrack));
@@ -6319,6 +6531,86 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         auto* parameter=parameters.getParameter("metronomeEnabled");
         parameter->beginChangeGesture();parameter->setValueNotifyingHost(next?1.0f:0.0f);parameter->endChangeGesture();
         result->setProperty("ok",true);result->setProperty("enabled",next);
+    } else if (operation == "mixer") {
+        const auto generation=request.getProperty("generation",{});
+        if(!generation.isInt()||static_cast<int>(generation)<=0
+            ||static_cast<int>(generation)!=static_cast<int>(engine.generation()))
+            return fail("Audio generation changed");
+        const auto action=request.getProperty("action","").toString();
+        std::lock_guard guard(midiSettingsMutex);
+        auto next=mixerSettings;
+        if(action=="set"){
+            const auto inputId=request.getProperty("inputId",{});
+            if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
+            const auto* fields=request.getDynamicObject();
+            const auto numberField=[&](const char* name,double& out)->bool{
+                if(!fields->hasProperty(name))return true;
+                const auto value=request.getProperty(name,{});
+                if(!(value.isDouble()||value.isInt()||value.isInt64()))return false;
+                out=static_cast<double>(value);
+                return std::isfinite(out);
+            };
+            if(fields->hasProperty("sourceMode")){
+                const auto value=request.getProperty("sourceMode",{});
+                if(!value.isString())return fail("Expected input source mode");
+                const auto mode=value.toString();
+                if(mode=="stereo")next.input.sourceMode=aion::InputSourceMode::stereo;
+                else if(mode=="mono-left")next.input.sourceMode=aion::InputSourceMode::monoLeft;
+                else if(mode=="mono-right")next.input.sourceMode=aion::InputSourceMode::monoRight;
+                else return fail("Unsupported input source mode");
+            }
+            double trim=0;
+            if(!numberField("trim",trim))return fail("Invalid input trim");
+            if(fields->hasProperty("trim")){
+                if(trim<0.0||trim>2.0)return fail("Input trim outside range");
+                next.input.trim=static_cast<float>(trim);
+            }
+            double fader=0;
+            if(!numberField("fader",fader))return fail("Invalid input fader");
+            if(fields->hasProperty("fader")){
+                if(fader<0.0||fader>2.0)return fail("Input fader outside range");
+                next.input.fader=static_cast<float>(fader);
+            }
+            double pan=0;
+            if(!numberField("pan",pan))return fail("Invalid input pan");
+            if(fields->hasProperty("pan")){
+                if(pan<0.0||pan>10.0)return fail("Input pan outside range");
+                next.input.pan=static_cast<float>(pan);
+            }
+            const auto boolField=[&](const char* name,bool& out)->int{
+                if(!fields->hasProperty(name))return 0;
+                const auto value=request.getProperty(name,{});
+                if(!value.isBool())return -1;
+                out=static_cast<bool>(value);
+                return 1;
+            };
+            bool mute=false,solo=false;
+            const auto muteState=boolField("mute",mute);
+            if(muteState<0)return fail("Expected boolean input mute");
+            if(muteState>0)next.input.mute=mute;
+            const auto soloState=boolField("solo",solo);
+            if(soloState<0)return fail("Expected boolean input solo");
+            if(soloState>0)next.input.solo=solo;
+            if(fields->hasProperty("loopCaptureTap")){
+                const auto value=request.getProperty("loopCaptureTap",{});
+                if(!value.isString())return fail("Expected loop capture tap");
+                const auto tap=value.toString();
+                if(tap=="dry")next.input.loopCaptureTap=aion::LoopCaptureTap::dry;
+                else if(tap=="wet")next.input.loopCaptureTap=aion::LoopCaptureTap::wet;
+                else return fail("Unsupported loop capture tap");
+            }
+            if(!aion::validMixerSettings(next))return fail("Invalid mixer settings");
+        }else if(action=="monitor"){
+            const auto value=request.getProperty("monitorLevel",{});
+            if(!(value.isDouble()||value.isInt()||value.isInt64()))return fail("Expected monitor level");
+            const double level=static_cast<double>(value);
+            if(!std::isfinite(level)||level<0.0||level>2.0)return fail("Monitor level outside range");
+            next.monitorLevel=static_cast<float>(level);
+        }else return fail("Unknown mixer action");
+        if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
+        mixerSettings=next;
+        result->setProperty("ok",true);
+        result->setProperty("mixer",mixerStateValue(mixerSettings,inputAvailable(*this)));
     } else if (operation == "setParameter") {
         const auto id = request.getProperty("id", {}).toString();
         const bool boolean=id=="inputMonitor"||id=="autoPlayAfterRecord"||id=="countInVisual"||id=="countInAudio"||id=="metronomeEnabled";

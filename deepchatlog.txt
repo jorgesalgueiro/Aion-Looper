@@ -16219,3 +16219,143 @@ Focused evidence (reported, run locally):
 The production-processor tests cover release during chooser/start/record/stop, late chooser rejection, temporary-file cleanup, busy cleared, subsequent recording recovery, rate-aware caps at 44.1/48/96/192/352.8/384k and exact 384k WAV bits. No physical device release or OS-dialog check was run.
 
 Remaining deterministic validation: coordinator incremental build, mapped project-persistence 64/128 (Processor/Engine changed), new master-record 64/128, source-whitespace, and fresh independent concurrency/audio audit. No commit, push or package.
+From: DeepSeek audit - 14 December 2026 UTC
+Source checkpoint: cd6dcd70ed3d4e0716bb23e8f4101ec6ff1dd510 plus candidate working tree (uncommitted)
+ACTIVE ASSIGNMENT - NEXT-1 ACCEPTED; NEXT-2 one-strip input routing/meter integration (owner-approved).
+
+Context: NEXT-1 RECORD MASTER safety hardening (R2 release abort/token fencing and R3 rate-aware WAV take cap) is accepted with validation passed and no blockers. Owner sign-off (14 Dec) approved D1-D5 and D8, deferred D6 latency until hosting (first slice Lmax=0), and explicitly requires reusing/integrating with the EXISTING master mixer, controls, identities and audio ownership; no parallel master mixer or UI redesign. R1 (capture gated by monitoring) remains the next routing fix.
+
+Outcome required: implement the agreed smallest input mixer/router slice for ONE stereo InputId 0 strip with mono-left/right selection, reusing the existing master mixer fader/pan/mute/FX paths. Approved semantics: armed loops capture WET ignoring input mute/solo; input mute affects the performed master; input solo is monitor-only; dry/wet stems ignore both mute/solo; monitoring independence stays approved (unmonitored, non-muted inputs still captured); input meter is post-FX/fader/pan before mute/solo; add a separate pre-output-limiter REC meter; preserve existing loop/output meters. Keep IDs, saved state and protocol compatible; do not invent additional strips, hosting/FX UI, mastering/tracker policy, native CLI migration or sweeping rewrites. Document any saved-state/APVTS additions explicitly.
+
+Validation: add focused production-processor/Engine coverage for the new routing/meter taps (including mute/solo/monitor independence and capture-vs-performed-master separation, 64/128) and update coordinator mappings if a new test path is needed. Run mapped incremental build, affected processor/core tests at 64/128, source-whitespace, and keep no protected/owner files edited. Report exact logs and any unrun device/listening checks; stop at candidate for independent audit and coordinator validation. No commit, push or package.
+From: DeepSeek implementation - 14 December 2026 UTC
+Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree (uncommitted)
+ACTIVE ASSIGNMENT - NEXT-2 one-strip input routing/meter integration implemented; candidate awaiting independent audit and coordinator validation.
+
+Outcome: added stable InputId 0 strip (source stereo/mono-left/mono-right, trim, empty FX slot Lmax=0, fader, pan 0..10 with center unity, mute, monitor-only solo, persisted loopCaptureTap dry/wet default wet, global monitorLevel default 1) with versioned MixerState v1. DRY = post source/channel; WET = post trim/empty FX pre fader/pan/mute/solo; armed loops capture selected tap (default WET ignoring mute/solo/monitor); M = post input fader/pan/mute + loop bus * masterGain pre click/limiter; MON = inputMonitor-gated input + loop bus (muted by active input solo while monitored) * masterGain * monitorLevel + click, then limiter. Unmonitored non-muted input is captured in M; input mute affects M and MON; solo monitor-only. Input meter post-FX/fader/pan pre-mute/solo; separate pre-limiter REC meter from exact M tap excluding click; existing loop/output meters preserved. Native GUI exposes strip controls, input meter and REC meter. No APVTS changes; legacy states without MixerState load defaults; malformed/unsupported versions reject restore preserving state; project open adopts mixer state at its audio install boundary. Protocol `mixer` set/monitor carries generation (set also InputId 0); snapshot adds mixer/inputMeter/recordMeter.
+
+Changed files: source/core/InputMixer.h (new), Engine.cpp/.h, LoopBank.cpp/.h, Processor.cpp/.h, tests/MasterRecordTests.cpp, resources/native/looper.js, docs/PERFORMANCE_RECORDING_EXPORT.md, build/agent-automation/config.json (mapped InputMixer.h to master-record-safety). No protected/owner files edited.
+
+Coverage/evidence:
+- Build (current C++/tests): build/agent-automation/logs/mixer-dev-build9-20261214T115930654985Z-11b83119.log (exit 0)
+- Master-record + new Engine/processor 64: .../logs/mixer-dev-64h-20261214T120446182418Z-0805044f.log (exit 0)
+- 128: .../logs/mixer-dev-128-20261214T120450501313Z-91f58d7e.log (exit 0)
+- Project-save 64: .../logs/mixer-dev-project64-20261214T120502136355Z-67ff383b.log (exit 0)
+- Existing core_realtime_contract on backend source: .../logs/mixer-existing-core-20261214T111035249986Z-fe3b13ce.log (exit 0; test-only edits after)
+- FrontendTests: .../logs/mixer-dev-frontend-20261214T120623184950Z-e2a179b4.log (exit 0); looper.js syntax: .../logs/mixer-dev-jscheck-20261214T120522213920Z-41eedc90.log (exit 0)
+- Source whitespace: direct `git diff --check 3cd0523 -- source tests resources tools/aion.py` passed.
+Unrun/limits: Linux 64/128, WebView2/GUI behavior for new controls, physical device/listening/OS-dialog validation not run; deterministic mapped acceptance pending. No commit, push or package.
+ACTIVE ASSIGNMENT - 14 December 2026 UTC
+Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree.
+REPAIR: deterministic validation failed only at linux-isolated-project-contracts because the new task file source/core/InputMixer.h is untracked and build/agent-automation/linux_gate.py requires new task files to be staged first (log build/agent-automation/runs/ba2b0469242e44a4982b8c64e08c68cb/check-cf76ce44f1b84942816ef730dcdd0129.log: 'Linux gate requires new task files to be reviewed/staged first: source/core/InputMixer.h').
+Smallest fix: run `git add source/core/InputMixer.h` on the Windows checkout. Stage ONLY that task file. Do NOT stage, edit, revert or clean any protected owner path currently dirty in the working tree (.gitattributes, CMakeLists.txt, CREDITS.md, docs/LICENSING.md, docs/MIGRATION_CURRENT.md, tools/PackageStandalone.ps1, Harmony/VocalPitch/signalsmith-stretch/output/voice files) and do not commit, push or package. Verify `git ls-files --others --exclude-standard -- source tests resources` no longer lists source/core/InputMixer.h.
+Then re-run coordinator deterministic validation on the unchanged candidate plus staged new file so linux-isolated-project-contracts executes the isolated Linux build/tests and the master-record-64/128 steps run. If the Linux build/tests reveal a real compile or test failure in InputMixer.h/Engine/Processor, fix only that concrete defect with HIGH and rerun affected evidence.
+Evidence to retain: new validation receipt and linux gate log. Do not claim acceptance; report remaining GUI/device/listening gaps honestly. Do not repeat already-passing Windows suites unless inputs change.CANDIDATE HANDOFF - 14 December 2026 UTC
+Author: DeepSeek implementation session (HIGH). Active assignment: 14 December 2026 UTC.
+Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree.
+Outcome: staged only source/core/InputMixer.h (`git add -- source/core/InputMixer.h`, index status A). No source edits were needed after staging. Protected owner paths were left untouched; no commit, push or package performed.
+Task files: docs/PERFORMANCE_RECORDING_EXPORT.md, resources/native/looper.js, source/core/Engine.cpp, source/core/Engine.h, source/core/InputMixer.h (new, staged), source/core/LoopBank.cpp, source/core/LoopBank.h, source/plugin/Processor.cpp, source/plugin/Processor.h, tests/MasterRecordTests.cpp.
+Verification:
+- Staging reproducer: `git ls-files --others --exclude-standard -- source tests resources` no longer lists source/core/InputMixer.h (remaining untracked files match protectedPaths only).
+- Deterministic validation passed: build/agent-automation/runs/worker-validation-c4fad22be3b5473fb15dcb0743b00252/validation-b128c362063f4b41bcd41c04bc4c6320.json (key b55bdcaac3f2618798d5520657cb595bcf87ecf809508dc95d606aad1fcb8780; sourceDrift/inputDrift/runnerDrift false). Earlier steps reused cached passing evidence; linux-isolated-project-contracts and master-record-64/128 ran and passed.
+- Linux gate log: build/agent-automation/runs/worker-validation-c4fad22be3b5473fb15dcb0743b00252/check-eeeb893fb3b34e73a741989caa72e5d4.log (isolated Linux build, --project-open, --project-save 64/128, InputId 0 routing and RECORD MASTER passed; isolated workspace removed).
+- Master-record logs: same folder, check-8c8c816320894a7484067880643130fc.log (64) and check-23effd487c2d405890bf0bb2df61d2e8.log (128).
+Remaining: acceptance, code audit and publish belong to supervisor. GUI/device/listening behavior was not run or certified by these deterministic checks. needsCodeAudit is true.CANDIDATE REPAIR - 14 December 2026 UTC
+Author: independent auditor (repair required before acceptance). Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree; source/core/InputMixer.h is staged; protected owner/Harmony paths remain untouched.
+
+Defect 1 (blocker): source/core/Engine.cpp prepare resets projectOpenMidiPending but not projectOpenMixerPending. If an in-flight project open that carries mixer state is interrupted by an audio reconfigure which invokes LoopBank::prepare shutdown (LoopBank.cpp:70-99), LoopBank discards the request and resets projectOpenState without publishing a result, so Engine::popProjectOpen never clears projectOpenMixerPending. Engine::requestProjectOpen (Engine.cpp:529) then permanently refuses every later mixer-carrying open. Set projectOpenMixerPending=false in Engine::prepare beside projectOpenMidiPending and add a regression: start a project-open request with valid non-default MixerState, reconfigure sample rate/pool during the open, then verify a fresh open is admitted, adopts MixerState and leaves state/audio coherent.
+
+Defect 2 (risk): source/plugin/Processor.cpp:5766-5769 queues restoredMixer before checking updateMidi(next); on updateMidi failure the rollback previousMixer is queued after restoredMixer, so audio can transiently apply rejected mixer state and the rollback configureMixer return is ignored. Make rejected restore non-mutating (or otherwise prove atomic rollback) and add a focused rejection test.
+
+Coverage: add deterministic project save/open round-trip of non-default MixerState, and at least a focused UI/bridge check or smoke evidence for the new looper.js input-strip controls and meters. Reuse the existing deterministic validation runner for affected core/project/processor and master-record 64/128 checks; update the validation receipt before handoff. No owner decision is required; do not touch protected paths, commit or publish.
+
+ACTIVE ASSIGNMENT: Fix Engine::prepare projectOpenMixerPending reset plus rejected-state rollback ordering, add the focused reconfigure-during-open and project-open MixerState round-trip regressions (and input-control UI smoke evidence), and return a staged candidate with fresh deterministic validation receipt.CANDIDATE REPAIR - 14 December 2026 UTC
+Author: implementation worker (HIGH). Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree; protected owner/Harmony paths untouched.
+
+Outcome:
+- Defect 1 fixed: source/core/Engine.cpp prepare now clears projectOpenMixerPending beside projectOpenMidiPending, so an audio reconfigure that drains a mixer-carrying project open cannot permanently refuse later opens.
+- Defect 2 fixed: Processor setStateInformation preflights the paired MIDI/mixer queues through Engine::canConfigureMidiAndMixer (InputMixer/MidiController add sole-producer canConfigure); updateMidi optionally publishes both atomically via Engine::configureMidiAndMixer. Rejected restores perform no mixerMIDI/APVTS/Dusk/ZigZ/Griz mutation and never queue a partial mixer value or ignored rollback.
+- No looper.js changes this slice; existing input-strip controls/meters retained.
+
+Tests added/changed:
+- tests/ProjectOpenTests.cpp: reconfigureDrainsProjectOpenMixer covers sample-rate and pool reconfigure during a mixer-carrying open, fresh open admission and audio-owner adoption (runs 64/128).
+- tests/ProjectSaveTests.cpp: non-default MixerState is saved/open round-tripped, checking archived/restored values, audio-owner strip, and existing exact state-block equality.
+- tests/MasterRecordTests.cpp: focused rejected host restore with saturated MIDI queue and 62 queued mixer configs proves no rejected audio application and later edit recovery.
+- tests/FrontendTests.cjs: production sendMixer request shapes/errors plus production input/meter update logic with focused trim ownership and dBFS/clip display; markup IDs/enabled list checks.
+
+Local evidence (fresh focused logs in build\input-mixer-repair\):
+- js-syntax-20261214T125909616086Z-e660eac1.log PASS
+- frontend-tests-20261214T125939273171Z-1d9c07eb.log PASS
+- native-build-20261214T125947870115Z-1edb3df5.log PASS
+- native-build-2-20261214T131230505839Z-bb43ac95.log PASS
+- core-project-open-20261214T131117018516Z-07c8709d.log PASS
+- processor-project-64-20261214T131749026674Z-b425f392.log PASS
+- master-record-64-20261214T131749037906Z-ac76f9fa.log PASS
+- master-record-128-20261214T131750636738Z-6555d21f.log PASS
+Retained failed logs: processor-project-64-20261214T131117001059Z-b0ff8b77.log, master-record-64-20261214T131131571215Z-fb87080c.log, master-record-128-20261214T131132385732Z-c2a3f3b4.log (test used 0.9f tolerance 1e-9; fixed to exact binary 0.875 and retained).
+
+Not yet run: coordinator configured matrix (source-whitespace, frontend-logic, native-js-syntax, UI syntax, processor-project 64/128, Linux isolated project contracts), independent code audit (high-risk Engine/Processor/InputMixer/MidiController), interactive WebView2 smoke for input-strip controls/meters (only deterministic VM/static bridge coverage here). Listening/device claims not made.
+
+ACTIVE ASSIGNMENT: none; await supervisor deterministic validation, audit and next dispatch.
+CANDIDATE REPAIR - 14 December 2026 UTC
+Author: implementation worker (HIGH). Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree; protected owner/Harmony paths untouched.
+
+Outcome:
+- Defect 1 fixed: source/core/Engine.cpp prepare now clears projectOpenMixerPending beside projectOpenMidiPending, so an audio reconfigure that drains a mixer-carrying project open cannot permanently refuse later opens.
+- Defect 2 fixed: Processor setStateInformation preflights the paired MIDI/mixer queues through Engine::canConfigureMidiAndMixer (InputMixer/MidiController add sole-producer canConfigure); updateMidi optionally publishes both atomically via Engine::configureMidiAndMixer. Rejected restores perform no mixer, MIDI, APVTS, Dusk, ZigZ or Griz mutation and never queue a partial mixer value or ignored rollback.
+- No looper.js changes this slice; existing input-strip controls/meters retained.
+
+Tests added/changed:
+- tests/ProjectOpenTests.cpp: reconfigureDrainsProjectOpenMixer covers sample-rate and pool reconfigure during a mixer-carrying open, fresh open admission and audio-owner adoption (runs 64/128).
+- tests/ProjectSaveTests.cpp: non-default MixerState is saved/open round-tripped, checking archived/restored values, audio-owner strip, and existing exact state-block equality.
+- tests/MasterRecordTests.cpp: focused rejected host restore with saturated MIDI queue and 62 queued mixer configs proves no rejected audio application and later edit recovery.
+- tests/FrontendTests.cjs: production sendMixer request shapes/errors plus production input/meter update logic with focused trim ownership and dBFS/clip display; markup IDs/enabled list checks.
+
+Local evidence (fresh focused logs in build\input-mixer-repair\):
+- js-syntax-20261214T125909616086Z-e660eac1.log PASS
+- frontend-tests-20261214T125939273171Z-1d9c07eb.log PASS
+- native-build-20261214T125947870115Z-1edb3df5.log PASS
+- native-build-2-20261214T131230505839Z-bb43ac95.log PASS
+- core-project-open-20261214T131117018516Z-07c8709d.log PASS
+- processor-project-64-20261214T131749026674Z-b425f392.log PASS
+- master-record-64-20261214T131749037906Z-ac76f9fa.log PASS
+- master-record-128-20261214T131750636738Z-6555d21f.log PASS
+Retained failed logs: processor-project-64-20261214T131117001059Z-b0ff8b77.log, master-record-64-20261214T131131571215Z-fb87080c.log, master-record-128-20261214T131132385732Z-c2a3f3b4.log (test used 0.9f tolerance 1e-9; fixed to exact binary 0.875 and retained).
+
+Not yet run: coordinator configured matrix (source-whitespace, frontend-logic, native-js-syntax, UI syntax, processor-project 64/128, Linux isolated project contracts), independent code audit (high-risk Engine/Processor/InputMixer/MidiController), interactive WebView2 smoke for input-strip controls/meters (only deterministic VM/static bridge coverage here). Listening/device claims not made.
+
+ACTIVE ASSIGNMENT: none; await supervisor deterministic validation, audit and next dispatch.
+CANDIDATE REPAIR - 14 December 2026 UTC (after independent audit e7464d7c)
+Author: implementation worker (HIGH). Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree; protected owner/Harmony paths untouched and unstaged.
+
+Required repair (audit blocker):
+- D4 owner-approved requirement is unimplemented: docs/INPUT_MIXER_ROUTER_DECISIONS.md:210-217 requires that while RECORD MASTER records unmonitored input, the UI shows a capture indicator and an explicit "input unmonitored but recorded" warning (or equivalent persistent status). Owner approval is in docs/PERFORMANCE_RECORDING_EXPORT.md:80 and docs/INPUT_MIXER_ROUTER_DECISIONS.md:398-406. Current Engine/Processor correctly include unmonitored non-muted input in M (tests/MasterRecordTests.cpp "unmonitored input captured exactly in performed master"), but resources/native/looper.js:998-1035 only updates the REC meter/status and shows no warning/indicator.
+- Smallest reproducer: inputMonitor off (default), route non-muted input, start RECORD MASTER, observe take contains input while GUI has no "unmonitored but recorded" warning/capture indicator. Implement the persistent warning while master recording is active (and when inputMonitor is off with non-muted input contributing to M), using existing snapshot fields only; no new APVTS/DSP/state schema unless truly required. Add deterministic production-logic checks in tests/FrontendTests.cjs and an actual WebView2/native UI smoke covering the new input-strip controls, meters and warning (unrun in candidate).
+
+Secondary hardening (audit risks):
+- source/core/InputMixer.h adopt() should drain stale queued configs like MidiController::adoptProjectOpen (Engine::process runs loops.beginBlock/install before inputMixer.begin(), so a pre-install queued config can apply after adopt; currently only the Processor commitFence hides this).
+- source/core/Engine.cpp requestProjectOpen: validate/check both midi and mixer pending flags before mutating either, or clear projectOpenMidiPending on an early mixer validation/pending refusal; current code can leave the midi pending flag set until pop/prepare on that path.
+
+Validation to run: affected native core/project/processor/master-record tests at 64/128, frontend-logic, JS syntax, and real WebView2/native UI smoke for input strip + warning; preserve failure logs; do not touch/stage protected paths. Report exact commands/logs and pending checks honestly.
+
+ACTIVE ASSIGNMENT: implement the D4 unmonitored-input capture warning/capture indicator in resources/native/looper.js with focused frontend and WebView2/native UI evidence; harden InputMixer::adopt drain and Engine::requestProjectOpen pending-flag ordering; stop at a candidate for coordinator validation and independent audit.CANDIDATE HANDOFF - 14 December 2026 UTC (after independent audit e7464d7c)
+Author: implementation worker (HIGH). Source checkpoint: 3cd0523303c03e34943165141b2d28ef288478cf plus candidate working tree; protected owner/Harmony paths untouched and unstaged.
+
+Outcome:
+- Implemented D4 in resources/native/looper.js: persistent "WARNING: INPUT UNMONITORED BUT RECORDED" status whenever inputMonitor is off and Input 0 is non-muted (idle and active-take variants), plus master capture indicator while masterRecordState is starting/recording/stopping; indicator clears when idle, warning clears when monitored or muted. Uses existing snapshot fields only; no new APVTS/DSP/schema.
+- InputMixer::adopt now drains stale pre-install queued configs before snap (matching MidiController::adoptProjectOpen); later message-owner configs remain queued.
+- Engine::requestProjectOpen validates/checks both MIDI and mixer pending flags before mutating either, so an invalid/pending mixer refusal cannot strand projectOpenMidiPending.
+- Tests: FrontendTests.cjs production update-block cases (idle/recording/starting/muted/monitored); ProjectOpenTests.cpp adopt-drain/post-adopt config plus atomic pending-flag admission; NativeUiSmoke.cjs actual controls/meters/warning smoke using real native bridge plus recording-state snapshot fixture (no OS dialog).
+- Earlier failing log input-warning-core-project-20261214T140836050316Z-1992c1ee.log was a wrong test expectation (regular config ramps monitorLevel until process); fixed test, production behavior unchanged.
+
+Local evidence (all exit 0, build\agent-automation\logs\):
+- frontend-logic: input-warning-frontend-20261214T135710716505Z-df673fd7.log
+- syntax: input-warning-syntax-20261214T135716302159Z-f83ca515.log; input-warning-smoke-syntax-20261214T135716547204Z-405846f7.log
+- builds: input-warning-build-20261214T135710701023Z-90cc260f.log; input-warning-standalone-build-20261214T141520307609Z-46ad990c.log; input-warning-core-build-20261214T140850595128Z-562f13ff.log
+- core project-open: input-warning-core-project-20261214T141457731299Z-6caf470f.log
+- master-record 64/128: input-warning-master-64-20261214T140839172335Z-d5b77d84.log; input-warning-master-128-20261214T140840897896Z-082ea93c.log
+- processor project-save 64/128: input-warning-processor-project-64-20261214T142002672060Z-4927542f.log; input-warning-processor-project-128-20261214T142112829271Z-0fe96fa8.log
+- actual WebView2/native UI smoke: input-warning-webview2-smoke-20261214T141907752431Z-58c20cc8.log (NativeUiSmoke new PASS plus Afx smoke PASS)
+- source-whitespace git diff --check clean.
+
+Pending deterministic validation: coordinator mapped incremental build and source-whitespace/frontend-logic/native-ui-syntax/project-persistence/master-record profiles at 64/128 plus Linux gates. Native WebView2 smoke is not mapped in config validationGate profiles; run manually with tools/TestAfxStandalone.ps1 -IncludeNativeUi, so report that mapping gap explicitly. No staging/push, device/listening/OS-dialog claims, or acceptance-matrix reruns. Next: coordinator acceptance and independent audit.

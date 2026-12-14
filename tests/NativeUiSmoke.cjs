@@ -101,6 +101,52 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert(await evaluate(`document.getElementById('btnGlobalUndo').disabled&&document.getElementById('btnGlobalRedo').disabled&&[...document.querySelectorAll('#loopContainer button')].filter(b=>['UNDO','REDO'].includes(b.textContent.trim())).every(b=>b.disabled)`),'Empty history controls are disabled');
  const layout=await evaluate(`({extraPanel:!!document.getElementById('native-mode'),masterInOriginal:!!document.querySelector('#mod-master #native-master'),inputInOriginal:!!document.querySelector('#mod-input #native-monitor'),stopInOriginal:!!document.querySelector('#mod-menu #native-stop-all'),syncMode:document.querySelector('input[name=syncMode]:checked').value,syncEnabled:[...document.querySelectorAll('input[name=syncMode]')].every(e=>!e.disabled)})`);
  assert(!layout.extraPanel&&layout.masterInOriginal&&layout.inputInOriginal&&layout.stopInOriginal&&layout.syncEnabled&&layout.syncMode===['off','static','dynamic'][snapshot.syncMode],JSON.stringify(layout));
+ // Native INPUT strip controls, meters and the persistent unmonitored-input
+ // capture warning; snapshots are only presented, no OS dialog/recording starts.
+ {
+  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id);return {present:['native-input-source','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent};})()`);
+  assert(strip.present&&strip.enabled,JSON.stringify(strip));
+  assert(strip.meter.includes('INPUT METER')&&strip.recMeter.includes('REC METER'),JSON.stringify(strip));
+  const originalInput=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:0})`)).ok,'monitor off parameter for warning fixture');
+  let inputState;
+  for(let n=0;n<60;++n){inputState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(inputState.inputMonitor===false&&inputState.mixer?.inputs?.[0])break;await delay(50);}
+  assert(inputState.inputMonitor===false&&inputState.mixer?.inputs?.[0],'input strip snapshot available');
+  if(inputState.mixer.inputs[0].mute){
+   await evaluate(`document.getElementById('native-input-mute').click()`);
+   for(let n=0;n<60;++n){inputState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(!inputState.mixer.inputs[0].mute)break;await delay(50);}
+  }
+  assert(!inputState.mixer.inputs[0].mute,'input strip unmuted for warning fixture');
+  for(let n=0;n<80;++n){if(await evaluate(`document.getElementById('native-input-capture-warning').textContent.includes('INPUT UNMONITORED BUT RECORDED')`))break;await delay(50);}
+  let warning=await evaluate(`({warning:document.getElementById('native-input-capture-warning').textContent,warningHidden:document.getElementById('native-input-capture-warning').hidden,indicator:document.getElementById('native-input-capture-indicator').textContent,indicatorHidden:document.getElementById('native-input-capture-indicator').hidden})`);
+  assert(warning.warning.includes('INPUT UNMONITORED BUT RECORDED')&&!warning.warningHidden,JSON.stringify(warning));
+  assert(warning.indicator===''&&warning.indicatorHidden,JSON.stringify(warning));
+  const originalFader=inputState.mixer.inputs[0].fader;
+  await evaluate(`(()=>{const f=document.getElementById('native-input-fader');f.value='0.6';f.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  let faderState;
+  for(let n=0;n<60;++n){faderState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(Math.abs(faderState.mixer.inputs[0].fader-0.6)<0.001)break;await delay(50);}
+  assert(Math.abs(faderState.mixer.inputs[0].fader-0.6)<0.001,'INPUT fader control reaches native mixer');
+  assert((await evaluate(`AionNative.request(${JSON.stringify({operation:'mixer',action:'set',inputId:0,generation:faderState.generation,fader:originalFader})})`)).ok,'restore input fader');
+  await evaluate(`document.getElementById('native-input-mute').click()`);
+  for(let n=0;n<60;++n){inputState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(inputState.mixer.inputs[0].mute)break;await delay(50);}
+  assert(inputState.mixer.inputs[0].mute,'INPUT mute control reaches native mixer');
+  for(let n=0;n<80;++n){if(await evaluate(`document.getElementById('native-input-capture-warning').hidden`))break;await delay(50);}
+  warning=await evaluate(`({warning:document.getElementById('native-input-capture-warning').textContent,hidden:document.getElementById('native-input-capture-warning').hidden})`);
+  assert(warning.hidden&&warning.warning==='','muted unmonitored input hides warning');
+  await evaluate(`document.getElementById('native-input-mute').click()`);
+  for(let n=0;n<60;++n){inputState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(!inputState.mixer.inputs[0].mute)break;await delay(50);}
+  assert(!inputState.mixer.inputs[0].mute,'INPUT mute control unmutes through native mixer');
+  for(let n=0;n<80;++n){if(await evaluate(`!document.getElementById('native-input-capture-warning').hidden`))break;await delay(50);}
+  await evaluate(`window.savedInputEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result&&message.result.masterRecordState!==undefined)message.result.masterRecordState='recording';payload=JSON.stringify(message);}return window.savedInputEmit.call(this,event,payload);}`);
+  for(let n=0;n<80;++n){if(await evaluate(`!document.getElementById('native-input-capture-indicator').hidden`))break;await delay(50);}
+  await delay(200);
+  warning=await evaluate(`({warning:document.getElementById('native-input-capture-warning').textContent,warningHidden:document.getElementById('native-input-capture-warning').hidden,indicator:document.getElementById('native-input-capture-indicator').textContent,indicatorHidden:document.getElementById('native-input-capture-indicator').hidden})`);
+  assert(warning.warning.includes('INPUT UNMONITORED BUT RECORDED')&&warning.warning.includes('active master take')&&!warning.warningHidden,JSON.stringify(warning));
+  assert(warning.indicator.includes('CAPTURE')&&warning.indicator.includes('unmonitored input')&&!warning.indicatorHidden,JSON.stringify(warning));
+  await evaluate(`__JUCE__.backend.emitByBackend=window.savedInputEmit;delete window.savedInputEmit;`);
+  assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:${originalInput.inputMonitor?1:0}})`)).ok,'restore input monitor parameter');
+  console.log('PASS: actual native INPUT strip controls, input/REC meters and persistent unmonitored-input warning/capture indicator');
+ }
  // Exercise the original sync controls through APVTS and coherent audio snapshots.
  const timingBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
  assert(await evaluate(`!document.getElementById('countInAudio').disabled`),'Original SOUND checkbox enabled');

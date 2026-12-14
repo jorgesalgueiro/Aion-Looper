@@ -49,13 +49,14 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     loops.cancelProjectSnapshot();
     loops.cancelProjectOpen();
     projectOpenMidiPending=false;
+    projectOpenMixerPending=false;
     loops.setAudioGeneration(generation());
     for(auto& fence:reverbPresetFences)fence.store(0,std::memory_order_release);
     audioReset = preparedRate != 0 && preparedRate != rate;
     if (preparedRate != rate || loops.capacity() != std::clamp(poolFrames / LoopBank::blockFrames, 1u, LoopBank::maxBlocks) * LoopBank::blockFrames)
         loops.prepare(poolFrames, static_cast<std::uint32_t>(rate * 0.005), rate);
     else (void) loops.apply(LoopAction::stopAll, 0);
-    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);preparedRate = rate;
+    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);inputMixer.prepare(rate);monitorLoopGate=1.0f;monitorLoopGateInitialized=false;preparedRate = rate;
     // Prepared bounded recorder storage: several seconds of unread performed mix
     // plus a hard per-take limit. Allocated only here, never in the callback.
     {
@@ -223,6 +224,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     cancelStaleReverbEdits();
     cancelStaleReverbBank();
     loops.beginBlock();
+    inputMixer.begin();
     serviceAfxInstall();
     serviceArpPreparations();
     serviceDelayEdits();
@@ -371,33 +373,54 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         const float left = count > 0 && channels[0] && std::isfinite(channels[0][i]) ? channels[0][i] : 0.0f;
         const float right = count > 1 && channels[1] && std::isfinite(channels[1][i]) ? channels[1][i] : left;
         inputPeak = std::max(inputPeak, std::max(std::abs(left), std::abs(right)));
+        const auto taps = inputMixer.process(left,right);
         liveInput->push(left,right);
-        const auto loopOutput = loops.tick({left, right},nonRealtime);
+        // Armed-loop capture uses the strip's explicit DRY/WET tap (default
+        // WET): after source/trim/FX, before fader/pan/mute/solo/monitor.
+        const Stereo captureInput = inputMixer.captureWet() ? taps.wet : taps.dry;
+        const auto loopOutput = loops.tick(captureInput,nonRealtime);
         // Monitor-only, like the original direct-to-destination worklet: never
         // feed clicks to capture, and keep its volume independent of MASTER.
         const float click=metronome.tick(frame)+countIn.tick(frame);
         if (remaining > 0) { gain += increment; if (--remaining == 0) gain = target; }
+        // Input solo is monitor-only: it mutes the loop bus in MON while
+        // monitoring is enabled, and is a no-op when input monitoring is off.
+        const float loopGateTarget=inputMixer.solo()&&monitoring?0.0f:1.0f;
+        if(!monitorLoopGateInitialized){monitorLoopGate=loopGateTarget;monitorLoopGateInitialized=true;}
+        else{
+            const float gateStep=rampLength?1.0f/static_cast<float>(rampLength):1.0f;
+            if(monitorLoopGate<loopGateTarget)monitorLoopGate=std::min(loopGateTarget,monitorLoopGate+gateStep);
+            else if(monitorLoopGate>loopGateTarget)monitorLoopGate=std::max(loopGateTarget,monitorLoopGate-gateStep);
+        }
         float recordLeft=0.0f,recordRight=0.0f;
+        const float monitorLevel=inputMixer.monitorLevel();
         for (int c = 0; c < count; ++c) {
             if (channels[c] == nullptr) continue;
-            const float value = std::isfinite(channels[c][i]) ? channels[c][i] : 0.0f;
             const float loopValue = c == 0 ? loopOutput.left : (c == 1 ? loopOutput.right : 0.0f);
-            const double mainScaled=(static_cast<double>(monitoring ? value : 0.0f)+loopValue)*gain;
-            const double combined=mainScaled+(c<2?click:0.0f);
+            const float inputValue = c == 0 ? taps.performed.left : (c == 1 ? taps.performed.right : 0.0f);
+            // Performed master tap M: input mute applies, input solo and
+            // monitoring do not; existing loop fader/pan/mute/solo still apply.
+            const double recordScaled=(static_cast<double>(inputValue)+loopValue)*gain;
+            // Monitor branch MON: mute applies on the strip; inputMonitor gates
+            // only this listening branch; input solo mutes loops monitor-only.
+            const double monitorScaled=(static_cast<double>(monitoring ? inputValue : 0.0f)
+                +static_cast<double>(loopValue)*monitorLoopGate)*gain*monitorLevel;
+            const double combined=monitorScaled+(c<2?click:0.0f);
             preClampPeak=std::max(preClampPeak,static_cast<float>(std::abs(combined)));
             const float mainOutput=hardClampForTest
-                ? static_cast<float>(std::clamp(mainScaled,-1.0,1.0))
-                : softLimit(static_cast<float>(mainScaled));
+                ? static_cast<float>(std::clamp(monitorScaled,-1.0,1.0))
+                : softLimit(static_cast<float>(monitorScaled));
             masterPeak=std::max(masterPeak,std::abs(mainOutput));
             const float output=hardClampForTest
                 ? static_cast<float>(std::clamp(combined,-1.0,1.0))
                 : softLimit(static_cast<float>(combined));
             channels[c][i] = output;
             peak = std::max(peak, std::abs(channels[c][i]));
-            if(c==0)recordLeft=static_cast<float>(mainScaled);
-            else if(c==1)recordRight=static_cast<float>(mainScaled);
+            if(c==0)recordLeft=static_cast<float>(recordScaled);
+            else if(c==1)recordRight=static_cast<float>(recordScaled);
         }
         if(count<2)recordRight=recordLeft;
+        inputMixer.pushRecordMeter(recordLeft,recordRight);
         // Performed master mix after fader/pan/mute and master gain, before the
         // monitor-only click/count-in and before the output limiter. This keeps
         // the take unmastered and independent of the click.
@@ -434,7 +457,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         if(loops.copyWaveform(id,revision,event.peaks)&&waveforms->push(event)){sentWaveforms[id]=revision;++emitted;}
         else break; // Closed/slow editor: retry later, never wait.
     }
-    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack,lastAppliedFrame,clearRequestReceipts});
+    (void) views->push({tracks, frame, preparedRate, generation(), lastRequestId, loops.available(), inputPeak, peak, rejected, loops.exhausted(), audioReset, loops.nextUndo(), loops.nextRedo(), loops.syncView(), metronome.flash(frame), masterPeak, preClampPeak, countIn.flash(frame),midi->view(),transport,callbackClock,lastAppliedAction,lastAppliedTrack,lastAppliedFrame,clearRequestReceipts,inputMixer.view(),inputMixer.inputMeterReading(),inputMixer.recordMeterReading()});
     loops.setMeterCallbackClock({}); // A direct action outside this callback has no captured correlation.
     activeCallbackSerial=0;
 }
@@ -487,24 +510,35 @@ bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation
                                 const LoopBank::ProjectOpenEffects* effects,
                                 const MidiSettings* midi,
                                 LoopBank::ProjectOpenPolicy policy,
-                                std::uint64_t editRevision,bool editFence) noexcept {
+                                std::uint64_t editRevision,bool editFence,
+                                const MixerSettings* mixer) noexcept {
     if(!generation||!std::isfinite(sampleRate)||sampleRate<=0)return false;
     LoopBank::ProjectOpenEffects prepared{};
     if(effects)prepared=*effects;
+    // Validate/check both pending intents before mutating either flag, so an
+    // early mixer refusal cannot strand a MIDI pending intent.
+    if(midi&&(!MidiController::valid(*midi)||projectOpenMidiPending))return false;
+    if(mixer&&(!validMixerSettings(*mixer)||projectOpenMixerPending))return false;
     if(midi){
         // The saved intent is validated and fixed before audio admission. The
         // install callback cannot fail, so there is no capacity-limited push
         // after the PCM/FX commit.
-        if(!MidiController::valid(*midi)||projectOpenMidiPending)return false;
         projectOpenMidi=*midi;
         projectOpenMidiPending=true;
         prepared.commitMidi=&Engine::commitProjectOpenMidi;
         prepared.midiContext=this;
         prepared.midiRevision=0;prepared.midiLearnToken=0;
     }
+    if(mixer){
+        projectOpenMixer=*mixer;
+        projectOpenMixerPending=true;
+        prepared.commitMixer=&Engine::commitProjectOpenMixer;
+        prepared.mixerContext=this;
+    }
     const bool admitted=loops.requestProjectOpen(requestId,generation,sampleRate,cancellation,
-        pins,std::move(tracks),(effects||midi)?&prepared:nullptr,policy,editRevision,editFence);
+        pins,std::move(tracks),(effects||midi||mixer)?&prepared:nullptr,policy,editRevision,editFence);
     if(!admitted&&midi)projectOpenMidiPending=false;
+    if(!admitted&&mixer)projectOpenMixerPending=false;
     return admitted;
 }
 void Engine::commitProjectOpenMidi(void* context,std::uint32_t& revision,std::uint32_t& learnToken) noexcept {
@@ -513,11 +547,18 @@ void Engine::commitProjectOpenMidi(void* context,std::uint32_t& revision,std::ui
     revision=engine.midi->adoptProjectOpen(engine.projectOpenMidi,learnToken);
     engine.projectOpenMidiPending=false;
 }
+void Engine::commitProjectOpenMixer(void* context) noexcept {
+    auto& engine=*static_cast<Engine*>(context);
+    if(!engine.projectOpenMixerPending)return;
+    engine.inputMixer.adopt(engine.projectOpenMixer);
+    engine.projectOpenMixerPending=false;
+}
 bool Engine::popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept {
     if(!loops.popProjectOpen(result))return false;
     // A rejected/cancelled request never runs the install callback; do not keep
     // its intent for a later open.
     projectOpenMidiPending=false;
+    projectOpenMixerPending=false;
     return true;
 }
 bool Engine::popExport(WavExport& output) noexcept {

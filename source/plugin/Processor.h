@@ -554,6 +554,7 @@ private:
     void invalidateDeviceClock() noexcept;
     std::recursive_mutex midiSettingsMutex; // Non-audio configuration/state serialization only.
     aion::MidiSettings midiSettings;
+    aion::MixerSettings mixerSettings; // Message-owned accepted mixer state; audio applies via queue.
     std::atomic<bool> vst3ProgramOverflow{false}; // Bounded wrapper input failed; reject its whole next callback.
     std::atomic<bool> midiInputReady{false}; // Device queries stay off processBlock.
     std::array<aion::MidiEvent,256> midiEvents{};
@@ -563,7 +564,7 @@ private:
     double nextMidiDeviceCheck=0,midiLearnDeadline=0;
     juce::MidiDeviceListConnection midiDeviceChanges;
     bool midiDeviceWatchRequested=false; // Message-thread routing diagnostics, not hardware availability.
-    bool updateMidi(aion::MidiSettings);
+    bool updateMidi(aion::MidiSettings,const aion::MixerSettings* mixer=nullptr);
     void serviceMidi();
     void timerCallback() override;
     ExportDestination exportDestination; // Optional host-supplied file picker, never exposed through IPC.
@@ -1347,6 +1348,7 @@ public:
         GrizBank grizs{};
         AfxRestored afx{};
         aion::MidiSettings midi{};
+        aion::MixerSettings mixer{};
         RestoredFullPreset intent{};
         aion::LoopBank::EffectsBank effects{};
         aion::LoopBank::ArpBank arpRender{};

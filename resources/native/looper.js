@@ -10,8 +10,20 @@
         const rows = [], liveRows = [], liveMixerRows = [], input = document.getElementById('inputTracksContainer');
         // The only new area is native input configuration, inside the original INPUT MIXER.
         input.innerHTML = `<div class="mixer-row input-track-row" style="display:block">
-            <div class="mixer-label">NATIVE AUDIO INPUT</div>
-            <label><input id="native-monitor" type="checkbox"> MONITOR</label>
+            <div class="mixer-label">NATIVE AUDIO INPUT · INPUT 0</div>
+            <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
+                <label>SOURCE <select id="native-input-source" aria-label="Input source mode"><option value="stereo">STEREO</option><option value="mono-left">MONO L</option><option value="mono-right">MONO R</option></select></label>
+                <label>TRIM <input id="native-input-trim" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input trim"><output id="native-input-trim-value">1.00</output></label>
+                <label>FADER <input id="native-input-fader" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input fader"><output id="native-input-fader-value">1.00</output></label>
+                <label>PAN <input id="native-input-pan" class="mixer-slider" type="range" min="0" max="10" step="0.5" value="5" aria-label="Input pan"><output id="native-input-pan-value">5.0</output></label>
+                <button id="native-input-mute" type="button" class="small" aria-pressed="false">MUTE</button>
+                <button id="native-input-solo" type="button" class="small" aria-pressed="false">SOLO</button>
+                <label><input id="native-monitor" type="checkbox"> MONITOR</label>
+                <label>MON LEVEL <input id="native-monitor-level" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Monitor level"><output id="native-monitor-level-value">1.00</output></label>
+            </div>
+            <p id="native-input-meter" role="meter" aria-label="Input meter post-FX/fader/pan pre-mute/solo" style="font-size:11px;color:#0ff;">INPUT METER | -inf dBFS</p>
+            <p id="native-input-capture-indicator" role="status" aria-live="polite" style="font-size:11px;color:#ff0;" hidden></p>
+            <p id="native-input-capture-warning" role="alert" style="font-size:12px;color:#ff0;font-weight:bold;" hidden></p>
             <p>Standalone: choose device/ASIO driver and buffer in Options, then Unmute Input. Plugins use the host's audio routing.</p>
             <p id="native-status" role="status">Waiting for audio...</p>
             <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV. Same-rate float samples are kept exactly. Offline band-limited conversion is supported only between 44.1 and 48 kHz; other mismatched rates are rejected. Float input must be finite and within +/-16.0; larger or nonfinite values reject the whole file. Conversion filters samples without clipping or normalization. Click a recorded loop waveform to export PCM16 WAV; Shift+click exports 32-bit float WAV. SAVE PROJ writes a versioned .aionp archive; LOAD PROJ restores it into an empty idle session, or replaces an idle stopped session after an explicit confirmation, at the exact same engine sample rate. Changing sample rate clears session audio and names.</p></div>`;
@@ -36,8 +48,15 @@
         masterRecordStatusLine.setAttribute('aria-live','polite');
         masterRecordStatusLine.style.cssText='font-size:11px;color:#4fd;margin-top:4px;';
         masterRecordStatusLine.textContent='RECORD MASTER: idle (unmastered float32 WAV)';
+        const recordMeterLine=document.createElement('p');
+        recordMeterLine.id='native-rec-meter';
+        recordMeterLine.setAttribute('role','meter');
+        recordMeterLine.setAttribute('aria-label','Pre-limiter REC meter');
+        recordMeterLine.style.cssText='font-size:11px;color:#ff0;margin:2px 0;';
+        recordMeterLine.textContent='REC METER (pre-limiter) | -inf dBFS';
         output.insertAdjacentElement('afterend',masterRecordButton);
         masterRecordButton.insertAdjacentElement('afterend',masterRecordStatusLine);
+        masterRecordStatusLine.insertAdjacentElement('afterend',recordMeterLine);
         const masterHeader=document.querySelector('#mod-master .module-header span:first-child');
         const masterLabel=masterHeader?.textContent??'MASTER OUTPUT';
         // Capture original semantic selectors before stripping inline browser audio handlers.
@@ -94,11 +113,18 @@
         document.querySelectorAll('button,input,select,textarea').forEach(e => {e.disabled=true; e.title='Unavailable in this preview';});
         const status = input.querySelector('#native-status');
         const master = output.querySelector('#native-master'), monitor = input.querySelector('#native-monitor');
+        const inputSource=input.querySelector('#native-input-source'),inputTrim=input.querySelector('#native-input-trim');
+        const inputTrimValue=input.querySelector('#native-input-trim-value'),inputFader=input.querySelector('#native-input-fader');
+        const inputFaderValue=input.querySelector('#native-input-fader-value'),inputPan=input.querySelector('#native-input-pan');
+        const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
+        const inputSolo=input.querySelector('#native-input-solo'),monitorLevel=input.querySelector('#native-monitor-level');
+        const monitorLevelValue=input.querySelector('#native-monitor-level-value'),inputMeterLine=input.querySelector('#native-input-meter');
+        const inputCaptureIndicator=input.querySelector('#native-input-capture-indicator'),inputCaptureWarning=input.querySelector('#native-input-capture-warning');
         const autoPlay = document.getElementById('autoPlayAfterRecord');
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,autoPlay,metroButton,metroVolume].forEach(enable);
+        [master,monitor,inputSource,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume].forEach(enable);
         const saveProjectButton=document.getElementById('btnSaveProj');
         const loadProjectButton=document.getElementById('btnLoadProj');
         const projectNameInput=document.getElementById('projectName');
@@ -686,6 +712,24 @@
             if(!reply.ok)throw Error(reply.error||'EQ command rejected');
             await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,resolve,reject,deadline:Date.now()+4000};});
         }
+        async function sendMixer(fields, monitorOnly=false) {
+            if (!snapshot) return;
+            try {
+                const request=monitorOnly
+                    ?{operation:'mixer',action:'monitor',generation:snapshot.generation,...fields}
+                    :{operation:'mixer',action:'set',inputId:0,generation:snapshot.generation,...fields};
+                const reply=await rpc(request);
+                if(!reply.ok)throw Error(reply.error||'Input mixer command rejected');
+            } catch(e) {notify(e.message);}
+            refresh();
+        }
+        inputSource.addEventListener('change',()=>sendMixer({sourceMode:inputSource.value}));
+        inputTrim.addEventListener('input',()=>{inputTrimValue.textContent=Number(inputTrim.value).toFixed(2);sendMixer({trim:Number(inputTrim.value)});});
+        inputFader.addEventListener('input',()=>{inputFaderValue.textContent=Number(inputFader.value).toFixed(2);sendMixer({fader:Number(inputFader.value)});});
+        inputPan.addEventListener('input',()=>{inputPanValue.textContent=Number(inputPan.value).toFixed(1);sendMixer({pan:Number(inputPan.value)});});
+        inputMute.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({mute:!strip.mute});});
+        inputSolo.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({solo:!strip.solo});});
+        monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});
         async function setParameter(id, value) {
             const timing=['syncBpm','syncMode','syncBars','syncNum','syncDen','countInVisual','countInAudio','autoPlayAfterRecord'].includes(id);
             if(timing)++timingRequests;
@@ -954,6 +998,43 @@
             if(document.activeElement!==master)master.value=snapshot.masterGain;
             if(document.activeElement!==monitor)monitor.checked=snapshot.inputMonitor;
             output.querySelector('#native-master-value').textContent=snapshot.masterGain===0?'MUTED':snapshot.masterGain.toFixed(2);
+            {
+                const strip=snapshot.mixer?.inputs?.[0];
+                if(strip){
+                    if(document.activeElement!==inputSource)inputSource.value=strip.sourceMode;
+                    if(document.activeElement!==inputTrim){inputTrim.value=strip.trim;inputTrimValue.textContent=Number(strip.trim).toFixed(2);}
+                    if(document.activeElement!==inputFader){inputFader.value=strip.fader;inputFaderValue.textContent=Number(strip.fader).toFixed(2);}
+                    if(document.activeElement!==inputPan){inputPan.value=strip.pan;inputPanValue.textContent=Number(strip.pan).toFixed(1);}
+                    inputMute.setAttribute('aria-pressed',String(!!strip.mute));
+                    inputMute.style.background=strip.mute?'#f00':'#222';inputMute.style.color=strip.mute?'#000':'#fff';
+                    inputSolo.setAttribute('aria-pressed',String(!!strip.solo));
+                    inputSolo.style.background=strip.solo?'#ff0':'#222';inputSolo.style.color=strip.solo?'#000':'#fff';
+                }
+                if(snapshot.mixer&&document.activeElement!==monitorLevel){
+                    monitorLevel.value=snapshot.mixer.monitorLevel;
+                    monitorLevelValue.textContent=Number(snapshot.mixer.monitorLevel).toFixed(2);
+                }
+                const meterDb=value=>value>0?`${(20*Math.log10(value)).toFixed(1)} dBFS`:'-inf dBFS';
+                const peakOf=m=>Number(m?.peak??Math.max(Number(m?.peakLeft||0),Number(m?.peakRight||0)))||0;
+                const inputMeter=snapshot.inputMeter||{},recordMeter=snapshot.recordMeter||{};
+                inputMeterLine.textContent=`INPUT METER | ${meterDb(peakOf(inputMeter))}${inputMeter.clipped?' | CLIP':''}`;
+                recordMeterLine.textContent=`REC METER (pre-limiter) | ${meterDb(peakOf(recordMeter))}${recordMeter.clipped?' | CLIP':''}`;
+                const recordState=snapshot.masterRecordState||'idle';
+                const masterRecording=recordState==='recording'||recordState==='starting'||recordState==='stopping';
+                const inputUnmonitoredButRecorded=!snapshot.inputMonitor&&!strip?.mute;
+                inputCaptureIndicator.textContent=masterRecording
+                    ?(inputUnmonitoredButRecorded
+                        ?'CAPTURE [MASTER TAKE] | capturing unmonitored input'
+                        :'CAPTURE [MASTER TAKE] | capturing performed mix')
+                    :'';
+                inputCaptureIndicator.hidden=!masterRecording;
+                inputCaptureWarning.textContent=inputUnmonitoredButRecorded
+                    ?(masterRecording
+                        ?'WARNING: INPUT UNMONITORED BUT RECORDED: active master take includes this non-muted input while monitor is off'
+                        :'WARNING: INPUT UNMONITORED BUT RECORDED: non-muted input contributes to M while monitor is off')
+                    :'';
+                inputCaptureWarning.hidden=!inputUnmonitoredButRecorded;
+            }
             {
                 const state=snapshot.masterRecordState||'idle';
                 const recording=state==='recording'||state==='starting'||state==='stopping';

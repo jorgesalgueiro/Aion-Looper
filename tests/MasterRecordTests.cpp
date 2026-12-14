@@ -2,6 +2,9 @@
 // Explicit RECORD MASTER through the production processor. The CMake source
 // list is owner-protected, so this focused unit is embedded in an existing
 // production-processor test target (see DuskProcessorTests.cpp).
+#include <algorithm>
+#include <span>
+#include <utility>
 #ifndef AION_MASTER_RECORD_TESTS_EMBEDDED
 #include "core/Wav.h"
 #include "plugin/Processor.h"
@@ -25,8 +28,732 @@ std::vector<std::uint8_t> readMasterFile(const juce::File& file){
     masterCheck(stream.read(bytes.data(),static_cast<int>(bytes.size()))==static_cast<int>(bytes.size()),"master WAV reads fully");
     return bytes;
 }
+struct MixerEngineRun {
+    std::vector<float> monitorLeft,monitorRight,masterLeft,masterRight;
+};
+void feedEngineBlock(aion::Engine& engine,int block,float left,float right){
+    std::vector<float> l(static_cast<std::size_t>(block),left),r(static_cast<std::size_t>(block),right);
+    float* channels[2]{l.data(),r.data()};
+    engine.process(channels,2,block);
+}
+void feedEngineConstant(aion::Engine& engine,int block,int frames,float left,float right){
+    for(int n=0;n<frames;){
+        const int count=std::min(block,frames-n);
+        std::vector<float> l(static_cast<std::size_t>(count),left),r(static_cast<std::size_t>(count),right);
+        float* channels[2]{l.data(),r.data()};
+        engine.process(channels,2,count);
+        n+=count;
+    }
+}
+MixerEngineRun runEngine(aion::Engine& engine,int block,int frames,float left,float right,bool captureMaster){
+    MixerEngineRun out;
+    if(captureMaster)masterCheck(engine.startMasterRecord(1),"mixer engine master start");
+    std::vector<float> l(static_cast<std::size_t>(block)),r(static_cast<std::size_t>(block));
+    float* channels[2]{l.data(),r.data()};
+    out.monitorLeft.reserve(static_cast<std::size_t>(frames));
+    out.monitorRight.reserve(static_cast<std::size_t>(frames));
+    for(int n=0;n<frames;n+=block){
+        std::fill(l.begin(),l.end(),left);std::fill(r.begin(),r.end(),right);
+        engine.process(channels,2,block);
+        out.monitorLeft.insert(out.monitorLeft.end(),l.begin(),l.end());
+        out.monitorRight.insert(out.monitorRight.end(),r.begin(),r.end());
+    }
+    if(captureMaster){
+        masterCheck(engine.stopMasterRecord(1),"mixer engine master stop");
+        engine.process(nullptr,0,0);
+        std::vector<float> drainLeft(4096),drainRight(4096);
+        while(engine.availableMasterRecord()!=0){
+            unsigned got=0;
+            masterCheck(engine.drainMasterRecord(drainLeft.data(),drainRight.data(),4096,got),
+                "mixer engine master drain");
+            if(!got)break;
+            out.masterLeft.insert(out.masterLeft.end(),drainLeft.begin(),drainLeft.begin()+got);
+            out.masterRight.insert(out.masterRight.end(),drainRight.begin(),drainRight.begin()+got);
+        }
+        masterCheck(out.masterLeft.size()==static_cast<std::size_t>(frames)
+            &&out.masterRight.size()==static_cast<std::size_t>(frames),"mixer engine master exact frames");
+    }
+    return out;
+}
+void waitEngineLoopReady(aion::Engine& engine){
+    aion::EngineView view{};
+    for(unsigned n=0;n<20000;++n){
+        while(engine.popView(view)){}
+        const auto track=engine.inspectAudioThread(0).track;
+        if(track.waveformId&&track.state!=aion::LoopState::finalizing&&track.state!=aion::LoopState::recording)
+            return;
+        engine.process(nullptr,0,0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    masterCheck(false,"mixer engine loop finalization timeout");
+}
+std::pair<std::vector<float>,std::vector<float>> recordAndExportEngineLoop(aion::Engine& engine,int block,
+        int frames,float left,float right,std::uint32_t baseRequest){
+    engine.enqueueLoop({aion::LoopAction::record,0,baseRequest,engine.generation(),0,0});
+    feedEngineConstant(engine,block,frames,left,right);
+    engine.enqueueLoop({aion::LoopAction::finish,0,baseRequest+1,engine.generation(),0,0});
+    feedEngineConstant(engine,block,1,0,0);
+    waitEngineLoopReady(engine);
+    const auto track=engine.inspectAudioThread(0).track;
+    masterCheck(track.waveformId!=0,"mixer engine loop has waveform");
+    masterCheck(engine.enqueueExport({0,engine.generation(),track.waveformId,true}),
+        "mixer engine float export admitted");
+    engine.process(nullptr,0,0);
+    aion::WavExport exported;
+    for(unsigned n=0;n<20000;++n){
+        if(engine.popExport(exported))break;
+        engine.process(nullptr,0,0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    masterCheck(exported.floatLeft.size()==static_cast<std::size_t>(frames)
+        &&exported.floatRight.size()==static_cast<std::size_t>(frames),"mixer engine raw captured length");
+    return {exported.floatLeft,exported.floatRight};
+}
+struct MixerFixture {
+    int block;
+    std::unique_ptr<AionProcessor> p;
+    juce::AudioBuffer<float> audio,flush;
+    juce::MidiBuffer midi;
+    explicit MixerFixture(int b):block(b),audio(2,b),flush(2,0){
+        p=std::make_unique<AionProcessor>();
+        p->setPlayConfigDetails(2,2,48000,b);
+        p->prepareToPlay(48000,b);
+        pump(block,0,0);
+    }
+    void process(float left,float right){
+        for(int i=0;i<block;++i){audio.setSample(0,i,left);audio.setSample(1,i,right);}
+        p->processBlock(audio,midi);midi.clear();
+    }
+    void pump(int frames=2048,float left=0,float right=0){
+        for(int n=0;n<frames;n+=block)process(left,right);
+    }
+    juce::var snapshot(){return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});}
+    juce::var call(const std::function<void(juce::DynamicObject&)>& build){
+        auto* object=new juce::DynamicObject();
+        juce::var value(object);
+        build(*object);
+        return p->request({value});
+    }
+    void setParameter(const char* id,double value){
+        const auto reply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","setParameter");
+            object.setProperty("id",id);
+            object.setProperty("value",value);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"mixer fixture parameter");
+    }
+    juce::var mixerSet(const std::function<void(juce::DynamicObject&)>& build){
+        return call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");
+            object.setProperty("action","set");
+            object.setProperty("inputId",0);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            build(object);
+        });
+    }
+    juce::var mixerMonitor(double level){
+        return call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");
+            object.setProperty("action","monitor");
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("monitorLevel",level);
+        });
+    }
+};
+struct ProcessorMasterRun {
+    std::vector<float> monitorLeft,monitorRight,takeLeft,takeRight;
+};
+ProcessorMasterRun runProcessorMaster(MixerFixture& f,int frames,float left,float right,const juce::File& path){
+    auto stateOf=[&](const juce::var& value){return value.getProperty("masterRecordState",{}).toString();};
+    auto waitState=[&](const char* wanted,const char* why){
+        juce::var observed;
+        for(unsigned n=0;n<20000;++n){
+            f.p->processBlock(f.flush,f.midi);f.midi.clear();
+            observed=f.snapshot();
+            if(stateOf(observed)==wanted)return observed;
+            if(stateOf(observed)=="failed"&&juce::String(wanted)!="failed")masterCheck(false,(juce::String(why)+": ").toRawUTF8());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,why);
+        return observed;
+    };
+    auto reply=f.call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",path.getFullPathName());
+        object.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),reply.getProperty("error",{}).toString().toRawUTF8());
+    waitState("recording","mixer take recording");
+    ProcessorMasterRun out;
+    out.monitorLeft.reserve(static_cast<std::size_t>(frames));
+    out.monitorRight.reserve(static_cast<std::size_t>(frames));
+    for(int n=0;n<frames;n+=f.block){
+        f.process(left,right);
+        for(int i=0;i<f.block;++i){
+            out.monitorLeft.push_back(f.audio.getSample(0,i));
+            out.monitorRight.push_back(f.audio.getSample(1,i));
+        }
+    }
+    reply=f.call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","stop");
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"mixer take stop");
+    f.p->processBlock(f.flush,f.midi);f.midi.clear();
+    waitState("saved","mixer take saved");
+    const auto bytes=readMasterFile(path);
+    aion::WavData decoded;
+    masterCheck(aion::decodeWavProjectFloat32(std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+        48000,static_cast<std::uint32_t>(frames),decoded)==aion::WavDecodeStatus::ok,"mixer take WAV decode");
+    out.takeLeft=decoded.left;out.takeRight=decoded.right;
+    return out;
+}
+double mixerSnapshotNumber(const juce::var& value,const juce::String& name){
+    return static_cast<double>(value.getProperty(name,{}));
+}
+}
+int inputMixerProcessorTests(int block){
+    using namespace aion;
+    masterCheck(block==64||block==128,"mixer block");
+    // Direct Engine: default strip identity, DRY/WET/meter/performed taps and
+    // source/channel selection before trim/FX/fader/pan/mute/solo.
+    {
+        auto e=std::make_unique<Engine>();
+        e->prepare(48000,16384);e->setTarget(1);e->setMonitoring(true);
+        MixerSettings def{};
+        masterCheck(e->configureMixer(def),"engine default mixer config");
+        feedEngineConstant(*e,block,2048,0,0);
+        auto run=runEngine(*e,block,block,0.5f,-0.25f,true);
+        auto info=e->inspectAudioThread();
+        masterCheck(info.inputStrip.inputId==0&&info.inputStrip.sourceMode==InputSourceMode::stereo
+            &&info.inputStrip.trim==1&&info.inputStrip.fader==1&&info.inputStrip.pan==5
+            &&!info.inputStrip.mute&&!info.inputStrip.solo
+            &&info.inputStrip.loopCaptureTap==LoopCaptureTap::wet,"engine default strip identity");
+        masterCheck(info.inputTaps.dry.left==0.5f&&info.inputTaps.dry.right==-0.25f
+            &&info.inputTaps.wet.left==0.5f&&info.inputTaps.wet.right==-0.25f
+            &&info.inputTaps.metered.left==0.5f&&info.inputTaps.metered.right==-0.25f
+            &&info.inputTaps.performed.left==0.5f&&info.inputTaps.performed.right==-0.25f,
+            "engine default DRY/WET/meter/performed taps");
+        masterCheck(info.inputMeter.peakLeft==0.5f&&info.inputMeter.peakRight==0.25f
+            &&!info.inputMeter.clipped&&info.recordMeter.peakLeft==0.5f
+            &&info.recordMeter.peakRight==0.25f&&!info.recordMeter.clipped,
+            "engine default input/REC meters");
+        masterCheck(run.masterLeft[0]==0.5f&&run.masterRight[0]==-0.25f
+            &&run.monitorLeft[0]==0.5f&&run.monitorRight[0]==-0.25f,"engine default M/MON PCM");
+        MixerSettings s=def;s.input.sourceMode=InputSourceMode::monoLeft;
+        masterCheck(e->configureMixer(s),"engine mono-left config");
+        runEngine(*e,block,block,0.5f,-0.25f,false);
+        info=e->inspectAudioThread();
+        masterCheck(info.inputTaps.dry.left==0.5f&&info.inputTaps.dry.right==0.5f,
+            "engine mono-left duplicates left to both channels");
+        s.input.sourceMode=InputSourceMode::monoRight;
+        masterCheck(e->configureMixer(s),"engine mono-right config");
+        runEngine(*e,block,block,0.5f,-0.25f,false);
+        info=e->inspectAudioThread();
+        masterCheck(info.inputTaps.dry.left==-0.25f&&info.inputTaps.dry.right==-0.25f,
+            "engine mono-right duplicates right to both channels");
+        s=def;s.input.trim=0.5f;s.input.fader=0.25f;s.input.pan=0.0f;
+        s.input.mute=true;s.input.solo=true;
+        masterCheck(e->configureMixer(s),"engine strip trim/fader/pan/mute/solo config");
+        feedEngineConstant(*e,block,2048,0,0);
+        runEngine(*e,block,block,0.5f,-0.25f,true);
+        info=e->inspectAudioThread();
+        masterCheck(info.inputTaps.dry.left==0.5f&&info.inputTaps.dry.right==-0.25f
+            &&info.inputTaps.wet.left==0.25f&&info.inputTaps.wet.right==-0.125f
+            &&info.inputTaps.metered.left==0.0625f&&info.inputTaps.metered.right==0.0f
+            &&info.inputTaps.performed.left==0.0f&&info.inputTaps.performed.right==0.0f,
+            "engine WET pre-fader/pan/mute and meter pre-mute/solo");
+    }
+    // Direct Engine fresh mute/pan: M and MON silent, REC meter zero, input
+    // meter remains post-fader/pan and pre-mute.
+    {
+        auto e=std::make_unique<Engine>();
+        e->prepare(48000,8192);e->setTarget(1);e->setMonitoring(true);
+        MixerSettings s{};s.input.trim=0.5f;s.input.fader=0.5f;s.input.pan=0.0f;s.input.mute=true;
+        masterCheck(e->configureMixer(s),"engine mute meter config");
+        feedEngineConstant(*e,block,2048,0,0);
+        auto run=runEngine(*e,block,block,0.4f,-0.2f,true);
+        auto info=e->inspectAudioThread();
+        masterCheck(run.masterLeft[0]==0&&run.masterRight[0]==0
+            &&run.monitorLeft[0]==0&&run.monitorRight[0]==0,
+            "engine input mute silences M and MON");
+        masterCheck(info.recordMeter.peakLeft==0&&info.recordMeter.peakRight==0
+            &&!info.recordMeter.clipped,"engine REC meter zero under input mute");
+        masterCheck(info.inputMeter.peakLeft==0.1f
+            &&info.inputMeter.peakRight==0.0f,
+            "engine input meter post-fader/pan before mute/solo");
+    }
+    // Direct Engine with a playing loop: input solo is monitor-only (mutes loops
+    // in MON), inputMonitor off disables solo and gates only MON, input mute
+    // affects both M and MON, and unmonitored input is still in the take.
+    {
+        auto e=std::make_unique<Engine>();
+        e->prepare(48000,65536);e->setTarget(1);e->setMonitoring(true);
+        e->configureSync({SyncMode::off,120,1,4,4,false,false});e->setAutoPlay(false);
+        MixerSettings s{};
+        masterCheck(e->configureMixer(s),"engine solo fixture mixer");
+        feedEngineConstant(*e,block,2048,0,0);
+        e->enqueueLoop({LoopAction::record,0,1,e->generation(),0,0});
+        feedEngineConstant(*e,block,2048,0.2f,0.3f);
+        e->enqueueLoop({LoopAction::finish,0,2,e->generation(),0,0});
+        feedEngineConstant(*e,block,1,0,0);
+        waitEngineLoopReady(*e);
+        auto restartLoop=[&]{
+            e->enqueueLoop({LoopAction::stopImmediate,0,7,e->generation(),0,0});
+            feedEngineConstant(*e,block,1,0,0);
+            e->enqueueLoop({LoopAction::play,0,8,e->generation(),0,0});
+            feedEngineConstant(*e,block,1,0,0);
+            // The finalized clip's interior is constant after the reference
+            // edge crossfade/DC removal; 1024 > gain/mute/gate ramps and 0.8*fade.
+            feedEngineConstant(*e,block,1024,0,0);
+        };
+        restartLoop();
+        masterCheck(e->inspectAudioThread(0).track.state==LoopState::playing,"engine solo loop plays");
+        auto both=runEngine(*e,block,block,0.1f,0.1f,true);
+        const float loopLevel=both.monitorLeft[0]-0.1f;
+        masterCheck(std::abs(loopLevel)>0.01f
+            &&std::abs((both.monitorRight[0]-0.1f)-loopLevel)<1e-5f,
+            "engine loop fixture audible in both channels");
+        s.input.solo=true;
+        masterCheck(e->configureMixer(s),"engine solo config");
+        restartLoop();
+        auto soloRun=runEngine(*e,block,block,0.1f,0.1f,true);
+        masterCheck(std::abs(soloRun.monitorLeft[0]-0.1f)<1e-6f
+            &&std::abs(soloRun.monitorRight[0]-0.1f)<1e-6f,
+            "engine input solo mutes loop bus in MON only");
+        masterCheck(soloRun.masterLeft==both.masterLeft&&soloRun.masterRight==both.masterRight,
+            "engine input solo ignored by REC master tap");
+        e->setMonitoring(false);
+        restartLoop();
+        auto unmonitoredSolo=runEngine(*e,block,block,0.1f,0.1f,true);
+        masterCheck(std::abs(unmonitoredSolo.monitorLeft[0]-loopLevel)<1e-5f
+            &&std::abs(unmonitoredSolo.monitorRight[0]-loopLevel)<1e-5f,
+            "engine inputMonitor off disables solo and gates input only in MON");
+        masterCheck(unmonitoredSolo.masterLeft==both.masterLeft
+            &&unmonitoredSolo.masterRight==both.masterRight,
+            "engine unmonitored input still captured in REC master");
+        s.input.solo=false;s.input.mute=true;e->setMonitoring(true);
+        masterCheck(e->configureMixer(s),"engine mute loop config");
+        restartLoop();
+        auto muted=runEngine(*e,block,block,0.1f,0.1f,true);
+        masterCheck(std::abs(muted.monitorLeft[0]-loopLevel)<1e-5f
+            &&std::abs(muted.monitorRight[0]-loopLevel)<1e-5f,
+            "engine input mute leaves loop in MON");
+        for(std::size_t i=0;i<both.masterLeft.size();++i)
+            masterCheck(std::abs(muted.masterLeft[i]-(both.masterLeft[i]-0.1f))<1e-5f
+                &&std::abs(muted.masterRight[i]-(both.masterRight[i]-0.1f))<1e-5f,
+                "engine input mute removes input from REC master retaining loop");
+    }
+    // Direct Engine: armed-loop capture WET ignores mute/solo/monitor and equals
+    // trim-applied DRY; the explicit DRY tap stores the pre-trim source.
+    {
+        std::vector<float> wetLeft,wetRight,dryLeft,dryRight;
+        for(int tapCase=0;tapCase<2;++tapCase){
+            auto e=std::make_unique<Engine>();
+            e->prepare(48000,8192);e->setMonitoring(false);
+            e->configureSync({SyncMode::off,120,1,4,4,false,false});e->setAutoPlay(false);
+            MixerSettings s{};s.input.trim=0.5f;s.input.mute=true;s.input.solo=true;
+            s.input.loopCaptureTap=tapCase==0?LoopCaptureTap::wet:LoopCaptureTap::dry;
+            masterCheck(e->configureMixer(s),"engine armed capture config");
+            feedEngineConstant(*e,block,2048,0,0);
+            auto captured=recordAndExportEngineLoop(*e,block,2048,0.4f,-0.2f,1);
+            if(tapCase==0){wetLeft=std::move(captured.first);wetRight=std::move(captured.second);}
+            else {dryLeft=std::move(captured.first);dryRight=std::move(captured.second);}
+        }
+        bool audible=false;
+        for(int i=0;i<2048;++i){
+            const auto index=static_cast<std::size_t>(i);
+            masterCheck(std::abs(wetLeft[index]-0.5f*dryLeft[index])<1e-6f
+                &&std::abs(wetRight[index]-0.5f*dryRight[index])<1e-6f,
+                "armed loop captures WET=trim*DRY ignoring mute/solo/monitor");
+            audible|=std::abs(dryLeft[index])>1e-4f||std::abs(dryRight[index])>1e-4f;
+        }
+        masterCheck(audible,"armed loop capture fixture is non-silent");
+    }
+    const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-mixer-"+juce::Uuid().toString());
+    masterCheck(root.createDirectory().wasOk(),"mixer temp directory");
+    // Production processor: protocol validation, snapshot/state round-trip and
+    // applied audio-owned strip settings.
+    {
+        MixerFixture f(block);
+        f.setParameter("masterGain",1.0);f.pump(2048);
+        const auto initial=f.snapshot();
+        const auto mixer=initial.getProperty("mixer",{});
+        masterCheck(static_cast<int>(mixer.getProperty("version",{}))==1
+            &&static_cast<int>(mixer.getProperty("nextInputId",{}))==1
+            &&std::abs(mixerSnapshotNumber(mixer,"monitorLevel")-1.0)<1e-9,
+            "processor mixer version and globals");
+        auto* inputs=mixer.getProperty("inputs",{}).getArray();
+        masterCheck(inputs!=nullptr&&inputs->size()==1,"processor mixer one strip");
+        const auto strip=(*inputs)[0];
+        masterCheck(static_cast<int>(strip.getProperty("inputId",{}))==0
+            &&strip.getProperty("sourceMode",{}).toString()=="stereo"
+            &&std::abs(mixerSnapshotNumber(strip,"trim")-1.0)<1e-9
+            &&std::abs(mixerSnapshotNumber(strip,"fader")-1.0)<1e-9
+            &&std::abs(mixerSnapshotNumber(strip,"pan")-5.0)<1e-9
+            &&!static_cast<bool>(strip.getProperty("mute",{}))
+            &&!static_cast<bool>(strip.getProperty("solo",{}))
+            &&strip.getProperty("loopCaptureTap",{}).toString()=="wet"
+            &&strip.getProperty("fxSlot",{}).toString()=="empty","processor mixer default strip");
+        masterCheck(initial.hasProperty("inputMeter")&&initial.hasProperty("recordMeter"),
+            "processor mixer meter snapshot fields");
+        const int generation=static_cast<int>(initial.getProperty("generation",{}));
+        const auto reject=[&](const char* why,const std::function<void(juce::DynamicObject&)>& build){
+            auto reply=f.call([&](juce::DynamicObject& object){
+                object.setProperty("operation","mixer");object.setProperty("action","set");
+                object.setProperty("inputId",0);object.setProperty("generation",generation);
+                build(object);
+            });
+            masterCheck(!static_cast<bool>(reply.getProperty("ok",{})),why);
+        };
+        reject("stale mixer generation rejected",[&](juce::DynamicObject& o){o.setProperty("generation",generation-1);o.setProperty("trim",0.5);});
+        reject("wrong mixer InputId rejected",[&](juce::DynamicObject& o){o.setProperty("inputId",1);});
+        reject("unknown mixer source mode rejected",[&](juce::DynamicObject& o){o.setProperty("sourceMode","left");});
+        reject("mixer trim range rejected",[&](juce::DynamicObject& o){o.setProperty("trim",2.1);});
+        reject("mixer fader range rejected",[&](juce::DynamicObject& o){o.setProperty("fader",-0.1);});
+        reject("mixer pan range rejected",[&](juce::DynamicObject& o){o.setProperty("pan",10.1);});
+        reject("mixer mute type rejected",[&](juce::DynamicObject& o){o.setProperty("mute",1);});
+        reject("mixer solo type rejected",[&](juce::DynamicObject& o){o.setProperty("solo","true");});
+        reject("unknown loop capture tap rejected",[&](juce::DynamicObject& o){o.setProperty("loopCaptureTap","post");});
+        auto badMonitor=f.mixerMonitor(3.0);
+        masterCheck(!static_cast<bool>(badMonitor.getProperty("ok",{})),"mixer monitor level range rejected");
+        auto badAction=f.call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");object.setProperty("action","bogus");
+            object.setProperty("generation",generation);
+        });
+        masterCheck(!static_cast<bool>(badAction.getProperty("ok",{})),"unknown mixer action rejected");
+        const auto afterReject=f.snapshot();
+        const auto rejectedStrip=(*afterReject.getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+        masterCheck(rejectedStrip.getProperty("sourceMode",{}).toString()=="stereo"
+            &&std::abs(mixerSnapshotNumber(rejectedStrip,"trim")-1.0)<1e-9,
+            "rejected mixer edits leave accepted state unchanged");
+    }
+    {
+        MixerFixture source(block);
+        const auto setReply=source.mixerSet([&](juce::DynamicObject& object){
+            object.setProperty("sourceMode","mono-right");
+            object.setProperty("trim",0.75);object.setProperty("fader",1.25);
+            object.setProperty("pan",3.0);object.setProperty("mute",true);
+            object.setProperty("solo",true);object.setProperty("loopCaptureTap","dry");
+        });
+        masterCheck(static_cast<bool>(setReply.getProperty("ok",{})),"processor custom mixer edit");
+        masterCheck(static_cast<bool>(source.mixerMonitor(0.5).getProperty("ok",{})),"processor monitor level edit");
+        source.pump(1,0,0);
+        const auto applied=source.p->inspectAudioThread().inputStrip;
+        masterCheck(applied.inputId==0&&applied.sourceMode==InputSourceMode::monoRight
+            &&applied.trim==0.75f&&applied.fader==1.25f&&applied.pan==3.0f
+            &&applied.mute&&applied.solo&&applied.loopCaptureTap==LoopCaptureTap::dry,
+            "custom mixer targets reach audio owner");
+        juce::MemoryBlock saved;
+        source.p->getStateInformation(saved);
+        auto xml=source.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(xml!=nullptr,"mixer state XML created");
+        auto* mixerNode=xml->getChildByName("MixerState");
+        masterCheck(mixerNode!=nullptr&&mixerNode->getIntAttribute("version")==1,
+            "versioned MixerState section written");
+        MixerFixture restored(block);
+        restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+        const auto restoredSnapshot=restored.snapshot();
+        const auto restoredMixer=restoredSnapshot.getProperty("mixer",{});
+        const auto restoredStrip=(*restoredMixer.getProperty("inputs",{}).getArray())[0];
+        masterCheck(std::abs(mixerSnapshotNumber(restoredMixer,"monitorLevel")-0.5)<1e-9
+            &&restoredStrip.getProperty("sourceMode",{}).toString()=="mono-right"
+            &&std::abs(mixerSnapshotNumber(restoredStrip,"trim")-0.75)<1e-9
+            &&std::abs(mixerSnapshotNumber(restoredStrip,"fader")-1.25)<1e-9
+            &&std::abs(mixerSnapshotNumber(restoredStrip,"pan")-3.0)<1e-9
+            &&static_cast<bool>(restoredStrip.getProperty("mute",{}))
+            &&static_cast<bool>(restoredStrip.getProperty("solo",{}))
+            &&restoredStrip.getProperty("loopCaptureTap",{}).toString()=="dry",
+            "host state restores custom mixer values");
+        restored.pump(1,0,0);
+        const auto restoredApplied=restored.p->inspectAudioThread().inputStrip;
+        masterCheck(restoredApplied.sourceMode==InputSourceMode::monoRight
+            &&restoredApplied.trim==0.75f&&restoredApplied.fader==1.25f
+            &&restoredApplied.pan==3.0f&&restoredApplied.mute&&restoredApplied.solo
+            &&restoredApplied.loopCaptureTap==LoopCaptureTap::dry,
+            "restored mixer values reach audio owner");
+        auto legacyXml=source.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(legacyXml!=nullptr&&legacyXml->getChildByName("MixerState")!=nullptr,
+            "mixer state fixture has section");
+        legacyXml->removeChildElement(legacyXml->getChildByName("MixerState"),true);
+        juce::MemoryBlock legacyBytes;
+        source.p->copyXmlToBinary(*legacyXml,legacyBytes);
+        MixerFixture legacy(block);
+        legacy.p->setStateInformation(legacyBytes.getData(),static_cast<int>(legacyBytes.getSize()));
+        const auto legacyStrip=(*legacy.snapshot().getProperty("mixer",{})
+            .getProperty("inputs",{}).getArray())[0];
+        masterCheck(legacyStrip.getProperty("sourceMode",{}).toString()=="stereo"
+            &&std::abs(mixerSnapshotNumber(legacyStrip,"trim")-1.0)<1e-9
+            &&!static_cast<bool>(legacyStrip.getProperty("mute",{})),
+            "legacy state without MixerState loads single-input defaults");
+        auto badXml=source.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(badXml!=nullptr&&badXml->getChildByName("MixerState")!=nullptr,
+            "mixer invalid state fixture has section");
+        badXml->getChildByName("MixerState")->setAttribute("version","2");
+        juce::MemoryBlock badBytes;
+        source.p->copyXmlToBinary(*badXml,badBytes);
+        restored.p->setStateInformation(badBytes.getData(),static_cast<int>(badBytes.getSize()));
+        const auto stillStrip=(*restored.snapshot().getProperty("mixer",{})
+            .getProperty("inputs",{}).getArray())[0];
+        masterCheck(stillStrip.getProperty("sourceMode",{}).toString()=="mono-right"
+            &&std::abs(mixerSnapshotNumber(stillStrip,"trim")-0.75)<1e-9,
+            "invalid mixer state preserves complete previous state");
+    }
+    // A rejected host restore must not publish rejected mixer state or rely on
+    // an ignored rollback push. Fill the MIDI queue so the restore fails while
+    // the mixer queue is one slot below capacity: a partial publish plus dropped
+    // rollback would leave the restored strip on the audio owner permanently.
+    {
+        MixerFixture target(block);
+        for(unsigned i=0;i<62;++i){
+            const auto queued=target.mixerSet([&](juce::DynamicObject& object){
+                object.setProperty("sourceMode","stereo");
+                object.setProperty("trim",0.875);object.setProperty("fader",1.125);
+                object.setProperty("pan",4.0);object.setProperty("mute",false);
+                object.setProperty("solo",false);object.setProperty("loopCaptureTap","wet");
+            });
+            masterCheck(static_cast<bool>(queued.getProperty("ok",{})),
+                "rejected-restore fixture queues accepted mixer config");
+        }
+        bool midiFull=false;unsigned midiAccepted=0;
+        for(int i=0;i<40&&!midiFull;++i){
+            auto mode=juce::JSON::parse(R"({"operation":"midiConfig","action":"mode"})");
+            mode.getDynamicObject()->setProperty("mode",i%3);
+            const auto reply=target.p->request({mode});
+            if(static_cast<bool>(reply.getProperty("ok",{})))++midiAccepted;
+            else {
+                masterCheck(reply.getProperty("error",{}).toString().containsIgnoreCase("queue"),
+                    "rejected-restore MIDI queue saturation refusal");
+                midiFull=true;
+            }
+        }
+        masterCheck(midiFull&&midiAccepted>0,"rejected-restore MIDI queue is saturated");
+        const auto before=target.snapshot();
+        const auto beforeStrip=(*before.getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+        masterCheck(beforeStrip.getProperty("sourceMode",{}).toString()=="stereo"
+            &&std::abs(mixerSnapshotNumber(beforeStrip,"trim")-0.875)<1e-9,
+            "rejected-restore fixture has accepted baseline mixer state");
+        MixerFixture restoredSource(block);
+        const auto restoredSet=restoredSource.mixerSet([&](juce::DynamicObject& object){
+            object.setProperty("sourceMode","mono-left");
+            object.setProperty("trim",0.25);object.setProperty("fader",0.5);
+            object.setProperty("pan",8.0);object.setProperty("mute",true);
+            object.setProperty("solo",true);object.setProperty("loopCaptureTap","dry");
+        });
+        masterCheck(static_cast<bool>(restoredSet.getProperty("ok",{})),
+            "rejected-restore fixture prepares non-default mixer state");
+        masterCheck(static_cast<bool>(restoredSource.mixerMonitor(0.25).getProperty("ok",{})),
+            "rejected-restore fixture prepares monitor level");
+        juce::MemoryBlock saved;
+        restoredSource.p->getStateInformation(saved);
+        target.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+        const auto afterReject=target.snapshot();
+        const auto afterStrip=(*afterReject.getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+        masterCheck(afterStrip.getProperty("sourceMode",{}).toString()=="stereo"
+            &&std::abs(mixerSnapshotNumber(afterStrip,"trim")-0.875)<1e-9,
+            "rejected host restore preserves accepted mixer message state");
+        target.process(0,0);
+        const auto applied=target.p->inspectAudioThread().inputStrip;
+        masterCheck(applied.sourceMode==InputSourceMode::stereo
+            &&applied.trim==0.875f&&applied.fader==1.125f&&applied.pan==4.0f
+            &&!applied.mute&&!applied.solo
+            &&applied.loopCaptureTap==LoopCaptureTap::wet,
+            "rejected host restore never applies restored mixer state to audio");
+        const auto recovered=target.mixerSet([&](juce::DynamicObject& object){
+            object.setProperty("trim",0.4);
+        });
+        masterCheck(static_cast<bool>(recovered.getProperty("ok",{})),
+            "mixer edit admitted after rejected restore");
+        target.pump(block,0,0);
+        const auto recoveredStrip=target.p->inspectAudioThread().inputStrip;
+        masterCheck(recoveredStrip.trim==0.4f
+            &&recoveredStrip.sourceMode==InputSourceMode::stereo,
+            "mixer edit applies after rejected restore");
+    }
+    // Production processor routing/meters/master separation.
+    {
+        MixerFixture f(block);
+        f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);f.pump(2048);
+        auto run=runProcessorMaster(f,block*2,0.25f,-0.125f,root.getChildFile("mixer-unmonitored.wav"));
+        for(float value:run.monitorLeft)masterCheck(value==0.0f,"unmonitored input absent from MON output");
+        for(float value:run.monitorRight)masterCheck(value==0.0f,"unmonitored input absent from MON right");
+        for(int i=0;i<block*2;++i)
+            masterCheck(run.takeLeft[static_cast<std::size_t>(i)]==0.25f
+                &&run.takeRight[static_cast<std::size_t>(i)]==-0.125f,
+                "unmonitored input captured exactly in performed master");
+        const auto s=f.snapshot();
+        masterCheck(std::abs(mixerSnapshotNumber(s["inputMeter"],"peakLeft")-0.25)<1e-6
+            &&std::abs(mixerSnapshotNumber(s["inputMeter"],"peakRight")-0.125)<1e-6
+            &&std::abs(mixerSnapshotNumber(s["recordMeter"],"peakLeft")-0.25)<1e-6
+            &&std::abs(mixerSnapshotNumber(s["recordMeter"],"peakRight")-0.125)<1e-6,
+            "unmonitored input input/REC meters");
+    }
+    {
+        MixerFixture f(block);
+        f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",1.0);
+        const auto reply=f.mixerSet([&](juce::DynamicObject& object){
+            object.setProperty("sourceMode","mono-left");object.setProperty("trim",0.5);
+            object.setProperty("fader",0.5);object.setProperty("pan",0.0);
+            object.setProperty("mute",false);object.setProperty("solo",false);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"processor route config");
+        f.pump(2048);
+        auto run=runProcessorMaster(f,block,0.4f,-0.2f,root.getChildFile("mixer-route.wav"));
+        for(int i=0;i<block;++i){
+            masterCheck(std::abs(run.monitorLeft[static_cast<std::size_t>(i)]-0.1f)<1e-6
+                &&std::abs(run.monitorRight[static_cast<std::size_t>(i)])<1e-6,
+                "processor MON post trim/fader/pan");
+            masterCheck(std::abs(run.takeLeft[static_cast<std::size_t>(i)]-0.1f)<1e-6
+                &&std::abs(run.takeRight[static_cast<std::size_t>(i)])<1e-6,
+                "processor REC post trim/fader/pan");
+        }
+        const auto s=f.snapshot();
+        masterCheck(std::abs(mixerSnapshotNumber(s["inputMeter"],"peakLeft")-0.1)<1e-6
+            &&std::abs(mixerSnapshotNumber(s["inputMeter"],"peakRight"))<1e-6
+            &&std::abs(mixerSnapshotNumber(s["recordMeter"],"peakLeft")-0.1)<1e-6
+            &&std::abs(mixerSnapshotNumber(s["recordMeter"],"peakRight"))<1e-6,
+            "processor route input/REC meters");
+    }
+    {
+        MixerFixture f(block);
+        f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",1.0);
+        const auto reply=f.mixerSet([&](juce::DynamicObject& object){
+            object.setProperty("sourceMode","stereo");object.setProperty("trim",1.0);
+            object.setProperty("fader",1.0);object.setProperty("pan",5.0);
+            object.setProperty("mute",true);object.setProperty("solo",false);
+        });
+        masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"processor mute config");
+        f.pump(2048);
+        auto run=runProcessorMaster(f,block,0.3f,-0.2f,root.getChildFile("mixer-mute.wav"));
+        for(int i=0;i<block;++i){
+            masterCheck(run.monitorLeft[static_cast<std::size_t>(i)]==0
+                &&run.monitorRight[static_cast<std::size_t>(i)]==0,
+                "processor input mute silences MON");
+            masterCheck(run.takeLeft[static_cast<std::size_t>(i)]==0
+                &&run.takeRight[static_cast<std::size_t>(i)]==0,
+                "processor input mute silences REC master");
+        }
+        const auto s=f.snapshot();
+        masterCheck(std::abs(mixerSnapshotNumber(s["inputMeter"],"peakLeft")-0.3)<1e-6
+            &&std::abs(mixerSnapshotNumber(s["inputMeter"],"peakRight")-0.2)<1e-6
+            &&mixerSnapshotNumber(s["recordMeter"],"peakLeft")==0
+            &&mixerSnapshotNumber(s["recordMeter"],"peakRight")==0
+            &&!static_cast<bool>(s["recordMeter"].getProperty("clipped",{})),
+            "processor mute keeps input meter pre-mute and REC meter silent");
+    }
+    {
+        MixerFixture f(block);
+        f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",1.0);
+        f.setParameter("syncMode",0.0);f.setParameter("autoPlayAfterRecord",0.0);f.pump(2048);
+        const auto loopCommand=[&](const char* action,int track){
+            const auto reply=f.call([&](juce::DynamicObject& object){
+                object.setProperty("operation","loop");object.setProperty("action",action);
+                object.setProperty("track",track);object.setProperty("value",0);
+                object.setProperty("generation",
+                    static_cast<int>(f.snapshot().getProperty("generation",{})));
+                object.setProperty("expiresAt",
+                    static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            });
+            masterCheck(static_cast<bool>(reply.getProperty("ok",{})),
+                reply.getProperty("error",{}).toString().toRawUTF8());
+        };
+        loopCommand("record",0);
+        for(int n=0;n<2048;n+=block)f.process(0.2f,0.3f);
+        loopCommand("finish",0);
+        juce::String loopState;
+        for(unsigned n=0;n<20000;++n){
+            f.pump(1,0,0);
+            const auto stateSnapshot=f.snapshot();
+            auto* list=stateSnapshot.getProperty("tracks",{}).getArray();
+            loopState=list&&list->size()
+                ?list->getUnchecked(0).getProperty("state",{}).toString():juce::String{};
+            if(loopState=="stopped"||loopState=="playing")break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(loopState=="stopped"||loopState=="playing","processor mixer loop commits");
+        if(loopState!="playing"){
+            loopCommand("play",0);
+            for(unsigned n=0;n<20000;++n){
+                f.pump(1,0,0);
+                const auto stateSnapshot=f.snapshot();
+                auto* list=stateSnapshot.getProperty("tracks",{}).getArray();
+                loopState=list&&list->size()
+                    ?list->getUnchecked(0).getProperty("state",{}).toString():juce::String{};
+                if(loopState=="playing")break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            masterCheck(loopState=="playing","processor mixer loop plays");
+        }
+        auto restartLoop=[&]{
+            loopCommand("stopImmediate",0);
+            f.pump(block,0,0);
+            loopCommand("play",0);
+            f.pump(block,0,0);
+            f.pump(1024,0,0);
+        };
+        restartLoop();
+        const auto both=runProcessorMaster(f,block,0.1f,0.1f,root.getChildFile("mixer-solo-both.wav"));
+        const float loopMonitor=both.monitorLeft[0]-0.1f;
+        masterCheck(std::abs(loopMonitor)>0.01f,"processor solo fixture loop audible");
+        const auto soloReply=f.mixerSet([&](juce::DynamicObject& object){
+            object.setProperty("mute",false);object.setProperty("solo",true);
+        });
+        masterCheck(static_cast<bool>(soloReply.getProperty("ok",{})),"processor solo config");
+        restartLoop();
+        const auto soloRun=runProcessorMaster(f,block,0.1f,0.1f,root.getChildFile("mixer-solo.wav"));
+        for(int i=0;i<block;++i){
+            masterCheck(std::abs(soloRun.monitorLeft[static_cast<std::size_t>(i)]-0.1f)<1e-6
+                &&std::abs(soloRun.monitorRight[static_cast<std::size_t>(i)]-0.1f)<1e-6,
+                "processor solo MON carries input only");
+            masterCheck(std::abs(soloRun.takeLeft[static_cast<std::size_t>(i)]
+                    -both.takeLeft[static_cast<std::size_t>(i)])<1e-6
+                &&std::abs(soloRun.takeRight[static_cast<std::size_t>(i)]
+                    -both.takeRight[static_cast<std::size_t>(i)])<1e-6,
+                "processor solo ignored by REC master");
+        }
+        f.setParameter("inputMonitor",0.0);restartLoop();
+        const auto unmonitored=runProcessorMaster(f,block,0.1f,0.1f,
+            root.getChildFile("mixer-solo-unmonitored.wav"));
+        for(int i=0;i<block;++i){
+            masterCheck(std::abs(unmonitored.monitorLeft[static_cast<std::size_t>(i)]-loopMonitor)<1e-5
+                &&std::abs(unmonitored.monitorRight[static_cast<std::size_t>(i)]-loopMonitor)<1e-5,
+                "processor unmonitored MON has loop only despite solo");
+            masterCheck(std::abs(unmonitored.takeLeft[static_cast<std::size_t>(i)]
+                    -both.takeLeft[static_cast<std::size_t>(i)])<1e-5
+                &&std::abs(unmonitored.takeRight[static_cast<std::size_t>(i)]
+                    -both.takeRight[static_cast<std::size_t>(i)])<1e-5,
+                "processor unmonitored input still captured in REC master");
+        }
+        f.setParameter("inputMonitor",1.0);
+        const auto mutedReply=f.mixerSet([&](juce::DynamicObject& object){
+            object.setProperty("mute",true);object.setProperty("solo",false);
+        });
+        masterCheck(static_cast<bool>(mutedReply.getProperty("ok",{})),"processor loop mute config");
+        restartLoop();
+        const auto mutedRun=runProcessorMaster(f,block,0.1f,0.1f,
+            root.getChildFile("mixer-muted-loop.wav"));
+        for(int i=0;i<block;++i){
+            masterCheck(std::abs(mutedRun.monitorLeft[static_cast<std::size_t>(i)]-loopMonitor)<1e-5
+                &&std::abs(mutedRun.monitorRight[static_cast<std::size_t>(i)]-loopMonitor)<1e-5,
+                "processor input mute leaves loop in MON");
+            masterCheck(std::abs(mutedRun.takeLeft[static_cast<std::size_t>(i)]
+                    -(both.takeLeft[static_cast<std::size_t>(i)]-0.1f))<1e-5
+                &&std::abs(mutedRun.takeRight[static_cast<std::size_t>(i)]
+                    -(both.takeRight[static_cast<std::size_t>(i)]-0.1f))<1e-5,
+                "processor input mute removes input from REC master retaining loop");
+        }
+    }
+    root.deleteRecursively();
+    std::cout<<"PASS: one-strip InputId 0 routing/meter taps at "<<block
+        <<" frames: source modes, trim/fader/pan/mute/solo, WET armed-loop capture,"
+        " monitor independence, M vs MON separation, input/REC meters and versioned state\n";
+    return 0;
 }
 int masterRecordProcessorTests(int block){
+    const auto mixerResult=inputMixerProcessorTests(block);
+    if(mixerResult)return mixerResult;
     using namespace aion;
     masterCheck(block==64||block==128,"master block");
     // R3: the per-take cap is the shorter of 30 minutes and the exact float32

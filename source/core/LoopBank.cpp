@@ -646,7 +646,7 @@ bool LoopBank::requestProjectOpen(std::uint32_t requestId,std::uint32_t generati
         request->editRevision=editRevision;request->editFence=editFence;
         request->pins=pins;request->tracks=std::move(projectTracks);
         request->replace=policy==ProjectOpenPolicy::replaceStopped;
-        if(effects){request->effects=*effects;request->hasEffects=effects->bankRequest!=0||effects->commitAfx||effects->commitMidi;}
+        if(effects){request->effects=*effects;request->hasEffects=effects->bankRequest!=0||effects->commitAfx||effects->commitMidi||effects->commitMixer;}
         projectOpenOutstanding.fetch_add(1,std::memory_order_acq_rel);
         if(!projectOpenRequests.push(request.get())){
             projectOpenOutstanding.fetch_sub(1,std::memory_order_acq_rel);
@@ -932,6 +932,8 @@ bool LoopBank::installProjectOpen(ProjectOpenRequest& request) noexcept {
     if(request.hasEffects&&request.effects.commitMidi)
         request.effects.commitMidi(request.effects.midiContext,
             request.effects.midiRevision,request.effects.midiLearnToken);
+    if(request.hasEffects&&request.effects.commitMixer)
+        request.effects.commitMixer(request.effects.mixerContext);
     // Publish the install boundary after every clip/control write. Ordinary
     // commands admitted earlier carry the previous value and are refused at
     // dispatch; commands admitted from now on target the installed project.

@@ -400,6 +400,11 @@ public:
         void (*commitMidi)(void*,std::uint32_t&,std::uint32_t&) noexcept=nullptr;
         void* midiContext=nullptr;
         std::uint32_t midiRevision=0,midiLearnToken=0;
+        // Prevalidated legacy mixer state joins the same non-failing install
+        // boundary; it has no revision receipt because the message owner adopts
+        // the same staged values without queueing another configuration.
+        void (*commitMixer)(void*) noexcept=nullptr;
+        void* mixerContext=nullptr;
     };
     struct ProjectOpenResult {
         std::uint32_t requestId=0,generation=0;

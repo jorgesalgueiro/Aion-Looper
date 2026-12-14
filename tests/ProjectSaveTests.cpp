@@ -1997,6 +1997,11 @@ int projectSaveProcessorTests(int block){
     loadCheck(send(object({{"operation","midiConfig"},{"action","eqTrack"},{"track",3}}))["ok"],"MIDI control state");
     loadCheck(send(object({{"operation","setParameter"},{"id","masterGain"},{"value",1.25}}))["ok"],"global master state");
     loadCheck(send(object({{"operation","setParameter"},{"id","syncBpm"},{"value",97}}))["ok"],"global tempo state");
+    loadCheck(send(object({{"operation","mixer"},{"action","set"},{"inputId",0},
+        {"sourceMode","mono-right"},{"trim",0.75},{"fader",1.25},{"pan",3.0},
+        {"mute",true},{"solo",false},{"loopCaptureTap","dry"}}))["ok"],"project mixer strip state");
+    loadCheck(send(object({{"operation","mixer"},{"action","monitor"},{"monitorLevel",0.5}}))["ok"],
+        "project mixer monitor state");
     auto state=waitFor([](const juce::var& value){
         return std::abs(static_cast<double>(value["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6;
     },"equalizer commits");
@@ -3595,6 +3600,30 @@ int projectSaveProcessorTests(int block){
         loadCheck(static_cast<bool>(state["midi"]["enabled"]),"open restores saved MIDI enable");
         loadCheck(static_cast<int>(state["midi"]["bindings"][0])==0,"open restores saved cleared binding");
         loadCheck(static_cast<int>(state["midi"]["held"])==0,"open leaves no stale held MIDI work");
+        {
+            const auto restoredMixer=state.getProperty("mixer",{});
+            loadCheck(std::abs(static_cast<double>(restoredMixer.getProperty("monitorLevel",{}))-0.5)<1e-9,
+                "open restores saved mixer monitor level");
+            auto* restoredInputs=restoredMixer.getProperty("inputs",{}).getArray();
+            loadCheck(restoredInputs!=nullptr&&restoredInputs->size()==1,
+                "open restores one mixer strip");
+            const auto restoredStrip=(*restoredInputs)[0];
+            loadCheck(restoredStrip.getProperty("sourceMode",{}).toString()=="mono-right"
+                &&std::abs(static_cast<double>(restoredStrip.getProperty("trim",{}))-0.75)<1e-9
+                &&std::abs(static_cast<double>(restoredStrip.getProperty("fader",{}))-1.25)<1e-9
+                &&std::abs(static_cast<double>(restoredStrip.getProperty("pan",{}))-3.0)<1e-9
+                &&static_cast<bool>(restoredStrip.getProperty("mute",{}))
+                &&!static_cast<bool>(restoredStrip.getProperty("solo",{}))
+                &&restoredStrip.getProperty("loopCaptureTap",{}).toString()=="dry",
+                "open restores saved mixer strip values");
+            const auto adoptedMixer=reopened.processor->inspectAudioThread().inputStrip;
+            loadCheck(adoptedMixer.inputId==0
+                &&adoptedMixer.sourceMode==aion::InputSourceMode::monoRight
+                &&adoptedMixer.trim==0.75f&&adoptedMixer.fader==1.25f
+                &&adoptedMixer.pan==3.0f&&adoptedMixer.mute&&!adoptedMixer.solo
+                &&adoptedMixer.loopCaptureTap==aion::LoopCaptureTap::dry,
+                "open adopts the saved mixer strip on the audio owner");
+        }
         loadCheck(static_cast<int>(state["afxCount"])==1,"open restores AFX registry");
         loadCheck(state["afx"][0]["name"].toString()==juce::String(customAfxName),
             "open preserves the bounded custom AFX display string");

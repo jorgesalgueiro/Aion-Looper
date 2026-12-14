@@ -1641,3 +1641,125 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  for(const [p,key]of ['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'].entries())assert.equal(context.window.AionMidiSliderTarget('dusk'+key[0].toUpperCase()+key.slice(1)),159+p);
  console.log('PASS: K sliders append 159..166 without changing earlier MIDI IDs');
 }
+
+// Native INPUT strip controls and meters: production bridge request shapes and
+// production snapshot/update logic, including focused-slider ownership.
+{
+ const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ for(const id of ['native-input-source','native-input-trim','native-input-fader','native-input-pan',
+  'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
+  'native-input-capture-indicator','native-input-capture-warning'])
+  assert(source.includes(`id="${id}"`),'input strip markup control '+id);
+ assert(source.includes("recordMeterLine.id='native-rec-meter'"),
+  'record meter element has stable id');
+ assert(source.includes('[master,monitor,inputSource,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume].forEach(enable)'),
+  'input strip controls enable with accepted audio readiness');
+ (async()=>{
+  const sendStart=source.indexOf('        async function sendMixer(');
+  const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
+  assert(sendStart>=0&&sendEnd>sendStart,'locate production sendMixer');
+  const sendBody=source.slice(sendStart,sendEnd);
+  let snapshot={generation:7},calls=[],errors=[],refreshes=0;
+  let rpcHandler=async request=>{calls.push(request);return {ok:true};};
+  const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),
+   notify:message=>errors.push(message),refresh:()=>{++refreshes;}};
+  const sendMixer=vm.runInNewContext(sendBody+'\nsendMixer',sendContext);
+  await sendMixer({trim:0.5});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),
+   {operation:'mixer',action:'set',inputId:0,generation:7,trim:0.5},
+   'trim sends InputId 0 generation-bound mixer set');
+  await sendMixer({monitorLevel:0.25},true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),
+   {operation:'mixer',action:'monitor',generation:7,monitorLevel:0.25},
+   'monitor level uses the monitor action');
+  rpcHandler=async()=>({ok:false,error:'Input mixer command rejected'});
+  await sendMixer({fader:1.5});
+  assert.equal(errors.at(-1),'Input mixer command rejected','native mixer rejection surfaces');
+  rpcHandler=async()=>{throw Error('transport');};
+  await sendMixer({pan:3});
+  assert.equal(errors.at(-1),'transport','mixer transport failure surfaces');
+  assert.equal(refreshes,4,'every attempted mixer send refreshes telemetry');
+  snapshot=null;const beforeNull=calls.length;await sendMixer({mute:true});
+  assert.equal(calls.length,beforeNull,'no snapshot sends no mixer request');
+  const updateStart=source.indexOf('                const strip=snapshot.mixer?.inputs?.[0];');
+  const updateEnd=source.indexOf('            {\n                const state=snapshot.masterRecordState',updateStart);
+  assert(updateStart>=0&&updateEnd>updateStart,'locate production mixer UI update');
+  const updateBlock=source.slice(updateStart,updateEnd);
+  const makeEl=()=>({value:'',textContent:'',style:{},attrs:{},setAttribute(name,value){this.attrs[name]=value;}});
+  const inputSource=makeEl(),inputTrim=makeEl(),inputTrimValue=makeEl(),inputFader=makeEl(),
+   inputFaderValue=makeEl(),inputPan=makeEl(),inputPanValue=makeEl(),inputMute=makeEl(),
+   inputSolo=makeEl(),monitorLevel=makeEl(),monitorLevelValue=makeEl(),inputMeterLine=makeEl(),
+   recordMeterLine=makeEl(),inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
+  const updateContext={document:{activeElement:null},snapshot:{},
+   inputSource,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
+   inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
+   inputCaptureIndicator,inputCaptureWarning};
+  vm.createContext(updateContext);
+  updateContext.snapshot={mixer:{monitorLevel:0.5,inputs:[
+    {sourceMode:'mono-right',trim:0.75,fader:1.25,pan:3.0,mute:true,solo:false}]},
+   inputMonitor:false,masterRecordState:'idle',
+   inputMeter:{peak:0.5,clipped:false},recordMeter:{peak:0,clipped:true}};
+  vm.runInContext('{'+updateBlock,updateContext);
+  assert.equal(inputSource.value,'mono-right');
+  assert.equal(inputTrim.value,0.75);assert.equal(inputTrimValue.textContent,'0.75');
+  assert.equal(inputFader.value,1.25);assert.equal(inputFaderValue.textContent,'1.25');
+  assert.equal(inputPan.value,3);assert.equal(inputPanValue.textContent,'3.0');
+  assert.equal(inputMute.attrs['aria-pressed'],'true');assert.equal(inputMute.style.background,'#f00');
+  assert.equal(inputSolo.attrs['aria-pressed'],'false');assert.equal(inputSolo.style.background,'#222');
+  assert.equal(monitorLevel.value,0.5);assert.equal(monitorLevelValue.textContent,'0.50');
+  assert.equal(inputMeterLine.textContent,'INPUT METER | -6.0 dBFS');
+  assert.equal(recordMeterLine.textContent,'REC METER (pre-limiter) | -inf dBFS | CLIP');
+  assert.equal(inputCaptureWarning.textContent,'','muted unmonitored input has no warning');
+  assert.equal(inputCaptureWarning.hidden,true);
+  assert.equal(inputCaptureIndicator.textContent,'','idle master has no capture indicator');
+  assert.equal(inputCaptureIndicator.hidden,true);
+  updateContext.document.activeElement=inputTrim;
+  updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:true}]},
+   inputMonitor:false,masterRecordState:'recording',
+   inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
+  vm.runInContext('{'+updateBlock,updateContext);
+  assert.equal(inputTrim.value,0.75,'focused trim keeps its local slider value');
+  assert.equal(inputTrimValue.textContent,'0.75','focused trim keeps its local readout');
+  assert.equal(inputSource.value,'mono-left');
+  assert.equal(inputFader.value,0.5);assert.equal(inputPan.value,8);
+  assert.equal(inputMute.attrs['aria-pressed'],'false');
+  assert.equal(inputSolo.attrs['aria-pressed'],'true');assert.equal(inputSolo.style.background,'#ff0');
+  assert.equal(monitorLevelValue.textContent,'0.75');
+  assert.equal(inputMeterLine.textContent,'INPUT METER | -12.0 dBFS');
+  assert.equal(recordMeterLine.textContent,'REC METER (pre-limiter) | -60.0 dBFS');
+  assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED'),'active take warns about unmonitored recorded input');
+  assert(inputCaptureWarning.textContent.includes('active master take'),'recording warning identifies the active take');
+  assert.equal(inputCaptureWarning.hidden,false);
+  assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.textContent.includes('unmonitored input'),'recording shows unmonitored capture indicator');
+  assert.equal(inputCaptureIndicator.hidden,false);
+  updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false}]},
+   inputMonitor:false,masterRecordState:'idle',
+   inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
+  vm.runInContext('{'+updateBlock,updateContext);
+  assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED')&&inputCaptureWarning.textContent.includes('contributes to M'),'idle unmonitored non-muted input keeps a persistent warning');
+  assert.equal(inputCaptureWarning.hidden,false);
+  assert.equal(inputCaptureIndicator.textContent,'','idle unmonitored input has no capture indicator');
+  assert.equal(inputCaptureIndicator.hidden,true);
+  updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false}]},
+   inputMonitor:true,masterRecordState:'recording',
+   inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
+  vm.runInContext('{'+updateBlock,updateContext);
+  assert.equal(inputCaptureWarning.textContent,'','monitored input has no unmonitored warning');
+  assert.equal(inputCaptureWarning.hidden,true);
+  assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.textContent.includes('performed mix'),'recording still shows capture indicator when monitored');
+  assert.equal(inputCaptureIndicator.hidden,false);
+  updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:true,solo:false}]},
+   inputMonitor:false,masterRecordState:'starting',
+   inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
+  vm.runInContext('{'+updateBlock,updateContext);
+  assert.equal(inputCaptureWarning.textContent,'','muted input has no unmonitored warning while recording');
+  assert.equal(inputCaptureWarning.hidden,true);
+  assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.hidden===false,'capture indicator persists during master starting');
+  console.log('PASS: native INPUT strip controls/meters bridge request shapes, snapshot refresh, focused-slider ownership and dBFS/clip display');
+  console.log('PASS: unmonitored non-muted input shows a persistent recorded-input warning and master capture indicator while master recording is active');
+ })().catch(error=>{console.error(error);process.exitCode=1;});
+}
