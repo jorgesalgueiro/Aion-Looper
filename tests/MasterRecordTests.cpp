@@ -371,6 +371,120 @@ int inputMixerProcessorTests(int block){
         }
         masterCheck(audible,"armed loop capture fixture is non-silent");
     }
+    // Production processor: native mixer 'set' loopCaptureTap selects the
+    // armed-loop committed PCM. With non-unity trim, WET prints trim exactly
+    // (WET=trim*DRY) while DRY keeps the pre-trim source; mute, solo,
+    // inputMonitor and monitor level never gate capture, and input/REC meters
+    // are unchanged by the tap selection.
+    {
+        const int frames=2048;
+        const float inputLeft=0.4f,inputRight=-0.2f,trim=0.5f,fader=0.5f;
+        std::vector<float> wetLeft,wetRight,dryLeft,dryRight;
+        float wetInputPeakLeft=0,wetInputPeakRight=0,wetRecordPeakLeft=0,wetRecordPeakRight=0;
+        for(int tapCase=0;tapCase<2;++tapCase){
+            MixerFixture f(block);
+            f.setParameter("masterGain",1.0);
+            f.setParameter("inputMonitor",0.0);
+            f.setParameter("syncMode",0.0);
+            f.setParameter("autoPlayAfterRecord",0.0);
+            const auto tapReply=f.mixerSet([&](juce::DynamicObject& object){
+                object.setProperty("sourceMode","stereo");
+                object.setProperty("trim",trim);
+                object.setProperty("fader",fader);
+                object.setProperty("pan",5.0);
+                object.setProperty("mute",true);
+                object.setProperty("solo",true);
+                object.setProperty("loopCaptureTap",tapCase==0?"wet":"dry");
+            });
+            masterCheck(static_cast<bool>(tapReply.getProperty("ok",{})),
+                "processor loop capture tap mixer set");
+            masterCheck(static_cast<bool>(f.mixerMonitor(0.25).getProperty("ok",{})),
+                "processor loop capture tap monitor level");
+            f.pump(2048,0,0);
+            const auto loopCommand=[&](const char* action){
+                const auto reply=f.call([&](juce::DynamicObject& object){
+                    object.setProperty("operation","loop");object.setProperty("action",action);
+                    object.setProperty("track",0);object.setProperty("value",0);
+                    object.setProperty("generation",
+                        static_cast<int>(f.snapshot().getProperty("generation",{})));
+                    object.setProperty("expiresAt",
+                        static_cast<double>(juce::Time::currentTimeMillis()+4000));
+                });
+                masterCheck(static_cast<bool>(reply.getProperty("ok",{})),
+                    reply.getProperty("error",{}).toString().toRawUTF8());
+            };
+            loopCommand("record");
+            for(int n=0;n<frames;n+=block)f.process(inputLeft,inputRight);
+            const auto during=f.snapshot();
+            const auto duringMixer=during.getProperty("mixer",{});
+            const auto* duringInputs=duringMixer.getProperty("inputs",{}).getArray();
+            masterCheck(duringInputs&&duringInputs->size()==1,
+                "processor loop capture tap strip snapshot");
+            const auto duringStrip=(*duringInputs)[0];
+            masterCheck(duringStrip.getProperty("loopCaptureTap",{}).toString()
+                    ==(tapCase==0?"wet":"dry"),
+                "processor native mixer set selects loop capture tap");
+            const float inputPeakLeft=static_cast<float>(mixerSnapshotNumber(during["inputMeter"],"peakLeft"));
+            const float inputPeakRight=static_cast<float>(mixerSnapshotNumber(during["inputMeter"],"peakRight"));
+            const float recordPeakLeft=static_cast<float>(mixerSnapshotNumber(during["recordMeter"],"peakLeft"));
+            const float recordPeakRight=static_cast<float>(mixerSnapshotNumber(during["recordMeter"],"peakRight"));
+            masterCheck(std::abs(inputPeakLeft-trim*fader*inputLeft)<1e-6f
+                &&std::abs(inputPeakRight-trim*fader*std::abs(inputRight))<1e-6f
+                &&!static_cast<bool>(during["inputMeter"].getProperty("clipped",{})),
+                "processor loop capture tap leaves input meter pre-mute/solo");
+            masterCheck(recordPeakLeft==0&&recordPeakRight==0
+                &&!static_cast<bool>(during["recordMeter"].getProperty("clipped",{})),
+                "processor loop capture tap leaves REC meter silent under input mute");
+            if(tapCase==0){
+                wetInputPeakLeft=inputPeakLeft;wetInputPeakRight=inputPeakRight;
+                wetRecordPeakLeft=recordPeakLeft;wetRecordPeakRight=recordPeakRight;
+            }else{
+                masterCheck(inputPeakLeft==wetInputPeakLeft&&inputPeakRight==wetInputPeakRight
+                    &&recordPeakLeft==wetRecordPeakLeft&&recordPeakRight==wetRecordPeakRight,
+                    "processor loop capture tap selection leaves meters unchanged");
+            }
+            loopCommand("finish");
+            juce::String loopState;
+            for(unsigned n=0;n<20000;++n){
+                f.pump(1,0,0);
+                const auto stateSnapshot=f.snapshot();
+                auto* list=stateSnapshot.getProperty("tracks",{}).getArray();
+                loopState=list&&list->size()
+                    ?list->getUnchecked(0).getProperty("state",{}).toString():juce::String{};
+                if(loopState=="stopped"||loopState=="playing")break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            masterCheck(loopState=="stopped"||loopState=="playing",
+                "processor loop capture tap loop commits");
+            masterCheck(f.p->exportClipFloatForTest(0),
+                "processor loop capture tap float export admitted");
+            aion::WavExport exported;
+            bool ready=false;
+            for(unsigned n=0;n<20000&&!ready;++n){
+                f.pump(1,0,0);
+                if(f.p->takeClipFloatForTest(0,exported))ready=true;
+                else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            masterCheck(ready&&exported.floatLeft.size()==static_cast<std::size_t>(frames)
+                &&exported.floatRight.size()==static_cast<std::size_t>(frames),
+                "processor loop capture tap exact captured length");
+            if(tapCase==0){
+                wetLeft=std::move(exported.floatLeft);wetRight=std::move(exported.floatRight);
+            }else{
+                dryLeft=std::move(exported.floatLeft);dryRight=std::move(exported.floatRight);
+            }
+        }
+        bool audible=false;
+        for(int i=0;i<frames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            masterCheck(std::abs(wetLeft[index]-trim*dryLeft[index])<1e-6f
+                &&std::abs(wetRight[index]-trim*dryRight[index])<1e-6f,
+                "processor native mixer tap switches committed PCM from trim-printed WET to unprinted DRY");
+            audible|=std::abs(dryLeft[index])>1e-4f||std::abs(dryRight[index])>1e-4f;
+        }
+        masterCheck(audible,
+            "processor armed-loop capture ignores input mute/solo/inputMonitor/monitor level for both taps");
+    }
     const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-mixer-"+juce::Uuid().toString());
     masterCheck(root.createDirectory().wasOk(),"mixer temp directory");
@@ -747,7 +861,7 @@ int inputMixerProcessorTests(int block){
     }
     root.deleteRecursively();
     std::cout<<"PASS: one-strip InputId 0 routing/meter taps at "<<block
-        <<" frames: source modes, trim/fader/pan/mute/solo, WET armed-loop capture,"
+        <<" frames: source modes, trim/fader/pan/mute/solo, native mixer WET/DRY armed-loop capture,"
         " monitor independence, M vs MON separation, input/REC meters and versioned state\n";
     return 0;
 }

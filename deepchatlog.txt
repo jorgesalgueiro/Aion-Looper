@@ -16384,3 +16384,29 @@ Local evidence (all exit 0):
 
 Remaining for deterministic validation/audit:
 - Coordinator should run configured incremental build and mapped checks on the final tree (frontend-logic, native-js-syntax/native-ui-syntax; source-whitespace as configured) and independent audit. tests/NativeUiSmoke.cjs remains unmapped in validationGate profiles (explicit gap); it requires desktop WebView2 manual smoke. No physical device/listening/OS-dialog/acceptance-matrix checks run.
+CANDIDATE HANDOFF - 14 December 2026 UTC (independent audit 172ad5e1d77c429082f38c346f1b38a5 accepted)
+Author: independent LOW read-only audit. Source checkpoint: 8ad5cfeb4f80509e88ad43f55be5e4ff42693c97 plus accepted candidate working tree; protected owner/Harmony paths untouched and unstaged.
+
+Outcome:
+- Accepted loopCaptureTap WET/DRY selector in native INPUT strip: stable id native-input-loop-tap, enabled with accepted audio readiness, existing generation-bound mixer 'set' field loopCaptureTap via sendMixer, snapshot refresh with focused-element ownership; no new APVTS parameter, saved-state schema, DSP, parallel mixer or meter/warning change. All 3 task files reviewed; validation passed/drift-free/current; manual WebView2/Standalone smoke log passed.
+- Honest limits: tests/NativeUiSmoke.cjs remains unmapped in validationGate profiles; no physical device/listening/OS-dialog/acceptance-matrix checks. Minor test note: NativeUiSmoke restores WET unconditionally instead of captured originalTap (default WET).
+
+ACTIVE ASSIGNMENT (HIGH, focused next slice):
+Add bounded hardware-free native integration coverage for the approved loop-capture tap path without changing DSP, saved schema or UI behavior: use the existing Processor/Engine test harnesses and synthetic stereo input to verify that a native mixer 'set' loopCaptureTap='dry' vs 'wet' changes armed-loop committed PCM exactly from WET=trim*DRY to unprinted DRY (with input trim != 1) while leaving input mute/solo/monitor independence and existing meters/warnings unchanged. Also add tests/NativeUiSmoke.cjs to the configured validationGate smoke mapping if supported by the existing runner (do not weaken smoke assertions or reinstall packages); if mapping is not supported by current orchestration, report that gap explicitly instead of blocking. Preserve protected owner/Harmony paths, existing IDs, and all prior mixer/recording regressions; run frontend-logic, native-js-syntax, affected core tests at 64/128 and manual NativeUiSmoke as applicable.CANDIDATE HANDOFF - 14 December 2026 UTC (implementation worker HIGH; ready for deterministic validation/audit)
+Source checkpoint: HEAD 0ff743ec1412c1da184fedf0962eb140cc301c6c plus accepted candidate working tree; protected owner/Harmony paths untouched and unstaged.
+
+Outcome:
+- Added bounded hardware-free native integration coverage in tests/MasterRecordTests.cpp inputMixerProcessorTests (embedded production-processor suite, runs under --master-record 64/128). Uses existing MixerFixture and loop record/finish/export harnesses with synthetic stereo input (0.4/-0.2) and native mixer 'set' loopCaptureTap wet vs dry, trim=0.5 (non-unity), fader=0.5, mute=true, solo=true, inputMonitor=0, monitorLevel=0.25.
+- Verifies native mixer set snapshot tap selection; input/REC meters are tap-invariant (input meter post-trim/fader pre-mute/solo, REC meter silent under mute); armed-loop committed float PCM on both channels has WET=trim*DRY within 1e-6 and DRY non-silent, proving capture ignores mute/solo/inputMonitor/monitor level. No DSP, UI, saved schema, APVTS or config changes. Existing FrontendTests retain tap/warning/meter presentation assertions.
+
+ValidationGate mapping gap (explicit): tests/NativeUiSmoke.cjs remains unmapped. The deterministic runner executes terminal argv steps only and has no real Standalone/WebView2 desktop/CDP lifecycle support; docs state WebView2 UI flows are manual evidence. No config edit made; gap reported instead of blocking.
+
+Local evidence (run_logged.py unique full logs):
+- Build: D:\Jorge\Documents\Codex\Aion-Looper\build\tap-tests\tap-build-2-20261214T152310975017Z-dd153fa8.log (exit 0)
+- master-record-64: D:\Jorge\Documents\Codex\Aion-Looper\build\tap-tests\master-record-64-run2-20261214T152841137264Z-41c9dc65.log (exit 0)
+- master-record-128: D:\Jorge\Documents\Codex\Aion-Looper\build\tap-tests\master-record-128-run2-20261214T152842984102Z-8db887be.log (exit 0)
+- frontend-logic: D:\Jorge\Documents\Codex\Aion-Looper\build\tap-tests\frontend-logic-20261214T152257619072Z-2a8b431c.log (exit 0)
+- native-js-syntax: D:\Jorge\Documents\Codex\Aion-Looper\build\tap-tests\native-js-syntax-20261214T152303402178Z-40e001d5.log (exit 0)
+- Retained earlier failed iterations: tap-tests\master-record-64-20261214T152055195666Z-6d3de43c.log and master-record-128-20261214T152156034333Z-289ab4ff.log (test pump fixed; zero-frame wait never ticked loop action).
+
+Not run/remaining: manual NativeUiSmoke not rerun (no UI/resource change; prior accepted manual smoke remains at same UI source checkpoint; exact run still needs desktop Standalone/CDP if coordinator requires fresh evidence). Coordinator must run deterministic incremental core+processor build, source-whitespace, master-record 64/128 and any Linux/audit gates; Windows/Linux acceptance matrices, listening/device/OS-dialog checks not claimed.
