@@ -12,6 +12,9 @@ namespace aion {
 // subnormals, stereo asymmetry and headroom above 1.0 without normalization.
 // A nonfinite sample rejects the whole request instead of writing partial bytes.
 enum class WavEncoding : std::uint8_t {pcm16, float32};
+// Canonical float32 RIFF/WAVE stores 8 bytes per stereo frame and a 32-bit RIFF
+// size including the 48-byte header, so this is the exact writer/take ceiling.
+inline constexpr std::uint64_t wavFloat32MaxFrames = (std::uint64_t{0xffffffffu} - 48u) / 8u;
 std::vector<std::uint8_t> encodeWav(std::span<const float> left, std::span<const float> right, double sampleRate,
                                      unsigned channels=2, WavEncoding encoding=WavEncoding::pcm16);
 struct WavExport {

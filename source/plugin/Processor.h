@@ -896,11 +896,15 @@ private:
     std::shared_ptr<int> masterRecordLifetime=std::make_shared<int>(0);
     std::uint64_t masterRecordToken=0,masterRecordFrames=0,masterRecordStartFrame=0;
     juce::File masterRecordTarget;
-    std::uint32_t masterRecordGeneration=0,masterRecordChooserToken=0;
+    std::uint32_t masterRecordGeneration=0;
+    std::atomic<std::uint32_t> masterRecordChooserToken{0};
     bool masterRecordChooserOpen=false,masterRecordAudioStopped=false,masterRecordLimitReached=false;
     bool masterRecordCancelRequested=false,masterRecordOverwrite=false;
     std::vector<float> masterRecordChunkLeft,masterRecordChunkRight;
     std::atomic<int> masterRecordFailureInjection{0};
+    // Device release may run on the audio/host thread. It publishes only this
+    // lock-free terminal request; the message timer owns chooser/file cleanup.
+    std::atomic<bool> masterRecordReleaseRequested{false};
     void serviceMasterRecord();
     bool beginMasterRecordChooser(std::uint32_t generation,juce::String& error);
     void launchMasterRecordChooser(std::uint32_t generation);

@@ -346,6 +346,9 @@ public:
         return requestedGeneration==generation();
     }
     bool enqueueExport(ExportRequest request) noexcept; // Message owner, separate from performance FIFO.
+    // Per-take frame cap: the shorter of 30 minutes at the prepared rate and the
+    // canonical float32 WAV's 32-bit frame capacity. Pure and allocation-free.
+    static std::uint64_t masterRecordMaxFramesForRate(double sampleRate) noexcept;
     // Explicit RECORD MASTER. The audio owner applies start/stop at the exact
     // rendered sample; the message owner drains bounded prepared storage and
     // writes the WAV off audio. Never a second DSP graph or a background recorder.

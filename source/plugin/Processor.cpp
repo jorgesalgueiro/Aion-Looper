@@ -967,7 +967,7 @@ void AionProcessor::cancelReaperExportChooser(){
 }
 void AionProcessor::cancelMasterRecordChooser(){
     if(masterRecordState!=MasterRecordState::choosing)return;
-    ++masterRecordChooserToken;
+    masterRecordChooserToken.fetch_add(1,std::memory_order_acq_rel);
     masterRecordChooserOpen=false;
     masterRecordChooser.reset();
     masterRecordState=MasterRecordState::cancelled;
@@ -978,14 +978,15 @@ bool AionProcessor::beginMasterRecordChooser(std::uint32_t generation,juce::Stri
     if(masterRecordState==MasterRecordState::choosing||masterRecordState==MasterRecordState::starting
         ||masterRecordState==MasterRecordState::recording||masterRecordState==MasterRecordState::stopping)
         return fail("A RECORD MASTER take is already in progress");
-    if(!generation||generation!=engine.generation())
+    if(!generation||generation!=engine.generation()
+        ||preparedGeneration.load(std::memory_order_acquire)==0)
         return fail("RECORD MASTER unavailable: audio configuration changed");
     if(!(engine.masterRecordRate()>0))
         return fail("RECORD MASTER unavailable: audio is not ready");
     masterRecordGeneration=generation;
     masterRecordPath={};
     masterRecordChooserOpen=true;
-    ++masterRecordChooserToken;
+    masterRecordChooserToken.fetch_add(1,std::memory_order_acq_rel);
     masterRecordState=MasterRecordState::choosing;
     masterRecordStatus="Choose an unmastered master-recording destination";
     launchMasterRecordChooser(generation);
@@ -993,10 +994,11 @@ bool AionProcessor::beginMasterRecordChooser(std::uint32_t generation,juce::Stri
 }
 void AionProcessor::launchMasterRecordChooser(std::uint32_t generation){
     const auto suggested=juce::Time::getCurrentTime().formatted("master-%Y%m%d-%H%M%S.wav");
-    const auto token=masterRecordChooserToken;
+    const auto token=masterRecordChooserToken.load(std::memory_order_acquire);
     const std::weak_ptr<int> lifetime=masterRecordLifetime;
     const auto completed=[this,lifetime,token,generation](juce::File file){
-        if(lifetime.expired()||!masterRecordChooserOpen||token!=masterRecordChooserToken
+        if(lifetime.expired()||!masterRecordChooserOpen
+            ||token!=masterRecordChooserToken.load(std::memory_order_acquire)
             ||masterRecordState!=MasterRecordState::choosing)return;
         if(generation!=engine.generation()){
             masterRecordChooserOpen=false;masterRecordChooser.reset();
@@ -1027,7 +1029,8 @@ void AionProcessor::launchMasterRecordChooser(std::uint32_t generation){
     }
 }
 void AionProcessor::completeMasterRecordChooser(std::uint32_t chooserToken,const juce::File& selected){
-    if(!masterRecordChooserOpen||chooserToken!=masterRecordChooserToken
+    if(!masterRecordChooserOpen
+        ||chooserToken!=masterRecordChooserToken.load(std::memory_order_acquire)
         ||masterRecordState!=MasterRecordState::choosing)return;
     masterRecordChooserOpen=false;
     masterRecordChooser.reset();
@@ -1052,7 +1055,8 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
     if(masterRecordState==MasterRecordState::choosing||masterRecordState==MasterRecordState::starting
         ||masterRecordState==MasterRecordState::recording||masterRecordState==MasterRecordState::stopping)
         return fail("A RECORD MASTER take is already in progress");
-    if(!generation||generation!=engine.generation())
+    if(!generation||generation!=engine.generation()
+        ||preparedGeneration.load(std::memory_order_acquire)==0)
         return fail("RECORD MASTER unavailable: audio configuration changed");
     if(target==juce::File{}||target.getFileName().isEmpty()
         ||!juce::File::isAbsolutePath(target.getFullPathName()))
@@ -1182,11 +1186,20 @@ void AionProcessor::finishMasterRecordWriter(){
     masterRecordWriter.reset();
     masterRecordChunkLeft.clear();masterRecordChunkRight.clear();
     masterRecordState=MasterRecordState::saved;
-    masterRecordStatus=(masterRecordLimitReached?"RECORD MASTER saved (unmastered, 30-minute limit reached): ":
+    masterRecordStatus=(masterRecordLimitReached?"RECORD MASTER saved (unmastered, take length limit reached): ":
         "RECORD MASTER saved (unmastered): ")+masterRecordTarget.getFileName();
     masterRecordCancelRequested=false;
 }
 void AionProcessor::serviceMasterRecord(){
+    // A device release is a terminal request owned by this message timer. It
+    // retires an unchosen dialog without starting a replacement take and aborts
+    // an active take by discarding its un-finalized temporary file.
+    if(masterRecordReleaseRequested.exchange(false,std::memory_order_acq_rel)){
+        if(masterRecordState==MasterRecordState::choosing)cancelMasterRecordChooser();
+        if(masterRecordState==MasterRecordState::starting||masterRecordState==MasterRecordState::recording
+            ||masterRecordState==MasterRecordState::stopping)
+            abortMasterRecord("RECORD MASTER cancelled: audio device released",true);
+    }
     aion::MasterRecordEvent event{};
     while(engine.popMasterRecordEvent(event)){
         if(event.token!=masterRecordToken){
@@ -1211,14 +1224,19 @@ void AionProcessor::serviceMasterRecord(){
                 break;
             case aion::MasterRecordEventKind::limitReached:
                 masterRecordAudioStopped=true;
-                masterRecordLimitReached=true;
                 masterRecordFrames=event.frames;
-                masterRecordState=MasterRecordState::stopping;
-                masterRecordStatus="RECORD MASTER reached the 30-minute take limit; finishing";
+                if(masterRecordState==MasterRecordState::starting||masterRecordState==MasterRecordState::recording
+                    ||masterRecordState==MasterRecordState::stopping){
+                    masterRecordLimitReached=true;
+                    masterRecordState=MasterRecordState::stopping;
+                    masterRecordStatus="RECORD MASTER reached the take length limit; finishing";
+                }
                 break;
             case aion::MasterRecordEventKind::overflow:
                 masterRecordAudioStopped=true;
-                abortMasterRecord("RECORD MASTER failed: prepared recording storage overflowed");
+                if(masterRecordState==MasterRecordState::starting||masterRecordState==MasterRecordState::recording
+                    ||masterRecordState==MasterRecordState::stopping)
+                    abortMasterRecord("RECORD MASTER failed: prepared recording storage overflowed");
                 break;
             case aion::MasterRecordEventKind::cancelled:
                 // A terminal failure/stop already owns the status. Only an
@@ -5215,7 +5233,17 @@ void AionProcessor::invalidateDeviceClock() noexcept {
     if(deviceClockOwner)deviceClockOwner->advance();
     deviceClockOwner=nullptr;deviceClockEpoch=0;
 }
-void AionProcessor::releaseResources(){preparedGeneration.store(0,std::memory_order_release);engine.cancelDelayEdit();invalidateDeviceClock();}
+void AionProcessor::releaseResources(){
+    preparedGeneration.store(0,std::memory_order_release);
+    engine.cancelDelayEdit();
+    invalidateDeviceClock();
+    // A released device stops producing the master tap. Retire the current
+    // chooser token atomically so no late completion can start a take, then hand
+    // chooser/temporary-file cleanup to the message timer. This path must not
+    // touch the chooser, files, strings or buffers on the audio/host thread.
+    masterRecordChooserToken.fetch_add(1,std::memory_order_acq_rel);
+    masterRecordReleaseRequested.store(true,std::memory_order_release);
+}
 void AionProcessor::prepareToPlay(double rate, int) {
     preparedGeneration.store(0,std::memory_order_release);
     if(masterRecordState==MasterRecordState::starting||masterRecordState==MasterRecordState::recording
@@ -5224,6 +5252,9 @@ void AionProcessor::prepareToPlay(double rate, int) {
         masterRecordState=MasterRecordState::cancelled;
     }
     cancelMasterRecordChooser();
+    // Prepare owns the same terminal cleanup synchronously: a release request
+    // queued just before reconfigure is satisfied by the abort/cancel above.
+    masterRecordReleaseRequested.store(false,std::memory_order_release);
     // The read-only reader has no audio dependency. A reconfigure publishes only
     // this lock-free cancellation request; the message owner retires the job and
     // publishes its terminal status, so reconfigure/destruction cannot race the

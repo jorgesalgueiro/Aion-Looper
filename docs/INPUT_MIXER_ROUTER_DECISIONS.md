@@ -394,3 +394,13 @@ Proposed clarifications/amendments, all requiring owner sign-off:
   confirmed at both 384 kHz and 352.8 kHz. No build or test was run; none is
   required for this read-only gate. No product source, test, build output or
   saved format changed. No listening, device or OS-dialog claim is made.
+
+## Owner sign-off and existing master mixer — 14 December 2026
+
+The owner approved the additional defaults and explicitly noted that Aion already has a master mixer. Reuse and integrate with that existing mixer, its controls, identities and audio ownership. Do not build a parallel/replacement master mixer or redesign its UI unnecessarily.
+
+Approved: armed loops capture WET, ignoring input mute/solo; input mute affects the performed master while input solo is monitor-only; dry/wet stems ignore both. Monitoring independence remains approved from 13 December: unmonitored, non-muted inputs are still captured. Start with one stereo InputId 0 strip and mono-left/right selection; additional strips later. Input meter is post-FX/fader/pan, before mute/solo; add a separate pre-output-limiter REC meter and preserve existing loop/output meters. This input meter is not the pre-fader dry/wet stem level. Reuse existing master fader/pan/mute/FX paths where present; preserve existing musical behavior except these explicit routing changes.
+
+D1-D5 and D8 are approved; the earlier SIGN-OFF/blocked wording is historical and superseded. Plugin latency compensation D6 is deferred until hosting: do not implement its incomplete delay diagram or require a decision now. First slice has Lmax=0. Any future compensation must align input, loops and monitor-only click/clock behavior coherently. Mastering/tracker details remain deferred to their slices.
+
+Proceed automatically: fix confirmed recorder safety defects (release-abort and rate-aware WAV duration cap), then implement the agreed one-strip routing/meter additions in focused independently audited slices. Do not repeat this owner gate. Preserve the existing master mixer; this approval does not authorize hosting, speculative plugin UI, full mastering, native CLI migration or sweeping rewrites.

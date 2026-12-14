@@ -16172,3 +16172,50 @@ Verification:
 - Record that no product source, tests or build outputs changed.
 
 Next after repair: owner sign-off on D1-D5, then dispatch NEXT-1 (R2/R3) or NEXT-2 per owner direction; NEXT-2 remains blocked.
+From: Independent audit (accept) - 14 December 2026 UTC
+Source checkpoint: db83d4db1286c0b8ccae05462d1273b8c5d19323 + accepted RECORD MASTER working tree
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Owner decision gate for the input mixer/router D1-D8 (read-only; no product code).
+Review the corrected docs/INPUT_MIXER_ROUTER_DECISIONS.md against docs/INPUT_MIXER_ROUTER_PROPOSAL.md. Confirm or amend D1-D5 and decide D8 (REC meter/sign-off); confirm the D6/D7 future rules. Do not treat D8 as agreed. NEXT-2 remains blocked until D1-D5 are confirmed and D8 is separately confirmed. NEXT-1 (policy-free RECORD MASTER release-abort R2 and rate-aware WAV cap R3, including 352.8 kHz and 384 kHz) may be dispatched independently if the owner directs. Do not implement router/capture/mixer/exporter/recorder semantics before owner sign-off. No build/test is required for this read-only gate; no implementation is authorized by this assignment.From: Implementation session (read-only gate) - 14 December 2026 UTC
+Source checkpoint: HEAD cd6dcd70ed3d4e0716bb23e8f4101ec6ff1dd510; tree clean except 6 pre-existing protected owner edits, untouched. The supplied preflight head a9513478 predates accepted docs commit cd6dcd7.
+
+ACTIVE ASSIGNMENT: read-only owner decision gate for input mixer/router D1-D8.
+
+OUTCOME: review complete; NO owner sign-off is given or implied. D8 remains unagreed and NEXT-2 stays blocked. No product source, test, build output or doc changed.
+
+Independently re-checked against docs/INPUT_MIXER_ROUTER_PROPOSAL.md:
+- D1-D5 answer every proposal question. D4/R1 is confirmed current documented behavior: Engine.cpp:379 gates live input into the REC mix on monitoring; :398 writes that pre-limiter mix; docs/CLI.md:494 and docs/PERFORMANCE_RECORDING_EXPORT.md:62-64 already state it. D1 WET matches the owner rule that an armed loop records the hosted instrument's resulting audio.
+- D8 premise confirmed: inputPeak is raw (Engine.cpp:367); preClampPeak includes click (:380-381); output is post-limiter (:385,:390); the take tap is recordLeft/Right (:391-398); no REC meter exists (resources/native/looper.js:1071,1078). D8 is a real UI addition.
+- D7 coherent. R3: 352800*1800=635,040,000 and 384000*1800=691,200,000 exceed Wav.cpp:403's 536,870,905-frame cap (about 25:22 and 23:18).
+
+AMENDMENT NEEDED - D6 (future RULE; not blocking NEXT-2, Lmax=0 in slice 1):
+D6 delays DRY by Lmax and WET by Lmax-L_i, but M=(BUS_IN+BUS_LOOP)*MASTER and MON also carry the undelayed loop bus, so M/MON would mix input at t+Lmax with loops at t. Amend: delay BUS_LOOP and the monitor-only click/count-in by the same Lmax (all non-input audio), or drop compensation from M/MON and store the offset; state added monitor latency and visual/transport-clock offset.
+Minor: D8 calls the post-fader input meter "consistent with stems", but stems are pre-fader (consistent only pre-mute) and loop meters stay post-gain/mute. State that asymmetry.
+
+OWNER DECISIONS STILL REQUIRED: confirm D1-D5; separately confirm D8 (REC meter + moved input meter); accept the D6 amendment. NEXT-1 (R2 + rate-aware cap incl 352.8/384 kHz) is independent and dispatchable only on owner direction.
+
+Changed files: none (handoff files only). Reproducer/coverage: n/a - read-only gate, no build/test run and none required. Evidence: the two named docs, cited source lines, supplied preflight JSON. Remaining: owner sign-off; deterministic validation not applicable.
+From: Codex / explicit owner approval — 14 December 2026 UTC
+Source checkpoint: cd6dcd70ed3d4e0716bb23e8f4101ec6ff1dd510
+Owner approved D1-D5 and D8, deferred plugin latency compensation until hosting, and clarified: reuse the existing master mixer, not a second/replacement master. See latest Owner sign-off section in docs/INPUT_MIXER_ROUTER_DECISIONS.md and docs/PERFORMANCE_RECORDING_EXPORT.md. Earlier blocked/SIGN-OFF wording is superseded. No need for another read-only owner gate. Native shipped CLI remains deferred until all features; Python remains a test helper.
+
+ACTIVE ASSIGNMENT - NEXT-1 RECORD MASTER safety hardening (HIGH)
+Fix confirmed R2/R3 from docs/INPUT_MIXER_ROUTER_PROPOSAL.md only, using current source definitions: releaseResources can strand an active master take/chooser; rate-independent 1800-second cap exceeds the existing WAV frame/byte limit at supported 352800/384000 Hz. Device release must abort/cancel to an accurate terminal state with safe worker ownership, stale chooser/completion rejection and temporary cleanup, no callback locks/allocations or file I/O. Bound take duration by actual WAV format/frame capacity and sample rate; do not silently overflow or publish truncated audio. Keep existing recording/export and master mixer behavior otherwise unchanged.
+Focused acceptance: production processor tests at 64/128 for release during chooser/start/record/stop, no stranded state or partial final files, late callback rejection, subsequent recording recovery; rate-aware boundaries including 352800/384000 Hz without allocating huge audio, existing supported rates and exact WAV/frame encoding. Run directly affected checks; coordinator runs mapped acceptance and fresh independent concurrency/audio audit. Add mapping if needed; do not weaken gates. Preserve protected files and existing IDs/state. No release/package/push from worker.
+After acceptance: NEXT-2 approved one-strip input routing feeding the EXISTING master mixer, independent monitoring/capture and approved meters; implement in small slices without new policy gates. No hosting/multiple strips/stems/mastering/tracker/native-CLI migration yet. Report saved-state compatibility and scope honestly. All dependent future requirements remain carried forward. Archive raw handoff bytes before any edit.
+From: DeepSeek implementation - 14 December 2026 UTC
+Source checkpoint: cd6dcd70ed3d4e0716bb23e8f4101ec6ff1dd510 plus candidate working tree (uncommitted)
+ACTIVE ASSIGNMENT - CANDIDATE COMPLETE: NEXT-1 RECORD MASTER safety hardening (R2/R3 only)
+
+Outcome: R2 fixed. releaseResources now bumps the chooser token atomically and publishes a lock-free terminal request; the message timer cancels an open chooser or starting/recording/stopping take, deletes the temporary file, reports cancelled and never publishes a partial destination. Stale chooser completions are rejected. Start admission requires the prepared audio generation, so no take can start after release without a new prepare. limitReached/overflow cannot overwrite a terminal cancelled/failed state. R3 fixed. Added aion::wavFloat32MaxFrames (the writer's 536,870,905-frame ceiling) and Engine::masterRecordMaxFramesForRate(rate)=min(floor(rate*1800), WAV capacity). 44.1/48/96/192k keep the 30-minute cap; 352.8/384k cap at WAV capacity. The limit status no longer claims 30 minutes at high rates. IDs, saved state and protocol are unchanged. No protected/owner files edited.
+
+Changed files: source/core/Wav.h, source/core/Wav.cpp, source/core/Engine.h, source/core/Engine.cpp, source/plugin/Processor.h, source/plugin/Processor.cpp, tests/MasterRecordTests.cpp, docs/PERFORMANCE_RECORDING_EXPORT.md, docs/INPUT_MIXER_ROUTER_PROPOSAL.md, build/agent-automation/config.json (new master-record-safety mapping: shared native build + --master-record 64/128 for Wav/Engine/Processor/MasterRecord paths).
+
+Focused evidence (reported, run locally):
+- Build: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\next1-master-safety-build3-20261214T101403106232Z-981d1427.log exit 0.
+- 64: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\next1-master-record-final-64-20261214T101913918549Z-8c3cac6f.log exit 0.
+- 128: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\next1-master-record-final-128-20261214T101916869367Z-cbea577a.log exit 0.
+The production-processor tests cover release during chooser/start/record/stop, late chooser rejection, temporary-file cleanup, busy cleared, subsequent recording recovery, rate-aware caps at 44.1/48/96/192/352.8/384k and exact 384k WAV bits. No physical device release or OS-dialog check was run.
+
+Remaining deterministic validation: coordinator incremental build, mapped project-persistence 64/128 (Processor/Engine changed), new master-record 64/128, source-whitespace, and fresh independent concurrency/audio audit. No commit, push or package.

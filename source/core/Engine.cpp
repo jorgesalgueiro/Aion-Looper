@@ -1,4 +1,5 @@
 #include "core/Engine.h"
+#include "core/Wav.h"
 #include <algorithm>
 #include <cmath>
 namespace aion {
@@ -18,6 +19,11 @@ float Engine::softLimit(float value) noexcept {
     const float excess=magnitude-knee;
     const float limited=knee+width*excess/(excess+width);
     return std::copysign(limited,value);
+}
+std::uint64_t Engine::masterRecordMaxFramesForRate(double sampleRate) noexcept {
+    if(!std::isfinite(sampleRate)||sampleRate<=0)return 0;
+    const auto rateFrames=static_cast<std::uint64_t>(sampleRate*1800.0);
+    return std::min(rateFrames,wavFloat32MaxFrames);
 }
 Engine::~Engine() {clearPendingLoads();}
 void Engine::clearPendingLoads() noexcept {
@@ -55,7 +61,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     {
         const auto ringSeconds=6.0;
         const auto ring=static_cast<std::uint32_t>(std::clamp(rate*ringSeconds,4096.0,1048576.0));
-        const auto maxFrames=static_cast<std::uint64_t>(rate*1800.0);
+        const auto maxFrames=masterRecordMaxFramesForRate(rate);
         masterRecorder.prepare(rate,ring,maxFrames);
     }
     LoopCommand oldCommand{}; while (loopCommands->pop(oldCommand)) {};

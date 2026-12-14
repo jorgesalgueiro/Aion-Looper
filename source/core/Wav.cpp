@@ -400,7 +400,7 @@ bool WavFloat32StreamWriter::append(const float* left,const float* right,unsigne
     if(!stream.is_open()){failure=true;return false;}
     if(!count)return true;
     if(!left||!right){failure=true;return false;}
-    if(frames+count>((std::uint64_t{0xffffffffu}-48u)/8u)){failure=true;return false;}
+    if(frames+count>wavFloat32MaxFrames){failure=true;return false;}
     while(count){
         const auto chunk=static_cast<unsigned>(std::min<std::size_t>(count,scratch.size()/8u));
         std::size_t offset=0;

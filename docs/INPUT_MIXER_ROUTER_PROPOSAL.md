@@ -212,6 +212,9 @@ decisions already deferred in `docs/PERFORMANCE_RECORDING_EXPORT.md:12`.
 
 ## 7. Current-delivery risks (reported, not fixed here)
 
+Status 14 December 2026: R2 and R3 are fixed by the NEXT-1 safety slice described
+below. R1 remains open for the approved input-router work.
+
 R1. **Capture is gated by monitoring.** `Engine.cpp:379` includes live input
 only when `inputMonitor` is on; the master tap at `:398` therefore records loop
 audio only while the input is unmonitored. This contradicts the stated
@@ -224,7 +227,9 @@ its chooser. A device release can leave the state starting/recording/stopping
 with no further audio, so no stopped event finalizes the temp file and the
 status may remain busy until reconfigure/close. File cleanup must stay off the
 audio/device thread; a lock-free terminal request consumed by the message timer
-is the likely shape.
+is the likely shape. **Fixed:** `releaseResources` publishes that request and
+retires the chooser token; the message service cancels the take/chooser and
+deletes the temporary file.
 
 R3. **30-minute cap exceeds the 32-bit WAV limit at 384 kHz.**
 `Engine.cpp:58` prepares `rate * 1800` frames; `Wav.cpp:403` rejects beyond
@@ -233,7 +238,9 @@ binds first. At 384 kHz the writer fails at about 23 min 18 s, and the present
 write-error path aborts the take and discards the temporary file. Options:
 cap at `min(30 min, WAV capacity)` per rate and report `limitReached`
 (recommended, no format change), or move to RF64/BW64 (new compatibility work).
-Do not claim 30 minutes at 384 kHz.
+Do not claim 30 minutes at 384 kHz. **Fixed:** the prepared cap is
+`min(30 minutes, canonical float32 WAV frame capacity)` per rate, so 352.8/384
+kHz reach the format limit cleanly and finalize only complete captured frames.
 
 ## 8. Smallest next implementation slice (recommended)
 

@@ -29,6 +29,42 @@ std::vector<std::uint8_t> readMasterFile(const juce::File& file){
 int masterRecordProcessorTests(int block){
     using namespace aion;
     masterCheck(block==64||block==128,"master block");
+    // R3: the per-take cap is the shorter of 30 minutes and the exact float32
+    // WAV frame ceiling. No take-sized allocation is needed to validate it.
+    masterCheck(wavFloat32MaxFrames==(std::uint64_t{0xffffffffu}-48u)/8u,"master WAV frame ceiling");
+    masterCheck(Engine::masterRecordMaxFramesForRate(44100.0)==79380000ull,"master 44.1k cap");
+    masterCheck(Engine::masterRecordMaxFramesForRate(48000.0)==86400000ull,"master 48k cap");
+    masterCheck(Engine::masterRecordMaxFramesForRate(96000.0)==172800000ull,"master 96k cap");
+    masterCheck(Engine::masterRecordMaxFramesForRate(192000.0)==345600000ull,"master 192k cap");
+    masterCheck(Engine::masterRecordMaxFramesForRate(352800.0)==wavFloat32MaxFrames,"master 352.8k WAV cap");
+    masterCheck(Engine::masterRecordMaxFramesForRate(384000.0)==wavFloat32MaxFrames,"master 384k WAV cap");
+    masterCheck(Engine::masterRecordMaxFramesForRate(384000.0)<static_cast<std::uint64_t>(384000.0*1800.0),
+        "master 384k does not inherit the unrepresentable 30-minute frame count");
+    masterCheck(Engine::masterRecordMaxFramesForRate(0.0)==0,"master invalid rate cap");
+    MasterRecorder bounded;
+    bounded.prepare(384000.0,4096,Engine::masterRecordMaxFramesForRate(384000.0));
+    masterCheck(bounded.maxFrames()==wavFloat32MaxFrames,"master recorder keeps the rate-aware WAV cap");
+    bounded.prepare(48000.0,4096,Engine::masterRecordMaxFramesForRate(48000.0));
+    masterCheck(bounded.maxFrames()==86400000ull,"master recorder keeps the 48k time cap");
+    const auto rateRoot=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-master-rate-"+juce::Uuid().toString());
+    masterCheck(rateRoot.createDirectory().wasOk(),"master rate temp directory");
+    const auto rateFile=rateRoot.getChildFile("master-384k-format.wav");
+    {
+        WavFloat32StreamWriter writer;
+        masterCheck(writer.open(rateFile.getFullPathName().toStdString(),384000.0),
+            "master WAV writer opens at 384 kHz");
+        const float left[2]{0.25f,-0.5f},right[2]{-0.125f,1.5f};
+        masterCheck(writer.append(left,right,2),"master WAV writer appends at 384 kHz");
+        masterCheck(writer.finalize(),"master WAV writer finalizes at 384 kHz");
+    }
+    const auto rateBytes=readMasterFile(rateFile);
+    WavData rateDecoded;
+    masterCheck(decodeWavProjectFloat32(std::span<const std::uint8_t>(rateBytes.data(),rateBytes.size()),
+        384000.0,2,rateDecoded)==WavDecodeStatus::ok,"master 384 kHz WAV decodes as float32");
+    masterCheck(rateDecoded.left==std::vector<float>({0.25f,-0.5f}),"master 384 kHz exact left bits");
+    masterCheck(rateDecoded.right==std::vector<float>({-0.125f,1.5f}),"master 384 kHz exact right bits");
+    rateRoot.deleteRecursively();
     const auto root=juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-master-record-"+juce::Uuid().toString());
     masterCheck(root.createDirectory().wasOk(),"master temp directory");
@@ -288,9 +324,123 @@ int masterRecordProcessorTests(int block){
     fresh(juce::File{});
     masterCheck(stateOf(snapshot())=="cancelled","master chooser empty selection cancels");
     masterCheck(!chosen.existsAsFile(),"master cancelled chooser writes nothing");
+    // R2: device release must retire an open chooser or active take on the
+    // message owner, reject late completions and remove the temporary file.
+    const auto releaseDir=root.getChildFile("release");
+    masterCheck(releaseDir.createDirectory().wasOk(),"master release temp directory");
+    auto prepare=[&]{
+        p->prepareToPlay(48000,block);
+        for(int n=0;n<2048;n+=block)pump();
+    };
+    const auto releaseChooseFile=releaseDir.getChildFile("chooser.wav");
+    auto releaseChoose=std::make_shared<std::function<void(juce::File)>>();
+    p->setMasterRecordDestinationForTest([releaseChoose](const juce::String&,std::function<void(juce::File)> complete){
+        *releaseChoose=std::move(complete);
+    });
+    reply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("choose",true);
+        object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"release chooser opens");
+    masterCheck(stateOf(snapshot())=="choosing","release chooser reports choosing");
+    masterCheck(releaseChoose&&*releaseChoose,"release chooser callback captured");
+    auto staleReleaseChoose=*releaseChoose;
+    p->releaseResources();
+    staleReleaseChoose(releaseChooseFile);
+    auto chooserReleased=snapshot();
+    masterCheck(stateOf(chooserReleased)=="cancelled","release cancels an open chooser");
+    masterCheck(!releaseChooseFile.existsAsFile(),"release chooser never starts a take");
+    masterCheck(releaseDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "release chooser leaves no temporary file");
+    prepare();
+    const auto startingFile=releaseDir.getChildFile("starting.wav");
+    reply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",startingFile.getFullPathName());
+        object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"release starting take admitted");
+    masterCheck(stateOf(snapshot())=="starting","release starting take is queued");
+    p->releaseResources();
+    auto startingReleased=snapshot();
+    masterCheck(stateOf(startingReleased)=="cancelled","release cancels a starting take");
+    masterCheck(!startingFile.existsAsFile(),"release starting take never publishes");
+    masterCheck(releaseDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "release starting take cleans its temporary file");
+    prepare();
+    const auto recordingFile=releaseDir.getChildFile("recording.wav");
+    reply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",recordingFile.getFullPathName());
+        object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"release recording take admitted");
+    waitState("recording","release recording take starts",true);
+    for(int i=0;i<block;++i){audio.setSample(0,i,0.3f);audio.setSample(1,i,-0.3f);}
+    p->processBlock(audio,midi);midi.clear();
+    p->releaseResources();
+    auto recordingReleased=snapshot();
+    masterCheck(stateOf(recordingReleased)=="cancelled","release cancels an active take");
+    masterCheck(!recordingFile.existsAsFile(),"release active take never publishes a partial file");
+    masterCheck(releaseDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "release active take cleans its temporary file");
+    masterCheck(!static_cast<bool>(recordingReleased.getProperty("masterRecordBusy",true)),
+        "release does not leave the recorder busy");
+    prepare();
+    const auto stoppingFile=releaseDir.getChildFile("stopping.wav");
+    reply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",stoppingFile.getFullPathName());
+        object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"release stopping take admitted");
+    waitState("recording","release stopping take starts",true);
+    for(int i=0;i<block;++i){audio.setSample(0,i,0.2f);audio.setSample(1,i,0.2f);}
+    p->processBlock(audio,midi);midi.clear();
+    reply=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","stop");
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"release stopping take stops");
+    p->releaseResources();
+    auto stoppingReleased=snapshot();
+    masterCheck(stateOf(stoppingReleased)=="cancelled","release cancels a stopping take");
+    masterCheck(!stoppingFile.existsAsFile(),"release stopping take never publishes");
+    masterCheck(releaseDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+        "release stopping take cleans its temporary file");
+    // A subsequent prepare/start/stop cycle must record normally.
+    prepare();
+    const auto recoveredFile=root.getChildFile("master-recovered.wav");
+    reply=call([&](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","start");
+        object.setProperty("output",recoveredFile.getFullPathName());
+        object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),reply.getProperty("error",{}).toString().toRawUTF8());
+    waitState("recording","release recovery records",true);
+    for(int i=0;i<block;++i){audio.setSample(0,i,0.25f);audio.setSample(1,i,-0.25f);}
+    p->processBlock(audio,midi);midi.clear();
+    reply=call([](juce::DynamicObject& object){
+        object.setProperty("operation","masterRecord");
+        object.setProperty("action","stop");
+    });
+    masterCheck(static_cast<bool>(reply.getProperty("ok",{})),"release recovery stops");
+    p->processBlock(flush,midi);midi.clear();
+    auto recovered=waitState("saved","release recovery finalizes");
+    masterCheck(recoveredFile.existsAsFile(),"release recovery publishes its take");
+    masterCheck(static_cast<juce::int64>(recovered.getProperty("masterRecordFrames",0))==block,
+        "release recovery exact frame count");
     p->setMasterRecordDestinationForTest({});
     cleanup();
-    std::cout<<"PASS: RECORD MASTER production processor at "<<block<<" frames: explicit start/stop, exact stereo performed input+loop mix,"
-        " finalize-only publication, disk failure, explicit cancel and chooser cancel/stale fencing\n";
+    std::cout<<"PASS: RECORD MASTER production processor at "<<block<<" frames: exact start/stop performed input+loop mix,"
+        " finalize-only publication, disk failure, explicit cancel, chooser cancel/stale fencing,"
+        " device release during chooser/start/record/stop with temporary cleanup and recovery,"
+        " and the rate-aware 384 kHz WAV take cap\n";
     return 0;
 }
