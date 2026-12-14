@@ -1,13 +1,5 @@
-From: Independent audit - 14 December 2026 UTC
-Source checkpoint: 7707444b45019104891238e8ff9be53b47a39d43 + accepted RECORD MASTER working tree
+From: Independent audit (accept) - 14 December 2026 UTC
+Source checkpoint: a9513478dc66892e4038ac50d1d2f5737784aa30 + accepted RECORD MASTER working tree
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
 
-ACTIVE ASSIGNMENT - Input mixer/router foundation (design-first) for RECORD MASTER and EXP INPUT/MASTER/ALL. Not accepted; no dependent code yet.
-
-Context: RECORD MASTER GUI/CLI and unmastered WAV first delivery is accepted with passing Windows/Linux 64/128 validation. Read docs/PERFORMANCE_RECORDING_EXPORT.md (Owner-approved defaults and RECORD MASTER first delivery) and the current Engine tap/Processor recorder. Produce a compact signal-flow proposal covering input source/channel selection, input trim/FX, dry/wet taps, per-input fader/pan/mute, monitor versus capture independence, loop and master buses, and the relationship to RECORD MASTER and future EXP INPUT/MASTER/ALL. List only genuinely unresolved owner decisions; do not silently choose routing/tap semantics. Assess the existing tracker and mastering policy, then propose the smallest next implementation slice. No broad rewrite and no REAPER-only acceptance exercises.
-
-Follow-up risks to include in the proposal, not silently fix without owner agreement:
-- Engine.cpp:379 records live input only when inputMonitor is enabled (default false); owner says monitoring independent of capture.
-- Processor.cpp:5218 releaseResources does not abort an active master take; a device release can strand recording/stopping state.
-- Engine.cpp:58 30-minute cap exceeds the 32-bit WAV data limit at 384 kHz; Wav.cpp:403 aborts at about 23.3 minutes.
-
-Known non-gate gaps: actual WebView2 RECORD MASTER button click and Python aion.py master record/stop/status integration were not executed. Do not claim physical device/listening or other-platform acceptance.
+ACTIVE ASSIGNMENT - Owner decision gate for the input mixer/router D1-D8 (read-only; no product code). Review docs/INPUT_MIXER_ROUTER_PROPOSAL.md and answer D1-D8, especially D1 armed-loop capture tap, D3 solo/stem mute, D4 monitoring-vs-capture, and D5 input inventory. Confirm or amend the section 3 owner-approved defaults. Do not implement router, capture, mixer, exporter or recorder semantics until D1-D5 are decided. After the decisions, dispatch NEXT-1 (policy-free RECORD MASTER release-abort + rate-aware WAV cap) or NEXT-2 (one-strip router) only as the owner directs. No build/test is required for this read-only gate; no implementation is authorized by this assignment.

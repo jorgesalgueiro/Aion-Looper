@@ -16023,3 +16023,54 @@ checks not executed. No protected owner/private path staged.
 
 Env note: local pwsh inherited GIT_CONFIG_COUNT=10 without GIT_CONFIG_KEY_*; cleared
 per command only. No git config/credential change.
+From: Independent audit - 14 December 2026 UTC
+Source checkpoint: 7707444b45019104891238e8ff9be53b47a39d43 + accepted RECORD MASTER working tree
+
+ACTIVE ASSIGNMENT - Input mixer/router foundation (design-first) for RECORD MASTER and EXP INPUT/MASTER/ALL. Not accepted; no dependent code yet.
+
+Context: RECORD MASTER GUI/CLI and unmastered WAV first delivery is accepted with passing Windows/Linux 64/128 validation. Read docs/PERFORMANCE_RECORDING_EXPORT.md (Owner-approved defaults and RECORD MASTER first delivery) and the current Engine tap/Processor recorder. Produce a compact signal-flow proposal covering input source/channel selection, input trim/FX, dry/wet taps, per-input fader/pan/mute, monitor versus capture independence, loop and master buses, and the relationship to RECORD MASTER and future EXP INPUT/MASTER/ALL. List only genuinely unresolved owner decisions; do not silently choose routing/tap semantics. Assess the existing tracker and mastering policy, then propose the smallest next implementation slice. No broad rewrite and no REAPER-only acceptance exercises.
+
+Follow-up risks to include in the proposal, not silently fix without owner agreement:
+- Engine.cpp:379 records live input only when inputMonitor is enabled (default false); owner says monitoring independent of capture.
+- Processor.cpp:5218 releaseResources does not abort an active master take; a device release can strand recording/stopping state.
+- Engine.cpp:58 30-minute cap exceeds the 32-bit WAV data limit at 384 kHz; Wav.cpp:403 aborts at about 23.3 minutes.
+
+Known non-gate gaps: actual WebView2 RECORD MASTER button click and Python aion.py master record/stop/status integration were not executed. Do not claim physical device/listening or other-platform acceptance.From: Implementation session (design-first) - 14 December 2026 UTC
+Source checkpoint: a9513478dc66892e4038ac50d1d2f5737784aa30 + accepted RECORD MASTER working tree
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Input mixer/router foundation (design-first). COMPLETE as a proposal; no dependent code authorized.
+
+Outcome: created docs/INPUT_MIXER_ROUTER_PROPOSAL.md. It records the verified current path (one stereo input bus; inputMonitor gates output AND RECORD MASTER; master tap post-fader, pre-limiter, pre-click; no input/master FX, trim, strips, monitor level or persisted mixer state), the proposed DRY/WET/S/M/MON tap contract, stable InputId and versioned-mixer compatibility requirements, owner-approved defaults, and the EXP INPUT/MASTER/ALL mapping.
+
+Unresolved owner decisions blocking the router: D1 armed-loop capture tap; D2 monitoring topology and fate of inputMonitor; D3 solo scope; D4 confirm unmonitored input is still captured in the master take; D5 input count/channel mapping; D6 FX latency/tail alignment; D7 master FX and tap position; D8 meter positions. Already deferred: loudness/true-peak/mastering targets, stem bit depth, stop/tail, .trk schema/replay.
+
+Tracker assessment: original .trk is JSON ascii_tracker_song patterns of ON/OFF/MUT/UNM/LOP only; native tracker is not ported. An audio-only take cannot produce a truthful EXP MASTER .trk; replay needs a native event scheduler, versioned performance-event schema plus media/plugin state.
+
+Mastering assessment: the take is unmastered float before softLimit, with no loudness/true-peak policy. EXP MASTER needs an offline pass and owner targets, never live gain.
+
+Reported risks, not fixed: Engine.cpp:379 capture gated by inputMonitor; Processor.cpp:5218 releaseResources does not abort an active take/chooser (prepareToPlay does, :5221-5226); Engine.cpp:58 1800 s cap conflicts with Wav.cpp:403 at 384 kHz, where the writer fails near 23:18 and the take is discarded.
+
+Recommended next slice: NEXT-1 policy-free RECORD MASTER safety hardening (release-abort + rate-aware WAV cap), then NEXT-2 one-strip router only after D1-D5.
+
+Verification: design-only; no product source, tests, builds or acceptance matrices changed or run. No owner/private files touched. Evidence: docs/INPUT_MIXER_ROUTER_PROPOSAL.md.
+
+Next assignment: owner review/decision of the proposal (D1-D8), then dispatch NEXT-1 or NEXT-2. Do not implement routing/capture semantics before those decisions.
+From: Independent audit (repair) - 14 December 2026 UTC
+Source checkpoint: a9513478dc66892e4038ac50d1d2f5737784aa30 + accepted RECORD MASTER working tree
+Preflight: passed; build/agent-automation/runs/preflight-25bdf6164e8e401db8a01027e99c8fb1/validation-40b4117ab0904b0abe584e5e6e167e11.json
+
+ACTIVE ASSIGNMENT - Correct the input mixer/router proposal's stem mute contract (documentation only; no product code).
+
+Repair the blocker in docs/INPUT_MIXER_ROUTER_PROPOSAL.md:
+- Lines 78-80 say DRY_i and WET_i ignore fader/pan/mute; lines 115-117 say wet is after trim/FX and before fader/pan/mute.
+- Line 87 nevertheless says "Muted inputs still write their exact duration as silence." That silently decides an unapproved stem-mute policy and contradicts the approved tap positions.
+- Replace that sentence with an explicit statement that M still writes exact duration as silence for a muted input, while DRY/WET remain pre-mute (a muted input's dry/wet still carry signal). If stem mute is wanted, add it as an explicit owner decision (for example, extend D3/D4), not an assertion.
+- Keep the rest of the document, its line references and the owner-approved defaults intact. Do not implement routing, capture, mixer, exporter or recorder code. Do not touch protected owner/private paths.
+
+Verification for this repair:
+- Re-read docs/INPUT_MIXER_ROUTER_PROPOSAL.md lines 76-90 and 113-123; confirm the tap table, proposed stem behavior and approved defaults agree.
+- No build or test run is required for this docs-only change; report honestly that no product source, tests or build outputs changed.
+- Evidence: the corrected document only.
+
+Next after repair: owner review/decision of D1-D8. Then dispatch NEXT-1 (policy-free RECORD MASTER release-abort + rate-aware WAV cap) or NEXT-2 (one-strip router) only as the owner directs. Do not implement router/capture semantics before D1-D5.
