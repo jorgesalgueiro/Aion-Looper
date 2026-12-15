@@ -1151,9 +1151,11 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   "document.getElementById('live_mm_slider_master_vol')","setParameter('masterGain',value)",
   "document.getElementById('live_mm_slider_in_0')","sendMixer({fader:value})",
   "document.getElementById('live_mm_mute_in_0')","sendMixer({mute:!current.mute})",
-  "window.AionRenderLoopMeter(liveInputRow.meter","liveMasterRow.volume.disabled=!active",
+  "window.AionRenderLoopMeter(liveMasterRow.meter","window.AionRenderLoopMeter(liveInputRow.meter","liveMasterRow.volume.disabled=!active",
   "liveInputRow.volume.disabled=!active","liveInputRow.mute.disabled=!active"
  ])assert(controller.includes(needle),'Production LIVE master/input integration '+needle);
+ assert(!controller.includes('Master RMS/held-peak metering is unavailable in the LIVE strip'),'LIVE master meter no longer uses the unavailable placeholder');
+ assert(!controller.includes("meter.setAttribute('aria-disabled','true')"),'No LIVE meter is marked aria-disabled as a placeholder');
  assert(!controller.includes("container.querySelector('.live-mixer-console').firstElementChild.remove()"),'Master strip is retained in the LIVE console');
  console.log('PASS: original LIVE master + InputId 0 strip markup '+cases+' complete cases; existing masterGain/InputMixer command routing retained');
 }
@@ -1221,6 +1223,54 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  console.log('PASS: main ASCII VU uses shared native RMS/held-peak projection, 20 cells, peak/clip markers, silence/nonfinite/legacy guards and conditional DOM writes');
  console.log('PASS: native LIVE strip meter maps real stereo RMS/held peak, silence/nonfinite guards and original ASCII VU DOM without fake peak-derived RMS');
 }
+// LIVE master strip refresh renders the native pre-limiter performed-mix
+// recordMeter through the shared AionLoopMeter/AionRenderLoopMeter projection
+// and restores its performed-mix description after renderer initialization.
+{
+ const controls={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/controls.js'),'utf8'),controls);
+ const render=controls.window.AionRenderLoopMeter,project=controls.window.AionLoopMeter;
+ const title='RMS / held sample peak · dBFS (pre-limiter performed M-tap mix after faders/pan/mute and master gain; excludes monitor/click)';
+ const label='Master pre-limiter performed mix level';
+ const makeMeter=()=>{
+  const peak={hidden:false},readout={textContent:''},labelNode={textContent:''},rail={isConnected:false},props={},attrs={},classes=new Set();
+  const el={title:'',style:{setProperty:(name,value)=>{props[name]=value;}},classList:{toggle:(name,on)=>on?classes.add(name):classes.delete(name)},setAttribute:(name,value)=>{attrs[name]=value;},removeAttribute:name=>{delete attrs[name];},querySelector:selector=>selector==='.vu-rail'?rail:selector==='.vu-peak'?peak:selector==='.vu-readout'?readout:selector==='.vu-label'?labelNode:null};
+  return {el,peak,readout,props,attrs,classes};
+ };
+ const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8').replace(/\r\n/g,'\n');
+ const start=source.indexOf('            if(liveMasterRow){'),end=source.indexOf('            if(liveInputRow){',start);
+ assert(start>=0&&end>start,'Locate production LIVE master refresh block');
+ const refresh=source.slice(start,end);
+ const makeContext=recordMeter=>{
+  const meter=makeMeter();
+  const liveMasterRow={volume:{value:'',disabled:false},label:{textContent:''},meter:meter.el};
+  return {meter,liveMasterRow,context:{snapshot:{masterGain:0.42,recordMeter,masterPeak:0.9,inputMeter:{rmsLeft:0.1,rmsRight:0.1,peakLeft:0.1,peakRight:0.1,clipped:false}},document:{activeElement:null},active:true,liveMasterRow,window:{AionRenderLoopMeter:render,AionLoopMeter:project}}};
+ };
+ let fixture=makeContext({rmsLeft:0.5,rmsRight:0.25,peakLeft:0.5,peakRight:0.25,clipped:false});
+ vm.runInNewContext(refresh,fixture.context);
+ assert.equal(fixture.meter.el.title,title,'First LIVE master refresh sets the pre-limiter performed-mix description');
+ assert.equal(fixture.meter.attrs['aria-label'],label,'First LIVE master refresh sets the performed-mix aria-label');
+ assert.equal(fixture.meter.attrs['aria-disabled'],undefined,'LIVE master meter is active, not a placeholder');
+ assert.equal(fixture.meter.attrs.role,'meter','LIVE master meter exposes the shared meter role');
+ assert.equal(fixture.meter.readout.textContent,'-6.0 dBFS','LIVE master meter presents the native recordMeter held peak, not block masterPeak');
+ assert.equal(fixture.meter.attrs['aria-valuenow'],'-6.0');assert.equal(fixture.meter.attrs['aria-valuetext'],'-6.0 dBFS');
+ assert.equal(fixture.meter.props['--vu-rms'],'86.6%');assert.equal(fixture.meter.props['--vu-peak'],'90.0%');
+ assert.equal(fixture.meter.el.title.includes('stereo loop output'),false,'LIVE master meter never keeps the loop-output description');
+ fixture=makeContext({rmsLeft:1.5,rmsRight:1.5,peakLeft:1.5,peakRight:1.5,clipped:true});
+ vm.runInNewContext(refresh,fixture.context);vm.runInNewContext(refresh,fixture.context);
+ assert.equal(fixture.meter.el.title,title,'Repeated LIVE master refreshes retain the performed-mix description');
+ assert.equal(fixture.meter.attrs['aria-label'],label,'Repeated LIVE master refreshes retain the performed-mix aria-label');
+ assert.equal(fixture.meter.readout.textContent,'CLIP','LIVE master meter presents the native recordMeter clip latch');
+ assert(fixture.meter.classes.has('vu-clipped'),'LIVE master meter reflects recordMeter clipping');
+ fixture=makeContext({rmsLeft:0,rmsRight:0,peakLeft:0,peakRight:0,clipped:false});
+ vm.runInNewContext(refresh,fixture.context);
+ assert.equal(fixture.meter.readout.textContent,'−∞ dBFS','LIVE master silence stays finite from native recordMeter');
+ assert.equal(fixture.meter.props['--vu-rms'],'0.0%');assert.equal(fixture.meter.props['--vu-peak'],'0.0%');
+ fixture=makeContext(undefined);
+ vm.runInNewContext(refresh,fixture.context);
+ assert.equal(fixture.meter.readout.textContent,'−∞ dBFS','Missing recordMeter stays silent without inventing a level');
+ console.log('PASS: LIVE master meter renders native pre-limiter recorded-mix RMS/held-peak/clip with performed-mix title/aria-label after refresh');
+}
+
 // LIVE input strip refresh must restore its input-specific meter description
 // after AionRenderLoopMeter's first initialization applies the loop-output one.
 {

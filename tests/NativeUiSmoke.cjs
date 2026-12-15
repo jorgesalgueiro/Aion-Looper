@@ -172,11 +172,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    inputLabel:el('live_mm_slider_in_0').closest('.live-mixer-fader').parentElement.querySelector('label').textContent,
    muteTitle:el('live_mm_mute_in_0').title,
    masterMeterDisabled:el('live_mm_vu_master').getAttribute('aria-disabled'),
+   masterMeterRole:el('live_mm_vu_master').getAttribute('role'),
+   masterMeterText:el('live_mm_vu_master').getAttribute('aria-valuetext'),
+   masterMeterTitle:el('live_mm_vu_master').title,
+   masterMeterLabel:el('live_mm_vu_master').getAttribute('aria-label'),
    inputMeterDisabled:el('live_mm_vu_in_0').getAttribute('aria-disabled'),
    handlers:[...document.querySelectorAll('#live-mastermix-container *')].flatMap(e=>[...e.attributes].filter(a=>/^on/i.test(a.name))).length,
    drones:document.querySelectorAll('#live-mastermix-container [id^=live_mm_slider_d_]').length,
    samplers:document.querySelectorAll('#live-mastermix-container [id^=live_mm_slider_s_]').length};})()`);
-  assert(live.present&&live.masterMeterDisabled==='true'&&live.inputMeterDisabled===null&&live.handlers===0&&live.inputLabel==='INPUT 0'&&live.muteTitle.includes('mute')&&live.drones===0&&live.samplers===0,JSON.stringify(live));
+  assert(live.present&&live.masterMeterDisabled===null&&live.inputMeterDisabled===null&&live.handlers===0&&live.inputLabel==='INPUT 0'&&live.muteTitle.includes('mute')&&live.drones===0&&live.samplers===0,JSON.stringify(live));
+  assert(live.masterMeterRole==='meter'&&typeof live.masterMeterText==='string'&&/^(CLIP|.* dBFS)$/.test(live.masterMeterText),'LIVE master meter is active with a live native reading: '+JSON.stringify({role:live.masterMeterRole,text:live.masterMeterText}));
+  assert(live.masterMeterTitle.includes('pre-limiter')&&live.masterMeterTitle.includes('M-tap')&&live.masterMeterTitle.includes('performed'),'LIVE master meter describes the pre-limiter performed-mix reading: '+live.masterMeterTitle);
+  assert.equal(live.masterMeterLabel,'Master pre-limiter performed mix level','LIVE master meter exposes its performed-mix aria-label');
   if(snapshot.audioReady){
    assert(!live.masterDisabled&&!live.inputDisabled,'LIVE master/input strips are active with audio');
    const originalMaster=Number(beforeLive.masterGain);
@@ -206,6 +213,12 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert(liveMeter.title.includes('input post-FX/fader/pan')&&liveMeter.title.includes('before mute/solo'),'LIVE input meter keeps its input capture description after refresh: '+liveMeter.title);
    assert.equal(liveMeter.label,'Input 0 capture level','LIVE input meter exposes its input capture aria-label');
    assert.equal(typeof liveMeter.text,'string','LIVE input meter presents native RMS/held-peak reading');
+   const liveMasterMeter=await evaluate(`(()=>{const m=document.getElementById('live_mm_vu_master');return {title:m.title,label:m.getAttribute('aria-label'),text:m.getAttribute('aria-valuetext'),role:m.getAttribute('role'),disabled:m.getAttribute('aria-disabled')};})()`);
+   assert.equal(liveMasterMeter.disabled,null,'LIVE master meter is not aria-disabled after live refresh');
+   assert.equal(liveMasterMeter.role,'meter','LIVE master meter exposes the shared meter role after live refresh');
+   assert(liveMasterMeter.title.includes('pre-limiter')&&liveMasterMeter.title.includes('M-tap')&&liveMasterMeter.title.includes('performed'),'LIVE master meter keeps its pre-limiter performed-mix description after refresh: '+liveMasterMeter.title);
+   assert.equal(liveMasterMeter.label,'Master pre-limiter performed mix level','LIVE master meter keeps its performed-mix aria-label after refresh');
+   assert(typeof liveMasterMeter.text==='string'&&/^(CLIP|.* dBFS)$/.test(liveMasterMeter.text),'LIVE master meter exposes its live native aria-valuetext: '+liveMasterMeter.text);
   }
   await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click()`);
   assert(await evaluate(`document.getElementById('ws-loops').classList.contains('active')`));

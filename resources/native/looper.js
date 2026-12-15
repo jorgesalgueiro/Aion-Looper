@@ -954,7 +954,7 @@
                     const value=Math.max(0,Math.min(2,Number(masterVolume.value)+(e.deltaY<0?0.05:-0.05)));
                     masterVolume.value=value;if(label)label.textContent=value.toFixed(2);setParameter('masterGain',value);
                 });
-                if(meter){meter.setAttribute('aria-disabled','true');meter.title='Master RMS/held-peak metering is unavailable in the LIVE strip; use the MASTER output readout';}
+                if(meter){meter.removeAttribute('aria-disabled');meter.title='RMS / held sample peak · dBFS (pre-limiter performed M-tap mix after faders/pan/mute and master gain; excludes monitor/click)';meter.setAttribute('aria-label','Master pre-limiter performed mix level');}
                 liveMasterRow={strip,volume:masterVolume,label,meter};
             }
             const inputVolume=document.getElementById('live_mm_slider_in_0');
@@ -1177,6 +1177,18 @@
                 if(document.activeElement!==liveMasterRow.volume&&Number(liveMasterRow.volume.value)!==master)liveMasterRow.volume.value=master;
                 liveMasterRow.volume.disabled=!active;
                 if(liveMasterRow.label)liveMasterRow.label.textContent=master.toFixed(2);
+                const rm=snapshot.recordMeter||{};
+                window.AionRenderLoopMeter(liveMasterRow.meter,window.AionLoopMeter({
+                    meterRmsLeft:rm.rmsLeft,meterRmsRight:rm.rmsRight,
+                    meterPeakLeft:rm.peakLeft,meterPeakRight:rm.peakRight,meterClipped:rm.clipped
+                }));
+                // Renderer initialization defaults to the loop-output description;
+                // keep the pre-limiter performed-mix reading after refresh.
+                if(liveMasterRow.meter){
+                    liveMasterRow.meter.removeAttribute('aria-disabled');
+                    liveMasterRow.meter.title='RMS / held sample peak · dBFS (pre-limiter performed M-tap mix after faders/pan/mute and master gain; excludes monitor/click)';
+                    liveMasterRow.meter.setAttribute('aria-label','Master pre-limiter performed mix level');
+                }
             }
             if(liveInputRow){
                 const strip=snapshot.mixer?.inputs?.[0];

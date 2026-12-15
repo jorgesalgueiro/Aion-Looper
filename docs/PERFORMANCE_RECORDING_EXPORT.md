@@ -186,3 +186,20 @@ Proceed automatically: fix confirmed recorder safety defects (release-abort and 
   interaction checks were added. This is a candidate awaiting deterministic
   validation and independent audit; physical device/listening and OS-dialog
   claims remain separate.
+
+## LIVE master meter completion — candidate 15 December 2026
+
+- Replaced the explicit unavailable placeholder on the existing LIVE master
+  strip meter (`live_mm_vu_master`) with the approved native audio-owner
+  pre-limiter performed-mix (`M`-tap) RMS/held-peak/clip `recordMeter` snapshot
+  reading, projected through the existing `AionLoopMeter` /
+  `AionRenderLoopMeter` path. The meter keeps its pre-limiter performed-mix
+  description and aria-label after refresh; the existing MASTER post-limiter
+  output readout is unchanged. No DSP, tap positions, saved state or schema
+  changed, and the approved input0/loop DRY/WET and EXP ALL behavior was
+  preserved.
+- Focused frontend projection/title/aria-label assertions and the actual
+  desktop NativeUiSmoke LIVE strip block now require the active master meter
+  with a live native `aria-valuetext`, removing the aria-disabled placeholder
+  expectation. This candidate awaits deterministic validation and independent
+  audit; physical device/listening claims remain separate.
