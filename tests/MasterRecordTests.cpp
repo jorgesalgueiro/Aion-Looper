@@ -89,9 +89,18 @@ void waitEngineLoopReady(aion::Engine& engine){
     masterCheck(false,"mixer engine loop finalization timeout");
 }
 std::pair<std::vector<float>,std::vector<float>> recordAndExportEngineLoop(aion::Engine& engine,int block,
-        int frames,float left,float right,std::uint32_t baseRequest){
+        int frames,float left,float right,std::uint32_t baseRequest,
+        const std::vector<float>* pcmLeft=nullptr,const std::vector<float>* pcmRight=nullptr){
     engine.enqueueLoop({aion::LoopAction::record,0,baseRequest,engine.generation(),0,0});
-    feedEngineConstant(engine,block,frames,left,right);
+    if(pcmLeft&&pcmRight){
+        masterCheck(pcmLeft->size()==static_cast<std::size_t>(frames)&&pcmRight->size()==pcmLeft->size(),"reference input PCM length");
+        for(int offset=0;offset<frames;offset+=block){
+            const auto count=std::min(block,frames-offset);
+            std::vector<float> l(pcmLeft->begin()+offset,pcmLeft->begin()+offset+count);
+            std::vector<float> r(pcmRight->begin()+offset,pcmRight->begin()+offset+count);
+            float* channels[2]{l.data(),r.data()};engine.process(channels,2,count);
+        }
+    }else feedEngineConstant(engine,block,frames,left,right);
     engine.enqueueLoop({aion::LoopAction::finish,0,baseRequest+1,engine.generation(),0,0});
     feedEngineConstant(engine,block,1,0,0);
     waitEngineLoopReady(engine);
@@ -112,14 +121,35 @@ std::pair<std::vector<float>,std::vector<float>> recordAndExportEngineLoop(aion:
 }
 struct MixerFixture {
     int block;
+    juce::File historyRoot;
     std::unique_ptr<AionProcessor> p;
     juce::AudioBuffer<float> audio,flush;
     juce::MidiBuffer midi;
     explicit MixerFixture(int b):block(b),audio(2,b),flush(2,0){
-        p=std::make_unique<AionProcessor>();
+        historyRoot=juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("aion-input-fx-test-"+juce::Uuid().toString());
+        masterCheck(historyRoot.createDirectory().wasOk(),"isolated mixer history directory");
+        p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+            AionProcessor::OutputLatencyReader{},nullptr,nullptr,
+            historyRoot.getChildFile("recent.json"),historyRoot);
+        masterCheck(p->projectRecentPathForTest().isEmpty()
+            &&juce::File(p->projectRecoveryPathForTest()).isAChildOf(historyRoot),"mixer history injection stays isolated");
         p->setPlayConfigDetails(2,2,48000,b);
         p->prepareToPlay(48000,b);
         pump(block,0,0);
+    }
+    ~MixerFixture(){
+        p.reset();
+        if(historyRoot.getParentDirectory()==juce::File::getSpecialLocation(juce::File::tempDirectory)
+            &&historyRoot.getFileName().startsWith("aion-input-fx-test-"))historyRoot.deleteRecursively();
+    }
+    juce::var mixerFx(const std::function<void(juce::DynamicObject&)>& build){
+        return call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");object.setProperty("action","fx");
+            object.setProperty("inputId",0);object.setProperty("slot",0);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            build(object);
+        });
     }
     void process(float left,float right){
         for(int i=0;i<block;++i){audio.setSample(0,i,left);audio.setSample(1,i,right);}
@@ -214,7 +244,176 @@ double mixerSnapshotNumber(const juce::var& value,const juce::String& name){
     return static_cast<double>(value.getProperty(name,{}));
 }
 }
+int inputFxCoreTests(int block){
+    using namespace aion;
+    InputMixer mixer;MixerSettings settings{};
+    auto& fx=settings.input.fx[0];fx.backend=InputFxBackend::equalizer;fx.enabled=true;
+    fx.parameters[3]=1200;fx.parameters[4]=12;
+    masterCheck(mixer.configure(settings),"input EQ configure");mixer.prepare(48000);
+    SmoothedEqualizer oracle;masterCheck(oracle.prepare(48000,fx.parameters),"input EQ oracle prepare");
+    double changed=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)mixer.begin();
+        const float left=0.1f*std::sin(static_cast<float>(n)*0.15f);
+        const float right=-0.08f*std::sin(static_cast<float>(n)*0.25f);
+        float expectedLeft=0,expectedRight=0;
+        oracle.process(&left,&right,&expectedLeft,&expectedRight,1);
+        const auto taps=mixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input EQ exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,"input EQ existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,"input EQ single processing before fader/pan");
+        changed=std::max(changed,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(changed>0.01,"input EQ non-flat setting changes audio");
+    settings.input.fx[0].parameters[4]=-9;
+    masterCheck(mixer.configure(settings)&&oracle.setTargets(settings.input.fx[0].parameters),"input EQ smooth parameter update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)mixer.begin();
+        const float left=0.1f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        float expectedLeft=0,expectedRight=0;oracle.process(&left,&right,&expectedLeft,&expectedRight,1);
+        const auto taps=mixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,"input EQ native smoothed edit parity");
+    }
+    settings.input.fx[0].enabled=false;masterCheck(mixer.configure(settings),"input EQ bypass config");
+    for(int n=0;n<2048;++n){
+        if(n%block==0)mixer.begin();
+        const auto taps=mixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),"input EQ finite bypass ramp");
+        if(n>=1024)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,"input EQ settled bypass bit identity");
+    }
+    auto invalid=settings;invalid.input.fx[0].parameters[4]=25;
+    masterCheck(!mixer.configure(invalid),"input EQ invalid setting rejected atomically");
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    settings.input.fx[0].enabled=true;settings.input.fx[0].parameters[4]=6;
+    masterCheck(mixer.configure(settings),"input EQ watched update admitted");
+    const auto before=operations;watching=true;
+    mixer.begin();for(int n=0;n<block;++n)(void)mixer.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==before,"input FX callback zero allocation/free");
+#endif
+    std::cout<<"PASS input EQ core "<<block<<": exact DRY, native stereo EQ/smoothing, bypass identity and bounded ownership\n";
+    return 0;
+}
+
+int inputFxProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto set=f.mixerSet([](juce::DynamicObject& object){object.setProperty("trim",0.5);object.setProperty("fader",0.4);});
+    masterCheck(static_cast<bool>(set.getProperty("ok",{})),"input FX trim/fader setup");
+    const auto configure=[&](double gain){return f.mixerFx([&](juce::DynamicObject& object){
+        object.setProperty("backend","native:eq");object.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Freq",1200);values->setProperty("p1Gain",gain);
+        object.setProperty("parameters",juce::var(values));
+    });};
+    masterCheck(static_cast<bool>(configure(12).getProperty("ok",{})),"input FX shared request accepted");
+    masterCheck(!static_cast<bool>(configure(24.0000001).getProperty("ok",{})),"input FX rejects out-of-range before float rounding");
+    const auto bad=f.mixerFx([](juce::DynamicObject& object){
+        auto* values=new juce::DynamicObject();values->setProperty("notAParameter",1);
+        object.setProperty("parameters",juce::var(values));
+    });
+    masterCheck(!static_cast<bool>(bad.getProperty("ok",{})),"input FX rejects unknown parameters");
+    const auto badSlot=f.mixerFx([](juce::DynamicObject& object){object.setProperty("slot",static_cast<int>(inputFxCapacity));object.setProperty("enabled",true);});
+    masterCheck(!static_cast<bool>(badSlot.getProperty("ok",{})),"input FX bounded slot admission");
+    f.pump(2048);
+    const auto take=f.historyRoot.getChildFile("fx-master.wav");
+    constexpr int frames=2048;
+    auto run=runProcessorMaster(f,frames,0.5f,-0.25f,take);
+    auto decode=[&](const char* suffix){
+        const auto bytes=readMasterFile(f.historyRoot.getChildFile(juce::String("fx-master.input0-")+suffix+".wav"));
+        WavData audio;masterCheck(decodeWavProjectFloat32(bytes,48000,frames,audio)==WavDecodeStatus::ok,"input FX stem decode");
+        return audio;
+    };
+    const auto dry=decode("dry"),wet=decode("wet");
+    auto parameters=eqDefaults();parameters[3]=1200;parameters[4]=12;
+    SmoothedEqualizer oracle;masterCheck(oracle.prepare(48000,parameters),"input FX recorder oracle");
+    for(int n=0;n<frames;++n){
+        const float left=0.25f,right=-0.125f;float expectedLeft=0,expectedRight=0;
+        oracle.process(&left,&right,&expectedLeft,&expectedRight,1);
+        masterCheck(dry.left[n]==0.5f&&dry.right[n]==-0.25f,"input FX recorded DRY exact");
+        masterCheck(std::abs(wet.left[n]-expectedLeft)<1e-6f&&std::abs(wet.right[n]-expectedRight)<1e-6f,"input FX recorded WET kernel parity");
+        masterCheck(std::abs(run.takeLeft[n]-expectedLeft*0.4f)<1e-6f&&std::abs(run.takeRight[n]-expectedRight*0.4f)<1e-6f,"input FX master gets single post-effect fader contribution");
+        masterCheck(run.monitorLeft[n]==0&&run.monitorRight[n]==0,"input FX capture independent of monitor disable");
+    }
+    // Armed-loop capture consumes the same effected WET stream, independent
+    // of performed mute/solo/monitor; the DRY selection preserves its source.
+    std::array<std::pair<std::vector<float>,std::vector<float>>,2> captures;
+    for(int tap=0;tap<2;++tap){
+        auto engine=std::make_unique<Engine>();engine->prepare(48000,8192);
+        engine->setMonitoring(false);engine->configureSync({SyncMode::off,120,1,4,4,false,false});engine->setAutoPlay(false);
+        MixerSettings settings{};settings.input.trim=0.5f;settings.input.mute=true;settings.input.solo=true;
+        settings.input.loopCaptureTap=tap==0?LoopCaptureTap::wet:LoopCaptureTap::dry;
+        settings.input.fx[0].backend=InputFxBackend::equalizer;settings.input.fx[0].enabled=true;
+        settings.input.fx[0].parameters=parameters;
+        masterCheck(engine->configureMixer(settings),"input EQ armed-loop mixer setup");
+        feedEngineConstant(*engine,block,2048,0,0);
+        captures[tap]=recordAndExportEngineLoop(*engine,block,2048,0.4f,-0.2f,1);
+    }
+    SmoothedEqualizer captureOracle;masterCheck(captureOracle.prepare(48000,parameters),"input EQ loop oracle");
+    std::vector<float> expectedLeft(2048),expectedRight(2048);
+    for(std::size_t n=0;n<2048;++n){
+        const float left=0.2f,right=-0.1f;
+        captureOracle.process(&left,&right,&expectedLeft[n],&expectedRight[n],1);
+    }
+    // Finalization repairs the clip seam across samples. Feed the independently
+    // processed PCM through that same native capture/finalization path rather
+    // than assume its conditioner is a per-sample multiplicative envelope.
+    auto referenceEngine=std::make_unique<Engine>();referenceEngine->prepare(48000,8192);
+    referenceEngine->setMonitoring(false);referenceEngine->configureSync({SyncMode::off,120,1,4,4,false,false});referenceEngine->setAutoPlay(false);
+    feedEngineConstant(*referenceEngine,block,2048,0,0);
+    auto expectedCapture=recordAndExportEngineLoop(*referenceEngine,block,2048,0,0,1,&expectedLeft,&expectedRight);
+    auto dryReferenceEngine=std::make_unique<Engine>();dryReferenceEngine->prepare(48000,8192);
+    dryReferenceEngine->setMonitoring(false);dryReferenceEngine->configureSync({SyncMode::off,120,1,4,4,false,false});dryReferenceEngine->setAutoPlay(false);
+    feedEngineConstant(*dryReferenceEngine,block,2048,0,0);
+    auto expectedDry=recordAndExportEngineLoop(*dryReferenceEngine,block,2048,0.4f,-0.2f,1);
+    for(std::size_t n=0;n<2048;++n){
+        masterCheck(std::abs(captures[0].first[n]-expectedCapture.first[n])<1e-6f
+            &&std::abs(captures[0].second[n]-expectedCapture.second[n])<1e-6f,"input EQ WET loop matches native-EQ PCM through the complete capture conditioner");
+        masterCheck(captures[1].first[n]==expectedDry.first[n]&&captures[1].second[n]==expectedDry.second[n],"input EQ DRY loop is unchanged by the input effect");
+    }
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    MixerFixture restored(block);restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(2048);
+    const auto mixer=restored.snapshot().getProperty("mixer",{});
+    const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+    const auto effects=strip.getProperty("fxSlots",{});
+    masterCheck(effects.isArray()&&effects.getArray()->size()==1,"input FX state slot roundtrip");
+    const auto effect=(*effects.getArray())[0];
+    masterCheck(effect.getProperty("backend",{}).toString()=="native:eq"&&static_cast<bool>(effect.getProperty("enabled",{}))
+        &&static_cast<double>(effect.getProperty("parameters",{}).getProperty("p1Gain",{}))==12,"input FX restored identity/enable/parameters");
+    // Malformed/unknown FX payloads must preserve the complete accepted state.
+    for(int malformed=0;malformed<4;++malformed){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        auto* slots=bad->getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots");
+        auto* slot=slots->getChildElement(0);
+        if(malformed==0)slot->setAttribute("backend","unknown:effect");
+        else if(malformed==1)slots->addChildElement(new juce::XmlElement(*slot));
+        else if(malformed==2)slot->getChildByName("Parameters")->setAttribute("p1Gain","25");
+        else slot->getChildByName("Parameters")->setAttribute("p1Gain","nan");
+        juce::MemoryBlock invalid;f.p->copyXmlToBinary(*bad,invalid);
+        restored.p->setStateInformation(invalid.getData(),static_cast<int>(invalid.getSize()));
+        const auto current=restored.snapshot().getProperty("mixer",{});
+        const auto currentStrip=(*current.getProperty("inputs",{}).getArray())[0];
+        const auto currentFx=(*currentStrip.getProperty("fxSlots",{}).getArray())[0];
+        masterCheck(currentFx.getProperty("backend",{}).toString()=="native:eq"
+            &&static_cast<double>(currentFx.getProperty("parameters",{}).getProperty("p1Gain",{}))==12,
+            "malformed input FX restore preserves accepted chain");
+    }
+    // Existing v1 state with an empty slot container still loads and resets FX.
+    auto xml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    auto* mixerXml=xml->getChildByName("MixerState");masterCheck(mixerXml!=nullptr,"input FX state XML");
+    mixerXml->setAttribute("version",1);
+    mixerXml->getChildByName("InputStrip")->getChildByName("FxSlots")->deleteAllChildElements();
+    juce::MemoryBlock legacy;f.p->copyXmlToBinary(*xml,legacy);
+    restored.p->setStateInformation(legacy.getData(),static_cast<int>(legacy.getSize()));restored.pump(2048);
+    const auto legacyMixer=restored.snapshot().getProperty("mixer",{});
+    const auto legacyStrip=(*legacyMixer.getProperty("inputs",{}).getArray())[0];
+    masterCheck(legacyStrip.getProperty("fxSlots",{}).getArray()->isEmpty(),"legacy v1 empty chain resets native input FX");
+    std::cout<<"PASS input EQ processor "<<block<<": exact aligned dry/wet/master, monitor isolation, protocol bounds and versioned state/legacy load\n";
+    return 0;
+}
+
 int inputMixerProcessorTests(int block){
+    if(const auto result=inputFxCoreTests(block))return result;
+    if(const auto result=inputFxProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");
     // Direct Engine: default strip identity, DRY/WET/meter/performed taps and
@@ -496,7 +695,7 @@ int inputMixerProcessorTests(int block){
         f.setParameter("masterGain",1.0);f.pump(2048);
         const auto initial=f.snapshot();
         const auto mixer=initial.getProperty("mixer",{});
-        masterCheck(static_cast<int>(mixer.getProperty("version",{}))==1
+        masterCheck(static_cast<int>(mixer.getProperty("version",{}))==2
             &&static_cast<int>(mixer.getProperty("nextInputId",{}))==1
             &&std::abs(mixerSnapshotNumber(mixer,"monitorLevel")-1.0)<1e-9,
             "processor mixer version and globals");
@@ -566,7 +765,7 @@ int inputMixerProcessorTests(int block){
         auto xml=source.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
         masterCheck(xml!=nullptr,"mixer state XML created");
         auto* mixerNode=xml->getChildByName("MixerState");
-        masterCheck(mixerNode!=nullptr&&mixerNode->getIntAttribute("version")==1,
+        masterCheck(mixerNode!=nullptr&&mixerNode->getIntAttribute("version")==2,
             "versioned MixerState section written");
         MixerFixture restored(block);
         restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
@@ -606,7 +805,7 @@ int inputMixerProcessorTests(int block){
         auto badXml=source.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
         masterCheck(badXml!=nullptr&&badXml->getChildByName("MixerState")!=nullptr,
             "mixer invalid state fixture has section");
-        badXml->getChildByName("MixerState")->setAttribute("version","2");
+        badXml->getChildByName("MixerState")->setAttribute("version","99");
         juce::MemoryBlock badBytes;
         source.p->copyXmlToBinary(*badXml,badBytes);
         restored.p->setStateInformation(badBytes.getData(),static_cast<int>(badBytes.getSize()));

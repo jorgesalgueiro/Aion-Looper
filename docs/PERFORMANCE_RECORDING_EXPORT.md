@@ -203,3 +203,18 @@ Proceed automatically: fix confirmed recorder safety defects (release-abort and 
   with a live native `aria-valuetext`, removing the aria-disabled placeholder
   expectation. This candidate awaits deterministic validation and independent
   audit; physical device/listening claims remain separate.
+
+## Native input EQ — candidate 15 December 2026
+
+InputId 0 now has bounded native FX placements, initially supporting the existing
+`native:eq` kernel. EQ 1 controls are in the original INPUT strip and the shared
+`mixer/fx` request reaches the same audio owner through GUI/development CLI.
+Default empty/bypassed processing preserves current audio. Enabled EQ changes
+post-trim WET only; DRY remains exact, with fader/pan/mute and monitor routing
+after the approved tap. The existing master mixer and loop FX remain separate.
+Mixer v2 stores independent slot parameters and loads legacy v1 empty chains.
+
+This is a candidate pending deterministic validation and independent audio/state/
+concurrency audit. It does not implement hosting, global input-chain presets,
+mastering, tracker replay, drones/samplers or a native executable CLI. Listening
+and physical-device checks are not established by software regressions.

@@ -748,3 +748,35 @@ Undo/Redo restores the corresponding stored clip. The original MULT/main FINISH
 buttons and CLI use this same processor path; no input flag is required from the
 client. This is implemented in the native preview; see MIGRATION_CURRENT.md for
 executed Windows/Linux coverage and the remaining integration observation.
+
+### Input FX (first native backend)
+
+InputId 0 has four bounded placement slots with stable indices 0..3. The first
+implemented backend is `native:eq`, reusing the existing stereo native EQ and
+its parameter names/ranges. The INPUT strip exposes EQ 1 enable, low/high cut
+and first-band frequency/gain; the generic development CLI can address every
+slot and all 24 native EQ parameters. This is native input processing, not
+third-party plugin hosting.
+
+Use the current `generation` from `status` in the request (replace `123` below):
+
+```sh
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","enabled":true,"parameters":{"p1Freq":1200,"p1Gain":6},"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"enabled":false,"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"empty","generation":123}'
+```
+
+Replies acknowledge admission through the existing mixer owner; snapshots expose
+`mixer.inputs[0].fxSlots`. Invalid slot/backend/parameter/range or stale generation
+is rejected atomically. Enable/bypass ramps over 20 ms; parameter edits use the
+existing native EQ smoothing. Each slot has independent state. DRY remains after
+channel selection and before trim; WET includes trim and input FX before
+fader/pan/mute. Wet loop capture, wet stems and the performed mix consume this
+same stream once, while dry stems/capture preserve the source. Monitoring does
+not gate input capture. No latency compensation is added.
+
+Mixer state version 2 stores slot/backend/enabled/parameter values. Existing
+version-1 empty chains and projects without MixerState still load as bypass.
+Unknown or malformed effect state is refused without replacing the session.
+The schema can gain backend IDs later; the current backend list is a supported
+implementation boundary, not a permanent effect-file catalog.

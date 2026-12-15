@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/LoopBank.h"
+#include "core/Equalizer.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -11,6 +12,15 @@ namespace aion {
 inline constexpr std::uint32_t primaryInputId=0;
 enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2};
 enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
+// Stable backend identity, independent of user labels or placement indices.
+// This slice implements native:eq; the bounded registry can gain backends later.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1};
+inline constexpr std::size_t inputFxCapacity=4;
+struct InputFxSettings {
+    InputFxBackend backend=InputFxBackend::empty;
+    bool enabled=false;
+    EqValues parameters=eqDefaults();
+};
 struct InputStripSettings {
     std::uint32_t inputId=primaryInputId;
     InputSourceMode sourceMode=InputSourceMode::stereo;
@@ -20,9 +30,10 @@ struct InputStripSettings {
     bool mute=false;
     bool solo=false; // Monitor-only; never edits M, DRY or WET.
     LoopCaptureTap loopCaptureTap=LoopCaptureTap::wet;
+    std::array<InputFxSettings,inputFxCapacity> fx{};
 };
 struct MixerSettings {
-    static constexpr std::uint32_t version=1;
+    static constexpr std::uint32_t version=2;
     std::uint32_t nextInputId=1; // Persisted monotonic allocation anchor.
     float monitorLevel=1.0f;     // Monitor branch only; never in M/stems/capture.
     InputStripSettings input{};
@@ -37,6 +48,11 @@ inline bool validMixerSettings(const MixerSettings& s) noexcept {
     if(!std::isfinite(s.input.fader)||s.input.fader<0.0f||s.input.fader>2.0f)return false;
     if(!std::isfinite(s.input.pan)||s.input.pan<0.0f||s.input.pan>10.0f)return false;
     if(s.input.loopCaptureTap!=LoopCaptureTap::dry&&s.input.loopCaptureTap!=LoopCaptureTap::wet)return false;
+    for(const auto& fx:s.input.fx){
+        if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer)return false;
+        if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
+        if(!validEqValues(fx.parameters))return false;
+    }
     return true;
 }
 struct InputStripView {
@@ -57,7 +73,7 @@ public:
         for(unsigned n=0;n<63&&configs.pop(pending);++n)if(validMixerSettings(pending))settings=pending;
         inputMeter.prepare(rate);
         recordMeter.prepare(rate);
-        snap();
+        snap();prepareFx();
     }
     bool configure(const MixerSettings& next) noexcept {
         return validMixerSettings(next)&&configs.push(next);
@@ -72,11 +88,12 @@ public:
         MixerSettings discarded;
         const auto pendingConfigs=configs.size();
         for(std::uint32_t n=0;n<pendingConfigs&&configs.pop(discarded);++n){}
-        settings=next;snap();
+        settings=next;snap();prepareFx();
     }
     void begin() noexcept {
         MixerSettings next;
         for(unsigned n=0;n<63&&configs.pop(next);++n)if(validMixerSettings(next))settings=next;
+        syncFx();
     }
     InputTapSample process(float left,float right) noexcept {
         left=std::isfinite(left)?left:0.0f;
@@ -88,8 +105,20 @@ public:
         case InputSourceMode::stereo:break;
         }
         advance();
-        // Empty input FX slot (Lmax=0): trim is the only pre-WET stage.
-        const float wetLeft=dryLeft*trimCurrent,wetRight=dryRight*trimCurrent;
+        // Zero-latency input chain: DRY remains untouched; WET is post trim/FX.
+        float wetLeft=dryLeft*trimCurrent,wetRight=dryRight*trimCurrent;
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            auto& effect=effects[i];const auto& target=settings.input.fx[i];
+            const float destination=target.backend==InputFxBackend::equalizer&&target.enabled?1.0f:0.0f;
+            if(effect.mix<destination)effect.mix=std::min(destination,effect.mix+rampStep);
+            else if(effect.mix>destination)effect.mix=std::max(destination,effect.mix-rampStep);
+            if(target.backend==InputFxBackend::equalizer||effect.mix>0.0f){
+                float leftEq=0,rightEq=0;
+                effect.eq.process(&wetLeft,&wetRight,&leftEq,&rightEq,1);
+                if(effect.mix==1.0f){wetLeft=leftEq;wetRight=rightEq;}
+                else if(effect.mix>0.0f){wetLeft+=(leftEq-wetLeft)*effect.mix;wetRight+=(rightEq-wetRight)*effect.mix;}
+            }
+        }
         // Input meter: post-FX/fader/pan, before mute and solo.
         const float meteredLeft=wetLeft*faderCurrent*panLeftCurrent;
         const float meteredRight=wetRight*faderCurrent*panRightCurrent;
@@ -113,6 +142,29 @@ public:
     bool captureWet() const noexcept {return settings.input.loopCaptureTap==LoopCaptureTap::wet;}
     float monitorLevel() const noexcept {return monitorLevelCurrent;}
 private:
+    struct EffectRuntime {
+        SmoothedEqualizer eq{};
+        InputFxBackend backend=InputFxBackend::empty;
+        float mix=0.0f;
+    };
+    void prepareFx() noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            auto& runtime=effects[i];const auto& target=settings.input.fx[i];
+            (void)runtime.eq.prepare(rate,target.parameters);
+            runtime.backend=target.backend;
+            runtime.mix=target.backend==InputFxBackend::equalizer&&target.enabled?1.0f:0.0f;
+        }
+    }
+    void syncFx() noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            auto& runtime=effects[i];const auto& target=settings.input.fx[i];
+            if(target.backend==InputFxBackend::equalizer){
+                if(runtime.backend!=target.backend&&runtime.mix==0.0f)(void)runtime.eq.prepare(rate,target.parameters);
+                else if(runtime.eq.targets()!=target.parameters)(void)runtime.eq.setTargets(target.parameters);
+            }
+            runtime.backend=target.backend;
+        }
+    }
     void snap() noexcept {
         trimCurrent=settings.input.trim;
         faderCurrent=settings.input.fader;
@@ -136,6 +188,7 @@ private:
         move(panRightCurrent,pan>=5.0f?1.0f:pan/5.0f,rampStep);
         move(monitorLevelCurrent,settings.monitorLevel,rampStep);
     }
+    std::array<EffectRuntime,inputFxCapacity> effects{};
     MixerSettings settings{};
     SpscQueue<MixerSettings,64> configs;
     LoopMeter inputMeter{},recordMeter{};

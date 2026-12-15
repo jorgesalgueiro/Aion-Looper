@@ -34,6 +34,16 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.deepEqual(external.tracks.map(t=>meterFields.map(key=>t[key])),native.tracks.map(t=>meterFields.map(key=>t[key])),'External CLI status exposes the same transient strip meter measurements as the native snapshot');
   assert(native.tracks.every(t=>meterFields.every(key=>key==='meterClipped'?t[key]===false:Number.isFinite(t[key])&&t[key]>=0)),'Empty native strips publish finite zero meter state');
   assert(cli('parameter','masterGain',String(native.masterGain)).ok,'External CLI reaches the actual Standalone parameter handler');
+  const initialEq=native.mixer.inputs[0].fxSlots?.find(s=>s.slot===0);
+  const inputEq={operation:'mixer',action:'fx',inputId:0,slot:0,generation:native.generation,backend:'native:eq',enabled:false,parameters:{p1Gain:3}};
+  try{
+   assert(cli('request',JSON.stringify(inputEq)).ok,'External CLI input EQ update accepted');
+   const eqState=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   assert.equal(eqState.mixer.inputs[0].fxSlots.find(s=>s.slot===0).parameters.p1Gain,3,'CLI and WebView share input EQ state');
+  }finally{
+   const restore=initialEq?{backend:initialEq.backend,enabled:initialEq.enabled,parameters:initialEq.parameters}:{backend:'empty'};
+   assert(cli('request',JSON.stringify({operation:'mixer',action:'fx',inputId:0,slot:0,generation:cli('status').generation,...restore})).ok,'CLI restores its test EQ slot');
+  }
   console.log('PASS: actual Standalone automatic CLI registration, external instance/status/parameter roundtrip and shared WebView processor generation');
  }
  // A centered marquee must still left-align its preformatted rows internally.
@@ -158,7 +168,30 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   for(let n=0;n<60;++n){if(await evaluate(`document.getElementById('native-input-loop-tap').value==='wet'`))break;await delay(50);}
   assert.equal(await evaluate(`document.getElementById('native-input-loop-tap').value`),'wet','restored WET tap is shown after polling');
   assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:${originalInput.inputMonitor?1:0}})`)).ok,'restore input monitor parameter');
-  console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input/REC meters and persistent unmonitored-input warning/capture indicator');
+   const beforeEq=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  const originalEq=beforeEq.mixer.inputs[0].fxSlots?.find(s=>s.slot===0);
+  try{
+   assert((await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:0,generation:s.generation,backend:'empty'});})()`)).ok,'Input EQ test establishes an empty baseline');
+   for(let n=0;n<60;++n){if(await evaluate(`!document.getElementById('native-input-eq-enabled').checked&&document.getElementById('native-input-eq-p1Gain').value==='0'`))break;await delay(50);}
+   await evaluate(`(()=>{const e=document.getElementById('native-input-eq-enabled');e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));const g=document.getElementById('native-input-eq-p1Gain');g.focus();g.value='-6';g.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   let inputEqState,display;
+   for(let n=0;n<60;++n){
+    inputEqState=await evaluate(`AionNative.request({operation:'snapshot'})`);
+    display=await evaluate(`document.getElementById('native-input-eq-p1Gain-value').textContent`);
+    const e=inputEqState.mixer.inputs[0].fxSlots?.find(s=>s.slot===0);
+    if(e?.enabled&&e.parameters.p1Gain===-6&&display==='-6.0')break;
+    await delay(50);
+   }
+   const activeEq=inputEqState.mixer.inputs[0].fxSlots?.find(s=>s.slot===0);
+   assert(activeEq?.enabled&&activeEq.backend==='native:eq'&&activeEq.parameters.p1Gain===-6,'Actual input EQ controls share accepted native state');
+   assert.equal(display,'-6.0','Input EQ gain stays visible while editing');
+  }finally{
+   await evaluate(`document.getElementById('native-input-eq-p1Gain').blur()`);
+   const eqRestored=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:0,generation:s.generation,...${JSON.stringify(originalEq?{backend:originalEq.backend,enabled:originalEq.enabled,parameters:originalEq.parameters}:{backend:'empty'})}});})()`);
+   assert(eqRestored.ok,'Input EQ test state restored');
+  }
+  console.log('PASS: actual native input EQ enable/parameter controls, visible gain and generation-fenced shared state');
+ console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input/REC meters and persistent unmonitored-input warning/capture indicator');
  }
  // LIVE master mixer retains original master + InputId 0 strips and routes
  // through existing masterGain and InputMixer owners; unported strips stay out.
