@@ -123,3 +123,43 @@ Proceed automatically: fix confirmed recorder safety defects (release-abort and 
   across separate exports and physical device/listening checks remain separate.
   Hardware-free processor tests cover 64/128 exact stem/rollback behavior; no
   listening, device or OS-dialog claim follows from them.
+
+## EXP ALL loop track dry/wet stems — candidate 14 December 2026
+
+- The same explicit RECORD MASTER take now also writes sample-aligned DRY/WET
+  stems for each committed loop track that is audible at admission, using the
+  existing LoopBank playback path and its complete loop FX chain and the same
+  prepared bounded recorder/ring ownership (one audio callback producer, one
+  message-owner writer set, no second DSP graph or background recorder).
+- Verified tap positions in `LoopBank::tick`: `DRY` is the loop source bus
+  (`out`) before the loop FX chain; `WET` is the post-chain output (`equalized`)
+  before queued gain gating, fader, pan, mute and solo. This follows the approved
+  input contract (proposal §2 "EXP ALL uses the same contract for tracks: loop
+  dry is before the loop FX chain and wet is after it (before loop fader/pan/
+  mute)"). The performed master keeps its existing post-fader/pan/mute/solo tap.
+  Muted/solo-excluded/fader-changed loops still write full-length stems; stopped,
+  empty, armed and uncommitted tracks are excluded at admission.
+- Stable zero-based loop identities derive sibling destinations
+  `<master-base>.loop<trackId>-dry.wav` and `<master-base>.loop<trackId>-wet.wav`
+  beside the master. Snapshot `masterRecordStems` and CLI `stems` append
+  `{trackId, tap, path}` entries after the InputId 0 entries; saved/recording
+  status identifies the loop track stem pairs and the native GUI text reflects
+  them. No APVTS parameter, schema or saved compatibility change was added.
+- Loop outputs join the complete transactional set: admission rejects an
+  existing derived loop stem without overwrite authorization; authorized
+  overwrite backs up and rolls back master, input stems and loop stems together;
+  write/header/finalize/publish failure, overflow, cancel, device release or
+  processor close removes all temporaries and publishes no partial set.
+  Loop-stem storage is allocated off-audio at admission only for the selected
+  tracks, bounded by the existing take/ring limits and at most two retained
+  rings; callback allocation/free stays zero.
+- Focused production-processor tests cover 64/128 exact source-aligned dry and
+  post-FX wet stems, post-pan master alignment, loop mute/solo/fader-controlled
+  master with unaffected stems, non-playing track exclusion, overwrite conflict,
+  mid-publish rollback of the full previous set, loop-header finalize cleanup and
+  zero audio-thread allocation/free.
+- Honest limits: loops only; drones, samplers and hosted instrument tracks have
+  no native path, so EXP ALL is not complete. Mastering/normalization, `.trk`
+  replay, a shared timeline across separate exports, native CLI migration and
+  physical device/listening/OS-dialog validation remain separate. This candidate
+  awaits deterministic validation and independent audit.

@@ -947,6 +947,23 @@ juce::File masterRecordStemTarget(const juce::File& master,const char* tap){
     return master.getParentDirectory().getChildFile(master.getFileNameWithoutExtension()
         +".input"+juce::String(static_cast<int>(aion::primaryInputId))+"-"+tap+".wav");
 }
+juce::File masterRecordLoopStemTarget(const juce::File& master,unsigned trackId,const char* tap){
+    return master.getParentDirectory().getChildFile(master.getFileNameWithoutExtension()
+        +".loop"+juce::String(static_cast<int>(trackId))+"-"+tap+".wav");
+}
+bool audibleCommittedLoopForMasterStem(const aion::LoopView& loop){
+    if(!loop.length||!loop.waveformId)return false;
+    switch(loop.state){
+        case aion::LoopState::playing:
+        case aion::LoopState::stopping:
+        case aion::LoopState::overdubbing:
+        case aion::LoopState::substituting:
+        case aion::LoopState::multiplying:
+            return true;
+        default:
+            return false;
+    }
+}
 } // namespace
 bool AionProcessor::validProjectName(const juce::String& name,juce::String& error){
     if(name.getNumBytesAsUTF8()>4096){error="Project name exceeds 4096 UTF-8 bytes";return false;}
@@ -1165,25 +1182,25 @@ void AionProcessor::cancelMasterRecordChooser(){
 }
 juce::Array<juce::var> AionProcessor::masterRecordStemSnapshot() const{
     juce::Array<juce::var> stems;
-    const char* taps[]={"dry","wet"};
-    for(std::size_t n=0;n<2;++n){
-        const auto& output=masterRecordOutputs[n+1];
+    for(std::size_t i=1;i<masterRecordOutputs.size();++i){
+        const auto& output=masterRecordOutputs[i];
         auto* object=new juce::DynamicObject();
-        object->setProperty("inputId",static_cast<int>(aion::primaryInputId));
-        object->setProperty("tap",taps[n]);
+        if(output.loopStem)object->setProperty("trackId",static_cast<int>(output.trackId));
+        else object->setProperty("inputId",static_cast<int>(aion::primaryInputId));
+        const bool dry=output.loopStem?output.dryTap:i==inputDryOutput;
+        object->setProperty("tap",dry?"dry":"wet");
         object->setProperty("path",output.path);
         stems.add(juce::var(object));
     }
     return stems;
 }
 void AionProcessor::discardMasterRecordOutputs() noexcept{
-    for(std::size_t i=0;i<masterRecordOutputs.size();++i){
-        auto& output=masterRecordOutputs[i];
+    for(auto& output:masterRecordOutputs){
         if(output.writer){output.writer->close();output.writer.reset();}
         output.temp.reset();
-        masterRecordChunkLeft[i].clear();
-        masterRecordChunkRight[i].clear();
     }
+    for(auto& chunk:masterRecordChunkLeft)chunk.clear();
+    for(auto& chunk:masterRecordChunkRight)chunk.clear();
 }
 bool AionProcessor::beginMasterRecordChooser(std::uint32_t generation,juce::String& error){
     const auto fail=[&](const char* why){error=why;return false;};
@@ -1196,6 +1213,9 @@ bool AionProcessor::beginMasterRecordChooser(std::uint32_t generation,juce::Stri
     if(!(engine.masterRecordRate()>0))
         return fail("RECORD MASTER unavailable: audio is not ready");
     masterRecordGeneration=generation;
+    masterRecordLoopMask=0;masterRecordLoopTrackCount=0;
+    masterRecordOutputs.resize(3);
+    masterRecordChunkLeft.resize(3);masterRecordChunkRight.resize(3);
     for(auto& output:masterRecordOutputs){output.path.clear();output.target=juce::File();}
     masterRecordChooserOpen=true;
     masterRecordChooserToken.fetch_add(1,std::memory_order_acq_rel);
@@ -1277,36 +1297,78 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
         return fail("RECORD MASTER destination folder does not exist");
     if(target.existsAsFile()&&!overwriteAuthorized)
         return fail("RECORD MASTER destination exists; authorize overwrite");
-    const std::array<juce::File,3> targets{target,masterRecordStemTarget(target,"dry"),
-        masterRecordStemTarget(target,"wet")};
+    // EXP ALL loop slice: capture only committed loop tracks that are currently
+    // audible at admission. Dry/wet taps ignore loop fader/pan/mute/solo, which
+    // follow the owner-approved input stem contract.
+    aion::LoopTrackMask loopMask=0;
+    std::array<unsigned,aion::loopTrackMaskCount> loopTracks{};
+    unsigned loopTrackCount=0;
+    {
+        std::lock_guard guard(midiSettingsMutex);
+        aion::EngineView view{};
+        for(unsigned n=0;n<8&&engine.popView(view);++n)latest=view;
+        if(latest.generation==engine.generation()){
+            for(unsigned track=0;track<aion::LoopBank::trackCount;++track){
+                const auto& loop=latest.tracks[track];
+                if(!audibleCommittedLoopForMasterStem(loop))continue;
+                loopMask|=aion::singleLoopTrack(track);
+                loopTracks[loopTrackCount++]=track;
+            }
+        }
+    }
+    std::vector<juce::File> targets;
+    targets.reserve(3+static_cast<std::size_t>(loopTrackCount)*2);
+    targets.push_back(target);
+    targets.push_back(masterRecordStemTarget(target,"dry"));
+    targets.push_back(masterRecordStemTarget(target,"wet"));
+    for(unsigned n=0;n<loopTrackCount;++n){
+        targets.push_back(masterRecordLoopStemTarget(target,loopTracks[n],"dry"));
+        targets.push_back(masterRecordLoopStemTarget(target,loopTracks[n],"wet"));
+    }
     for(std::size_t i=1;i<targets.size();++i){
+        const bool loopStem=i>=3;
         if(targets[i].isDirectory()||!targets[i].getParentDirectory().isDirectory())
-            return fail("RECORD MASTER input stem destination folder does not exist");
+            return fail(loopStem?"RECORD MASTER loop stem destination folder does not exist":
+                "RECORD MASTER input stem destination folder does not exist");
         if(targets[i].exists()&&!overwriteStemsAuthorized)
-            return fail("RECORD MASTER input stem destination exists; authorize overwrite");
+            return fail(loopStem?"RECORD MASTER loop stem destination exists; authorize overwrite":
+                "RECORD MASTER input stem destination exists; authorize overwrite");
     }
     const auto rate=engine.masterRecordRate();
     if(!(rate>0)||!std::isfinite(rate))
         return fail("RECORD MASTER unavailable: audio is not ready");
     const auto abortAdmission=[this]{
+        engine.discardPreparedMasterRecordLoopStems();
         discardMasterRecordOutputs();
         masterRecordState=MasterRecordState::failed;
     };
     try {
+        if(loopMask&&!engine.prepareMasterRecordLoopStems(loopMask)){
+            masterRecordState=MasterRecordState::failed;
+            return fail("RECORD MASTER unavailable: previous loop stem audio is still stopping");
+        }
+        masterRecordOutputs.resize(targets.size());
+        masterRecordChunkLeft.resize(targets.size());
+        masterRecordChunkRight.resize(targets.size());
         for(std::size_t i=0;i<masterRecordOutputs.size();++i){
             auto& output=masterRecordOutputs[i];
+            output.loopStem=i>=3;
+            output.dryTap=i>=3?((i-3)%2==0):(i==inputDryOutput);
+            output.trackId=i>=3?loopTracks[(i-3)/2]:0;
             output.target=targets[i];
             output.path=targets[i].getFullPathName();
             output.temp=std::make_unique<juce::TemporaryFile>(targets[i]);
             if(output.temp->getFile()==juce::File{}){
                 abortAdmission();
                 return fail(i==masterOutput?"RECORD MASTER failed: destination is not writable":
+                    output.loopStem?"RECORD MASTER failed: loop stem destination is not writable":
                     "RECORD MASTER failed: input stem destination is not writable");
             }
             output.writer=std::make_unique<aion::WavFloat32StreamWriter>();
             if(!output.writer->open(output.temp->getFile().getFullPathName().toStdString(),rate)){
                 abortAdmission();
                 return fail(i==masterOutput?"RECORD MASTER failed: could not open the destination":
+                    output.loopStem?"RECORD MASTER failed: could not open the loop stem destination":
                     "RECORD MASTER failed: could not open the input stem destination");
             }
             masterRecordChunkLeft[i].assign(16384,0.0f);
@@ -1315,20 +1377,25 @@ bool AionProcessor::beginMasterRecord(const juce::File& target,bool overwriteAut
         auto token=++masterRecordToken;
         if(!token)token=++masterRecordToken;
         engine.discardMasterRecord();
-        if(!engine.startMasterRecord(token)){
+        if(!engine.startMasterRecord(token,loopMask)){
             abortAdmission();return fail("RECORD MASTER unavailable: audio start queue is full");
         }
         masterRecordToken=token;
         masterRecordGeneration=generation;
         masterRecordOverwrite=overwriteAuthorized;
         masterRecordStemOverwrite=overwriteStemsAuthorized;
+        masterRecordLoopMask=loopMask;
+        masterRecordLoopTracks=loopTracks;
+        masterRecordLoopTrackCount=loopTrackCount;
         masterRecordFrames=0;
         masterRecordStartFrame=0;
         masterRecordAudioStopped=false;
         masterRecordLimitReached=false;
         masterRecordCancelRequested=false;
         masterRecordState=MasterRecordState::starting;
-        masterRecordStatus="Starting RECORD MASTER: "+target.getFileName();
+        masterRecordStatus="Starting RECORD MASTER: "+target.getFileName()
+            +(loopTrackCount?juce::String(" + ")+juce::String(static_cast<int>(loopTrackCount))
+                +" loop track DRY/WET stem pairs":"");
         startTimer(25);
         return true;
     } catch(...) {
@@ -1354,6 +1421,8 @@ bool AionProcessor::stopMasterRecord(juce::String& error){
 void AionProcessor::abortMasterRecord(const juce::String& status,bool userCancel){
     if(masterRecordToken)engine.cancelMasterRecord(masterRecordToken);
     masterRecordCancelRequested=true;
+    engine.discardPreparedMasterRecordLoopStems();
+    engine.retireMasterRecordLoopStems(masterRecordToken);
     discardMasterRecordOutputs();
     masterRecordChooserOpen=false;
     masterRecordAudioStopped=true;
@@ -1376,14 +1445,27 @@ bool AionProcessor::drainMasterRecordWriter(){
         masterRecordFailureInjection.store(0,std::memory_order_release);
         return false;
     }
+    std::array<float*,aion::loopTrackMaskCount> loopDryLeft{},loopDryRight{},
+        loopWetLeft{},loopWetRight{};
+    const auto loopSlots=masterRecordLoopTrackCount;
+    if(loopSlots&&masterRecordOutputs.size()<3+static_cast<std::size_t>(loopSlots)*2)return false;
+    for(unsigned slot=0;slot<loopSlots;++slot){
+        const auto dryIndex=3+static_cast<std::size_t>(slot)*2,wetIndex=dryIndex+1;
+        loopDryLeft[slot]=masterRecordChunkLeft[dryIndex].data();
+        loopDryRight[slot]=masterRecordChunkRight[dryIndex].data();
+        loopWetLeft[slot]=masterRecordChunkLeft[wetIndex].data();
+        loopWetRight[slot]=masterRecordChunkRight[wetIndex].data();
+    }
     for(;;){
         auto available=engine.availableMasterRecord();
         if(!available)return true;
         unsigned frames=0;
-        if(!engine.drainMasterRecordWithStems(
+        if(!engine.drainMasterRecordWithAllStems(
                 masterRecordChunkLeft[masterOutput].data(),masterRecordChunkRight[masterOutput].data(),
                 masterRecordChunkLeft[inputDryOutput].data(),masterRecordChunkRight[inputDryOutput].data(),
                 masterRecordChunkLeft[inputWetOutput].data(),masterRecordChunkRight[inputWetOutput].data(),
+                loopDryLeft.data(),loopDryRight.data(),loopWetLeft.data(),loopWetRight.data(),
+                loopSlots,
                 static_cast<unsigned>(masterRecordChunkLeft[masterOutput].size()),frames)||!frames)return true;
         for(std::size_t i=0;i<masterRecordOutputs.size();++i){
             if(!masterRecordOutputs[i].writer->append(masterRecordChunkLeft[i].data(),
@@ -1396,11 +1478,14 @@ void AionProcessor::finishMasterRecordWriter(){
     for(const auto& output:masterRecordOutputs)
         if(!output.writer||!output.temp){abortMasterRecord("RECORD MASTER failed: recording storage is unavailable");return;}
     if(masterRecordFrames==0){abortMasterRecord("RECORD MASTER failed: no audio was captured");return;}
-    for(const auto& output:masterRecordOutputs)
-        if(output.writer->framesWritten()!=masterRecordFrames){
-            abortMasterRecord("RECORD MASTER failed: input stem frame count mismatch");
+    for(std::size_t i=0;i<masterRecordOutputs.size();++i){
+        if(masterRecordOutputs[i].writer->framesWritten()!=masterRecordFrames){
+            abortMasterRecord(masterRecordOutputs[i].loopStem
+                ?"RECORD MASTER failed: loop stem frame count mismatch":
+                "RECORD MASTER failed: input stem frame count mismatch");
             return;
         }
+    }
     if(masterRecordFailureInjection.load(std::memory_order_acquire)==2){
         masterRecordFailureInjection.store(0,std::memory_order_release);
         abortMasterRecord("RECORD MASTER failed: could not finalize the WAV header");
@@ -1415,13 +1500,20 @@ void AionProcessor::finishMasterRecordWriter(){
         abortMasterRecord("RECORD MASTER failed: could not finalize the input stem WAV header");
         return;
     }
+    if(masterRecordFailureInjection.load(std::memory_order_acquire)==7){
+        masterRecordFailureInjection.store(0,std::memory_order_release);
+        abortMasterRecord("RECORD MASTER failed: could not finalize the loop stem WAV header");
+        return;
+    }
     const auto overwriteAllowed=[&](std::size_t i){
         return i==masterOutput?masterRecordOverwrite:masterRecordStemOverwrite;
     };
     for(std::size_t i=0;i<masterRecordOutputs.size();++i){
         const auto& target=masterRecordOutputs[i].target;
         if(target.isDirectory()||(target.exists()&&!overwriteAllowed(i))){
+            const bool loopStem=masterRecordOutputs[i].loopStem;
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: destination appeared during recording":
+                loopStem?"RECORD MASTER failed: loop stem destination appeared during recording":
                 "RECORD MASTER failed: input stem destination appeared during recording");
             return;
         }
@@ -1429,17 +1521,17 @@ void AionProcessor::finishMasterRecordWriter(){
     for(std::size_t i=0;i<masterRecordOutputs.size();++i){
         if(!masterRecordOutputs[i].writer->finalize()){
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: could not write the WAV file":
+                masterRecordOutputs[i].loopStem?"RECORD MASTER failed: could not write the loop stem WAV file":
                 "RECORD MASTER failed: could not write the input stem WAV file");
             return;
         }
         masterRecordOutputs[i].writer->close();
     }
-    // Publish the complete master + input 0 stem set. Existing authorized
-    // destinations are moved aside first so a failure restores the previous set
-    // and removes this take instead of leaving partial destinations.
-    std::array<juce::File,3> backups{};
-    std::array<bool,3> backedUp{};
-    std::array<bool,3> published{};
+    // Publish the complete master + input 0 + loop track stem set. Existing
+    // authorized destinations are moved aside first so a failure restores the
+    // previous set and removes this take instead of leaving partial destinations.
+    std::vector<juce::File> backups(masterRecordOutputs.size());
+    std::vector<char> backedUp(masterRecordOutputs.size(),0),published(masterRecordOutputs.size(),0);
     const auto rollback=[&]{
         for(std::size_t i=0;i<masterRecordOutputs.size();++i){
             if(published[i])(void)masterRecordOutputs[i].target.deleteFile();
@@ -1451,7 +1543,9 @@ void AionProcessor::finishMasterRecordWriter(){
         if(!target.existsAsFile())continue;
         if(!overwriteAllowed(i)){
             rollback();
+            const bool loopStem=masterRecordOutputs[i].loopStem;
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: destination appeared during recording":
+                loopStem?"RECORD MASTER failed: loop stem destination appeared during recording":
                 "RECORD MASTER failed: input stem destination appeared during recording");
             return;
         }
@@ -1461,7 +1555,7 @@ void AionProcessor::finishMasterRecordWriter(){
             abortMasterRecord("RECORD MASTER failed: could not publish the WAV file");
             return;
         }
-        backedUp[i]=true;
+        backedUp[i]=1;
     }
     for(std::size_t i=0;i<masterRecordOutputs.size();++i){
         auto& output=masterRecordOutputs[i];
@@ -1471,21 +1565,32 @@ void AionProcessor::finishMasterRecordWriter(){
             abortMasterRecord("RECORD MASTER failed: could not publish the input stem WAV file");
             return;
         }
+        if(masterRecordFailureInjection.load(std::memory_order_acquire)==8&&i==3
+            &&output.loopStem){
+            masterRecordFailureInjection.store(0,std::memory_order_release);
+            rollback();
+            abortMasterRecord("RECORD MASTER failed: could not publish the loop stem WAV file");
+            return;
+        }
         if(!output.temp->overwriteTargetFileWithTemporary()){
             rollback();
             abortMasterRecord(i==masterOutput?"RECORD MASTER failed: could not publish the WAV file":
+                output.loopStem?"RECORD MASTER failed: could not publish the loop stem WAV file":
                 "RECORD MASTER failed: could not publish the input stem WAV file");
             return;
         }
-        published[i]=true;
+        published[i]=1;
         output.temp.reset();
     }
     for(std::size_t i=0;i<backups.size();++i)if(backedUp[i])backups[i].deleteFile();
     discardMasterRecordOutputs();
+    engine.retireMasterRecordLoopStems(masterRecordToken);
     masterRecordState=MasterRecordState::saved;
     masterRecordStatus=(masterRecordLimitReached?"RECORD MASTER saved (unmastered, take length limit reached): ":
         "RECORD MASTER saved (unmastered): ")+masterRecordOutputs[masterOutput].target.getFileName()
-        +" + input 0 DRY/WET stems";
+        +" + input 0 DRY/WET stems"
+        +(masterRecordLoopTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordLoopTrackCount))
+            +" loop track DRY/WET stem pairs":"");
     masterRecordCancelRequested=false;
 }
 void AionProcessor::serviceMasterRecord(){
@@ -1500,6 +1605,7 @@ void AionProcessor::serviceMasterRecord(){
     }
     aion::MasterRecordEvent event{};
     while(engine.popMasterRecordEvent(event)){
+        engine.noteMasterRecordEvent(event);
         if(event.token!=masterRecordToken){
             if(event.token)engine.cancelMasterRecord(event.token);
             continue;
@@ -1509,8 +1615,10 @@ void AionProcessor::serviceMasterRecord(){
                 if(masterRecordState==MasterRecordState::starting){
                     masterRecordState=MasterRecordState::recording;
                     masterRecordStartFrame=event.frame;
-                    masterRecordStatus="RECORD MASTER recording (unmastered master + input 0 DRY/WET stems): "
-                        +masterRecordOutputs[masterOutput].target.getFileName();
+                    masterRecordStatus="RECORD MASTER recording (unmastered master + input 0 DRY/WET stems"
+                        +(masterRecordLoopTrackCount?juce::String(" + ")+juce::String(static_cast<int>(masterRecordLoopTrackCount))
+                            +" loop track DRY/WET stem pairs":"")
+                        +"): "+masterRecordOutputs[masterOutput].target.getFileName();
                 }
                 break;
             case aion::MasterRecordEventKind::stopped:

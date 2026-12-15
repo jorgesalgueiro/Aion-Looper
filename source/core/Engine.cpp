@@ -378,7 +378,12 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // Armed-loop capture uses the strip's explicit DRY/WET tap (default
         // WET): after source/trim/FX, before fader/pan/mute/solo/monitor.
         const Stereo captureInput = inputMixer.captureWet() ? taps.wet : taps.dry;
-        const auto loopOutput = loops.tick(captureInput,nonRealtime);
+        const auto loopStemMask=masterRecorder.activeLoopStemMask();
+        const auto loopOutput = loopStemMask
+            ? loops.tick(captureInput,nonRealtime,
+                masterLoopStemDryLeft.data(),masterLoopStemDryRight.data(),
+                masterLoopStemWetLeft.data(),masterLoopStemWetRight.data(),loopStemMask)
+            : loops.tick(captureInput,nonRealtime);
         // Monitor-only, like the original direct-to-destination worklet: never
         // feed clicks to capture, and keep its volume independent of MASTER.
         const float click=metronome.tick(frame)+countIn.tick(frame);
@@ -427,7 +432,9 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         // stems are written in the same sample frame from the approved taps
         // (DRY pre-trim/FX; WET post-trim/FX, pre-fader/pan/mute/solo/monitor).
         masterRecorder.write(recordLeft,recordRight,taps.dry.left,taps.dry.right,
-            taps.wet.left,taps.wet.right,frame);
+            taps.wet.left,taps.wet.right,
+            masterLoopStemDryLeft.data(),masterLoopStemDryRight.data(),
+            masterLoopStemWetLeft.data(),masterLoopStemWetRight.data(),frame);
     }
     // Telemetry is lossy by design; never wait when the editor is closed/slow.
     renderedMasterPeak=masterPeak;

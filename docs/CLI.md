@@ -505,7 +505,24 @@ overwrite restores the previous set. A take stops automatically at 30 minutes or
 the float32 WAV frame ceiling. Live input is part of the performed mix only while
 native monitor is enabled, but unmonitored non-muted input remains in the master
 take and both stems. Only InputId 0 exists and its input FX slot is empty, so
-`WET = trim * DRY`. EXP ALL, hosted FX, mastering, `.trk` replay and physical
+`WET = trim * DRY`.
+
+When a take starts, every currently audible committed loop track (playing,
+stopping, overdubbing, substituting or multiplying with committed clip length
+and waveform identity; stopped, empty, armed and uncommitted tracks excluded)
+also gets two sibling stems: `<master-base>.loop<trackId>-dry.wav` and
+`<master-base>.loop<trackId>-wet.wav`, with stable zero-based loop `trackId`
+(0..19). Loop DRY is the loop source bus before its FX chain; loop WET is after
+the complete loop FX chain and before loop fader, pan, mute, solo and queued gain
+gating, so mute/solo/fader changes remain remixable. All files share the exact
+master take frame range and hard cut. `masterRecordStems`/`stems` appends loop
+entries `{trackId, tap, path}` after the input 0 entries; the saved status and
+native GUI status report the loop-stem count. Loop stems require the same
+explicit overwrite authorization as input stems and join the same temporary
+write, finalize, backup, atomic publish, rollback and failure cleanup set; the
+audio callback performs no allocation or I/O. EXP ALL beyond loop tracks
+(drones, samplers, hosted instrument tracks), mastering/normalization, `.trk`
+replay, a common multi-export timeline and physical
 device/listening checks remain separate.
 
 `load TRACK FILE.wav` imports an empty loop's PCM. The native import slice accepts

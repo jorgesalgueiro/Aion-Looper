@@ -16444,3 +16444,37 @@ Direct check evidence (all passed, unique full logs under build/agent-automation
 - master-record-128: master-record-128-20261214T171052811671Z-1f14a438.log
 
 Remaining for deterministic validation: supervisor/coordinator full configured incremental gate, syntax/contract checks, applicable acceptance and independent audit from this checkpoint. Reuse unchanged passing preflight checks where exact inputs match; do not claim acceptance, commit or push. No listening/device claims.
+CANDIDATE HANDOFF (DeepSeek HIGH, 2026-12-14 UTC)
+Source checkpoint: a4418f1e8e6d67f2d827415530177376a7235710 (previous task accepted; uncommitted working tree).
+
+ACCEPTED PRIOR OUTCOME: RECORD MASTER plus InputId 0 DRY/WET EXP INPUT stems, transactional publish/rollback and Linux GCC fix accepted drift-free (validation-11d3257164c448b2b0ee66aa30add55d.json, status passed, failingChecks []). Do not repeat unchanged passing suites.
+
+ACTIVE ASSIGNMENT: Implement the next focused owner-approved EXP ALL slice for loop tracks only. When an explicit RECORD MASTER take is active, also capture sample-aligned dry/wet WAVs for each currently audible committed loop track using the existing loop audio path and its FX chain, with stable loop-track identities and names derived beside the master destination. Reuse the existing prepared bounded ring/master recorder ownership; keep all disk I/O, finalize and publish off audio; include the loop stems in the complete transactional overwrite/failure/rollback set and expose them in snapshot/CLI/GUI status. Preserve existing master/input stem behavior and saved compatibility. Before coding, verify the existing loop FX-chain tap positions; if loop dry/wet placement relative to loop fader/pan/mute or non-playing tracks is not already owner-decided, report the smallest proposal to the owner rather than silently inventing semantics. Exclude drones/samplers/hosted tracks, mastering/normalization, .trk replay, native CLI migration and device/listening claims. Add focused 64/128 processor tests for exact alignment, applicable mute/solo behavior, overwrite/failure/rollback cleanup and zero audio-thread allocation. Stop at a candidate handoff with exact evidence; do not commit, push or claim acceptance.CANDIDATE HANDOFF (DeepSeek HIGH, 2026-12-14 UTC)
+Source checkpoint: 09ba14909e2ae016b691d6f5e9876cc963814284 plus candidate working tree (unrelated pre-existing dirty files untouched).
+
+ACTIVE ASSIGNMENT OUTCOME: EXP ALL loop-track slice implemented on the shared production Processor/Engine/LoopBank/MasterRecorder path. Explicit RECORD MASTER takes now also capture sample-aligned DRY/WET WAV stems for each committed loop track audible at admission, in the same bounded ring/recorder ownership and callback frames.
+Tap verification: docs/INPUT_MIXER_ROUTER_PROPOSAL.md §2 states EXP ALL tracks follow the approved input contract: loop DRY before loop FX, loop WET after loop FX before loop fader/pan/mute. Implemented exactly in LoopBank::tick (DRY pre-chain source bus; WET post-chain before queued gain gating/fader/pan/mute/solo). Master remains post-fader/pan/mute/solo. Loop mute/solo/fader changes do not gate stems; stopped/empty/armed/uncommitted tracks are excluded at admission and get no files.
+Stable zero-based loop trackId derives sibling paths `<master-base>.loop<trackId>-dry.wav` and `-wet.wav`. Snapshot `masterRecordStems`/CLI `stems` append `{trackId,tap,path}` after input 0 entries; saved/recording status and GUI text report loop stems. Loop stems use explicit overwrite authorization and join the complete temporary/backup/publish/rollback/cleanup set. Loop ring storage is allocated off-audio per take for selected tracks only, bounded to two retained rings; callback allocation/free tested zero. No APVTS/schema/saved-state change.
+
+Changed files: source/core/MasterRecorder.h, Engine.h, Engine.cpp, LoopBank.h, LoopBank.cpp, source/plugin/Processor.h, Processor.cpp, tests/MasterRecordTests.cpp, resources/native/looper.js, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md.
+
+Local evidence (focused development checks only):
+- Build exit 0: build/agent-automation/logs/loop-stems-dev-build8-20261214T182939337700Z-b072b502.log
+- Focused 64-bit pass: build/agent-automation/logs/loop-stems-master64f-20261214T183449141282Z-17ef71e9.log
+- Focused 128-bit pass: build/agent-automation/logs/loop-stems-master128a-20261214T183451713255Z-1f659a4e.log
+- node --check resources/native/looper.js: passed (v24.21.0).
+Coverage: exact dry source cycling/pre-FX, wet==dry disabled FX, post-FX wet and post-pan master alignment, mute/solo stems unaffected, non-playing exclusion, overwrite conflict/publish rollback of complete previous set, loop-header finalize cleanup, zero audio callback alloc/free at 64/128.
+
+Remaining for deterministic validation: coordinator incremental build plus mapped syntax/contract/Windows/Linux 64/128 acceptance, independent audio/state/concurrency audit. Not run: other suites/matrices, WebView2 GUI, physical device/listening/OS-dialog checks. EXP ALL drones/samplers/hosted tracks, mastering/normalization, .trk replay and common multi-export timeline remain out of scope. Do not claim acceptance; no commit/push performed.
+CANDIDATE HANDOFF (audit repair, LOW audit 2026-12-14 UTC)
+Source checkpoint: 09ba14909e2ae016b691d6f5e9876cc963814284 plus candidate working tree (pre-existing unrelated/protected dirty files untouched; do not edit or stage them).
+
+ACTIVE ASSIGNMENT (repair blocker from independent audit)
+Blocker in source/core/MasterRecorder.h::drainImpl: loop-stem ring is written with masked index = writeCount & mask_ (lines ~213-225) but drained using unmasked cumulative (readCount + i) * stride (lines ~324-325). LoopStemRing::data is ringFrames (= mask_+1) frames per track. read_/write_ are monotonic and reset only in prepare(), not at take start. Any take whose cumulative drained frames reach ringFrames (~6 s at 48 kHz, or a later short take after earlier takes) reads past the end of data -> garbage stems or heap OOB read/crash. Existing tests record only 1-4 blocks (<=512 frames), so they miss it.
+Required smallest repair:
+1. In MasterRecorder::drainImpl use the same masked frame index for loop-ring data as for frames_ (compute index = (readCount+i) & mask_, use it as ring frame slot for base offset).
+2. Clean up the activeLoopRing_/activeLoopMask_ lifetime/race while there: clear both on accepted stop (preserving final drain if required) and avoid message-thread non-atomic read of a pointer the audio thread can update/free; keep zero callback allocation/free and bounded two-ring retention.
+3. Add focused regression in tests/MasterRecordTests.cpp that records/drains more than ringFrames of loop-stem audio (small prepared ring via prepareMasterRecorderForTest or enough frames to wrap, and also cumulative across two takes) and verifies exact aligned dry/wet stems and no OOB (64 and 128 blocks). Keep existing zero-allocation check.
+4. Run focused dev build and master-record 64/128 tests; report honest remaining matrix. Do not edit protected files, deepchat, or unrelated source.
+
+Changed files to expect: source/core/MasterRecorder.h, source/plugin/Processor.cpp if needed for stop cleanup, tests/MasterRecordTests.cpp. Do not claim acceptance; no commit/push.

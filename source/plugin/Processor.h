@@ -885,21 +885,26 @@ private:
     std::uint64_t exportSequence=0;
     juce::String exportFilename,exportStatus;
     // Explicit RECORD MASTER: one native take writes the performed master plus
-    // input 0 DRY/WET stems (EXP INPUT). Admission opens temporary siblings of
-    // the chosen destination and derived stem names; the audio owner publishes
-    // exact start/stop frames and the message timer drains bounded prepared
-    // frames to the streaming float32 writers. Only fully finalized temp files
-    // are published as a complete set; failures/cancel publish no partial set.
+    // input 0 DRY/WET stems (EXP INPUT) and DRY/WET stems for each audible
+    // committed loop track selected at admission (EXP ALL loop slice). Admission
+    // opens temporary siblings of the chosen destination and derived stem names;
+    // the audio owner publishes exact start/stop frames and the message timer
+    // drains bounded prepared frames to streaming float32 writers. Only fully
+    // finalized temp files are published as a complete set; failures/cancel
+    // publish no partial set.
     enum MasterRecordOutputIndex : std::size_t {masterOutput=0,inputDryOutput=1,inputWetOutput=2};
     struct MasterRecordOutput {
         juce::File target;
         juce::String path;
         std::unique_ptr<juce::TemporaryFile> temp;
         std::unique_ptr<aion::WavFloat32StreamWriter> writer;
+        bool loopStem=false;
+        bool dryTap=true;
+        unsigned trackId=0;
     };
     MasterRecordState masterRecordState=MasterRecordState::idle;
     juce::String masterRecordStatus;
-    std::array<MasterRecordOutput,3> masterRecordOutputs{};
+    std::vector<MasterRecordOutput> masterRecordOutputs=std::vector<MasterRecordOutput>(3);
     std::unique_ptr<juce::FileChooser> masterRecordChooser;
     std::function<void(const juce::String&,std::function<void(juce::File)>)> masterRecordDestination;
     std::shared_ptr<int> masterRecordLifetime=std::make_shared<int>(0);
@@ -908,7 +913,11 @@ private:
     std::atomic<std::uint32_t> masterRecordChooserToken{0};
     bool masterRecordChooserOpen=false,masterRecordAudioStopped=false,masterRecordLimitReached=false;
     bool masterRecordCancelRequested=false,masterRecordOverwrite=false,masterRecordStemOverwrite=false;
-    std::array<std::vector<float>,3> masterRecordChunkLeft{},masterRecordChunkRight{};
+    std::vector<std::vector<float>> masterRecordChunkLeft=std::vector<std::vector<float>>(3);
+    std::vector<std::vector<float>> masterRecordChunkRight=std::vector<std::vector<float>>(3);
+    aion::LoopTrackMask masterRecordLoopMask=0;
+    std::array<unsigned,aion::loopTrackMaskCount> masterRecordLoopTracks{};
+    unsigned masterRecordLoopTrackCount=0;
     std::atomic<int> masterRecordFailureInjection{0};
     // Device release may run on the audio/host thread. It publishes only this
     // lock-free terminal request; the message timer owns chooser/file cleanup.

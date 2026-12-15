@@ -262,7 +262,14 @@ public:
     ArpDelayGraph* preparedArp(unsigned id) noexcept {return arpStorage->graph(id);} // audio-local borrow
     bool setStartDelay(std::uint32_t track,double value) noexcept;
     bool clearMergedSource(std::uint32_t track,double serial) noexcept;
-    Stereo tick(Stereo input, bool nonRealtime = false) noexcept;
+    // Optional EXP ALL loop stem taps: dry is the pre-FX loop source bus and
+    // wet is post-FX, both before fader/pan/mute/solo and queued gain gating.
+    // Taps are written only for tracks selected by `stemMask`; buffers are
+    // caller-owned prepared storage on the audio path.
+    Stereo tick(Stereo input, bool nonRealtime = false,
+                float* stemDryLeft = nullptr, float* stemDryRight = nullptr,
+                float* stemWetLeft = nullptr, float* stemWetRight = nullptr,
+                LoopTrackMask stemMask = 0) noexcept;
     // Offline render owner only: never call on a live audio callback.
     void completeOfflineEdits() noexcept;
     static constexpr unsigned waveformWidth=720;

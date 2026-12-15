@@ -2476,10 +2476,15 @@ Stereo LoopBank::tickEqualizer(unsigned id,Stereo input,bool sourceActive) noexc
     }
     return input;
 }
-Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
+Stereo LoopBank::tick(Stereo input, bool nonRealtime,
+                      float* stemDryLeft, float* stemDryRight,
+                      float* stemWetLeft, float* stemWetRight,
+                      LoopTrackMask stemMask) noexcept {
     applyPhaseEvents();
     input={safe(input.left),safe(input.right)};Stereo mix{};
     for(auto& t:tracks){
+        const auto id=static_cast<unsigned>(&t-tracks.data());
+        const bool captureStem=stemMask&&includesLoopTrack(stemMask,id);
         auto& v=t.info;schedules(t);
         if(capturing(v.state)){
             if(v.state==LoopState::multiplying&&t.captureLength>=growthRoom(t)){poolFull=true;(void)finish(t);}
@@ -2531,7 +2536,9 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         // effect chain before gating audible output and STOP's raw
         // source tail. Never feed already-filtered PCM back through this chain.
         auto equalized=out;
-        const auto id=static_cast<unsigned>(&t-tracks.data());
+        if(captureStem&&stemDryLeft&&stemDryRight){
+            stemDryLeft[id]=out.left;stemDryRight[id]=out.right;
+        }
         if(t.handoffDriveMask){
             // A removed pre-compressor drive stays audible only while its own
             // bypass ramp reaches dry. Once dry it is identity, so dropping it is
@@ -2589,6 +2596,9 @@ Stereo LoopBank::tick(Stereo input, bool nonRealtime) noexcept {
         // Advance only its bounded transition with silence, then freeze it.
         if(!v.signalChain.contains('D')&&delayStorage->view(id).transitioning)(void)tickDelay(id,{},false);
         if(!v.signalChain.contains('B')&&reverbStorage->view(id).transitioning)(void)tickReverb(id,{},false);
+        if(captureStem&&stemWetLeft&&stemWetRight){
+            stemWetLeft[id]=equalized.left;stemWetRight[id]=equalized.right;
+        }
         if(t.queuedGainAt){
             if(frame<t.queuedGainAt){out={};equalized={};}
             else if(fadeLength&&frame-t.queuedGainAt<fadeLength){

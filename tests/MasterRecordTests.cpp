@@ -3,6 +3,7 @@
 // list is owner-protected, so this focused unit is embedded in an existing
 // production-processor test target (see DuskProcessorTests.cpp).
 #include <algorithm>
+#include <array>
 #include <span>
 #include <utility>
 #ifndef AION_MASTER_RECORD_TESTS_EMBEDDED
@@ -882,6 +883,119 @@ int masterRecordProcessorTests(int block){
     masterCheck(Engine::masterRecordMaxFramesForRate(384000.0)<static_cast<std::uint64_t>(384000.0*1800.0),
         "master 384k does not inherit the unrepresentable 30-minute frame count");
     masterCheck(Engine::masterRecordMaxFramesForRate(0.0)==0,"master invalid rate cap");
+    // Direct MasterRecorder loop-stem ring coverage: the ring uses the same
+    // masked frame index as the performed-frame ring across wraparound and
+    // cumulative read/write counters from two takes. Stop keeps the final
+    // buffered block drainable with stems while clearing active write ownership.
+    {
+        constexpr std::uint32_t ringFrames=256;
+        MasterRecorder recorder;
+        recorder.prepare(48000.0,ringFrames,100000);
+        const LoopTrackMask maskA=singleLoopTrack(0)|singleLoopTrack(2);
+        const unsigned tracksA[2]{0,2};
+        const LoopTrackMask maskB=singleLoopTrack(5);
+        const unsigned tracksB[1]{5};
+        const std::uint64_t tokenA=101,tokenB=102,generation=7;
+        auto writeFrames=[&](std::uint64_t valueStart,int count,std::uint64_t frameStart){
+            for(int i=0;i<count;++i){
+                const auto v=valueStart+static_cast<std::uint64_t>(i);
+                const auto base=static_cast<float>(v*1000ULL);
+                float loopDryLeft[loopTrackMaskCount],loopDryRight[loopTrackMaskCount],
+                    loopWetLeft[loopTrackMaskCount],loopWetRight[loopTrackMaskCount];
+                for(unsigned track=0;track<loopTrackMaskCount;++track){
+                    const auto trackBase=base+static_cast<float>(track*20);
+                    loopDryLeft[track]=trackBase;
+                    loopDryRight[track]=trackBase+1.0f;
+                    loopWetLeft[track]=trackBase+2.0f;
+                    loopWetRight[track]=trackBase+3.0f;
+                }
+                recorder.write(base+900.0f,-(base+901.0f),base+902.0f,-(base+903.0f),
+                    base+904.0f,-(base+905.0f),loopDryLeft,loopDryRight,loopWetLeft,loopWetRight,
+                    frameStart+static_cast<std::uint64_t>(i));
+            }
+        };
+        auto drainAndVerify=[&](std::uint64_t valueStart,int count,unsigned trackCount,
+                const unsigned* tracks,const char* why){
+            std::array<float,128> left{},right{},dryLeft{},dryRight{},wetLeft{},wetRight{};
+            std::array<std::array<float,128>,2> loopDryLeft{},loopDryRight{},loopWetLeft{},loopWetRight{};
+            std::array<float*,2> loopDryLeftPtr{},loopDryRightPtr{},loopWetLeftPtr{},loopWetRightPtr{};
+            for(unsigned slot=0;slot<trackCount;++slot){
+                loopDryLeftPtr[slot]=loopDryLeft[slot].data();
+                loopDryRightPtr[slot]=loopDryRight[slot].data();
+                loopWetLeftPtr[slot]=loopWetLeft[slot].data();
+                loopWetRightPtr[slot]=loopWetRight[slot].data();
+            }
+            unsigned frames=0;
+            masterCheck(recorder.drainAll(left.data(),right.data(),dryLeft.data(),dryRight.data(),
+                wetLeft.data(),wetRight.data(),loopDryLeftPtr.data(),loopDryRightPtr.data(),
+                loopWetLeftPtr.data(),loopWetRightPtr.data(),trackCount,
+                static_cast<unsigned>(count),frames),why);
+            masterCheck(frames==static_cast<unsigned>(count),why);
+            for(int i=0;i<count;++i){
+                const auto v=valueStart+static_cast<std::uint64_t>(i);
+                const auto base=static_cast<float>(v*1000ULL);
+                const auto index=static_cast<std::size_t>(i);
+                masterCheck(left[index]==base+900.0f&&right[index]==-(base+901.0f)
+                    &&dryLeft[index]==base+902.0f&&dryRight[index]==-(base+903.0f)
+                    &&wetLeft[index]==base+904.0f&&wetRight[index]==-(base+905.0f),why);
+                for(unsigned slot=0;slot<trackCount;++slot){
+                    const auto trackBase=base+static_cast<float>(tracks[slot]*20);
+                    masterCheck(loopDryLeft[slot][index]==trackBase
+                        &&loopDryRight[slot][index]==trackBase+1.0f
+                        &&loopWetLeft[slot][index]==trackBase+2.0f
+                        &&loopWetRight[slot][index]==trackBase+3.0f,why);
+                }
+            }
+        };
+        auto nextEvent=[&](MasterRecordEventKind expected,std::uint64_t token,const char* why){
+            MasterRecordEvent event{};
+            masterCheck(recorder.popEvent(event),why);
+            masterCheck(event.kind==expected&&event.token==token,why);
+            recorder.noteEvent(event);
+        };
+        masterCheck(recorder.prepareLoopStems(maskA),"direct loop stem take A prepare");
+        masterCheck(recorder.enqueueStart(tokenA,generation,maskA),"direct loop stem take A start");
+        recorder.applyRequests(0,generation);
+        nextEvent(MasterRecordEventKind::started,tokenA,"direct loop stem take A started event");
+        masterCheck(recorder.activeLoopStemMask()==maskA,"direct loop stem take A active mask");
+        const int totalFrames=static_cast<int>(ringFrames)+5*block;
+        std::uint64_t value=0;
+        for(int offset=0;offset<totalFrames-block;offset+=block){
+            writeFrames(value,block,static_cast<std::uint64_t>(offset));
+            drainAndVerify(value,block,2,tracksA,
+                "wrapped loop-stem take A aligns exact masked dry/wet stems");
+            value+=static_cast<std::uint64_t>(block);
+        }
+        writeFrames(value,block,static_cast<std::uint64_t>(totalFrames-block));
+        masterCheck(recorder.available()==static_cast<std::uint64_t>(block),
+            "direct loop stem final block buffered before stop");
+        masterCheck(recorder.enqueueStop(tokenA,generation),"direct loop stem take A stop queued");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames),generation);
+        nextEvent(MasterRecordEventKind::stopped,tokenA,"direct loop stem take A stopped event");
+        masterCheck(recorder.activeLoopStemMask()==0,
+            "accepted stop clears active loop stem write ownership");
+        drainAndVerify(value,block,2,tracksA,
+            "final drain after stop preserves exact masked loop stems");
+        value+=static_cast<std::uint64_t>(block);
+        masterCheck(recorder.available()==0,"direct loop stem take A drains every frame");
+        recorder.retireLoopStems(tokenA);
+        masterCheck(recorder.prepareLoopStems(maskB),"direct loop stem take B prepare");
+        masterCheck(recorder.enqueueStart(tokenB,generation,maskB),"direct loop stem take B start");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames),generation);
+        nextEvent(MasterRecordEventKind::started,tokenB,"direct loop stem take B started event");
+        masterCheck(recorder.activeLoopStemMask()==maskB,"direct loop stem take B active mask");
+        writeFrames(value,block,static_cast<std::uint64_t>(totalFrames));
+        masterCheck(recorder.enqueueStop(tokenB,generation),"direct loop stem take B stop queued");
+        recorder.applyRequests(static_cast<std::uint64_t>(totalFrames+block),generation);
+        nextEvent(MasterRecordEventKind::stopped,tokenB,"direct loop stem take B stopped event");
+        masterCheck(recorder.activeLoopStemMask()==0,
+            "take B stop clears active loop stem write ownership");
+        drainAndVerify(value,block,1,tracksB,
+            "cumulative take B after wrapped read/write counters uses masked ring index");
+        value+=static_cast<std::uint64_t>(block);
+        masterCheck(recorder.available()==0,"direct loop stem take B drains every frame");
+        recorder.retireLoopStems(tokenB);
+    }
     MasterRecorder bounded;
     bounded.prepare(384000.0,4096,Engine::masterRecordMaxFramesForRate(384000.0));
     masterCheck(bounded.maxFrames()==wavFloat32MaxFrames,"master recorder keeps the rate-aware WAV cap");
@@ -1352,6 +1466,400 @@ int masterRecordProcessorTests(int block){
     for(int i=0;i<blocks*block;++i){
         masterCheck(loopDecoded.left[static_cast<std::size_t>(i)]==renderedLeft[static_cast<std::size_t>(i)],"master includes exact left loop output");
         masterCheck(loopDecoded.right[static_cast<std::size_t>(i)]==renderedRight[static_cast<std::size_t>(i)],"master includes exact right loop output");
+    }
+    // EXP ALL loop slice: explicit master takes also capture sample-aligned
+    // pre-FX dry and post-FX wet stems for each committed loop that is audible
+    // at admission. Taps ignore loop fader/pan/mute/solo and non-playing tracks
+    // are excluded; stems share the transactional overwrite/publish set.
+    auto loopRequest=[&](const char* action,unsigned track,double value=0.0){
+        return call([&](juce::DynamicObject& object){
+            object.setProperty("operation","loop");
+            object.setProperty("action",action);
+            object.setProperty("track",static_cast<int>(track));
+            object.setProperty("value",value);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+    };
+    auto trackSnapshot=[&](const juce::var& observed,unsigned track){
+        auto* list=observed.getProperty("tracks",{}).getArray();
+        if(!list||list->size()<=static_cast<int>(track))return juce::var{};
+        return (*list)[static_cast<int>(track)];
+    };
+    auto waitTrackState=[&](unsigned track,const char* wanted,const char* why){
+        for(unsigned n=0;n<20000;++n){
+            pump();
+            const auto observed=snapshot();
+            const auto row=trackSnapshot(observed,track);
+            if(row.getProperty("state",{}).toString()==wanted)return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,why);
+    };
+    constexpr int loopLength=32768;
+    std::vector<float> sourceAL(loopLength),sourceAR(loopLength),sourceBL(loopLength),sourceBR(loopLength);
+    for(int i=0;i<loopLength;++i){
+        const auto x=static_cast<float>(i)/static_cast<float>(loopLength);
+        sourceAL[static_cast<std::size_t>(i)]=0.125f+0.5f*x;
+        sourceAR[static_cast<std::size_t>(i)]=-0.25f+0.375f*x;
+        sourceBL[static_cast<std::size_t>(i)]=-0.375f+0.625f*x;
+        sourceBR[static_cast<std::size_t>(i)]=0.5f-0.75f*x;
+    }
+    auto writeLoopSource=[&](const juce::File& file,const std::vector<float>& left,
+                             const std::vector<float>& right){
+        WavFloat32StreamWriter writer;
+        masterCheck(writer.open(file.getFullPathName().toStdString(),48000.0),"loop stem source opens");
+        masterCheck(writer.append(left.data(),right.data(),static_cast<std::uint32_t>(left.size())),
+            "loop stem source appends");
+        masterCheck(writer.finalize(),"loop stem source finalizes");
+    };
+    const auto sourceA=root.getChildFile("loop-stem-source-a.wav");
+    const auto sourceB=root.getChildFile("loop-stem-source-b.wav");
+    writeLoopSource(sourceA,sourceAL,sourceAR);
+    writeLoopSource(sourceB,sourceBL,sourceBR);
+    auto loadLoopSource=[&](unsigned track,const juce::File& file){
+        const auto epochRow=trackSnapshot(snapshot(),track);
+        const auto epoch=static_cast<double>(epochRow.getProperty("clearEpoch",0));
+        auto loadReply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","loadLoop");
+            object.setProperty("track",static_cast<int>(track));
+            object.setProperty("path",file.getFullPathName());
+            object.setProperty("clearEpoch",epoch);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        masterCheck(static_cast<bool>(loadReply.getProperty("ok",{})),
+            loadReply.getProperty("error",{}).toString().toRawUTF8());
+        for(unsigned n=0;n<20000;++n){
+            pump();
+            const auto row=trackSnapshot(snapshot(),track);
+            if(row.getProperty("state",{}).toString()=="stopped"
+                &&static_cast<int>(row.getProperty("length",0))==loopLength
+                &&static_cast<juce::int64>(row.getProperty("waveformId",0))!=0)return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(false,"loop stem source load commits");
+    };
+    // Track 0 is the existing recorded fixture; stop it so only loaded loops
+    // 1 and 2 are audible and track 0 proves non-playing exclusion.
+    masterCheck(static_cast<bool>(loopRequest("stop",0).getProperty("ok",{})),"fixture loop0 stops");
+    waitTrackState(0,"stopped","fixture loop0 reaches stopped");
+    for(int n=0;n<4096;n+=block)pump();
+    loadLoopSource(1,sourceA);
+    loadLoopSource(2,sourceB);
+    masterCheck(static_cast<bool>(loopRequest("play",1).getProperty("ok",{})),"loop1 plays");
+    masterCheck(static_cast<bool>(loopRequest("play",2).getProperty("ok",{})),"loop2 plays");
+    waitTrackState(1,"playing","loop1 reaches playing");
+    waitTrackState(2,"playing","loop2 reaches playing");
+    for(int n=0;n<1024;n+=block)pump(); // Let play blend-in settle before observing raw stems.
+    auto stemFile=[&](const juce::var& observed,unsigned trackId,const char* tap){
+        auto* list=observed.getProperty("masterRecordStems",{}).getArray();
+        if(!list)return juce::File{};
+        for(const auto& entry:*list){
+            const auto id=entry.getProperty("trackId",{});
+            if(!id.isVoid()&&static_cast<int>(id)==static_cast<int>(trackId)
+                &&entry.getProperty("tap",{}).toString()==tap)
+                return juce::File(entry.getProperty("path",{}).toString());
+        }
+        return juce::File{};
+    };
+    auto decodeStem=[&](const juce::File& file,int expectedFrames,const char* why){
+        const auto bytes=readMasterFile(file);
+        WavData decoded;
+        masterCheck(decodeWavProjectFloat32(std::span<const std::uint8_t>(bytes.data(),bytes.size()),
+            48000,static_cast<std::uint32_t>(expectedFrames),decoded)==WavDecodeStatus::ok,why);
+        masterCheck(decoded.channels==2&&decoded.left.size()==static_cast<std::size_t>(expectedFrames)
+            &&decoded.right.size()==static_cast<std::size_t>(expectedFrames),why);
+        return decoded;
+    };
+    auto matchesCyclic=[&](const WavData& decoded,const std::vector<float>& left,
+                           const std::vector<float>& right){
+        if(decoded.left.empty())return false;
+        for(int offset=0;offset<loopLength;++offset){
+            if(left[static_cast<std::size_t>(offset)]!=decoded.left[0]
+                ||right[static_cast<std::size_t>(offset)]!=decoded.right[0])continue;
+            bool ok=true;
+            for(std::size_t i=0;i<decoded.left.size()&&ok;++i){
+                const auto index=static_cast<std::size_t>((offset+static_cast<int>(i))%loopLength);
+                if(decoded.left[i]!=left[index]||decoded.right[i]!=right[index])ok=false;
+            }
+            if(ok)return true;
+        }
+        return false;
+    };
+    auto manualPan=[&](const WavData& wet,std::size_t i){
+        const float mono=(wet.left[i]+wet.right[i])*0.5f;
+        return std::array<float,2>{mono*0.7071067811865475f,mono*0.7071067811865475f};
+    };
+    auto recordSilence=[&](int frames,bool watchAllocation){
+       #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+        if(watchAllocation){
+            for(int n=0;n<frames;n+=block){
+                audio.clear();
+                const auto before=operations;
+                watching=true;p->processBlock(audio,midi);watching=false;midi.clear();
+                masterCheck(operations==before,"loop stems zero audio-thread allocation/free");
+            }
+            return;
+        }
+       #endif
+        (void)watchAllocation;
+        for(int n=0;n<frames;n+=block){audio.clear();p->processBlock(audio,midi);midi.clear();}
+    };
+    auto startTake=[&](const juce::File& target,bool overwrite){
+        auto startReply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",target.getFullPathName());
+            if(overwrite)object.setProperty("overwrite",true);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(static_cast<bool>(startReply.getProperty("ok",{})),
+            startReply.getProperty("error",{}).toString().toRawUTF8());
+        waitState("recording","loop stem take records",true);
+    };
+    auto stopTake=[&]{
+        auto stopReply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(stopReply.getProperty("ok",{})),"loop stem take stops");
+        p->processBlock(flush,midi);midi.clear();
+        return waitState("saved","loop stem take finalizes");
+    };
+    {
+        const auto target=root.getChildFile("loop-stems-no-fx.wav");
+        startTake(target,false);
+        const auto active=snapshot();
+        auto* activeStems=active.getProperty("masterRecordStems",{}).getArray();
+        masterCheck(activeStems&&activeStems->size()==6,
+            "snapshot exposes two input and four loop stem entries");
+        masterCheck(stemFile(active,1,"dry")==root.getChildFile("loop-stems-no-fx.loop1-dry.wav")
+            &&stemFile(active,1,"wet")==root.getChildFile("loop-stems-no-fx.loop1-wet.wav")
+            &&stemFile(active,2,"dry")==root.getChildFile("loop-stems-no-fx.loop2-dry.wav")
+            &&stemFile(active,2,"wet")==root.getChildFile("loop-stems-no-fx.loop2-wet.wav"),
+            "loop stem stable track identities and derived sibling paths");
+        masterCheck(!stemFile(active,0,"dry").existsAsFile()&&stemFile(active,0,"dry")==juce::File{},
+            "stopped loop track is excluded from loop stems");
+        const int frames=3*block;
+        recordSilence(frames,true);
+        const auto saved=stopTake();
+        auto* savedStems=saved.getProperty("masterRecordStems",{}).getArray();
+        masterCheck(savedStems&&savedStems->size()==6,"saved snapshot retains loop stem identities");
+        masterCheck(saved.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase("loop track"),
+            "saved status reports loop track stems");
+        const auto master=decodeStem(target,frames,"no-FX master decodes");
+        const auto dry1=decodeStem(stemFile(saved,1,"dry"),frames,"loop1 dry decodes");
+        const auto dry2=decodeStem(stemFile(saved,2,"dry"),frames,"loop2 dry decodes");
+        const auto wet1=decodeStem(stemFile(saved,1,"wet"),frames,"loop1 wet decodes");
+        const auto wet2=decodeStem(stemFile(saved,2,"wet"),frames,"loop2 wet decodes");
+        masterCheck(matchesCyclic(dry1,sourceAL,sourceAR)&&matchesCyclic(dry2,sourceBL,sourceBR),
+            "loop dry stems are exact pre-FX source playback");
+        masterCheck(wet1.left==dry1.left&&wet1.right==dry1.right
+            &&wet2.left==dry2.left&&wet2.right==dry2.right,
+            "disabled FX chain keeps wet equal to dry sample-exactly");
+        for(int i=0;i<frames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const auto p1=manualPan(wet1,index),p2=manualPan(wet2,index);
+            masterCheck(master.left[index]==p1[0]+p2[0]
+                &&master.right[index]==p1[1]+p2[1],
+                "pre-fader/pan loop stems align sample-exactly with the post-pan master");
+        }
+        masterCheck(static_cast<bool>(loopRequest("mute",1,1.0).getProperty("ok",{})),"loop1 muted");
+        masterCheck(static_cast<bool>(loopRequest("solo",2,0.0).getProperty("ok",{})),"loop2 solo on");
+        for(int n=0;n<4096;n+=block)pump();
+        const auto mutedRow=trackSnapshot(snapshot(),1);
+        const auto soloRow=trackSnapshot(snapshot(),2);
+        masterCheck(static_cast<bool>(mutedRow.getProperty("muted",false))
+            &&static_cast<bool>(soloRow.getProperty("solo",false)),"loop mute/solo fixture applied");
+        const auto mutedTarget=root.getChildFile("loop-stems-mute-solo.wav");
+        startTake(mutedTarget,false);
+        const int mutedFrames=2*block;
+        recordSilence(mutedFrames,false);
+        const auto mutedSaved=stopTake();
+        const auto mutedMaster=decodeStem(mutedTarget,mutedFrames,"mute/solo master decodes");
+        const auto mutedDry1=decodeStem(stemFile(mutedSaved,1,"dry"),mutedFrames,"muted dry1 decodes");
+        const auto mutedWet1=decodeStem(stemFile(mutedSaved,1,"wet"),mutedFrames,"muted wet1 decodes");
+        const auto mutedDry2=decodeStem(stemFile(mutedSaved,2,"dry"),mutedFrames,"solo dry2 decodes");
+        const auto mutedWet2=decodeStem(stemFile(mutedSaved,2,"wet"),mutedFrames,"solo wet2 decodes");
+        masterCheck(matchesCyclic(mutedDry1,sourceAL,sourceAR)
+            &&matchesCyclic(mutedWet1,sourceAL,sourceAR)
+            &&matchesCyclic(mutedDry2,sourceBL,sourceBR)
+            &&matchesCyclic(mutedWet2,sourceBL,sourceBR),
+            "loop dry/wet stems ignore mute and solo");
+        for(int i=0;i<mutedFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const auto p2=manualPan(mutedWet2,index);
+            masterCheck(mutedMaster.left[index]==p2[0]&&mutedMaster.right[index]==p2[1],
+                "performed master follows loop mute and solo while stems remain remixable");
+        }
+        masterCheck(static_cast<bool>(loopRequest("mute",1,0.0).getProperty("ok",{})),"loop1 unmuted");
+        masterCheck(static_cast<bool>(loopRequest("solo",2,0.0).getProperty("ok",{})),"loop2 solo off");
+        for(int n=0;n<2048;n+=block)pump();
+        auto eqPreset=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","equalizer");
+            object.setProperty("action","preset");
+            object.setProperty("track",1);
+            object.setProperty("preset","Radio");
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        masterCheck(static_cast<bool>(eqPreset.getProperty("ok",{})),"loop1 EQ preset admitted");
+        auto eqEnable=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","equalizer");
+            object.setProperty("action","enable");
+            object.setProperty("track",1);
+            object.setProperty("enabled",true);
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+            object.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        });
+        masterCheck(static_cast<bool>(eqEnable.getProperty("ok",{})),"loop1 EQ enable admitted");
+        for(unsigned n=0;n<1000;++n){
+            pump();
+            const auto row=trackSnapshot(snapshot(),1);
+            if(static_cast<bool>(row.getProperty("equalizer",{}).getProperty("enabled",false)))break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        masterCheck(static_cast<bool>(trackSnapshot(snapshot(),1).getProperty("equalizer",{})
+            .getProperty("enabled",false)),"loop1 EQ active in audio");
+        for(int n=0;n<2048;n+=block)pump();
+        const auto fxTarget=root.getChildFile("loop-stems-fx.wav");
+        startTake(fxTarget,false);
+        const int fxFrames=4*block;
+        recordSilence(fxFrames,true);
+        const auto fxSaved=stopTake();
+        const auto fxMaster=decodeStem(fxTarget,fxFrames,"FX master decodes");
+        const auto fxDry1=decodeStem(stemFile(fxSaved,1,"dry"),fxFrames,"FX dry1 decodes");
+        const auto fxWet1=decodeStem(stemFile(fxSaved,1,"wet"),fxFrames,"FX wet1 decodes");
+        const auto fxDry2=decodeStem(stemFile(fxSaved,2,"dry"),fxFrames,"FX dry2 decodes");
+        const auto fxWet2=decodeStem(stemFile(fxSaved,2,"wet"),fxFrames,"FX wet2 decodes");
+        masterCheck(matchesCyclic(fxDry1,sourceAL,sourceAR)&&matchesCyclic(fxDry2,sourceBL,sourceBR),
+            "FX take dry stems remain pre-chain exact source");
+        masterCheck(fxWet2.left==fxDry2.left&&fxWet2.right==fxDry2.right,
+            "unprocessed loop wet matches dry beside an FX-processed loop");
+        bool fxChanged=false;
+        for(int i=0;i<fxFrames&&!fxChanged;++i){
+            const auto index=static_cast<std::size_t>(i);
+            if(fxWet1.left[index]!=fxDry1.left[index]||fxWet1.right[index]!=fxDry1.right[index])
+                fxChanged=true;
+        }
+        masterCheck(fxChanged,"loop wet stem is tapped after the loop FX chain");
+        for(int i=0;i<fxFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const auto p1=manualPan(fxWet1,index),p2=manualPan(fxWet2,index);
+            masterCheck(fxMaster.left[index]==p1[0]+p2[0]
+                &&fxMaster.right[index]==p1[1]+p2[1],
+                "FX-processed loop wet output aligns with the performed master");
+        }
+        masterCheck(static_cast<bool>(loopRequest("stop",2).getProperty("ok",{})),"loop2 stops");
+        waitTrackState(2,"stopped","loop2 reaches stopped");
+        for(int n=0;n<4096;n+=block)pump();
+        const auto oneTarget=root.getChildFile("loop-stems-one-playing.wav");
+        startTake(oneTarget,false);
+        const auto oneActive=snapshot();
+        auto* oneStems=oneActive.getProperty("masterRecordStems",{}).getArray();
+        masterCheck(oneStems&&oneStems->size()==4,
+            "only currently audible committed loops receive stem entries");
+        const int oneFrames=block;
+        recordSilence(oneFrames,true);
+        const auto oneSaved=stopTake();
+        const auto oneMaster=decodeStem(oneTarget,oneFrames,"one-loop master decodes");
+        const auto oneWet=decodeStem(stemFile(oneSaved,1,"wet"),oneFrames,"one-loop wet decodes");
+        masterCheck(stemFile(oneSaved,2,"dry")==juce::File{}
+            &&!root.getChildFile("loop-stems-one-playing.loop2-dry.wav").existsAsFile(),
+            "stopped non-playing loop has no derived stem");
+        for(int i=0;i<oneFrames;++i){
+            const auto index=static_cast<std::size_t>(i);
+            const auto p1=manualPan(oneWet,index);
+            masterCheck(oneMaster.left[index]==p1[0]&&oneMaster.right[index]==p1[1],
+                "one-loop master equals the aligned post-pan wet stem");
+        }
+    }
+    {
+        const auto rollbackDir=root.getChildFile("loop-stem-rollback");
+        masterCheck(rollbackDir.createDirectory().wasOk(),"loop stem rollback directory");
+        const auto target=rollbackDir.getChildFile("loop-rollback.wav");
+        const auto files=std::array<juce::File,5>{
+            target,
+            rollbackDir.getChildFile("loop-rollback.input0-dry.wav"),
+            rollbackDir.getChildFile("loop-rollback.input0-wet.wav"),
+            rollbackDir.getChildFile("loop-rollback.loop1-dry.wav"),
+            rollbackDir.getChildFile("loop-rollback.loop1-wet.wav")};
+        const std::array<const char*,5> markers{
+            "previous-master","previous-input-dry","previous-input-wet",
+            "previous-loop-dry","previous-loop-wet"};
+        masterCheck(files[3].replaceWithText("existing-loop-dry"),"loop stem conflict fixture");
+        auto conflictReply=call([&](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","start");
+            object.setProperty("output",target.getFullPathName());
+            object.setProperty("generation",static_cast<int>(snapshot().getProperty("generation",{})));
+        });
+        masterCheck(!static_cast<bool>(conflictReply.getProperty("ok",{}))
+            &&conflictReply.getProperty("error",{}).toString().containsIgnoreCase(
+                "loop stem destination exists"),
+            "existing derived loop stem requires overwrite authorization");
+        masterCheck(!target.existsAsFile()&&!files[1].existsAsFile()
+            &&!files[2].existsAsFile()&&!files[4].existsAsFile()
+            &&files[3].loadFileAsString()=="existing-loop-dry",
+            "refused loop stem conflict leaves every previous file untouched");
+        masterCheck(rollbackDir.getNumberOfChildFiles(juce::File::findFiles)==1,
+            "refused loop stem conflict leaves no temporary files");
+        for(std::size_t i=0;i<files.size();++i)
+            masterCheck(files[i].replaceWithText(markers[i]),"loop stem rollback fixture");
+        startTake(target,true);
+        const int frames=block;
+        recordSilence(frames,false);
+        auto stopReply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(stopReply.getProperty("ok",{})),"loop rollback take stops");
+        p->processBlock(flush,midi);midi.clear();
+        p->injectMasterRecordFailureForTest(8);
+        const auto failedTake=waitState("failed","loop stem publish failure reported",true);
+        masterCheck(failedTake.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+            "could not publish the loop stem WAV file"),
+            "loop stem mid-publish failure status");
+        for(std::size_t i=0;i<files.size();++i)
+            masterCheck(files[i].existsAsFile()&&files[i].loadFileAsString()==markers[i],
+                "loop stem publish failure rolls back the complete previous set");
+        masterCheck(rollbackDir.getNumberOfChildFiles(juce::File::findFiles)==5,
+            "loop stem rollback removes temporary and backup files");
+        startTake(target,true);
+        recordSilence(frames,false);
+        const auto overwritten=stopTake();
+        for(const auto& file:files)masterCheck(file.existsAsFile(),"authorized overwrite publishes complete set");
+        masterCheck(rollbackDir.getNumberOfChildFiles(juce::File::findFiles)==5,
+            "authorized loop stem overwrite leaves only the published set");
+        const auto overwrittenMaster=decodeStem(target,frames,"overwritten loop master decodes");
+        const auto overwrittenDry=decodeStem(stemFile(overwritten,1,"dry"),frames,
+            "overwritten loop dry stem decodes");
+        masterCheck(overwrittenMaster.left.size()==static_cast<std::size_t>(frames)
+            &&overwrittenDry.left.size()==static_cast<std::size_t>(frames)
+            &&matchesCyclic(overwrittenDry,sourceAL,sourceAR),
+            "authorized overwrite publishes real aligned loop stems");
+    }
+    {
+        const auto failureDir=root.getChildFile("loop-stem-failures");
+        masterCheck(failureDir.createDirectory().wasOk(),"loop stem failure directory");
+        const auto target=failureDir.getChildFile("loop-finalize-fail.wav");
+        startTake(target,false);
+        recordSilence(block,false);
+        auto stopReply=call([](juce::DynamicObject& object){
+            object.setProperty("operation","masterRecord");
+            object.setProperty("action","stop");
+        });
+        masterCheck(static_cast<bool>(stopReply.getProperty("ok",{})),"loop finalize failure take stops");
+        p->processBlock(flush,midi);midi.clear();
+        p->injectMasterRecordFailureForTest(7);
+        const auto failed=waitState("failed","loop stem finalize failure reported",true);
+        masterCheck(failed.getProperty("masterRecordStatus",{}).toString().containsIgnoreCase(
+            "could not finalize the loop stem WAV header"),
+            "loop stem finalize failure status");
+        masterCheck(!target.existsAsFile()
+            &&failureDir.getNumberOfChildFiles(juce::File::findFiles)==0,
+            "failed loop stem take removes master, input and loop temporaries");
     }
     // Disk failure is terminal and never publishes a partial destination.
     const auto failed=root.getChildFile("master-disk-failure.wav");
