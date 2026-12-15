@@ -8,6 +8,7 @@
         let lastFrame = -1, advancedAt = 0, pollTimer, error = '';
         let markerKey='';window.addEventListener('resize',()=>markerKey='');
         const rows = [], liveRows = [], liveMixerRows = [], input = document.getElementById('inputTracksContainer');
+        let liveMasterRow=null,liveInputRow=null;
         // The only new area is native input configuration, inside the original INPUT MIXER.
         input.innerHTML = `<div class="mixer-row input-track-row" style="display:block">
             <div class="mixer-label">NATIVE AUDIO INPUT · INPUT 0</div>
@@ -936,15 +937,59 @@
         }
         function createLiveMixer(s) {
             const container=document.getElementById('live-mastermix-container');
-            // The original loop strips only. Master/input/drone/sampler routing
-            // and RMS/held-peak metering have independent migration gates.
+            // Original master + InputId 0 strips use the existing masterGain
+            // parameter and InputMixer router commands; drones/samplers remain
+            // excluded until their native engines and routes exist.
             if(liveMixerRows.length)return;
             container.innerHTML=window.AionLiveMixerMarkup(s);stripHandlers(container);
-            container.querySelector('.live-mixer-console').firstElementChild.remove();
+            const bind=(element,type,handler)=>{element.addEventListener(type,handler);return element;};
+            const masterVolume=document.getElementById('live_mm_slider_master_vol');
+            if(masterVolume){
+                const strip=masterVolume.closest('.live-mixer-fader').parentElement;
+                const label=document.getElementById('live_mm_master_v');
+                const meter=document.getElementById('live_mm_vu_master');
+                bind(masterVolume,'input',e=>{const value=Number(e.target.value);if(label)label.textContent=value.toFixed(2);setParameter('masterGain',value);});
+                bind(strip,'wheel',e=>{
+                    e.preventDefault();if(!enabled())return;
+                    const value=Math.max(0,Math.min(2,Number(masterVolume.value)+(e.deltaY<0?0.05:-0.05)));
+                    masterVolume.value=value;if(label)label.textContent=value.toFixed(2);setParameter('masterGain',value);
+                });
+                if(meter){meter.setAttribute('aria-disabled','true');meter.title='Master RMS/held-peak metering is unavailable in the LIVE strip; use the MASTER output readout';}
+                liveMasterRow={strip,volume:masterVolume,label,meter};
+            }
+            const inputVolume=document.getElementById('live_mm_slider_in_0');
+            if(inputVolume){
+                const strip=inputVolume.closest('.live-mixer-fader').parentElement;
+                const label=strip.querySelector('label');
+                const meter=document.getElementById('live_mm_vu_in_0');
+                const mute=document.getElementById('live_mm_mute_in_0');
+                if(label)label.textContent='INPUT 0';
+                inputVolume.setAttribute('aria-label','Input 0 volume');
+                inputVolume.title='Input 0 fader (post-FX, before pan/mute)';
+                bind(inputVolume,'input',e=>{
+                    const value=Number(e.target.value);
+                    const valueLabel=document.getElementById('live_mm_in_v_0');
+                    if(valueLabel)valueLabel.textContent=value.toFixed(2);
+                    sendMixer({fader:value});
+                });
+                bind(strip,'wheel',e=>{
+                    e.preventDefault();if(!enabled())return;
+                    const value=Math.max(0,Math.min(2,Number(inputVolume.value)+(e.deltaY<0?0.05:-0.05)));
+                    inputVolume.value=value;
+                    const valueLabel=document.getElementById('live_mm_in_v_0');
+                    if(valueLabel)valueLabel.textContent=value.toFixed(2);
+                    sendMixer({fader:value});
+                });
+                if(mute){
+                    bind(mute,'click',()=>{const current=snapshot?.mixer?.inputs?.[0];if(current)sendMixer({mute:!current.mute});});
+                    mute.title='Input 0 mute (performed mix)';mute.setAttribute('aria-label','Input 0 mute');
+                }
+                if(meter){meter.removeAttribute('aria-disabled');meter.title='RMS / held sample peak · dBFS (input post-FX/fader/pan, before mute/solo)';meter.setAttribute('aria-label','Input 0 capture level');}
+                liveInputRow={strip,volume:inputVolume,label:document.getElementById('live_mm_in_v_0'),mute,meter};
+            }
             for(let i=0;i<s.tracks.length;++i){
                 const volume=document.getElementById(`live_mm_slider_l_${i}`);
                 const strip=volume.closest('.live-mixer-fader').parentElement;
-                const bind=(element,type,handler)=>{element.addEventListener(type,handler);return element;};
                 bind(volume,'input',e=>queueControl('volume',i,Number(e.target.value)));
                 const edit=new window.AionMidiSliderEdit(volume);
                 const mute=bind(document.getElementById(`live_mm_mute_l_${i}`),'click',()=>scheduler.enqueue(()=>({action:'mute',track:i,value:snapshot.tracks[i].muted?0:1}),{track:i}));
@@ -1127,6 +1172,38 @@
                 r.text.style.color=r.number.style.color=r.name.style.color=view.color;
                 r.name.textContent=view.name;r.reverse.checked=!!t.reverse;r.reverse.disabled=!active;
             });
+            if(liveMasterRow){
+                const master=Number(snapshot.masterGain??0);
+                if(document.activeElement!==liveMasterRow.volume&&Number(liveMasterRow.volume.value)!==master)liveMasterRow.volume.value=master;
+                liveMasterRow.volume.disabled=!active;
+                if(liveMasterRow.label)liveMasterRow.label.textContent=master.toFixed(2);
+            }
+            if(liveInputRow){
+                const strip=snapshot.mixer?.inputs?.[0];
+                if(strip){
+                    if(document.activeElement!==liveInputRow.volume){
+                        liveInputRow.volume.value=strip.fader;
+                        if(liveInputRow.label)liveInputRow.label.textContent=Number(strip.fader).toFixed(2);
+                    }
+                    liveInputRow.volume.disabled=!active;
+                    if(liveInputRow.mute){
+                        liveInputRow.mute.disabled=!active;
+                        liveInputRow.mute.style.background=strip.mute?'#f00':'#222';liveInputRow.mute.style.color=strip.mute?'#000':'#fff';
+                        liveInputRow.mute.setAttribute('aria-pressed',String(!!strip.mute));
+                    }
+                }
+                const im=snapshot.inputMeter||{};
+                window.AionRenderLoopMeter(liveInputRow.meter,window.AionLoopMeter({
+                    meterRmsLeft:im.rmsLeft,meterRmsRight:im.rmsRight,
+                    meterPeakLeft:im.peakLeft,meterPeakRight:im.peakRight,meterClipped:im.clipped
+                }));
+                // First renderer initialization defaults to the loop-output
+                // description; keep the input strip's capture semantics after refresh.
+                if(liveInputRow.meter){
+                    liveInputRow.meter.title='RMS / held sample peak · dBFS (input post-FX/fader/pan, before mute/solo)';
+                    liveInputRow.meter.setAttribute('aria-label','Input 0 capture level');
+                }
+            }
             liveMixerRows.forEach((r,i)=>{
                 const t=snapshot.tracks[i],color=t.length?'#0f0':'#444';
                 r.edit.update(t.volume,!!snapshot.midi?.bindings[33+i]);

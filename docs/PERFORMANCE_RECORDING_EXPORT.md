@@ -163,3 +163,26 @@ Proceed automatically: fix confirmed recorder safety defects (release-abort and 
   replay, a shared timeline across separate exports, native CLI migration and
   physical device/listening/OS-dialog validation remain separate. This candidate
   awaits deterministic validation and independent audit.
+
+## LIVE master mixer input-routing integration — candidate 14 December 2026
+
+- Reused the unchanged original `MasterMixManager.renderLive` markup for the
+  LIVE master and stable `InputId` 0 strips instead of adding a parallel mixer.
+  The master strip routes its existing volume wheel/slider to the existing
+  `masterGain` APVTS parameter; the input strip routes its existing volume
+  slider/wheel to the existing native `InputMixer` fader command and its
+  original `M` button to the approved performed-mix input mute. Its LIVE meter
+  displays the native audio-owner input RMS/held-peak/clip reading (post-FX/
+  fader/pan, before mute/solo). Input monitor/solo, source mode, trim, pan,
+  capture tap and monitor level remain in the existing INPUT MIXER strip.
+- The LIVE master RMS/held-peak meter remains an explicit unavailable
+  placeholder because the native snapshot still publishes only post-limiter
+  block peaks; the existing MASTER output readout is unchanged. Drone and
+  sampler LIVE strips remain excluded. No DSP, tap positions, saved state,
+  APVTS IDs, MIDI targets, stem recorder or `AionLiveMixerMarkup` projection
+  of snapshots without mixer/master fields changed; the existing input0 and
+  loop DRY/WET stems and EXP ALL transaction behavior are preserved.
+- Focused frontend markup/controller checks and NativeUiSmoke LIVE strip
+  interaction checks were added. This is a candidate awaiting deterministic
+  validation and independent audit; physical device/listening and OS-dialog
+  claims remain separate.

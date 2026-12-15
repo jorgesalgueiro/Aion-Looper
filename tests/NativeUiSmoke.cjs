@@ -160,6 +160,57 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:${originalInput.inputMonitor?1:0}})`)).ok,'restore input monitor parameter');
   console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input/REC meters and persistent unmonitored-input warning/capture indicator');
  }
+ // LIVE master mixer retains original master + InputId 0 strips and routes
+ // through existing masterGain and InputMixer owners; unported strips stay out.
+ {
+  const beforeLive=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  await evaluate(`document.querySelectorAll('.main-tab-btn')[3].click()`);
+  assert(await evaluate(`document.getElementById('ws-live').classList.contains('active')`));
+  const live=await evaluate(`(()=>{const el=id=>document.getElementById(id);return {
+   present:['live_mm_slider_master_vol','live_mm_vu_master','live_mm_master_v','live_mm_slider_in_0','live_mm_mute_in_0','live_mm_vu_in_0','live_mm_in_v_0'].every(id=>!!el(id)),
+   masterDisabled:el('live_mm_slider_master_vol').disabled,inputDisabled:el('live_mm_slider_in_0').disabled,
+   inputLabel:el('live_mm_slider_in_0').closest('.live-mixer-fader').parentElement.querySelector('label').textContent,
+   muteTitle:el('live_mm_mute_in_0').title,
+   masterMeterDisabled:el('live_mm_vu_master').getAttribute('aria-disabled'),
+   inputMeterDisabled:el('live_mm_vu_in_0').getAttribute('aria-disabled'),
+   handlers:[...document.querySelectorAll('#live-mastermix-container *')].flatMap(e=>[...e.attributes].filter(a=>/^on/i.test(a.name))).length,
+   drones:document.querySelectorAll('#live-mastermix-container [id^=live_mm_slider_d_]').length,
+   samplers:document.querySelectorAll('#live-mastermix-container [id^=live_mm_slider_s_]').length};})()`);
+  assert(live.present&&live.masterMeterDisabled==='true'&&live.inputMeterDisabled===null&&live.handlers===0&&live.inputLabel==='INPUT 0'&&live.muteTitle.includes('mute')&&live.drones===0&&live.samplers===0,JSON.stringify(live));
+  if(snapshot.audioReady){
+   assert(!live.masterDisabled&&!live.inputDisabled,'LIVE master/input strips are active with audio');
+   const originalMaster=Number(beforeLive.masterGain);
+   await evaluate(`(()=>{const s=document.getElementById('live_mm_slider_master_vol');s.value='0.42';s.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   let liveState;
+   for(let n=0;n<60;++n){liveState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(Math.abs(liveState.masterGain-0.42)<1e-6&&Math.abs(Number(await evaluate(`document.getElementById('native-master').value`))-0.42)<1e-6)break;await delay(50);}
+   assert(Math.abs(liveState.masterGain-0.42)<1e-6,'LIVE master strip reaches existing masterGain');
+   const mirroredMaster=Number(await evaluate(`document.getElementById('native-master').value`));
+   assert(Math.abs(mirroredMaster-0.42)<1e-6&&Math.abs(mirroredMaster-Number(liveState.masterGain))<1e-6,'LIVE master and main MASTER slider mirror one parameter');
+   assert((await evaluate(`AionNative.request({operation:'setParameter',id:'masterGain',value:${originalMaster}})`)).ok,'restore masterGain');
+   for(let n=0;n<60;++n){liveState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(Math.abs(liveState.masterGain-originalMaster)<1e-6)break;await delay(50);}
+   const originalFader=Number(liveState.mixer.inputs[0].fader);
+   await evaluate(`(()=>{const s=document.getElementById('live_mm_slider_in_0');s.value='0.37';s.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+   for(let n=0;n<60;++n){liveState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(Math.abs(liveState.mixer.inputs[0].fader-0.37)<0.001)break;await delay(50);}
+   assert(Math.abs(liveState.mixer.inputs[0].fader-0.37)<0.001,'LIVE input strip fader reaches existing InputMixer route');
+   assert((await evaluate(`AionNative.request(${JSON.stringify({operation:'mixer',action:'set',inputId:0,generation:beforeLive.generation,fader:originalFader})})`)).ok,'restore input fader');
+   for(let n=0;n<60;++n){liveState=await evaluate(`AionNative.request({operation:'snapshot'})`);if(Math.abs(liveState.mixer.inputs[0].fader-originalFader)<0.001)break;await delay(50);}
+   const originalMute=!!liveState.mixer.inputs[0].mute;
+   await evaluate(`document.getElementById('live_mm_mute_in_0').click()`);
+   for(let n=0;n<60;++n){liveState=await evaluate(`AionNative.request({operation:'snapshot'})`);const pressed=await evaluate(`document.getElementById('live_mm_mute_in_0').getAttribute('aria-pressed')`);if(!!liveState.mixer.inputs[0].mute===!originalMute&&pressed===String(!originalMute))break;await delay(50);}
+   assert(!!liveState.mixer.inputs[0].mute===!originalMute,'LIVE input M button reaches performed-mix mute');
+   assert.equal(await evaluate(`document.getElementById('live_mm_mute_in_0').getAttribute('aria-pressed')`),String(!originalMute),'LIVE input mute reflects accepted state');
+   await evaluate(`document.getElementById('live_mm_mute_in_0').click()`);
+   for(let n=0;n<60;++n){liveState=await evaluate(`AionNative.request({operation:'snapshot'})`);const pressed=await evaluate(`document.getElementById('live_mm_mute_in_0').getAttribute('aria-pressed')`);if(!!liveState.mixer.inputs[0].mute===originalMute&&pressed===String(originalMute))break;await delay(50);}
+   assert(!!liveState.mixer.inputs[0].mute===originalMute,'LIVE input mute restores');
+   const liveMeter=await evaluate(`(()=>{const m=document.getElementById('live_mm_vu_in_0');return {title:m.title,label:m.getAttribute('aria-label'),text:m.getAttribute('aria-valuetext')};})()`);
+   assert(liveMeter.title.includes('input post-FX/fader/pan')&&liveMeter.title.includes('before mute/solo'),'LIVE input meter keeps its input capture description after refresh: '+liveMeter.title);
+   assert.equal(liveMeter.label,'Input 0 capture level','LIVE input meter exposes its input capture aria-label');
+   assert.equal(typeof liveMeter.text,'string','LIVE input meter presents native RMS/held-peak reading');
+  }
+  await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click()`);
+  assert(await evaluate(`document.getElementById('ws-loops').classList.contains('active')`));
+  console.log('PASS: LIVE master + InputId 0 strips reuse original markup, masterGain and InputMixer routing');
+ }
  // Exercise the original sync controls through APVTS and coherent audio snapshots.
  const timingBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
  assert(await evaluate(`!document.getElementById('countInAudio').disabled`),'Original SOUND checkbox enabled');

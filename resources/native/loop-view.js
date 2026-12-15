@@ -409,7 +409,10 @@ const effectColors = {
     }
     }
     window.AionLiveMixerMarkup=snapshot=>{
-        state.inputs=[];state.samplers=[];state.masterMixVolume=0;
+        const input=snapshot.mixer?.inputs?.find(strip=>strip.inputId===0);
+        const fader=Number(input?.fader??1),master=Number(snapshot.masterGain??0);
+        state.inputs=input?[{id:0,name:'INPUT 0',volume:Number.isFinite(fader)?fader:1,monitor:!input.mute}]:[];
+        state.samplers=[];state.masterMixVolume=Number.isFinite(master)?master:0;
         state.loops=snapshot.tracks.map((t,id)=>({...t,id,audioBuffer:t.length>0}));
         state.soloState={active:snapshot.tracks.some(t=>t.solo),loopId:snapshot.tracks.findIndex(t=>t.solo)};
         const container={};MasterMixManager.renderLive(container);return container.innerHTML;

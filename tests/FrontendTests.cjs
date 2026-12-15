@@ -1128,6 +1128,36 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  console.log('PASS: original LIVE mixer '+cases+' complete markup cases / '+wheelCases+' production wheel clamp/disabled cases; original source retained');
 }
 
+// LIVE master + InputId 0 strips reuse the unchanged original renderer markup
+// and route through existing masterGain and InputMixer commands.
+{
+ const source=fs.readFileSync(path.join(root,'resources/ui/main.js'),'utf8').replace(/\r\n/g,'\n');
+ const method=name=>{const a=source.indexOf('    static '+name+'(',source.indexOf('class MasterMixManager')),b=source.indexOf('\n    }',a)+6;assert(a>=0&&b>a);return source.slice(a,b);};
+ const adapter=fs.readFileSync(path.join(root,'resources/native/loop-view.js'),'utf8').replace(/\r\n/g,'\n');
+ const native={window:{}};vm.createContext(native);vm.runInContext(adapter,native);
+ const original={};vm.createContext(original);
+ vm.runInContext(`const state={inputs:[],samplers:[],masterMixVolume:0};class MasterMixManager{${method('renderLive')}}globalThis.render=fixture=>{state.inputs=fixture.inputs??[];state.masterMixVolume=fixture.masterMixVolume??0;const tracks=fixture.tracks;state.loops=tracks.map((t,id)=>({...t,id,audioBuffer:t.length>0}));state.soloState={active:tracks.some(t=>t.solo),loopId:tracks.findIndex(t=>t.solo)};const c={};MasterMixManager.renderLive(c);return c.innerHTML;};`,original);
+ let cases=0;
+ for(const master of [0,0.5,1,2])for(const fader of [0,0.01,0.75,1,2])for(const mute of [false,true]){
+  const tracks=Array.from({length:20},(_,i)=>({volume:i===0?fader:1,muted:i===0&&mute,solo:false,length:i===3?48000:0}));
+  const fixture={tracks,inputs:[{id:0,name:'INPUT 0',volume:fader,monitor:!mute}],masterMixVolume:master};
+  const snapshot={tracks,mixer:{inputs:[{inputId:0,fader,mute}]},masterGain:master};
+  assert.equal(native.window.AionLiveMixerMarkup(snapshot),original.render(fixture),'Original LIVE master/InputId 0 strip markup');++cases;
+ }
+ const tracks=[{volume:1,muted:false,solo:false,length:0}];
+ assert.equal(native.window.AionLiveMixerMarkup({tracks}),original.render({tracks,inputs:[],masterMixVolume:0}),'Missing mixer/masterGain fields retain the original empty projection');
+ const controller=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8').replace(/\r\n/g,'\n');
+ for(const needle of [
+  "document.getElementById('live_mm_slider_master_vol')","setParameter('masterGain',value)",
+  "document.getElementById('live_mm_slider_in_0')","sendMixer({fader:value})",
+  "document.getElementById('live_mm_mute_in_0')","sendMixer({mute:!current.mute})",
+  "window.AionRenderLoopMeter(liveInputRow.meter","liveMasterRow.volume.disabled=!active",
+  "liveInputRow.volume.disabled=!active","liveInputRow.mute.disabled=!active"
+ ])assert(controller.includes(needle),'Production LIVE master/input integration '+needle);
+ assert(!controller.includes("container.querySelector('.live-mixer-console').firstElementChild.remove()"),'Master strip is retained in the LIVE console');
+ console.log('PASS: original LIVE master + InputId 0 strip markup '+cases+' complete cases; existing masterGain/InputMixer command routing retained');
+}
+
 // Native LIVE strip meter mapping: linear stereo RMS/held peak from the audio
 // owner becomes the original -60..0 dBFS rail; the GUI never invents RMS from
 // a block peak, and nonfinite/silence inputs stay finite and clear.
@@ -1190,6 +1220,38 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  main=makeAscii();ascii(main.el,{peak:1,clipped:false});assert.equal(main.text(),quiet,'legacy-only track data cannot invent RMS');
  console.log('PASS: main ASCII VU uses shared native RMS/held-peak projection, 20 cells, peak/clip markers, silence/nonfinite/legacy guards and conditional DOM writes');
  console.log('PASS: native LIVE strip meter maps real stereo RMS/held peak, silence/nonfinite guards and original ASCII VU DOM without fake peak-derived RMS');
+}
+// LIVE input strip refresh must restore its input-specific meter description
+// after AionRenderLoopMeter's first initialization applies the loop-output one.
+{
+ const controls={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/controls.js'),'utf8'),controls);
+ const render=controls.window.AionRenderLoopMeter,project=controls.window.AionLoopMeter;
+ const makeMeter=()=>{
+  const peak={hidden:false},readout={textContent:''},label={textContent:''},rail={isConnected:true},props={},attrs={},classes=new Set();
+  const el={title:'',style:{setProperty:(name,value)=>{props[name]=value;}},classList:{toggle:(name,on)=>on?classes.add(name):classes.delete(name)},setAttribute:(name,value)=>{attrs[name]=value;},querySelector:selector=>selector==='.vu-rail'?rail:selector==='.vu-peak'?peak:selector==='.vu-readout'?readout:selector==='.vu-label'?label:null};
+  return {el,attrs};
+ };
+ const rendered=makeMeter();render(rendered.el,project({}));
+ assert(rendered.el.title.includes('stereo loop output'),'Renderer initialization defaults to the loop-output meter description');
+ const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8').replace(/\r\n/g,'\n');
+ const start=source.indexOf('            if(liveInputRow){'),end=source.indexOf('            liveMixerRows.forEach',start);
+ assert(start>=0&&end>start,'Locate production LIVE input refresh block');
+ const refresh=source.slice(start,end);
+ const makeContext=()=>{
+  const meter=makeMeter();
+  const liveInputRow={volume:{value:'',disabled:false},label:{textContent:''},mute:{disabled:false,style:{},setAttribute(){}},meter:meter.el};
+  return {meter,liveInputRow,context:{snapshot:{mixer:{inputs:[{fader:0.8,mute:false}]},inputMeter:{peakLeft:0.5,peakRight:0.25}},document:{activeElement:null},active:true,liveInputRow,window:{AionRenderLoopMeter:render,AionLoopMeter:project}}};
+ };
+ let fixture=makeContext();
+ vm.runInNewContext(refresh,fixture.context);
+ assert.equal(fixture.meter.el.title,'RMS / held sample peak · dBFS (input post-FX/fader/pan, before mute/solo)','First LIVE refresh preserves the input post-FX/fader/pan before-mute/solo description');
+ assert.equal(fixture.meter.attrs['aria-label'],'Input 0 capture level','First LIVE refresh sets the input capture aria-label');
+ fixture=makeContext();
+ vm.runInNewContext(refresh,fixture.context);vm.runInNewContext(refresh,fixture.context);
+ assert.equal(fixture.meter.el.title,'RMS / held sample peak · dBFS (input post-FX/fader/pan, before mute/solo)','Repeated LIVE refreshes retain the input meter description');
+ assert.equal(fixture.meter.attrs['aria-label'],'Input 0 capture level','Repeated LIVE refreshes retain the input capture aria-label');
+ assert.equal(fixture.meter.el._vu.readout.textContent,'-6.0 dBFS','Input meter still renders the native held peak after restoring its description');
+ console.log('PASS: LIVE input meter keeps input post-FX/fader/pan before-mute/solo description and Input 0 capture level aria-label after renderer initialization and refresh');
 }
 
 // Actual MIDI status renderer keeps main and LIVE aliases on one binding.
