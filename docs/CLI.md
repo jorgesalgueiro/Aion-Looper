@@ -798,6 +798,7 @@ python tools/aion.py request '{"operation":"mixer","action":"savePreset","inputI
 python tools/aion.py request '{"operation":"mixer","action":"presets"}'
 python tools/aion.py request '{"operation":"mixer","action":"applyPreset","inputId":0,"presetId":1,"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"renamePreset","inputId":0,"presetId":1,"name":"Guitar DI Lead","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"duplicatePreset","inputId":0,"presetId":1,"name":"Guitar DI Copy","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"deletePreset","inputId":0,"presetId":1,"generation":123}'
 ```
 
@@ -807,11 +808,16 @@ mixer queue while preserving all strip/monitor fields. `renamePreset` validates
 the UTF-8 name bounds and uniqueness (excluding itself) before updating only the
 label, returning the updated `preset`; it preserves the stable ID, current chain
 and other presets and rejects malformed/duplicate/unknown requests atomically.
-`deletePreset` removes only the library entry and never edits the current chain.
-`presets` is read-only and returns full `{id,name,fxSlots}` entries; snapshots
-expose only metadata `mixer.presets: [{id,name}]` so polling stays bounded. The
-native INPUT strip exposes the same selector, name field, SAVE PRESET,
-RENAME PRESET and DELETE PRESET controls.
+`duplicatePreset` copies an existing preset's FX chain to a fresh monotonic ID
+with the supplied validated unique UTF-8 name, returns the new `preset` and
+metadata `mixer`, preserves the source/other presets and current chain untouched,
+and rejects unknown/malformed/duplicate/full-library/ID-exhaustion requests
+atomically before mutation. `deletePreset` removes only the library entry and
+never edits the current chain. `presets` is read-only and returns full
+`{id,name,fxSlots}` entries; snapshots expose only metadata
+`mixer.presets: [{id,name}]` so polling stays bounded. The native INPUT strip
+exposes the same selector, name field, SAVE PRESET, RENAME PRESET, DUPLICATE
+PRESET and DELETE PRESET controls.
 Library state lives on the message owner; the audio callback receives only the
 resolved chain and adds no allocations or locks. This slice does not implement
 factory catalog import/export, whole-mixer scenes, hosting or a native CLI pair;

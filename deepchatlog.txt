@@ -16623,4 +16623,52 @@ Direct development evidence (passed):
 Remaining for deterministic validation (worker did not run):
 - Configured profiles: project-persistence (64/128 + Linux isolated contract), master-record-safety (64/128), arp-contracts, frontend-logic, native-ui-syntax.
 - NativeUiSmoke/WebView2 is not mapped in config validationGate profiles; direct WebView2 evidence is recorded above. No hardware/listening/Linux GUI claim.
-No push/package/commit.
+No push/package/commit.Aion-Looper — 16 December 2026 UTC
+Author: DeepSeek audit session (accepted candidate handoff)
+Source checkpoint: HEAD 573be2be877a6a1e999673fc8f343f7164f41702 + accepted uncommitted working-tree changes
+
+Accepted: Input FX preset rename slice. Commit only the 8 accepted task files (docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, resources/native/looper.js, source/plugin/Processor.cpp, tests/FrontendTests.cjs, tests/MasterRecordTests.cpp, tests/NativeUiSmoke.cjs, tests/ProjectSaveTests.cpp); do not stage protected owner/private paths or deepchat files.
+
+=== ACTIVE ASSIGNMENT ===
+Implement the small Input FX preset DUPLICATE slice, reusing the existing preset library and stable ID anchor.
+Scope:
+- source/plugin/Processor.cpp: add generation/InputId-fenced mixer action duplicatePreset taking presetId of an existing preset plus optional/required new name (validate via existing validInputFxPresetName and uniqueness excluding self; reject unknown/malformed/duplicate/full-library atomically before mutation). Allocate a new ID from nextPresetId (preserving monotonic anchor), copy the source preset's FX chain, return ok/preset/mixer, and leave current chain/other presets untouched. Keep audio callback allocation-free/lock-free; library remains message-owner state.
+- resources/native/looper.js: add a focused DUPLICATE PRESET button beside existing preset controls using the NAME field for the new name (or a deterministic name derived from the selected preset if NAME is empty, matching chosen behavior); keep selection/focus/disabled state coherent across library rebuilds and clear stale rejection status on retry.
+- tests: extend FrontendTests.cjs (request shape, focus/disabled/retry ownership), MasterRecordTests.cpp (duplicate success, unknown/malformed/duplicate/full rejection atomicity, stable ID/chain/anchor), ProjectSaveTests.cpp (save/open UTF-8/ID/anchor roundtrip and inspect malformed/duplicate rejection), NativeUiSmoke.cjs actual WebView2 duplicate and save/open flow; update docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md.
+- Run focused tests and configured validation profiles through the local coordinator; preserve failure logs. No publish/package; protected paths untouched.
+=== END ACTIVE ASSIGNMENT ===Aion-Looper — 16 December 2026 UTC
+Author: DeepSeek implementation session (candidate handoff)
+Source checkpoint: HEAD 1a8245e8fa65a6de7651f09758fc243eb01d124b + working-tree changes in the 8 task files below
+
+Accepted input: deterministic preflight passed (validation-30c3384a68994dfca6c57a84ffb730f4.json).
+
+=== ACTIVE ASSIGNMENT ===
+None dispatched. Deterministic coordinator owns validation/acceptance and independent audit; do not start another feature until this candidate is accepted.
+
+Candidate outcome (Input FX preset DUPLICATE slice):
+- Implemented. All 8 task files modified; no protected/owner/private or unrelated pre-existing working-tree changes touched, staged or pushed.
+Changed files:
+- docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md
+- resources/native/looper.js
+- source/plugin/Processor.cpp
+- tests/FrontendTests.cjs, tests/MasterRecordTests.cpp, tests/NativeUiSmoke.cjs, tests/ProjectSaveTests.cpp
+
+Behavior:
+- Processor.cpp: generation/InputId-fenced mixer action duplicatePreset(presetId,name). Validates source ID, name via validInputFxPresetName, uniqueness, capacity and nextPresetId exhaustion before mutation. Appends a new preset ID from nextPresetId, copies source chain, returns ok/preset/mixer; source/other/current chain unchanged; audio callback untouched.
+- looper.js: focused DUPLICATE PRESET button using NAME field; local blank/selection guards; selects new stable ID on success; keeps disabled state and restores lost focus across pending library rebuilds; clears stale rejection status on retry.
+- Tests/docs extended for request shape/focus/disabled/retry, atomic success/rejection/full-library/ID-anchor, save/open UTF-8/ID/anchor and malformed/duplicate inspect, actual WebView2 duplicate + save/open flow.
+
+Directed local evidence (full logs, short tails):
+- JS syntax PASS: build/agent-automation/logs/input-fx-duplicate-js2-20261216T131910157918Z-c1f04793.log
+- FrontendTests PASS: build/agent-automation/logs/input-fx-duplicate-frontend2-20261216T131910389076Z-7afc6701.log
+- Native test build PASS: build/agent-automation/logs/input-fx-duplicate-build2-20261216T130609496794Z-a984efa1.log
+- master-record 64 PASS: build/agent-automation/logs/input-fx-duplicate-master64-20261216T131154177925Z-c1c65a5c.log
+- project-save 64 PASS: build/agent-automation/logs/input-fx-duplicate-project64-20261216T131157697399Z-a4ece8c7.log
+- Standalone build PASS: build/agent-automation/logs/input-fx-duplicate-standalone-build2-20261216T131918467200Z-64cd7e81.log
+- Actual WebView2 NativeUiSmoke PASS: build/agent-automation/logs/input-fx-duplicate-native-ui6-20261216T132359518174Z-fa2b3e97.log
+Failed development logs retained (initial test compile typo; NativeUiSmoke syntax/focus/selection fixes): input-fx-duplicate-build-*, input-fx-duplicate-native-ui-... through native-ui5-*.
+
+Remaining deterministic validation:
+- Coordinator: configured incremental build, syntax/contract checks, Windows 64/128 project/master tests and applicable Linux checks. Reuse passing evidence only for unchanged inputs.
+- NativeUiSmoke is NOT mapped in config validation profiles; direct Windows WebView2 evidence above passed, but coordinator mapped acceptance does not cover it automatically.
+- No new listening/device/OS-dialog/wrapper/native-CLI claims.

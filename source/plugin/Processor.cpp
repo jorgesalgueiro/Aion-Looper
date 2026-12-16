@@ -7034,7 +7034,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const double level=static_cast<double>(value);
             if(!std::isfinite(level)||level<0.0||level>2.0)return fail("Monitor level outside range");
             next.monitorLevel=static_cast<float>(level);
-        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="renamePreset"){
+        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="renamePreset"||action=="duplicatePreset"){
             const auto inputId=request.getProperty("inputId",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
             if(action=="savePreset"){
@@ -7079,6 +7079,28 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     return reply;
                 }
                 return fail("Unknown input FX preset");
+            }
+            if(action=="duplicatePreset"){
+                const auto* source=aion::findInputFxPreset(inputFxLibrary,presetId);
+                if(!source)return fail("Unknown input FX preset");
+                const auto name=request.getProperty("name",{});
+                if(!name.isString())return fail("Expected input FX preset name");
+                const auto utf8=name.toString().toStdString();
+                if(!aion::validInputFxPresetName(utf8))return fail("Invalid input FX preset name");
+                if(inputFxLibrary.count>=aion::inputFxPresetCapacity)return fail("Input FX preset library is full");
+                if(inputFxLibrary.nextPresetId>=0xffffffffu)return fail("Input FX preset IDs are exhausted");
+                for(std::size_t i=0;i<inputFxLibrary.count;++i)
+                    if(inputFxLibrary.presets[i].name==utf8)
+                        return fail("Input FX preset name already exists");
+                auto& preset=inputFxLibrary.presets[inputFxLibrary.count];
+                preset.id=inputFxLibrary.nextPresetId++;
+                preset.name=utf8;
+                preset.chain=source->chain;
+                ++inputFxLibrary.count;
+                result->setProperty("ok",true);
+                result->setProperty("preset",inputFxPresetValue(preset));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                return reply;
             }
             if(action=="deletePreset"){
                 for(std::size_t i=0;i<inputFxLibrary.count;++i){

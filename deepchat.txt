@@ -1,14 +1,11 @@
 Aion-Looper — 16 December 2026 UTC
-Author: DeepSeek audit session (accepted candidate handoff)
-Source checkpoint: HEAD 573be2be877a6a1e999673fc8f343f7164f41702 + accepted uncommitted working-tree changes
-
-Accepted: Input FX preset rename slice. Commit only the 8 accepted task files (docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, resources/native/looper.js, source/plugin/Processor.cpp, tests/FrontendTests.cjs, tests/MasterRecordTests.cpp, tests/NativeUiSmoke.cjs, tests/ProjectSaveTests.cpp); do not stage protected owner/private paths or deepchat files.
+Author: independent audit (accept handoff)
+Source checkpoint: HEAD 1a8245e8fa65a6de7651f09758fc243eb01d124b + working-tree changes in the 8 accepted task files
+Accepted input: validation-29be762de7dd41d3a8a7b314e3f21480.json passed drift-free (key 4462a4c859b9d6a9677bfa9edc1b7346cce3da95fad83e16cb1e0e76d0e422f5).
 
 === ACTIVE ASSIGNMENT ===
-Implement the small Input FX preset DUPLICATE slice, reusing the existing preset library and stable ID anchor.
-Scope:
-- source/plugin/Processor.cpp: add generation/InputId-fenced mixer action duplicatePreset taking presetId of an existing preset plus optional/required new name (validate via existing validInputFxPresetName and uniqueness excluding self; reject unknown/malformed/duplicate/full-library atomically before mutation). Allocate a new ID from nextPresetId (preserving monotonic anchor), copy the source preset's FX chain, return ok/preset/mixer, and leave current chain/other presets untouched. Keep audio callback allocation-free/lock-free; library remains message-owner state.
-- resources/native/looper.js: add a focused DUPLICATE PRESET button beside existing preset controls using the NAME field for the new name (or a deterministic name derived from the selected preset if NAME is empty, matching chosen behavior); keep selection/focus/disabled state coherent across library rebuilds and clear stale rejection status on retry.
-- tests: extend FrontendTests.cjs (request shape, focus/disabled/retry ownership), MasterRecordTests.cpp (duplicate success, unknown/malformed/duplicate/full rejection atomicity, stable ID/chain/anchor), ProjectSaveTests.cpp (save/open UTF-8/ID/anchor roundtrip and inspect malformed/duplicate rejection), NativeUiSmoke.cjs actual WebView2 duplicate and save/open flow; update docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md.
-- Run focused tests and configured validation profiles through the local coordinator; preserve failure logs. No publish/package; protected paths untouched.
-=== END ACTIVE ASSIGNMENT ===
+Next focused slice after coordinator accepts/commits the Input FX preset duplicate candidate: Input FX preset library reorder for InputId 0 (move up / move down).
+- Processor.cpp: add generation/InputId-fenced mixer action movePreset(presetId, direction) that validates source ID, direction and target bounds before mutation, swaps only stored library entry order, and preserves all stable IDs, names, chains, nextPresetId anchor, current FX chain and the audio callback.
+- looper.js: add focused MOVE UP / MOVE DOWN controls using the selected visible preset, keep disabled/focus/selection ownership across library rebuilds, exact request shapes, local guards and stale-status clearing; no new product AudioContext.
+- Tests/docs: extend FrontendTests request-shape/focus/disabled/retry checks, MasterRecordTests atomic success/bounds/malformed/stale/wrong-InputId rejection, ProjectSaveTests order persistence through save/open/inspect, NativeUiSmoke actual WebView2 reorder flow; document in docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md.
+- Verify with focused FrontendTests, incremental native test build, master-record/project-save 64/128 and direct WebView2 NativeUiSmoke for UI changes. Do not touch protected/pre-existing untracked files; do not publish; coordinator owns deterministic validation and acceptance.

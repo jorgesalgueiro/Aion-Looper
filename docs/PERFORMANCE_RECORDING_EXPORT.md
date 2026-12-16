@@ -270,3 +270,25 @@ and physical-device checks are not established by software regressions.
   independent audit; no hosting, factory catalog/import-export, whole-mixer
   scenes, physical device/listening, wrapper or native executable CLI claim is
   made here.
+
+## Input FX preset duplicate — candidate 16 December 2026
+
+- Added generation/InputId-fenced `mixer` action `duplicatePreset` (`presetId` +
+  UTF-8 `name`) beside save/delete/apply/rename. It validates the source ID,
+  name bounds, uniqueness, capacity and ID anchor before mutating, copies the
+  source FX chain to a fresh `nextPresetId` ID and returns the new `preset` plus
+  metadata `mixer`. Rejections are atomic and leave source, other presets, the
+  current chain and the monotonic ID anchor untouched.
+- Native INPUT strip adds a focused DUPLICATE PRESET button using the NAME field
+  and stable selected preset ID. It stays disabled without a selected visible
+  preset, preserves selection/focus/disabled state across library rebuilds,
+  clears stale rejection status on retry and selects the copied preset under its
+  new ID once the library refresh arrives.
+- Tests extend FrontendTests (request shape, focus/disabled/retry ownership),
+  MasterRecordTests (success, unknown/malformed/duplicate/full rejection
+  atomicity, stable ID/chain/anchor), ProjectSaveTests (save/open UTF-8/ID/anchor
+  roundtrip plus malformed/duplicate inspect rejection) and actual WebView2
+  NativeUiSmoke (duplicate and save/open reopen). This candidate awaits
+  deterministic Windows/Linux validation and independent audit; no hosting,
+  factory catalog/import-export, whole-mixer scenes, physical
+  device/listening, wrapper or native executable CLI claim is made here.

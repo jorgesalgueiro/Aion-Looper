@@ -797,6 +797,110 @@ int inputFxPresetProcessorTests(int block){
             &&static_cast<juce::int64>(afterRenameSave.getProperty("preset",{}).getProperty("id",{}))==4,
             "preset rename does not consume the next stable ID");
     }
+    // Duplicate copies one stored chain to a fresh stable ID without editing the
+    // source, other presets or the current chain, rejecting invalid requests atomically.
+    {
+        auto duplicate=[&](const juce::var& id,const juce::var& name){
+            return command(f,"duplicatePreset",[&](juce::DynamicObject& o){
+                if(!id.isVoid())o.setProperty("presetId",id);
+                if(!name.isVoid())o.setProperty("name",name);
+            });
+        };
+        const auto renamedSourceName=juce::String::fromUTF8("Bass \xC3\x91 Renamed");
+        const auto beforeDuplicate=f.snapshot();
+        const auto beforeStrip=(*beforeDuplicate.getProperty("mixer",{})
+            .getProperty("inputs",{}).getArray())[0];
+        auto* beforeFx=beforeStrip.getProperty("fxSlots",{}).getArray();
+        const auto unchangedDuplicate=[&](const char* why){
+            const auto state=f.snapshot();
+            const auto mixer=state.getProperty("mixer",{});
+            auto* presets=mixer.getProperty("presets",{}).getArray();
+            const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+            auto* fx=strip.getProperty("fxSlots",{}).getArray();
+            masterCheck(presets&&presets->size()==3
+                &&static_cast<int>((*presets)[0].getProperty("id",{}))==2
+                &&(*presets)[0].getProperty("name",{}).toString()==renamedSourceName
+                &&static_cast<int>((*presets)[1].getProperty("id",{}))==3
+                &&(*presets)[1].getProperty("name",{}).toString()=="Lead Again"
+                &&static_cast<int>((*presets)[2].getProperty("id",{}))==4
+                &&(*presets)[2].getProperty("name",{}).toString()=="After Rename"
+                &&beforeFx&&beforeFx->size()==2&&fx&&fx->size()==2
+                &&std::abs(static_cast<double>((*fx)[0].getProperty("parameters",{})
+                    .getProperty("p1Gain",{}))-12)<1e-6
+                &&std::abs(static_cast<double>((*fx)[1].getProperty("parameters",{})
+                    .getProperty("p1Gain",{}))+3)<1e-6,why);
+        };
+        masterCheck(!static_cast<bool>(duplicate({},"No ID").getProperty("ok",{})),
+            "duplicatePreset requires a preset ID");
+        masterCheck(!static_cast<bool>(duplicate("2","Text ID").getProperty("ok",{})),
+            "duplicatePreset rejects nonnumeric preset ID");
+        masterCheck(!static_cast<bool>(duplicate(99,"Unknown").getProperty("ok",{})),
+            "duplicatePreset rejects unknown preset");
+        masterCheck(!static_cast<bool>(duplicate(2,{}).getProperty("ok",{})),
+            "duplicatePreset requires a name");
+        masterCheck(!static_cast<bool>(duplicate(2,7).getProperty("ok",{})),
+            "duplicatePreset rejects non-string name");
+        masterCheck(!static_cast<bool>(duplicate(2,"   ").getProperty("ok",{})),
+            "duplicatePreset rejects textless name");
+        masterCheck(!static_cast<bool>(duplicate(2,juce::String(juce::String::repeatedString("x",65))).getProperty("ok",{})),
+            "duplicatePreset rejects overlong name");
+        masterCheck(!static_cast<bool>(duplicate(2,juce::String::fromUTF8("\xC2\x80",2)).getProperty("ok",{})),
+            "duplicatePreset rejects control-code name");
+        masterCheck(!static_cast<bool>(duplicate(2,renamedSourceName).getProperty("ok",{})),
+            "duplicatePreset rejects duplicate source name");
+        masterCheck(!static_cast<bool>(duplicate(2,"Lead Again").getProperty("ok",{})),
+            "duplicatePreset rejects duplicate other name");
+        unchangedDuplicate("rejected duplicate requests leave presets and FX chain untouched");
+        const auto staleDuplicate=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","duplicatePreset");o.setProperty("inputId",0);
+            o.setProperty("presetId",2);o.setProperty("name","Stale Copy");
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{}))-1);
+        });
+        masterCheck(!static_cast<bool>(staleDuplicate.getProperty("ok",{})),"stale preset duplicate rejected");
+        const auto wrongDuplicateInput=command(f,"duplicatePreset",[](juce::DynamicObject& o){
+            o.setProperty("inputId",1);o.setProperty("presetId",2);o.setProperty("name","Wrong Input Copy");
+        });
+        masterCheck(!static_cast<bool>(wrongDuplicateInput.getProperty("ok",{})),"preset duplicate wrong InputId rejected");
+        unchangedDuplicate("fenced duplicate requests leave presets and FX chain untouched");
+        const auto copiedName=juce::String::fromUTF8("Bass \xC3\x91 Copy");
+        const auto copied=duplicate(2,copiedName);
+        auto* copiedSlots=copied.getProperty("preset",{}).getProperty("fxSlots",{}).getArray();
+        masterCheck(static_cast<bool>(copied.getProperty("ok",{}))
+            &&static_cast<juce::int64>(copied.getProperty("preset",{}).getProperty("id",{}))==5
+            &&copied.getProperty("preset",{}).getProperty("name",{}).toString()==copiedName
+            &&copiedSlots&&copiedSlots->size()==2
+            &&std::abs(static_cast<double>((*copiedSlots)[0].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))-12)<1e-6
+            &&std::abs(static_cast<double>((*copiedSlots)[1].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))+3)<1e-6
+            &&copied.getProperty("mixer",{}).getProperty("presets",{}).getArray()->size()==4,
+            "duplicatePreset allocates the next stable ID and copies the stored chain");
+        const auto afterDuplicate=f.snapshot();
+        auto* afterPresets=afterDuplicate.getProperty("mixer",{}).getProperty("presets",{}).getArray();
+        masterCheck(afterPresets&&afterPresets->size()==4
+            &&static_cast<int>((*afterPresets)[0].getProperty("id",{}))==2
+            &&(*afterPresets)[0].getProperty("name",{}).toString()==renamedSourceName
+            &&static_cast<int>((*afterPresets)[1].getProperty("id",{}))==3
+            &&(*afterPresets)[1].getProperty("name",{}).toString()=="Lead Again"
+            &&static_cast<int>((*afterPresets)[2].getProperty("id",{}))==4
+            &&(*afterPresets)[2].getProperty("name",{}).toString()=="After Rename"
+            &&static_cast<int>((*afterPresets)[3].getProperty("id",{}))==5
+            &&(*afterPresets)[3].getProperty("name",{}).toString()==copiedName,
+            "duplicatePreset preserves source/other stable IDs and appends the copy");
+        const auto afterDuplicateStrip=(*afterDuplicate.getProperty("mixer",{})
+            .getProperty("inputs",{}).getArray())[0];
+        auto* afterDuplicateFx=afterDuplicateStrip.getProperty("fxSlots",{}).getArray();
+        masterCheck(afterDuplicateFx&&afterDuplicateFx->size()==2
+            &&std::abs(static_cast<double>((*afterDuplicateFx)[0].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))-12)<1e-6
+            &&std::abs(static_cast<double>((*afterDuplicateFx)[1].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))+3)<1e-6,
+            "duplicatePreset leaves the current FX chain untouched");
+        const auto afterDuplicateSave=saveWithName("After Duplicate");
+        masterCheck(static_cast<bool>(afterDuplicateSave.getProperty("ok",{}))
+            &&static_cast<juce::int64>(afterDuplicateSave.getProperty("preset",{}).getProperty("id",{}))==6,
+            "preset duplicate consumes exactly one stable ID");
+    }
     // Bounded library capacity, deletions and stable ID continuation.
     {
         MixerFixture library(block);
@@ -810,6 +914,18 @@ int inputFxPresetProcessorTests(int block){
         masterCheck(!static_cast<bool>(command(library,"savePreset",[](juce::DynamicObject& o){
             o.setProperty("name","Overflow");
         }).getProperty("ok",{})),"preset library capacity enforced");
+        const auto fullBefore=library.snapshot();
+        masterCheck(!static_cast<bool>(command(library,"duplicatePreset",[](juce::DynamicObject& o){
+            o.setProperty("presetId",1);o.setProperty("name","Duplicate Overflow");
+        }).getProperty("ok",{})),"preset duplicate capacity enforced");
+        const auto fullAfter=library.snapshot();
+        auto* fullPresets=fullAfter.getProperty("mixer",{}).getProperty("presets",{}).getArray();
+        const auto plainPresets=[&](const juce::var& state){
+            return juce::JSON::toString(state.getProperty("mixer",{}).getProperty("presets",{}),false);
+        };
+        masterCheck(fullPresets&&fullPresets->size()==32
+            &&plainPresets(fullAfter)==plainPresets(fullBefore),
+            "full-library duplicate rejection is atomic");
         masterCheck(static_cast<bool>(command(library,"deletePreset",[](juce::DynamicObject& o){
             o.setProperty("presetId",5);
         }).getProperty("ok",{})),"preset delete frees one library slot");
