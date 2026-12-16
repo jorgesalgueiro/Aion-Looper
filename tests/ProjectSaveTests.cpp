@@ -2002,6 +2002,40 @@ int projectSaveProcessorTests(int block){
         {"mute",true},{"solo",false},{"loopCaptureTap","dry"}}))["ok"],"project mixer strip state");
     loadCheck(send(object({{"operation","mixer"},{"action","monitor"},{"monitorLevel",0.5}}))["ok"],
         "project mixer monitor state");
+    // v3 Input FX preset library seeded before the production project save:
+    // UTF-8 names, a multi-slot chain, a retired ID gap and a monotonic anchor.
+    loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",0},
+        {"backend","native:eq"},{"enabled",true},
+        {"parameters",juce::JSON::parse(R"({"p1Freq":1200,"p1Gain":9})")}}))["ok"],
+        "project input FX slot0 state");
+    const auto savePreset=[&](const juce::String& name){
+        return send(object({{"operation","mixer"},{"action","savePreset"},{"inputId",0},{"name",name}}));
+    };
+    const auto deletePreset=[&](juce::int64 id){
+        return send(object({{"operation","mixer"},{"action","deletePreset"},{"inputId",0},
+            {"presetId",id}}));
+    };
+    const auto presetLeadName=juce::String::fromUTF8("Lead \xC3\x91");
+    auto savedPreset=savePreset(presetLeadName);
+    loadCheck(savedPreset["ok"]
+        &&static_cast<juce::int64>(savedPreset.getProperty("preset",{}).getProperty("id",{}))==1,
+        "project input FX preset Lead saved");
+    loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",0},
+        {"backend","native:eq"},{"enabled",true},
+        {"parameters",juce::JSON::parse(R"({"p1Freq":3000,"p1Gain":-4})")}}))["ok"]
+        &&send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",2},
+        {"backend","native:eq"},{"enabled",false},
+        {"parameters",juce::JSON::parse(R"({"p1Freq":800,"p1Gain":-3})")}}))["ok"],
+        "project input FX multi-slot chain state");
+    savedPreset=savePreset("Bass");
+    loadCheck(savedPreset["ok"]
+        &&static_cast<juce::int64>(savedPreset.getProperty("preset",{}).getProperty("id",{}))==2,
+        "project input FX preset Bass saved");
+    savedPreset=savePreset("Guitar DI");
+    loadCheck(savedPreset["ok"]
+        &&static_cast<juce::int64>(savedPreset.getProperty("preset",{}).getProperty("id",{}))==3,
+        "project input FX preset Guitar DI saved");
+    loadCheck(deletePreset(2)["ok"],"project input FX preset ID retired");
     auto state=waitFor([](const juce::var& value){
         return std::abs(static_cast<double>(value["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6;
     },"equalizer commits");
@@ -2065,6 +2099,26 @@ int projectSaveProcessorTests(int block){
     const auto stateBytes=readArchiveEntry(archive,"state.bin");
     loadCheck(stateBytes.size()>0&&stateBytes.size()<=1024u*1024u,"state block bounded");
     loadCheck(p->getXmlFromBinary(stateBytes.data(),static_cast<int>(stateBytes.size()))!=nullptr,"state block parses as native XML");
+    {
+        auto stateXml=p->getXmlFromBinary(stateBytes.data(),static_cast<int>(stateBytes.size()));
+        auto* mixerXml=stateXml?stateXml->getChildByName("MixerState"):nullptr;
+        loadCheck(mixerXml!=nullptr&&mixerXml->getIntAttribute("version")==3,
+            "project archive state carries MixerState v3");
+        auto* libraryXml=mixerXml?mixerXml->getChildByName("InputFxLibrary"):nullptr;
+        loadCheck(libraryXml!=nullptr&&libraryXml->getIntAttribute("version")==1
+            &&libraryXml->getStringAttribute("nextPresetId")=="4"
+            &&libraryXml->getNumChildElements()==2,
+            "project archive state carries the v3 Input FX preset library and ID anchor");
+        if(libraryXml&&libraryXml->getNumChildElements()==2){
+            auto* first=libraryXml->getChildElement(0);
+            auto* second=libraryXml->getChildElement(1);
+            loadCheck(first->getStringAttribute("id")=="1"
+                &&first->getStringAttribute("name")==presetLeadName
+                &&second->getStringAttribute("id")=="3"
+                &&second->getStringAttribute("name")=="Guitar DI",
+                "project archive state preserves UTF-8 preset names and retired-ID gap");
+        }
+    }
     const auto wav0=readArchiveEntry(archive,"audio/loop-00.wav");
     const auto wav1=readArchiveEntry(archive,"audio/loop-01.wav");
     loadCheck(std::string(reinterpret_cast<const char*>(wav0.data()),4)=="RIFF","mono WAV RIFF");
@@ -2980,6 +3034,26 @@ int projectSaveProcessorTests(int block){
         rejectStateVariant("missing-bank.aionp",[&](juce::ValueTree& tree){
             tree.removeChild(tree.getChildWithName("LoopReverbs"),nullptr);
         },"missing required bank","LoopReverbs");
+        rejectStateVariant("bad-input-fx-library-version.aionp",[&](juce::ValueTree& tree){
+            auto library=tree.getChildWithName("MixerState").getChild(1);
+            loadCheck(library.hasType("InputFxLibrary"),"fixture input FX library node");
+            library.setProperty("version","2",nullptr);
+        },"unknown input FX library version","preset library");
+        rejectStateVariant("duplicate-input-fx-preset-name.aionp",[&](juce::ValueTree& tree){
+            auto library=tree.getChildWithName("MixerState").getChild(1);
+            loadCheck(library.hasType("InputFxLibrary")&&library.getNumChildren()==2,
+                "fixture input FX library entries");
+            library.getChild(1).setProperty("name",library.getChild(0).getProperty("name"),nullptr);
+        },"duplicate input FX preset name","duplicate");
+        rejectStateVariant("bad-input-fx-preset-chain.aionp",[&](juce::ValueTree& tree){
+            auto library=tree.getChildWithName("MixerState").getChild(1);
+            loadCheck(library.hasType("InputFxLibrary")&&library.getNumChildren()==2,
+                "fixture input FX library chain");
+            auto values=library.getChild(0).getChildWithName("FxSlots")
+                .getChild(0).getChildWithName("Parameters");
+            loadCheck(values.isValid(),"fixture input FX preset parameters");
+            values.setProperty("p1Gain","25",nullptr);
+        },"out-of-range input FX preset EQ","outside range");
         rejectStateVariant("duplicate-bank.aionp",[&](juce::ValueTree& tree){
             tree.appendChild(tree.getChildWithName("LoopDelays").createCopy(),nullptr);
         },"duplicate required bank","Delay");
@@ -3200,6 +3274,14 @@ int projectSaveProcessorTests(int block){
         loadCheck(std::abs(static_cast<double>(restoredState["masterGain"])-1.25)<1e-6,"state round-trip master");
         loadCheck(static_cast<int>(restoredState["midi"]["eqTrack"])==3,"state round-trip MIDI config");
         loadCheck(static_cast<int>(restoredState["afxCount"])==1,"state round-trip AFX registry");
+        const auto restoredMixer=restoredState.getProperty("mixer",{});
+        auto* restoredPresets=restoredMixer.getProperty("presets",{}).getArray();
+        loadCheck(static_cast<int>(restoredMixer.getProperty("version",{}))==3
+            &&restoredPresets!=nullptr&&restoredPresets->size()==2
+            &&static_cast<juce::int64>((*restoredPresets)[0].getProperty("id",{}))==1
+            &&(*restoredPresets)[0].getProperty("name",{}).toString()==presetLeadName
+            &&static_cast<juce::int64>((*restoredPresets)[1].getProperty("id",{}))==3,
+            "state round-trip restores the v3 Input FX preset library");
     }
 
     // In-flight FX intent is not adopted yet: a save must refuse rather than
@@ -3624,6 +3706,35 @@ int projectSaveProcessorTests(int block){
                 &&adoptedMixer.loopCaptureTap==aion::LoopCaptureTap::dry,
                 "open adopts the saved mixer strip on the audio owner");
         }
+        {
+            const auto restoredMixer=state.getProperty("mixer",{});
+            loadCheck(static_cast<int>(restoredMixer.getProperty("version",{}))==3,
+                "open restores MixerState v3");
+            auto* restoredPresets=restoredMixer.getProperty("presets",{}).getArray();
+            loadCheck(restoredPresets!=nullptr&&restoredPresets->size()==2
+                &&static_cast<juce::int64>((*restoredPresets)[0].getProperty("id",{}))==1
+                &&(*restoredPresets)[0].getProperty("name",{}).toString()==presetLeadName
+                &&static_cast<juce::int64>((*restoredPresets)[1].getProperty("id",{}))==3
+                &&(*restoredPresets)[1].getProperty("name",{}).toString()=="Guitar DI",
+                "open restores the v3 Input FX preset library IDs and UTF-8 names");
+            const auto fullPresets=command(reopened,juce::JSON::parse(
+                R"({"operation":"mixer","action":"presets"})"));
+            auto* stored=fullPresets.getProperty("presets",{}).getArray();
+            loadCheck(fullPresets["ok"]&&stored!=nullptr&&stored->size()==2,
+                "open read-only presets action lists the restored library");
+            auto* leadFx=stored?(*stored)[0].getProperty("fxSlots",{}).getArray():nullptr;
+            auto* guitarFx=stored?(*stored)[1].getProperty("fxSlots",{}).getArray():nullptr;
+            loadCheck(leadFx!=nullptr&&leadFx->size()==1
+                &&static_cast<int>((*leadFx)[0].getProperty("slot",{}))==0
+                &&std::abs(static_cast<double>((*leadFx)[0].getProperty("parameters",{})
+                    .getProperty("p1Gain",{}))-9)<1e-6,
+                "open preserves the saved Lead preset FX chain");
+            loadCheck(guitarFx!=nullptr&&guitarFx->size()==2
+                &&static_cast<int>((*guitarFx)[1].getProperty("slot",{}))==2
+                &&std::abs(static_cast<double>((*guitarFx)[1].getProperty("parameters",{})
+                    .getProperty("p1Gain",{}))+3)<1e-6,
+                "open preserves the saved multi-slot preset FX chain");
+        }
         loadCheck(static_cast<int>(state["afxCount"])==1,"open restores AFX registry");
         loadCheck(state["afx"][0]["name"].toString()==juce::String(customAfxName),
             "open preserves the bounded custom AFX display string");
@@ -3649,6 +3760,50 @@ int projectSaveProcessorTests(int block){
             loadCheck(afterOpenState.getSize()==expectedOpenState.size()
                 &&std::memcmp(afterOpenState.getData(),expectedOpenState.data(),expectedOpenState.size())==0,
                 "open restores the exact stored native state block");
+        }
+        {
+            const auto beforeApply=reopened.snapshot();
+            const auto beforeStrip=(*beforeApply.getProperty("mixer",{})
+                .getProperty("inputs",{}).getArray())[0];
+            loadCheck(std::abs(static_cast<double>(beforeStrip.getProperty("trim",{}))-0.75)<1e-9,
+                "open restored mixer strip precondition");
+            const auto applied=command(reopened,juce::JSON::parse(
+                R"({"operation":"mixer","action":"applyPreset","inputId":0,"presetId":1})"));
+            loadCheck(applied["ok"],"open restored Lead preset applies");
+            const auto appliedState=reopened.snapshot();
+            const auto appliedStrip=(*appliedState.getProperty("mixer",{}).getProperty("inputs",{})
+                .getArray())[0];
+            auto* appliedFx=appliedStrip.getProperty("fxSlots",{}).getArray();
+            loadCheck(appliedFx!=nullptr&&appliedFx->size()==1
+                &&static_cast<int>((*appliedFx)[0].getProperty("slot",{}))==0
+                &&std::abs(static_cast<double>((*appliedFx)[0].getProperty("parameters",{})
+                    .getProperty("p1Gain",{}))-9)<1e-6,
+                "applying a restored preset restores its stored FX chain");
+            loadCheck(std::abs(static_cast<double>(appliedStrip.getProperty("trim",{}))-0.75)<1e-9
+                &&std::abs(static_cast<double>(appliedStrip.getProperty("fader",{}))-1.25)<1e-9
+                &&std::abs(static_cast<double>(appliedStrip.getProperty("pan",{}))-3.0)<1e-9
+                &&static_cast<bool>(appliedStrip.getProperty("mute",{}))
+                &&!static_cast<bool>(appliedStrip.getProperty("solo",{}))
+                &&appliedStrip.getProperty("loopCaptureTap",{}).toString()=="dry"
+                &&std::abs(static_cast<double>(appliedState.getProperty("mixer",{})
+                    .getProperty("monitorLevel",{}))-0.5)<1e-9,
+                "applying a restored preset preserves strip and monitor fields");
+            const auto afterOpenSaved=command(reopened,juce::JSON::parse(
+                R"({"operation":"mixer","action":"savePreset","inputId":0,"name":"After Open"})"));
+            loadCheck(afterOpenSaved["ok"]
+                &&static_cast<juce::int64>(afterOpenSaved.getProperty("preset",{})
+                    .getProperty("id",{}))==4,
+                "open preserves the monotonic v3 preset ID anchor");
+            const auto afterSaveState=reopened.pump();
+            auto* afterPresets=afterSaveState.getProperty("mixer",{})
+                .getProperty("presets",{}).getArray();
+            loadCheck(afterPresets!=nullptr&&afterPresets->size()==3
+                &&static_cast<juce::int64>((*afterPresets)[2].getProperty("id",{}))==4
+                &&(*afterPresets)[2].getProperty("name",{}).toString()=="After Open",
+                "post-open preset save publishes the continued ID");
+            const auto cleanupPreset=command(reopened,juce::JSON::parse(
+                R"({"operation":"mixer","action":"deletePreset","inputId":0,"presetId":4})"));
+            loadCheck(cleanupPreset["ok"],"post-open preset cleanup succeeds");
         }
         aion::WavExport monoOut,stereoOut;
         waitPcm(reopened,0,monoOut,"open mono PCM available");

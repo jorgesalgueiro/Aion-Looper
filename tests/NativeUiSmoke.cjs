@@ -190,6 +190,107 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const eqRestored=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:0,generation:s.generation,...${JSON.stringify(originalEq?{backend:originalEq.backend,enabled:originalEq.enabled,parameters:originalEq.parameters}:{backend:'empty'})}});})()`);
    assert(eqRestored.ok,'Input EQ test state restored');
   }
+  // Actual focused INPUT FX preset select through the real WebView2 DOM,
+  // production bridge and native processor: save state, rejected native apply,
+  // same-option retry, delete state and focused library rebuild/removal.
+  {
+   const initialPreset=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const originalSlots=initialPreset.mixer.inputs[0].fxSlots||[];
+   const prefix='UI FX '+Date.now().toString(36)+Math.random().toString(36).slice(2,5)+' ';
+   const presetLead=prefix+'Lead';
+   const presetBass=prefix+'Bass';
+   const presetDelete=prefix+'Delete';
+   const presetState=()=>evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset'),d=document.getElementById('native-input-fx-preset-delete');return {value:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,deleteDisabled:d.disabled,focused:document.activeElement===s,name:document.getElementById('native-input-fx-preset-name').value,status:document.getElementById('native-status').textContent};})()`);
+   const nativePresetState=()=>evaluate(`(async()=>{const snap=await AionNative.request({operation:'snapshot'}),full=await AionNative.request({operation:'mixer',action:'presets'});const slots=list=>(list||[]).map(fx=>({slot:fx.slot,backend:fx.backend,enabled:fx.enabled,freq:fx.parameters?.p1Freq,gain:fx.parameters?.p1Gain}));return {generation:snap.generation,presets:(snap.mixer?.presets||[]).map(p=>({id:Number(p.id),name:String(p.name)})),stored:(full.presets||[]).map(p=>({id:Number(p.id),name:String(p.name),slots:slots(p.fxSlots)})),slots:slots(snap.mixer?.inputs?.[0]?.fxSlots)};})()`);
+   const waitFxUi=async(predicate,label)=>{let dom,native;for(let n=0;n<160;++n){dom=await presetState();native=await nativePresetState();if(predicate(dom,native))return {dom,native};await delay(50);}assert.fail(label+': '+JSON.stringify({dom,native}));};
+   const setInputFx=async(parameters,slot=0,enabled=true)=>{
+    const reply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,backend:'native:eq',enabled:${enabled},parameters:${JSON.stringify(parameters)}});})()`);
+    assert(reply.ok,'input FX chain fixture accepted: '+JSON.stringify(reply));
+   };
+   const clearInputFx=async slot=>{
+    const reply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,backend:'empty'});})()`);
+    assert(reply.ok,'input FX slot '+slot+' cleared for fixture');
+   };
+   const savePresetViaUi=async name=>{
+    await evaluate(`(()=>{const n=document.getElementById('native-input-fx-preset-name');n.focus();n.value=${JSON.stringify(name)};n.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('native-input-fx-preset-save').click();})()`);
+    const result=await waitFxUi((dom,native)=>{const entry=native.presets.find(p=>p.name===name);return dom.name===''&&entry&&dom.options.some(o=>o[1]===name)&&dom.value===String(entry.id)&&!dom.deleteDisabled;},'save preset '+name);
+    const entry=result.native.presets.find(p=>p.name===name);createdIds.push(entry.id);
+    return result;
+   };
+   const focusAndChrome=async value=>{
+    const focused=await evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset');s.focus();s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===s;})()`);
+    assert(focused,'preset select keeps focus while changing selection');
+   };
+   let createdIds=[];
+   try{
+    for(let slot=0;slot<4;++slot)await clearInputFx(slot);
+    const controls=await evaluate(`(()=>{const e=id=>document.getElementById(id);return ['native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save'].every(id=>e(id)&&!e(id).disabled)&&!!e('native-input-fx-preset-delete');})()`);
+    assert(controls,'input FX preset controls are enabled with audio');
+    await setInputFx({p1Freq:1200,p1Gain:9});
+    let saved=await savePresetViaUi(presetLead);
+    const lead=saved.native.presets.find(p=>p.name===presetLead);
+    assert(saved.dom.options.some(o=>o[0]===String(lead.id))&&saved.dom.value===String(lead.id)&&!saved.dom.deleteDisabled,'first UI save selects the new preset and enables delete');
+    await setInputFx({p1Freq:3000,p1Gain:-4});
+    await setInputFx({p1Freq:800,p1Gain:-3},2,false);
+    saved=await savePresetViaUi(presetBass);
+    const bass=saved.native.presets.find(p=>p.name===presetBass);
+    assert(saved.dom.options.some(o=>o[0]===String(lead.id))&&saved.dom.options.some(o=>o[0]===String(bass.id))&&saved.dom.value===String(bass.id)&&!saved.dom.deleteDisabled,'second UI save selects its stable ID');
+    // Focused apply back to Lead.
+    await focusAndChrome(String(lead.id));
+    const appliedLead=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.focused&&!dom.deleteDisabled&&native.slots.length===1&&native.slots[0].gain===9&&native.slots[0].freq===1200,'focused Lead apply');
+    assert.deepEqual(appliedLead.native.stored.find(p=>p.id===lead.id).slots,appliedLead.native.slots,'native preset apply matches the stored chain');
+    // Real native rejection: rewrite only the next applyPreset through the
+    // production bridge to an unknown ID, so the native owner returns ok:false.
+    await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.fxPresetReject={count:0,restore(){b.emitEvent=original;delete window.fxPresetReject;}};b.emitEvent=function(name,message){const request=message?.params?.[0];if(name==='__juce__invoke'&&request?.operation==='mixer'&&request.action==='applyPreset'&&window.fxPresetReject.count++===0){message={...message,params:[{...request,presetId:999999999}]};}return original.call(this,name,message);};})()`);
+    try{
+     await focusAndChrome(String(bass.id));
+     const rejected=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.focused&&!dom.deleteDisabled&&native.slots.length===1&&native.slots[0].gain===9&&dom.status.includes('Unknown input FX preset'),'rejected apply restores the previous focused selection');
+     assert.equal(rejected.native.slots[0].freq,1200,'rejected apply leaves the native FX chain untouched');
+    }finally{
+     await evaluate(`window.fxPresetReject?.restore()`);
+    }
+    // Same-option retry after the rejection.
+    await focusAndChrome(String(bass.id));
+    await waitFxUi((dom,native)=>dom.value===String(bass.id)&&dom.focused&&!dom.deleteDisabled&&native.slots.length===2&&native.slots[0].gain===-4&&native.slots[1].slot===2&&native.slots[1].gain===-3&&!dom.status.includes('Unknown input FX preset'),'same-option retry applies and clears the rejection status');
+    // Focused library rebuild/removal: external deletion of the unselected
+    // option preserves the focused selection; deleting the selected option
+    // clears the display and delete state while focus remains on the select.
+    const deleteUnselected=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'deletePreset',inputId:0,presetId:${lead.id},generation:s.generation});})()`);
+    assert(deleteUnselected.ok,'external delete of Lead accepted');
+    await waitFxUi((dom,native)=>dom.options.every(o=>o[0]!==String(lead.id))&&dom.options.some(o=>o[0]===String(bass.id))&&dom.value===String(bass.id)&&dom.focused&&!dom.deleteDisabled,'focused library rebuild keeps the selected option');
+    const deleteSelected=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'deletePreset',inputId:0,presetId:${bass.id},generation:s.generation});})()`);
+    assert(deleteSelected.ok,'external delete of selected Bass accepted');
+    await waitFxUi((dom,native)=>dom.options.every(o=>o[0]!==String(bass.id))&&dom.value===''&&dom.focused&&dom.deleteDisabled,'focused library removal clears selection and delete');
+    createdIds=[];
+    // Save/delete state through the actual UI controls.
+    await setInputFx({p1Freq:1800,p1Gain:5});
+    saved=await savePresetViaUi(presetDelete);
+    const deleting=saved.native.presets.find(p=>p.name===presetDelete);
+    assert(saved.dom.value===String(deleting.id)&&!saved.dom.deleteDisabled,'save/delete fixture preset is selected');
+    const beforeDeleteSlots=saved.native.slots;
+    await evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset');s.focus();document.getElementById('native-input-fx-preset-delete').click();})()`);
+    await waitFxUi((dom,native)=>native.presets.every(p=>p.id!==deleting.id)&&dom.options.every(o=>o[0]!==String(deleting.id))&&dom.value===''&&dom.deleteDisabled&&dom.focused,'focused delete clears the preset state');
+    assert.deepEqual((await nativePresetState()).slots,beforeDeleteSlots,'deletePreset leaves the current FX chain untouched');
+    createdIds=[];
+    console.log('PASS: actual WebView2 focused input FX preset select, native rejection restore, same-option retry, save/delete state and focused library rebuild/removal');
+   }finally{
+    try{
+     const remaining=await nativePresetState();
+     for(const preset of remaining.presets){
+      if(!preset.name.startsWith(prefix))continue;
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'deletePreset',inputId:0,presetId:${preset.id},generation:s.generation});})()`);
+     }
+    }catch{}
+    for(let slot=0;slot<4;++slot){
+     try{
+      const original=originalSlots.find(fx=>fx.slot===slot);
+      const restore=original?{backend:original.backend,enabled:original.enabled,parameters:original.parameters}:{backend:'empty'};
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
+     }catch{}
+    }
+    try{await evaluate(`(()=>{const n=document.getElementById('native-input-fx-preset-name');if(n)n.value='';})()`);}catch{}
+   }
+  }
   console.log('PASS: actual native input EQ enable/parameter controls, visible gain and generation-fenced shared state');
  console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input/REC meters and persistent unmonitored-input warning/capture indicator');
  }

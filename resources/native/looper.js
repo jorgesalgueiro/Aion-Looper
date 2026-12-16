@@ -143,6 +143,14 @@
         [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='';
+        function optionShown(value){
+            return value===''||[...inputFxPresetSelect.children].some(option=>option.value===value);
+        }
+        function showInputFxPresetSelection(){
+            const shown=optionShown(inputFxPresetSelection);
+            inputFxPresetSelect.value=shown?inputFxPresetSelection:'';
+            inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection||!shown;
+        }
         function syncInputFxPresetOptions(presets,active){
             const list=Array.isArray(presets)?presets:[];
             const key=list.map(p=>`${Number(p.id)}:${String(p.name)}`).join('\n');
@@ -156,26 +164,30 @@
                     option.value=String(preset.id);option.textContent=String(preset.name);
                     inputFxPresetSelect.appendChild(option);
                 }
+                // Rebuild/removal is the only snapshot fact that retires a
+                // selection. A stale poll before a just-saved option is displayed
+                // must not discard the pending saved selection.
+                if(inputFxPresetSelection&&!list.some(p=>String(p.id)===inputFxPresetSelection))
+                    inputFxPresetSelection='';
             }
-            if(!list.some(p=>String(p.id)===inputFxPresetSelection))inputFxPresetSelection='';
-            inputFxPresetSelect.value=inputFxPresetSelection;
+            const shown=optionShown(inputFxPresetSelection);
+            inputFxPresetSelect.value=shown?inputFxPresetSelection:'';
             inputFxPresetSelect.disabled=!active;
             inputFxPresetName.disabled=!active;
             inputFxPresetSave.disabled=!active;
-            inputFxPresetDelete.disabled=!active||!inputFxPresetSelection;
+            inputFxPresetDelete.disabled=!active||!inputFxPresetSelection||!shown;
         }
         inputFxPresetSelect.addEventListener('change',async()=>{
             const value=inputFxPresetSelect.value;
             if(!value){
                 inputFxPresetSelection='';
-                inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection;
+                showInputFxPresetSelection();
                 return;
             }
             const previous=inputFxPresetSelection;
             const reply=await sendMixer({presetId:Number(value)},false,'applyPreset');
             inputFxPresetSelection=reply?.ok?value:previous;
-            inputFxPresetSelect.value=inputFxPresetSelection;
-            inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection||inputFxPresetSelect.value!==inputFxPresetSelection;
+            showInputFxPresetSelection();
             refresh();
         });
         inputFxPresetSave.addEventListener('click',async()=>{
@@ -185,9 +197,7 @@
             if(reply?.ok&&reply.preset){
                 inputFxPresetSelection=String(reply.preset.id);
                 inputFxPresetName.value='';
-                if([...inputFxPresetSelect.children].some(option=>option.value===inputFxPresetSelection))
-                    inputFxPresetSelect.value=inputFxPresetSelection;
-                inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection||inputFxPresetSelect.value!==inputFxPresetSelection;
+                showInputFxPresetSelection();
             }
             refresh();
         });
@@ -196,8 +206,7 @@
             if(!value){notify('Select an input FX preset to delete');return;}
             const reply=await sendMixer({presetId:Number(value)},false,'deletePreset');
             if(reply?.ok)inputFxPresetSelection='';
-            inputFxPresetSelect.value=inputFxPresetSelection;
-            inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection||inputFxPresetSelect.value!==inputFxPresetSelection;
+            showInputFxPresetSelection();
             refresh();
         });
         // INPUT_FX_PRESET_UI_END
@@ -791,6 +800,7 @@
         async function sendMixer(fields, monitorOnly=false, action='set') {
             if (!snapshot) return null;
             let reply=null;
+            error='';
             try {
                 const request=monitorOnly
                     ?{operation:'mixer',action:'monitor',generation:snapshot.generation,...fields}

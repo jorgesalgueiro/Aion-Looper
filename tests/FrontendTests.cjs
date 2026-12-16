@@ -1954,6 +1954,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     'save captures the FX-only preset by name');
    assert.equal(name.value,'','successful save clears the name field');
    assert.equal(del.disabled,true,'focused save keeps delete disabled until the saved option is displayed');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
+   assert.equal(select.value,'','a stale snapshot before the saved option appears displays custom');
+   assert.equal(del.disabled,true,'stale refresh preserves the pending saved selection without enabling delete');
    context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'},{id:9,name:'Guitar DI'}],true);
    assert.equal(select.value,'9','saved preset is selected after the library updates');
    assert.equal(del.disabled,false,'focused library refresh enables delete for the saved selection');

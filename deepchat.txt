@@ -1,3 +1,11 @@
-Codex/DeepSeek handoff — 16 December 2026 UTC
-Source checkpoint: HEAD 096bfc7cd3e688c6b59a2ac485dd9d4f493d3781 + accepted uncommitted candidate (Input FX preset library repair).
-ACTIVE ASSIGNMENT: Next focused slice after accepting the Input FX preset library candidate. Add/verify actual project save/open roundtrip persistence of the v3 Input FX preset library through the production project-save path at 64/128, and add real WebView2 focused-select coverage for #native-input-fx-preset (rejected apply, same-option retry, save/delete state, library rebuild/removal). Do not weaken existing core/processor or FrontendTests gates; keep protected owner/private paths untouched; report any reproduced defect for repair before other features.
+Aion-Looper — 16 December 2026 UTC
+Status: prior task 1c2bba31ba3d488bb8f0edcfc9a243ac ACCEPTED by independent audit; commit only the 4 assigned task files, preserving all protected/untracked owner modifications unstaged.
+
+ACTIVE ASSIGNMENT (proposed next focused slice):
+Add an Input FX preset rename action through the existing shared native GUI/CLI mixer command path while preserving stable IDs and v3 project compatibility.
+Scope:
+- Native owner: renamePreset action validates UTF-8 name bounds, uniqueness (excluding itself), and rejects malformed/exhausted requests atomically without mutating the current FX chain or other presets.
+- Web UI: focused rename control beside the existing preset selector, preserving active selection/focus, keeping save/delete state coherent, and clearing stale rejection status on retry.
+- Persistence: project save/open roundtrip preserves renamed UTF-8 name, stable ID, nextPresetId anchor and rejects malformed duplicate names through project inspect.
+- Tests: extend FrontendTests, ProjectSaveTests and NativeUiSmoke (actual WebView2) with focused rename, duplicate/invalid rejection and save/open reopen coverage at 64/128.
+- Run configured validation gates; report direct WebView2 evidence explicitly. No push/package; no hardware/Linux GUI claim.

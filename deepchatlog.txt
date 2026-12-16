@@ -16562,4 +16562,31 @@ Local direct evidence (all exit 0, via run_logged.py under D:\Jorge\Documents\Co
 - inputfx-master-record-64-20261216T104559173951Z-34455503.log
 - inputfx-master-record-128-20261216T104602640920Z-d2007798.log
 Earlier inputfx-node-check/frontend logs were superseded by final JS adjustment; prior validation-940ff9e9091e4dfdbf1b7df4d2d262c7.json remains backend evidence for unchanged paths only.
-Remaining for deterministic coordinator validation: source-whitespace/diff, FrontendTests.cjs, node --check, incremental build, applicable core/processor Windows/Linux 64/128 and audit. Listening/device/OS-dialog checks not claimed.
+Remaining for deterministic coordinator validation: source-whitespace/diff, FrontendTests.cjs, node --check, incremental build, applicable core/processor Windows/Linux 64/128 and audit. Listening/device/OS-dialog checks not claimed.Codex/DeepSeek handoff — 16 December 2026 UTC
+Source checkpoint: HEAD 096bfc7cd3e688c6b59a2ac485dd9d4f493d3781 + accepted uncommitted candidate (Input FX preset library repair).
+ACTIVE ASSIGNMENT: Next focused slice after accepting the Input FX preset library candidate. Add/verify actual project save/open roundtrip persistence of the v3 Input FX preset library through the production project-save path at 64/128, and add real WebView2 focused-select coverage for #native-input-fx-preset (rejected apply, same-option retry, save/delete state, library rebuild/removal). Do not weaken existing core/processor or FrontendTests gates; keep protected owner/private paths untouched; report any reproduced defect for repair before other features.DeepSeek implementation worker — 16 December 2026 UTC
+Status: CANDIDATE, not accepted. Independent audit and deterministic validation remain pending; no push/package.
+Source checkpoint: HEAD 44249bf77da9b0bc98b16a7bf7cd5842edcbbf2a + uncommitted candidate touching exactly:
+- resources/native/looper.js
+- tests/FrontendTests.cjs
+- tests/NativeUiSmoke.cjs
+- tests/ProjectSaveTests.cpp
+Pre-existing owner/protected modifications were left untouched and unstaged.
+
+Outcome:
+- Added production project save/open roundtrip coverage for the v3 Input FX preset library at 64/128: UTF-8 names, multi-slot FX chains, retired ID gap, monotonic nextPresetId anchor, read-only presets action, apply-after-open preserving strip/monitor fields, post-open ID continuation, host state restore, and malformed library rejection through project inspect.
+- Repaired real WebView2 focused preset-select behavior: a stale snapshot refresh no longer clears a just-saved pending selection before the new option appears; delete remains disabled until the saved option is displayed; rebuild/removal still retires missing selections. Successful mixer sends now clear the prior rejection status so same-option retry clears the stale error.
+- Added real WebView2 coverage in NativeUiSmoke for focused select: rejected native apply restoring previous selection/focus/chain, same-option retry, save/delete state, and focused library rebuild/removal. FrontendTests adds stale-refresh regression coverage.
+
+Local direct evidence (logs):
+- build/agent-automation/logs/project-save-preset-frontend-20261216T113751972064Z-63612cb7.log (node --check looper.js/NativeUiSmoke.cjs + FrontendTests PASS)
+- build/agent-automation/logs/project-save-preset-build-20261216T112449901176Z-6147b898.log (aion_dusk_processor_tests build PASS)
+- build/agent-automation/logs/project-save-preset-64-20261216T113027625668Z-d548d965.log
+- build/agent-automation/logs/project-save-preset-128-20261216T113143317059Z-0094b8fd.log
+- build/agent-automation/logs/project-save-preset-standalone-build-20261216T113300874569Z-fa68d757.log
+- build/agent-automation/logs/project-save-preset-native-ui-20261216T113644067639Z-502de107.log (actual Standalone WebView2 PASS)
+
+Remaining deterministic validation / explicit gate note:
+- Coordinator mapped project-persistence steps not run here: core-project-open and linux-isolated-project-contracts (linux_gate.py). Run configured project-persistence, frontend-logic and native-ui-syntax gates.
+- Real WebView2 gate tools/TestCountInUi.ps1 / tests/NativeUiSmoke.cjs is NOT mapped in validationGate profiles; direct evidence is above and still requires explicit supervisor acceptance. No listening/device/Linux GUI claim.
+- Independent audit required before acceptance/publish.
