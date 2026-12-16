@@ -16590,3 +16590,37 @@ Remaining deterministic validation / explicit gate note:
 - Coordinator mapped project-persistence steps not run here: core-project-open and linux-isolated-project-contracts (linux_gate.py). Run configured project-persistence, frontend-logic and native-ui-syntax gates.
 - Real WebView2 gate tools/TestCountInUi.ps1 / tests/NativeUiSmoke.cjs is NOT mapped in validationGate profiles; direct evidence is above and still requires explicit supervisor acceptance. No listening/device/Linux GUI claim.
 - Independent audit required before acceptance/publish.
+Aion-Looper — 16 December 2026 UTC
+Status: prior task 1c2bba31ba3d488bb8f0edcfc9a243ac ACCEPTED by independent audit; commit only the 4 assigned task files, preserving all protected/untracked owner modifications unstaged.
+
+ACTIVE ASSIGNMENT (proposed next focused slice):
+Add an Input FX preset rename action through the existing shared native GUI/CLI mixer command path while preserving stable IDs and v3 project compatibility.
+Scope:
+- Native owner: renamePreset action validates UTF-8 name bounds, uniqueness (excluding itself), and rejects malformed/exhausted requests atomically without mutating the current FX chain or other presets.
+- Web UI: focused rename control beside the existing preset selector, preserving active selection/focus, keeping save/delete state coherent, and clearing stale rejection status on retry.
+- Persistence: project save/open roundtrip preserves renamed UTF-8 name, stable ID, nextPresetId anchor and rejects malformed duplicate names through project inspect.
+- Tests: extend FrontendTests, ProjectSaveTests and NativeUiSmoke (actual WebView2) with focused rename, duplicate/invalid rejection and save/open reopen coverage at 64/128.
+- Run configured validation gates; report direct WebView2 evidence explicitly. No push/package; no hardware/Linux GUI claim.Aion-Looper — 16 December 2026 UTC
+Author: DeepSeek implementation session (candidate handoff)
+Source checkpoint: HEAD 573be2be877a6a1e999673fc8f343f7164f41702 + uncommitted working-tree changes
+
+Outcome: Implemented Input FX preset rename slice.
+Changed files:
+- source/plugin/Processor.cpp: generation/InputId-fenced mixer action renamePreset validates presetId, UTF-8 name bounds and uniqueness excluding self; rejects unknown/malformed/duplicate requests atomically before mutation; returns updated preset + metadata mixer; preserves current FX chain, other presets, stable IDs and nextPresetId anchor.
+- resources/native/looper.js: RENAME PRESET button beside existing preset controls using the NAME field; preserves active selection/focus across library rebuilds, keeps rename/delete/save disabled state coherent, clears stale rejection status on retry.
+- tests/FrontendTests.cjs, tests/MasterRecordTests.cpp, tests/ProjectSaveTests.cpp, tests/NativeUiSmoke.cjs: focused rename/duplicate/invalid rejection, atomic no-mutation, stable ID/UTF-8 save-open roundtrip, project inspect duplicate/malformed rejection and actual WebView2 save/open reopen.
+- docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md updated.
+
+Direct development evidence (passed):
+- FrontendTests: build\agent-automation\logs\preset-rename-frontend-20261216T121103050201Z-f65a4226.log
+- NativeUiSmoke actual WebView2: build\agent-automation\logs\preset-rename-webview2b-20261216T122617672920Z-e339f8ae.log
+- master-record 64: build\agent-automation\logs\preset-rename-master64-20261216T122035539629Z-a5d51b4e.log
+- project-save 64: build\agent-automation\logs\preset-rename-project64-20261216T122042788921Z-28c5dcb1.log
+- Builds: build\agent-automation\logs\preset-rename-build-20261216T121120043974Z-19287877.log and build\agent-automation\logs\preset-rename-standalone-build-20261216T122236701154Z-8732c8df.log
+- JS syntax: build\agent-automation\logs\preset-rename-syntax-20261216T121113705398Z-58db9590.log
+- Retained failed attempt (stale standalone exe before AionLooper_Standalone target build): build\agent-automation\logs\preset-rename-webview2-20261216T122159071768Z-08de8e2f.log
+
+Remaining for deterministic validation (worker did not run):
+- Configured profiles: project-persistence (64/128 + Linux isolated contract), master-record-safety (64/128), arp-contracts, frontend-logic, native-ui-syntax.
+- NativeUiSmoke/WebView2 is not mapped in config validationGate profiles; direct WebView2 evidence is recorded above. No hardware/listening/Linux GUI claim.
+No push/package/commit.

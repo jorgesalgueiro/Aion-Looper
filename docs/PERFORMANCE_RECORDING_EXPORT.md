@@ -248,3 +248,25 @@ and physical-device checks are not established by software regressions.
   and independent audit; no hosting, factory catalog/import-export, whole-mixer
   scenes, physical device/listening, wrapper or native executable CLI claim is
   made here.
+
+## Input FX preset rename — candidate 16 December 2026
+
+- Added generation/InputId-fenced `mixer` action `renamePreset` (`presetId` +
+  UTF-8 `name`) beside save/delete/apply. Validation rejects unknown IDs,
+  malformed/blank/overlong names and duplicate names (excluding the target
+  itself) before mutating anything; accepted renames update only the label,
+  keep the stable ID, FX chain and `nextPresetId` anchor unchanged, and return
+  the updated `preset` plus metadata `mixer`.
+- Native INPUT strip adds a focused RENAME PRESET button beside the existing
+  preset controls. It reuses the NAME field, stays disabled without a selected
+  visible preset, preserves the active selected ID/focus across library
+  rebuilds, keeps delete/rename state coherent and clears stale rejection status
+  on retry. Project v3 save/open preserves renamed UTF-8 names, stable IDs and
+  the monotonic ID anchor; project inspect rejects duplicate or malformed preset
+  names. Existing v1/v2/v3 compatibility and saved preset IDs are unchanged.
+- Tests extend FrontendTests, MasterRecordTests, ProjectSaveTests and actual
+  WebView2 NativeUiSmoke (rename, duplicate/invalid rejection, save/open reopen
+  and 64/128). This candidate awaits deterministic Windows/Linux validation and
+  independent audit; no hosting, factory catalog/import-export, whole-mixer
+  scenes, physical device/listening, wrapper or native executable CLI claim is
+  made here.

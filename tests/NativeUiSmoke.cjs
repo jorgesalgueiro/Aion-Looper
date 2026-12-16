@@ -200,7 +200,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const presetLead=prefix+'Lead';
    const presetBass=prefix+'Bass';
    const presetDelete=prefix+'Delete';
-   const presetState=()=>evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset'),d=document.getElementById('native-input-fx-preset-delete');return {value:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,deleteDisabled:d.disabled,focused:document.activeElement===s,name:document.getElementById('native-input-fx-preset-name').value,status:document.getElementById('native-status').textContent};})()`);
+   const presetLeadRenamed=prefix+'Lead Ñ Ü';
+   const presetProjectFile=path.join(output,'native-ui-smoke-preset-'+Date.now().toString(36)+'.aionp');
+   const presetState=()=>evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset'),d=document.getElementById('native-input-fx-preset-delete'),r=document.getElementById('native-input-fx-preset-rename');return {value:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,deleteDisabled:d.disabled,renameDisabled:r.disabled,renameFocused:document.activeElement===r,focused:document.activeElement===s,name:document.getElementById('native-input-fx-preset-name').value,status:document.getElementById('native-status').textContent};})()`);
    const nativePresetState=()=>evaluate(`(async()=>{const snap=await AionNative.request({operation:'snapshot'}),full=await AionNative.request({operation:'mixer',action:'presets'});const slots=list=>(list||[]).map(fx=>({slot:fx.slot,backend:fx.backend,enabled:fx.enabled,freq:fx.parameters?.p1Freq,gain:fx.parameters?.p1Gain}));return {generation:snap.generation,presets:(snap.mixer?.presets||[]).map(p=>({id:Number(p.id),name:String(p.name)})),stored:(full.presets||[]).map(p=>({id:Number(p.id),name:String(p.name),slots:slots(p.fxSlots)})),slots:slots(snap.mixer?.inputs?.[0]?.fxSlots)};})()`);
    const waitFxUi=async(predicate,label)=>{let dom,native;for(let n=0;n<160;++n){dom=await presetState();native=await nativePresetState();if(predicate(dom,native))return {dom,native};await delay(50);}assert.fail(label+': '+JSON.stringify({dom,native}));};
    const setInputFx=async(parameters,slot=0,enabled=true)=>{
@@ -221,11 +223,15 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     const focused=await evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset');s.focus();s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===s;})()`);
     assert(focused,'preset select keeps focus while changing selection');
    };
+   const renameViaUi=async name=>{
+    await evaluate(`(()=>{const n=document.getElementById('native-input-fx-preset-name');n.focus();n.value=${JSON.stringify(name)};n.dispatchEvent(new Event('input',{bubbles:true}));const b=document.getElementById('native-input-fx-preset-rename');b.focus();b.click();})()`);
+   };
    let createdIds=[];
    try{
     for(let slot=0;slot<4;++slot)await clearInputFx(slot);
-    const controls=await evaluate(`(()=>{const e=id=>document.getElementById(id);return ['native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save'].every(id=>e(id)&&!e(id).disabled)&&!!e('native-input-fx-preset-delete');})()`);
+    const controls=await evaluate(`(()=>{const e=id=>document.getElementById(id);return ['native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save'].every(id=>e(id)&&!e(id).disabled)&&!!e('native-input-fx-preset-rename')&&!!e('native-input-fx-preset-delete');})()`);
     assert(controls,'input FX preset controls are enabled with audio');
+    assert((await presetState()).renameDisabled,'rename disabled without a selected preset');
     await setInputFx({p1Freq:1200,p1Gain:9});
     let saved=await savePresetViaUi(presetLead);
     const lead=saved.native.presets.find(p=>p.name===presetLead);
@@ -237,8 +243,50 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert(saved.dom.options.some(o=>o[0]===String(lead.id))&&saved.dom.options.some(o=>o[0]===String(bass.id))&&saved.dom.value===String(bass.id)&&!saved.dom.deleteDisabled,'second UI save selects its stable ID');
     // Focused apply back to Lead.
     await focusAndChrome(String(lead.id));
-    const appliedLead=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.focused&&!dom.deleteDisabled&&native.slots.length===1&&native.slots[0].gain===9&&native.slots[0].freq===1200,'focused Lead apply');
+    const appliedLead=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.focused&&!dom.deleteDisabled&&!dom.renameDisabled&&native.slots.length===1&&native.slots[0].gain===9&&native.slots[0].freq===1200,'focused Lead apply');
     assert.deepEqual(appliedLead.native.stored.find(p=>p.id===lead.id).slots,appliedLead.native.slots,'native preset apply matches the stored chain');
+    // Focused rename control: duplicate and malformed names are rejected
+    // atomically without changing presets, FX chain, selection or focus; a
+    // valid retry updates the UTF-8 label, clears rejection status and keeps
+    // the stable ID, delete/rename state and focus coherent.
+    const beforeRename=await nativePresetState();
+    await renameViaUi(presetBass);
+    const duplicateRejected=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.renameFocused&&!dom.renameDisabled&&!dom.deleteDisabled&&dom.name===presetBass&&dom.status.includes('already exists')&&native.presets.find(p=>p.id===lead.id)?.name===presetLead&&native.presets.find(p=>p.id===bass.id)?.name===presetBass,'duplicate rename rejected atomically');
+    assert.deepEqual(duplicateRejected.native.stored,beforeRename.stored,'duplicate rename leaves all stored presets and chains untouched');
+    assert.deepEqual(duplicateRejected.native.slots,beforeRename.slots,'duplicate rename leaves the current FX chain untouched');
+    await renameViaUi('   ');
+    await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.renameFocused&&!dom.renameDisabled&&!dom.deleteDisabled&&dom.status.includes('Enter an input FX preset name')&&native.presets.find(p=>p.id===lead.id)?.name===presetLead,'blank rename rejected without a request');
+    await renameViaUi('x'.repeat(65));
+    const invalidRejected=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.renameFocused&&!dom.renameDisabled&&!dom.deleteDisabled&&dom.name==='x'.repeat(65)&&dom.status.includes('Invalid input FX preset name')&&native.presets.find(p=>p.id===lead.id)?.name===presetLead,'overlong rename rejected by native owner');
+    assert.deepEqual(invalidRejected.native.stored,beforeRename.stored,'invalid rename leaves all stored presets and chains untouched');
+    assert.deepEqual(invalidRejected.native.slots,beforeRename.slots,'invalid rename leaves the current FX chain untouched');
+    await renameViaUi(presetLeadRenamed);
+    const renamed=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.renameFocused&&!dom.renameDisabled&&!dom.deleteDisabled&&dom.name===''&&dom.options.some(o=>o[0]===String(lead.id)&&o[1]===presetLeadRenamed)&&native.presets.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&native.stored.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&native.presets.find(p=>p.id===bass.id)?.name===presetBass&&!dom.status.includes('Invalid input FX preset name')&&!dom.status.includes('already exists'),'rename retry updates UTF-8 label and clears rejection status');
+    assert.deepEqual(renamed.native.stored.find(p=>p.id===lead.id).slots,beforeRename.stored.find(p=>p.id===lead.id).slots,'rename keeps the stored preset FX chain');
+    assert.deepEqual(renamed.native.stored.find(p=>p.id===bass.id).slots,beforeRename.stored.find(p=>p.id===bass.id).slots,'rename keeps other preset chains');
+    assert.deepEqual(renamed.native.slots,beforeRename.slots,'rename leaves the current FX chain untouched');
+    if(snapshot.audioReady){
+     const saveReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'save',path:${JSON.stringify(presetProjectFile)},overwrite:true,generation:s.generation,expiresAt:Date.now()+4000});})()`);
+     assert(saveReply.ok&&saveReply.queued,'WebView2 project save admitted: '+JSON.stringify(saveReply));
+     let savedSnap;
+     for(let n=0;n<300;++n){savedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy)break;await delay(100);}
+     assert(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy,'WebView2 project save completed: '+JSON.stringify({state:savedSnap.projectSaveState,status:savedSnap.projectSaveStatus}));
+     await renameViaUi(prefix+'Temporary open name');
+     await waitFxUi((dom,native)=>dom.options.some(o=>o[0]===String(lead.id)&&o[1]===prefix+'Temporary open name'),'temporary rename before reopen');
+     const openReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'open',path:${JSON.stringify(presetProjectFile)},replace:false,generation:s.generation});})()`);
+     assert(openReply.ok&&openReply.queued,'WebView2 project open admitted: '+JSON.stringify(openReply));
+     let openedSnap;
+     for(let n=0;n<400;++n){openedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady&&(openedSnap.mixer?.inputs?.[0]?.fxSlots||[]).length===1&&openedSnap.mixer.inputs[0].fxSlots[0]?.parameters?.p1Gain===9)break;await delay(100);}
+     assert(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady,'WebView2 project open completed: '+JSON.stringify({state:openedSnap.projectOpenState,status:openedSnap.projectOpenStatus}));
+     const reopened=await waitFxUi((dom,native)=>native.presets.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&native.stored.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&dom.options.some(o=>o[0]===String(lead.id)&&o[1]===presetLeadRenamed)&&native.presets.find(p=>p.id===bass.id)?.name===presetBass,'WebView2 save/open restores renamed preset and stable ID');
+     assert.deepEqual(reopened.native.stored.find(p=>p.id===lead.id).slots,beforeRename.stored.find(p=>p.id===lead.id).slots,'reopened preset keeps its FX chain');
+     const afterOpenName=prefix+'AfterOpen';
+     const afterOpen=await savePresetViaUi(afterOpenName);
+     const afterOpenId=afterOpen.native.presets.find(p=>p.name===afterOpenName).id;
+     assert(afterOpenId>Math.max(...reopened.native.presets.map(p=>p.id)),'reopened project continues monotonic preset IDs');
+     await focusAndChrome(String(lead.id));
+     await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.focused&&!dom.deleteDisabled&&!dom.renameDisabled&&native.slots.length===1&&native.slots[0].gain===9,'focused Lead selection restored after reopen');
+    }
     // Real native rejection: rewrite only the next applyPreset through the
     // production bridge to an unknown ID, so the native owner returns ok:false.
     await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.fxPresetReject={count:0,restore(){b.emitEvent=original;delete window.fxPresetReject;}};b.emitEvent=function(name,message){const request=message?.params?.[0];if(name==='__juce__invoke'&&request?.operation==='mixer'&&request.action==='applyPreset'&&window.fxPresetReject.count++===0){message={...message,params:[{...request,presetId:999999999}]};}return original.call(this,name,message);};})()`);
@@ -272,8 +320,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     await waitFxUi((dom,native)=>native.presets.every(p=>p.id!==deleting.id)&&dom.options.every(o=>o[0]!==String(deleting.id))&&dom.value===''&&dom.deleteDisabled&&dom.focused,'focused delete clears the preset state');
     assert.deepEqual((await nativePresetState()).slots,beforeDeleteSlots,'deletePreset leaves the current FX chain untouched');
     createdIds=[];
-    console.log('PASS: actual WebView2 focused input FX preset select, native rejection restore, same-option retry, save/delete state and focused library rebuild/removal');
+    console.log('PASS: actual WebView2 focused input FX preset select/rename, duplicate and invalid rejection retry, save/open reopen with UTF-8 stable ID, native rejection restore, same-option retry, save/delete state and focused library rebuild/removal');
    }finally{
+    try{fs.rmSync(presetProjectFile,{force:true});}catch{}
     try{
      const remaining=await nativePresetState();
      for(const preset of remaining.presets){

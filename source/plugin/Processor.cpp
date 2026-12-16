@@ -7034,7 +7034,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const double level=static_cast<double>(value);
             if(!std::isfinite(level)||level<0.0||level>2.0)return fail("Monitor level outside range");
             next.monitorLevel=static_cast<float>(level);
-        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"){
+        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="renamePreset"){
             const auto inputId=request.getProperty("inputId",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
             if(action=="savePreset"){
@@ -7061,6 +7061,25 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const auto presetIdNumber=static_cast<juce::int64>(presetIdValue);
             if(presetIdNumber<1||presetIdNumber>0xfffffffeLL)return fail("Invalid input FX preset ID");
             const auto presetId=static_cast<std::uint32_t>(presetIdNumber);
+            if(action=="renamePreset"){
+                if(!aion::findInputFxPreset(inputFxLibrary,presetId))return fail("Unknown input FX preset");
+                const auto name=request.getProperty("name",{});
+                if(!name.isString())return fail("Expected input FX preset name");
+                const auto utf8=name.toString().toStdString();
+                if(!aion::validInputFxPresetName(utf8))return fail("Invalid input FX preset name");
+                for(std::size_t i=0;i<inputFxLibrary.count;++i)
+                    if(inputFxLibrary.presets[i].id!=presetId&&inputFxLibrary.presets[i].name==utf8)
+                        return fail("Input FX preset name already exists");
+                for(std::size_t i=0;i<inputFxLibrary.count;++i){
+                    if(inputFxLibrary.presets[i].id!=presetId)continue;
+                    inputFxLibrary.presets[i].name=utf8;
+                    result->setProperty("ok",true);
+                    result->setProperty("preset",inputFxPresetValue(inputFxLibrary.presets[i]));
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    return reply;
+                }
+                return fail("Unknown input FX preset");
+            }
             if(action=="deletePreset"){
                 for(std::size_t i=0;i<inputFxLibrary.count;++i){
                     if(inputFxLibrary.presets[i].id!=presetId)continue;

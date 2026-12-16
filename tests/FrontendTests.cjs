@@ -1760,13 +1760,13 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
  for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan',
   'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
-  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-delete'])
+  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-delete'])
   assert(source.includes(`id="${id}"`),'input strip markup control '+id);
  assert(source.includes('<option value="wet">WET</option><option value="dry">DRY</option></select></label>'),
   'loop capture selector exposes WET/DRY');
  assert(source.includes("recordMeterLine.id='native-rec-meter'"),
   'record meter element has stable id');
- assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetDelete].forEach(enable)'),
+ assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDelete].forEach(enable)'),
   'input strip controls enable with accepted audio readiness');
  assert(source.includes("inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}))"),
   'loop capture selector sends loopCaptureTap through the mixer set action');
@@ -1908,27 +1908,30 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const block=source.slice(source.indexOf('\n',begin)+1,end);
    const makeNode=()=>({value:'',textContent:'',disabled:false,children:[],appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}});
    const makeControl=()=>({...makeNode(),listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const select=makeControl(),name=makeControl(),save=makeControl(),del=makeControl();
+   const select=makeControl(),name=makeControl(),save=makeControl(),renameControl=makeControl(),del=makeControl();
    const document={activeElement:null,createElement(tag){const node=makeNode();node.tag=tag;return node;}};
    const calls=[],errors=[];let refreshes=0,reply={ok:true};
    const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return reply;};
-   const context={document,inputFxPresetSelect:select,inputFxPresetName:name,inputFxPresetSave:save,inputFxPresetDelete:del,
+   const context={document,inputFxPresetSelect:select,inputFxPresetName:name,inputFxPresetSave:save,inputFxPresetRename:renameControl,inputFxPresetDelete:del,
     sendMixer,notify:message=>errors.push(message),refresh:()=>{++refreshes;}};
    vm.createContext(context);
    vm.runInContext(block+'\nthis.syncInputFxPresetOptions=syncInputFxPresetOptions;',context);
    assert(source.includes('id="native-input-fx-preset"')&&source.includes('aria-label="Input FX preset"'),'preset selector markup');
+   assert(source.includes('id="native-input-fx-preset-rename"')&&source.includes('>RENAME PRESET</button>'),'preset rename control markup');
    assert(source.includes("syncInputFxPresetOptions(snapshot.mixer?.presets,active)"),'refresh synchronizes the input FX preset library');
    context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
    assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','<b>Lead</b>'],['5','Bass']],
     'preset options use stable IDs and plain-text names');
    assert.equal(select.disabled,false);assert.equal(name.disabled,false);assert.equal(save.disabled,false);
    assert.equal(del.disabled,true,'delete disabled without selection');
+   assert.equal(renameControl.disabled,true,'rename disabled without selection');
    document.activeElement=select;
    select.value='2';await select.listeners.change[0]();
    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{fields:{presetId:2},monitorOnly:false,action:'applyPreset'},
     'preset selection applies by stable numeric ID');
    context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
    assert.equal(select.value,'2');assert.equal(del.disabled,false,'successful selection enables delete');
+   assert.equal(renameControl.disabled,false,'successful selection enables rename');
    reply={ok:false,error:'rejected'};select.value='5';await select.listeners.change[0]();
    assert.equal(calls.at(-1).fields.presetId,5);
    assert.equal(select.value,'2','focused rejected apply restores the previous displayed option immediately');
@@ -1941,6 +1944,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(select.value,'2','repeated rejected apply restores previous displayed option');
    select.value='';await select.listeners.change[0]();
    assert.equal(select.value,'');assert.equal(del.disabled,true,'focused custom selection disables delete');
+   assert.equal(renameControl.disabled,true,'focused custom selection disables rename');
    select.value='5';await select.listeners.change[0]();
    assert.equal(select.value,'','focused rejected apply from custom restores custom display');
    assert.equal(del.disabled,true,'rejected apply from custom leaves delete disabled');
@@ -1978,9 +1982,36 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.deepEqual(select.children.map(o=>o.value),['','2'],'focused library rebuild removes deleted preset option');
    assert.equal(select.value,'','focused library rebuild clears removed selection display');
    assert.equal(del.disabled,true,'focused library rebuild disables delete for removed selection');
+   assert.equal(renameControl.disabled,true,'focused library rebuild disables rename for removed selection');
+   const beforeRenameCalls=calls.length;
+   select.value='';await renameControl.listeners.click[0]();
+   assert.equal(calls.length,beforeRenameCalls,'rename without selection sends no request');
+   assert.equal(errors.at(-1),'Select an input FX preset to rename');
+   reply={ok:true};select.value='2';await select.listeners.change[0]();
+   assert.equal(renameControl.disabled,false,'successful selection enables rename');
+   name.value='   ';await renameControl.listeners.click[0]();
+   assert.equal(calls.at(-1).action,'applyPreset','whitespace-only name sends no rename');
+   assert.equal(errors.at(-1),'Enter an input FX preset name');
+   name.value='Lead Renamed Ñ';reply={ok:false,error:'Input FX preset name already exists'};await renameControl.listeners.click[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{fields:{presetId:2,name:'Lead Renamed Ñ'},monitorOnly:false,action:'renamePreset'},
+    'rename targets the selected stable ID with the typed UTF-8 name');
+   assert.equal(select.value,'2','rejected rename preserves active selection');
+   assert.equal(name.value,'Lead Renamed Ñ','rejected rename preserves typed name for correction');
+   assert.equal(renameControl.disabled,false);assert.equal(del.disabled,false,'rejected rename preserves rename/delete state');
+   document.activeElement=renameControl;
+   reply={ok:true,preset:{id:2,name:'Lead Renamed Ñ'}};await renameControl.listeners.click[0]();
+   assert.equal(select.value,'2','accepted rename preserves stable selected option');
+   assert.equal(name.value,'','successful rename clears the name field');
+   assert.equal(document.activeElement,renameControl,'rename keeps control focus');
+   assert.equal(del.disabled,false);assert.equal(renameControl.disabled,false,'successful rename keeps rename/delete state coherent');
+   context.syncInputFxPresetOptions([{id:2,name:'Lead Renamed Ñ'},{id:5,name:'Bass'}],true);
+   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','Lead Renamed Ñ'],['5','Bass']],
+    'library refresh displays renamed UTF-8 preset under the same stable ID');
+   assert.equal(select.value,'2');assert.equal(del.disabled,false);assert.equal(renameControl.disabled,false);
+   assert.equal(document.activeElement,renameControl,'focused library rebuild preserves rename control focus');
    context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'}],false);
-   assert(select.disabled&&name.disabled&&save.disabled&&del.disabled,'preset controls disable without active audio');
-   console.log('PASS: native INPUT FX preset library selector/save/delete controls share exact request shapes, stable IDs and focused ownership');
+   assert(select.disabled&&name.disabled&&save.disabled&&renameControl.disabled&&del.disabled,'preset controls disable without active audio');
+   console.log('PASS: native INPUT FX preset library selector/save/rename/delete controls share exact request shapes, stable IDs and focused ownership');
   }
   console.log('PASS: native INPUT strip controls/meters bridge request shapes, snapshot refresh, focused-slider ownership and dBFS/clip display');
   console.log('PASS: unmonitored non-muted input shows a persistent recorded-input warning and master capture indicator while master recording is active');

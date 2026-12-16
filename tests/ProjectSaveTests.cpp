@@ -2016,6 +2016,7 @@ int projectSaveProcessorTests(int block){
             {"presetId",id}}));
     };
     const auto presetLeadName=juce::String::fromUTF8("Lead \xC3\x91");
+    const auto presetLeadRenamedName=juce::String::fromUTF8("Lead rename \xC3\x9C");
     auto savedPreset=savePreset(presetLeadName);
     loadCheck(savedPreset["ok"]
         &&static_cast<juce::int64>(savedPreset.getProperty("preset",{}).getProperty("id",{}))==1,
@@ -2036,6 +2037,38 @@ int projectSaveProcessorTests(int block){
         &&static_cast<juce::int64>(savedPreset.getProperty("preset",{}).getProperty("id",{}))==3,
         "project input FX preset Guitar DI saved");
     loadCheck(deletePreset(2)["ok"],"project input FX preset ID retired");
+    const auto renamePreset=[&](juce::int64 id,const juce::String& name){
+        return send(object({{"operation","mixer"},{"action","renamePreset"},{"inputId",0},
+            {"presetId",id},{"name",name}}));
+    };
+    const auto beforeRenameSlots=juce::JSON::toString(snapshot()["mixer"]["inputs"][0]["fxSlots"],false);
+    auto renameReply=renamePreset(1,"Guitar DI");
+    loadCheck(!renameReply["ok"]&&renameReply["error"].toString().containsIgnoreCase("already exists"),
+        "project input FX rename rejects duplicate name");
+    renameReply=renamePreset(1,"   ");
+    loadCheck(!renameReply["ok"],"project input FX rename rejects textless name");
+    renameReply=renamePreset(1,juce::String::repeatedString("x",65));
+    loadCheck(!renameReply["ok"],"project input FX rename rejects overlong name");
+    renameReply=renamePreset(99,"Unknown");
+    loadCheck(!renameReply["ok"],"project input FX rename rejects unknown ID");
+    const auto rejectedRenameState=snapshot();
+    loadCheck(rejectedRenameState["mixer"]["presets"].size()==2
+        &&rejectedRenameState["mixer"]["presets"][0]["id"].toString()=="1"
+        &&rejectedRenameState["mixer"]["presets"][0]["name"].toString()==presetLeadName
+        &&rejectedRenameState["mixer"]["presets"][1]["name"].toString()=="Guitar DI"
+        &&juce::JSON::toString(rejectedRenameState["mixer"]["inputs"][0]["fxSlots"],false)==beforeRenameSlots,
+        "project input FX rejected renames leave presets and FX chain untouched");
+    renameReply=renamePreset(1,presetLeadRenamedName);
+    loadCheck(renameReply["ok"]
+        &&static_cast<juce::int64>(renameReply["preset"]["id"])==1
+        &&renameReply["preset"]["name"].toString()==presetLeadRenamedName
+        &&renameReply["mixer"]["presets"].size()==2
+        &&renameReply["mixer"]["presets"][0]["id"].toString()=="1"
+        &&renameReply["mixer"]["presets"][0]["name"].toString()==presetLeadRenamedName
+        &&renameReply["mixer"]["presets"][1]["id"].toString()=="3"
+        &&renameReply["mixer"]["presets"][1]["name"].toString()=="Guitar DI"
+        &&juce::JSON::toString(renameReply["mixer"]["inputs"][0]["fxSlots"],false)==beforeRenameSlots,
+        "project input FX rename preserves stable ID, UTF-8 name and FX chain");
     auto state=waitFor([](const juce::var& value){
         return std::abs(static_cast<double>(value["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6;
     },"equalizer commits");
@@ -2113,7 +2146,7 @@ int projectSaveProcessorTests(int block){
             auto* first=libraryXml->getChildElement(0);
             auto* second=libraryXml->getChildElement(1);
             loadCheck(first->getStringAttribute("id")=="1"
-                &&first->getStringAttribute("name")==presetLeadName
+                &&first->getStringAttribute("name")==presetLeadRenamedName
                 &&second->getStringAttribute("id")=="3"
                 &&second->getStringAttribute("name")=="Guitar DI",
                 "project archive state preserves UTF-8 preset names and retired-ID gap");
@@ -3043,8 +3076,22 @@ int projectSaveProcessorTests(int block){
             auto library=tree.getChildWithName("MixerState").getChild(1);
             loadCheck(library.hasType("InputFxLibrary")&&library.getNumChildren()==2,
                 "fixture input FX library entries");
+            loadCheck(library.getChild(0).getProperty("name").toString()==presetLeadRenamedName,
+                "fixture duplicate targets the renamed UTF-8 preset");
             library.getChild(1).setProperty("name",library.getChild(0).getProperty("name"),nullptr);
         },"duplicate input FX preset name","duplicate");
+        rejectStateVariant("blank-input-fx-preset-name.aionp",[&](juce::ValueTree& tree){
+            auto library=tree.getChildWithName("MixerState").getChild(1);
+            loadCheck(library.hasType("InputFxLibrary")&&library.getNumChildren()==2,
+                "fixture blank input FX library entries");
+            library.getChild(0).setProperty("name","   ",nullptr);
+        },"blank input FX preset name","preset name");
+        rejectStateVariant("overlong-input-fx-preset-name.aionp",[&](juce::ValueTree& tree){
+            auto library=tree.getChildWithName("MixerState").getChild(1);
+            loadCheck(library.hasType("InputFxLibrary")&&library.getNumChildren()==2,
+                "fixture overlong input FX library entries");
+            library.getChild(0).setProperty("name",juce::String::repeatedString("x",65),nullptr);
+        },"overlong input FX preset name","preset name");
         rejectStateVariant("bad-input-fx-preset-chain.aionp",[&](juce::ValueTree& tree){
             auto library=tree.getChildWithName("MixerState").getChild(1);
             loadCheck(library.hasType("InputFxLibrary")&&library.getNumChildren()==2,
@@ -3279,7 +3326,7 @@ int projectSaveProcessorTests(int block){
         loadCheck(static_cast<int>(restoredMixer.getProperty("version",{}))==3
             &&restoredPresets!=nullptr&&restoredPresets->size()==2
             &&static_cast<juce::int64>((*restoredPresets)[0].getProperty("id",{}))==1
-            &&(*restoredPresets)[0].getProperty("name",{}).toString()==presetLeadName
+            &&(*restoredPresets)[0].getProperty("name",{}).toString()==presetLeadRenamedName
             &&static_cast<juce::int64>((*restoredPresets)[1].getProperty("id",{}))==3,
             "state round-trip restores the v3 Input FX preset library");
     }
@@ -3713,7 +3760,7 @@ int projectSaveProcessorTests(int block){
             auto* restoredPresets=restoredMixer.getProperty("presets",{}).getArray();
             loadCheck(restoredPresets!=nullptr&&restoredPresets->size()==2
                 &&static_cast<juce::int64>((*restoredPresets)[0].getProperty("id",{}))==1
-                &&(*restoredPresets)[0].getProperty("name",{}).toString()==presetLeadName
+                &&(*restoredPresets)[0].getProperty("name",{}).toString()==presetLeadRenamedName
                 &&static_cast<juce::int64>((*restoredPresets)[1].getProperty("id",{}))==3
                 &&(*restoredPresets)[1].getProperty("name",{}).toString()=="Guitar DI",
                 "open restores the v3 Input FX preset library IDs and UTF-8 names");
