@@ -556,6 +556,7 @@ private:
     std::recursive_mutex midiSettingsMutex; // Non-audio configuration/state serialization only.
     aion::MidiSettings midiSettings;
     aion::MixerSettings mixerSettings; // Message-owned accepted mixer state; audio applies via queue.
+    aion::InputFxLibrary inputFxLibrary; // Message-owned FX-only preset library; never on audio callback.
     std::atomic<bool> vst3ProgramOverflow{false}; // Bounded wrapper input failed; reject its whole next callback.
     std::atomic<bool> midiInputReady{false}; // Device queries stay off processBlock.
     std::array<aion::MidiEvent,256> midiEvents{};
@@ -1368,6 +1369,7 @@ public:
         AfxRestored afx{};
         aion::MidiSettings midi{};
         aion::MixerSettings mixer{};
+        aion::InputFxLibrary inputFxLibrary{};
         RestoredFullPreset intent{};
         aion::LoopBank::EffectsBank effects{};
         aion::LoopBank::ArpBank arpRender{};

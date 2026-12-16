@@ -21,6 +21,10 @@
                 <label>BAND Hz <input id="native-input-eq-p1Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="1000" aria-label="Input EQ first band frequency"><output id="native-input-eq-p1Freq-value">1000</output></label>
                 <label>BAND dB <input id="native-input-eq-p1Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ first band gain"><output id="native-input-eq-p1Gain-value">0.0</output></label>
                 <label>HIGH CUT <input id="native-input-eq-hcFreq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="20000" aria-label="Input EQ high cut frequency"><output id="native-input-eq-hcFreq-value">20000</output></label>
+                <label>PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label>
+                <label>NAME <input id="native-input-fx-preset-name" type="text" maxlength="64" aria-label="Input FX preset name"></label>
+                <button id="native-input-fx-preset-save" type="button" class="small">SAVE PRESET</button>
+                <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
                 <label>FADER <input id="native-input-fader" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input fader"><output id="native-input-fader-value">1.00</output></label>
                 <label>PAN <input id="native-input-pan" class="mixer-slider" type="range" min="0" max="10" step="0.5" value="5" aria-label="Input pan"><output id="native-input-pan-value">5.0</output></label>
                 <button id="native-input-mute" type="button" class="small" aria-pressed="false">MUTE</button>
@@ -126,6 +130,8 @@
         const inputEqEnabled=input.querySelector('#native-input-eq-enabled');
         const inputEqControls=Object.fromEntries(['lcFreq','p1Freq','p1Gain','hcFreq'].map(name=>[name,input.querySelector('#native-input-eq-'+name)]));
         const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,input.querySelector('#native-input-eq-'+name+'-value')]));
+        const inputFxPresetSelect=input.querySelector('#native-input-fx-preset'),inputFxPresetName=input.querySelector('#native-input-fx-preset-name');
+        const inputFxPresetSave=input.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=input.querySelector('#native-input-fx-preset-delete');
         const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
         const inputSolo=input.querySelector('#native-input-solo'),monitorLevel=input.querySelector('#native-monitor-level');
         const monitorLevelValue=input.querySelector('#native-monitor-level-value'),inputMeterLine=input.querySelector('#native-input-meter');
@@ -134,7 +140,67 @@
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls)].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetDelete].forEach(enable);
+        // INPUT_FX_PRESET_UI_BEGIN
+        let inputFxPresetSelection='',inputFxPresetKey='';
+        function syncInputFxPresetOptions(presets,active){
+            const list=Array.isArray(presets)?presets:[];
+            const key=list.map(p=>`${Number(p.id)}:${String(p.name)}`).join('\n');
+            if(key!==inputFxPresetKey){
+                inputFxPresetKey=key;
+                inputFxPresetSelect.replaceChildren();
+                const custom=document.createElement('option');
+                custom.value='';custom.textContent='-- CUSTOM --';inputFxPresetSelect.appendChild(custom);
+                for(const preset of list){
+                    const option=document.createElement('option');
+                    option.value=String(preset.id);option.textContent=String(preset.name);
+                    inputFxPresetSelect.appendChild(option);
+                }
+            }
+            if(!list.some(p=>String(p.id)===inputFxPresetSelection))inputFxPresetSelection='';
+            inputFxPresetSelect.value=inputFxPresetSelection;
+            inputFxPresetSelect.disabled=!active;
+            inputFxPresetName.disabled=!active;
+            inputFxPresetSave.disabled=!active;
+            inputFxPresetDelete.disabled=!active||!inputFxPresetSelection;
+        }
+        inputFxPresetSelect.addEventListener('change',async()=>{
+            const value=inputFxPresetSelect.value;
+            if(!value){
+                inputFxPresetSelection='';
+                inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection;
+                return;
+            }
+            const previous=inputFxPresetSelection;
+            const reply=await sendMixer({presetId:Number(value)},false,'applyPreset');
+            inputFxPresetSelection=reply?.ok?value:previous;
+            inputFxPresetSelect.value=inputFxPresetSelection;
+            inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection||inputFxPresetSelect.value!==inputFxPresetSelection;
+            refresh();
+        });
+        inputFxPresetSave.addEventListener('click',async()=>{
+            const name=inputFxPresetName.value;
+            if(!name.trim()){notify('Enter an input FX preset name');return;}
+            const reply=await sendMixer({name},false,'savePreset');
+            if(reply?.ok&&reply.preset){
+                inputFxPresetSelection=String(reply.preset.id);
+                inputFxPresetName.value='';
+                if([...inputFxPresetSelect.children].some(option=>option.value===inputFxPresetSelection))
+                    inputFxPresetSelect.value=inputFxPresetSelection;
+                inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection||inputFxPresetSelect.value!==inputFxPresetSelection;
+            }
+            refresh();
+        });
+        inputFxPresetDelete.addEventListener('click',async()=>{
+            const value=inputFxPresetSelect.value;
+            if(!value){notify('Select an input FX preset to delete');return;}
+            const reply=await sendMixer({presetId:Number(value)},false,'deletePreset');
+            if(reply?.ok)inputFxPresetSelection='';
+            inputFxPresetSelect.value=inputFxPresetSelection;
+            inputFxPresetDelete.disabled=inputFxPresetSelect.disabled||!inputFxPresetSelection||inputFxPresetSelect.value!==inputFxPresetSelection;
+            refresh();
+        });
+        // INPUT_FX_PRESET_UI_END
         const saveProjectButton=document.getElementById('btnSaveProj');
         const loadProjectButton=document.getElementById('btnLoadProj');
         const projectNameInput=document.getElementById('projectName');
@@ -723,15 +789,17 @@
             await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,resolve,reject,deadline:Date.now()+4000};});
         }
         async function sendMixer(fields, monitorOnly=false, action='set') {
-            if (!snapshot) return;
+            if (!snapshot) return null;
+            let reply=null;
             try {
                 const request=monitorOnly
                     ?{operation:'mixer',action:'monitor',generation:snapshot.generation,...fields}
                     :{operation:'mixer',action,inputId:0,generation:snapshot.generation,...fields};
-                const reply=await rpc(request);
+                reply=await rpc(request);
                 if(!reply.ok)throw Error(reply.error||'Input mixer command rejected');
             } catch(e) {notify(e.message);}
             refresh();
+            return reply;
         }
         inputSource.addEventListener('change',()=>sendMixer({sourceMode:inputSource.value}));
         inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}));
@@ -740,8 +808,9 @@
         inputPan.addEventListener('input',()=>{inputPanValue.textContent=Number(inputPan.value).toFixed(1);sendMixer({pan:Number(inputPan.value)});});
         inputMute.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({mute:!strip.mute});});
         inputSolo.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({solo:!strip.solo});});
-        inputEqEnabled.addEventListener('change',()=>sendMixer({slot:0,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx'));
+        inputEqEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:0,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx');});
         Object.entries(inputEqControls).forEach(([name,control])=>control.addEventListener('input',()=>{
+            inputFxPresetSelection='';
             inputEqOutputs[name].textContent=Number(control.value).toFixed(name==='p1Gain'?1:0);
             sendMixer({slot:0,backend:'native:eq',parameters:{[name]:Number(control.value)}},false,'fx');
         }));
@@ -1055,6 +1124,7 @@
             afx.update();
             fullPreset.update();
             const active=enabled();
+            syncInputFxPresetOptions(snapshot.mixer?.presets,active);
             if(document.activeElement!==master)master.value=snapshot.masterGain;
             if(document.activeElement!==monitor)monitor.checked=snapshot.inputMonitor;
             output.querySelector('#native-master-value').textContent=snapshot.masterGain===0?'MUTED':snapshot.masterGain.toFixed(2);

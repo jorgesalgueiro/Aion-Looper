@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
+#include <string_view>
 namespace aion {
 // One-strip input mixer/router foundation. InputId 0 is the stable logical
 // input strip; device/channel indices are never identities. All processing and
@@ -21,6 +23,76 @@ struct InputFxSettings {
     bool enabled=false;
     EqValues parameters=eqDefaults();
 };
+using InputFxChain=std::array<InputFxSettings,inputFxCapacity>;
+inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
+    if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer)return false;
+    if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
+    return validEqValues(fx.parameters);
+}
+inline bool validInputFxChain(const InputFxChain& chain) noexcept {
+    for(const auto& fx:chain)if(!validInputFxSettings(fx))return false;
+    return true;
+}
+// Input FX-only preset library. Presets capture the complete four-slot FX chain
+// and never strip gain/routing/monitor fields. IDs are stable monotonic anchors
+// separate from the user-facing UTF-8 name. Library ownership is message-side;
+// the audio owner only receives the resolved InputFxChain through MixerSettings.
+inline constexpr std::size_t inputFxPresetCapacity=32;
+inline constexpr std::size_t inputFxPresetNameBytes=64;
+struct InputFxPreset {
+    std::uint32_t id=0;
+    std::string name;
+    InputFxChain chain{};
+};
+struct InputFxLibrary {
+    std::uint32_t nextPresetId=1;
+    std::array<InputFxPreset,inputFxPresetCapacity> presets{};
+    std::size_t count=0;
+};
+inline bool validInputFxPresetName(std::string_view name) noexcept {
+    if(name.empty()||name.size()>inputFxPresetNameBytes)return false;
+    bool hasText=false;
+    for(std::size_t i=0;i<name.size();){
+        const auto c=static_cast<unsigned char>(name[i]);
+        if(c<0x80){
+            if(c<0x20||c==0x7f)return false;
+            if(c!=' ')hasText=true;
+            ++i;continue;
+        }
+        std::size_t extra=0;std::uint32_t codepoint=0;
+        if(c>=0xC2&&c<=0xDF){extra=1;codepoint=c&0x1f;}
+        else if(c>=0xE0&&c<=0xEF){extra=2;codepoint=c&0x0f;}
+        else if(c>=0xF0&&c<=0xF4){extra=3;codepoint=c&0x07;}
+        else return false;
+        if(i+extra>=name.size())return false;
+        for(std::size_t j=1;j<=extra;++j){
+            const auto next=static_cast<unsigned char>(name[i+j]);
+            if((next&0xC0)!=0x80)return false;
+            codepoint=(codepoint<<6)|(next&0x3f);
+        }
+        if((extra==2&&(codepoint<0x800||(codepoint>=0xD800&&codepoint<=0xDFFF)))
+            ||(extra==3&&(codepoint<0x10000||codepoint>0x10FFFF))
+            ||(codepoint>=0x80&&codepoint<=0x9F))return false;
+        hasText=true;i+=extra+1;
+    }
+    return hasText;
+}
+inline bool validInputFxLibrary(const InputFxLibrary& library) noexcept {
+    if(library.nextPresetId<1||library.count>inputFxPresetCapacity)return false;
+    for(std::size_t i=0;i<library.count;++i){
+        const auto& preset=library.presets[i];
+        if(preset.id<1||preset.id>=library.nextPresetId
+            ||!validInputFxPresetName(preset.name)||!validInputFxChain(preset.chain))return false;
+        for(std::size_t j=0;j<i;++j)
+            if(library.presets[j].id==preset.id||library.presets[j].name==preset.name)return false;
+    }
+    return true;
+}
+inline const InputFxPreset* findInputFxPreset(const InputFxLibrary& library,std::uint32_t id) noexcept {
+    for(std::size_t i=0;i<library.count;++i)
+        if(library.presets[i].id==id)return &library.presets[i];
+    return nullptr;
+}
 struct InputStripSettings {
     std::uint32_t inputId=primaryInputId;
     InputSourceMode sourceMode=InputSourceMode::stereo;
@@ -30,10 +102,10 @@ struct InputStripSettings {
     bool mute=false;
     bool solo=false; // Monitor-only; never edits M, DRY or WET.
     LoopCaptureTap loopCaptureTap=LoopCaptureTap::wet;
-    std::array<InputFxSettings,inputFxCapacity> fx{};
+    InputFxChain fx{};
 };
 struct MixerSettings {
-    static constexpr std::uint32_t version=2;
+    static constexpr std::uint32_t version=3;
     std::uint32_t nextInputId=1; // Persisted monotonic allocation anchor.
     float monitorLevel=1.0f;     // Monitor branch only; never in M/stems/capture.
     InputStripSettings input{};
@@ -48,12 +120,7 @@ inline bool validMixerSettings(const MixerSettings& s) noexcept {
     if(!std::isfinite(s.input.fader)||s.input.fader<0.0f||s.input.fader>2.0f)return false;
     if(!std::isfinite(s.input.pan)||s.input.pan<0.0f||s.input.pan>10.0f)return false;
     if(s.input.loopCaptureTap!=LoopCaptureTap::dry&&s.input.loopCaptureTap!=LoopCaptureTap::wet)return false;
-    for(const auto& fx:s.input.fx){
-        if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer)return false;
-        if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
-        if(!validEqValues(fx.parameters))return false;
-    }
-    return true;
+    return validInputFxChain(s.input.fx);
 }
 struct InputStripView {
     std::uint32_t inputId=0;

@@ -1760,13 +1760,13 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
  for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan',
   'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
-  'native-input-capture-indicator','native-input-capture-warning'])
+  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-delete'])
   assert(source.includes(`id="${id}"`),'input strip markup control '+id);
  assert(source.includes('<option value="wet">WET</option><option value="dry">DRY</option></select></label>'),
   'loop capture selector exposes WET/DRY');
  assert(source.includes("recordMeterLine.id='native-rec-meter'"),
   'record meter element has stable id');
- assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls)].forEach(enable)'),
+ assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetDelete].forEach(enable)'),
   'input strip controls enable with accepted audio readiness');
  assert(source.includes("inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}))"),
   'loop capture selector sends loopCaptureTap through the mixer set action');
@@ -1901,6 +1901,84 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputCaptureWarning.textContent,'','muted input has no unmonitored warning while recording');
   assert.equal(inputCaptureWarning.hidden,true);
   assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.hidden===false,'capture indicator persists during master starting');
+  {
+   const begin=source.indexOf('        // INPUT_FX_PRESET_UI_BEGIN');
+   const end=source.indexOf('        // INPUT_FX_PRESET_UI_END',begin);
+   assert(begin>=0&&end>begin,'locate production input FX preset UI');
+   const block=source.slice(source.indexOf('\n',begin)+1,end);
+   const makeNode=()=>({value:'',textContent:'',disabled:false,children:[],appendChild(child){this.children.push(child);},replaceChildren(){this.children=[];}});
+   const makeControl=()=>({...makeNode(),listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
+   const select=makeControl(),name=makeControl(),save=makeControl(),del=makeControl();
+   const document={activeElement:null,createElement(tag){const node=makeNode();node.tag=tag;return node;}};
+   const calls=[],errors=[];let refreshes=0,reply={ok:true};
+   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return reply;};
+   const context={document,inputFxPresetSelect:select,inputFxPresetName:name,inputFxPresetSave:save,inputFxPresetDelete:del,
+    sendMixer,notify:message=>errors.push(message),refresh:()=>{++refreshes;}};
+   vm.createContext(context);
+   vm.runInContext(block+'\nthis.syncInputFxPresetOptions=syncInputFxPresetOptions;',context);
+   assert(source.includes('id="native-input-fx-preset"')&&source.includes('aria-label="Input FX preset"'),'preset selector markup');
+   assert(source.includes("syncInputFxPresetOptions(snapshot.mixer?.presets,active)"),'refresh synchronizes the input FX preset library');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
+   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','<b>Lead</b>'],['5','Bass']],
+    'preset options use stable IDs and plain-text names');
+   assert.equal(select.disabled,false);assert.equal(name.disabled,false);assert.equal(save.disabled,false);
+   assert.equal(del.disabled,true,'delete disabled without selection');
+   document.activeElement=select;
+   select.value='2';await select.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{fields:{presetId:2},monitorOnly:false,action:'applyPreset'},
+    'preset selection applies by stable numeric ID');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
+   assert.equal(select.value,'2');assert.equal(del.disabled,false,'successful selection enables delete');
+   reply={ok:false,error:'rejected'};select.value='5';await select.listeners.change[0]();
+   assert.equal(calls.at(-1).fields.presetId,5);
+   assert.equal(select.value,'2','focused rejected apply restores the previous displayed option immediately');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
+   assert.equal(select.value,'2','rejected apply restores the previous selection');
+   assert.equal(del.disabled,false,'rejected apply keeps delete state for previous selection');
+   reply={ok:false,error:'rejected'};select.value='5';await select.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{fields:{presetId:5},monitorOnly:false,action:'applyPreset'},
+    'rejected option can be selected again');
+   assert.equal(select.value,'2','repeated rejected apply restores previous displayed option');
+   select.value='';await select.listeners.change[0]();
+   assert.equal(select.value,'');assert.equal(del.disabled,true,'focused custom selection disables delete');
+   select.value='5';await select.listeners.change[0]();
+   assert.equal(select.value,'','focused rejected apply from custom restores custom display');
+   assert.equal(del.disabled,true,'rejected apply from custom leaves delete disabled');
+   reply={ok:true};select.value='2';await select.listeners.change[0]();
+   assert.equal(select.value,'2');assert.equal(del.disabled,false,'focused accepted apply keeps DOM and delete state consistent');
+   select.value='2';name.value='   ';await save.listeners.click[0]();
+   assert.equal(calls.at(-1).action,'applyPreset','whitespace-only name sends no save');
+   assert.equal(errors.at(-1),'Enter an input FX preset name');
+   name.value='Guitar DI';reply={ok:true,preset:{id:9,name:'Guitar DI'}};await save.listeners.click[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{fields:{name:'Guitar DI'},monitorOnly:false,action:'savePreset'},
+    'save captures the FX-only preset by name');
+   assert.equal(name.value,'','successful save clears the name field');
+   assert.equal(del.disabled,true,'focused save keeps delete disabled until the saved option is displayed');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'},{id:9,name:'Guitar DI'}],true);
+   assert.equal(select.value,'9','saved preset is selected after the library updates');
+   assert.equal(del.disabled,false,'focused library refresh enables delete for the saved selection');
+   select.value='9';reply={ok:true};await del.listeners.click[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{fields:{presetId:9},monitorOnly:false,action:'deletePreset'},
+    'delete targets the selected stable ID');
+   assert.equal(select.value,'','focused delete clears the displayed selection immediately');
+   assert.equal(del.disabled,true,'focused delete disables delete immediately');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
+   assert.deepEqual(select.children.map(o=>o.value),['','2','5'],'deleted preset is removed');
+   assert.equal(select.value,'');assert.equal(del.disabled,true,'deleted selection returns to custom');
+   reply={ok:true};select.value='5';await select.listeners.change[0]();
+   assert.equal(select.value,'5');assert.equal(del.disabled,false);
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass 2'}],true);
+   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','<b>Lead</b>'],['5','Bass 2']],
+    'focused library rebuild refreshes options');
+   assert.equal(select.value,'5','focused library rename rebuild preserves the selected display');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'}],true);
+   assert.deepEqual(select.children.map(o=>o.value),['','2'],'focused library rebuild removes deleted preset option');
+   assert.equal(select.value,'','focused library rebuild clears removed selection display');
+   assert.equal(del.disabled,true,'focused library rebuild disables delete for removed selection');
+   context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'}],false);
+   assert(select.disabled&&name.disabled&&save.disabled&&del.disabled,'preset controls disable without active audio');
+   console.log('PASS: native INPUT FX preset library selector/save/delete controls share exact request shapes, stable IDs and focused ownership');
+  }
   console.log('PASS: native INPUT strip controls/meters bridge request shapes, snapshot refresh, focused-slider ownership and dBFS/clip display');
   console.log('PASS: unmonitored non-muted input shows a persistent recorded-input warning and master capture indicator while master recording is active');
  })().catch(error=>{console.error(error);process.exitCode=1;});

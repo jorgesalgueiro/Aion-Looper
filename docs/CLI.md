@@ -775,8 +775,39 @@ fader/pan/mute. Wet loop capture, wet stems and the performed mix consume this
 same stream once, while dry stems/capture preserve the source. Monitoring does
 not gate input capture. No latency compensation is added.
 
-Mixer state version 2 stores slot/backend/enabled/parameter values. Existing
-version-1 empty chains and projects without MixerState still load as bypass.
-Unknown or malformed effect state is refused without replacing the session.
-The schema can gain backend IDs later; the current backend list is a supported
-implementation boundary, not a permanent effect-file catalog.
+Mixer state version 3 stores slot/backend/enabled/parameter values plus the
+FX-only preset library. Existing version-1 empty chains, version-2 FX chains and
+projects without MixerState still load (with an empty preset library).
+Unknown or malformed effect or preset state is refused without replacing the
+session. The schema can gain backend IDs later; the current backend list is a
+supported implementation boundary, not a permanent effect-file catalog.
+
+### Input FX preset library (FX-only)
+
+The InputId 0 FX chain can be saved in a bounded session library of named
+presets. A preset captures only the four FX slots (backend, enabled, parameters);
+it never stores or changes source, trim, fader, pan, mute, solo, loop capture tap
+or monitor level. Preset IDs are stable, monotonically increasing, and never
+reused after deletion; user-facing names are separate labels of 1..64 valid
+UTF-8 bytes with no control characters and unique within the library.
+
+Use the current `generation` for mutating requests (replace `123` below):
+
+```sh
+python tools/aion.py request '{"operation":"mixer","action":"savePreset","inputId":0,"name":"Guitar DI","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"presets"}'
+python tools/aion.py request '{"operation":"mixer","action":"applyPreset","inputId":0,"presetId":1,"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"deletePreset","inputId":0,"presetId":1,"generation":123}'
+```
+
+`savePreset` captures the current accepted FX chain and returns `preset` with the
+assigned `id`. `applyPreset` replaces the complete FX chain through the existing
+mixer queue while preserving all strip/monitor fields. `deletePreset` removes
+only the library entry and never edits the current chain. `presets` is read-only
+and returns full `{id,name,fxSlots}` entries; snapshots expose only metadata
+`mixer.presets: [{id,name}]` so polling stays bounded. The native INPUT strip
+exposes the same selector, name field, SAVE PRESET and DELETE PRESET controls.
+Library state lives on the message owner; the audio callback receives only the
+resolved chain and adds no allocations or locks. This slice does not implement
+factory catalog import/export, whole-mixer scenes, hosting or a native CLI pair;
+physical device/listening checks remain separate.

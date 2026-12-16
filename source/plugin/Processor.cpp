@@ -795,65 +795,27 @@ juce::String mixerExact(float value){
         std::chars_format::general,std::numeric_limits<double>::max_digits10);
     return juce::String::fromUTF8(buffer,static_cast<int>(result.ptr-buffer));
 }
-const char* mixerSourceModeName(aion::InputSourceMode mode) noexcept {
-    switch(mode){
-    case aion::InputSourceMode::monoLeft:return "mono-left";
-    case aion::InputSourceMode::monoRight:return "mono-right";
-    case aion::InputSourceMode::stereo:return "stereo";
+juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
+    juce::ValueTree fxSlots("FxSlots");
+    for(std::size_t slot=0;slot<aion::inputFxCapacity;++slot){
+        const auto& effect=chain[slot];
+        if(effect.backend==aion::InputFxBackend::empty)continue;
+        juce::ValueTree fx("FxSlot"),values("Parameters");
+        fx.setProperty("slot",juce::String(static_cast<int>(slot)),nullptr);
+        fx.setProperty("backend","native:eq",nullptr);
+        fx.setProperty("enabled",effect.enabled?"1":"0",nullptr);
+        for(std::size_t n=0;n<aion::eqParameters.size();++n)
+            values.setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),mixerExact(effect.parameters[n]),nullptr);
+        fx.appendChild(values,nullptr);fxSlots.appendChild(fx,nullptr);
     }
-    return "stereo";
+    return fxSlots;
 }
-const char* mixerLoopCaptureTapName(aion::LoopCaptureTap tap) noexcept {
-    return tap==aion::LoopCaptureTap::dry?"dry":"wet";
-}
-// Versioned MixerState v1: one persisted InputId 0 strip with an explicit empty
-// FX slot container. Legacy host/project states without this section load the
-// exact existing single-input defaults. Validation stages everything before any
-// live parameter/MIDI/mixer mutation.
-bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& next,juce::String& reason){
-    next={};
-    unsigned count=0;
-    for(const auto& child:state)if(child.hasType("MixerState"))++count;
-    if(count==0)return true;
-    if(count>1){reason="Project mixer state appears more than once";return false;}
-    const auto stored=state.getChildWithName("MixerState");
-    const auto mixerVersion=stored.getProperty("version").toString();
-    if(mixerVersion!="1"&&mixerVersion!="2"){
-        reason="Project mixer state uses an unsupported version";return false;
-    }
-    if(stored.getNumProperties()!=3||!stored.hasProperty("version")
-        ||!stored.hasProperty("nextInputId")||!stored.hasProperty("monitorLevel")){
-        reason="Project mixer state has unsupported properties";return false;
-    }
-    std::uint64_t nextInputId=0;
-    double monitorLevel=0;
-    if(!mixerUnsigned(stored.getProperty("nextInputId"),0xffffffffull,nextInputId)||nextInputId<1){
-        reason="Project mixer state has an invalid next input ID";return false;
-    }
-    if(!mixerNumber(stored.getProperty("monitorLevel"),monitorLevel)){
-        reason="Project mixer state has an invalid monitor level";return false;
-    }
-    if(stored.getNumChildren()!=1){
-        reason="Project mixer state requires one input strip";return false;
-    }
-    const auto strip=stored.getChild(0);
-    if(!strip.hasType("InputStrip")||strip.getNumProperties()!=8
-        ||!strip.hasProperty("inputId")||!strip.hasProperty("sourceMode")
-        ||!strip.hasProperty("trim")||!strip.hasProperty("fader")
-        ||!strip.hasProperty("pan")||!strip.hasProperty("mute")
-        ||!strip.hasProperty("solo")||!strip.hasProperty("loopCaptureTap")){
-        reason="Project mixer input strip has unsupported properties";return false;
-    }
-    if(strip.getNumChildren()!=1){
-        reason="Project mixer input strip requires one FX slot container";return false;
-    }
-    const auto fxSlots=strip.getChild(0);
+bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& chain,juce::String& reason){
+    chain={};
     if(!fxSlots.hasType("FxSlots")||fxSlots.getNumProperties()!=0
-        ||fxSlots.getNumChildren()>static_cast<int>(aion::inputFxCapacity)
-        ||(mixerVersion=="1"&&fxSlots.getNumChildren()!=0)){
+        ||fxSlots.getNumChildren()>static_cast<int>(aion::inputFxCapacity)){
         reason="Project mixer FX slot container is invalid";return false;
     }
-    std::array<aion::InputFxSettings,aion::inputFxCapacity> restoredFx{};
     std::array<bool,aion::inputFxCapacity> seenFx{};
     for(int child=0;child<fxSlots.getNumChildren();++child){
         const auto fx=fxSlots.getChild(child);std::uint64_t slot=0;bool enabled=false;
@@ -869,7 +831,7 @@ bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& n
             ||values.getNumProperties()!=static_cast<int>(aion::eqParameters.size())){
             reason="Project input EQ parameters are invalid";return false;
         }
-        auto& nextFx=restoredFx[slot];seenFx[slot]=true;
+        auto& nextFx=chain[slot];seenFx[slot]=true;
         nextFx.backend=aion::InputFxBackend::equalizer;nextFx.enabled=enabled;
         for(std::size_t n=0;n<aion::eqParameters.size();++n){
             const auto& spec=aion::eqParameters[n];double number=0;
@@ -881,6 +843,150 @@ bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& n
             nextFx.parameters[n]=static_cast<float>(number);
         }
     }
+    if(!aion::validInputFxChain(chain)){reason="Project mixer FX slot container is invalid";return false;}
+    return true;
+}
+juce::ValueTree makeInputFxLibraryTree(const aion::InputFxLibrary& library){
+    juce::ValueTree tree("InputFxLibrary");
+    tree.setProperty("version","1",nullptr);
+    tree.setProperty("nextPresetId",juce::String(static_cast<juce::int64>(library.nextPresetId)),nullptr);
+    for(std::size_t i=0;i<library.count;++i){
+        const auto& preset=library.presets[i];
+        juce::ValueTree node("Preset");
+        node.setProperty("id",juce::String(static_cast<juce::int64>(preset.id)),nullptr);
+        node.setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())),nullptr);
+        node.appendChild(makeInputFxSlotsTree(preset.chain),nullptr);
+        tree.appendChild(node,nullptr);
+    }
+    return tree;
+}
+bool parseInputFxLibraryTree(const juce::ValueTree& stored,aion::InputFxLibrary& library,juce::String& reason){
+    library={};
+    if(!stored.hasType("InputFxLibrary")||stored.getNumProperties()!=2
+        ||!stored.hasProperty("version")||!stored.hasProperty("nextPresetId")
+        ||stored.getProperty("version").toString()!="1"){
+        reason="Project input FX preset library is invalid";return false;
+    }
+    std::uint64_t nextPresetId=0;
+    if(!mixerUnsigned(stored.getProperty("nextPresetId"),0xffffffffull,nextPresetId)||nextPresetId<1){
+        reason="Project input FX preset library has an invalid ID anchor";return false;
+    }
+    if(stored.getNumChildren()>static_cast<int>(aion::inputFxPresetCapacity)){
+        reason="Project input FX preset library exceeds its capacity";return false;
+    }
+    library.nextPresetId=static_cast<std::uint32_t>(nextPresetId);
+    for(int child=0;child<stored.getNumChildren();++child){
+        const auto node=stored.getChild(child);
+        if(!node.hasType("Preset")||node.getNumProperties()!=2||!node.hasProperty("id")
+            ||!node.hasProperty("name")||node.getNumChildren()!=1
+            ||!node.getChild(0).hasType("FxSlots")){
+            reason="Project input FX preset entry is invalid";return false;
+        }
+        std::uint64_t id=0;
+        if(!mixerUnsigned(node.getProperty("id"),0xfffffffeull,id)||id<1||id>=nextPresetId){
+            reason="Project input FX preset ID is invalid";return false;
+        }
+        const auto nameValue=node.getProperty("name");
+        if(!nameValue.isString()){
+            reason="Project input FX preset name is invalid";return false;
+        }
+        const auto utf8=nameValue.toString().toStdString();
+        if(!aion::validInputFxPresetName(utf8)){
+            reason="Project input FX preset name is invalid";return false;
+        }
+        auto& preset=library.presets[library.count];
+        preset.id=static_cast<std::uint32_t>(id);
+        preset.name=utf8;
+        if(!parseInputFxSlotsTree(node.getChild(0),preset.chain,reason))return false;
+        ++library.count;
+    }
+    if(!aion::validInputFxLibrary(library)){
+        reason="Project input FX preset library contains duplicate or invalid entries";return false;
+    }
+    return true;
+}
+juce::Array<juce::var> inputFxSlotsValue(const aion::InputFxChain& chain){
+    juce::Array<juce::var> effects;
+    for(std::size_t slot=0;slot<aion::inputFxCapacity;++slot){
+        const auto& effect=chain[slot];if(effect.backend==aion::InputFxBackend::empty)continue;
+        auto* fx=new juce::DynamicObject();auto* values=new juce::DynamicObject();
+        fx->setProperty("slot",static_cast<int>(slot));fx->setProperty("backend","native:eq");
+        fx->setProperty("enabled",effect.enabled);
+        for(std::size_t n=0;n<aion::eqParameters.size();++n)
+            values->setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),static_cast<double>(effect.parameters[n]));
+        fx->setProperty("parameters",juce::var(values));effects.add(juce::var(fx));
+    }
+    return effects;
+}
+juce::var inputFxPresetValue(const aion::InputFxPreset& preset){
+    auto* object=new juce::DynamicObject();
+    object->setProperty("id",static_cast<juce::int64>(preset.id));
+    object->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
+    object->setProperty("fxSlots",inputFxSlotsValue(preset.chain));
+    return juce::var(object);
+}
+const char* mixerSourceModeName(aion::InputSourceMode mode) noexcept {
+    switch(mode){
+    case aion::InputSourceMode::monoLeft:return "mono-left";
+    case aion::InputSourceMode::monoRight:return "mono-right";
+    case aion::InputSourceMode::stereo:return "stereo";
+    }
+    return "stereo";
+}
+const char* mixerLoopCaptureTapName(aion::LoopCaptureTap tap) noexcept {
+    return tap==aion::LoopCaptureTap::dry?"dry":"wet";
+}
+// Versioned MixerState: v1 (empty FX container), v2 (native:eq FX chain) and v3
+// (adds the FX-only preset library). Legacy host/project states without this
+// section load the exact existing single-input defaults. Validation stages
+// everything before any live parameter/MIDI/mixer mutation.
+bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& next,
+                             aion::InputFxLibrary& library,juce::String& reason){
+    next={};library={};
+    unsigned count=0;
+    for(const auto& child:state)if(child.hasType("MixerState"))++count;
+    if(count==0)return true;
+    if(count>1){reason="Project mixer state appears more than once";return false;}
+    const auto stored=state.getChildWithName("MixerState");
+    const auto mixerVersion=stored.getProperty("version").toString();
+    if(mixerVersion!="1"&&mixerVersion!="2"&&mixerVersion!="3"){
+        reason="Project mixer state uses an unsupported version";return false;
+    }
+    if(stored.getNumProperties()!=3||!stored.hasProperty("version")
+        ||!stored.hasProperty("nextInputId")||!stored.hasProperty("monitorLevel")){
+        reason="Project mixer state has unsupported properties";return false;
+    }
+    std::uint64_t nextInputId=0;
+    double monitorLevel=0;
+    if(!mixerUnsigned(stored.getProperty("nextInputId"),0xffffffffull,nextInputId)||nextInputId<1){
+        reason="Project mixer state has an invalid next input ID";return false;
+    }
+    if(!mixerNumber(stored.getProperty("monitorLevel"),monitorLevel)){
+        reason="Project mixer state has an invalid monitor level";return false;
+    }
+    const int expectedChildren=mixerVersion=="3"?2:1;
+    if(stored.getNumChildren()!=expectedChildren
+        ||(mixerVersion=="3"&&!stored.getChild(1).hasType("InputFxLibrary"))){
+        reason=mixerVersion=="3"?"Project mixer state requires one input strip and one FX preset library"
+            :"Project mixer state requires one input strip";return false;
+    }
+    const auto strip=stored.getChild(0);
+    if(!strip.hasType("InputStrip")||strip.getNumProperties()!=8
+        ||!strip.hasProperty("inputId")||!strip.hasProperty("sourceMode")
+        ||!strip.hasProperty("trim")||!strip.hasProperty("fader")
+        ||!strip.hasProperty("pan")||!strip.hasProperty("mute")
+        ||!strip.hasProperty("solo")||!strip.hasProperty("loopCaptureTap")){
+        reason="Project mixer input strip has unsupported properties";return false;
+    }
+    if(strip.getNumChildren()!=1){
+        reason="Project mixer input strip requires one FX slot container";return false;
+    }
+    aion::InputFxChain restoredFx{};
+    if(!parseInputFxSlotsTree(strip.getChild(0),restoredFx,reason))return false;
+    if(mixerVersion=="1"&&strip.getChild(0).getNumChildren()!=0){
+        reason="Project mixer FX slot container is invalid";return false;
+    }
+    if(mixerVersion=="3"&&!parseInputFxLibraryTree(stored.getChild(1),library,reason))return false;
     std::uint64_t inputId=0;
     if(!mixerUnsigned(strip.getProperty("inputId"),0xffffffffull,inputId)||inputId!=0){
         reason="Project mixer input ID is unsupported";return false;
@@ -921,7 +1027,7 @@ bool parseMixerSettingsState(const juce::ValueTree& state,aion::MixerSettings& n
     }
     return true;
 }
-juce::ValueTree makeMixerStateTree(const aion::MixerSettings& settings){
+juce::ValueTree makeMixerStateTree(const aion::MixerSettings& settings,const aion::InputFxLibrary& library){
     juce::ValueTree mixer("MixerState");
     mixer.setProperty("version",juce::String(aion::MixerSettings::version),nullptr);
     mixer.setProperty("nextInputId",juce::String(static_cast<juce::int64>(settings.nextInputId)),nullptr);
@@ -936,28 +1042,26 @@ juce::ValueTree makeMixerStateTree(const aion::MixerSettings& settings){
     strip.setProperty("mute",s.mute?"1":"0",nullptr);
     strip.setProperty("solo",s.solo?"1":"0",nullptr);
     strip.setProperty("loopCaptureTap",mixerLoopCaptureTapName(s.loopCaptureTap),nullptr);
-    juce::ValueTree fxSlots("FxSlots");
-    for(std::size_t slot=0;slot<aion::inputFxCapacity;++slot){
-        const auto& effect=s.fx[slot];
-        if(effect.backend==aion::InputFxBackend::empty)continue;
-        juce::ValueTree fx("FxSlot"),values("Parameters");
-        fx.setProperty("slot",juce::String(static_cast<int>(slot)),nullptr);
-        fx.setProperty("backend","native:eq",nullptr);
-        fx.setProperty("enabled",effect.enabled?"1":"0",nullptr);
-        for(std::size_t n=0;n<aion::eqParameters.size();++n)
-            values.setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),mixerExact(effect.parameters[n]),nullptr);
-        fx.appendChild(values,nullptr);fxSlots.appendChild(fx,nullptr);
-    }
-    strip.appendChild(fxSlots,nullptr);
+    strip.appendChild(makeInputFxSlotsTree(s.fx),nullptr);
     mixer.appendChild(strip,nullptr);
+    mixer.appendChild(makeInputFxLibraryTree(library),nullptr);
     return mixer;
 }
-juce::var mixerStateValue(const aion::MixerSettings& settings,bool available){
+juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputFxLibrary& library,bool available){
     auto* root=new juce::DynamicObject();
     juce::var value(root);
     root->setProperty("version",static_cast<int>(aion::MixerSettings::version));
     root->setProperty("nextInputId",static_cast<int>(settings.nextInputId));
     root->setProperty("monitorLevel",static_cast<double>(settings.monitorLevel));
+    juce::Array<juce::var> presets;
+    for(std::size_t i=0;i<library.count;++i){
+        const auto& preset=library.presets[i];
+        auto* entry=new juce::DynamicObject();
+        entry->setProperty("id",static_cast<juce::int64>(preset.id));
+        entry->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
+        presets.add(juce::var(entry));
+    }
+    root->setProperty("presets",presets);
     juce::Array<juce::var> inputs;
     auto* strip=new juce::DynamicObject();
     const auto& s=settings.input;
@@ -970,17 +1074,7 @@ juce::var mixerStateValue(const aion::MixerSettings& settings,bool available){
     strip->setProperty("solo",s.solo);
     strip->setProperty("loopCaptureTap",mixerLoopCaptureTapName(s.loopCaptureTap));
     strip->setProperty("fxSlot",s.fx[0].backend==aion::InputFxBackend::empty?"empty":"native:eq");
-    juce::Array<juce::var> effects;
-    for(std::size_t slot=0;slot<aion::inputFxCapacity;++slot){
-        const auto& effect=s.fx[slot];if(effect.backend==aion::InputFxBackend::empty)continue;
-        auto* fx=new juce::DynamicObject();auto* values=new juce::DynamicObject();
-        fx->setProperty("slot",static_cast<int>(slot));fx->setProperty("backend","native:eq");
-        fx->setProperty("enabled",effect.enabled);
-        for(std::size_t n=0;n<aion::eqParameters.size();++n)
-            values->setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),static_cast<double>(effect.parameters[n]));
-        fx->setProperty("parameters",juce::var(values));effects.add(juce::var(fx));
-    }
-    strip->setProperty("fxSlots",effects);
+    strip->setProperty("fxSlots",inputFxSlotsValue(s.fx));
     strip->setProperty("available",available);
     inputs.add(juce::var(strip));
     root->setProperty("inputs",inputs);
@@ -4017,7 +4111,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
     aion::MidiSettings midi;
     if(!parseMidiSettingsState(state,midi,true,reason))return false;
     aion::MixerSettings mixer;
-    if(!parseMixerSettingsState(state,mixer,reason))return false;
+    aion::InputFxLibrary inputFxLibrary;
+    if(!parseMixerSettingsState(state,mixer,inputFxLibrary,reason))return false;
     // APVTS parameter values are real required state, not an XML tag check: every
     // PARAM node must name one existing parameter exactly once and carry a
     // finite denormalized value inside that parameter's immutable range. Check
@@ -4111,6 +4206,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->afx=restoredAfx;
         staged->midi=midi;
         staged->mixer=mixer;
+        staged->inputFxLibrary=inputFxLibrary;
         staged->intent=restoredIntent;
         // Compile the Arp originals into the exact render bank the prepared
         // storage owner will build. This is detached arithmetic only.
@@ -4877,6 +4973,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
             }
         }
         mixerSettings=staged.mixer;
+        inputFxLibrary=staged.inputFxLibrary;
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
         chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
@@ -6006,7 +6103,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);
     saveFullPresetIntent(state); // Still-valid accepted intent only; never adoption.
     state.removeChild(state.getChildWithName("MixerState"),nullptr);
-    state.appendChild(makeMixerStateTree(mixerSettings),nullptr);
+    state.appendChild(makeMixerStateTree(mixerSettings,inputFxLibrary),nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, data);
 }
 void AionProcessor::setStateInformation(const void* data, int size) {
@@ -6030,8 +6127,9 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         // MIDI settings, while project inspect requires the complete v1 block.
         if(!parseMidiSettingsState(state,next,false,midiReason))return;
         aion::MixerSettings restoredMixer;
+        aion::InputFxLibrary restoredLibrary;
         juce::String mixerReason;
-        if(!parseMixerSettingsState(state,restoredMixer,mixerReason))return;
+        if(!parseMixerSettingsState(state,restoredMixer,restoredLibrary,mixerReason))return;
         {
             std::lock_guard guard(midiSettingsMutex);
             // Reject before any live mutation when either bounded queue is full
@@ -6048,6 +6146,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             }
             tapTempo.reset(); // A host state load replaces the tempo authority too.
             mixerSettings=restoredMixer;
+            inputFxLibrary=restoredLibrary;
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -6131,6 +6230,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
         ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
     if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
     if(operation=="signalChain")return action=="get"||action=="presets";
+    if(operation=="mixer")return action=="presets";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
 }
@@ -6277,8 +6377,9 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("inputPeak", latest.inputPeak); result->setProperty("outputPeak", latest.outputPeak);result->setProperty("masterPeak",latest.masterPeak);result->setProperty("preClampPeak",latest.preClampPeak);
         {
             aion::MixerSettings mixerCopy;
-            {std::lock_guard guard(midiSettingsMutex);mixerCopy=mixerSettings;}
-            result->setProperty("mixer",mixerStateValue(mixerCopy,inputAvailable(*this)));
+            aion::InputFxLibrary libraryCopy;
+            {std::lock_guard guard(midiSettingsMutex);mixerCopy=mixerSettings;libraryCopy=inputFxLibrary;}
+            result->setProperty("mixer",mixerStateValue(mixerCopy,libraryCopy,inputAvailable(*this)));
             result->setProperty("inputMeter",meterReadingValue(latest.inputMeter));
             result->setProperty("recordMeter",meterReadingValue(latest.recordMeter));
         }
@@ -6811,11 +6912,20 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         parameter->beginChangeGesture();parameter->setValueNotifyingHost(next?1.0f:0.0f);parameter->endChangeGesture();
         result->setProperty("ok",true);result->setProperty("enabled",next);
     } else if (operation == "mixer") {
+        const auto action=request.getProperty("action","").toString();
+        if(action=="presets"){
+            std::lock_guard guard(midiSettingsMutex);
+            juce::Array<juce::var> presets;
+            for(std::size_t i=0;i<inputFxLibrary.count;++i)
+                presets.add(inputFxPresetValue(inputFxLibrary.presets[i]));
+            result->setProperty("ok",true);
+            result->setProperty("presets",presets);
+            return reply;
+        }
         const auto generation=request.getProperty("generation",{});
         if(!generation.isInt()||static_cast<int>(generation)<=0
             ||static_cast<int>(generation)!=static_cast<int>(engine.generation()))
             return fail("Audio generation changed");
-        const auto action=request.getProperty("action","").toString();
         std::lock_guard guard(midiSettingsMutex);
         auto next=mixerSettings;
         if(action=="set"){
@@ -6924,11 +7034,55 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const double level=static_cast<double>(value);
             if(!std::isfinite(level)||level<0.0||level>2.0)return fail("Monitor level outside range");
             next.monitorLevel=static_cast<float>(level);
+        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"){
+            const auto inputId=request.getProperty("inputId",{});
+            if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
+            if(action=="savePreset"){
+                const auto name=request.getProperty("name",{});
+                if(!name.isString())return fail("Expected input FX preset name");
+                const auto utf8=name.toString().toStdString();
+                if(!aion::validInputFxPresetName(utf8))return fail("Invalid input FX preset name");
+                if(inputFxLibrary.count>=aion::inputFxPresetCapacity)return fail("Input FX preset library is full");
+                if(inputFxLibrary.nextPresetId>=0xffffffffu)return fail("Input FX preset IDs are exhausted");
+                for(std::size_t i=0;i<inputFxLibrary.count;++i)
+                    if(inputFxLibrary.presets[i].name==utf8)return fail("Input FX preset name already exists");
+                auto& preset=inputFxLibrary.presets[inputFxLibrary.count];
+                preset.id=inputFxLibrary.nextPresetId++;
+                preset.name=utf8;
+                preset.chain=mixerSettings.input.fx;
+                ++inputFxLibrary.count;
+                result->setProperty("ok",true);
+                result->setProperty("preset",inputFxPresetValue(preset));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                return reply;
+            }
+            const auto presetIdValue=request.getProperty("presetId",{});
+            if(!(presetIdValue.isInt()||presetIdValue.isInt64()))return fail("Expected input FX preset ID");
+            const auto presetIdNumber=static_cast<juce::int64>(presetIdValue);
+            if(presetIdNumber<1||presetIdNumber>0xfffffffeLL)return fail("Invalid input FX preset ID");
+            const auto presetId=static_cast<std::uint32_t>(presetIdNumber);
+            if(action=="deletePreset"){
+                for(std::size_t i=0;i<inputFxLibrary.count;++i){
+                    if(inputFxLibrary.presets[i].id!=presetId)continue;
+                    for(std::size_t j=i+1;j<inputFxLibrary.count;++j)
+                        inputFxLibrary.presets[j-1]=inputFxLibrary.presets[j];
+                    inputFxLibrary.presets[inputFxLibrary.count-1]=aion::InputFxPreset{};
+                    --inputFxLibrary.count;
+                    result->setProperty("ok",true);
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    return reply;
+                }
+                return fail("Unknown input FX preset");
+            }
+            const auto* preset=aion::findInputFxPreset(inputFxLibrary,presetId);
+            if(!preset)return fail("Unknown input FX preset");
+            next.input.fx=preset->chain;
+            if(!aion::validMixerSettings(next))return fail("Invalid input FX settings");
         }else return fail("Unknown mixer action");
         if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
         mixerSettings=next;
         result->setProperty("ok",true);
-        result->setProperty("mixer",mixerStateValue(mixerSettings,inputAvailable(*this)));
+        result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
     } else if (operation == "setParameter") {
         const auto id = request.getProperty("id", {}).toString();
         const bool boolean=id=="inputMonitor"||id=="autoPlayAfterRecord"||id=="countInVisual"||id=="countInAudio"||id=="metronomeEnabled";

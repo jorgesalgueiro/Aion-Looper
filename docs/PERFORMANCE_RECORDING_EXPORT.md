@@ -218,3 +218,33 @@ This is a candidate pending deterministic validation and independent audio/state
 concurrency audit. It does not implement hosting, global input-chain presets,
 mastering, tracker replay, drones/samplers or a native executable CLI. Listening
 and physical-device checks are not established by software regressions.
+
+## Input FX-only preset library — candidate 15 December 2026
+
+- Added a bounded, message-owned library of named InputId 0 FX-only presets to
+  the existing native:eq slot/backend architecture. A preset captures only the
+  complete four-slot FX chain (backend/enabled/parameters); trim, source, fader,
+  pan, mute, solo, loop capture tap and monitor level are neither stored nor
+  changed by preset apply. Preset IDs are stable monotonic anchors (never reused)
+  separate from unique UTF-8 names (1..64 bytes, no control characters).
+- Shared protocol: `mixer` actions `savePreset`, `deletePreset`, `applyPreset`
+  (generation/InputId-fenced) and read-only `presets`; snapshots expose metadata
+  only via `mixer.presets` while `presets` returns full `{id,name,fxSlots}`
+  entries. Apply replaces the whole chain through the existing mixer queue and
+  preserves strip/monitor fields; delete leaves the current chain untouched.
+  The native INPUT strip has matching PRESET selector, NAME field, SAVE PRESET
+  and DELETE PRESET controls; save/apply/delete are generation-fenced and
+  refresh the metadata list.
+- Mixer state v3 adds a strict `InputFxLibrary` child (version, monotonic ID
+  anchor, bounded entries with full FX slot validation). v1/v2 states and legacy
+  states without MixerState still load with an empty library; malformed,
+  duplicate, future-version or unknown library/FX state rejects the whole restore
+  atomically without changing the accepted session. Library ownership and string
+  storage stay on the message owner; the audio callback still receives only the
+  fixed-size resolved chain with zero allocation/locks.
+- Focused core/processor/frontend tests and docs cover versioned state loading,
+  malformed rejection, FX-only capture/apply, stable IDs, capacity and GUI
+  request shapes. This candidate awaits deterministic Windows/Linux validation
+  and independent audit; no hosting, factory catalog/import-export, whole-mixer
+  scenes, physical device/listening, wrapper or native executable CLI claim is
+  made here.

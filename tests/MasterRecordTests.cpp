@@ -291,6 +291,35 @@ int inputFxCoreTests(int block){
     mixer.begin();for(int n=0;n<block;++n)(void)mixer.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==before,"input FX callback zero allocation/free");
 #endif
+    masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
+        &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
+        "input FX preset name accepts bounded text and UTF-8");
+    masterCheck(!validInputFxPresetName("")&&!validInputFxPresetName("   ")
+        &&!validInputFxPresetName(std::string(inputFxPresetNameBytes+1,'x'))
+        &&!validInputFxPresetName("bad\nname")&&!validInputFxPresetName(std::string("\xC3\x28",2))
+        &&!validInputFxPresetName(std::string("\xC2\x80",2))
+        &&!validInputFxPresetName(std::string("\xC2\x9F",2)),
+        "input FX preset name rejects empty/overlong/control/invalid UTF-8");
+    InputFxLibrary library;
+    masterCheck(validInputFxLibrary(library)&&findInputFxPreset(library,1)==nullptr,
+        "empty input FX preset library is valid");
+    auto& chainFx=library.presets[0];chainFx.id=1;chainFx.name="Lead";
+    chainFx.chain[0].backend=InputFxBackend::equalizer;chainFx.chain[0].enabled=true;
+    chainFx.chain[0].parameters[4]=9;library.count=1;library.nextPresetId=2;
+    masterCheck(validInputFxLibrary(library)&&findInputFxPreset(library,1)==&library.presets[0]
+        &&findInputFxPreset(library,2)==nullptr,"input FX preset library validates stable IDs");
+    auto duplicate=library;duplicate.nextPresetId=3;duplicate.count=2;duplicate.presets[1]=library.presets[0];duplicate.presets[1].id=2;
+    duplicate.presets[1].name="Lead";
+    masterCheck(!validInputFxLibrary(duplicate),"input FX preset duplicate names rejected");
+    duplicate.presets[1].name="Bass";
+    masterCheck(validInputFxLibrary(duplicate),"unique preset names accepted");
+    duplicate.presets[1].id=1;
+    masterCheck(!validInputFxLibrary(duplicate),"duplicate preset IDs rejected");
+    auto badChain=library;badChain.presets[0].chain[0].parameters[4]=25;
+    masterCheck(!validInputFxLibrary(badChain),"invalid preset FX chain rejected");
+    auto futureId=library;futureId.nextPresetId=1;
+    masterCheck(!validInputFxLibrary(futureId),"preset ID anchor must exceed stored IDs");
+    std::cout<<"PASS input FX preset core: UTF-8/name bounds, stable ID/name uniqueness and valid FX-only chain\n";
     std::cout<<"PASS input EQ core "<<block<<": exact DRY, native stereo EQ/smoothing, bypass identity and bounded ownership\n";
     return 0;
 }
@@ -401,6 +430,7 @@ int inputFxProcessorTests(int block){
     auto xml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
     auto* mixerXml=xml->getChildByName("MixerState");masterCheck(mixerXml!=nullptr,"input FX state XML");
     mixerXml->setAttribute("version",1);
+    mixerXml->removeChildElement(mixerXml->getChildByName("InputFxLibrary"),true);
     mixerXml->getChildByName("InputStrip")->getChildByName("FxSlots")->deleteAllChildElements();
     juce::MemoryBlock legacy;f.p->copyXmlToBinary(*xml,legacy);
     restored.p->setStateInformation(legacy.getData(),static_cast<int>(legacy.getSize()));restored.pump(2048);
@@ -411,9 +441,319 @@ int inputFxProcessorTests(int block){
     return 0;
 }
 
+int inputFxPresetProcessorTests(int block){
+    using namespace aion;
+    auto command=[&](MixerFixture& fixture,const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return fixture.call([&](juce::DynamicObject& object){
+            object.setProperty("operation","mixer");object.setProperty("action",action);
+            if(juce::String(action)!="presets"){
+                object.setProperty("inputId",0);
+                object.setProperty("generation",static_cast<int>(fixture.snapshot().getProperty("generation",{})));
+            }
+            if(build)build(object);
+        });
+    };
+    MixerFixture f(block);
+    f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    masterCheck(static_cast<bool>(f.mixerSet([](juce::DynamicObject& o){
+        o.setProperty("trim",0.75);o.setProperty("fader",1.25);o.setProperty("pan",3.0);
+        o.setProperty("mute",true);o.setProperty("solo",true);o.setProperty("loopCaptureTap","dry");
+    }).getProperty("ok",{})),"preset fixture strip setup");
+    masterCheck(static_cast<bool>(f.mixerMonitor(0.5).getProperty("ok",{})),"preset fixture monitor setup");
+    const auto setSlot=[&](int slot,int freq,double gain,bool enabled){
+        return command(f,"fx",[&](juce::DynamicObject& o){
+            o.setProperty("slot",slot);o.setProperty("backend","native:eq");o.setProperty("enabled",enabled);
+            auto* values=new juce::DynamicObject();values->setProperty("p1Freq",freq);values->setProperty("p1Gain",gain);
+            o.setProperty("parameters",juce::var(values));
+        });
+    };
+    masterCheck(static_cast<bool>(setSlot(0,1200,12.0,true).getProperty("ok",{})),"preset fixture slot0 setup");
+    masterCheck(static_cast<bool>(setSlot(2,3000,-3.0,false).getProperty("ok",{})),"preset fixture slot2 setup");
+    const auto missingName=command(f,"savePreset");
+    masterCheck(!static_cast<bool>(missingName.getProperty("ok",{})),"savePreset requires a name");
+    auto saveWithName=[&](const juce::String& name){
+        return command(f,"savePreset",[&](juce::DynamicObject& o){o.setProperty("name",name);});
+    };
+    masterCheck(!static_cast<bool>(saveWithName("   ").getProperty("ok",{})),"savePreset rejects textless name");
+    masterCheck(!static_cast<bool>(saveWithName(juce::String(juce::String::repeatedString("x",65))).getProperty("ok",{})),
+        "savePreset rejects overlong name");
+    const auto savedLead=saveWithName("Lead");
+    masterCheck(static_cast<bool>(savedLead.getProperty("ok",{}))
+        &&static_cast<juce::int64>(savedLead.getProperty("preset",{}).getProperty("id",{}))==1
+        &&savedLead.getProperty("preset",{}).getProperty("name",{}).toString()=="Lead"
+        &&savedLead.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "savePreset captures the complete FX-only chain with stable ID");
+    const auto leadChain=savedLead.getProperty("preset",{}).getProperty("fxSlots",{}).getArray();
+    masterCheck(static_cast<int>((*leadChain)[0].getProperty("slot",{}))==0
+        &&static_cast<int>((*leadChain)[1].getProperty("slot",{}))==2
+        &&std::abs(static_cast<double>((*leadChain)[0].getProperty("parameters",{}).getProperty("p1Gain",{}))-12)<1e-6
+        &&std::abs(static_cast<double>((*leadChain)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))+3)<1e-6
+        &&static_cast<bool>((*leadChain)[0].getProperty("enabled",{}))
+        &&!static_cast<bool>((*leadChain)[1].getProperty("enabled",{})),
+        "saved preset keeps both slots, bypass states and EQ values");
+    masterCheck(!static_cast<bool>(saveWithName("Lead").getProperty("ok",{})),"duplicate preset name rejected");
+    const auto savedBass=saveWithName("Bass");
+    masterCheck(static_cast<bool>(savedBass.getProperty("ok",{}))
+        &&static_cast<juce::int64>(savedBass.getProperty("preset",{}).getProperty("id",{}))==2,
+        "second preset gets monotonic stable ID");
+    const auto beforeApply=f.snapshot();
+    const auto beforeMixer=beforeApply.getProperty("mixer",{});
+    const auto beforeStrip=(*beforeMixer.getProperty("inputs",{}).getArray())[0];
+    masterCheck(beforeMixer.getProperty("presets",{}).getArray()->size()==2
+        &&static_cast<int>((*beforeMixer.getProperty("presets",{}).getArray())[0].getProperty("id",{}))==1
+        &&(*beforeMixer.getProperty("presets",{}).getArray())[1].getProperty("name",{}).toString()=="Bass",
+        "snapshot exposes preset metadata without full chains");
+    // Change the chain and every strip/monitor field. Applying a preset must
+    // restore only the FX chain and leave mix/routing fields untouched.
+    masterCheck(static_cast<bool>(command(f,"fx",[](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","empty");
+    }).getProperty("ok",{})),"preset fixture clears slot0");
+    masterCheck(static_cast<bool>(setSlot(2,3000,5.0,true).getProperty("ok",{})),"preset fixture mutates slot2");
+    masterCheck(static_cast<bool>(f.mixerSet([](juce::DynamicObject& o){
+        o.setProperty("trim",0.25);o.setProperty("fader",0.5);o.setProperty("pan",7.0);
+        o.setProperty("mute",false);o.setProperty("solo",false);o.setProperty("loopCaptureTap","wet");
+    }).getProperty("ok",{})),"preset fixture changes strip fields");
+    masterCheck(static_cast<bool>(f.mixerMonitor(0.75).getProperty("ok",{})),"preset fixture changes monitor level");
+    const auto applyLead=command(f,"applyPreset",[](juce::DynamicObject& o){o.setProperty("presetId",1);});
+    masterCheck(static_cast<bool>(applyLead.getProperty("ok",{})),"applyPreset accepted");
+    const auto appliedStrip=(*f.snapshot().getProperty("mixer",{})
+        .getProperty("inputs",{}).getArray())[0];
+    const auto appliedFx=appliedStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(appliedFx&&appliedFx->size()==2
+        &&static_cast<int>((*appliedFx)[0].getProperty("slot",{}))==0
+        &&std::abs(static_cast<double>((*appliedFx)[0].getProperty("parameters",{}).getProperty("p1Gain",{}))-12)<1e-6
+        &&static_cast<bool>((*appliedFx)[0].getProperty("enabled",{}))
+        &&static_cast<int>((*appliedFx)[1].getProperty("slot",{}))==2
+        &&std::abs(static_cast<double>((*appliedFx)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))+3)<1e-6
+        &&!static_cast<bool>((*appliedFx)[1].getProperty("enabled",{})),
+        "applyPreset restores the complete FX chain exactly");
+    masterCheck(std::abs(mixerSnapshotNumber(appliedStrip,"trim")-0.25)<1e-9
+        &&std::abs(mixerSnapshotNumber(appliedStrip,"fader")-0.5)<1e-9
+        &&std::abs(mixerSnapshotNumber(appliedStrip,"pan")-7.0)<1e-9
+        &&!static_cast<bool>(appliedStrip.getProperty("mute",{}))
+        &&!static_cast<bool>(appliedStrip.getProperty("solo",{}))
+        &&appliedStrip.getProperty("loopCaptureTap",{}).toString()=="wet"
+        &&std::abs(mixerSnapshotNumber(f.snapshot().getProperty("mixer",{}),"monitorLevel")-0.75)<1e-9,
+        "FX-only preset application preserves strip and monitor fields");
+    const auto unknownApply=command(f,"applyPreset",[](juce::DynamicObject& o){o.setProperty("presetId",99);});
+    masterCheck(!static_cast<bool>(unknownApply.getProperty("ok",{})),"unknown preset apply rejected atomically");
+    const auto stringApply=command(f,"applyPreset",[](juce::DynamicObject& o){o.setProperty("presetId","1");});
+    masterCheck(!static_cast<bool>(stringApply.getProperty("ok",{})),"nonnumeric preset ID rejected");
+    const auto wrongInput=command(f,"applyPreset",[](juce::DynamicObject& o){o.setProperty("inputId",1);o.setProperty("presetId",1);});
+    masterCheck(!static_cast<bool>(wrongInput.getProperty("ok",{})),"preset wrong InputId rejected");
+    const auto staleApply=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","applyPreset");o.setProperty("inputId",0);
+        o.setProperty("presetId",1);o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{}))-1);
+    });
+    masterCheck(!static_cast<bool>(staleApply.getProperty("ok",{})),"stale preset generation rejected");
+    const auto list=command(f,"presets");
+    masterCheck(static_cast<bool>(list.getProperty("ok",{}))
+        &&list.getProperty("presets",{}).getArray()->size()==2
+        &&(*list.getProperty("presets",{}).getArray())[0].getProperty("fxSlots",{}).getArray()->size()==2
+        &&std::abs(static_cast<double>((*list.getProperty("presets",{}).getArray())[0]
+            .getProperty("fxSlots",{}).getArray()->getUnchecked(0)
+            .getProperty("parameters",{}).getProperty("p1Gain",{}))-12)<1e-6,
+        "read-only presets action returns full stored chains");
+    const auto deleteLead=command(f,"deletePreset",[](juce::DynamicObject& o){o.setProperty("presetId",1);});
+    masterCheck(static_cast<bool>(deleteLead.getProperty("ok",{}))
+        &&f.snapshot().getProperty("mixer",{}).getProperty("presets",{}).getArray()->size()==1,
+        "deletePreset removes library entry");
+    const auto afterDeleteStrip=(*f.snapshot().getProperty("mixer",{})
+        .getProperty("inputs",{}).getArray())[0];
+    masterCheck(afterDeleteStrip.getProperty("fxSlots",{}).getArray()->size()==2
+        &&std::abs(static_cast<double>((*afterDeleteStrip.getProperty("fxSlots",{}).getArray())[0]
+            .getProperty("parameters",{}).getProperty("p1Gain",{}))-12)<1e-6,
+        "deletePreset leaves the current FX chain untouched");
+    masterCheck(!static_cast<bool>(command(f,"deletePreset",[](juce::DynamicObject& o){o.setProperty("presetId",1);}).getProperty("ok",{})),
+        "deleting unknown preset rejected");
+    const auto savedAgain=saveWithName("Lead Again");
+    masterCheck(static_cast<bool>(savedAgain.getProperty("ok",{}))
+        &&static_cast<juce::int64>(savedAgain.getProperty("preset",{}).getProperty("id",{}))==3,
+        "deleted preset IDs are never reused");
+    // Version-3 state round-trip, malformed/unknown rejection and v1/v2 loading.
+    juce::MemoryBlock saved;
+    f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")!=nullptr
+        &&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3
+        &&savedXml->getChildByName("MixerState")->getChildByName("InputFxLibrary")!=nullptr,
+        "v3 MixerState stores the FX preset library");
+    MixerFixture restored(block);
+    restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    restored.pump(1,0,0);
+    const auto restoredState=restored.snapshot();
+    auto restoredPresets=restoredState.getProperty("mixer",{}).getProperty("presets",{}).getArray();
+    masterCheck(restoredPresets&&restoredPresets->size()==2
+        &&static_cast<int>((*restoredPresets)[0].getProperty("id",{}))==2
+        &&(*restoredPresets)[0].getProperty("name",{}).toString()=="Bass"
+        &&static_cast<int>((*restoredPresets)[1].getProperty("id",{}))==3
+        &&(*restoredPresets)[1].getProperty("name",{}).toString()=="Lead Again",
+        "v3 state restores stable preset IDs and names");
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot();
+        const auto mixer=state.getProperty("mixer",{});
+        auto* presets=mixer.getProperty("presets",{}).getArray();
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        auto* fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(static_cast<int>(mixer.getProperty("version",{}))==3
+            &&presets&&presets->size()==2
+            &&static_cast<int>((*presets)[0].getProperty("id",{}))==2
+            &&static_cast<int>((*presets)[1].getProperty("id",{}))==3
+            &&fx&&fx->size()==2
+            &&std::abs(static_cast<double>((*fx)[0].getProperty("parameters",{}).getProperty("p1Gain",{}))-12)<1e-6,
+            why);
+    };
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);
+        mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    rejectVariant("unknown preset library version rejected",[](juce::XmlElement& xml){
+        xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version","2");
+    });
+    rejectVariant("invalid preset ID anchor rejected",[](juce::XmlElement& xml){
+        xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("nextPresetId","2");
+    });
+    rejectVariant("duplicate preset IDs rejected",[](juce::XmlElement& xml){
+        auto* library=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary");
+        library->getChildElement(1)->setAttribute("id",library->getChildElement(0)->getStringAttribute("id"));
+    });
+    rejectVariant("duplicate preset names rejected",[](juce::XmlElement& xml){
+        auto* library=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary");
+        library->getChildElement(1)->setAttribute("name",library->getChildElement(0)->getStringAttribute("name"));
+    });
+    rejectVariant("blank preset name rejected",[](juce::XmlElement& xml){
+        xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->getChildElement(0)->setAttribute("name","   ");
+    });
+    rejectVariant("preset without FxSlots rejected",[](juce::XmlElement& xml){
+        auto* preset=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->getChildElement(0);
+        preset->removeChildElement(preset->getChildByName("FxSlots"),true);
+    });
+    rejectVariant("unknown preset child rejected",[](juce::XmlElement& xml){
+        auto* library=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary");
+        library->addChildElement(new juce::XmlElement("Bogus"));
+    });
+    rejectVariant("unknown preset backend rejected",[](juce::XmlElement& xml){
+        auto* fx=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")
+            ->getChildElement(0)->getChildByName("FxSlots")->getChildElement(0);
+        fx->setAttribute("backend","unknown:effect");
+    });
+    rejectVariant("out-of-range preset EQ rejected",[](juce::XmlElement& xml){
+        auto* values=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")
+            ->getChildElement(0)->getChildByName("FxSlots")->getChildElement(0)->getChildByName("Parameters");
+        values->setAttribute("p1Gain","25");
+    });
+    rejectVariant("v3 missing preset library rejected",[](juce::XmlElement& xml){
+        auto* mixer=xml.getChildByName("MixerState");
+        mixer->removeChildElement(mixer->getChildByName("InputFxLibrary"),true);
+    });
+    rejectVariant("v3 extra mixer child rejected",[](juce::XmlElement& xml){
+        xml.getChildByName("MixerState")->addChildElement(new juce::XmlElement("Bogus"));
+    });
+    // v2 loaded chain and drops library; v3 save writes a fresh empty library.
+    {
+        auto v2Xml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        auto* mixer=v2Xml->getChildByName("MixerState");
+        mixer->setAttribute("version",2);
+        mixer->removeChildElement(mixer->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock v2Bytes;f.p->copyXmlToBinary(*v2Xml,v2Bytes);
+        MixerFixture v2(block);
+        v2.p->setStateInformation(v2Bytes.getData(),static_cast<int>(v2Bytes.getSize()));
+        v2.pump(1,0,0);
+        const auto v2State=v2.snapshot();
+        const auto v2Mixer=v2State.getProperty("mixer",{});
+        const auto v2Strip=(*v2Mixer.getProperty("inputs",{}).getArray())[0];
+        masterCheck(v2Mixer.getProperty("presets",{}).getArray()->isEmpty()
+            &&std::abs(mixerSnapshotNumber(v2Mixer,"monitorLevel")-0.75)<1e-9
+            &&std::abs(mixerSnapshotNumber(v2Strip,"trim")-0.25)<1e-9
+            &&v2Strip.getProperty("fxSlots",{}).getArray()->size()==2
+            &&std::abs(static_cast<double>((*v2Strip.getProperty("fxSlots",{}).getArray())[0]
+                .getProperty("parameters",{}).getProperty("p1Gain",{}))-12)<1e-6,
+            "v2 state loads chain/strip and starts with an empty preset library");
+        const auto afterV2=command(v2,"savePreset",[](juce::DynamicObject& o){o.setProperty("name","From V2");});
+        masterCheck(static_cast<bool>(afterV2.getProperty("ok",{}))
+            &&static_cast<juce::int64>(afterV2.getProperty("preset",{}).getProperty("id",{}))==1,
+            "v2-loaded session assigns the first v3 preset ID");
+    }
+    {
+        auto v1Xml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        auto* mixer=v1Xml->getChildByName("MixerState");
+        mixer->setAttribute("version",1);
+        mixer->removeChildElement(mixer->getChildByName("InputFxLibrary"),true);
+        mixer->getChildByName("InputStrip")->getChildByName("FxSlots")->deleteAllChildElements();
+        juce::MemoryBlock v1Bytes;f.p->copyXmlToBinary(*v1Xml,v1Bytes);
+        MixerFixture v1(block);
+        v1.p->setStateInformation(v1Bytes.getData(),static_cast<int>(v1Bytes.getSize()));
+        v1.pump(1,0,0);
+        const auto v1Mixer=v1.snapshot().getProperty("mixer",{});
+        const auto v1Strip=(*v1Mixer.getProperty("inputs",{}).getArray())[0];
+        masterCheck(v1Mixer.getProperty("presets",{}).getArray()->isEmpty()
+            &&v1Strip.getProperty("fxSlots",{}).getArray()->isEmpty(),
+            "v1 state loads bypass with an empty preset library");
+    }
+    {
+        auto legacyXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        legacyXml->removeChildElement(legacyXml->getChildByName("MixerState"),true);
+        juce::MemoryBlock legacyBytes;f.p->copyXmlToBinary(*legacyXml,legacyBytes);
+        restored.p->setStateInformation(legacyBytes.getData(),static_cast<int>(legacyBytes.getSize()));
+        const auto legacyMixer=restored.snapshot().getProperty("mixer",{});
+        masterCheck(legacyMixer.getProperty("presets",{}).getArray()->isEmpty(),
+            "legacy state without MixerState resets the preset library");
+    }
+    // Bounded library capacity, deletions and stable ID continuation.
+    {
+        MixerFixture library(block);
+        for(int i=0;i<32;++i){
+            const auto name=juce::String("P")+juce::String(i);
+            const auto reply=command(library,"savePreset",[&](juce::DynamicObject& o){o.setProperty("name",name);});
+            masterCheck(static_cast<bool>(reply.getProperty("ok",{}))
+                &&static_cast<juce::int64>(reply.getProperty("preset",{}).getProperty("id",{}))==i+1,
+                "bounded preset library fills sequentially");
+        }
+        masterCheck(!static_cast<bool>(command(library,"savePreset",[](juce::DynamicObject& o){
+            o.setProperty("name","Overflow");
+        }).getProperty("ok",{})),"preset library capacity enforced");
+        masterCheck(static_cast<bool>(command(library,"deletePreset",[](juce::DynamicObject& o){
+            o.setProperty("presetId",5);
+        }).getProperty("ok",{})),"preset delete frees one library slot");
+        const auto afterDelete=command(library,"savePreset",[](juce::DynamicObject& o){
+            o.setProperty("name","AfterDelete");
+        });
+        masterCheck(static_cast<bool>(afterDelete.getProperty("ok",{}))
+            &&static_cast<juce::int64>(afterDelete.getProperty("preset",{}).getProperty("id",{}))==33,
+            "preset deletion does not reuse IDs");
+        const auto listed=command(library,"presets");
+        auto* entries=listed.getProperty("presets",{}).getArray();
+        masterCheck(entries&&entries->size()==32&&listed.getProperty("presets",{}).getArray()->size()==32,
+            "preset library remains bounded after delete/save");
+        bool found5=false,found33=false;
+        for(const auto& entry:*listed.getProperty("presets",{}).getArray()){
+            const auto id=static_cast<int>(entry.getProperty("id",{}));
+            if(id==5)found5=true;
+            if(id==33&&entry.getProperty("name",{}).toString()=="AfterDelete")found33=true;
+        }
+        masterCheck(!found5&&found33,"deleted preset ID stays retired while new ID persists");
+        const auto staleDelete=library.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","deletePreset");o.setProperty("inputId",0);
+            o.setProperty("presetId",1);o.setProperty("generation",static_cast<int>(library.snapshot().getProperty("generation",{}))-1);
+        });
+        masterCheck(!static_cast<bool>(staleDelete.getProperty("ok",{})),"stale preset delete rejected");
+        masterCheck(!static_cast<bool>(command(library,"savePreset",[](juce::DynamicObject& o){
+            o.setProperty("inputId",1);o.setProperty("name","Wrong Input");
+        }).getProperty("ok",{})),"preset save wrong InputId rejected");
+    }
+    std::cout<<"PASS input FX preset processor "<<block
+        <<": FX-only capture/apply, stable IDs, bounded library, atomic malformed rejection and v1/v2/v3 state loading\n";
+    return 0;
+}
+
 int inputMixerProcessorTests(int block){
     if(const auto result=inputFxCoreTests(block))return result;
     if(const auto result=inputFxProcessorTests(block))return result;
+    if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");
     // Direct Engine: default strip identity, DRY/WET/meter/performed taps and
@@ -695,7 +1035,7 @@ int inputMixerProcessorTests(int block){
         f.setParameter("masterGain",1.0);f.pump(2048);
         const auto initial=f.snapshot();
         const auto mixer=initial.getProperty("mixer",{});
-        masterCheck(static_cast<int>(mixer.getProperty("version",{}))==2
+        masterCheck(static_cast<int>(mixer.getProperty("version",{}))==3
             &&static_cast<int>(mixer.getProperty("nextInputId",{}))==1
             &&std::abs(mixerSnapshotNumber(mixer,"monitorLevel")-1.0)<1e-9,
             "processor mixer version and globals");
@@ -765,7 +1105,7 @@ int inputMixerProcessorTests(int block){
         auto xml=source.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
         masterCheck(xml!=nullptr,"mixer state XML created");
         auto* mixerNode=xml->getChildByName("MixerState");
-        masterCheck(mixerNode!=nullptr&&mixerNode->getIntAttribute("version")==2,
+        masterCheck(mixerNode!=nullptr&&mixerNode->getIntAttribute("version")==3,
             "versioned MixerState section written");
         MixerFixture restored(block);
         restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
