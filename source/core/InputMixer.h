@@ -2,9 +2,11 @@
 #pragma once
 #include "core/LoopBank.h"
 #include "core/Equalizer.h"
+#include "core/CompressorSettings.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 namespace aion {
@@ -15,19 +17,34 @@ inline constexpr std::uint32_t primaryInputId=0;
 enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2};
 enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // Stable backend identity, independent of user labels or placement indices.
-// This slice implements native:eq; the bounded registry can gain backends later.
-enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1};
+// This slice implements native:eq and native:compressor; the bounded registry can
+// gain backends later without renumbering existing slot/backend IDs.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2};
 inline constexpr std::size_t inputFxCapacity=4;
 struct InputFxSettings {
     InputFxBackend backend=InputFxBackend::empty;
     bool enabled=false;
     EqValues parameters=eqDefaults();
+    CompressorValues compressor=compressorDefaults();
+    std::uint8_t compressorPreset=0;
 };
 using InputFxChain=std::array<InputFxSettings,inputFxCapacity>;
 inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
-    if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer)return false;
+    if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer
+        &&fx.backend!=InputFxBackend::compressor)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
-    return validEqValues(fx.parameters);
+    if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
+    if(fx.compressorPreset>compressorPresetNames.size())return false;
+    if(fx.compressorPreset){
+        CompressorValues expected{};
+        if(!compressorPreset(fx.compressorPreset,expected)||fx.compressor!=expected)return false;
+    }
+    // One canonical parameter block per backend; switching backend replaces the
+    // previous backend data so presets/saved slots never carry hidden state.
+    if(fx.backend!=InputFxBackend::equalizer&&fx.parameters!=eqDefaults())return false;
+    if(fx.backend!=InputFxBackend::compressor
+        &&(fx.compressor!=compressorDefaults()||fx.compressorPreset!=0))return false;
+    return true;
 }
 inline bool validInputFxChain(const InputFxChain& chain) noexcept {
     for(const auto& fx:chain)if(!validInputFxSettings(fx))return false;
@@ -172,7 +189,7 @@ public:
         case InputSourceMode::stereo:break;
         }
         advance();
-        // Zero-latency input chain: DRY remains untouched; WET is post trim/FX.
+        // Zero-latency DRY path: DRY remains untouched; WET is post trim/FX.
         float wetLeft=dryLeft*trimCurrent,wetRight=dryRight*trimCurrent;
         for(std::size_t i=0;i<inputFxCapacity;++i){
             auto& effect=effects[i];const auto& target=settings.input.fx[i];
@@ -184,6 +201,15 @@ public:
                 effect.eq.process(&wetLeft,&wetRight,&leftEq,&rightEq,1);
                 if(effect.mix==1.0f){wetLeft=leftEq;wetRight=rightEq;}
                 else if(effect.mix>0.0f){wetLeft+=(leftEq-wetLeft)*effect.mix;wetRight+=(rightEq-wetRight)*effect.mix;}
+            }
+            if(effect.compressorActive){
+                auto& compressor=(*compressors)[i];
+                const float inLeft=wetLeft,inRight=wetRight;
+                compressor.process(&inLeft,&inRight,2,&wetLeft,&wetRight,1);
+                if(effect.compressorTail&&!compressor.transitioning()){
+                    effect.compressorTail=false;effect.compressorActive=false;
+                    compressor.cancelTransition();
+                }
             }
         }
         // Input meter: post-FX/fader/pan, before mute and solo.
@@ -213,13 +239,19 @@ private:
         SmoothedEqualizer eq{};
         InputFxBackend backend=InputFxBackend::empty;
         float mix=0.0f;
+        bool compressorActive=false;
+        bool compressorTail=false;
     };
     void prepareFx() noexcept {
         for(std::size_t i=0;i<inputFxCapacity;++i){
             auto& runtime=effects[i];const auto& target=settings.input.fx[i];
+            auto& compressor=(*compressors)[i];
             (void)runtime.eq.prepare(rate,target.parameters);
             runtime.backend=target.backend;
             runtime.mix=target.backend==InputFxBackend::equalizer&&target.enabled?1.0f:0.0f;
+            runtime.compressorActive=false;runtime.compressorTail=false;
+            if(target.backend==InputFxBackend::compressor&&target.enabled
+                &&compressor.prepare(rate,target.compressor))runtime.compressorActive=true;
         }
     }
     void syncFx() noexcept {
@@ -228,6 +260,30 @@ private:
             if(target.backend==InputFxBackend::equalizer){
                 if(runtime.backend!=target.backend&&runtime.mix==0.0f)(void)runtime.eq.prepare(rate,target.parameters);
                 else if(runtime.eq.targets()!=target.parameters)(void)runtime.eq.setTargets(target.parameters);
+            }
+            auto& compressor=(*compressors)[i];
+            const bool enabledCompressor=target.backend==InputFxBackend::compressor&&target.enabled;
+            if(enabledCompressor){
+                if(runtime.compressorActive&&runtime.compressorTail){
+                    if(compressor.transitioning()){
+                        (void)compressor.setTargets(target.compressor);
+                        compressor.retargetTransition(1,compressor.manualTransitionFrames());
+                        runtime.compressorTail=false;
+                    }else if(compressor.prepare(rate,target.compressor)){
+                        compressor.beginTransitionIn(compressor.manualTransitionFrames());
+                        runtime.compressorActive=true;runtime.compressorTail=false;
+                    }
+                }else if(!runtime.compressorActive){
+                    if(compressor.prepare(rate,target.compressor)){
+                        compressor.beginTransitionIn(compressor.manualTransitionFrames());
+                        runtime.compressorActive=true;runtime.compressorTail=false;
+                    }
+                }else if(compressor.targets()!=target.compressor){
+                    (void)compressor.setTargets(target.compressor);
+                }
+            }else if(runtime.compressorActive&&!runtime.compressorTail){
+                compressor.beginTransitionOut(compressor.manualTransitionFrames());
+                runtime.compressorTail=true;
             }
             runtime.backend=target.backend;
         }
@@ -255,6 +311,9 @@ private:
         move(panRightCurrent,pan>=5.0f?1.0f:pan/5.0f,rampStep);
         move(monitorLevelCurrent,settings.monitorLevel,rampStep);
     }
+    // Construction-time heap storage keeps fixed compressor delay lines off
+    // audio/device stack frames. Never allocated on the audio callback.
+    std::unique_ptr<std::array<Compressor,inputFxCapacity>> compressors=std::make_unique<std::array<Compressor,inputFxCapacity>>();
     std::array<EffectRuntime,inputFxCapacity> effects{};
     MixerSettings settings{};
     SpscQueue<MixerSettings,64> configs;

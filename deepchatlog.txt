@@ -17011,4 +17011,38 @@ Local evidence (run_logged.py full logs):
 - Retained assertion failures before test fixes: input-fx-tab-frontend-20261217T123128737919Z-e7098062.log; input-fx-tab-native-ui-smoke-20261217T123248304327Z-c1b91088.log
 - Final syntax/whitespace checks exit 0: build/agent-automation/direct-checks/input-fx-tab-final-checks-20261217T123522423974Z-971fb435.log
 
-Remaining for deterministic validation: coordinator mapped frontend-logic, js syntax, source-whitespace and native-ui-smoke gates; independent code audit. No DSP/backend/state/CLI changes, so no affected Windows/Linux 64/128 native contract rerun was required; no listening/physical-device claims. Supervisor owns acceptance/next dispatch.
+Remaining for deterministic validation: coordinator mapped frontend-logic, js syntax, source-whitespace and native-ui-smoke gates; independent code audit. No DSP/backend/state/CLI changes, so no affected Windows/Linux 64/128 native contract rerun was required; no listening/physical-device claims. Supervisor owns acceptance/next dispatch.TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+Extend the InputId 0 input FX slice with the next input effect backend from the owner-approved track effect set (excluding Reverse): add Compressor support for InputId 0 FX slots reusing the existing native compressor DSP/state/ownership approach, and expose its controls in the Effects Controls INPUT 0 tab alongside the existing slot selector/native EQ. Preserve all current native-input-* IDs, generation-bound mixer fx request shapes, per-slot state, focus/disabled/reload lifecycle, preset library semantics and saved compatibility; keep Loop track compressor controls and all other track effects unchanged. Do not add CLEAR ALL INPUT FX, reverse, fake inputs, new saved schema versions or unrelated effect panels. Add focused FrontendTests.cjs request-shape/state/focus coverage and actual WebView2 NativeUiSmoke checks that Compressor input controls appear only in the input tab, target the selected InputId 0 slot with generation-bound requests, and preserve other slots, inputs, track compressor settings and project reload state. Run affected native Windows/Linux 64/128 contracts if backend code changes, plus syntax/frontend/native-ui-smoke/whitespace checks; retain failure logs and report unrun checks honestly.TASK TYPE: implementation
+CANDIDATE HANDOFF — 17 December 2026 UTC
+Source checkpoint: 3a333fdeb2892b1eed68df1e01b396e2de9b8eb8 + candidate working tree.
+No protected owner files touched; only the 8 task files below changed.
+
+Outcome:
+- Added next InputId 0 input FX backend `native:compressor`, reusing existing native Compressor DSP/state: fixed 7 parameter names/ranges, frozen presets, manual enable/bypass transitions, no audio-callback allocation, existing slot indices and generation-bound `mixer` `fx` request shape preserved.
+- MixerState remains v3: Compressor slots store strict backend/enabled/preset-index/7-parameter FxSlot XML; existing v1/v2/v3 EQ/empty state compatibility retained; no new schema version, CLEAR ALL, reverse, fake inputs or unrelated panels.
+- Effects Controls INPUT 0 tab now exposes native-input-compressor-enabled, native-input-compressor-preset and native-input-compressor-<param>/-value alongside existing slot selector/EQ controls. Per-slot state, focus/disabled/reload lifecycle, FX-only preset library capture/apply, and Loop track Compressor controls/other track effects preserved.
+- Added focused FrontendTests, native core/processor tests and actual WebView2 NativeUiSmoke compressor coverage; docs updated.
+
+Changed files:
+- source/core/InputMixer.h
+- source/plugin/Processor.cpp
+- resources/native/looper.js
+- tests/FrontendTests.cjs
+- tests/MasterRecordTests.cpp
+- tests/NativeUiSmoke.cjs
+- docs/CLI.md
+- docs/PERFORMANCE_RECORDING_EXPORT.md
+
+Local evidence (all in build/input-fx-compressor-direct/):
+- native-build-dusk-processor-3-20261217T125953681379Z-c0771821.log exit 0
+- native-build-standalone-20261217T130555171092Z-cc616c83.log exit 0
+- frontend-tests-rerun-20261217T124811291011Z-b996e922.log exit 0
+- actual-native-ui-smoke-rerun3-20261217T131201243878Z-7f3ddf17.log exit 0
+- native-master-record-64-final-20261217T130520381049Z-c933a1be.log exit 0
+- native-master-record-128-final-20261217T130524885414Z-dd24ada5.log exit 0
+- native-project-save-64-20261217T131316073849Z-0f2f035b.log exit 0
+- node --check on changed JS and git diff --check passed.
+- Retained failures: initial FrontendTests regex miss, two master-record test expectation misses, and three NativeUiSmoke test issues (range step rounding, wrong preset selector id, request count reset); all fixed and above reruns passed.
+
+Remaining for deterministic validation: coordinator incremental build and mapped checks on the final tree (including Linux 64/128 and remaining matrices), independent code audit, supervisor acceptance. No listening, physical-device or native executable CLI claims.

@@ -291,6 +291,65 @@ int inputFxCoreTests(int block){
     mixer.begin();for(int n=0;n<block;++n)(void)mixer.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==before,"input FX callback zero allocation/free");
 #endif
+    InputMixer compMixer;MixerSettings compSettings{};
+    auto& compFx=compSettings.input.fx[0];
+    compFx.backend=InputFxBackend::compressor;compFx.enabled=true;
+    compFx.compressorPreset=3;compFx.compressor=compressorPresetValues(3);
+    masterCheck(validMixerSettings(compSettings),"input Compressor preset chain valid");
+    auto mismatchedComp=compSettings;mismatchedComp.input.fx[0].compressorPreset=1;
+    masterCheck(!validMixerSettings(mismatchedComp),"input Compressor preset/value mismatch rejected");
+    auto outOfRangeComp=compSettings;outOfRangeComp.input.fx[0].compressorPreset=0;outOfRangeComp.input.fx[0].compressor[0]=1;
+    masterCheck(!validMixerSettings(outOfRangeComp),"input Compressor out-of-range rejected");
+    masterCheck(compMixer.configure(compSettings),"input Compressor configure");
+    compMixer.prepare(48000);
+    Compressor compOracle;masterCheck(compOracle.prepare(48000,compFx.compressor),"input Compressor oracle prepare");
+    double compChanged=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)compMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        float expectedLeft=0,expectedRight=0;
+        compOracle.process(&left,&right,2,&expectedLeft,&expectedRight,1);
+        const auto taps=compMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input Compressor exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Compressor existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,
+            "input Compressor single processing before fader/pan");
+        compChanged=std::max(compChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(compChanged>0.01,"input Compressor preset changes audio");
+    auto compNext=compSettings;
+    compNext.input.fx[0].compressorPreset=0;
+    compNext.input.fx[0].compressor[0]=-24;compNext.input.fx[0].compressor[1]=6;compNext.input.fx[0].compressor[5]=4;
+    masterCheck(validMixerSettings(compNext)&&compMixer.configure(compNext),"input Compressor smooth parameter update");
+    compOracle.setTargets(compNext.input.fx[0].compressor);
+    for(int n=0;n<4096;++n){
+        if(n%block==0)compMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        float expectedLeft=0,expectedRight=0;compOracle.process(&left,&right,2,&expectedLeft,&expectedRight,1);
+        const auto taps=compMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Compressor native smoothed edit parity");
+    }
+    auto compBypass=compNext;compBypass.input.fx[0].enabled=false;
+    masterCheck(compMixer.configure(compBypass),"input Compressor bypass config");
+    for(int n=0;n<2048;++n){
+        if(n%block==0)compMixer.begin();
+        const auto taps=compMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),"input Compressor finite bypass ramp");
+        if(n>=1024)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input Compressor settled bypass bit identity");
+    }
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    auto compEnabled=compNext;compEnabled.input.fx[0].enabled=true;
+    masterCheck(compMixer.configure(compEnabled),"input Compressor watched update admitted");
+    compMixer.begin();
+    const auto compBefore=operations;watching=true;
+    compMixer.begin();for(int n=0;n<block;++n)(void)compMixer.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==compBefore,"input Compressor callback zero allocation/free");
+#endif
     masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
         &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
         "input FX preset name accepts bounded text and UTF-8");
@@ -438,6 +497,172 @@ int inputFxProcessorTests(int block){
     const auto legacyStrip=(*legacyMixer.getProperty("inputs",{}).getArray())[0];
     masterCheck(legacyStrip.getProperty("fxSlots",{}).getArray()->isEmpty(),"legacy v1 empty chain resets native input FX");
     std::cout<<"PASS input EQ processor "<<block<<": exact aligned dry/wet/master, monitor isolation, protocol bounds and versioned state/legacy load\n";
+    return 0;
+}
+
+int inputFxCompressorProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto command=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action",action);o.setProperty("inputId",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            if(build)build(o);
+        });
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    const auto slot0=[&](){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==0)found=slot;
+        return found;
+    };
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",1);o.setProperty("backend","native:eq");o.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Compressor fixture other slot");
+    // Track compressor settings must remain independent and unchanged.
+    auto trackComp=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","compressor");o.setProperty("track",0);o.setProperty("action","set");
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis())+3000);
+        auto* values=new juce::DynamicObject();values->setProperty("threshold",-22);values->setProperty("ratio",6);
+        values->setProperty("gain",3.5);o.setProperty("values",juce::var(values));
+    });
+    masterCheck(static_cast<bool>(trackComp.getProperty("ok",{})),"track Compressor fixture accepted");
+    f.pump(block);
+    const auto trackCompBefore=juce::JSON::toString(f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("compressor",{}),false);
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){o.setProperty("backend","native:unknown");}).getProperty("ok",{})),
+        "input Compressor rejects unknown backend");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:compressor");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input Compressor rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:compressor");o.setProperty("preset","drums");
+        auto* values=new juce::DynamicObject();values->setProperty("threshold",-20);o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Compressor rejects preset plus parameters");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:compressor");
+        auto* values=new juce::DynamicObject();values->setProperty("release",0.009999);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Compressor rejects parameter below decimal minimum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:compressor");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Compressor rejects unknown parameter");
+    masterCheck(!slot0().isObject(),"rejected input Compressor requests leave the empty slot untouched");
+    auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:compressor");o.setProperty("preset","drums");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input Compressor preset selected");
+    const auto drums=compressorPresetValues(3);
+    auto stored=slot0();
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:compressor"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="drums"
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("threshold",{}))-drums[0])<1e-6
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("ratio",{}))-drums[1])<1e-6
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("gain",{}))-drums[5])<1e-6,
+        "input Compressor preset stores backend, bypass and frozen native values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:compressor");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input Compressor enabled through generation-bound fx request");
+    stored=slot0();
+    masterCheck(static_cast<bool>(stored.getProperty("enabled",{}))&&stored.getProperty("preset",{}).toString()=="drums",
+        "input Compressor enable keeps the selected preset values");
+    const auto presetSave=command("savePreset",[](juce::DynamicObject& o){o.setProperty("name","Comp Drums");});
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "input FX library captures Compressor and other slots");
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:compressor");
+        auto* values=new juce::DynamicObject();values->setProperty("gain",4.5);values->setProperty("ratio",8);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Compressor parameter update accepted");
+    stored=slot0();
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("gain",{}))-4.5)<1e-6
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("ratio",{}))-8)<1e-6
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("threshold",{}))-drums[0])<1e-6,
+        "input Compressor parameter edit resets preset and keeps other compressor parameters");
+    const auto applied=command("applyPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",presetId);});
+    masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input FX library apply restores Compressor chain");
+    stored=slot0();
+    const auto restoredMixer=f.snapshot().getProperty("mixer",{});
+    const auto restoredSlots=(*restoredMixer.getProperty("inputs",{}).getArray())[0].getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredSlots&&restoredSlots->size()==2
+        &&stored.getProperty("backend",{}).toString()=="native:compressor"
+        &&static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="drums"
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("ratio",{}))-drums[1])<1e-6
+        &&static_cast<int>((*restoredSlots)[1].getProperty("slot",{}))==1
+        &&std::abs(static_cast<double>((*restoredSlots)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))-5)<1e-6,
+        "input FX library apply restores Compressor and EQ slots together");
+    const auto trackCompAfter=juce::JSON::toString(f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("compressor",{}),false);
+    masterCheck(trackCompBefore==trackCompAfter,"input Compressor edits preserve Loop track Compressor settings");
+    // v3 save/restore keeps Compressor backend/preset/values without a new schema version.
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3,
+        "input Compressor persists in MixerState v3");
+    MixerFixture restored(block);restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto restoredStrip=(*restored.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+    const auto restoredFx=restoredStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredFx&&restoredFx->size()==2
+        &&(*restoredFx)[0].getProperty("backend",{}).toString()=="native:compressor"
+        &&static_cast<bool>((*restoredFx)[0].getProperty("enabled",{}))
+        &&(*restoredFx)[0].getProperty("preset",{}).toString()=="drums"
+        &&std::abs(static_cast<double>((*restoredFx)[0].getProperty("parameters",{}).getProperty("attack",{}))-drums[3])<1e-6,
+        "MixerState v3 restores Compressor slot identity/state");
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot().getProperty("mixer",{});
+        const auto strip=(*state.getProperty("inputs",{}).getArray())[0];
+        const auto fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(fx&&fx->size()==2
+            &&(*fx)[0].getProperty("backend",{}).toString()=="native:compressor"
+            &&(*fx)[0].getProperty("preset",{}).toString()=="drums"
+            &&static_cast<bool>((*fx)[0].getProperty("enabled",{}))
+            &&std::abs(static_cast<double>((*fx)[0].getProperty("parameters",{}).getProperty("ratio",{}))-drums[1])<1e-6
+            &&static_cast<int>((*fx)[1].getProperty("slot",{}))==1,why);
+    };
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    rejectVariant("input Compressor state missing preset rejected",[](juce::XmlElement& xml){
+        xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0)->removeAttribute("preset");
+    });
+    rejectVariant("input Compressor state bad preset rejected",[](juce::XmlElement& xml){
+        xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0)->setAttribute("preset","12");
+    });
+    rejectVariant("input Compressor state preset mismatch rejected",[](juce::XmlElement& xml){
+        xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0)->getChildByName("Parameters")->setAttribute("ratio","3");
+    });
+    rejectVariant("input Compressor state out-of-range parameter rejected",[](juce::XmlElement& xml){
+        auto* slot=xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")->getChildElement(0);
+        slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("threshold","1");
+    });
+    rejectVariant("input Compressor state missing parameter rejected",[](juce::XmlElement& xml){
+        auto* slot=xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")->getChildElement(0);
+        slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->removeAttribute("mix");
+    });
+    std::cout<<"PASS input Compressor processor "<<block
+        <<": generation-bound requests, preset/parameter validation, FX library roundtrip, v3 state restore/rejection, track Compressor isolation\n";
     return 0;
 }
 
@@ -1102,6 +1327,7 @@ int inputFxPresetProcessorTests(int block){
 int inputMixerProcessorTests(int block){
     if(const auto result=inputFxCoreTests(block))return result;
     if(const auto result=inputFxProcessorTests(block))return result;
+    if(const auto result=inputFxCompressorProcessorTests(block))return result;
     if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");

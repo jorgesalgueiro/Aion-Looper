@@ -396,3 +396,37 @@ and physical-device checks are not established by software regressions.
   track/input tab switching, preserved state and reload scope. This candidate
   awaits deterministic validation and independent audit; listening/physical
   device claims remain separate.
+
+## Input FX Compressor backend — candidate 17 December 2026
+
+- Extended the InputId 0 input FX slice with the next owner-approved track
+  effect backend, `native:compressor`, reusing the existing native `Compressor`
+  DSP kernel, fixed 7-parameter values/ranges, frozen preset list and manual
+  transition/ownership approach. Four placement slots keep independent state;
+  existing `native:eq`, empty, slot indices and generation-bound `mixer` `fx`
+  request shapes remain unchanged.
+- `mixer` `fx` now accepts `backend: "native:compressor"` with `enabled`,
+  Compressor `parameters` (changed fields only, decimal bounds before Float32
+  storage) and/or a validated frozen `preset` name; preset plus parameters is
+  rejected atomically. Snapshots expose Compressor `preset` names and the 7
+  `parameters`; input FX presets capture the full chain including Compressor
+  slots. No new saved schema version is added: MixerState v3 stores Compressor
+  slots as strict `FxSlot` nodes with backend, enabled, preset index and 7
+  parameters, and existing v1/v2/v3 state compatibility is preserved.
+- The Effects Controls INPUT 0 tab now exposes `native-input-compressor-enabled`,
+  `native-input-compressor-preset`, and `native-input-compressor-<param>` with
+  `-value` readouts alongside the existing slot selector/native EQ controls.
+  Controls exist only in the input tab, display the selected slot's native
+  state/defaults with focus ownership and audio-ready disabled lifecycle, target
+  the selected slot with generation-bound `mixer` `fx` requests and clear the FX
+  library preset selection on real edits. Loop track Compressor controls, other
+  track effects, existing `native-input-*` IDs, router fields and preset library
+  semantics are unchanged; no CLEAR ALL, Reverse, fake inputs or new panels.
+- Focused core/processor tests cover native Compressor parity, smoothing,
+  bypass identity, zero callback allocation, request validation, preset/library
+  roundtrip, v3 state restore/rejection and Loop track Compressor isolation.
+  FrontendTests and actual WebView2 NativeUiSmoke cover input-tab-only control
+  placement, per-slot state/focus/requests, preserved other slots/inputs/track
+  Compressor settings and project save/open reload state. This candidate awaits
+  deterministic Windows/Linux 64/128 validation and independent audit; no
+  physical device/listening or native executable CLI claim is made.

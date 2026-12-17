@@ -1760,7 +1760,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
  for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan',
   'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
-  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-slot','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
+  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-slot','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
   assert(source.includes(`id="${id}"`),'input strip markup control '+id);
  assert(source.includes('<option value="wet">WET</option><option value="dry">DRY</option></select></label>'),
   'loop capture selector exposes WET/DRY');
@@ -1777,10 +1777,19 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  }
  assert(source.includes("const inputEqNames=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];"),
   'input strip binds all 24 native EQ parameters in stable order');
+ const inputCompressorParamIds=['threshold','ratio','knee','attack','release','gain','mix'];
+ for(const name of inputCompressorParamIds){
+  assert(source.includes(`id="native-input-compressor-${name}"`),'input strip exposes native Compressor parameter '+name);
+  assert(source.includes(`id="native-input-compressor-${name}-value"`),'input strip displays native Compressor parameter '+name);
+ }
+ assert(source.includes("const inputCompressorNames=['threshold','ratio','knee','attack','release','gain','mix'];"),
+  'input strip binds all 7 native Compressor parameters in stable order');
+ assert(source.includes('<select id="native-input-compressor-preset" aria-label="Input Compressor preset"><option value="">-- CUSTOM --</option><option value="default">default</option>'),
+  'input compressor preset selector exposes the native preset list');
  assert(source.includes("recordMeterLine.id='native-rec-meter'"),
   'record meter element has stable id');
- assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputFxSlotSelect,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable)'),
-  'input strip controls including clear action enable with accepted audio readiness');
+ assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable)'),
+  'input strip controls including clear action and compressor controls enable with accepted audio readiness');
  assert(source.includes("inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}))"),
   'loop capture selector sends loopCaptureTap through the mixer set action');
  (async()=>{
@@ -1850,7 +1859,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    recordMeterLine=makeEl(),inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
   const inputFxSlotSelect=makeEl(),inputEqEnabled=makeEl(),inputEqReset=makeEl(),inputEqClear=makeEl(),inputEqControls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeEl()]));
   const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,makeEl()]));
+  const inputCompressorEnabled=makeEl(),inputCompressorPreset=makeEl(),inputCompressorControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeEl()]));
+  const inputCompressorOutputs=Object.fromEntries(Object.keys(inputCompressorControls).map(name=>[name,makeEl()]));
   const updateContext={document:{activeElement:null},snapshot:{},active:true,inputFxSlot:0,inputFxSlotSelect,inputEqEnabled,inputEqReset,inputEqClear,inputEqControls,inputEqOutputs,
+   inputCompressorEnabled,inputCompressorPreset,inputCompressorControls,inputCompressorOutputs,
    inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
    inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
    inputCaptureIndicator,inputCaptureWarning};
@@ -1865,6 +1877,12 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputFxSlotSelect.disabled,false,'slot selector enabled with active audio');
   assert.equal(inputEqEnabled.checked,false,'Missing input FX defaults to bypass');
   assert.equal(inputEqControls.p1Gain.value,0,'Missing EQ snapshot uses the native default');
+  assert.equal(inputCompressorEnabled.checked,false,'Missing input Compressor defaults to bypass');
+  assert.equal(inputCompressorPreset.value,'','Missing input Compressor defaults to custom preset');
+  assert.equal(Number(inputCompressorControls.threshold.value),-16,'Missing input Compressor snapshot uses native threshold default');
+  assert.equal(Number(inputCompressorControls.release.value),.15,'Missing input Compressor snapshot uses native release default');
+  assert.equal(inputCompressorOutputs.attack.textContent,'0.010','Missing input Compressor attack formats three decimals');
+  assert.equal(inputCompressorOutputs.gain.textContent,'2.00','Missing input Compressor gain formats two decimals');
   assert.equal(inputSource.value,'mono-right');
   assert.equal(inputLoopTap.value,'dry','unfocused selector refreshes to native loop capture tap');
   assert.equal(inputTrim.value,0.75);assert.equal(inputTrimValue.textContent,'0.75');
@@ -1988,6 +2006,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   updateContext.active=false;
   vm.runInContext('{'+updateBlock,updateContext);
   assert(inputFxSlotSelect.disabled&&inputEqEnabled.disabled&&inputEqReset.disabled&&inputEqClear.disabled&&Object.values(inputEqControls).every(control=>control.disabled),'slot selector, reset-flat/clear actions and EQ controls disable without active audio');
+  assert(inputCompressorEnabled.disabled&&inputCompressorPreset.disabled&&Object.values(inputCompressorControls).every(control=>control.disabled),'input Compressor controls disable without active audio');
   updateContext.active=true;
   const fullEqParams={lcFreq:25,lsFreq:140,lsGain:4.5,p1Freq:1200,p1Gain:-3,p1Q:1.25,p2Freq:350,p2Gain:2.5,p2Q:0.8,p3Freq:900,p3Gain:-1.5,p3Q:2.4,p4Freq:2100,p4Gain:3.5,p4Q:0.6,p5Freq:5100,p5Gain:-4.5,p5Q:1.1,p6Freq:7900,p6Gain:5.5,p6Q:3.2,hsFreq:6200,hsGain:-2.5,hcFreq:18500};
   updateContext.inputFxSlot=3;
@@ -2015,6 +2034,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
    const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
    const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
+   const compEnabled=makeControl(),compPreset=makeControl();
+   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
+   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
    const eqHeader=fs.readFileSync(path.join(root,'source/core/Equalizer.h'),'utf8');
    const eqBlock=eqHeader.slice(eqHeader.indexOf('eqParameters{{'),eqHeader.indexOf('}};',eqHeader.indexOf('eqParameters{{')));
    const nativeEqDefaults={};
@@ -2024,7 +2046,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const calls=[],errors=[];
    const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
    const context={document,snapshot:slotSnapshot([sixSlot(1,false,2000,6),sixSlot(3,true,250,-9)],7),
-    inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,inputFxPresetSelection:'5',
+    inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
+    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
     showInputFxPresetSelection:()=>{++presetShows;},
     sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
    vm.createContext(context);
@@ -2153,6 +2176,107 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    console.log('PASS: native INPUT FX slot selector targets all four placements, preserves preset selection/audio state and keeps exact generation-bound request shapes and focus ownership');
    console.log('PASS: native INPUT RESET FLAT sends the 24 source defaults to the selected slot, clears preset selection, preserves focus/other slots and keeps its exact request shape');
    console.log('PASS: native INPUT CLEAR SLOT sends backend empty to the selected slot, clears preset selection, preserves focus/other slots and keeps its exact request shape');
+  }
+  {
+   const compressorHeader=fs.readFileSync(path.join(root,'source/core/Compressor.h'),'utf8');
+   const parametersBlock=compressorHeader.slice(compressorHeader.indexOf('compressorParameters{{'),compressorHeader.indexOf('}};',compressorHeader.indexOf('compressorParameters{{')));
+   const nativeCompressorDefaults={},nativeCompressorRanges={};
+   for(const match of parametersBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+)f?,([-0-9.]+)f?,([-0-9.]+)f?\}/g)){
+    nativeCompressorDefaults[match[1]]=Number(match[2]);
+    nativeCompressorRanges[match[1]]=[Number(match[3]),Number(match[4])];
+   }
+   assert.deepEqual(Object.keys(nativeCompressorDefaults),inputCompressorParamIds,'native Compressor header defines the 7 parameters in stable order');
+   const presetsBlock=compressorHeader.slice(compressorHeader.indexOf('compressorPresetNames{{'),compressorHeader.indexOf('}};',compressorHeader.indexOf('compressorPresetNames{{')));
+   const nativeCompressorPresets=[...presetsBlock.matchAll(/"([a-z-]+)"/g)].map(match=>match[1]);
+   assert.deepEqual(nativeCompressorPresets,['default','modern','drums','guitar','vocals','soft','hard','sustain','parallel-crush','gentle-glide','snap'],'native Compressor header defines the preset names');
+   const compressorSteps={threshold:1,ratio:.1,knee:1,attack:.001,release:.01,gain:.1,mix:.01};
+   for(const [name,value] of Object.entries(nativeCompressorDefaults)){
+    const [minimum,maximum]=nativeCompressorRanges[name];
+    assert(source.includes(`<input id="native-input-compressor-${name}" class="mixer-slider" type="range" min="${minimum}" max="${maximum}" step="${compressorSteps[name]}" value="${value}" aria-label="Input Compressor`),'input Compressor control '+name+' mirrors native descriptor bounds/defaults');
+   }
+   for(const preset of nativeCompressorPresets)
+    assert(source.includes(`<option value="${preset}">${preset}</option>`),'input Compressor preset selector exposes '+preset);
+   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
+   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
+   assert(begin>=0&&finish>begin,'locate production input FX slot UI for compressor coverage');
+   const block=source.slice(source.indexOf('\n',begin)+1,finish);
+   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
+   const document={activeElement:null};
+   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
+   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
+   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
+   const compEnabled=makeControl(),compPreset=makeControl();
+   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
+   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
+   const compressorSlot={slot:3,backend:'native:compressor',enabled:true,preset:'drums',parameters:{threshold:-20,ratio:6,knee:5,attack:.015,release:.1,gain:4.5,mix:.8}};
+   const snapshot=slotSnapshot([sixSlot(1,true,1200,3),compressorSlot],7);
+   const calls=[],errors=[];let presetShows=0;
+   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
+   const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
+    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
+    showInputFxPresetSelection:()=>{++presetShows;},
+    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
+   vm.createContext(context);
+   vm.runInContext(block+'\nthis.showInputCompressorSlot=showInputCompressorSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
+   document.activeElement=null;
+   context.showInputCompressorSlot(snapshot.mixer.inputs[0],0,false);
+   assert.equal(compEnabled.checked,false,'empty selected slot bypasses input Compressor');
+   assert.equal(compPreset.value,'','empty selected slot displays custom Compressor preset');
+   for(const name of inputCompressorParamIds)
+    assert.equal(Number(compControls[name].value),nativeCompressorDefaults[name],'empty selected slot displays native Compressor default '+name);
+   assert.equal(compOutputs.attack.textContent,'0.010');assert.equal(compOutputs.gain.textContent,'2.00');
+   select.value='3';await select.listeners.change[0]();
+   assert.equal(calls.length,0,'selecting a Compressor slot sends no native request');
+   assert.equal(context.inputFxPresetSelection,'5','selecting a Compressor slot keeps the FX library preset selection');
+   assert.equal(compEnabled.checked,true,'selected Compressor slot displays native enable');
+   assert.equal(compPreset.value,'drums','selected Compressor slot displays its native preset');
+   for(const name of inputCompressorParamIds)
+    assert.equal(Number(compControls[name].value),compressorSlot.parameters[name],'selected Compressor slot displays native '+name);
+   assert.equal(compOutputs.gain.textContent,'4.50');assert.equal(compOutputs.mix.textContent,'0.80');
+   assert.equal(Number(controls.p1Gain.value),0,'selected Compressor slot shows EQ defaults without changing snapshot');
+   document.activeElement=compControls.release;compControls.release.value='0.3';
+   const updatedSnapshot=slotSnapshot([sixSlot(1,true,1200,3),{...compressorSlot,parameters:{...compressorSlot.parameters,release:.2}}],8);
+   context.snapshot=updatedSnapshot;
+   context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,true);
+   assert.equal(Number(compControls.release.value),.3,'focused Compressor release keeps local edit');
+   assert.equal(compOutputs.release.textContent,'0.30','focused Compressor release keeps local readout');
+   assert.equal(Number(compControls.threshold.value),-20,'other Compressor controls still refresh');
+   document.activeElement=null;context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,false);
+   assert.equal(Number(compControls.release.value),.2,'blurred Compressor release refreshes to native');
+   assert.equal(compOutputs.release.textContent,'0.20');
+   document.activeElement=compPreset;compPreset.value='hard';
+   context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,true);
+   assert.equal(compPreset.value,'hard','focused Compressor preset keeps local selection');
+   document.activeElement=null;context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,true);
+   assert.equal(compPreset.value,'drums','blurred Compressor preset refreshes to native');
+   select.value='1';await select.listeners.change[0]();
+   assert.equal(calls.length,0,'switching to an EQ slot sends no request');
+   assert.equal(compEnabled.checked,false,'EQ slot shows Compressor bypass');
+   assert.equal(compPreset.value,'','EQ slot shows custom Compressor preset');
+   assert.equal(Number(compControls.gain.value),2,'EQ slot shows native Compressor defaults');
+   assert.equal(context.inputFxPresetSelection,'5','slot switch keeps FX library preset selection');
+   context.inputFxPresetSelection='9';
+   compControls.gain.value='3.5';await compControls.gain.listeners.input[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:compressor',parameters:{gain:3.5}},monitorOnly:false,action:'fx'},
+    'Compressor parameter edit targets the selected InputId 0 slot with changed field only');
+   assert.equal(compOutputs.gain.textContent,'3.50');
+   assert.equal(context.inputFxPresetSelection,'','Compressor parameter edit clears FX library preset selection');
+   context.inputFxPresetSelection='9';compEnabled.checked=true;await compEnabled.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:compressor',enabled:true},monitorOnly:false,action:'fx'},
+    'Compressor enable targets the selected slot');
+   assert.equal(context.inputFxPresetSelection,'');
+   context.inputFxPresetSelection='9';const showsBeforePreset=presetShows;compPreset.value='drums';await compPreset.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:compressor',preset:'drums'},monitorOnly:false,action:'fx'},
+    'Compressor preset targets the selected slot by stable preset name');
+   assert.equal(context.inputFxPresetSelection,'');
+   assert.equal(presetShows,showsBeforePreset+1,'Compressor preset edit immediately clears the FX library preset display');
+   const beforeCustom=calls.length;compPreset.value='';await compPreset.listeners.change[0]();
+   assert.equal(calls.length,beforeCustom,'empty Compressor custom selection sends no request');
+   assert.equal(errors.length,0,'Compressor controls have no runtime errors');
+   console.log('PASS: native INPUT Compressor controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes and clear FX library preset selection');
   }
   {
    const begin=source.indexOf('        // INPUT_FX_PRESET_UI_BEGIN');
@@ -2362,8 +2486,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const inputMarkupEnd=source.indexOf('`;',inputMarkupStart);
    assert(inputMarkupStart>=0&&inputMarkupEnd>inputMarkupStart,'locate production INPUT strip markup');
    const inputMarkup=source.slice(inputMarkupStart,inputMarkupEnd);
-   assert(!inputMarkup.includes('native-input-fx-')&&!inputMarkup.includes('native-input-eq-'),
-    'INPUT mixer markup contains no inline input FX/EQ/slot/preset controls');
+   assert(!inputMarkup.includes('native-input-fx-')&&!inputMarkup.includes('native-input-eq-')&&!inputMarkup.includes('native-input-compressor-'),
+    'INPUT mixer markup contains no inline input FX/EQ/Compressor/slot/preset controls');
    for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor','native-monitor-level','native-input-meter'])
     assert(inputMarkup.includes(`id="${id}"`),'INPUT mixer keeps router/meter control '+id);
    const panelStart=source.indexOf("const inputFxPanel=document.createElement('div');");
@@ -2378,20 +2502,30 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const movedIds=['native-input-fx-slot','native-input-eq-enabled','native-input-fx-preset','native-input-fx-preset-name',
     'native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up',
     'native-input-fx-preset-move-down','native-input-fx-preset-delete','native-input-eq-reset-flat','native-input-eq-clear-slot',
-    ...inputEqParamIds.map(name=>'native-input-eq-'+name),...inputEqParamIds.map(name=>'native-input-eq-'+name+'-value')];
+    'native-input-compressor-enabled','native-input-compressor-preset',
+    ...inputEqParamIds.map(name=>'native-input-eq-'+name),...inputEqParamIds.map(name=>'native-input-eq-'+name+'-value'),
+    ...inputCompressorParamIds.map(name=>'native-input-compressor-'+name),...inputCompressorParamIds.map(name=>'native-input-compressor-'+name+'-value')];
    for(const id of movedIds)assert(panelSource.includes(`id="${id}"`),'Effects Controls input panel contains '+id);
-   assert(source.includes("const inputFxSlotSelect=inputFxPanel.querySelector('#native-input-fx-slot');"),
+   assert(source.includes("const inputCompressorEnabled=inputFxPanel.querySelector('#native-input-compressor-enabled');")&&source.includes("const inputCompressorPreset=inputFxPanel.querySelector('#native-input-compressor-preset');"),
+   'input Compressor controls bind inside the Effects Controls input panel');
+  assert(source.includes("const inputFxSlotSelect=inputFxPanel.querySelector('#native-input-fx-slot');"),
     'input FX controls bind inside the Effects Controls input panel');
-   for(const id of ['native-input-fx-slot','native-input-eq-enabled','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
+   for(const id of ['native-input-fx-slot','native-input-eq-enabled','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
     assert(!source.includes(`input.querySelector('#${id}')`),'input FX control '+id+' is not bound from the INPUT mixer');
    for(const name of inputEqParamIds){
     assert(!source.includes(`input.querySelector('#native-input-eq-${name}')`),'input EQ parameter '+name+' is not bound from the INPUT mixer');
     assert(!source.includes(`input.querySelector('#native-input-eq-${name}-value')`),'input EQ readout '+name+' is not bound from the INPUT mixer');
    }
+   for(const name of inputCompressorParamIds){
+    assert(!source.includes(`input.querySelector('#native-input-compressor-${name}')`),'input Compressor parameter '+name+' is not bound from the INPUT mixer');
+    assert(!source.includes(`input.querySelector('#native-input-compressor-${name}-value')`),'input Compressor readout '+name+' is not bound from the INPUT mixer');
+   }
    assert(source.includes("document.getElementById('fx-controls-container').append(inputFxPanel);"),
     'input FX panel is inserted into the existing Effects Controls area');
    assert.equal((source.match(/id="native-input-fx-slot"/g)||[]).length,1,'the slot selector has exactly one production element');
    assert.equal((source.match(/id="native-input-eq-p1Gain"/g)||[]).length,1,'input EQ controls are not duplicated inline');
+   assert.equal((source.match(/id="native-input-compressor-threshold"/g)||[]).length,1,'input Compressor controls are not duplicated inline');
+   assert.equal((source.match(/id="native-input-compressor-enabled"/g)||[]).length,1,'input Compressor enable exists once only');
   }
   {
    const equalizer=fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8');

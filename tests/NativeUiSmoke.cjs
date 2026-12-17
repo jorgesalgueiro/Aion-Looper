@@ -114,10 +114,10 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  // Native INPUT strip controls, meters and the persistent unmonitored-input
  // capture warning; snapshots are only presented, no OS dialog/recording starts.
  {
-  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,fxInInput:['native-input-fx-slot','native-input-fx-preset','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-eq-clear-slot'].filter(id=>!!input.querySelector('#'+id)).length,panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
+  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,fxInInput:['native-input-fx-slot','native-input-fx-preset','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain'].filter(id=>!!input.querySelector('#'+id)).length,panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
   assert(strip.present&&strip.enabled,JSON.stringify(strip));
   assert(strip.meter.includes('INPUT METER')&&strip.recMeter.includes('REC METER'),JSON.stringify(strip));
-  assert.equal(strip.fxInInput,0,'INPUT mixer/router contains no inline input FX/slot/EQ/preset controls');
+  assert.equal(strip.fxInInput,0,'INPUT mixer/router contains no inline input FX/slot/EQ/Compressor/preset controls');
   assert(strip.panelPresent&&!strip.panelVisible,'input FX panel lives in Effects Controls and starts hidden under track scope');
   const originalInput=await evaluate(`AionNative.request({operation:'snapshot'})`);
   assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:0})`)).ok,'monitor off parameter for warning fixture');
@@ -176,7 +176,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   // native track-selection or FX command.
   {
    const scopeBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
-   const scopeDom=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module'),input=document.getElementById('inputTracksContainer');if(!tab||!panel)return {found:false};const initial={panelVisible:panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};tab.focus();tab.click();const active={focused:document.activeElement===tab,label:tab.textContent.trim(),active:tab.classList.contains('active'),scope:tab.dataset.fxScope,inputId:tab.dataset.inputId,panelVisible:panel.getBoundingClientRect().height>0,panelScope:panel.dataset.fxScope,panelInputId:panel.dataset.inputId,title:document.getElementById('native-input-fx-title')?.textContent||'',header:panel.querySelector('.module-header')?.textContent||'',eqVisible:!!eq&&eq.getBoundingClientRect().height>0,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot'].map(id=>{const e=document.getElementById(id);return {id,exists:!!e,inPanel:!!e&&panel.contains(e),inInput:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};})};return {found:true,initial,active,tabCount:document.querySelectorAll('#fx-tabs-container .tab-btn').length,tabIsLast:document.querySelector('#fx-tabs-container .tab-btn:last-child')===tab};})()`);
+   const scopeDom=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module'),input=document.getElementById('inputTracksContainer');if(!tab||!panel)return {found:false};const initial={panelVisible:panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};tab.focus();tab.click();const active={focused:document.activeElement===tab,label:tab.textContent.trim(),active:tab.classList.contains('active'),scope:tab.dataset.fxScope,inputId:tab.dataset.inputId,panelVisible:panel.getBoundingClientRect().height>0,panelScope:panel.dataset.fxScope,panelInputId:panel.dataset.inputId,title:document.getElementById('native-input-fx-title')?.textContent||'',header:panel.querySelector('.module-header')?.textContent||'',eqVisible:!!eq&&eq.getBoundingClientRect().height>0,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain'].map(id=>{const e=document.getElementById(id);return {id,exists:!!e,inPanel:!!e&&panel.contains(e),inInput:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};})};return {found:true,initial,active,tabCount:document.querySelectorAll('#fx-tabs-container .tab-btn').length,tabIsLast:document.querySelector('#fx-tabs-container .tab-btn:last-child')===tab};})()`);
    assert(scopeDom.found,'actual InputId 0 Effects Controls tab exists');
    assert.equal(scopeDom.tabCount,21,'Effects Controls has 20 loop tabs plus one actual input tab');
    assert(scopeDom.tabIsLast,'input tab is appended after existing loop tabs');
@@ -685,6 +685,188 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
      }catch{}
     }
     try{await evaluate(`(()=>{const n=document.getElementById('native-input-fx-preset-name');if(n)n.value='';})()`);}catch{}
+   }
+  }
+  // Actual InputId 0 native Compressor controls through the real WebView2 DOM:
+  // appear only in the input tab, target the selected slot with exact
+  // generation-bound requests, preserve other slots/inputs/Loop track compressor
+  // settings and project reload state.
+  {
+   const compDefaults={threshold:-16,ratio:4,knee:10,attack:.01,release:.15,gain:2,mix:1};
+   const compNames=['threshold','ratio','knee','attack','release','gain','mix'];
+   const compPresets=['default','modern','drums','guitar','vocals','soft','hard','sustain','parallel-crush','gentle-glide','snap'];
+   const originalSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const originalSlots=originalSnap.mixer?.inputs?.[0]?.fxSlots||[];
+   const originalInput=(({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode})=>({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode}))(originalSnap.mixer?.inputs?.[0]||{});
+   const originalTrackComp=JSON.stringify(originalSnap.tracks?.[0]?.compressor??null);
+   const compPrefix='UI COMP '+Date.now().toString(36)+Math.random().toString(36).slice(2,5)+' ';
+   const compProjectFile=path.join(output,'native-ui-smoke-compressor-'+Date.now().toString(36)+'.aionp');
+   const compNormalize=list=>(list||[]).filter(fx=>fx.backend&&fx.backend!=='empty').map(fx=>fx.backend==='native:compressor'
+    ?{slot:fx.slot,backend:fx.backend,enabled:fx.enabled,preset:fx.preset||'',parameters:Object.fromEntries(compNames.map(name=>[name,fx.parameters?.[name]]))}
+    :{slot:fx.slot,backend:fx.backend,enabled:fx.enabled,parameters:fx.parameters}).sort((a,b)=>a.slot-b.slot);
+   const compSnap=async()=>{const snap=await evaluate(`AionNative.request({operation:'snapshot'})`);return {snap,slots:compNormalize(snap.mixer?.inputs?.[0]?.fxSlots)};};
+   const compUi=()=>evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot'),names=${JSON.stringify(compNames)},panel=document.getElementById('native-input-fx-panel'),input=document.getElementById('inputTracksContainer');const ui={slot:s.value,focused:document.activeElement===s,enabled:el('native-input-compressor-enabled').checked,preset:el('native-input-compressor-preset').value,presetFocused:document.activeElement?.id==='native-input-compressor-preset',active:document.activeElement?.id||'',inPanel:['native-input-compressor-enabled','native-input-compressor-preset',...names.flatMap(name=>['native-input-compressor-'+name,'native-input-compressor-'+name+'-value'])].every(id=>{const e=el(id);return !!e&&panel.contains(e)&&!input.querySelector('#'+id);}),values:{},texts:{}};for(const name of names){ui.values[name]=Number(el('native-input-compressor-'+name).value);ui.texts[name]=el('native-input-compressor-'+name+'-value').textContent;}return ui;})()`);
+   const compRequest=async(slot,fields)=>{const reply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(fields)}});})()`);assert(reply.ok,'compressor fixture accepted: '+JSON.stringify(reply));};
+   const compWaitUi=async(predicate,label)=>{let dom,native;for(let n=0;n<180;++n){dom=await compUi();native=await compSnap();if(predicate(dom,native))return {dom,native};await delay(50);}assert.fail(label+': '+JSON.stringify({dom,native:native.slots}));};
+   const compFocusSlot=async slot=>{
+    const focused=await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.focus();s.value='${slot}';s.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===s;})()`);
+    assert(focused,'compressor slot selector keeps focus while choosing placement '+slot);
+   };
+   const compPresetExpected=(()=>{const base={threshold:-24,ratio:6,knee:5,attack:.015,release:.1,gain:4,mix:1};const makeup=Math.min(25,(1-1/6)*24-1);base.gain=Math.pow(10,makeup/20);return base;})();
+   const compSteps={threshold:1,ratio:.1,knee:1,attack:.001,release:.01,gain:.1,mix:.01};
+   const compNear=(actual,expected,tolerance=1e-4)=>Math.abs(actual-expected)<=tolerance;
+   const compOnStep=(name,dom,native)=>Math.abs(dom-native)<=compSteps[name]/2+1e-6;
+   let compPresetId=null,compRequestsInstalled=false;
+   try{
+    for(let slot=0;slot<4;++slot)await compRequest(slot,{backend:'empty'});
+    await compRequest(1,{backend:'native:eq',enabled:true,parameters:{p1Freq:1200,p1Gain:3}});
+    await compRequest(3,{backend:'native:compressor',enabled:true,preset:'hard'});
+    // Track Compressor fixture must remain independent from all InputId 0 edits.
+    const trackCompReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'compressor',track:0,action:'set',values:{threshold:-22,ratio:6,gain:3.5},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+    assert(trackCompReply.ok,'track Compressor fixture accepted');
+    let trackCompSet;
+    for(let n=0;n<80;++n){trackCompSet=await evaluate(`AionNative.request({operation:'snapshot'})`);if(Math.abs(trackCompSet.tracks[0].compressor.values.threshold+22)<1e-6&&Math.abs(trackCompSet.tracks[0].compressor.values.ratio-6)<1e-6&&Math.abs(trackCompSet.tracks[0].compressor.values.gain-3.5)<1e-6)break;await delay(50);}
+    assert(Math.abs(trackCompSet.tracks[0].compressor.values.threshold+22)<1e-6&&Math.abs(trackCompSet.tracks[0].compressor.values.ratio-6)<1e-6&&Math.abs(trackCompSet.tracks[0].compressor.values.gain-3.5)<1e-6,'track Compressor fixture committed');
+    const trackCompFixture=JSON.stringify(trackCompSet.tracks[0].compressor);
+    const originalFixtureSlots=await compSnap();
+    await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+    assert(await evaluate(`document.getElementById('native-input-fx-panel').getBoundingClientRect().height>0`),'input tab selected for Compressor fixture');
+    await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.compFxRequests={calls:[],restore(){b.emitEvent=original;delete window.compFxRequests;}};b.emitEvent=function(name,message){if(name==='__juce__invoke'){const request=message?.params?.[0];if(request?.operation==='mixer'&&request.action==='fx'){const {_aionSession,...clean}=request;window.compFxRequests.calls.push(clean);}}return original.call(this,name,message);};})()`);
+    compRequestsInstalled=true;
+    await compFocusSlot(0);
+    const emptyUi=await compWaitUi((dom,native)=>dom.slot==='0'&&dom.focused&&!dom.enabled&&dom.preset===''&&compNames.every(name=>dom.values[name]===compDefaults[name])&&dom.texts.attack==='0.010'&&dom.texts.gain==='2.00'&&dom.inPanel,'empty slot 0 shows Compressor defaults/bypass in input panel');
+    assert.deepEqual(emptyUi.native.slots,originalFixtureSlots.slots,'empty Compressor fixture state reads baseline');
+    assert.equal(await evaluate(`window.compFxRequests.calls.length`),0,'selecting empty Compressor slot sends no request');
+    // Parameter edit on empty slot creates only slot 0 with exact changed field.
+    const beforeCreate=await compSnap();
+    await evaluate(`(()=>{window.compFxRequests.calls.length=0;const c=document.getElementById('native-input-compressor-threshold');c.focus();c.value='-24';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    const created=await compWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.active==='native-input-compressor-threshold'&&dom.values.threshold===-24&&dom.texts.threshold==='-24.00'
+      &&changed?.backend==='native:compressor'&&changed.enabled===false&&changed.preset===''&&changed.parameters.threshold===-24
+      &&compNames.every(name=>compNear(changed.parameters[name],name==='threshold'?-24:compDefaults[name])&&dom.texts[name]===Number(dom.values[name]).toFixed(name==='attack'?3:2))
+      &&JSON.stringify(others)===JSON.stringify(beforeCreate.slots.filter(fx=>fx.slot!==0));
+    },'empty selected slot Compressor parameter edit creates only that slot');
+    await evaluate(`window.compFxRequests.calls.length===1||(()=>{throw Error('expected one compressor parameter request, got '+window.compFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.compFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforeCreate.snap.generation,backend:'native:compressor',parameters:{threshold:-24}},'empty slot Compressor parameter sends exact generation-bound changed-field request');
+    // Enable checkbox targets only the selected slot.
+    const beforeEnable=await compSnap();
+    await evaluate(`(()=>{window.compFxRequests.calls.length=0;const e=document.getElementById('native-input-compressor-enabled');e.focus();e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    const enabled=await compWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.active==='native-input-compressor-enabled'&&dom.enabled&&changed?.enabled===true&&changed.preset===''&&changed.parameters.threshold===-24
+      &&JSON.stringify(others)===JSON.stringify(beforeEnable.slots.filter(fx=>fx.slot!==0));
+    },'selected Compressor enable changes only slot 0');
+    await evaluate(`window.compFxRequests.calls.length===1||(()=>{throw Error('expected one compressor enable request, got '+window.compFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.compFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforeEnable.snap.generation,backend:'native:compressor',enabled:true},'Compressor enable sends exact generation-bound request');
+    // Preset selection applies native frozen values and keeps focus.
+    const beforePreset=await compSnap();
+    await evaluate(`(()=>{window.compFxRequests.calls.length=0;const p=document.getElementById('native-input-compressor-preset');p.focus();p.value='drums';p.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    const presetApplied=await compWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.preset==='drums'&&dom.presetFocused&&dom.enabled&&changed?.enabled===true&&changed.preset==='drums'
+      &&compNames.every(name=>compNear(changed.parameters[name],compPresetExpected[name])&&compOnStep(name,dom.values[name],changed.parameters[name])&&dom.texts[name]===Number(dom.values[name]).toFixed(name==='attack'?3:2))
+      &&JSON.stringify(others)===JSON.stringify(beforePreset.slots.filter(fx=>fx.slot!==0));
+    },'Compressor preset drums applies frozen native values with focus');
+    await evaluate(`window.compFxRequests.calls.length===1||(()=>{throw Error('expected one compressor preset request, got '+window.compFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.compFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforePreset.snap.generation,backend:'native:compressor',preset:'drums'},'Compressor preset sends exact generation-bound request');
+    // Manual parameter edit resets preset to custom and preserves other compressor values.
+    const beforeGain=await compSnap();
+    await evaluate(`(()=>{window.compFxRequests.calls.length=0;const c=document.getElementById('native-input-compressor-gain');c.focus();c.value='3.5';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    const gainEdited=await compWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.active==='native-input-compressor-gain'&&dom.preset===''&&dom.values.gain===3.5&&dom.texts.gain==='3.50'
+      &&changed?.enabled===true&&changed.preset===''&&changed.parameters.gain===3.5&&compNear(changed.parameters.threshold,compPresetExpected.threshold)
+      &&JSON.stringify(others)===JSON.stringify(beforeGain.slots.filter(fx=>fx.slot!==0));
+    },'Compressor manual gain edit resets preset and preserves focus');
+    await evaluate(`window.compFxRequests.calls.length===1||(()=>{throw Error('expected one compressor parameter request, got '+window.compFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.compFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforeGain.snap.generation,backend:'native:compressor',parameters:{gain:3.5}},'Compressor parameter sends exact generation-bound changed-field request');
+    // Save FX-only library preset containing Compressor chain, mutate slot, apply restores it.
+    const saveComp=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'savePreset',inputId:0,name:${JSON.stringify(compPrefix+'Chain')},generation:s.generation});})()`);
+    assert(saveComp.ok&&saveComp.preset?.id,'Compressor chain preset saved');
+    compPresetId=Number(saveComp.preset.id);
+    await compRequest(0,{backend:'native:eq',enabled:false});
+    await compRequest(1,{backend:'empty'});
+    const mutated=await compWaitUi(dom=>dom.slot==='0'&&!dom.enabled&&dom.preset===''&&dom.values.threshold===-16,'Compressor chain cleared before preset apply');
+    assert(mutated.native.slots.length===2&&mutated.native.slots.some(fx=>fx.slot===0&&fx.backend==='native:eq')&&mutated.native.slots.some(fx=>fx.slot===3&&fx.backend==='native:compressor'),'preset apply fixture keeps EQ slot and unrelated slot 3');
+    const applyUi=await evaluate(`(()=>{const p=document.getElementById('native-input-fx-preset');p.focus();p.value='${compPresetId}';p.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===p;})()`);
+    assert(applyUi,'FX library preset selector keeps focus while applying Compressor chain');
+    const restoredChain=await compWaitUi((dom,native)=>dom.slot==='0'&&dom.enabled&&dom.values.gain===3.5&&dom.preset===''&&native.slots.length===3
+     &&native.slots.some(fx=>fx.slot===0&&fx.backend==='native:compressor'&&fx.enabled&&fx.parameters.gain===3.5&&compNear(fx.parameters.threshold,compPresetExpected.threshold))
+     &&native.slots.some(fx=>fx.slot===1&&fx.backend==='native:eq'&&fx.parameters.p1Gain===3)
+     &&native.slots.some(fx=>fx.slot===3&&fx.backend==='native:compressor'&&fx.enabled&&fx.preset==='hard'),'FX library apply restores Compressor and EQ chain');
+    assert.equal(restoredChain.native.slots.find(fx=>fx.slot===0).preset,'','applied Compressor preset remains custom after manual parameter edit');
+    // Slot switches are presentation-only and preserve state/other slots/inputs.
+    await evaluate(`window.compFxRequests.calls.length=0`);
+    await compFocusSlot(3);
+    const slot3=await compWaitUi((dom,native)=>{
+     const hard=native.slots.find(fx=>fx.slot===3);
+     return dom.slot==='3'&&dom.focused&&dom.enabled&&dom.preset==='hard'
+      &&hard?.preset==='hard'&&dom.values.threshold===-30&&dom.values.ratio===12&&dom.values.knee===0&&dom.values.mix===1
+      &&compOnStep('attack',dom.values.attack,hard.parameters.attack)&&compOnStep('release',dom.values.release,hard.parameters.release)&&compOnStep('gain',dom.values.gain,hard.parameters.gain)
+      &&JSON.stringify(native.slots)===JSON.stringify(restoredChain.native.slots);
+    },'slot 3 shows its own native Compressor state');
+    assert.equal(await evaluate(`window.compFxRequests.calls.length`),0,'switching to slot 3 sends no extra request');
+    await compFocusSlot(1);
+    const slot1=await compWaitUi((dom,native)=>dom.slot==='1'&&dom.focused&&!dom.enabled&&dom.preset===''&&compNames.every(name=>compNear(dom.values[name],compDefaults[name]))&&JSON.stringify(native.slots)===JSON.stringify(restoredChain.native.slots),'EQ slot 1 shows Compressor defaults without mutating state');
+    assert.equal(await evaluate(`window.compFxRequests.calls.length`),0,'switching to EQ slot sends no Compressor request');
+    await compFocusSlot(3);
+    await compWaitUi(dom=>dom.slot==='3'&&dom.enabled&&dom.preset==='hard'&&dom.values.threshold===-30,'slot 3 restores its Compressor display');
+    const afterSlotSwitch=await compSnap();
+    assert.deepEqual(afterSlotSwitch.slots,restoredChain.native.slots,'slot switching preserves every input FX slot');
+    assert.deepEqual((({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode})=>({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode}))(afterSlotSwitch.snap.mixer.inputs[0]),originalInput,'input Compressor operations preserve InputId 0 router fields');
+    assert.equal(JSON.stringify(afterSlotSwitch.snap.tracks[0].compressor),trackCompFixture,'input Compressor operations preserve Loop track Compressor settings');
+    // Actual project save/open roundtrip restores Compressor slot state and UI.
+    if(afterSlotSwitch.snap.audioReady){
+     const saveReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'save',path:${JSON.stringify(compProjectFile)},overwrite:true,generation:s.generation,expiresAt:Date.now()+4000});})()`);
+     assert(saveReply.ok&&saveReply.queued,'Compressor project save admitted: '+JSON.stringify(saveReply));
+     let savedSnap;
+     for(let n=0;n<300;++n){savedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy)break;await delay(100);}
+     assert(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy,'Compressor project save completed');
+     const openReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'open',path:${JSON.stringify(compProjectFile)},replace:false,generation:s.generation});})()`);
+     assert(openReply.ok&&openReply.queued,'Compressor project open admitted: '+JSON.stringify(openReply));
+     let openedSnap;
+     for(let n=0;n<400;++n){openedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady&&openedSnap.mixer?.inputs?.[0]?.fxSlots?.some(fx=>fx.slot===3&&fx.backend==='native:compressor'&&fx.preset==='hard'))break;await delay(100);}
+     assert(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady,'Compressor project open completed');
+     const reopenedSlots=compNormalize(openedSnap.mixer.inputs[0].fxSlots);
+     assert.deepEqual(reopenedSlots,restoredChain.native.slots,'project save/open restores Compressor and EQ input FX slots');
+     await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+     await compFocusSlot(3);
+     await compWaitUi((dom,native)=>dom.slot==='3'&&dom.enabled&&dom.preset==='hard'&&dom.values.threshold===-30&&native.slots.some(fx=>fx.slot===0&&fx.backend==='native:compressor'&&fx.enabled&&fx.parameters.gain===3.5),'reopened project UI displays restored Compressor slot');
+     assert.equal(JSON.stringify((await compSnap()).snap.tracks[0].compressor),trackCompFixture,'project save/open preserves Loop track Compressor settings');
+    }
+    console.log('PASS: actual WebView2 InputId 0 Compressor controls appear only in the input tab, target the selected slot with exact generation-bound requests, preserve other slots/inputs/track Compressor settings and project reload state');
+   }finally{
+    try{await evaluate(`window.compFxRequests?.restore()`);}catch{}
+    try{fs.rmSync(compProjectFile,{force:true});}catch{}
+    try{
+     const remaining=await evaluate(`AionNative.request({operation:'snapshot'})`);
+     for(const preset of remaining.mixer?.presets||[]){
+      if(!String(preset.name).startsWith(compPrefix))continue;
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'deletePreset',inputId:0,presetId:${Number(preset.id)},generation:s.generation});})()`);
+     }
+    }catch{}
+    for(let slot=0;slot<4;++slot){
+     try{
+      const original=originalSlots.find(fx=>fx.slot===slot);
+      let restore={backend:'empty'};
+      if(original){
+       restore={backend:original.backend,enabled:original.enabled};
+       if(original.backend==='native:eq'||original.backend==='native:compressor')restore.parameters=original.parameters;
+       if(original.backend==='native:compressor'&&original.preset)restore.preset=original.preset;
+      }
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
+     }catch{}
+    }
+    try{
+     const restoredComp=JSON.parse(originalTrackComp);
+     if(restoredComp){
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'compressor',track:0,action:'enable',enabled:${restoredComp.enabled},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+      if(restoredComp.preset)await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'compressor',track:0,action:'preset',preset:${JSON.stringify(restoredComp.preset)},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+      else await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'compressor',track:0,action:'set',values:${JSON.stringify(restoredComp.values)},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+     }
+    }catch{}
+    try{await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.value='3';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);}catch{}
    }
   }
   console.log('PASS: actual native input EQ enable/parameter controls, visible gain and generation-fenced shared state');

@@ -749,22 +749,22 @@ buttons and CLI use this same processor path; no input flag is required from the
 client. This is implemented in the native preview; see MIGRATION_CURRENT.md for
 executed Windows/Linux coverage and the remaining integration observation.
 
-### Input FX (first native backend)
+### Input FX (native EQ and Compressor backends)
 
-InputId 0 has four bounded placement slots with stable indices 0..3. The first
-implemented backend is `native:eq`, reusing the existing stereo native EQ and
-its parameter names/ranges. The INPUT strip exposes one SLOT selector for the
-four stable placements (FX 1..FX 4), EQ enable, the existing low/high cut and
-first-band frequency/gain controls, and focused controls for all remaining
-native EQ parameters: low/high shelf frequency/gain, bands 2..6
-frequency/gain/Q and first-band Q. Every control targets and displays the
-selected slot's own native state (native defaults and bypass for an empty
-slot). Changing the selected slot is presentation-only: it sends no mixer
-request, never edits audio, snapshot state or another slot's settings, and
-never clears the selected preset; real EQ edits still clear preset selection
-and send only the changed `enabled` or parameter field. The generic development
-CLI can address every slot and all 24 native EQ parameters. This is native
-input processing, not third-party plugin hosting.
+InputId 0 has four bounded placement slots with stable indices 0..3. Implemented
+backends are `native:eq` (existing stereo native EQ and its parameter names/ranges)
+and `native:compressor` (existing native Compressor DSP, fixed 7 parameter names/
+ranges, frozen preset names and manual enable/bypass transition). The Effects
+Controls INPUT 0 tab exposes one SLOT selector for the four stable placements
+(FX 1..FX 4), EQ enable/parameters, Compressor enable/preset/parameters, RESET
+FLAT, CLEAR SLOT and the FX-only preset library controls. Every control targets
+and displays the selected slot's own native state (native defaults and bypass
+for an empty slot). Changing the selected slot is presentation-only: it sends no
+mixer request, never edits audio, snapshot state or another slot's settings,
+and never clears the selected preset; real EQ or Compressor edits still clear
+preset selection and send only the changed field. The generic development CLI
+can address every slot and both backend parameter sets. This is native input
+processing, not third-party plugin hosting.
 
 Use the current `generation` from `status` in the request (replace `123` below):
 
@@ -772,23 +772,29 @@ Use the current `generation` from `status` in the request (replace `123` below):
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","enabled":true,"parameters":{"p1Freq":1200,"p1Gain":6},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"enabled":false,"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"empty","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:compressor","enabled":true,"preset":"drums","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:compressor","parameters":{"threshold":-24,"ratio":6},"generation":123}'
 ```
 
 Replies acknowledge admission through the existing mixer owner; snapshots expose
-`mixer.inputs[0].fxSlots`. Invalid slot/backend/parameter/range or stale generation
-is rejected atomically. Enable/bypass ramps over 20 ms; parameter edits use the
-existing native EQ smoothing. Each slot has independent state. DRY remains after
-channel selection and before trim; WET includes trim and input FX before
-fader/pan/mute. Wet loop capture, wet stems and the performed mix consume this
-same stream once, while dry stems/capture preserve the source. Monitoring does
-not gate input capture. No latency compensation is added.
+`mixer.inputs[0].fxSlots` with `backend` plus `enabled` and backend-specific
+`parameters`; Compressor slots also expose their frozen preset name or empty for
+custom values. Invalid slot/backend/preset/parameter/range or stale generation is
+rejected atomically. EQ enable/bypass ramps over 20 ms with existing native EQ
+smoothing; Compressor enable/bypass uses the native Compressor manual transition
+and parameter updates use its existing target smoothing. Each slot has independent
+state. DRY remains after channel selection and before trim; WET includes trim and
+input FX before fader/pan/mute. Wet loop capture, wet stems and the performed mix
+consume this same stream once, while dry stems/capture preserve the source.
+Monitoring does not gate input capture. No latency compensation is added.
 
-Mixer state version 3 stores slot/backend/enabled/parameter values plus the
-FX-only preset library. Existing version-1 empty chains, version-2 FX chains and
-projects without MixerState still load (with an empty preset library).
-Unknown or malformed effect or preset state is refused without replacing the
-session. The schema can gain backend IDs later; the current backend list is a
-supported implementation boundary, not a permanent effect-file catalog.
+Mixer state version 3 stores slot/backend/enabled/parameter values (plus the
+Compressor preset index when applicable) and the FX-only preset library.
+Existing version-1 empty chains, version-2 FX chains and projects without
+MixerState still load (with an empty preset library). Unknown or malformed effect
+or preset state is refused without replacing the session. The schema can gain
+backend IDs later; the current backend list is a supported implementation
+boundary, not a permanent effect-file catalog.
 
 ### Input FX preset library (FX-only)
 

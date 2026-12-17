@@ -40,7 +40,7 @@
         inputFxPanel.style.cssText='grid-column:1 / -1;display:none;border-color:#4fd';
         inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — INPUT FX (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span></div>
             <div class="module-content">
-            <div class="mixer-label">INPUT 0 · INPUT FX SLOT, NATIVE EQ &amp; PRESETS</div>
+            <div class="mixer-label">INPUT 0 · INPUT FX SLOT, NATIVE EQ, COMPRESSOR &amp; PRESETS</div>
             <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
                 <label>SLOT <select id="native-input-fx-slot" aria-label="Input FX slot"><option value="0">FX 1</option><option value="1">FX 2</option><option value="2">FX 3</option><option value="3">FX 4</option></select></label>
                 <label>EQ ON <input id="native-input-eq-enabled" type="checkbox" aria-label="Input EQ enabled"></label>
@@ -68,6 +68,16 @@
                 <label>B6 Q <input id="native-input-eq-p6Q" class="mixer-slider" type="range" min="0.1" max="10" step="0.01" value="0.707" aria-label="Input EQ sixth band Q"><output id="native-input-eq-p6Q-value">0.71</output></label>
                 <label>HS Hz <input id="native-input-eq-hsFreq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="5000" aria-label="Input EQ high shelf frequency"><output id="native-input-eq-hsFreq-value">5000</output></label>
                 <label>HS dB <input id="native-input-eq-hsGain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ high shelf gain"><output id="native-input-eq-hsGain-value">0.0</output></label>
+                <span style="flex-basis:100%;height:0;"></span>
+                <label>COMP ON <input id="native-input-compressor-enabled" type="checkbox" aria-label="Input Compressor enabled"></label>
+                <label>COMP PRESET <select id="native-input-compressor-preset" aria-label="Input Compressor preset"><option value="">-- CUSTOM --</option><option value="default">default</option><option value="modern">modern</option><option value="drums">drums</option><option value="guitar">guitar</option><option value="vocals">vocals</option><option value="soft">soft</option><option value="hard">hard</option><option value="sustain">sustain</option><option value="parallel-crush">parallel-crush</option><option value="gentle-glide">gentle-glide</option><option value="snap">snap</option></select></label>
+                <label>THRESHOLD <input id="native-input-compressor-threshold" class="mixer-slider" type="range" min="-100" max="0" step="1" value="-16" aria-label="Input Compressor threshold"><output id="native-input-compressor-threshold-value">-16.00</output></label>
+                <label>RATIO <input id="native-input-compressor-ratio" class="mixer-slider" type="range" min="1" max="20" step="0.1" value="4" aria-label="Input Compressor ratio"><output id="native-input-compressor-ratio-value">4.00</output></label>
+                <label>KNEE <input id="native-input-compressor-knee" class="mixer-slider" type="range" min="0" max="40" step="1" value="10" aria-label="Input Compressor knee"><output id="native-input-compressor-knee-value">10.00</output></label>
+                <label>ATTACK <input id="native-input-compressor-attack" class="mixer-slider" type="range" min="0" max="1" step="0.001" value="0.01" aria-label="Input Compressor attack"><output id="native-input-compressor-attack-value">0.010</output></label>
+                <label>RELEASE <input id="native-input-compressor-release" class="mixer-slider" type="range" min="0.01" max="1" step="0.01" value="0.15" aria-label="Input Compressor release"><output id="native-input-compressor-release-value">0.15</output></label>
+                <label>MAKEUP GAIN <input id="native-input-compressor-gain" class="mixer-slider" type="range" min="0" max="20" step="0.1" value="2" aria-label="Input Compressor makeup gain"><output id="native-input-compressor-gain-value">2.00</output></label>
+                <label>MIX <input id="native-input-compressor-mix" class="mixer-slider" type="range" min="0" max="1" step="0.01" value="1" aria-label="Input Compressor mix"><output id="native-input-compressor-mix-value">1.00</output></label>
                 <label>PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label>
                 <button id="native-input-eq-reset-flat" type="button" class="small" aria-label="Reset selected input EQ slot to flat defaults">RESET FLAT</button>
                 <button id="native-input-eq-clear-slot" type="button" class="small" aria-label="Clear selected input FX slot to empty">CLEAR SLOT</button>
@@ -79,7 +89,7 @@
                 <button id="native-input-fx-preset-move-down" type="button" class="small">MOVE DOWN</button>
                 <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
             </div>
-            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. Loop track effects and Reverse stay in the Loop tabs. Native EQ is the only implemented input effect; other track effects are not yet available on inputs.</p>
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. Loop track effects and Reverse stay in the Loop tabs. Native EQ (native:eq) and Compressor (native:compressor) are the implemented input effects; other track effects are not yet available on inputs.</p>
             </div>`;
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const output = document.createElement('div'); output.className='mixer-row';
@@ -176,6 +186,11 @@
         const inputEqNames=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];
         const inputEqControls=Object.fromEntries(inputEqNames.map(name=>[name,inputFxPanel.querySelector('#native-input-eq-'+name)]));
         const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,inputFxPanel.querySelector('#native-input-eq-'+name+'-value')]));
+        const inputCompressorEnabled=inputFxPanel.querySelector('#native-input-compressor-enabled');
+        const inputCompressorPreset=inputFxPanel.querySelector('#native-input-compressor-preset');
+        const inputCompressorNames=['threshold','ratio','knee','attack','release','gain','mix'];
+        const inputCompressorControls=Object.fromEntries(inputCompressorNames.map(name=>[name,inputFxPanel.querySelector('#native-input-compressor-'+name)]));
+        const inputCompressorOutputs=Object.fromEntries(Object.keys(inputCompressorControls).map(name=>[name,inputFxPanel.querySelector('#native-input-compressor-'+name+'-value')]));
         const inputFxPresetSelect=inputFxPanel.querySelector('#native-input-fx-preset'),inputFxPresetName=inputFxPanel.querySelector('#native-input-fx-preset-name');
         const inputFxPresetSave=inputFxPanel.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=inputFxPanel.querySelector('#native-input-fx-preset-delete');
         const inputFxPresetRename=inputFxPanel.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=inputFxPanel.querySelector('#native-input-fx-preset-duplicate');
@@ -188,7 +203,7 @@
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputFxSlotSelect,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -938,6 +953,8 @@
         // INPUT_FX_SLOT_UI_BEGIN
         let inputFxSlot=0;
         const inputEqDefaults={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
+        const inputCompressorDefaults={threshold:-16,ratio:4,knee:10,attack:.01,release:.15,gain:2,mix:1};
+        function inputCompressorDigits(name){return name==='attack'?3:2;}
         function showInputEqSlot(strip,slot,preserveFocus){
             const inputEq=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:eq');
             inputEqEnabled.checked=!!inputEq?.enabled;
@@ -947,12 +964,22 @@
                 inputEqOutputs[name].textContent=Number(control.value).toFixed(digits);
             });
         }
+        function showInputCompressorSlot(strip,slot,preserveFocus){
+            const inputCompressor=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:compressor');
+            inputCompressorEnabled.checked=!!inputCompressor?.enabled;
+            if(!preserveFocus||document.activeElement!==inputCompressorPreset)
+                inputCompressorPreset.value=inputCompressor?.preset??'';
+            Object.entries(inputCompressorControls).forEach(([name,control])=>{
+                if(!preserveFocus||document.activeElement!==control)control.value=inputCompressor?.parameters?.[name]??inputCompressorDefaults[name];
+                inputCompressorOutputs[name].textContent=Number(control.value).toFixed(inputCompressorDigits(name));
+            });
+        }
         inputFxSlotSelect.addEventListener('change',()=>{
             const value=Number(inputFxSlotSelect.value);
             if(!Number.isInteger(value)||value<0||value>=4){inputFxSlotSelect.value=String(inputFxSlot);return;}
             inputFxSlot=value;
             const strip=snapshot?.mixer?.inputs?.[0];
-            if(strip)showInputEqSlot(strip,inputFxSlot,false);
+            if(strip){showInputEqSlot(strip,inputFxSlot,false);showInputCompressorSlot(strip,inputFxSlot,false);}
         });
         inputEqEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx');});
         Object.entries(inputEqControls).forEach(([name,control])=>control.addEventListener('input',()=>{
@@ -971,6 +998,18 @@
             showInputFxPresetSelection();
             sendMixer({slot:inputFxSlot,backend:'empty'},false,'fx');
         });
+        inputCompressorEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:compressor',enabled:inputCompressorEnabled.checked},false,'fx');});
+        inputCompressorPreset.addEventListener('change',()=>{
+            if(!inputCompressorPreset.value)return;
+            inputFxPresetSelection='';
+            showInputFxPresetSelection();
+            sendMixer({slot:inputFxSlot,backend:'native:compressor',preset:inputCompressorPreset.value},false,'fx');
+        });
+        Object.entries(inputCompressorControls).forEach(([name,control])=>control.addEventListener('input',()=>{
+            inputFxPresetSelection='';
+            inputCompressorOutputs[name].textContent=Number(control.value).toFixed(inputCompressorDigits(name));
+            sendMixer({slot:inputFxSlot,backend:'native:compressor',parameters:{[name]:Number(control.value)}},false,'fx');
+        }));
         // INPUT_FX_SLOT_UI_END
         monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});
         async function setParameter(id, value) {
@@ -1297,10 +1336,14 @@
                     if(document.activeElement!==inputFxSlotSelect)inputFxSlotSelect.value=String(inputFxSlot);
                     inputFxSlotSelect.disabled=!active;
                     showInputEqSlot(strip,inputFxSlot,true);
+                    showInputCompressorSlot(strip,inputFxSlot,true);
                     inputEqEnabled.disabled=!active;
                     inputEqReset.disabled=!active;
                     inputEqClear.disabled=!active;
                     Object.values(inputEqControls).forEach(control=>{control.disabled=!active;});
+                    inputCompressorEnabled.disabled=!active;
+                    inputCompressorPreset.disabled=!active;
+                    Object.values(inputCompressorControls).forEach(control=>{control.disabled=!active;});
                     inputMute.setAttribute('aria-pressed',String(!!strip.mute));
                     inputMute.style.background=strip.mute?'#f00':'#222';inputMute.style.color=strip.mute?'#000':'#fff';
                     inputSolo.setAttribute('aria-pressed',String(!!strip.solo));
