@@ -4,6 +4,8 @@
 // production-processor test target (see DuskProcessorTests.cpp).
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <limits>
 #include <span>
 #include <utility>
 #ifndef AION_MASTER_RECORD_TESTS_EMBEDDED
@@ -524,6 +526,145 @@ int inputFxCoreTests(int block){
     driveWatch.begin();for(int n=0;n<block;++n)(void)driveWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==driveEditBefore,"input Drive update callback zero allocation/free");
 #endif
+    auto reverbMixerStorage=std::make_unique<InputMixer>();
+    auto& reverbMixer=*reverbMixerStorage;MixerSettings reverbSettings{};
+    auto& reverbFx=reverbSettings.input.fx[0];
+    reverbFx.backend=InputFxBackend::reverb;reverbFx.enabled=true;
+    reverbFx.reverbPreset=5;
+    {
+        ReverbSettings presetState{};
+        masterCheck(applyReverbPreset(presetState,5),"input Reverb preset available");
+        reverbFx.reverb=presetState.values;
+    }
+    masterCheck(validMixerSettings(reverbSettings),"input Reverb preset chain valid");
+    auto mismatchedReverb=reverbSettings;mismatchedReverb.input.fx[0].reverbPreset=4;
+    masterCheck(!validMixerSettings(mismatchedReverb),"input Reverb preset/value mismatch rejected");
+    auto machineReverb=reverbSettings;machineReverb.input.fx[0].reverbPreset=18;
+    masterCheck(!validMixerSettings(machineReverb),"input Reverb rejects machine preset index");
+    auto outOfRangeReverb=reverbSettings;outOfRangeReverb.input.fx[0].reverbPreset=0;
+    outOfRangeReverb.input.fx[0].reverb[0]=3.1;
+    masterCheck(!validMixerSettings(outOfRangeReverb),"input Reverb out-of-range rejected");
+    auto nonFiniteReverb=reverbSettings;nonFiniteReverb.input.fx[0].reverbPreset=0;
+    nonFiniteReverb.input.fx[0].reverb[5]=std::numeric_limits<double>::infinity();
+    masterCheck(!validMixerSettings(nonFiniteReverb),"input Reverb non-finite rejected");
+    auto staleReverb=settings;staleReverb.input.fx[0].reverb[0]=1.5;
+    masterCheck(!validMixerSettings(staleReverb),"input Reverb canonical state rejected on other backend");
+    masterCheck(reverbMixer.configure(reverbSettings),"input Reverb configure");
+    reverbMixer.prepare(48000);
+    const auto reverbTarget=inputReverbSettings(reverbSettings.input.fx[0]);
+    ReverbImpulse reverbImpulse;Reverb reverbOracle;
+    masterCheck(reverbImpulse.prepare(48000,reverbTarget,inputReverbSeed(0)),"input Reverb oracle impulse prepare");
+    masterCheck(reverbOracle.prepare(48000,reverbTarget,reverbImpulse.channel(0),reverbImpulse.channel(1)),
+        "input Reverb oracle prepare");
+    double reverbChanged=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)reverbMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        float expectedLeft=0,expectedRight=0;
+        reverbOracle.tick(left,right,expectedLeft,expectedRight);
+        const auto taps=reverbMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input Reverb exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Reverb existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,
+            "input Reverb single processing before fader/pan");
+        reverbChanged=std::max(reverbChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(reverbChanged>0.01,"input Reverb preset changes audio");
+    auto reverbNext=reverbSettings;reverbNext.input.fx[0].reverbPreset=0;
+    reverbNext.input.fx[0].reverb[0]=1.2;reverbNext.input.fx[0].reverb[1]=.8;
+    masterCheck(validMixerSettings(reverbNext)&&reverbMixer.configure(reverbNext),
+        "input Reverb live control update accepted");
+    masterCheck(reverbOracle.set(inputReverbSettings(reverbNext.input.fx[0])),
+        "input Reverb oracle live control update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)reverbMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        float expectedLeft=0,expectedRight=0;
+        reverbOracle.tick(left,right,expectedLeft,expectedRight);
+        const auto taps=reverbMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Reverb native live control smoothing parity");
+    }
+    auto reverbSwitch=reverbNext;reverbSwitch.input.fx[0].reverbPreset=1;
+    {
+        ReverbSettings small{};
+        masterCheck(applyReverbPreset(small,1),"input Reverb small preset available");
+        reverbSwitch.input.fx[0].reverb=small.values;
+    }
+    masterCheck(validMixerSettings(reverbSwitch)&&reverbMixer.configure(reverbSwitch),
+        "input Reverb live shape/preset update accepted");
+    const auto switchTarget=inputReverbSettings(reverbSwitch.input.fx[0]);
+    ReverbImpulse switchImpulse;Reverb switchOracle;
+    masterCheck(switchImpulse.prepare(48000,switchTarget,inputReverbSeed(0))
+        &&switchOracle.prepare(48000,switchTarget,switchImpulse.channel(0),switchImpulse.channel(1)),
+        "input Reverb switch oracle prepare");
+    const auto fadeFrames=static_cast<int>(std::ceil(48000*0.02));
+    for(int n=0;n<fadeFrames+2048;++n){
+        if(n%block==0)reverbMixer.begin();
+        const float left=0.12f*std::sin(static_cast<float>(n)*0.19f);
+        const float right=0.09f*std::sin(static_cast<float>(n)*0.23f);
+        float expectedLeft=0,expectedRight=0;
+        switchOracle.tick(left,right,expectedLeft,expectedRight);
+        const auto taps=reverbMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),
+            "input Reverb shape transition finite");
+        if(n>=fadeFrames)
+            masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f
+                &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+                "input Reverb shape/preset transition matches existing prepared DSP after crossfade");
+    }
+    auto reverbBypass=reverbSwitch;reverbBypass.input.fx[0].enabled=false;
+    masterCheck(validMixerSettings(reverbBypass)&&reverbMixer.configure(reverbBypass),
+        "input Reverb bypass config");
+    for(int n=0;n<16384;++n){
+        if(n%block==0)reverbMixer.begin();
+        const auto taps=reverbMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),
+            "input Reverb finite bypass ramp");
+        if(n>=15000)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input Reverb settled bypass bit identity");
+    }
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    auto reverbWatchStorage=std::make_unique<InputMixer>();
+    auto& reverbWatch=*reverbWatchStorage;MixerSettings reverbWatchSettings{};
+    reverbWatchSettings.input.fx[0].backend=InputFxBackend::reverb;
+    reverbWatchSettings.input.fx[0].reverbPreset=1;
+    {
+        ReverbSettings small{};
+        if(applyReverbPreset(small,1))reverbWatchSettings.input.fx[0].reverb=small.values;
+    }
+    masterCheck(validMixerSettings(reverbWatchSettings)&&reverbWatch.configure(reverbWatchSettings)
+        &&reverbWatch.canConfigure(),"input Reverb watched setup");
+    reverbWatch.prepare(48000);reverbWatch.begin();
+    auto reverbWatchNext=reverbWatchSettings;reverbWatchNext.input.fx[0].enabled=true;
+    masterCheck(reverbWatch.configure(reverbWatchNext),"input Reverb watched enable admitted");
+    const auto reverbBefore=operations;watching=true;
+    reverbWatch.begin();for(int n=0;n<block;++n)(void)reverbWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==reverbBefore,"input Reverb callback zero allocation/free");
+    auto reverbWatchEdit=reverbWatchNext;reverbWatchEdit.input.fx[0].reverbPreset=0;
+    reverbWatchEdit.input.fx[0].reverb[1]=.6;
+    masterCheck(reverbWatch.configure(reverbWatchEdit),"input Reverb watched live edit admitted");
+    const auto reverbEditBefore=operations;watching=true;
+    reverbWatch.begin();for(int n=0;n<block;++n)(void)reverbWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==reverbEditBefore,
+        "input Reverb live edit callback zero allocation/free");
+    auto reverbWatchShape=reverbWatchEdit;reverbWatchShape.input.fx[0].reverbPreset=2;
+    {
+        ReverbSettings studio{};
+        if(applyReverbPreset(studio,2))reverbWatchShape.input.fx[0].reverb=studio.values;
+    }
+    masterCheck(validMixerSettings(reverbWatchShape)
+        &&reverbWatch.configure(reverbWatchShape),"input Reverb watched preset admitted");
+    const auto reverbShapeBefore=operations;watching=true;
+    reverbWatch.begin();for(int n=0;n<block*20;++n)(void)reverbWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==reverbShapeBefore,
+        "input Reverb preset/shape transition callback zero allocation/free");
+#endif
     masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
         &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
         "input FX preset name accepts bounded text and UTF-8");
@@ -556,6 +697,7 @@ int inputFxCoreTests(int block){
     std::cout<<"PASS input EQ core "<<block<<": exact DRY, native stereo EQ/smoothing, bypass identity and bounded ownership\n";
     std::cout<<"PASS input Delay core "<<block<<": exact DRY, native Delay kernel/edit/bypass parity and bounded no-allocation ownership\n";
     std::cout<<"PASS input Drive core "<<block<<": exact DRY, native Drive kernel/edit/bypass parity and bounded no-allocation ownership\n";
+    std::cout<<"PASS input Reverb core "<<block<<": exact DRY, native convolution kernel/edit/preset transition/bypass parity and bounded no-allocation ownership\n";
     return 0;
 }
 
@@ -1283,6 +1425,255 @@ int inputFxDriveProcessorTests(int block){
     return 0;
 }
 
+int inputFxReverbProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto command=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action",action);o.setProperty("inputId",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            if(build)build(o);
+        });
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    const auto slotAt=[&](int which){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==which)found=slot;
+        return found;
+    };
+    const auto paramsMatch=[&](const juce::var& stored,const ReverbValues& values,double tolerance=1e-12){
+        const auto params=stored.getProperty("parameters",{});
+        for(std::size_t n=0;n<reverbControls.size();++n){
+            const juce::Identifier name(juce::String(reverbControls[n].name.data(),
+                static_cast<int>(reverbControls[n].name.size())));
+            if(!params.hasProperty(name)
+                ||std::abs(static_cast<double>(params.getProperty(name,{}))-values[n])>tolerance)return false;
+        }
+        return true;
+    };
+    const auto trackReverb=[&](){
+        return f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("reverb",{});
+    };
+    const auto trackReverbFixture=juce::JSON::toString(trackReverb(),false);
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",1);o.setProperty("backend","native:eq");o.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb fixture other slot");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){o.setProperty("backend","native:unknown");}).getProperty("ok",{})),
+        "input Reverb rejects unknown backend");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input Reverb rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");o.setProperty("preset","smooth-plate");
+    }).getProperty("ok",{})),"input Reverb rejects machine preset name");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");o.setProperty("preset","hall");
+        auto* values=new juce::DynamicObject();values->setProperty("mix",.5);o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb rejects preset plus parameters");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");
+        auto* values=new juce::DynamicObject();values->setProperty("volume",.0999);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb rejects parameter below decimal minimum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");
+        auto* values=new juce::DynamicObject();values->setProperty("duration",5.0001);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb rejects parameter above decimal maximum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb rejects unknown parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");
+        auto* values=new juce::DynamicObject();values->setProperty("mix","0.5");
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb rejects non-numeric parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:reverb");
+        auto* values=new juce::DynamicObject();
+        values->setProperty("mix",std::numeric_limits<double>::infinity());
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb rejects non-finite parameter");
+    masterCheck(!slotAt(0).isObject(),"rejected input Reverb requests leave slot0 untouched");
+    auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:reverb");o.setProperty("preset","hall");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input Reverb preset selected");
+    ReverbSettings hall{};
+    masterCheck(applyReverbPreset(hall,5),"input Reverb hall preset helper");
+    auto stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:reverb"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="hall"
+        &&paramsMatch(stored,hall.values),
+        "input Reverb preset stores backend, bypass and frozen convolution values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:reverb");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input Reverb enabled through generation-bound fx request");
+    stored=slotAt(0);
+    masterCheck(static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="hall"
+        &&paramsMatch(stored,hall.values),
+        "input Reverb enable keeps the selected preset values");
+    const auto presetSave=command("savePreset",[](juce::DynamicObject& o){o.setProperty("name","Reverb Chain");});
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "input FX library captures Reverb and other slots");
+    const auto capturedReverb=[&](){
+        const auto slots=presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)found=slot;
+        return found;
+    }();
+    masterCheck(capturedReverb.getProperty("backend",{}).toString()=="native:reverb"
+        &&static_cast<bool>(capturedReverb.getProperty("enabled",{}))
+        &&capturedReverb.getProperty("preset",{}).toString()=="hall"
+        &&paramsMatch(capturedReverb,hall.values),
+        "input FX library preset captures Reverb enabled state, preset and values");
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    const ReverbValues custom{1.123456789012345,.345678901234567,1.23456789012345,
+        2.34567890123456,6789.123456789012,.123456789012345};
+    masterCheck(static_cast<bool>(fxRequest([&](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:reverb");
+        auto* values=new juce::DynamicObject();
+        for(std::size_t n=0;n<reverbControls.size();++n)
+            values->setProperty(juce::Identifier(juce::String(reverbControls[n].name.data(),
+                static_cast<int>(reverbControls[n].name.size()))),custom[n]);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Reverb custom double parameter update accepted");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()
+        &&paramsMatch(stored,custom,0.0),
+        "input Reverb parameter edit resets preset and preserves exact double state");
+    {
+        juce::MemoryBlock customSaved;f.p->getStateInformation(customSaved);
+        MixerFixture customRestored(block);
+        customRestored.p->setStateInformation(customSaved.getData(),static_cast<int>(customSaved.getSize()));
+        customRestored.pump(block);
+        const auto mixer=customRestored.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var customSlot;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)customSlot=slot;
+        masterCheck(customSlot.getProperty("backend",{}).toString()=="native:reverb"
+            &&customSlot.getProperty("preset",{}).toString().isEmpty()
+            &&paramsMatch(customSlot,custom,0.0),
+            "MixerState v3 preserves exact double Reverb state without a preset");
+    }
+    const auto applied=command("applyPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",presetId);});
+    masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input FX library apply restores Reverb chain");
+    stored=slotAt(0);
+    const auto appliedMixer=f.snapshot();
+    const auto restoredSlots=appliedMixer.getProperty("mixer",{}).getProperty("inputs",{})
+        .getArray()->getUnchecked(0).getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredSlots&&restoredSlots->size()==2
+        &&stored.getProperty("backend",{}).toString()=="native:reverb"
+        &&static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="hall"
+        &&paramsMatch(stored,hall.values)
+        &&static_cast<int>((*restoredSlots)[1].getProperty("slot",{}))==1
+        &&std::abs(static_cast<double>((*restoredSlots)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))-5)<1e-6,
+        "input FX library apply restores Reverb and EQ slots together");
+    masterCheck(juce::JSON::toString(trackReverb(),false)==trackReverbFixture,
+        "input Reverb edits preserve Loop track Reverb settings");
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3,
+        "input Reverb persists in MixerState v3");
+    auto* reverbSlotXml=savedXml?savedXml->getChildByName("MixerState")->getChildByName("InputStrip")
+        ->getChildByName("FxSlots")->getChildElement(0):nullptr;
+    masterCheck(reverbSlotXml!=nullptr&&reverbSlotXml->getStringAttribute("slot")=="0"
+        &&reverbSlotXml->getStringAttribute("backend")=="native:reverb"
+        &&reverbSlotXml->getStringAttribute("enabled")=="1"
+        &&reverbSlotXml->getStringAttribute("preset")=="5"
+        &&reverbSlotXml->getChildByName("Parameters")!=nullptr,
+        "MixerState v3 stores strict native:reverb FxSlot XML");
+    MixerFixture restored(block);restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto restoredStrip=(*restored.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+    const auto restoredFx=restoredStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredFx&&restoredFx->size()==2
+        &&(*restoredFx)[0].getProperty("backend",{}).toString()=="native:reverb"
+        &&static_cast<bool>((*restoredFx)[0].getProperty("enabled",{}))
+        &&(*restoredFx)[0].getProperty("preset",{}).toString()=="hall"
+        &&paramsMatch((*restoredFx)[0],hall.values,0.0),
+        "MixerState v3 restores Reverb slot identity/state");
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot().getProperty("mixer",{});
+        const auto strip=(*state.getProperty("inputs",{}).getArray())[0];
+        const auto fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(fx&&fx->size()==2
+            &&(*fx)[0].getProperty("backend",{}).toString()=="native:reverb"
+            &&(*fx)[0].getProperty("preset",{}).toString()=="hall"
+            &&static_cast<bool>((*fx)[0].getProperty("enabled",{}))
+            &&paramsMatch((*fx)[0],hall.values)
+            &&static_cast<int>((*fx)[1].getProperty("slot",{}))==1,why);
+    };
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    const auto reverbSlotOf=[](juce::XmlElement& xml){
+        return xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0);
+    };
+    rejectVariant("input Reverb state missing preset rejected",[&](juce::XmlElement& xml){
+        reverbSlotOf(xml)->removeAttribute("preset");
+    });
+    rejectVariant("input Reverb state bad preset rejected",[&](juce::XmlElement& xml){
+        reverbSlotOf(xml)->setAttribute("preset","18");
+    });
+    rejectVariant("input Reverb state preset mismatch rejected",[&](juce::XmlElement& xml){
+        reverbSlotOf(xml)->getChildByName("Parameters")->setAttribute("mix","0.6");
+    });
+    rejectVariant("input Reverb state out-of-range parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=reverbSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("volume","3.1");
+    });
+    rejectVariant("input Reverb state non-finite parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=reverbSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("predelay","nan");
+    });
+    rejectVariant("input Reverb state missing parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=reverbSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->removeAttribute("decay");
+    });
+    rejectVariant("input Reverb state extra parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=reverbSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("extra","1");
+    });
+    {
+        auto v2=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v2->getChildByName("MixerState")->setAttribute("version",2);
+        v2->getChildByName("MixerState")->removeChildElement(v2->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*v2,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved("MixerState v2 loads the Reverb FX chain");
+        auto v1=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v1->getChildByName("MixerState")->setAttribute("version",1);
+        v1->getChildByName("MixerState")->removeChildElement(v1->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock v1Bytes;f.p->copyXmlToBinary(*v1,v1Bytes);
+        restored.p->setStateInformation(v1Bytes.getData(),static_cast<int>(v1Bytes.getSize()));
+        verifyPreserved("MixerState v1 non-empty Reverb chain rejected");
+    }
+    std::cout<<"PASS input Reverb processor "<<block
+        <<": generation-bound requests, preset/parameter validation, exact double v3 XML, FX library roundtrip, v1/v2 compatibility and Loop Reverb isolation\n";
+    return 0;
+}
+
 int inputFxPresetProcessorTests(int block){
     using namespace aion;
     auto command=[&](MixerFixture& fixture,const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
@@ -1947,6 +2338,7 @@ int inputMixerProcessorTests(int block){
     if(const auto result=inputFxCompressorProcessorTests(block))return result;
     if(const auto result=inputFxDelayProcessorTests(block))return result;
     if(const auto result=inputFxDriveProcessorTests(block))return result;
+    if(const auto result=inputFxReverbProcessorTests(block))return result;
     if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");

@@ -2145,6 +2145,9 @@ int projectSaveProcessorTests(int block){
     loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",3},
         {"backend","native:drive"},{"enabled",true},{"preset","tube-warmth"}}))["ok"],
         "project input Drive slot state");
+    loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",2},
+        {"backend","native:reverb"},{"enabled",true},{"preset","hall"}}))["ok"],
+        "project input Reverb slot state");
     auto state=waitFor([](const juce::var& value){
         return std::abs(static_cast<double>(value["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6;
     },"equalizer commits");
@@ -3860,6 +3863,20 @@ int projectSaveProcessorTests(int block){
                 &&std::abs(static_cast<double>(driveSlot.getProperty("parameters",{})
                     .getProperty("mix",{}))-.8)<1e-9,
                 "open restores saved Drive slot state");
+            juce::var reverbSlot;
+            if(restoredFxSlots)for(const auto& slot: *restoredFxSlots)
+                if(static_cast<int>(slot.getProperty("slot",{}))==2)reverbSlot=slot;
+            loadCheck(reverbSlot.isObject()
+                &&reverbSlot.getProperty("backend",{}).toString()=="native:reverb"
+                &&static_cast<bool>(reverbSlot.getProperty("enabled",{}))
+                &&reverbSlot.getProperty("preset",{}).toString()=="hall"
+                &&std::abs(static_cast<double>(reverbSlot.getProperty("parameters",{})
+                    .getProperty("mix",{}))-.5)<1e-9
+                &&std::abs(static_cast<double>(reverbSlot.getProperty("parameters",{})
+                    .getProperty("duration",{}))-2.5)<1e-9
+                &&std::abs(static_cast<double>(reverbSlot.getProperty("parameters",{})
+                    .getProperty("damp",{}))-5500)<1e-9,
+                "open restores saved Reverb slot state");
         }
         {
             const auto restoredMixer=state.getProperty("mixer",{});

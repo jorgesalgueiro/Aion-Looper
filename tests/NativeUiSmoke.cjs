@@ -114,7 +114,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  // Native INPUT strip controls, meters and the persistent unmonitored-input
  // capture warning; snapshots are only presented, no OS dialog/recording starts.
  {
-  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,fxInInput:['native-input-fx-slot','native-input-fx-preset','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-drive-mix'].filter(id=>!!input.querySelector('#'+id)).length,panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
+  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,fxInInput:['native-input-fx-slot','native-input-fx-preset','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-drive-mix','native-input-reverb-enabled','native-input-reverb-preset','native-input-reverb-volume','native-input-reverb-mix'].filter(id=>!!input.querySelector('#'+id)).length,panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
   assert(strip.present&&strip.enabled,JSON.stringify(strip));
   assert(strip.meter.includes('INPUT METER')&&strip.recMeter.includes('REC METER'),JSON.stringify(strip));
   assert.equal(strip.fxInInput,0,'INPUT mixer/router contains no inline input FX/slot/EQ/Compressor/preset controls');
@@ -176,7 +176,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   // native track-selection or FX command.
   {
    const scopeBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
-   const scopeDom=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module'),input=document.getElementById('inputTracksContainer');if(!tab||!panel)return {found:false};const initial={panelVisible:panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};tab.focus();tab.click();const active={focused:document.activeElement===tab,label:tab.textContent.trim(),active:tab.classList.contains('active'),scope:tab.dataset.fxScope,inputId:tab.dataset.inputId,panelVisible:panel.getBoundingClientRect().height>0,panelScope:panel.dataset.fxScope,panelInputId:panel.dataset.inputId,title:document.getElementById('native-input-fx-title')?.textContent||'',header:panel.querySelector('.module-header')?.textContent||'',eqVisible:!!eq&&eq.getBoundingClientRect().height>0,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-drive-mix'].map(id=>{const e=document.getElementById(id);return {id,exists:!!e,inPanel:!!e&&panel.contains(e),inInput:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};})};return {found:true,initial,active,tabCount:document.querySelectorAll('#fx-tabs-container .tab-btn').length,tabIsLast:document.querySelector('#fx-tabs-container .tab-btn:last-child')===tab};})()`);
+   const scopeDom=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module'),input=document.getElementById('inputTracksContainer');if(!tab||!panel)return {found:false};const initial={panelVisible:panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};tab.focus();tab.click();const active={focused:document.activeElement===tab,label:tab.textContent.trim(),active:tab.classList.contains('active'),scope:tab.dataset.fxScope,inputId:tab.dataset.inputId,panelVisible:panel.getBoundingClientRect().height>0,panelScope:panel.dataset.fxScope,panelInputId:panel.dataset.inputId,title:document.getElementById('native-input-fx-title')?.textContent||'',header:panel.querySelector('.module-header')?.textContent||'',eqVisible:!!eq&&eq.getBoundingClientRect().height>0,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-drive-mix','native-input-reverb-enabled','native-input-reverb-preset','native-input-reverb-volume','native-input-reverb-mix'].map(id=>{const e=document.getElementById(id);return {id,exists:!!e,inPanel:!!e&&panel.contains(e),inInput:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};})};return {found:true,initial,active,tabCount:document.querySelectorAll('#fx-tabs-container .tab-btn').length,tabIsLast:document.querySelector('#fx-tabs-container .tab-btn:last-child')===tab};})()`);
    assert(scopeDom.found,'actual InputId 0 Effects Controls tab exists');
    assert.equal(scopeDom.tabCount,21,'Effects Controls has 20 loop tabs plus one actual input tab');
    assert(scopeDom.tabIsLast,'input tab is appended after existing loop tabs');
@@ -852,8 +852,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
       let restore={backend:'empty'};
       if(original){
        restore={backend:original.backend,enabled:original.enabled};
-       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')restore.parameters=original.parameters;
-       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')&&original.preset)restore.preset=original.preset;
+       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')restore.parameters=original.parameters;
+       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')&&original.preset)restore.preset=original.preset;
       }
       await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
      }catch{}
@@ -1013,8 +1013,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
       let restore={backend:'empty'};
       if(original){
        restore={backend:original.backend,enabled:original.enabled};
-       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')restore.parameters=original.parameters;
-       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')&&original.preset)restore.preset=original.preset;
+       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')restore.parameters=original.parameters;
+       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')&&original.preset)restore.preset=original.preset;
       }
       await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
      }catch{}
@@ -1165,8 +1165,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
       let restore={backend:'empty'};
       if(original){
        restore={backend:original.backend,enabled:original.enabled};
-       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')restore.parameters=original.parameters;
-       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')&&original.preset)restore.preset=original.preset;
+       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')restore.parameters=original.parameters;
+       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')&&original.preset)restore.preset=original.preset;
       }
       await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
      }catch{}
@@ -1183,6 +1183,151 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
       }
      }
     }catch{}
+    try{await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.value=${JSON.stringify(originalSlotValue)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);}catch{}
+   }
+  }
+  // Actual InputId 0 native Reverb controls through the real WebView2 DOM:
+  // fixed convolution engine controls only, per-slot state/focus/requests and
+  // project save/open state preservation.
+  {
+   const revDefaults={volume:1,mix:.15,duration:1.2,decay:1.8,damp:20000,predelay:0};
+   const revNames=['volume','mix','duration','decay','damp','predelay'];
+   const revSteps={volume:.01,mix:.01,duration:.1,decay:.1,damp:100,predelay:.005};
+   const revCathedral={volume:1.2,mix:.6,duration:3,decay:2,damp:4500,predelay:.06};
+   const revHall={volume:1,mix:.5,duration:2.5,decay:1.8,damp:5500,predelay:.04};
+   const originalSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const originalSlots=originalSnap.mixer?.inputs?.[0]?.fxSlots||[];
+   const originalInput=(({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode})=>({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode}))(originalSnap.mixer?.inputs?.[0]||{});
+   const originalTrackReverb=JSON.stringify(originalSnap.tracks?.[0]?.reverb??null);
+   const originalSlotValue=await evaluate(`document.getElementById('native-input-fx-slot').value`);
+   const revPrefix='UI REV '+Date.now().toString(36)+Math.random().toString(36).slice(2,5)+' ';
+   const revProjectFile=path.join(output,'native-ui-smoke-reverb-'+Date.now().toString(36)+'.aionp');
+   const revNormalize=list=>(list||[]).filter(fx=>fx.backend&&fx.backend!=='empty').map(fx=>fx.backend==='native:reverb'
+    ?{slot:fx.slot,backend:fx.backend,enabled:fx.enabled,preset:fx.preset||'',parameters:Object.fromEntries(revNames.map(name=>[name,fx.parameters?.[name]]))}
+    :{slot:fx.slot,backend:fx.backend,enabled:fx.enabled,preset:fx.preset||'',parameters:fx.parameters}).sort((a,b)=>a.slot-b.slot);
+   const revSnap=async()=>{const snap=await evaluate(`AionNative.request({operation:'snapshot'})`);return {snap,slots:revNormalize(snap.mixer?.inputs?.[0]?.fxSlots)};};
+   const revUi=()=>evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot'),names=${JSON.stringify(revNames)},panel=document.getElementById('native-input-fx-panel'),input=document.getElementById('inputTracksContainer');const ui={slot:s.value,focused:document.activeElement===s,enabled:el('native-input-reverb-enabled').checked,preset:el('native-input-reverb-preset').value,presetFocused:document.activeElement?.id==='native-input-reverb-preset',active:document.activeElement?.id||'',inPanel:['native-input-reverb-enabled','native-input-reverb-preset',...names.flatMap(name=>['native-input-reverb-'+name,'native-input-reverb-'+name+'-value'])].every(id=>{const e=el(id);return !!e&&panel.contains(e)&&!input.querySelector('#'+id);}),values:{},texts:{}};for(const name of names){ui.values[name]=Number(el('native-input-reverb-'+name).value);ui.texts[name]=el('native-input-reverb-'+name+'-value').textContent;}return ui;})()`);
+   const revRequest=async(slot,fields)=>{const reply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(fields)}});})()`);assert(reply.ok,'reverb fixture accepted: '+JSON.stringify(reply));};
+   const revWaitUi=async(predicate,label)=>{let dom,native;for(let n=0;n<180;++n){dom=await revUi();native=await revSnap();if(predicate(dom,native))return {dom,native};await delay(50);}assert.fail(label+': '+JSON.stringify({dom,native:native.slots}));};
+   const revFocusSlot=async slot=>{
+    const focused=await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.focus();s.value='${slot}';s.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===s;})()`);
+    assert(focused,'reverb slot selector keeps focus while choosing placement '+slot);
+   };
+   const revNear=(actual,expected,tolerance=1e-4)=>Math.abs(actual-expected)<=tolerance;
+   const revOnStep=(name,dom,native)=>Math.abs(dom-native)<=revSteps[name]/2+1e-6;
+   let revPresetId=null;
+   try{
+    for(let slot=0;slot<4;++slot)await revRequest(slot,{backend:'empty'});
+    await revRequest(1,{backend:'native:eq',enabled:true,parameters:{p1Freq:900,p1Gain:4}});
+    await revRequest(3,{backend:'native:reverb',enabled:true,preset:'hall'});
+    const originalFixtureSlots=await revSnap();
+    await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+    assert(await evaluate(`document.getElementById('native-input-fx-panel').getBoundingClientRect().height>0`),'input tab selected for Reverb fixture');
+    await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.reverbFxRequests={calls:[],restore(){b.emitEvent=original;delete window.reverbFxRequests;}};b.emitEvent=function(name,message){if(name==='__juce__invoke'){const request=message?.params?.[0];if(request?.operation==='mixer'&&request.action==='fx'){const {_aionSession,...clean}=request;window.reverbFxRequests.calls.push(clean);}}return original.call(this,name,message);};})()`);
+    await revFocusSlot(0);
+    const emptyUi=await revWaitUi((dom,native)=>dom.slot==='0'&&dom.focused&&!dom.enabled&&dom.preset===''
+      &&revNames.every(name=>revOnStep(name,dom.values[name],revDefaults[name])&&dom.texts[name]===Number(dom.values[name]).toFixed(2))
+      &&dom.inPanel,'empty slot 0 shows Reverb defaults/bypass in input panel');
+    assert.deepEqual(emptyUi.native.slots,originalFixtureSlots.slots,'empty Reverb fixture state reads baseline');
+    assert.equal(await evaluate(`window.reverbFxRequests.calls.length`),0,'selecting empty Reverb slot sends no request');
+    const beforePreset=await revSnap();
+    await evaluate(`(()=>{window.reverbFxRequests.calls.length=0;const p=document.getElementById('native-input-reverb-preset');p.focus();p.value='cathedral';p.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    const presetApplied=await revWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.preset==='cathedral'&&dom.presetFocused&&!dom.enabled
+      &&changed?.backend==='native:reverb'&&changed.enabled===false&&changed.preset==='cathedral'
+      &&revNames.every(name=>revNear(changed.parameters[name],revCathedral[name],1e-12)&&revOnStep(name,dom.values[name],changed.parameters[name])&&dom.texts[name]===Number(dom.values[name]).toFixed(2))
+      &&JSON.stringify(others)===JSON.stringify(beforePreset.slots.filter(fx=>fx.slot!==0));
+    },'Reverb preset cathedral applies frozen convolution values with focus');
+    await evaluate(`window.reverbFxRequests.calls.length===1||(()=>{throw Error('expected one Reverb preset request, got '+window.reverbFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.reverbFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforePreset.snap.generation,backend:'native:reverb',preset:'cathedral'},'Reverb preset sends exact generation-bound request');
+    const beforeMix=await revSnap();
+    await evaluate(`(()=>{window.reverbFxRequests.calls.length=0;const c=document.getElementById('native-input-reverb-mix');c.focus();c.value='0.72';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    const mixEdited=await revWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.active==='native-input-reverb-mix'&&dom.preset===''&&revNear(dom.values.mix,.72,1e-6)&&dom.texts.mix==='0.72'
+      &&changed?.preset===''&&revNear(changed.parameters.mix,.72,1e-12)&&revNear(changed.parameters.duration,revCathedral.duration,1e-12)
+      &&JSON.stringify(others)===JSON.stringify(beforeMix.slots.filter(fx=>fx.slot!==0));
+    },'Reverb live mix edit resets preset and preserves focus');
+    await evaluate(`window.reverbFxRequests.calls.length===1||(()=>{throw Error('expected one Reverb mix request, got '+window.reverbFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.reverbFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforeMix.snap.generation,backend:'native:reverb',parameters:{mix:.72}},'Reverb mix edit sends exact generation-bound changed-field request');
+    const beforeEnable=await revSnap();
+    await evaluate(`(()=>{window.reverbFxRequests.calls.length=0;const c=document.getElementById('native-input-reverb-enabled');c.focus();c.checked=true;c.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await revWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0);
+     return dom.slot==='0'&&dom.enabled&&dom.active==='native-input-reverb-enabled'&&changed?.enabled===true&&revNear(changed.parameters.mix,.72,1e-12)&&changed.preset==='';
+    },'Reverb enable stores native enabled state and preserves focus');
+    assert.deepEqual(await evaluate(`window.reverbFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforeEnable.snap.generation,backend:'native:reverb',enabled:true},'Reverb enable sends exact generation-bound request');
+    const savedChain=(await revSnap()).slots;
+    const saveRev=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'savePreset',inputId:0,name:${JSON.stringify(revPrefix+'Chain')},generation:s.generation});})()`);
+    assert(saveRev.ok&&saveRev.preset?.id,'Reverb chain preset saved');
+    revPresetId=Number(saveRev.preset.id);
+    assert(saveRev.preset.fxSlots.some(fx=>fx.backend==='native:reverb'&&fx.slot===0&&fx.enabled&&Math.abs(fx.parameters.mix-.72)<1e-12),'Reverb library preset captures Reverb slot parameters');
+    await revRequest(0,{backend:'empty'});
+    const mutated=await revWaitUi(dom=>dom.slot==='0'&&!dom.enabled&&dom.preset===''&&revOnStep('mix',dom.values.mix,revDefaults.mix),'Reverb slot cleared before preset apply');
+    assert(!mutated.native.slots.some(fx=>fx.slot===0),'Reverb chain cleared before preset apply');
+    const applyUi=await evaluate(`(()=>{const p=document.getElementById('native-input-fx-preset');p.focus();p.value='${revPresetId}';p.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===p;})()`);
+    assert(applyUi,'FX library preset selector keeps focus while applying Reverb chain');
+    const restoredChain=await revWaitUi((dom,native)=>dom.slot==='0'&&dom.enabled&&revNear(dom.values.mix,.72,1e-6)
+      &&JSON.stringify(native.slots)===JSON.stringify(savedChain),'FX library apply restores Reverb and EQ chain');
+    assert.deepEqual(restoredChain.native.slots,savedChain,'applied library chain equals captured Reverb/EQ chain');
+    await evaluate(`window.reverbFxRequests.calls.length=0`);
+    await revFocusSlot(3);
+    await revWaitUi((dom,native)=>dom.slot==='3'&&dom.focused&&dom.enabled&&dom.preset==='hall'
+      &&revNames.every(name=>revNear(dom.values[name],revHall[name],1e-4))&&JSON.stringify(native.slots)===JSON.stringify(savedChain),'slot 3 shows its own native Reverb state');
+    assert.equal(await evaluate(`window.reverbFxRequests.calls.length`),0,'switching to slot 3 sends no Reverb request');
+    await revFocusSlot(1);
+    await revWaitUi((dom,native)=>dom.slot==='1'&&dom.focused&&!dom.enabled&&dom.preset===''
+      &&revNames.every(name=>revOnStep(name,dom.values[name],revDefaults[name]))&&JSON.stringify(native.slots)===JSON.stringify(savedChain),'EQ slot 1 shows Reverb defaults without mutating state');
+    assert.equal(await evaluate(`window.reverbFxRequests.calls.length`),0,'switching to EQ slot sends no Reverb request');
+    await revFocusSlot(0);
+    await revWaitUi(dom=>dom.slot==='0'&&dom.enabled&&dom.preset===''&&revNear(dom.values.mix,.72,1e-6),'slot 0 restores Reverb display');
+    const afterSlotSwitch=await revSnap();
+    assert.deepEqual(afterSlotSwitch.slots,savedChain,'slot switching preserves every input FX slot');
+    assert.deepEqual((({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode})=>({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode}))(afterSlotSwitch.snap.mixer.inputs[0]),originalInput,'input Reverb operations preserve InputId 0 router fields');
+    assert.equal(JSON.stringify(afterSlotSwitch.snap.tracks[0].reverb),originalTrackReverb,'input Reverb operations preserve Loop track Reverb settings');
+    if(afterSlotSwitch.snap.audioReady){
+     const saveReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'save',path:${JSON.stringify(revProjectFile)},overwrite:true,generation:s.generation,expiresAt:Date.now()+4000});})()`);
+     assert(saveReply.ok&&saveReply.queued,'Reverb project save admitted: '+JSON.stringify(saveReply));
+     let savedSnap;
+     for(let n=0;n<300;++n){savedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy)break;await delay(100);}
+     assert(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy,'Reverb project save completed');
+     const openReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'open',path:${JSON.stringify(revProjectFile)},replace:false,generation:s.generation});})()`);
+     assert(openReply.ok&&openReply.queued,'Reverb project open admitted: '+JSON.stringify(openReply));
+     let openedSnap;
+     for(let n=0;n<400;++n){openedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady&&openedSnap.mixer?.inputs?.[0]?.fxSlots?.some(fx=>fx.slot===0&&fx.backend==='native:reverb'&&Math.abs(fx.parameters?.mix-.72)<1e-12))break;await delay(100);}
+     assert(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady,'Reverb project open completed');
+     const reopenedSlots=revNormalize(openedSnap.mixer.inputs[0].fxSlots);
+     assert.deepEqual(reopenedSlots,savedChain,'project save/open restores Reverb and EQ input FX slots');
+     await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+     await revFocusSlot(0);
+     await revWaitUi((dom,native)=>dom.slot==='0'&&dom.enabled&&revNear(dom.values.mix,.72,1e-6)
+      &&native.slots.some(fx=>fx.slot===0&&fx.backend==='native:reverb'&&fx.enabled&&Math.abs(fx.parameters.mix-.72)<1e-12),'reopened project UI displays restored Reverb slot');
+     assert.equal(JSON.stringify(openedSnap.tracks?.[0]?.reverb??null),originalTrackReverb,'project save/open preserves Loop track Reverb settings');
+    }
+    console.log('PASS: actual WebView2 InputId 0 Reverb controls appear only in the input tab, expose fixed convolution controls, target the selected slot with exact generation-bound requests, preserve other slots/inputs/Loop track Reverb settings and project reload state');
+   }finally{
+    try{await evaluate(`window.reverbFxRequests?.restore()`);}catch{}
+    try{fs.rmSync(revProjectFile,{force:true});}catch{}
+    try{
+     const remaining=await evaluate(`AionNative.request({operation:'snapshot'})`);
+     for(const preset of remaining.mixer?.presets||[]){
+      if(!String(preset.name).startsWith(revPrefix))continue;
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'deletePreset',inputId:0,presetId:${Number(preset.id)},generation:s.generation});})()`);
+     }
+    }catch{}
+    for(let slot=0;slot<4;++slot){
+     try{
+      const original=originalSlots.find(fx=>fx.slot===slot);
+      let restore={backend:'empty'};
+      if(original){
+       restore={backend:original.backend,enabled:original.enabled};
+       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')restore.parameters=original.parameters;
+       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive'||original.backend==='native:reverb')&&original.preset)restore.preset=original.preset;
+      }
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
+     }catch{}
+    }
     try{await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.value=${JSON.stringify(originalSlotValue)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);}catch{}
    }
   }

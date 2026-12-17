@@ -807,6 +807,7 @@ const char* inputFxBackendName(aion::InputFxBackend backend) noexcept {
     case aion::InputFxBackend::compressor:return "native:compressor";
     case aion::InputFxBackend::delay:return "native:delay";
     case aion::InputFxBackend::drive:return "native:drive";
+    case aion::InputFxBackend::reverb:return "native:reverb";
     case aion::InputFxBackend::empty:return "empty";
     }
     return "empty";
@@ -826,6 +827,10 @@ juce::String inputFxPresetName(aion::InputFxBackend backend,std::uint8_t preset)
             const auto name=presets[preset-1].name;
             return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
         }
+    }
+    if(backend==aion::InputFxBackend::reverb&&preset&&preset<=aion::reverbPresetNames.size()){
+        const auto name=aion::reverbPresetNames[preset-1];
+        return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
     }
     return {};
 }
@@ -860,6 +865,13 @@ juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
                 values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     mixerExactDouble(effect.drive[n]),nullptr);
             }
+        }else if(effect.backend==aion::InputFxBackend::reverb){
+            fx.setProperty("preset",juce::String(static_cast<int>(effect.reverbPreset)),nullptr);
+            for(std::size_t n=0;n<aion::reverbControls.size();++n){
+                const auto& spec=aion::reverbControls[n];
+                values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    mixerExactDouble(effect.reverb[n]),nullptr);
+            }
         }else{
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
                 values.setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),mixerExact(effect.parameters[n]),nullptr);
@@ -885,7 +897,7 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
         }
         const auto backend=fx.getProperty("backend").toString();
         if(backend!="native:eq"&&backend!="native:compressor"&&backend!="native:delay"
-            &&backend!="native:drive"){
+            &&backend!="native:drive"&&backend!="native:reverb"){
             reason="Project input FX slot is invalid or unsupported";return false;
         }
         const auto values=fx.getChild(0);
@@ -945,7 +957,7 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                 }
                 nextFx.delay[n]=number;
             }
-        }else{
+        }else if(backend=="native:drive"){
             const auto controls=aion::driveControls(aion::inputDriveKind);
             const auto presets=aion::drivePresets(aion::inputDriveKind);
             std::uint64_t preset=0;
@@ -965,6 +977,25 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                     reason="Project input Drive parameter outside range";return false;
                 }
                 nextFx.drive[n]=number;
+            }
+        }else{
+            std::uint64_t preset=0;
+            if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
+                ||!mixerUnsigned(fx.getProperty("preset"),aion::reverbPresetNames.size(),preset)
+                ||!values.hasType("Parameters")||values.getNumChildren()!=0
+                ||values.getNumProperties()!=static_cast<int>(aion::reverbControls.size())){
+                reason="Project input Reverb parameters are invalid";return false;
+            }
+            nextFx.backend=aion::InputFxBackend::reverb;
+            nextFx.reverbPreset=static_cast<std::uint8_t>(preset);
+            for(std::size_t n=0;n<aion::reverbControls.size();++n){
+                const auto& spec=aion::reverbControls[n];double number=0;
+                const juce::Identifier name(juce::String(spec.name.data(),spec.name.size()));
+                if(!values.hasProperty(name)||!mixerNumber(values.getProperty(name),number)
+                    ||number<spec.minimum||number>spec.maximum){
+                    reason="Project input Reverb parameter outside range";return false;
+                }
+                nextFx.reverb[n]=number;
             }
         }
     }
@@ -1059,6 +1090,13 @@ juce::Array<juce::var> inputFxSlotsValue(const aion::InputFxChain& chain){
                 const auto& spec=controls[n];
                 values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     effect.drive[n]);
+            }
+        }else if(effect.backend==aion::InputFxBackend::reverb){
+            fx->setProperty("preset",inputFxPresetName(effect.backend,effect.reverbPreset));
+            for(std::size_t n=0;n<aion::reverbControls.size();++n){
+                const auto& spec=aion::reverbControls[n];
+                values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    effect.reverb[n]);
             }
         }else{
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
@@ -7159,6 +7197,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     else if(name=="native:compressor")nextBackend=aion::InputFxBackend::compressor;
                     else if(name=="native:delay")nextBackend=aion::InputFxBackend::delay;
                     else if(name=="native:drive")nextBackend=aion::InputFxBackend::drive;
+                    else if(name=="native:reverb")nextBackend=aion::InputFxBackend::reverb;
                     else return fail("Unsupported input FX backend");
                     if(effect.backend!=nextBackend){
                         const bool keepEnabled=effect.enabled;
@@ -7250,6 +7289,25 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         effect.drive[n]=number;
                     }
                     effect.drivePreset=0;
+                }else if(effect.backend==aion::InputFxBackend::reverb){
+                    if(!params)return fail("Expected native Reverb parameter object");
+                    const auto count=params->getProperties().size();
+                    if(count==0||count>static_cast<int>(aion::reverbControls.size()))
+                        return fail("Expected bounded input Reverb parameters");
+                    for(const auto& item:params->getProperties()){
+                        const auto name=item.name.toString();std::size_t n=0;
+                        for(;n<aion::reverbControls.size();++n)
+                            if(name==juce::String(aion::reverbControls[n].name.data(),static_cast<int>(aion::reverbControls[n].name.size())))break;
+                        if(n==aion::reverbControls.size())return fail("Unknown input Reverb parameter");
+                        const auto value=item.value;
+                        if(!(value.isDouble()||value.isInt()||value.isInt64()))
+                            return fail("Expected numeric input Reverb parameter");
+                        const double number=static_cast<double>(value);const auto& spec=aion::reverbControls[n];
+                        if(!std::isfinite(number)||number<spec.minimum||number>spec.maximum)
+                            return fail("Input Reverb parameter outside range");
+                        effect.reverb[n]=number;
+                    }
+                    effect.reverbPreset=0;
                 }else return fail("Expected native EQ parameter object");
                 changed=true;
             }
@@ -7284,7 +7342,19 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     if(which==presets.size())return fail("Unknown input Drive preset");
                     effect.drivePreset=static_cast<std::uint8_t>(which+1);
                     effect.drive=presets[which].values;
-                }else return fail("Expected native Compressor, Delay or Drive backend");
+                }else if(effect.backend==aion::InputFxBackend::reverb){
+                    unsigned which=0;
+                    for(;which<aion::reverbPresetNames.size();++which){
+                        const auto& spec=aion::reverbPresetNames[which];
+                        if(preset.toString()==juce::String::fromUTF8(spec.data(),static_cast<int>(spec.size())))break;
+                    }
+                    if(which==aion::reverbPresetNames.size())return fail("Unknown input Reverb preset");
+                    aion::ReverbSettings presetState{};
+                    if(!aion::applyReverbPreset(presetState,which+1))
+                        return fail("Unknown input Reverb preset");
+                    effect.reverbPreset=static_cast<std::uint8_t>(which+1);
+                    effect.reverb=presetState.values;
+                }else return fail("Expected native Compressor, Delay, Drive or Reverb backend");
                 changed=true;
             }
             if(!changed||!aion::validMixerSettings(next))return fail("Invalid input FX settings");

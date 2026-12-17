@@ -505,3 +505,44 @@ and physical-device checks are not established by software regressions.
   NativeUiSmoke coverage. This candidate awaits deterministic Windows/Linux
   validation and independent audit; no hosting, listening/device, DAW or native
   executable CLI claim is made here.
+
+## Input FX Reverb backend — candidate 17 December 2026
+
+- Extended the InputId 0 input FX slice with the next backend, `native:reverb`,
+  reusing the existing native Reverb convolution DSP without new DSP, presets or
+  engine selector. The backend is fixed to the convolution engine with the
+  existing six Reverb controls `volume`/`mix`/`duration`/`decay`/`damp`/
+  `predelay` and their ranges, the frozen 17 convolution preset names/values, and
+  existing control/predelay smoothing plus 20 ms prepared-graph crossfade
+  behavior. There is no machine-engine field, kind field or engine UI.
+- Four independent stable placement slots are preserved. Generation-bound
+  `mixer` `fx` requests accept `backend: "native:reverb"` with `enabled`,
+  exclusive `preset` or `parameters` (finite bounds before exact double storage)
+  and reject unknown slots/backends/presets/parameters atomically. Snapshots
+  expose `mixer.inputs[0].fxSlots` with `backend`, `enabled`, frozen convolution
+  preset name or empty, and exact double `parameters`. MixerState remains v3
+  with strict `FxSlot` XML storing the Reverb preset index and exact double
+  parameters; v1/v2/v3 compatibility and malformed/future-state rejection are
+  retained. FX-only preset library capture/apply includes Reverb slots while
+  strip/routing/monitor fields remain excluded.
+- Reverb storage is fixed-size: direct per-slot graphs are prepared on the
+  stopped `InputMixer::prepare`/project-open boundary, and live shape/preset
+  replacements are prepared off the audio callback on the message owner into a
+  bounded fixed pool and handed to audio lock-free with retirement returned for
+  off-callback collection. Live enable/bypass, parameter and preset changes
+  therefore allocate, free and lock nothing on the audio callback; live controls
+  and bypass reuse existing Reverb smoothing and preset/shape changes crossfade
+  from the previous prepared graph.
+- Effects Controls INPUT 0 tab exposes stable `native-input-reverb-enabled`,
+  `native-input-reverb-preset`, and `native-input-reverb-volume`/`-mix`/
+  `-duration`/`-decay`/`-damp`/`-predelay` plus `-value` controls only in the
+  input FX panel, with per-slot state/focus/disabled lifecycle, preset clearing
+  and preserved Loop track Reverb/other-slot state.
+- Added focused core/processor 64/128 tests (exact DRY, native convolution
+  kernel/live control/shape preset crossfade/bypass parity, zero callback
+  allocation/free, generation/validation, exact double v3 XML roundtrip/
+  rejection, FX library capture/apply, Loop track Reverb isolation),
+  FrontendTests, project save/open assertions and actual WebView2 NativeUiSmoke
+  coverage. This candidate awaits deterministic Windows/Linux validation and
+  independent audit; no hosting, listening/device, DAW or native executable CLI
+  claim is made here.

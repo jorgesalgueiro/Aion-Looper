@@ -529,6 +529,7 @@ bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation
     // early mixer refusal cannot strand a MIDI pending intent.
     if(midi&&(!MidiController::valid(*midi)||projectOpenMidiPending))return false;
     if(mixer&&(!validMixerSettings(*mixer)||projectOpenMixerPending))return false;
+    if(mixer&&!inputMixer.prepareAdopt(*mixer,sampleRate))return false;
     if(midi){
         // The saved intent is validated and fixed before audio admission. The
         // install callback cannot fail, so there is no capacity-limited push
@@ -548,7 +549,7 @@ bool Engine::requestProjectOpen(std::uint32_t requestId,std::uint32_t generation
     const bool admitted=loops.requestProjectOpen(requestId,generation,sampleRate,cancellation,
         pins,std::move(tracks),(effects||midi||mixer)?&prepared:nullptr,policy,editRevision,editFence);
     if(!admitted&&midi)projectOpenMidiPending=false;
-    if(!admitted&&mixer)projectOpenMixerPending=false;
+    if(!admitted&&mixer){projectOpenMixerPending=false;inputMixer.cancelAdopt();}
     return admitted;
 }
 void Engine::commitProjectOpenMidi(void* context,std::uint32_t& revision,std::uint32_t& learnToken) noexcept {
@@ -569,6 +570,7 @@ bool Engine::popProjectOpen(LoopBank::ProjectOpenResult& result) noexcept {
     // its intent for a later open.
     projectOpenMidiPending=false;
     projectOpenMixerPending=false;
+    inputMixer.cancelAdopt();
     return true;
 }
 bool Engine::popExport(WavExport& output) noexcept {

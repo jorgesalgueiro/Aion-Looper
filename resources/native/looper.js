@@ -40,7 +40,7 @@
         inputFxPanel.style.cssText='grid-column:1 / -1;display:none;border-color:#4fd';
         inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — INPUT FX (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span></div>
             <div class="module-content">
-            <div class="mixer-label">INPUT 0 · INPUT FX SLOT, NATIVE EQ, COMPRESSOR, DELAY, DRIVE &amp; PRESETS</div>
+            <div class="mixer-label">INPUT 0 · INPUT FX SLOT, NATIVE EQ, COMPRESSOR, DELAY, DRIVE, REVERB &amp; PRESETS</div>
             <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
                 <label>SLOT <select id="native-input-fx-slot" aria-label="Input FX slot"><option value="0">FX 1</option><option value="1">FX 2</option><option value="2">FX 3</option><option value="3">FX 4</option></select></label>
                 <label>EQ ON <input id="native-input-eq-enabled" type="checkbox" aria-label="Input EQ enabled"></label>
@@ -96,6 +96,15 @@
                 <label>TONE <input id="native-input-drive-tone" class="mixer-slider" type="range" min="200" max="20000" step="100" value="4000" aria-label="Input Drive tone"><output id="native-input-drive-tone-value">4000.00</output></label>
                 <label>VOLUME <input id="native-input-drive-volume" class="mixer-slider" type="range" min="0" max="1.5" step="0.01" value="0.8" aria-label="Input Drive volume"><output id="native-input-drive-volume-value">0.80</output></label>
                 <label>MIX <input id="native-input-drive-mix" class="mixer-slider" type="range" min="0" max="1" step="0.01" value="1" aria-label="Input Drive mix"><output id="native-input-drive-mix-value">1.00</output></label>
+                <span style="flex-basis:100%;height:0;"></span>
+                <label>REVERB ON <input id="native-input-reverb-enabled" type="checkbox" aria-label="Input Reverb enabled"></label>
+                <label>REVERB PRESET <select id="native-input-reverb-preset" aria-label="Input Reverb preset"><option value="">-- CUSTOM --</option><option value="small">small</option><option value="studio">studio</option><option value="medium">medium</option><option value="large">large</option><option value="hall">hall</option><option value="plate">plate</option><option value="bright-plate">bright-plate</option><option value="spring">spring</option><option value="cathedral">cathedral</option><option value="washed-out">washed-out</option><option value="tight-drum">tight-drum</option><option value="ambient-cloud">ambient-cloud</option><option value="dark-cave">dark-cave</option><option value="dub-space">dub-space</option><option value="vocal-room">vocal-room</option><option value="garage">garage</option><option value="shimmer-hall">shimmer-hall</option></select></label>
+                <label>VOL <input id="native-input-reverb-volume" class="mixer-slider" type="range" min="0.1" max="3" step="0.01" value="1" aria-label="Input Reverb volume"><output id="native-input-reverb-volume-value">1.00</output></label>
+                <label>MIX <input id="native-input-reverb-mix" class="mixer-slider" type="range" min="0" max="1" step="0.01" value="0.15" aria-label="Input Reverb mix"><output id="native-input-reverb-mix-value">0.15</output></label>
+                <label>DUR <input id="native-input-reverb-duration" class="mixer-slider" type="range" min="0.1" max="5" step="0.1" value="1.2" aria-label="Input Reverb duration"><output id="native-input-reverb-duration-value">1.20</output></label>
+                <label>DECAY <input id="native-input-reverb-decay" class="mixer-slider" type="range" min="0.1" max="5" step="0.1" value="1.8" aria-label="Input Reverb decay"><output id="native-input-reverb-decay-value">1.80</output></label>
+                <label>DAMP <input id="native-input-reverb-damp" class="mixer-slider" type="range" min="500" max="20000" step="100" value="20000" aria-label="Input Reverb damp"><output id="native-input-reverb-damp-value">20000.00</output></label>
+                <label>PREDLY <input id="native-input-reverb-predelay" class="mixer-slider" type="range" min="0" max="0.25" step="0.005" value="0" aria-label="Input Reverb predelay"><output id="native-input-reverb-predelay-value">0.00</output></label>
                 <label>PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label>
                 <button id="native-input-eq-reset-flat" type="button" class="small" aria-label="Reset selected input EQ slot to flat defaults">RESET FLAT</button>
                 <button id="native-input-eq-clear-slot" type="button" class="small" aria-label="Clear selected input FX slot to empty">CLEAR SLOT</button>
@@ -107,7 +116,7 @@
                 <button id="native-input-fx-preset-move-down" type="button" class="small">MOVE DOWN</button>
                 <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
             </div>
-            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. Loop track effects and Reverse stay in the Loop tabs. Native EQ (native:eq), Compressor (native:compressor), Delay (native:delay) and Drive (native:drive, fixed distortion kind) are the implemented input effects; other track effects are not yet available on inputs.</p>
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. Loop track effects and Reverse stay in the Loop tabs. Native EQ (native:eq), Compressor (native:compressor), Delay (native:delay), Drive (native:drive, fixed distortion kind) and Reverb (native:reverb, fixed convolution engine) are the implemented input effects; other track effects are not yet available on inputs.</p>
             </div>`;
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const output = document.createElement('div'); output.className='mixer-row';
@@ -220,6 +229,11 @@
         const inputDriveNames=['amount','shape','tone','volume','mix'];
         const inputDriveControls=Object.fromEntries(inputDriveNames.map(name=>[name,inputFxPanel.querySelector('#native-input-drive-'+name)]));
         const inputDriveOutputs=Object.fromEntries(Object.keys(inputDriveControls).map(name=>[name,inputFxPanel.querySelector('#native-input-drive-'+name+'-value')]));
+        const inputReverbEnabled=inputFxPanel.querySelector('#native-input-reverb-enabled');
+        const inputReverbPreset=inputFxPanel.querySelector('#native-input-reverb-preset');
+        const inputReverbNames=['volume','mix','duration','decay','damp','predelay'];
+        const inputReverbControls=Object.fromEntries(inputReverbNames.map(name=>[name,inputFxPanel.querySelector('#native-input-reverb-'+name)]));
+        const inputReverbOutputs=Object.fromEntries(Object.keys(inputReverbControls).map(name=>[name,inputFxPanel.querySelector('#native-input-reverb-'+name+'-value')]));
         const inputFxPresetSelect=inputFxPanel.querySelector('#native-input-fx-preset'),inputFxPresetName=inputFxPanel.querySelector('#native-input-fx-preset-name');
         const inputFxPresetSave=inputFxPanel.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=inputFxPanel.querySelector('#native-input-fx-preset-delete');
         const inputFxPresetRename=inputFxPanel.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=inputFxPanel.querySelector('#native-input-fx-preset-duplicate');
@@ -232,7 +246,7 @@
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDriveEnabled,inputDrivePreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),...Object.values(inputDelayControls),...Object.values(inputDriveControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDriveEnabled,inputDrivePreset,inputReverbEnabled,inputReverbPreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),...Object.values(inputDelayControls),...Object.values(inputDriveControls),...Object.values(inputReverbControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -985,6 +999,7 @@
         const inputCompressorDefaults={threshold:-16,ratio:4,knee:10,attack:.01,release:.15,gain:2,mix:1};
         const inputDelayDefaults={time:.375,repetitions:4,damp:3000,mix:.4,panSpeed:0,panDepth:.8,sync:0};
         const inputDriveDefaults={amount:40,shape:.5,tone:4000,volume:.8,mix:1};
+        const inputReverbDefaults={volume:1,mix:.15,duration:1.2,decay:1.8,damp:20000,predelay:0};
         function inputCompressorDigits(name){return name==='attack'?3:2;}
         function showInputEqSlot(strip,slot,preserveFocus){
             const inputEq=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:eq');
@@ -1027,12 +1042,22 @@
                 inputDriveOutputs[name].textContent=Number(control.value).toFixed(2);
             });
         }
+        function showInputReverbSlot(strip,slot,preserveFocus){
+            const inputReverb=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:reverb');
+            inputReverbEnabled.checked=!!inputReverb?.enabled;
+            if(!preserveFocus||document.activeElement!==inputReverbPreset)
+                inputReverbPreset.value=inputReverb?.preset??'';
+            Object.entries(inputReverbControls).forEach(([name,control])=>{
+                if(!preserveFocus||document.activeElement!==control)control.value=inputReverb?.parameters?.[name]??inputReverbDefaults[name];
+                inputReverbOutputs[name].textContent=Number(control.value).toFixed(2);
+            });
+        }
         inputFxSlotSelect.addEventListener('change',()=>{
             const value=Number(inputFxSlotSelect.value);
             if(!Number.isInteger(value)||value<0||value>=4){inputFxSlotSelect.value=String(inputFxSlot);return;}
             inputFxSlot=value;
             const strip=snapshot?.mixer?.inputs?.[0];
-            if(strip){showInputEqSlot(strip,inputFxSlot,false);showInputCompressorSlot(strip,inputFxSlot,false);showInputDelaySlot(strip,inputFxSlot,false);showInputDriveSlot(strip,inputFxSlot,false);}
+            if(strip){showInputEqSlot(strip,inputFxSlot,false);showInputCompressorSlot(strip,inputFxSlot,false);showInputDelaySlot(strip,inputFxSlot,false);showInputDriveSlot(strip,inputFxSlot,false);showInputReverbSlot(strip,inputFxSlot,false);}
         });
         inputEqEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx');});
         Object.entries(inputEqControls).forEach(([name,control])=>control.addEventListener('input',()=>{
@@ -1090,6 +1115,18 @@
             inputFxPresetSelection='';
             inputDriveOutputs[name].textContent=Number(control.value).toFixed(2);
             sendMixer({slot:inputFxSlot,backend:'native:drive',parameters:{[name]:Number(control.value)}},false,'fx');
+        }));
+        inputReverbEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:reverb',enabled:inputReverbEnabled.checked},false,'fx');});
+        inputReverbPreset.addEventListener('change',()=>{
+            if(!inputReverbPreset.value)return;
+            inputFxPresetSelection='';
+            showInputFxPresetSelection();
+            sendMixer({slot:inputFxSlot,backend:'native:reverb',preset:inputReverbPreset.value},false,'fx');
+        });
+        Object.entries(inputReverbControls).forEach(([name,control])=>control.addEventListener('input',()=>{
+            inputFxPresetSelection='';
+            inputReverbOutputs[name].textContent=Number(control.value).toFixed(2);
+            sendMixer({slot:inputFxSlot,backend:'native:reverb',parameters:{[name]:Number(control.value)}},false,'fx');
         }));
         // INPUT_FX_SLOT_UI_END
         monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});
@@ -1420,6 +1457,7 @@
                     showInputCompressorSlot(strip,inputFxSlot,true);
                     showInputDelaySlot(strip,inputFxSlot,true);
                     showInputDriveSlot(strip,inputFxSlot,true);
+                    showInputReverbSlot(strip,inputFxSlot,true);
                     inputEqEnabled.disabled=!active;
                     inputEqReset.disabled=!active;
                     inputEqClear.disabled=!active;
@@ -1434,6 +1472,9 @@
                     inputDriveEnabled.disabled=!active;
                     inputDrivePreset.disabled=!active;
                     Object.values(inputDriveControls).forEach(control=>{control.disabled=!active;});
+                    inputReverbEnabled.disabled=!active;
+                    inputReverbPreset.disabled=!active;
+                    Object.values(inputReverbControls).forEach(control=>{control.disabled=!active;});
                     inputMute.setAttribute('aria-pressed',String(!!strip.mute));
                     inputMute.style.background=strip.mute?'#f00':'#222';inputMute.style.color=strip.mute?'#000':'#fff';
                     inputSolo.setAttribute('aria-pressed',String(!!strip.solo));
