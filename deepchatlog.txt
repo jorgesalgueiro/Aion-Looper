@@ -16845,3 +16845,49 @@ Exact evidence (run folder build/agent-automation/runs/b0b9b45bc9b543ffbbcb51fba
 - git diff --check on tests/NativeUiSmoke.cjs passed.
 
 Remaining for deterministic validation: coordinator re-run exact-input validation (source-whitespace, frontend-logic, native-js-syntax, ui-test-js-syntax) on the new working tree. Standalone rebuild/NativeUiSmoke/WebView2 remain unmapped in validationGate; current-source direct evidence is above. Supervisor owns audit/acceptance and next dispatch. No listening, physical device, or Linux GUI claims.
+AUDIT ACCEPTED - 17 December 2026 UTC
+Source checkpoint: 7b6dfee6a940d89e476eca905739bb70f3e14d61 + accepted working tree.
+Outcome: remaining native:eq INPUT strip controls and current-source WebView2 coverage accepted; exact-input validation passed drift-free.
+
+ACTIVE ASSIGNMENT
+Task: Add one focused slice only: a RESET FLAT action for the selected InputId 0 native:eq placement in the native INPUT strip. Reuse the existing generation-bound mixer fx request with the 24 native defaults from source/core/Equalizer.h, clear preset selection, preserve focus and other slots, and keep all existing controls/IDs/state/DSP/backend/CLI unchanged. Extend FrontendTests and actual WebView2 NativeUiSmoke with exact request/default/focus/preset/per-slot assertions; record any unmapped harness evidence honestly and do not add hosting, mastering targets, tracker policy or packaging.
+CANDIDATE HANDOFF — 17 December 2026 UTC (implementation session)
+Base checkpoint: a507105fb795d25de7e23feb2fd856c5b1c0cf6c + working tree.
+
+Outcome (implemented candidate, not self-approved): added RESET FLAT action id native-input-eq-reset-flat to the native INPUT strip for the selected InputId 0 native:eq placement. It reuses the generation-bound mixer fx request with backend native:eq and all 24 defaults from source/core/Equalizer.h, clears preset selection, preserves focus and leaves other slots/controls/IDs/state/DSP/backend/CLI unchanged. Shared inputEqDefaults also feeds slot display; reset follows audio-ready enable/disable lifecycle.
+
+Changed task files (protected files untouched):
+- resources/native/looper.js
+- tests/FrontendTests.cjs
+- tests/NativeUiSmoke.cjs
+
+Independently verified local evidence (run_logged.py full logs):
+- tests/FrontendTests.cjs exit 0: build/agent-automation/test-runs/input-eq-reset-flat-frontend-v1-20261217T110303593840Z-b7dffff9.log (exact request/default/preset/focus/per-slot assertions and Equalizer.h default parsing).
+- node --check resources/native/looper.js and tests/NativeUiSmoke.cjs exit 0: build/agent-automation/test-runs/input-eq-reset-flat-syntax-looper-20261217T110359563613Z-b817d644.log and input-eq-reset-flat-syntax-smoke-20261217T110359800836Z-1f334604.log.
+- git diff --check on the three files: clean.
+
+Not run / unmapped:
+- Actual WebView2 tests/NativeUiSmoke.cjs was extended with exact request/default/focus/preset/per-slot assertions for occupied slot 1 and empty slot 2, but not executed locally (requires rebuilt Standalone embedding looper.js plus desktop WebView2 harness). NativeUiSmoke.cjs/harness is not mapped in validationGate profiles; if required, coordinator must run it or add explicit mapping. No build was run in this session.
+- No device/listening claims.
+
+Remaining deterministic validation: coordinator mapped frontend-logic, native-ui-syntax, source-whitespace and applicable Windows/Linux/audio gates, plus audit decision for the unmapped actual WebView2 smoke gate.
+ACTIVE ASSIGNMENT — RESET FLAT validation closure (repair, HIGH)
+Base checkpoint: a507105fb795d25de7e23feb2fd856c5b1c0cf6c + working tree (resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs; keep candidate code unchanged unless the real UI check exposes a defect).
+
+Audit outcome: product-code inspection found the RESET FLAT implementation focused and correct-looking (shared 24 defaults from source/core/Equalizer.h, generation-bound native:eq fx request for selected InputId 0 slot, preset selection cleared, focus preserved, active-audio enable/disable lifecycle), and validation-b7a6f06230894a18bd798d40fc4fc58e.json passed for frontend-logic/syntax/whitespace. Acceptance is blocked only by missing actual WebView2 validation evidence: the new RESET FLAT assertions in tests/NativeUiSmoke.cjs lines 314-351 were not executed, and the validation plan lists resources/native/looper.js and tests/NativeUiSmoke.cjs as unmappedCode.
+
+Required: rebuild the Windows Standalone so it embeds the updated resources/native/looper.js, then run the actual desktop WebView2 smoke (`node tests/NativeUiSmoke.cjs`, or map/run it through the validation coordinator) with full log retained and exit 0. Verify the new PASS line for RESET FLAT occupied slot 1 and empty slot 2 alongside existing four-slot/EQ/input-strip checks. Smallest reproducer: rebuild Standalone embedding resources/native/looper.js, then `node tests/NativeUiSmoke.cjs`. If the smoke fails, preserve the failure log and apply the smallest focused fix in the three task files only, then rerun frontend-logic plus the actual WebView2 smoke. If desktop WebView2/harness cannot run, report that concrete blocker with attempted command/log rather than claiming pass. Do not modify protected/owner files, DSP, schema, CLI or unrelated tests.ACTIVE ASSIGNMENT — RESET FLAT validation closure: COMPLETED (candidate handoff)
+Author/date: DeepSeek worker, 17 Dec 2026 UTC. Source checkpoint: a507105fb795d25de7e23feb2fd856c5b1c0cf6c + working tree (resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs); no source/test files edited this session.
+
+Outcome: rebuilt Windows Release Standalone embedding updated resources/native/looper.js (cmake --build --preset windows-dev --parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2, exit 0). Ran actual desktop WebView2 smoke using existing build/agent-automation/native-ui-smoke-input-fx.ps1 (hidden Standalone, loopback CDP 9234, isolated profile/CLI dir, configured AION_CLI_PYTHON). Smoke exit 0 and log contains PASS: actual WebView2 INPUT RESET FLAT sends exact model defaults to the selected placement, clears preset selection, preserves focus/other slots and handles occupied and empty placements, alongside four-slot Input FX, remaining EQ, preset, strip/LIVE and native WebView2 checks. Owned Standalone closed; port 9234 free.
+
+Evidence:
+- build log: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\direct-checks\reset-flat-standalone-build-20261217T111215568801Z-3afcdc39.log
+- smoke log: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\direct-checks\reset-flat-native-ui-smoke-20261217T111239735753Z-1f9bab60.log
+- unchanged preflight validation: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\832977e61602458d89fe9b4526f79637\validation-b7a6f06230894a18bd798d40fc4fc58e.json
+
+Changed files: none this session (only build outputs). Candidate source checkpoint remains a507105... + working tree.
+
+Coverage/gate: actual desktop WebView2 NativeUiSmoke is NOT mapped in coordinator config (tests/NativeUiSmoke.cjs is unmappedCode in validation report); direct run logged above. Reuse unchanged frontend-logic/source-whitespace/native-js-syntax evidence from validation-b7a6....
+
+Remaining for deterministic validation: coordinator/supervisor mapped validation and independent audit; consider mapping the actual NativeUiSmoke gate. No source repair required.

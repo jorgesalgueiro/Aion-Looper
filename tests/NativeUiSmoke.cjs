@@ -199,8 +199,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const slotOriginalSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);
    const slotOriginal=slotOriginalSnap.mixer?.inputs?.[0]?.fxSlots||[];
    const eqParamNames=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];
+   const eqDefaults={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
    const normalizeSlots=list=>(list||[]).filter(fx=>fx.backend&&fx.backend!=='empty').map(fx=>({slot:fx.slot,backend:fx.backend,enabled:fx.enabled,parameters:Object.fromEntries(eqParamNames.map(name=>[name,fx.parameters?.[name]]))})).sort((a,b)=>a.slot-b.slot);
-   const slotUi=()=>evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot'),names=${JSON.stringify(eqParamNames)};const ui={slot:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,focused:document.activeElement===s,enabled:el('native-input-eq-enabled').checked,lcFreq:Number(el('native-input-eq-lcFreq').value),p1Freq:Number(el('native-input-eq-p1Freq').value),p1Gain:Number(el('native-input-eq-p1Gain').value),hcFreq:Number(el('native-input-eq-hcFreq').value),lcText:el('native-input-eq-lcFreq-value').textContent,freqText:el('native-input-eq-p1Freq-value').textContent,gainText:el('native-input-eq-p1Gain-value').textContent,hcText:el('native-input-eq-hcFreq-value').textContent,preset:el('native-input-fx-preset').value,active:document.activeElement?.id||'',values:{},texts:{}};for(const name of names){ui.values[name]=Number(el('native-input-eq-'+name).value);ui.texts[name]=el('native-input-eq-'+name+'-value').textContent;}return ui;})()`);
+   const slotUi=()=>evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot'),names=${JSON.stringify(eqParamNames)};const ui={slot:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,focused:document.activeElement===s,enabled:el('native-input-eq-enabled').checked,lcFreq:Number(el('native-input-eq-lcFreq').value),p1Freq:Number(el('native-input-eq-p1Freq').value),p1Gain:Number(el('native-input-eq-p1Gain').value),hcFreq:Number(el('native-input-eq-hcFreq').value),lcText:el('native-input-eq-lcFreq-value').textContent,freqText:el('native-input-eq-p1Freq-value').textContent,gainText:el('native-input-eq-p1Gain-value').textContent,hcText:el('native-input-eq-hcFreq-value').textContent,preset:el('native-input-fx-preset').value,presetFocused:document.activeElement?.id==='native-input-fx-preset',reset:el('native-input-eq-reset-flat')?.textContent,resetLabel:el('native-input-eq-reset-flat')?.getAttribute('aria-label'),resetDisabled:el('native-input-eq-reset-flat')?.disabled,active:document.activeElement?.id||'',values:{},texts:{}};for(const name of names){ui.values[name]=Number(el('native-input-eq-'+name).value);ui.texts[name]=el('native-input-eq-'+name+'-value').textContent;}return ui;})()`);
    const slotNative=async()=>{const snap=await evaluate(`AionNative.request({operation:'snapshot'})`);return {snap,slots:normalizeSlots(snap.mixer?.inputs?.[0]?.fxSlots)};};
    const setSlot=async(slot,fields)=>{
     const reply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(fields)}});})()`);
@@ -227,7 +228,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     const slot3Params={lcFreq:30,lsFreq:160,lsGain:-2,p1Freq:250,p1Gain:-9,p1Q:2.1,p2Freq:420,p2Gain:3,p2Q:1.4,p3Freq:1100,p3Gain:-1,p3Q:0.9,p4Freq:1800,p4Gain:2,p4Q:2.2,p5Freq:3800,p5Gain:-2.5,p5Q:3.1,p6Freq:8600,p6Gain:1.5,p6Q:0.6,hsFreq:5400,hsGain:2.5,hcFreq:19000};
     await setSlot(1,{backend:'native:eq',enabled:false,parameters:slot1Params});
     await setSlot(3,{backend:'native:eq',enabled:true,parameters:slot3Params});
-    const initial=await waitSlotUi((dom,native)=>dom.slot==='0'&&dom.options.length===4&&dom.options.every((option,index)=>option[0]===String(index)&&option[1]==='FX '+(index+1))&&!dom.disabled&&!dom.enabled&&dom.p1Freq===1000&&dom.p1Gain===0&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='0.0'&&dom.freqText==='1000'&&dom.values.lsFreq===100&&dom.values.lsGain===0&&dom.values.p2Freq===500&&dom.values.p3Freq===1000&&dom.values.p4Freq===2000&&dom.values.p5Freq===4000&&dom.values.p6Freq===8000&&dom.values.hsFreq===5000&&dom.values.hsGain===0&&dom.texts.p1Q==='0.71'&&dom.texts.p2Q==='0.71'&&dom.texts.p3Q==='0.71'&&dom.texts.p4Q==='0.71'&&dom.texts.p5Q==='0.71'&&dom.texts.p6Q==='0.71'&&native.slots.length===2,'slot selector defaults to empty slot 0');
+    const initial=await waitSlotUi((dom,native)=>dom.slot==='0'&&dom.options.length===4&&dom.options.every((option,index)=>option[0]===String(index)&&option[1]==='FX '+(index+1))&&!dom.disabled&&!dom.enabled&&dom.p1Freq===1000&&dom.p1Gain===0&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='0.0'&&dom.freqText==='1000'&&dom.values.lsFreq===100&&dom.values.lsGain===0&&dom.values.p2Freq===500&&dom.values.p3Freq===1000&&dom.values.p4Freq===2000&&dom.values.p5Freq===4000&&dom.values.p6Freq===8000&&dom.values.hsFreq===5000&&dom.values.hsGain===0&&dom.texts.p1Q==='0.71'&&dom.texts.p2Q==='0.71'&&dom.texts.p3Q==='0.71'&&dom.texts.p4Q==='0.71'&&dom.texts.p5Q==='0.71'&&dom.texts.p6Q==='0.71'&&dom.reset==='RESET FLAT'&&dom.resetLabel==='Reset selected input EQ slot to flat defaults'&&!dom.resetDisabled&&native.slots.length===2,'slot selector defaults to empty slot 0 with enabled RESET FLAT action');
     const baseline=initial.native.slots;
     await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.slotFxRequests={calls:[],restore(){b.emitEvent=original;delete window.slotFxRequests;}};b.emitEvent=function(name,message){if(name==='__juce__invoke'){const request=message?.params?.[0];if(request?.operation==='mixer'&&request.action==='fx'){const {_aionSession,...clean}=request;window.slotFxRequests.calls.push(clean);}}return original.call(this,name,message);};})()`);
     const focusSlot=async slot=>{
@@ -310,6 +311,42 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     for(let n=0;n<120;++n){if(await evaluate(`document.getElementById('native-input-fx-preset').value===''`)){presetCleared=true;break;}await delay(50);}
     assert(presetCleared,'real edit of a remaining EQ control clears the selected preset');
     assert.equal(await evaluate(`document.activeElement.id`),'native-input-eq-hsGain','focused remaining EQ control keeps focus while editing');
+    // RESET FLAT on the selected placement: exact generation-bound request with
+    // the 24 native EQ defaults, preset selection cleared, focus preserved and
+    // every other placement untouched. Apply the stored preset first so the
+    // reset's preset-clearing behavior starts from a selected preset.
+    const presetRefocus=await evaluate(`(()=>{const p=document.getElementById('native-input-fx-preset');p.focus();p.value='${slotPresetId}';p.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===p;})()`);
+    assert(presetRefocus,'preset selector keeps focus while applying the RESET FLAT fixture');
+    await waitSlotUi((dom,native)=>dom.preset===String(slotPresetId)&&dom.presetFocused&&JSON.stringify(native.slots)===JSON.stringify(beforePresetSwitch.slots),'stored preset reapplied before RESET FLAT on selected slot 1');
+    const beforeReset1=await slotNative();
+    const resetFocused=await evaluate(`(()=>{const b=document.getElementById('native-input-eq-reset-flat');b.focus();window.slotFxRequests.calls.length=0;return document.activeElement===b;})()`);
+    assert(resetFocused,'RESET FLAT action can take focus before activation');
+    await evaluate(`document.getElementById('native-input-eq-reset-flat').click()`);
+    const reset1=await waitSlotUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===1),others=native.slots.filter(fx=>fx.slot!==1);
+     return dom.slot==='1'&&dom.active==='native-input-eq-reset-flat'&&dom.preset===''&&dom.texts.lcFreq==='20'&&dom.texts.hcFreq==='20000'&&dom.texts.p1Q==='0.71'&&dom.gainText==='0.0'&&dom.freqText==='1000'&&eqParamNames.every(name=>name.endsWith('Q')?dom.texts[name]===eqDefaults[name].toFixed(2):dom.values[name]===eqDefaults[name])&&changed?.slot===1&&changed.backend==='native:eq'&&changed.enabled===true&&eqParamNames.every(name=>changed.parameters[name]===Math.fround(eqDefaults[name]))&&JSON.stringify(others)===JSON.stringify(beforeReset1.slots.filter(fx=>fx.slot!==1));
+    },'RESET FLAT restores selected slot 1 to flat native defaults, clears preset selection, preserves focus and leaves other slots unchanged');
+    await evaluate(`window.slotFxRequests.calls.length===1||(()=>{throw Error('expected one RESET FLAT request, got '+window.slotFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.slotFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:1,generation:beforeReset1.snap.generation,backend:'native:eq',parameters:eqDefaults},'RESET FLAT sends one exact generation-bound native:eq request with all 24 native defaults');
+    assert.equal(reset1.dom.preset,'','RESET FLAT clears the selected preset in the actual DOM');
+    assert.equal(reset1.dom.active,'native-input-eq-reset-flat','RESET FLAT keeps focus after native polling');
+    // Same action on the empty selected placement slot 2: creates its native
+    // defaults while a focused EQ control retains focus and slot ownership.
+    await focusSlot(2);
+    await waitSlotUi(dom=>dom.slot==='2'&&dom.focused&&!dom.enabled&&dom.p1Freq===1000&&dom.p1Gain===0,'empty slot 2 selected before RESET FLAT');
+    assert.equal(await evaluate(`window.slotFxRequests.calls.length`),1,'selecting slot 2 sends no extra request');
+    const beforeReset2=await slotNative();
+    const sliderFocused=await evaluate(`(()=>{const c=document.getElementById('native-input-eq-p1Freq');c.focus();window.slotFxRequests.calls.length=0;return document.activeElement===c;})()`);
+    assert(sliderFocused,'focused EQ control ready before RESET FLAT on empty placement');
+    await evaluate(`document.getElementById('native-input-eq-reset-flat').click()`);
+    const reset2=await waitSlotUi((dom,native)=>{
+     const added=native.slots.find(fx=>fx.slot===2),others=native.slots.filter(fx=>fx.slot!==2);
+     return dom.slot==='2'&&dom.active==='native-input-eq-p1Freq'&&added?.slot===2&&added.backend==='native:eq'&&added.enabled===false&&eqParamNames.every(name=>added.parameters[name]===Math.fround(eqDefaults[name])&&(name.endsWith('Q')?dom.texts[name]===eqDefaults[name].toFixed(2):dom.values[name]===eqDefaults[name]))&&JSON.stringify(others)===JSON.stringify(beforeReset2.slots);
+    },'RESET FLAT on selected empty slot 2 creates flat defaults, preserves focused EQ control and leaves other slots unchanged');
+    await evaluate(`window.slotFxRequests.calls.length===1||(()=>{throw Error('expected one empty-slot RESET FLAT request, got '+window.slotFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.slotFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:2,generation:beforeReset2.snap.generation,backend:'native:eq',parameters:eqDefaults},'RESET FLAT on empty selected placement sends the exact selected-slot request with 24 native defaults');
+    assert.equal(reset2.dom.active,'native-input-eq-p1Freq','RESET FLAT preserves focused EQ slider ownership');
+    console.log('PASS: actual WebView2 INPUT RESET FLAT sends exact model defaults to the selected placement, clears preset selection, preserves focus/other slots and handles occupied and empty placements');
     console.log('PASS: actual WebView2 four-slot Input FX selector displays native per-slot state, targets exact slots with generation-bound requests, preserves other slots/preset selection and handles empty/bypassed/occupied placements');
     console.log('PASS: actual WebView2 native input EQ exposes all remaining bands/Q/shelves with exact changed-field requests, focus ownership and preset-selection clearing');
    }finally{

@@ -1760,12 +1760,14 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
  for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan',
   'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
-  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-slot','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
+  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-slot','native-input-eq-reset-flat','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
   assert(source.includes(`id="${id}"`),'input strip markup control '+id);
  assert(source.includes('<option value="wet">WET</option><option value="dry">DRY</option></select></label>'),
   'loop capture selector exposes WET/DRY');
  assert(source.includes('<select id="native-input-fx-slot" aria-label="Input FX slot"><option value="0">FX 1</option><option value="1">FX 2</option><option value="2">FX 3</option><option value="3">FX 4</option></select>'),
   'input FX slot selector exposes the four stable placements');
+ assert(source.includes('<button id="native-input-eq-reset-flat" type="button" class="small" aria-label="Reset selected input EQ slot to flat defaults">RESET FLAT</button>'),
+  'input EQ reset-flat action exposes its stable button, label and description');
  const inputEqParamIds=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];
  for(const name of inputEqParamIds){
   assert(source.includes(`id="native-input-eq-${name}"`),'input strip exposes native EQ parameter '+name);
@@ -1775,7 +1777,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   'input strip binds all 24 native EQ parameters in stable order');
  assert(source.includes("recordMeterLine.id='native-rec-meter'"),
   'record meter element has stable id');
- assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputFxSlotSelect,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable)'),
+ assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputFxSlotSelect,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable)'),
   'input strip controls enable with accepted audio readiness');
  assert(source.includes("inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}))"),
   'loop capture selector sends loopCaptureTap through the mixer set action');
@@ -1830,7 +1832,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   const updateEnd=source.indexOf('            {\n                const state=snapshot.masterRecordState',updateStart);
   assert(updateStart>=0&&updateEnd>updateStart,'locate production mixer UI update');
   const updateBlock=source.slice(updateStart,updateEnd);
-  const helperStart=source.indexOf('        function showInputEqSlot(');
+  const helperStart=source.indexOf('        const inputEqDefaults=');
   const helperEnd=source.indexOf('        inputFxSlotSelect.addEventListener',helperStart);
   assert(helperStart>=0&&helperEnd>helperStart,'locate production input EQ slot renderer');
   const slotRenderer=source.slice(helperStart,helperEnd);
@@ -1839,9 +1841,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    inputFaderValue=makeEl(),inputPan=makeEl(),inputPanValue=makeEl(),inputMute=makeEl(),
    inputSolo=makeEl(),monitorLevel=makeEl(),monitorLevelValue=makeEl(),inputMeterLine=makeEl(),
    recordMeterLine=makeEl(),inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
-  const inputFxSlotSelect=makeEl(),inputEqEnabled=makeEl(),inputEqControls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeEl()]));
+  const inputFxSlotSelect=makeEl(),inputEqEnabled=makeEl(),inputEqReset=makeEl(),inputEqControls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeEl()]));
   const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,makeEl()]));
-  const updateContext={document:{activeElement:null},snapshot:{},active:true,inputFxSlot:0,inputFxSlotSelect,inputEqEnabled,inputEqControls,inputEqOutputs,
+  const updateContext={document:{activeElement:null},snapshot:{},active:true,inputFxSlot:0,inputFxSlotSelect,inputEqEnabled,inputEqReset,inputEqControls,inputEqOutputs,
    inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
    inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
    inputCaptureIndicator,inputCaptureWarning};
@@ -1978,7 +1980,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputEqOutputs.p1Gain.textContent,'0.0');
   updateContext.active=false;
   vm.runInContext('{'+updateBlock,updateContext);
-  assert(inputFxSlotSelect.disabled&&inputEqEnabled.disabled&&Object.values(inputEqControls).every(control=>control.disabled),'slot selector and EQ controls disable without active audio');
+  assert(inputFxSlotSelect.disabled&&inputEqEnabled.disabled&&inputEqReset.disabled&&Object.values(inputEqControls).every(control=>control.disabled),'slot selector, reset-flat action and EQ controls disable without active audio');
   updateContext.active=true;
   const fullEqParams={lcFreq:25,lsFreq:140,lsGain:4.5,p1Freq:1200,p1Gain:-3,p1Q:1.25,p2Freq:350,p2Gain:2.5,p2Q:0.8,p3Freq:900,p3Gain:-1.5,p3Q:2.4,p4Freq:2100,p4Gain:3.5,p4Q:0.6,p5Freq:5100,p5Gain:-4.5,p5Q:1.1,p6Freq:7900,p6Gain:5.5,p6Q:3.2,hsFreq:6200,hsGain:-2.5,hcFreq:18500};
   updateContext.inputFxSlot=3;
@@ -2003,14 +2005,20 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(begin>=0&&finish>begin,'locate production input FX slot UI');
    const block=source.slice(source.indexOf('\n',begin)+1,finish);
    const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const select=makeControl(),enabled=makeControl();
+   const select=makeControl(),enabled=makeControl(),reset=makeControl();
    const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
    const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
-   const document={activeElement:null};
+   const eqHeader=fs.readFileSync(path.join(root,'source/core/Equalizer.h'),'utf8');
+   const eqBlock=eqHeader.slice(eqHeader.indexOf('eqParameters{{'),eqHeader.indexOf('}};',eqHeader.indexOf('eqParameters{{')));
+   const nativeEqDefaults={};
+   for(const match of eqBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+)f?,/g))nativeEqDefaults[match[1]]=Number(match[2]);
+   assert.deepEqual(Object.keys(nativeEqDefaults),inputEqParamIds,'native EQ header defines the 24 parameters in stable order');
+   const document={activeElement:null};let presetShows=0;
    const calls=[],errors=[];
    const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
    const context={document,snapshot:slotSnapshot([sixSlot(1,false,2000,6),sixSlot(3,true,250,-9)],7),
-    inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqControls:controls,inputEqOutputs:outputs,inputFxPresetSelection:'5',
+    inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqControls:controls,inputEqOutputs:outputs,inputFxPresetSelection:'5',
+    showInputFxPresetSelection:()=>{++presetShows;},
     sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
    vm.createContext(context);
    vm.runInContext(block+'\nthis.showInputEqSlot=showInputEqSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
@@ -2084,7 +2092,33 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     assert.equal(context.inputFxPresetSelection,'','remaining EQ control '+name+' edit clears preset selection');
     context.inputFxPresetSelection='9';
    }
+   context.inputFxPresetSelection='9';document.activeElement=controls.p3Q;controls.p3Q.value='2.2';
+   const beforeReset=JSON.stringify(context.snapshot),showsBefore=presetShows;calls.length=0;
+   await reset.listeners.click[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:eq',parameters:nativeEqDefaults},monitorOnly:false,action:'fx'},
+    'RESET FLAT sends the 24 native EQ defaults to the selected slot with the generation-bound fx request');
+   assert.equal(context.inputFxPresetSelection,'','RESET FLAT clears the preset selection');
+   assert.equal(presetShows,showsBefore+1,'RESET FLAT immediately refreshes the preset display');
+   assert.equal(document.activeElement,controls.p3Q,'RESET FLAT preserves focused EQ control ownership');
+   assert.equal(controls.p3Q.value,'2.2','RESET FLAT does not rewrite a focused local edit before native refresh');
+   assert.equal(JSON.stringify(context.snapshot),beforeReset,'RESET FLAT leaves snapshot and other slots untouched');
+   context.inputFxPresetSelection='9';document.activeElement=reset;calls.length=0;
+   await reset.listeners.click[0]();
+   assert.equal(document.activeElement,reset,'RESET FLAT keeps its own focused action');
+   assert.equal(context.inputFxPresetSelection,'');
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:eq',parameters:nativeEqDefaults},monitorOnly:false,action:'fx'});
+   select.value='2';await select.listeners.change[0]();
+   context.inputFxPresetSelection='9';calls.length=0;
+   await reset.listeners.click[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:2,backend:'native:eq',parameters:nativeEqDefaults},monitorOnly:false,action:'fx'},
+    'RESET FLAT targets the selected empty placement as well');
+   assert.equal(context.inputFxPresetSelection,'');
+   assert.equal(JSON.stringify(context.snapshot),beforeReset,'RESET FLAT on another slot leaves snapshot slots untouched');
    console.log('PASS: native INPUT FX slot selector targets all four placements, preserves preset selection/audio state and keeps exact generation-bound request shapes and focus ownership');
+   console.log('PASS: native INPUT RESET FLAT sends the 24 source defaults to the selected slot, clears preset selection, preserves focus/other slots and keeps its exact request shape');
   }
   {
    const begin=source.indexOf('        // INPUT_FX_PRESET_UI_BEGIN');
