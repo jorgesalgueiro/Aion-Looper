@@ -25,6 +25,7 @@ public:
  void armFirstEchoFade() noexcept;
  void reset() noexcept;
  void tick(float left,float right,float& outLeft,float& outRight) noexcept;
+ bool idle() const noexcept{return !prepared||(asleep&&!target.enabled);}
  const DelaySettings& settings() const noexcept{return target;}
  std::size_t storageFrames() const noexcept{return ring.size();}
 private:

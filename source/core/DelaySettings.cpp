@@ -16,6 +16,10 @@ bool validValues(const DelayValues& v) noexcept {
  return v[6]==0||v[6]==1;
 }
 }
+DelayValues delayPresetValues(unsigned id) noexcept {
+ if(id&&id<=presets.size())return presets[id-1];
+ DelayValues v{};for(unsigned p=0;p<v.size();++p)v[p]=delayControls[p].initial;return v;
+}
 bool validDelaySettings(const DelaySettings& s) noexcept {
  return validValues(s.values)&&s.preset<=presets.size()
   &&(s.repeatMode==DelayRepeatMode::feedback||s.repeatMode==DelayRepeatMode::exact)

@@ -17046,3 +17046,29 @@ Local evidence (all in build/input-fx-compressor-direct/):
 - Retained failures: initial FrontendTests regex miss, two master-record test expectation misses, and three NativeUiSmoke test issues (range step rounding, wrong preset selector id, request count reset); all fixed and above reruns passed.
 
 Remaining for deterministic validation: coordinator incremental build and mapped checks on the final tree (including Linux 64/128 and remaining matrices), independent code audit, supervisor acceptance. No listening, physical-device or native executable CLI claims.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT — 17 December 2026 UTC
+Source checkpoint: accepted HEAD after the native:compressor input FX task.
+Implement the next owner-approved InputId 0 input FX backend from the existing native track-effect catalog (use native:delay if Delay is the next approved backend) reusing its existing DSP/state: fixed original parameter names/ranges, frozen presets, manual enable/bypass transitions with no audio-callback allocation, existing slot indices and generation-bound mixer fx request shape. Keep MixerState v3 with strict FxSlot XML and v1/v2/v3 compatibility; add only the selected backend, no CLEAR ALL/reverse/fake inputs/unrelated panels. Expose controls only in the Effects Controls INPUT 0 tab preserving per-slot state, focus/disabled/reload lifecycle and FX-only preset library capture/apply; keep Loop track effects independent. Add focused FrontendTests, native core/processor 64/128 tests, actual WebView2 NativeUiSmoke coverage and docs. Finish this slice before another feature; no listening, physical-device or native executable CLI claims.CANDIDATE HANDOFF — 17 December 2026 UTC
+Author: DeepSeek HIGH implementation session
+Active assignment: implement next owner-approved InputId 0 input FX backend — `native:delay`.
+Source checkpoint: uncommitted working tree based on accepted HEAD 722bc0d69fb336362c6ff2c6337b422d5e807a47.
+Status: candidate ready for deterministic validation and independent audit; not self-approved.
+
+Outcome
+- Added `InputFxBackend::delay` using existing native `Delay` DSP, fixed original 7 controls/ranges, frozen 9 presets, feedback-mode state, manual bypass/time smoothing and live tempo sync. All four Delay rings are prepared only on the stopped `InputMixer::prepare` boundary; callback enable/bypass/parameter/preset/tempo/clear transitions add no allocation/free/lock.
+- Extended strict `FxSlot` XML v3 serialization, snapshot `mixer fxSlots`, generation-bound `mixer fx` validation (Decimal bounds, exact 0/1 sync, preset/parameter exclusivity, double-precision state), and FX-only preset library capture/apply. v1/v2/v3 compatibility retained; no schema version bump.
+- Added Delay controls only to Effects Controls INPUT 0 tab (`native-input-delay-enabled`, `-preset`, six slider IDs + `-value` readouts, and `-sync` checkbox) with per-slot state, focus/disabled/reload lifecycle, preset clearing, and preserved Loop track independence.
+- Updated `docs/CLI.md` and `docs/PERFORMANCE_RECORDING_EXPORT.md`. No listening, physical-device, hosted-plugin or native executable CLI claims.
+
+Changed files
+`source/core/DelaySettings.h`, `source/core/DelaySettings.cpp`, `source/core/Delay.h`, `source/core/InputMixer.h`, `source/core/Engine.h`, `source/plugin/Processor.cpp`, `resources/native/looper.js`, `tests/FrontendTests.cjs`, `tests/MasterRecordTests.cpp`, `tests/NativeUiSmoke.cjs`, `docs/CLI.md`, `docs/PERFORMANCE_RECORDING_EXPORT.md`.
+
+Local focused evidence (reported local checks, not acceptance)
+- Frontend tests passed: `build/windows/focused-logs/input-fx-delay-frontend-20261217T135156221318Z-7c8a95bc.log`
+- Processor 64/128 core+processor passed (including sync tempo parity after final build): `build/windows/focused-logs/input-fx-delay-master-record-64-20261217T140943619634Z-2489d9c6.log`, `...-128-20261217T140947890091Z-6c82eab1.log`
+- Standalone/processor builds passed: `build/windows/focused-logs/input-fx-delay-build2-20261217T140344858217Z-7738fbc3.log`, `...-standalone-build-20261217T135833182553Z-31ffcef0.log`
+- Actual WebView2 NativeUiSmoke passed after retained cleanup failure: pass `build/windows/focused-logs/input-fx-delay-native-ui-smoke-2-20261217T140943652062Z-3e7ff59a.log`; retained failure `...-native-ui-smoke-20261217T140222689963Z-3b9e12dc.log`.
+
+Remaining for deterministic validation
+Coordinator incremental build/syntax/contract checks and applicable Windows/Linux 64/128 gates, project-open/state and affected regressions, then independent code audit. If any assigned gate is unmapped in coordinator config, report explicitly.

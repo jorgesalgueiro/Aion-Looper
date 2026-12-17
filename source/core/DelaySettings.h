@@ -30,6 +30,7 @@ struct DelaySettings {
  unsigned repeatCount=1;
  bool operator==(const DelaySettings&) const noexcept=default;
 };
+DelayValues delayPresetValues(unsigned id) noexcept;
 bool validDelaySettings(const DelaySettings&) noexcept;
 bool applyDelayPreset(DelaySettings&,unsigned) noexcept;
 bool setDelayControl(DelaySettings&,unsigned,double) noexcept;

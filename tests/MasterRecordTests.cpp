@@ -350,6 +350,105 @@ int inputFxCoreTests(int block){
     compMixer.begin();for(int n=0;n<block;++n)(void)compMixer.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==compBefore,"input Compressor callback zero allocation/free");
 #endif
+    InputMixer delayMixer;MixerSettings delaySettings{};
+    auto& delayFx=delaySettings.input.fx[0];
+    delayFx.backend=InputFxBackend::delay;delayFx.enabled=true;
+    delayFx.delayPreset=4;delayFx.delay=delayPresetValues(4);
+    masterCheck(validMixerSettings(delaySettings),"input Delay preset chain valid");
+    auto mismatchedDelay=delaySettings;mismatchedDelay.input.fx[0].delayPreset=1;
+    masterCheck(!validMixerSettings(mismatchedDelay),"input Delay preset/value mismatch rejected");
+    auto outOfRangeDelay=delaySettings;outOfRangeDelay.input.fx[0].delayPreset=0;
+    outOfRangeDelay.input.fx[0].delay[0]=4.1;
+    masterCheck(!validMixerSettings(outOfRangeDelay),"input Delay out-of-range rejected");
+    auto fractionalSyncDelay=delaySettings;fractionalSyncDelay.input.fx[0].delayPreset=0;
+    fractionalSyncDelay.input.fx[0].delay[6]=.5;
+    masterCheck(!validMixerSettings(fractionalSyncDelay),"input Delay fractional sync rejected");
+    masterCheck(delayMixer.configure(delaySettings),"input Delay configure");
+    delayMixer.prepare(48000);
+    Delay delayOracle;DelaySettings delayOracleSettings{};
+    delayOracleSettings.values=delayFx.delay;delayOracleSettings.enabled=true;delayOracleSettings.preset=4;
+    masterCheck(delayOracle.prepare(48000,delayOracleSettings,120),"input Delay oracle prepare");
+    double delayChanged=0;
+    for(int n=0;n<16384;++n){
+        if(n%block==0)delayMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        float expectedLeft=0,expectedRight=0;
+        delayOracle.tick(left,right,expectedLeft,expectedRight);
+        const auto taps=delayMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input Delay exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Delay existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,
+            "input Delay single processing before fader/pan");
+        delayChanged=std::max(delayChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(delayChanged>0.01,"input Delay preset changes audio");
+    {
+        InputMixer syncMixer;MixerSettings syncSettings{};
+        auto& syncFx=syncSettings.input.fx[0];
+        syncFx.backend=InputFxBackend::delay;syncFx.enabled=true;
+        syncFx.delay=DelayValues{.25,2,4000,.5,0,.8,1};
+        masterCheck(validMixerSettings(syncSettings),"input Delay synced settings valid");
+        masterCheck(syncMixer.configure(syncSettings),"input Delay synced configure");
+        syncMixer.prepare(48000);syncMixer.setTempo(60);
+        Delay syncOracle;DelaySettings syncOracleSettings{};
+        syncOracleSettings.values=syncFx.delay;syncOracleSettings.enabled=true;
+        masterCheck(syncOracle.prepare(48000,syncOracleSettings,60),"input Delay synced oracle prepare");
+        double syncedChanged=0;
+        for(int n=0;n<14000;++n){
+            if(n%block==0)syncMixer.begin();
+            const float left=0.2f*std::sin(static_cast<float>(n)*0.11f);
+            const float right=-0.15f*std::sin(static_cast<float>(n)*0.19f);
+            float expectedLeft=0,expectedRight=0;
+            syncOracle.tick(left,right,expectedLeft,expectedRight);
+            const auto taps=syncMixer.process(left,right);
+            masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,
+                "input Delay synced tempo matches native kernel");
+            syncedChanged=std::max(syncedChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+        }
+        masterCheck(syncedChanged>0.01,"input Delay synced tempo changes audio");
+    }
+    auto delayNext=delaySettings;delayNext.input.fx[0].delayPreset=0;
+    delayNext.input.fx[0].delay=DelayValues{.05,2,4000,.8,0,.8,0};
+    masterCheck(validMixerSettings(delayNext)&&delayMixer.configure(delayNext),"input Delay smooth parameter update");
+    DelaySettings delayOracleNext=delayOracleSettings;delayOracleNext.values=delayNext.input.fx[0].delay;delayOracleNext.preset=0;
+    masterCheck(delayOracle.set(delayOracleNext,120),"input Delay oracle update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)delayMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        float expectedLeft=0,expectedRight=0;delayOracle.tick(left,right,expectedLeft,expectedRight);
+        const auto taps=delayMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f&&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Delay native live edit/time-transition parity");
+    }
+    auto delayBypass=delayNext;delayBypass.input.fx[0].enabled=false;
+    masterCheck(delayMixer.configure(delayBypass),"input Delay bypass config");
+    for(int n=0;n<32768;++n){
+        if(n%block==0)delayMixer.begin();
+        const auto taps=delayMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),"input Delay finite bypass ramp");
+        if(n>=20000)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input Delay settled bypass bit identity");
+    }
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    InputMixer delayWatch;MixerSettings delayWatchSettings{};
+    delayWatchSettings.input.fx[0].backend=InputFxBackend::delay;
+    delayWatchSettings.input.fx[0].delay=delayPresetValues(4);
+    masterCheck(validMixerSettings(delayWatchSettings)&&delayWatch.configure(delayWatchSettings),"input Delay watched setup");
+    delayWatch.prepare(48000);delayWatch.begin();
+    auto delayWatchNext=delayWatchSettings;delayWatchNext.input.fx[0].enabled=true;
+    masterCheck(delayWatch.configure(delayWatchNext),"input Delay watched enable admitted");
+    const auto delayBefore=operations;watching=true;
+    delayWatch.begin();for(int n=0;n<block;++n)(void)delayWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==delayBefore,"input Delay callback zero allocation/free");
+    auto delayWatchEdit=delayWatchNext;delayWatchEdit.input.fx[0].delay[0]=.05;
+    masterCheck(delayWatch.configure(delayWatchEdit),"input Delay watched update admitted");
+    const auto delayEditBefore=operations;watching=true;
+    delayWatch.begin();for(int n=0;n<block;++n)(void)delayWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==delayEditBefore,"input Delay update callback zero allocation/free");
+#endif
     masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
         &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
         "input FX preset name accepts bounded text and UTF-8");
@@ -380,6 +479,7 @@ int inputFxCoreTests(int block){
     masterCheck(!validInputFxLibrary(futureId),"preset ID anchor must exceed stored IDs");
     std::cout<<"PASS input FX preset core: UTF-8/name bounds, stable ID/name uniqueness and valid FX-only chain\n";
     std::cout<<"PASS input EQ core "<<block<<": exact DRY, native stereo EQ/smoothing, bypass identity and bounded ownership\n";
+    std::cout<<"PASS input Delay core "<<block<<": exact DRY, native Delay kernel/edit/bypass parity and bounded no-allocation ownership\n";
     return 0;
 }
 
@@ -663,6 +763,188 @@ int inputFxCompressorProcessorTests(int block){
     });
     std::cout<<"PASS input Compressor processor "<<block
         <<": generation-bound requests, preset/parameter validation, FX library roundtrip, v3 state restore/rejection, track Compressor isolation\n";
+    return 0;
+}
+
+int inputFxDelayProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto command=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action",action);o.setProperty("inputId",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            if(build)build(o);
+        });
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    const auto slotAt=[&](int which){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==which)found=slot;
+        return found;
+    };
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",1);o.setProperty("backend","native:eq");o.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Delay fixture other slot");
+    f.pump(block);
+    const auto trackDelayBefore=juce::JSON::toString(
+        f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("delay",{}),false);
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){o.setProperty("backend","native:unknown");}).getProperty("ok",{})),
+        "input Delay rejects unknown backend");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input Delay rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");o.setProperty("preset","dub");
+        auto* values=new juce::DynamicObject();values->setProperty("time",.2);o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Delay rejects preset plus parameters");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");
+        auto* values=new juce::DynamicObject();values->setProperty("time",.009999);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Delay rejects parameter below decimal minimum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Delay rejects unknown parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");
+        auto* values=new juce::DynamicObject();values->setProperty("sync",.5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Delay rejects fractional sync parameter");
+    masterCheck(!slotAt(0).isObject(),"rejected input Delay requests leave the empty slot untouched");
+    auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");o.setProperty("preset","dub");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input Delay preset selected");
+    const auto dub=delayPresetValues(4);
+    auto stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:delay"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="dub"
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("time",{}))-dub[0])<1e-12
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("repetitions",{}))-dub[1])<1e-12
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("damp",{}))-dub[2])<1e-12
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("panSpeed",{}))-dub[4])<1e-12,
+        "input Delay preset stores backend, bypass and frozen native values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input Delay enabled through generation-bound fx request");
+    stored=slotAt(0);
+    masterCheck(static_cast<bool>(stored.getProperty("enabled",{}))&&stored.getProperty("preset",{}).toString()=="dub",
+        "input Delay enable keeps the selected preset values");
+    const auto presetSave=command("savePreset",[](juce::DynamicObject& o){o.setProperty("name","Delay Dub");});
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "input FX library captures Delay and other slots");
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:delay");
+        auto* values=new juce::DynamicObject();
+        values->setProperty("time",.25);values->setProperty("mix",.75);values->setProperty("sync",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Delay parameter update accepted");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("time",{}))-.25)<1e-12
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("mix",{}))-.75)<1e-12
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("sync",{}))-1.0)<1e-12
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("damp",{}))-dub[2])<1e-12,
+        "input Delay parameter edit resets preset and keeps other Delay parameters");
+    const auto applied=command("applyPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",presetId);});
+    masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input FX library apply restores Delay chain");
+    stored=slotAt(0);
+    const auto restoredMixer=f.snapshot().getProperty("mixer",{});
+    const auto restoredSlots=(*restoredMixer.getProperty("inputs",{}).getArray())[0].getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredSlots&&restoredSlots->size()==2
+        &&stored.getProperty("backend",{}).toString()=="native:delay"
+        &&static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="dub"
+        &&std::abs(static_cast<double>(stored.getProperty("parameters",{}).getProperty("time",{}))-dub[0])<1e-12
+        &&static_cast<int>((*restoredSlots)[1].getProperty("slot",{}))==1
+        &&std::abs(static_cast<double>((*restoredSlots)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))-5)<1e-6,
+        "input FX library apply restores Delay and EQ slots together");
+    const auto trackDelayAfter=juce::JSON::toString(
+        f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("delay",{}),false);
+    masterCheck(trackDelayBefore==trackDelayAfter,"input Delay edits preserve Loop track Delay settings");
+    // v3 save/restore keeps Delay backend/preset/values without a new schema version.
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3,
+        "input Delay persists in MixerState v3");
+    MixerFixture restored(block);restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto restoredStrip=(*restored.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+    const auto restoredFx=restoredStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredFx&&restoredFx->size()==2
+        &&(*restoredFx)[0].getProperty("backend",{}).toString()=="native:delay"
+        &&static_cast<bool>((*restoredFx)[0].getProperty("enabled",{}))
+        &&(*restoredFx)[0].getProperty("preset",{}).toString()=="dub"
+        &&std::abs(static_cast<double>((*restoredFx)[0].getProperty("parameters",{}).getProperty("damp",{}))-dub[2])<1e-12,
+        "MixerState v3 restores Delay slot identity/state");
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot().getProperty("mixer",{});
+        const auto strip=(*state.getProperty("inputs",{}).getArray())[0];
+        const auto fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(fx&&fx->size()==2
+            &&(*fx)[0].getProperty("backend",{}).toString()=="native:delay"
+            &&(*fx)[0].getProperty("preset",{}).toString()=="dub"
+            &&static_cast<bool>((*fx)[0].getProperty("enabled",{}))
+            &&std::abs(static_cast<double>((*fx)[0].getProperty("parameters",{}).getProperty("time",{}))-dub[0])<1e-12
+            &&static_cast<int>((*fx)[1].getProperty("slot",{}))==1,why);
+    };
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    auto delaySlotXml=[](juce::XmlElement& xml){
+        return xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0);
+    };
+    rejectVariant("input Delay state missing preset rejected",[&](juce::XmlElement& xml){delaySlotXml(xml)->removeAttribute("preset");});
+    rejectVariant("input Delay state bad preset rejected",[&](juce::XmlElement& xml){delaySlotXml(xml)->setAttribute("preset","10");});
+    rejectVariant("input Delay state preset mismatch rejected",[&](juce::XmlElement& xml){
+        delaySlotXml(xml)->getChildByName("Parameters")->setAttribute("time",".5");
+    });
+    rejectVariant("input Delay state out-of-range parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=delaySlotXml(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("time","4.1");
+    });
+    rejectVariant("input Delay state fractional sync rejected",[&](juce::XmlElement& xml){
+        auto* slot=delaySlotXml(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("time",".6");
+        slot->getChildByName("Parameters")->setAttribute("sync",".5");
+    });
+    rejectVariant("input Delay state missing parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=delaySlotXml(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->removeAttribute("panDepth");
+    });
+    // v2 FX-chain compatibility keeps Delay state; v1 remains an empty-chain format.
+    {
+        auto v2=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v2->getChildByName("MixerState")->setAttribute("version",2);
+        v2->getChildByName("MixerState")->removeChildElement(v2->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*v2,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));restored.pump(block);
+        verifyPreserved("MixerState v2 loads the Delay FX chain");
+        auto v1=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v1->getChildByName("MixerState")->setAttribute("version",1);
+        v1->getChildByName("MixerState")->removeChildElement(v1->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock v1Bytes;f.p->copyXmlToBinary(*v1,v1Bytes);
+        restored.p->setStateInformation(v1Bytes.getData(),static_cast<int>(v1Bytes.getSize()));
+        verifyPreserved("MixerState v1 non-empty Delay chain rejected");
+    }
+    std::cout<<"PASS input Delay processor "<<block
+        <<": generation-bound requests, preset/parameter validation, FX library roundtrip, v3 state restore/rejection, v1/v2 compatibility and Loop Delay isolation\n";
     return 0;
 }
 
@@ -1328,6 +1610,7 @@ int inputMixerProcessorTests(int block){
     if(const auto result=inputFxCoreTests(block))return result;
     if(const auto result=inputFxProcessorTests(block))return result;
     if(const auto result=inputFxCompressorProcessorTests(block))return result;
+    if(const auto result=inputFxDelayProcessorTests(block))return result;
     if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");

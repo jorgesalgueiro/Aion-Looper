@@ -289,7 +289,7 @@ public:
     explicit Engine(MeterEventScope scope=MeterEventScope::rawWindows,QueuedStartMode queuedStart=QueuedStartMode::sampleGrid) :loops(scope,queuedStart){}
     ~Engine();
     void prepare(double sampleRate, std::uint32_t poolFrames = LoopBank::defaultFrames,DeviceOutputLatency outputLatency = {});
-    void configureSync(SyncSettings settings) noexcept {loops.configureSync(settings);}
+    void configureSync(SyncSettings settings) noexcept {loops.configureSync(settings);inputMixer.setTempo(settings.bpm);}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}

@@ -3,6 +3,7 @@
 #include "core/LoopBank.h"
 #include "core/Equalizer.h"
 #include "core/CompressorSettings.h"
+#include "core/Delay.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -17,9 +18,9 @@ inline constexpr std::uint32_t primaryInputId=0;
 enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2};
 enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // Stable backend identity, independent of user labels or placement indices.
-// This slice implements native:eq and native:compressor; the bounded registry can
-// gain backends later without renumbering existing slot/backend IDs.
-enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2};
+// This slice implements native:eq, native:compressor and native:delay; the
+// bounded registry can gain backends later without renumbering existing IDs.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3};
 inline constexpr std::size_t inputFxCapacity=4;
 struct InputFxSettings {
     InputFxBackend backend=InputFxBackend::empty;
@@ -27,11 +28,13 @@ struct InputFxSettings {
     EqValues parameters=eqDefaults();
     CompressorValues compressor=compressorDefaults();
     std::uint8_t compressorPreset=0;
+    DelayValues delay=delayDefaults();
+    std::uint8_t delayPreset=0;
 };
 using InputFxChain=std::array<InputFxSettings,inputFxCapacity>;
 inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer
-        &&fx.backend!=InputFxBackend::compressor)return false;
+        &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
     if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
     if(fx.compressorPreset>compressorPresetNames.size())return false;
@@ -39,11 +42,16 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         CompressorValues expected{};
         if(!compressorPreset(fx.compressorPreset,expected)||fx.compressor!=expected)return false;
     }
+    DelaySettings delayState{};
+    delayState.values=fx.delay;delayState.enabled=fx.enabled;delayState.preset=fx.delayPreset;
+    if(!validDelaySettings(delayState))return false;
     // One canonical parameter block per backend; switching backend replaces the
     // previous backend data so presets/saved slots never carry hidden state.
     if(fx.backend!=InputFxBackend::equalizer&&fx.parameters!=eqDefaults())return false;
     if(fx.backend!=InputFxBackend::compressor
         &&(fx.compressor!=compressorDefaults()||fx.compressorPreset!=0))return false;
+    if(fx.backend!=InputFxBackend::delay
+        &&(fx.delay!=delayDefaults()||fx.delayPreset!=0))return false;
     return true;
 }
 inline bool validInputFxChain(const InputFxChain& chain) noexcept {
@@ -153,11 +161,25 @@ public:
     void prepare(double sampleRate) noexcept {
         rate=std::isfinite(sampleRate)&&sampleRate>0?sampleRate:48000.0;
         rampStep=1.0f/static_cast<float>(std::max(1.0,rate*0.02));
+        tempo=120.0;
         MixerSettings pending;
         for(unsigned n=0;n<63&&configs.pop(pending);++n)if(validMixerSettings(pending))settings=pending;
         inputMeter.prepare(rate);
         recordMeter.prepare(rate);
-        snap();prepareFx();
+        snap();prepareDelayStorage();prepareFx();
+    }
+    // Audio-owner tempo update. Delay sync derives its read position without
+    // allocating; unrelated/disabled slots and non-synced delays do no work.
+    void setTempo(double bpm) noexcept {
+        if(!std::isfinite(bpm)||bpm<10.0||bpm>999.0)bpm=120.0;
+        if(tempo==bpm)return;
+        tempo=bpm;
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            auto& runtime=effects[i];auto& delay=(*delays)[i];
+            if(!runtime.delayEngaged||!runtime.delaySettings.values[6])continue;
+            if(!runtime.delaySettings.enabled&&delay.idle())continue;
+            (void)delay.set(runtime.delaySettings,tempo);
+        }
     }
     bool configure(const MixerSettings& next) noexcept {
         return validMixerSettings(next)&&configs.push(next);
@@ -211,6 +233,17 @@ public:
                     compressor.cancelTransition();
                 }
             }
+            if(effect.delayEngaged){
+                auto& delay=(*delays)[i];
+                if(effect.delaySettings.enabled||!delay.idle()){
+                    float outLeft=wetLeft,outRight=wetRight;
+                    delay.tick(wetLeft,wetRight,outLeft,outRight);
+                    wetLeft=outLeft;wetRight=outRight;
+                }
+                if(!effect.delaySettings.enabled&&delay.idle()
+                    &&settings.input.fx[i].backend!=InputFxBackend::delay)
+                    effect.delayEngaged=false;
+            }
         }
         // Input meter: post-FX/fader/pan, before mute and solo.
         const float meteredLeft=wetLeft*faderCurrent*panLeftCurrent;
@@ -241,7 +274,21 @@ private:
         float mix=0.0f;
         bool compressorActive=false;
         bool compressorTail=false;
+        bool delayEngaged=false;
+        DelaySettings delaySettings{};
     };
+    void prepareDelayStorage() noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            DelaySettings initial{};
+            const auto& target=settings.input.fx[i];
+            if(target.backend==InputFxBackend::delay){
+                initial.values=target.delay;initial.enabled=target.enabled;initial.preset=target.delayPreset;
+            }
+            delayReady[i]=(*delays)[i].prepare(rate,initial,tempo);
+            effects[i].delayEngaged=false;
+            effects[i].delaySettings=initial;
+        }
+    }
     void prepareFx() noexcept {
         for(std::size_t i=0;i<inputFxCapacity;++i){
             auto& runtime=effects[i];const auto& target=settings.input.fx[i];
@@ -252,6 +299,20 @@ private:
             runtime.compressorActive=false;runtime.compressorTail=false;
             if(target.backend==InputFxBackend::compressor&&target.enabled
                 &&compressor.prepare(rate,target.compressor))runtime.compressorActive=true;
+            auto& delay=(*delays)[i];
+            if(delayReady[i]){
+                DelaySettings next{};
+                if(target.backend==InputFxBackend::delay){
+                    next.values=target.delay;next.enabled=target.enabled;next.preset=target.delayPreset;
+                }
+                if(delay.settings()!=next)(void)delay.set(next,tempo);
+                delay.reset();
+                runtime.delayEngaged=true;
+                runtime.delaySettings=next;
+            }else{
+                runtime.delayEngaged=false;
+                runtime.delaySettings={};
+            }
         }
     }
     void syncFx() noexcept {
@@ -285,6 +346,21 @@ private:
                 compressor.beginTransitionOut(compressor.manualTransitionFrames());
                 runtime.compressorTail=true;
             }
+            auto& delay=(*delays)[i];
+            if(target.backend==InputFxBackend::delay){
+                DelaySettings next{};
+                next.values=target.delay;next.enabled=target.enabled;next.preset=target.delayPreset;
+                if(delayReady[i]&&(!runtime.delayEngaged||runtime.delaySettings!=next)){
+                    const bool wasEnabled=runtime.delayEngaged&&runtime.delaySettings.enabled;
+                    if(delay.set(next,tempo)){
+                        if(!wasEnabled&&next.enabled)delay.armFirstEchoFade();
+                        runtime.delayEngaged=true;runtime.delaySettings=next;
+                    }
+                }
+            }else if(runtime.delayEngaged&&runtime.delaySettings.enabled){
+                auto next=runtime.delaySettings;next.enabled=false;
+                if(delay.set(next,tempo))runtime.delaySettings=next;
+            }
             runtime.backend=target.backend;
         }
     }
@@ -314,12 +390,16 @@ private:
     // Construction-time heap storage keeps fixed compressor delay lines off
     // audio/device stack frames. Never allocated on the audio callback.
     std::unique_ptr<std::array<Compressor,inputFxCapacity>> compressors=std::make_unique<std::array<Compressor,inputFxCapacity>>();
+    // Delay rings are allocated only on the stopped prepare boundary and then
+    // reused for every slot update/bypass so the callback never allocates/frees.
+    std::unique_ptr<std::array<Delay,inputFxCapacity>> delays=std::make_unique<std::array<Delay,inputFxCapacity>>();
+    std::array<bool,inputFxCapacity> delayReady{};
     std::array<EffectRuntime,inputFxCapacity> effects{};
     MixerSettings settings{};
     SpscQueue<MixerSettings,64> configs;
     LoopMeter inputMeter{},recordMeter{};
     InputTapSample last{};
-    double rate=48000;
+    double rate=48000,tempo=120.0;
     float rampStep=1.0f/960.0f;
     float trimCurrent=1.0f,faderCurrent=1.0f,muteCurrent=1.0f;
     float panLeftCurrent=1.0f,panRightCurrent=1.0f,monitorLevelCurrent=1.0f;
