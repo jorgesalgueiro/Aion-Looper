@@ -2142,6 +2142,9 @@ int projectSaveProcessorTests(int block){
         &&moveReply["mixer"]["presets"][2]["name"].toString()=="Guitar DI"
         &&juce::JSON::toString(moveReply["mixer"]["inputs"][0]["fxSlots"],false)==beforeDuplicateSlots,
         "project input FX move swaps order while preserving stable IDs, UTF-8 names and current FX");
+    loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",3},
+        {"backend","native:drive"},{"enabled",true},{"preset","tube-warmth"}}))["ok"],
+        "project input Drive slot state");
     auto state=waitFor([](const juce::var& value){
         return std::abs(static_cast<double>(value["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6;
     },"equalizer commits");
@@ -3844,6 +3847,19 @@ int projectSaveProcessorTests(int block){
                 &&adoptedMixer.pan==3.0f&&adoptedMixer.mute&&!adoptedMixer.solo
                 &&adoptedMixer.loopCaptureTap==aion::LoopCaptureTap::dry,
                 "open adopts the saved mixer strip on the audio owner");
+            auto* restoredFxSlots=restoredStrip.getProperty("fxSlots",{}).getArray();
+            juce::var driveSlot;
+            if(restoredFxSlots)for(const auto& slot: *restoredFxSlots)
+                if(static_cast<int>(slot.getProperty("slot",{}))==3)driveSlot=slot;
+            loadCheck(driveSlot.isObject()
+                &&driveSlot.getProperty("backend",{}).toString()=="native:drive"
+                &&static_cast<bool>(driveSlot.getProperty("enabled",{}))
+                &&driveSlot.getProperty("preset",{}).toString()=="tube-warmth"
+                &&std::abs(static_cast<double>(driveSlot.getProperty("parameters",{})
+                    .getProperty("amount",{}))-20)<1e-9
+                &&std::abs(static_cast<double>(driveSlot.getProperty("parameters",{})
+                    .getProperty("mix",{}))-.8)<1e-9,
+                "open restores saved Drive slot state");
         }
         {
             const auto restoredMixer=state.getProperty("mixer",{});

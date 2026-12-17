@@ -449,6 +449,81 @@ int inputFxCoreTests(int block){
     delayWatch.begin();for(int n=0;n<block;++n)(void)delayWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==delayEditBefore,"input Delay update callback zero allocation/free");
 #endif
+    InputMixer driveMixer;MixerSettings driveSettings{};
+    auto& driveFx=driveSettings.input.fx[0];
+    driveFx.backend=InputFxBackend::drive;driveFx.enabled=true;
+    driveFx.drivePreset=2;driveFx.drive=drivePresets(inputDriveKind)[1].values;
+    masterCheck(validMixerSettings(driveSettings),"input Drive preset chain valid");
+    auto mismatchedDrive=driveSettings;mismatchedDrive.input.fx[0].drivePreset=1;
+    masterCheck(!validMixerSettings(mismatchedDrive),"input Drive preset/value mismatch rejected");
+    auto outOfRangeDrive=driveSettings;outOfRangeDrive.input.fx[0].drivePreset=0;
+    outOfRangeDrive.input.fx[0].drive[0]=101;
+    masterCheck(!validMixerSettings(outOfRangeDrive),"input Drive out-of-range rejected");
+    auto staleDrive=settings;staleDrive.input.fx[0].drive[0]=25;
+    masterCheck(!validMixerSettings(staleDrive),"input Drive canonical state rejected on other backend");
+    masterCheck(driveMixer.configure(driveSettings),"input Drive configure");
+    driveMixer.prepare(48000);
+    Drive driveOracle;DriveSettings driveOracleSettings{};
+    driveOracleSettings.values=driveFx.drive;driveOracleSettings.enabled=true;driveOracleSettings.preset=2;
+    masterCheck(driveOracle.prepare(48000,inputDriveKind,driveOracleSettings),"input Drive oracle prepare");
+    double driveChanged=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)driveMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        const auto expected=driveOracle.tick(left,right);
+        const auto taps=driveMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input Drive exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expected[0])<1e-6f
+            &&std::abs(taps.wet.right-expected[1])<1e-6f,
+            "input Drive existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,
+            "input Drive single processing before fader/pan");
+        driveChanged=std::max(driveChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(driveChanged>0.01,"input Drive preset changes audio");
+    auto driveNext=driveSettings;driveNext.input.fx[0].drivePreset=0;
+    driveNext.input.fx[0].drive=DriveValues{72,.8,6200,.55,.65};
+    masterCheck(validMixerSettings(driveNext)&&driveMixer.configure(driveNext),"input Drive smooth parameter update");
+    DriveSettings driveOracleNext{};
+    driveOracleNext.values=driveNext.input.fx[0].drive;driveOracleNext.enabled=true;driveOracleNext.preset=0;
+    masterCheck(driveOracle.set(driveOracleNext),"input Drive oracle update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)driveMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        const auto expected=driveOracle.tick(left,right);
+        const auto taps=driveMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expected[0])<1e-6f
+            &&std::abs(taps.wet.right-expected[1])<1e-6f,
+            "input Drive native live edit parity");
+    }
+    auto driveBypass=driveNext;driveBypass.input.fx[0].enabled=false;
+    masterCheck(driveMixer.configure(driveBypass),"input Drive bypass config");
+    for(int n=0;n<32768;++n){
+        if(n%block==0)driveMixer.begin();
+        const auto taps=driveMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),"input Drive finite bypass ramp");
+        if(n>=20000)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input Drive settled bypass bit identity");
+    }
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    InputMixer driveWatch;MixerSettings driveWatchSettings{};
+    driveWatchSettings.input.fx[0].backend=InputFxBackend::drive;
+    masterCheck(validMixerSettings(driveWatchSettings)&&driveWatch.configure(driveWatchSettings),
+        "input Drive watched setup");
+    driveWatch.prepare(48000);driveWatch.begin();
+    auto driveWatchNext=driveWatchSettings;driveWatchNext.input.fx[0].enabled=true;
+    masterCheck(driveWatch.configure(driveWatchNext),"input Drive watched enable admitted");
+    const auto driveBefore=operations;watching=true;
+    driveWatch.begin();for(int n=0;n<block;++n)(void)driveWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==driveBefore,"input Drive callback zero allocation/free");
+    auto driveWatchEdit=driveWatchNext;driveWatchEdit.input.fx[0].drive[0]=75;
+    masterCheck(driveWatch.configure(driveWatchEdit),"input Drive watched update admitted");
+    const auto driveEditBefore=operations;watching=true;
+    driveWatch.begin();for(int n=0;n<block;++n)(void)driveWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==driveEditBefore,"input Drive update callback zero allocation/free");
+#endif
     masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
         &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
         "input FX preset name accepts bounded text and UTF-8");
@@ -480,6 +555,7 @@ int inputFxCoreTests(int block){
     std::cout<<"PASS input FX preset core: UTF-8/name bounds, stable ID/name uniqueness and valid FX-only chain\n";
     std::cout<<"PASS input EQ core "<<block<<": exact DRY, native stereo EQ/smoothing, bypass identity and bounded ownership\n";
     std::cout<<"PASS input Delay core "<<block<<": exact DRY, native Delay kernel/edit/bypass parity and bounded no-allocation ownership\n";
+    std::cout<<"PASS input Drive core "<<block<<": exact DRY, native Drive kernel/edit/bypass parity and bounded no-allocation ownership\n";
     return 0;
 }
 
@@ -945,6 +1021,265 @@ int inputFxDelayProcessorTests(int block){
     }
     std::cout<<"PASS input Delay processor "<<block
         <<": generation-bound requests, preset/parameter validation, FX library roundtrip, v3 state restore/rejection, v1/v2 compatibility and Loop Delay isolation\n";
+    return 0;
+}
+
+int inputFxDriveProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto command=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action",action);o.setProperty("inputId",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            if(build)build(o);
+        });
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    const auto slotAt=[&](int which){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==which)found=slot;
+        return found;
+    };
+    const auto controls=driveControls(inputDriveKind);
+    const auto presets=drivePresets(inputDriveKind);
+    const auto paramsMatch=[&](const juce::var& stored,const DriveValues& values,double tolerance=1e-12){
+        const auto params=stored.getProperty("parameters",{});
+        for(std::size_t n=0;n<controls.size();++n){
+            const juce::Identifier name(juce::String(controls[n].name.data(),static_cast<int>(controls[n].name.size())));
+            if(!params.hasProperty(name)
+                ||std::abs(static_cast<double>(params.getProperty(name,{}))-values[n])>tolerance)return false;
+        }
+        return true;
+    };
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",1);o.setProperty("backend","native:eq");o.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Drive fixture other slot");
+    // Distinct Loop track distortion fixture must stay independent of input Drive.
+    const auto trackDriveReply=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","drive");o.setProperty("track",0);o.setProperty("action","set");
+        o.setProperty("effect","distortion");
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis())+3000);
+        auto* values=new juce::DynamicObject();
+        values->setProperty("amount",30);values->setProperty("shape",.4);values->setProperty("tone",5000);
+        values->setProperty("volume",.7);values->setProperty("mix",.8);
+        o.setProperty("values",juce::var(values));
+    });
+    masterCheck(static_cast<bool>(trackDriveReply.getProperty("ok",{})),"track Drive fixture accepted");
+    const auto trackDriveValue=[&](){
+        return f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0)
+            .getProperty("drives",{}).getProperty("distortion",{});
+    };
+    for(int n=0;n<20;++n){
+        f.pump(block);
+        if(std::abs(static_cast<double>(trackDriveValue().getProperty("values",{}).getProperty("amount",{}))-30)<1e-6)break;
+    }
+    const auto trackDriveFixture=juce::JSON::toString(trackDriveValue(),false);
+    masterCheck(trackDriveFixture.contains("30"),"track Drive fixture committed");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){o.setProperty("backend","native:unknown");}).getProperty("ok",{})),
+        "input Drive rejects unknown backend");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input Drive rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");o.setProperty("preset","tube-warmth");
+        auto* values=new juce::DynamicObject();values->setProperty("amount",30);o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Drive rejects preset plus parameters");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");
+        auto* values=new juce::DynamicObject();values->setProperty("amount",-.0001);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Drive rejects parameter below decimal minimum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");
+        auto* values=new juce::DynamicObject();values->setProperty("tone",20000.1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Drive rejects parameter above decimal maximum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Drive rejects unknown parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");
+        auto* values=new juce::DynamicObject();values->setProperty("amount","30");
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Drive rejects non-numeric parameter");
+    masterCheck(!slotAt(0).isObject(),"rejected input Drive requests leave the empty slot untouched");
+    const auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");o.setProperty("preset","tube-warmth");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input Drive preset selected");
+    const auto& tube=presets[1].values;
+    auto stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:drive"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="tube-warmth"
+        &&paramsMatch(stored,tube),
+        "input Drive preset stores backend, bypass and frozen native values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input Drive enabled through generation-bound fx request");
+    stored=slotAt(0);
+    masterCheck(static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="tube-warmth"
+        &&paramsMatch(stored,tube),
+        "input Drive enable keeps the selected preset values");
+    const auto presetSave=command("savePreset",[](juce::DynamicObject& o){o.setProperty("name","Drive Chain");});
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "input FX library captures Drive and other slots");
+    const auto capturedDrive=[&](){
+        const auto slots=presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)found=slot;
+        return found;
+    }();
+    masterCheck(capturedDrive.getProperty("backend",{}).toString()=="native:drive"
+        &&static_cast<bool>(capturedDrive.getProperty("enabled",{}))
+        &&capturedDrive.getProperty("preset",{}).toString()=="tube-warmth"
+        &&paramsMatch(capturedDrive,tube),
+        "input FX library preset captures Drive enabled state, preset and values");
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    const DriveValues custom{55.1234567890123,.3333333333333333,6123.456789012345,.6543210987654321,.7123456789012345};
+    masterCheck(static_cast<bool>(fxRequest([&](juce::DynamicObject& o){
+        o.setProperty("backend","native:drive");
+        auto* values=new juce::DynamicObject();
+        for(std::size_t n=0;n<controls.size();++n)
+            values->setProperty(juce::Identifier(juce::String(controls[n].name.data(),static_cast<int>(controls[n].name.size()))),custom[n]);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Drive custom double parameter update accepted");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()
+        &&paramsMatch(stored,custom,0.0),
+        "input Drive parameter edit resets preset and preserves exact double state");
+    // Exact double XML roundtrip for custom (non-preset) Drive state.
+    {
+        juce::MemoryBlock customSaved;f.p->getStateInformation(customSaved);
+        MixerFixture customRestored(block);
+        customRestored.p->setStateInformation(customSaved.getData(),static_cast<int>(customSaved.getSize()));
+        customRestored.pump(block);
+        const auto mixer=customRestored.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var customSlot;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)customSlot=slot;
+        masterCheck(customSlot.getProperty("backend",{}).toString()=="native:drive"
+            &&customSlot.getProperty("preset",{}).toString().isEmpty()
+            &&paramsMatch(customSlot,custom,0.0),
+            "MixerState v3 preserves exact double Drive state without a preset");
+    }
+    const auto applied=command("applyPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",presetId);});
+    masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input FX library apply restores Drive chain");
+    stored=slotAt(0);
+    const auto appliedMixer=f.snapshot();
+    const auto restoredSlots=appliedMixer.getProperty("mixer",{}).getProperty("inputs",{})
+        .getArray()->getUnchecked(0).getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredSlots&&restoredSlots->size()==2
+        &&stored.getProperty("backend",{}).toString()=="native:drive"
+        &&static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="tube-warmth"
+        &&paramsMatch(stored,tube)
+        &&static_cast<int>((*restoredSlots)[1].getProperty("slot",{}))==1
+        &&std::abs(static_cast<double>((*restoredSlots)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))-5)<1e-6,
+        "input FX library apply restores Drive and EQ slots together");
+    const auto trackDriveAfter=juce::JSON::toString(trackDriveValue(),false);
+    masterCheck(trackDriveFixture==trackDriveAfter,"input Drive edits preserve Loop track Drive settings");
+    // v3 save/restore keeps Drive backend/preset/values without a new schema version.
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3,
+        "input Drive persists in MixerState v3");
+    auto* driveSlotXml=savedXml?savedXml->getChildByName("MixerState")->getChildByName("InputStrip")
+        ->getChildByName("FxSlots")->getChildElement(0):nullptr;
+    masterCheck(driveSlotXml!=nullptr&&driveSlotXml->getStringAttribute("slot")=="0"
+        &&driveSlotXml->getStringAttribute("backend")=="native:drive"
+        &&driveSlotXml->getStringAttribute("enabled")=="1"
+        &&driveSlotXml->getStringAttribute("preset")=="2"
+        &&driveSlotXml->getChildByName("Parameters")!=nullptr,
+        "MixerState v3 stores strict native:drive FxSlot XML");
+    MixerFixture restored(block);restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto restoredStrip=(*restored.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+    const auto restoredFx=restoredStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredFx&&restoredFx->size()==2
+        &&(*restoredFx)[0].getProperty("backend",{}).toString()=="native:drive"
+        &&static_cast<bool>((*restoredFx)[0].getProperty("enabled",{}))
+        &&(*restoredFx)[0].getProperty("preset",{}).toString()=="tube-warmth"
+        &&paramsMatch((*restoredFx)[0],tube,0.0),
+        "MixerState v3 restores Drive slot identity/state");
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot().getProperty("mixer",{});
+        const auto strip=(*state.getProperty("inputs",{}).getArray())[0];
+        const auto fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(fx&&fx->size()==2
+            &&(*fx)[0].getProperty("backend",{}).toString()=="native:drive"
+            &&(*fx)[0].getProperty("preset",{}).toString()=="tube-warmth"
+            &&static_cast<bool>((*fx)[0].getProperty("enabled",{}))
+            &&paramsMatch((*fx)[0],tube)
+            &&static_cast<int>((*fx)[1].getProperty("slot",{}))==1,why);
+    };
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    const auto driveSlotOf=[](juce::XmlElement& xml){
+        return xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0);
+    };
+    rejectVariant("input Drive state missing preset rejected",[&](juce::XmlElement& xml){
+        driveSlotOf(xml)->removeAttribute("preset");
+    });
+    rejectVariant("input Drive state bad preset rejected",[&](juce::XmlElement& xml){
+        driveSlotOf(xml)->setAttribute("preset","7");
+    });
+    rejectVariant("input Drive state preset mismatch rejected",[&](juce::XmlElement& xml){
+        driveSlotOf(xml)->getChildByName("Parameters")->setAttribute("amount","21");
+    });
+    rejectVariant("input Drive state out-of-range parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=driveSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("amount","101");
+    });
+    rejectVariant("input Drive state non-finite parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=driveSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("amount","nan");
+    });
+    rejectVariant("input Drive state missing parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=driveSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->removeAttribute("mix");
+    });
+    rejectVariant("input Drive state extra parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=driveSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("extra","1");
+    });
+    // v2 FX-chain compatibility keeps Drive state; v1 remains an empty-chain format.
+    {
+        auto v2=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v2->getChildByName("MixerState")->setAttribute("version",2);
+        v2->getChildByName("MixerState")->removeChildElement(v2->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*v2,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved("MixerState v2 loads the Drive FX chain");
+        auto v1=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v1->getChildByName("MixerState")->setAttribute("version",1);
+        v1->getChildByName("MixerState")->removeChildElement(v1->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock v1Bytes;f.p->copyXmlToBinary(*v1,v1Bytes);
+        restored.p->setStateInformation(v1Bytes.getData(),static_cast<int>(v1Bytes.getSize()));
+        verifyPreserved("MixerState v1 non-empty Drive chain rejected");
+    }
+    std::cout<<"PASS input Drive processor "<<block
+        <<": generation-bound requests, preset/parameter validation, exact double v3 XML, FX library roundtrip, v1/v2 compatibility and Loop Drive isolation\n";
     return 0;
 }
 
@@ -1611,6 +1946,7 @@ int inputMixerProcessorTests(int block){
     if(const auto result=inputFxProcessorTests(block))return result;
     if(const auto result=inputFxCompressorProcessorTests(block))return result;
     if(const auto result=inputFxDelayProcessorTests(block))return result;
+    if(const auto result=inputFxDriveProcessorTests(block))return result;
     if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");

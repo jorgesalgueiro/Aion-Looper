@@ -1760,7 +1760,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
  for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan',
   'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
-  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-slot','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
+  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-slot','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
   assert(source.includes(`id="${id}"`),'input strip markup control '+id);
  assert(source.includes('<option value="wet">WET</option><option value="dry">DRY</option></select></label>'),
   'loop capture selector exposes WET/DRY');
@@ -1796,10 +1796,19 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(source.includes('id="native-input-delay-sync"'),'input strip exposes native Delay sync control');
  assert(source.includes('<select id="native-input-delay-preset" aria-label="Input Delay preset"><option value="">-- CUSTOM --</option><option value="default">default</option>'),
   'input Delay preset selector exposes the native preset list');
+ const inputDriveParamIds=['amount','shape','tone','volume','mix'];
+ for(const name of inputDriveParamIds){
+  assert(source.includes(`id="native-input-drive-${name}"`),'input strip exposes native Drive parameter '+name);
+  assert(source.includes(`id="native-input-drive-${name}-value"`),'input strip displays native Drive parameter '+name);
+ }
+ assert(source.includes("const inputDriveNames=['amount','shape','tone','volume','mix'];"),
+  'input strip binds all 5 native Drive sliders in stable order');
+ assert(source.includes('<select id="native-input-drive-preset" aria-label="Input Drive preset"><option value="">-- CUSTOM --</option><option value="default">default</option>'),
+  'input Drive preset selector exposes the native preset list');
  assert(source.includes("recordMeterLine.id='native-rec-meter'"),
   'record meter element has stable id');
- assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputDelayEnabled,inputDelayPreset,inputDelaySync,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),...Object.values(inputDelayControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable)'),
-  'input strip controls including clear action and compressor/delay controls enable with accepted audio readiness');
+ assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDriveEnabled,inputDrivePreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),...Object.values(inputDelayControls),...Object.values(inputDriveControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable)'),
+  'input strip controls including clear action and compressor/delay/drive controls enable with accepted audio readiness');
  assert(source.includes("inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}))"),
   'loop capture selector sends loopCaptureTap through the mixer set action');
  (async()=>{
@@ -1873,9 +1882,12 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   const inputCompressorOutputs=Object.fromEntries(Object.keys(inputCompressorControls).map(name=>[name,makeEl()]));
   const inputDelayEnabled=makeEl(),inputDelayPreset=makeEl(),inputDelaySync=makeEl(),inputDelayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeEl()]));
   const inputDelayOutputs=Object.fromEntries(Object.keys(inputDelayControls).map(name=>[name,makeEl()]));
+  const inputDriveEnabled=makeEl(),inputDrivePreset=makeEl(),inputDriveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeEl()]));
+  const inputDriveOutputs=Object.fromEntries(Object.keys(inputDriveControls).map(name=>[name,makeEl()]));
   const updateContext={document:{activeElement:null},snapshot:{},active:true,inputFxSlot:0,inputFxSlotSelect,inputEqEnabled,inputEqReset,inputEqClear,inputEqControls,inputEqOutputs,
    inputCompressorEnabled,inputCompressorPreset,inputCompressorControls,inputCompressorOutputs,
    inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDelayControls,inputDelayOutputs,
+   inputDriveEnabled,inputDrivePreset,inputDriveControls,inputDriveOutputs,
    inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
    inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
    inputCaptureIndicator,inputCaptureWarning};
@@ -1904,6 +1916,16 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(Number(inputDelayControls.panDepth.value),.8,'Missing input Delay snapshot uses native pan depth default');
   assert.equal(inputDelayOutputs.time.textContent,'0.38','Missing input Delay time formats two decimals');
   assert.equal(inputDelayOutputs.damp.textContent,'3000.00','Missing input Delay damp formats two decimals');
+  assert.equal(inputDriveEnabled.checked,false,'Missing input Drive defaults to bypass');
+  assert.equal(inputDrivePreset.value,'','Missing input Drive defaults to custom preset');
+  assert.equal(Number(inputDriveControls.amount.value),40,'Missing input Drive snapshot uses native amount default');
+  assert.equal(Number(inputDriveControls.shape.value),.5,'Missing input Drive snapshot uses native shape default');
+  assert.equal(Number(inputDriveControls.tone.value),4000,'Missing input Drive snapshot uses native tone default');
+  assert.equal(Number(inputDriveControls.volume.value),.8,'Missing input Drive snapshot uses native volume default');
+  assert.equal(Number(inputDriveControls.mix.value),1,'Missing input Drive snapshot uses native mix default');
+  assert.equal(inputDriveOutputs.amount.textContent,'40.00','Missing input Drive amount formats two decimals');
+  assert.equal(inputDriveOutputs.shape.textContent,'0.50','Missing input Drive shape formats two decimals');
+  assert.equal(inputDriveOutputs.tone.textContent,'4000.00','Missing input Drive tone formats two decimals');
   assert.equal(inputSource.value,'mono-right');
   assert.equal(inputLoopTap.value,'dry','unfocused selector refreshes to native loop capture tap');
   assert.equal(inputTrim.value,0.75);assert.equal(inputTrimValue.textContent,'0.75');
@@ -2029,6 +2051,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert(inputFxSlotSelect.disabled&&inputEqEnabled.disabled&&inputEqReset.disabled&&inputEqClear.disabled&&Object.values(inputEqControls).every(control=>control.disabled),'slot selector, reset-flat/clear actions and EQ controls disable without active audio');
   assert(inputCompressorEnabled.disabled&&inputCompressorPreset.disabled&&Object.values(inputCompressorControls).every(control=>control.disabled),'input Compressor controls disable without active audio');
   assert(inputDelayEnabled.disabled&&inputDelayPreset.disabled&&inputDelaySync.disabled&&Object.values(inputDelayControls).every(control=>control.disabled),'input Delay controls disable without active audio');
+  assert(inputDriveEnabled.disabled&&inputDrivePreset.disabled&&Object.values(inputDriveControls).every(control=>control.disabled),'input Drive controls disable without active audio');
   updateContext.active=true;
   const fullEqParams={lcFreq:25,lsFreq:140,lsGain:4.5,p1Freq:1200,p1Gain:-3,p1Q:1.25,p2Freq:350,p2Gain:2.5,p2Q:0.8,p3Freq:900,p3Gain:-1.5,p3Q:2.4,p4Freq:2100,p4Gain:3.5,p4Q:0.6,p5Freq:5100,p5Gain:-4.5,p5Q:1.1,p6Freq:7900,p6Gain:5.5,p6Q:3.2,hsFreq:6200,hsGain:-2.5,hcFreq:18500};
   updateContext.inputFxSlot=3;
@@ -2062,6 +2085,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
    const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
    const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
+   const driveEnabled=makeControl(),drivePreset=makeControl();
+   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
+   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
    const eqHeader=fs.readFileSync(path.join(root,'source/core/Equalizer.h'),'utf8');
    const eqBlock=eqHeader.slice(eqHeader.indexOf('eqParameters{{'),eqHeader.indexOf('}};',eqHeader.indexOf('eqParameters{{')));
    const nativeEqDefaults={};
@@ -2074,6 +2100,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
     inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
     inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
+    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
     showInputFxPresetSelection:()=>{++presetShows;},
     sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
    vm.createContext(context);
@@ -2237,6 +2264,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
    const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
    const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
+   const driveEnabled=makeControl(),drivePreset=makeControl();
+   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
+   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
    const compressorSlot={slot:3,backend:'native:compressor',enabled:true,preset:'drums',parameters:{threshold:-20,ratio:6,knee:5,attack:.015,release:.1,gain:4.5,mix:.8}};
    const snapshot=slotSnapshot([sixSlot(1,true,1200,3),compressorSlot],7);
    const calls=[],errors=[];let presetShows=0;
@@ -2244,6 +2274,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
     inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
     inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
+    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
     showInputFxPresetSelection:()=>{++presetShows;},
     sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
    vm.createContext(context);
@@ -2343,6 +2374,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
    const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
    const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
+   const driveEnabled=makeControl(),drivePreset=makeControl();
+   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
+   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
    const delaySlot={slot:3,backend:'native:delay',enabled:true,preset:'dub',parameters:{time:.6,repetitions:8,damp:600,mix:.6,panSpeed:.1,panDepth:.8,sync:0}};
    const snapshot=slotSnapshot([sixSlot(1,true,1200,3),delaySlot],7);
    const calls=[],errors=[];let presetShows=0;
@@ -2350,6 +2384,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
     inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
     inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
+    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
     showInputFxPresetSelection:()=>{++presetShows;},
     sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
    vm.createContext(context);
@@ -2428,6 +2463,116 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     'Delay sync off sends native zero parameter');
    assert.equal(errors.length,0,'Delay controls have no runtime errors');
    console.log('PASS: native INPUT Delay controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes and clear FX library preset selection');
+  }
+  {
+   const distortionHeader=fs.readFileSync(path.join(root,'source/core/DistortionSettings.h'),'utf8');
+   const controlsBlock=distortionHeader.slice(distortionHeader.indexOf('distortionControls{{'),distortionHeader.indexOf('}};',distortionHeader.indexOf('distortionControls{{')));
+   const nativeDriveDefaults={},nativeDriveRanges={},nativeDriveSteps={};
+   for(const match of controlsBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+),([-0-9.]+),([-0-9.]+),([-0-9.]+)\}/g)){
+    nativeDriveDefaults[match[1]]=Number(match[2]);
+    nativeDriveRanges[match[1]]=[Number(match[3]),Number(match[4])];
+    nativeDriveSteps[match[1]]=Number(match[5]);
+   }
+   assert.deepEqual(Object.keys(nativeDriveDefaults),inputDriveParamIds,'native Drive fixed distortion kind defines the 5 parameters in stable order');
+   const driveSettingsSource=fs.readFileSync(path.join(root,'source/core/DriveSettings.cpp'),'utf8');
+   const presetsBlock=driveSettingsSource.slice(driveSettingsSource.indexOf('distortionPresets[]{'),driveSettingsSource.indexOf('};',driveSettingsSource.indexOf('distortionPresets[]{')));
+   const nativeDrivePresets=[...presetsBlock.matchAll(/"([^"]+)"/g)].map(match=>match[1]);
+   assert.deepEqual(nativeDrivePresets,['default','tube-warmth','analog-edge','console-slam','bit-crush','tape-saturate'],'native Drive header defines the frozen distortion preset names');
+   for(const name of inputDriveParamIds){
+    const [minimum,maximum]=nativeDriveRanges[name];
+    assert(source.includes(`<input id="native-input-drive-${name}" class="mixer-slider" type="range" min="${minimum}" max="${maximum}" step="${nativeDriveSteps[name]}" value="${nativeDriveDefaults[name]}" aria-label="Input Drive`),'input Drive control '+name+' mirrors native descriptor bounds/defaults');
+   }
+   assert(source.includes('<input id="native-input-drive-enabled" type="checkbox" aria-label="Input Drive enabled">'),'input Drive enable checkbox mirrors native control');
+   for(const preset of nativeDrivePresets)
+    assert(source.includes(`<option value="${preset}">${preset}</option>`),'input Drive preset selector exposes '+preset);
+   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
+   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
+   assert(begin>=0&&finish>begin,'locate production input FX slot UI for Drive coverage');
+   const block=source.slice(source.indexOf('\n',begin)+1,finish);
+   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
+   const document={activeElement:null};
+   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
+   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
+   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
+   const compEnabled=makeControl(),compPreset=makeControl();
+   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
+   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
+   const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
+   const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
+   const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
+   const driveEnabled=makeControl(),drivePreset=makeControl();
+   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
+   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
+   const driveSlot={slot:3,backend:'native:drive',enabled:true,preset:'tube-warmth',parameters:{amount:20,shape:.5,tone:3000,volume:.9,mix:.8}};
+   const snapshot=slotSnapshot([sixSlot(1,true,1200,3),driveSlot],7);
+   const calls=[],errors=[];let presetShows=0;
+   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
+   const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
+    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
+    inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
+    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
+    showInputFxPresetSelection:()=>{++presetShows;},
+    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
+   vm.createContext(context);
+   vm.runInContext(block+'\nthis.showInputDriveSlot=showInputDriveSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
+   context.showInputDriveSlot(snapshot.mixer.inputs[0],0,false);
+   assert.equal(driveEnabled.checked,false,'empty selected slot bypasses input Drive');
+   assert.equal(drivePreset.value,'','empty selected slot displays custom Drive preset');
+   for(const name of inputDriveParamIds)
+    assert.equal(Number(driveControls[name].value),nativeDriveDefaults[name],'empty selected slot displays native Drive default '+name);
+   assert.equal(driveOutputs.amount.textContent,'40.00');assert.equal(driveOutputs.shape.textContent,'0.50');assert.equal(driveOutputs.tone.textContent,'4000.00');
+   select.value='3';await select.listeners.change[0]();
+   assert.equal(calls.length,0,'selecting a Drive slot sends no native request');
+   assert.equal(context.inputFxPresetSelection,'5','selecting a Drive slot keeps the FX library preset selection');
+   assert.equal(driveEnabled.checked,true,'selected Drive slot displays native enable');
+   assert.equal(drivePreset.value,'tube-warmth','selected Drive slot displays its native preset');
+   for(const name of inputDriveParamIds)
+    assert.equal(Number(driveControls[name].value),driveSlot.parameters[name],'selected Drive slot displays native '+name);
+   assert.equal(driveOutputs.amount.textContent,'20.00');assert.equal(driveOutputs.mix.textContent,'0.80');
+   assert.equal(Number(controls.p1Gain.value),0,'selected Drive slot shows EQ defaults without changing snapshot');
+   document.activeElement=driveControls.amount;driveControls.amount.value='72';
+   const updatedSnapshot=slotSnapshot([sixSlot(1,true,1200,3),{...driveSlot,parameters:{...driveSlot.parameters,amount:60}}],8);
+   context.snapshot=updatedSnapshot;
+   context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,true);
+   assert.equal(Number(driveControls.amount.value),72,'focused Drive amount keeps local edit');
+   assert.equal(driveOutputs.amount.textContent,'72.00','focused Drive amount keeps local readout');
+   assert.equal(Number(driveControls.volume.value),.9,'other Drive controls still refresh');
+   document.activeElement=null;context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,false);
+   assert.equal(Number(driveControls.amount.value),60,'blurred Drive amount refreshes to native');
+   assert.equal(driveOutputs.amount.textContent,'60.00');
+   document.activeElement=drivePreset;drivePreset.value='tape-saturate';
+   context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,true);
+   assert.equal(drivePreset.value,'tape-saturate','focused Drive preset keeps local selection');
+   document.activeElement=null;context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,true);
+   assert.equal(drivePreset.value,'tube-warmth','blurred Drive preset refreshes to native');
+   select.value='1';await select.listeners.change[0]();
+   assert.equal(calls.length,0,'switching to an EQ slot sends no Drive request');
+   assert.equal(driveEnabled.checked,false,'EQ slot shows Drive bypass');
+   assert.equal(drivePreset.value,'','EQ slot shows custom Drive preset');
+   assert.equal(Number(driveControls.amount.value),nativeDriveDefaults.amount,'EQ slot shows native Drive amount default');
+   assert.equal(context.inputFxPresetSelection,'5','slot switch keeps FX library preset selection');
+   context.inputFxPresetSelection='9';
+   driveControls.volume.value='0.55';await driveControls.volume.listeners.input[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:drive',parameters:{volume:.55}},monitorOnly:false,action:'fx'},
+    'Drive parameter edit targets the selected InputId 0 slot with changed field only');
+   assert.equal(driveOutputs.volume.textContent,'0.55');
+   assert.equal(context.inputFxPresetSelection,'','Drive parameter edit clears FX library preset selection');
+   context.inputFxPresetSelection='9';driveEnabled.checked=true;await driveEnabled.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:drive',enabled:true},monitorOnly:false,action:'fx'},
+    'Drive enable targets the selected slot');
+   assert.equal(context.inputFxPresetSelection,'');
+   context.inputFxPresetSelection='9';const showsBeforePreset=presetShows;drivePreset.value='analog-edge';await drivePreset.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+    {fields:{slot:1,backend:'native:drive',preset:'analog-edge'},monitorOnly:false,action:'fx'},
+    'Drive preset targets the selected slot by stable preset name');
+   assert.equal(context.inputFxPresetSelection,'');
+   assert.equal(presetShows,showsBeforePreset+1,'Drive preset edit immediately clears the FX library preset display');
+   const beforeCustom=calls.length;drivePreset.value='';await drivePreset.listeners.change[0]();
+   assert.equal(calls.length,beforeCustom,'empty Drive custom selection sends no request');
+   assert.equal(errors.length,0,'Drive controls have no runtime errors');
+   console.log('PASS: native INPUT Drive controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes and clear FX library preset selection');
   }
   {
    const begin=source.indexOf('        // INPUT_FX_PRESET_UI_BEGIN');
@@ -2637,8 +2782,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const inputMarkupEnd=source.indexOf('`;',inputMarkupStart);
    assert(inputMarkupStart>=0&&inputMarkupEnd>inputMarkupStart,'locate production INPUT strip markup');
    const inputMarkup=source.slice(inputMarkupStart,inputMarkupEnd);
-   assert(!inputMarkup.includes('native-input-fx-')&&!inputMarkup.includes('native-input-eq-')&&!inputMarkup.includes('native-input-compressor-')&&!inputMarkup.includes('native-input-delay-'),
-    'INPUT mixer markup contains no inline input FX/EQ/Compressor/Delay/slot/preset controls');
+   assert(!inputMarkup.includes('native-input-fx-')&&!inputMarkup.includes('native-input-eq-')&&!inputMarkup.includes('native-input-compressor-')&&!inputMarkup.includes('native-input-delay-')&&!inputMarkup.includes('native-input-drive-'),
+    'INPUT mixer markup contains no inline input FX/EQ/Compressor/Delay/Drive/slot/preset controls');
    for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor','native-monitor-level','native-input-meter'])
     assert(inputMarkup.includes(`id="${id}"`),'INPUT mixer keeps router/meter control '+id);
    const panelStart=source.indexOf("const inputFxPanel=document.createElement('div');");
@@ -2655,17 +2800,21 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     'native-input-fx-preset-move-down','native-input-fx-preset-delete','native-input-eq-reset-flat','native-input-eq-clear-slot',
     'native-input-compressor-enabled','native-input-compressor-preset',
     'native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync',
+    'native-input-drive-enabled','native-input-drive-preset',
     ...inputEqParamIds.map(name=>'native-input-eq-'+name),...inputEqParamIds.map(name=>'native-input-eq-'+name+'-value'),
     ...inputCompressorParamIds.map(name=>'native-input-compressor-'+name),...inputCompressorParamIds.map(name=>'native-input-compressor-'+name+'-value'),
-    ...inputDelayParamIds.map(name=>'native-input-delay-'+name),...inputDelayParamIds.map(name=>'native-input-delay-'+name+'-value')];
+    ...inputDelayParamIds.map(name=>'native-input-delay-'+name),...inputDelayParamIds.map(name=>'native-input-delay-'+name+'-value'),
+    ...inputDriveParamIds.map(name=>'native-input-drive-'+name),...inputDriveParamIds.map(name=>'native-input-drive-'+name+'-value')];
    for(const id of movedIds)assert(panelSource.includes(`id="${id}"`),'Effects Controls input panel contains '+id);
    assert(source.includes("const inputCompressorEnabled=inputFxPanel.querySelector('#native-input-compressor-enabled');")&&source.includes("const inputCompressorPreset=inputFxPanel.querySelector('#native-input-compressor-preset');"),
    'input Compressor controls bind inside the Effects Controls input panel');
    assert(source.includes("const inputDelayEnabled=inputFxPanel.querySelector('#native-input-delay-enabled');")&&source.includes("const inputDelayPreset=inputFxPanel.querySelector('#native-input-delay-preset');")&&source.includes("const inputDelaySync=inputFxPanel.querySelector('#native-input-delay-sync');"),
    'input Delay controls bind inside the Effects Controls input panel');
+   assert(source.includes("const inputDriveEnabled=inputFxPanel.querySelector('#native-input-drive-enabled');")&&source.includes("const inputDrivePreset=inputFxPanel.querySelector('#native-input-drive-preset');"),
+    'input Drive controls bind inside the Effects Controls input panel');
   assert(source.includes("const inputFxSlotSelect=inputFxPanel.querySelector('#native-input-fx-slot');"),
     'input FX controls bind inside the Effects Controls input panel');
-   for(const id of ['native-input-fx-slot','native-input-eq-enabled','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
+   for(const id of ['native-input-fx-slot','native-input-eq-enabled','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
     assert(!source.includes(`input.querySelector('#${id}')`),'input FX control '+id+' is not bound from the INPUT mixer');
    for(const name of inputEqParamIds){
     assert(!source.includes(`input.querySelector('#native-input-eq-${name}')`),'input EQ parameter '+name+' is not bound from the INPUT mixer');
@@ -2679,6 +2828,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     assert(!source.includes(`input.querySelector('#native-input-delay-${name}')`),'input Delay parameter '+name+' is not bound from the INPUT mixer');
     assert(!source.includes(`input.querySelector('#native-input-delay-${name}-value')`),'input Delay readout '+name+' is not bound from the INPUT mixer');
    }
+   for(const name of inputDriveParamIds){
+    assert(!source.includes(`input.querySelector('#native-input-drive-${name}')`),'input Drive parameter '+name+' is not bound from the INPUT mixer');
+    assert(!source.includes(`input.querySelector('#native-input-drive-${name}-value')`),'input Drive readout '+name+' is not bound from the INPUT mixer');
+   }
    assert(source.includes("document.getElementById('fx-controls-container').append(inputFxPanel);"),
     'input FX panel is inserted into the existing Effects Controls area');
    assert.equal((source.match(/id="native-input-fx-slot"/g)||[]).length,1,'the slot selector has exactly one production element');
@@ -2688,6 +2841,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal((source.match(/id="native-input-delay-time"/g)||[]).length,1,'input Delay controls are not duplicated inline');
    assert.equal((source.match(/id="native-input-delay-enabled"/g)||[]).length,1,'input Delay enable exists once only');
    assert.equal((source.match(/id="native-input-delay-sync"/g)||[]).length,1,'input Delay sync exists once only');
+   assert.equal((source.match(/id="native-input-drive-amount"/g)||[]).length,1,'input Drive controls are not duplicated inline');
+   assert.equal((source.match(/id="native-input-drive-enabled"/g)||[]).length,1,'input Drive enable exists once only');
+   assert.equal((source.match(/id="native-input-drive-preset"/g)||[]).length,1,'input Drive preset exists once only');
   }
   {
    const equalizer=fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8');

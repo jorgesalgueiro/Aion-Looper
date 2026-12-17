@@ -806,6 +806,7 @@ const char* inputFxBackendName(aion::InputFxBackend backend) noexcept {
     case aion::InputFxBackend::equalizer:return "native:eq";
     case aion::InputFxBackend::compressor:return "native:compressor";
     case aion::InputFxBackend::delay:return "native:delay";
+    case aion::InputFxBackend::drive:return "native:drive";
     case aion::InputFxBackend::empty:return "empty";
     }
     return "empty";
@@ -818,6 +819,13 @@ juce::String inputFxPresetName(aion::InputFxBackend backend,std::uint8_t preset)
     if(backend==aion::InputFxBackend::delay&&preset&&preset<=aion::delayPresetNames.size()){
         const auto name=aion::delayPresetNames[preset-1];
         return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+    }
+    if(backend==aion::InputFxBackend::drive){
+        const auto presets=aion::drivePresets(aion::inputDriveKind);
+        if(preset&&preset<=presets.size()){
+            const auto name=presets[preset-1].name;
+            return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+        }
     }
     return {};
 }
@@ -844,6 +852,14 @@ juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
                 values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     mixerExactDouble(effect.delay[n]),nullptr);
             }
+        }else if(effect.backend==aion::InputFxBackend::drive){
+            fx.setProperty("preset",juce::String(static_cast<int>(effect.drivePreset)),nullptr);
+            const auto controls=aion::driveControls(aion::inputDriveKind);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];
+                values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    mixerExactDouble(effect.drive[n]),nullptr);
+            }
         }else{
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
                 values.setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),mixerExact(effect.parameters[n]),nullptr);
@@ -868,7 +884,8 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
             reason="Project input FX slot is invalid or unsupported";return false;
         }
         const auto backend=fx.getProperty("backend").toString();
-        if(backend!="native:eq"&&backend!="native:compressor"&&backend!="native:delay"){
+        if(backend!="native:eq"&&backend!="native:compressor"&&backend!="native:delay"
+            &&backend!="native:drive"){
             reason="Project input FX slot is invalid or unsupported";return false;
         }
         const auto values=fx.getChild(0);
@@ -908,7 +925,7 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                 }
                 nextFx.compressor[n]=static_cast<float>(number);
             }
-        }else{
+        }else if(backend=="native:delay"){
             std::uint64_t preset=0;
             if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
                 ||!mixerUnsigned(fx.getProperty("preset"),aion::delayPresetNames.size(),preset)
@@ -927,6 +944,27 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                     reason="Project input Delay parameter outside range";return false;
                 }
                 nextFx.delay[n]=number;
+            }
+        }else{
+            const auto controls=aion::driveControls(aion::inputDriveKind);
+            const auto presets=aion::drivePresets(aion::inputDriveKind);
+            std::uint64_t preset=0;
+            if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
+                ||!mixerUnsigned(fx.getProperty("preset"),presets.size(),preset)
+                ||!values.hasType("Parameters")||values.getNumChildren()!=0
+                ||values.getNumProperties()!=static_cast<int>(controls.size())){
+                reason="Project input Drive parameters are invalid";return false;
+            }
+            nextFx.backend=aion::InputFxBackend::drive;
+            nextFx.drivePreset=static_cast<std::uint8_t>(preset);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];double number=0;
+                const juce::Identifier name(juce::String(spec.name.data(),spec.name.size()));
+                if(!values.hasProperty(name)||!mixerNumber(values.getProperty(name),number)
+                    ||number<spec.minimum||number>spec.maximum){
+                    reason="Project input Drive parameter outside range";return false;
+                }
+                nextFx.drive[n]=number;
             }
         }
     }
@@ -1013,6 +1051,14 @@ juce::Array<juce::var> inputFxSlotsValue(const aion::InputFxChain& chain){
                 const auto& spec=aion::delayControls[n];
                 values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     effect.delay[n]);
+            }
+        }else if(effect.backend==aion::InputFxBackend::drive){
+            fx->setProperty("preset",inputFxPresetName(effect.backend,effect.drivePreset));
+            const auto controls=aion::driveControls(aion::inputDriveKind);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];
+                values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    effect.drive[n]);
             }
         }else{
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
@@ -7112,6 +7158,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     if(name=="native:eq")nextBackend=aion::InputFxBackend::equalizer;
                     else if(name=="native:compressor")nextBackend=aion::InputFxBackend::compressor;
                     else if(name=="native:delay")nextBackend=aion::InputFxBackend::delay;
+                    else if(name=="native:drive")nextBackend=aion::InputFxBackend::drive;
                     else return fail("Unsupported input FX backend");
                     if(effect.backend!=nextBackend){
                         const bool keepEnabled=effect.enabled;
@@ -7183,6 +7230,26 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         effect.delay[n]=number;
                     }
                     effect.delayPreset=0;
+                }else if(effect.backend==aion::InputFxBackend::drive){
+                    if(!params)return fail("Expected native Drive parameter object");
+                    const auto controls=aion::driveControls(aion::inputDriveKind);
+                    const auto count=params->getProperties().size();
+                    if(count==0||count>static_cast<int>(controls.size()))
+                        return fail("Expected bounded input Drive parameters");
+                    for(const auto& item:params->getProperties()){
+                        const auto name=item.name.toString();std::size_t n=0;
+                        for(;n<controls.size();++n)
+                            if(name==juce::String(controls[n].name.data(),static_cast<int>(controls[n].name.size())))break;
+                        if(n==controls.size())return fail("Unknown input Drive parameter");
+                        const auto value=item.value;
+                        if(!(value.isDouble()||value.isInt()||value.isInt64()))
+                            return fail("Expected numeric input Drive parameter");
+                        const double number=static_cast<double>(value);const auto& spec=controls[n];
+                        if(!std::isfinite(number)||number<spec.minimum||number>spec.maximum)
+                            return fail("Input Drive parameter outside range");
+                        effect.drive[n]=number;
+                    }
+                    effect.drivePreset=0;
                 }else return fail("Expected native EQ parameter object");
                 changed=true;
             }
@@ -7207,7 +7274,17 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     if(which==aion::delayPresetNames.size())return fail("Unknown input Delay preset");
                     effect.delayPreset=static_cast<std::uint8_t>(which+1);
                     effect.delay=aion::delayPresetValues(which+1);
-                }else return fail("Expected native Compressor or Delay backend");
+                }else if(effect.backend==aion::InputFxBackend::drive){
+                    const auto presets=aion::drivePresets(aion::inputDriveKind);
+                    unsigned which=0;
+                    for(;which<presets.size();++which){
+                        const auto& spec=presets[which].name;
+                        if(preset.toString()==juce::String::fromUTF8(spec.data(),static_cast<int>(spec.size())))break;
+                    }
+                    if(which==presets.size())return fail("Unknown input Drive preset");
+                    effect.drivePreset=static_cast<std::uint8_t>(which+1);
+                    effect.drive=presets[which].values;
+                }else return fail("Expected native Compressor, Delay or Drive backend");
                 changed=true;
             }
             if(!changed||!aion::validMixerSettings(next))return fail("Invalid input FX settings");

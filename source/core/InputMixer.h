@@ -4,6 +4,7 @@
 #include "core/Equalizer.h"
 #include "core/CompressorSettings.h"
 #include "core/Delay.h"
+#include "core/Drive.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -18,9 +19,14 @@ inline constexpr std::uint32_t primaryInputId=0;
 enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2};
 enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // Stable backend identity, independent of user labels or placement indices.
-// This slice implements native:eq, native:compressor and native:delay; the
-// bounded registry can gain backends later without renumbering existing IDs.
-enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3};
+// This slice implements native:eq, native:compressor, native:delay and
+// native:drive (fixed owner-approved distortion DriveKind); the bounded
+// registry can gain backends later without renumbering existing IDs.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4};
+// Fixed native:drive kind contract. No kind UI or per-slot kind field exists;
+// the backend always reuses the existing Distortion controls/ranges/presets.
+inline constexpr DriveKind inputDriveKind=DriveKind::distortion;
+inline DriveValues inputDriveDefaults() noexcept {return driveDefaults(inputDriveKind).values;}
 inline constexpr std::size_t inputFxCapacity=4;
 struct InputFxSettings {
     InputFxBackend backend=InputFxBackend::empty;
@@ -30,11 +36,14 @@ struct InputFxSettings {
     std::uint8_t compressorPreset=0;
     DelayValues delay=delayDefaults();
     std::uint8_t delayPreset=0;
+    DriveValues drive=inputDriveDefaults();
+    std::uint8_t drivePreset=0;
 };
 using InputFxChain=std::array<InputFxSettings,inputFxCapacity>;
 inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer
-        &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay)return false;
+        &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay
+        &&fx.backend!=InputFxBackend::drive)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
     if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
     if(fx.compressorPreset>compressorPresetNames.size())return false;
@@ -45,6 +54,9 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     DelaySettings delayState{};
     delayState.values=fx.delay;delayState.enabled=fx.enabled;delayState.preset=fx.delayPreset;
     if(!validDelaySettings(delayState))return false;
+    DriveSettings driveState{};
+    driveState.values=fx.drive;driveState.enabled=fx.enabled;driveState.preset=fx.drivePreset;
+    if(!validDriveSettings(inputDriveKind,driveState))return false;
     // One canonical parameter block per backend; switching backend replaces the
     // previous backend data so presets/saved slots never carry hidden state.
     if(fx.backend!=InputFxBackend::equalizer&&fx.parameters!=eqDefaults())return false;
@@ -52,6 +64,8 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&(fx.compressor!=compressorDefaults()||fx.compressorPreset!=0))return false;
     if(fx.backend!=InputFxBackend::delay
         &&(fx.delay!=delayDefaults()||fx.delayPreset!=0))return false;
+    if(fx.backend!=InputFxBackend::drive
+        &&(fx.drive!=inputDriveDefaults()||fx.drivePreset!=0))return false;
     return true;
 }
 inline bool validInputFxChain(const InputFxChain& chain) noexcept {
@@ -244,6 +258,10 @@ public:
                     &&settings.input.fx[i].backend!=InputFxBackend::delay)
                     effect.delayEngaged=false;
             }
+            if(effect.driveReady&&!(*drives)[i].isBypassed()){
+                const auto out=(*drives)[i].tick(wetLeft,wetRight);
+                wetLeft=out[0];wetRight=out[1];
+            }
         }
         // Input meter: post-FX/fader/pan, before mute and solo.
         const float meteredLeft=wetLeft*faderCurrent*panLeftCurrent;
@@ -275,7 +293,9 @@ private:
         bool compressorActive=false;
         bool compressorTail=false;
         bool delayEngaged=false;
+        bool driveReady=false;
         DelaySettings delaySettings{};
+        DriveSettings driveSettings{};
     };
     void prepareDelayStorage() noexcept {
         for(std::size_t i=0;i<inputFxCapacity;++i){
@@ -299,6 +319,13 @@ private:
             runtime.compressorActive=false;runtime.compressorTail=false;
             if(target.backend==InputFxBackend::compressor&&target.enabled
                 &&compressor.prepare(rate,target.compressor))runtime.compressorActive=true;
+            auto& drive=(*drives)[i];
+            DriveSettings driveState=driveDefaults(inputDriveKind);
+            if(target.backend==InputFxBackend::drive){
+                driveState.values=target.drive;driveState.enabled=target.enabled;driveState.preset=target.drivePreset;
+            }
+            runtime.driveReady=drive.prepare(rate,inputDriveKind,driveState);
+            runtime.driveSettings=driveState;
             auto& delay=(*delays)[i];
             if(delayReady[i]){
                 DelaySettings next{};
@@ -361,6 +388,17 @@ private:
                 auto next=runtime.delaySettings;next.enabled=false;
                 if(delay.set(next,tempo))runtime.delaySettings=next;
             }
+            auto& drive=(*drives)[i];
+            if(runtime.driveReady){
+                if(target.backend==InputFxBackend::drive){
+                    DriveSettings next{};
+                    next.values=target.drive;next.enabled=target.enabled;next.preset=target.drivePreset;
+                    if(runtime.driveSettings!=next&&drive.set(next))runtime.driveSettings=next;
+                }else if(runtime.driveSettings.enabled){
+                    auto next=runtime.driveSettings;next.enabled=false;
+                    if(drive.set(next))runtime.driveSettings=next;
+                }
+            }
             runtime.backend=target.backend;
         }
     }
@@ -393,6 +431,9 @@ private:
     // Delay rings are allocated only on the stopped prepare boundary and then
     // reused for every slot update/bypass so the callback never allocates/frees.
     std::unique_ptr<std::array<Delay,inputFxCapacity>> delays=std::make_unique<std::array<Delay,inputFxCapacity>>();
+    // Drive storage is fixed-size and prepared only on the stopped prepare/open
+    // boundary, so live backend/bypass/parameter transitions stay allocation-free.
+    std::unique_ptr<std::array<Drive,inputFxCapacity>> drives=std::make_unique<std::array<Drive,inputFxCapacity>>();
     std::array<bool,inputFxCapacity> delayReady{};
     std::array<EffectRuntime,inputFxCapacity> effects{};
     MixerSettings settings{};

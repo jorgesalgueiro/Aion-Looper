@@ -17072,3 +17072,31 @@ Local focused evidence (reported local checks, not acceptance)
 
 Remaining for deterministic validation
 Coordinator incremental build/syntax/contract checks and applicable Windows/Linux 64/128 gates, project-open/state and affected regressions, then independent code audit. If any assigned gate is unmapped in coordinator config, report explicitly.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Implement the next owner-approved InputId 0 input FX backend, `native:drive`, reusing the existing native Drive DSP without new DSP or invented presets. Keep the established slice contract: four independent stable slots, existing fixed Drive control names/ranges/presets for the owner-approved DriveKind (confirm/record the exact kind contract before exposing kind UI; do not silently invent one), bypass/parameter transitions with zero audio-callback allocation/free/lock and prepare-only storage on the stopped InputMixer::prepare boundary; extend generation-bound `mixer` `fx` requests (Decimal bounds, preset/parameter exclusivity), snapshots `mixer.inputs[0].fxSlots`, strict MixerState v3 FxSlot XML with exact double state and v1/v2/v3 compatibility, FX-only preset library capture/apply, and Effects Controls INPUT 0 tab controls only (stable `native-input-drive-*` IDs, per-slot state/focus/disabled lifecycle, preset clearing, preserving Loop track effects and other slots). Update docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md. Add focused core/processor 64/128 and FrontendTests plus actual WebView2 NativeUiSmoke coverage, including project save/open reload and Loop track isolation. Do not touch protected owner/private paths, hosting/live DAW/native executable CLI scope, or reopen accepted EQ/Compressor/Delay behavior.TASK TYPE: implementation
+CANDIDATE HANDOFF - 17 December 2026 UTC
+Author: DeepSeek HIGH implementation session.
+Active assignment: InputId 0 `native:drive` input FX backend.
+Source checkpoint: fee95fc74edeb42bd023473b1549978d1849a546 + candidate working tree.
+Status: candidate ready for deterministic validation and independent audit; not self-approved.
+
+Outcome:
+- Added `InputFxBackend::drive` (`native:drive`) reusing existing native Drive DSP. Confirmed exact kind contract from supporting `docs/INPUT_DRIVE_CONTRACT.md` (untracked external file, not modified): fixed `DriveKind::distortion` T; existing amount/shape/tone/volume/mix names/ranges, 6 distortion presets, 10 ms smoothing; no kind field or kind UI.
+- Four stable slots; generation-bound `mixer` `fx` validation (finite Decimal bounds, preset/parameter exclusivity, unknown rejection); snapshot `mixer.inputs[0].fxSlots`; strict MixerState v3 FxSlot XML with exact double Drive state/preset index; v1/v2/v3 compatibility; FX-only preset library capture/apply.
+- Drive fixed-storage objects prepared only on stopped prepare/open boundary; live enable/bypass/parameter/preset changes allocate/free/lock nothing on audio callback. DRY unchanged; WET processing after trim before fader/pan/mute; Loop track Drive isolated.
+- Effects Controls INPUT 0 tab controls only: `native-input-drive-enabled`, `-preset`, `-amount/-shape/-tone/-volume/-mix` and `-value`; per-slot state/focus/disabled lifecycle, preset clearing, other slots/tracks preserved. Docs updated.
+
+Changed files:
+source/core/InputMixer.h, source/plugin/Processor.cpp, resources/native/looper.js, tests/FrontendTests.cjs, tests/MasterRecordTests.cpp, tests/NativeUiSmoke.cjs, tests/ProjectSaveTests.cpp, docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md.
+
+Local focused evidence (build/agent-automation/direct-checks/):
+- FrontendTests exit 0: input-drive-frontend-20261217T145032710621Z-f9b74558.log
+- Native tests 64/128 exit 0: input-drive-master-record-64-r3-20261217T151447806266Z-2bea2dcd.log; input-drive-master-record-128-20261217T151457135243Z-fe85fe1a.log
+- Project save/open 64/128 exit 0: input-drive-project-save-64-20261217T151504617447Z-0e4e8ceb.log; input-drive-project-save-128-20261217T152102820854Z-2a0cbde8.log
+- Standalone rebuild exit 0: input-drive-standalone-build-20261217T151620620804Z-1e79a24d.log
+- Actual WebView2 NativeUiSmoke exit 0 including Drive PASS: input-drive-native-ui-smoke-20261217T151943138813Z-90975dfb.log
+- Retained failure evidence: input-drive-master-record-64-20261217T150259905839Z-bd97789b.log (settled bypass wait too short), input-drive-master-record-64-r2-20261217T150851413685Z-0d768a5b.log (test temporary var lifetime), both fixed before passing runs.
+- Syntax checks and git diff --check on changed files clean.
+
+Remaining deterministic validation:
+Coordinator mapped source-whitespace, frontend-logic, native-ui-syntax, native-ui-smoke, master-record-safety 64/128 and project-persistence plus applicable Windows/Linux checks and independent audit. No listening, physical-device, OS-dialog or native executable CLI claims; no protected/unrelated files touched.

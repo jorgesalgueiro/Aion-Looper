@@ -470,3 +470,38 @@ and physical-device checks are not established by software regressions.
   state. This candidate awaits deterministic Windows/Linux 64/128 validation and
   independent audit; no physical device/listening or native executable CLI claim
   is made.
+
+## Input FX Drive backend — candidate 17 December 2026
+
+- Extended the InputId 0 input FX slice with the next owner-approved track
+  effect backend, `native:drive`, reusing the existing native Drive DSP/state
+  without new DSP or invented presets. Exact kind contract recorded here: the
+  backend is fixed to the owner-approved `DriveKind::distortion` (existing
+  Distortion controls `amount`/`shape`/`tone`/`volume`/`mix` with their existing
+  ranges, frozen 6 `distortionPresets` names and values, existing 10 ms
+  parameter/bypass smoothing). There is no per-slot kind field, kind request
+  value or kind UI; adding a kind selector is separate owner-approved work.
+- Four independent stable placement slots are preserved. Generation-bound
+  `mixer` `fx` requests accept `backend: "native:drive"` with `enabled`,
+  exclusive `preset` or `parameters` (finite numeric bounds, exact double
+  values) and reject unknown slots/backends/presets/parameters atomically.
+  Snapshots expose `mixer.inputs[0].fxSlots` with `backend`, `enabled`, frozen
+  preset name or empty, and exact double `parameters`. MixerState remains v3
+  with strict `FxSlot` XML storing the Drive preset index and exact double
+  parameters; v1/v2/v3 compatibility and malformed/future-state rejection are
+  retained. FX-only preset library capture/apply includes Drive slots while
+  strip/routing/monitor fields remain excluded.
+- Effects Controls INPUT 0 tab exposes stable `native-input-drive-enabled`,
+  `native-input-drive-preset`, and `native-input-drive-amount`/`-shape`/`-tone`/
+  `-volume`/`-mix` plus `-value` controls only in the input FX panel, with
+  per-slot state/focus/disabled lifecycle, preset clearing and preserved Loop
+  track Drive/other-slot state. Drive objects are fixed-storage and prepared
+  only on the stopped `InputMixer::prepare`/open boundary; live backend/bypass/
+  parameter transitions allocate/free/lock nothing on the audio callback.
+- Added focused core/processor 64/128 tests (exact DRY, native Drive kernel/
+  edit/bypass parity, zero callback allocation, generation/validation, exact
+  double v3 XML roundtrip/rejection, FX library capture/apply, Loop track Drive
+  isolation), FrontendTests, project save/open assertions and actual WebView2
+  NativeUiSmoke coverage. This candidate awaits deterministic Windows/Linux
+  validation and independent audit; no hosting, listening/device, DAW or native
+  executable CLI claim is made here.

@@ -749,25 +749,29 @@ buttons and CLI use this same processor path; no input flag is required from the
 client. This is implemented in the native preview; see MIGRATION_CURRENT.md for
 executed Windows/Linux coverage and the remaining integration observation.
 
-### Input FX (native EQ, Compressor and Delay backends)
+### Input FX (native EQ, Compressor, Delay and Drive backends)
 
 InputId 0 has four bounded placement slots with stable indices 0..3. Implemented
 backends are `native:eq` (existing stereo native EQ and its parameter names/ranges),
 `native:compressor` (existing native Compressor DSP, fixed 7 parameter names/
-ranges, frozen preset names and manual enable/bypass transition) and
+ranges, frozen preset names and manual enable/bypass transition),
 `native:delay` (existing native Delay DSP, fixed original 7 parameter names/
 ranges, frozen 9 preset names and existing manual bypass/no-allocation
-transition). The Effects Controls INPUT 0 tab exposes one SLOT selector for the
-four stable placements (FX 1..FX 4), EQ enable/parameters, Compressor enable/
-preset/parameters, Delay enable/preset/parameters/sync, RESET FLAT, CLEAR SLOT
-and the FX-only preset library controls. Every control targets and displays the
-selected slot's own native state (native defaults and bypass for an empty slot).
-Changing the selected slot is presentation-only: it sends no mixer request,
-never edits audio, snapshot state or another slot's settings, and never clears
-the selected preset; real EQ, Compressor or Delay edits still clear preset
-selection and send only the changed field. The generic development CLI can
-address every slot and all three backend parameter sets. This is native input
-processing, not third-party plugin hosting.
+transition) and `native:drive` (existing native Drive DSP with the fixed
+owner-approved distortion `DriveKind`: existing `amount`/`shape`/`tone`/`volume`/
+`mix` control names/ranges, frozen 6 `distortionPresets` names and existing
+10 ms parameter/bypass smoothing; there is no kind request field or kind UI).
+The Effects Controls INPUT 0 tab exposes one SLOT selector for the four stable
+placements (FX 1..FX 4), EQ enable/parameters, Compressor enable/preset/
+parameters, Delay enable/preset/parameters/sync, Drive enable/preset/parameters,
+RESET FLAT, CLEAR SLOT and the FX-only preset library controls. Every control
+targets and displays the selected slot's own native state (native defaults and
+bypass for an empty slot). Changing the selected slot is presentation-only: it
+sends no mixer request, never edits audio, snapshot state or another slot's
+settings, and never clears the selected preset; real EQ, Compressor, Delay or
+Drive edits still clear preset selection and send only the changed field. The
+generic development CLI can address every slot and all four backend parameter
+sets. This is native input processing, not third-party plugin hosting.
 
 Use the current `generation` from `status` in the request (replace `123` below):
 
@@ -779,31 +783,39 @@ python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"sl
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:compressor","parameters":{"threshold":-24,"ratio":6},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:delay","enabled":true,"preset":"dub","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:delay","parameters":{"time":0.25,"mix":0.6,"sync":1},"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:drive","enabled":true,"preset":"tube-warmth","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:drive","parameters":{"amount":55,"shape":0.6,"tone":4500,"volume":0.75,"mix":0.8},"generation":123}'
 ```
 
 Replies acknowledge admission through the existing mixer owner; snapshots expose
 `mixer.inputs[0].fxSlots` with `backend` plus `enabled` and backend-specific
-`parameters`; Compressor and Delay slots also expose their frozen preset name or
-empty for custom values. Invalid slot/backend/preset/parameter/range or stale
-generation is rejected atomically. EQ enable/bypass ramps over 20 ms with existing
-native EQ smoothing; Compressor enable/bypass uses the native Compressor manual
-transition and parameter updates use its existing target smoothing. Delay uses
-the existing native Delay DSP and manual enable/bypass smoothing, including its
-frozen presets and feedback-mode time transitions; its ring storage is allocated
-only on the stopped prepare boundary, so live enable/bypass and parameter/preset
-changes do not allocate on the audio callback. Each slot has independent
-state. DRY remains after channel selection and before trim; WET includes trim and
-input FX before fader/pan/mute. Wet loop capture, wet stems and the performed mix
-consume this same stream once, while dry stems/capture preserve the source.
-Monitoring does not gate input capture. No latency compensation is added.
+`parameters`; Compressor, Delay and Drive slots also expose their frozen preset
+name or empty for custom values. Invalid slot/backend/preset/parameter/range or
+stale generation is rejected atomically. EQ enable/bypass ramps over 20 ms with
+existing native EQ smoothing; Compressor enable/bypass uses the native Compressor
+manual transition and parameter updates use its existing target smoothing. Delay
+uses the existing native Delay DSP and manual enable/bypass smoothing, including
+its frozen presets and feedback-mode time transitions; its ring storage is
+allocated only on the stopped prepare boundary, so live enable/bypass and
+parameter/preset changes do not allocate on the audio callback. Drive reuses the
+existing native Drive DSP for the fixed distortion kind with its existing 10 ms
+parameter/bypass smoothing and frozen distortion presets; its fixed-storage
+objects are prepared only on the stopped prepare/open boundary, so live
+enable/bypass and parameter/preset changes do not allocate on the audio callback.
+Each slot has independent state. DRY remains after channel selection and before
+trim; WET includes trim and input FX before fader/pan/mute. Wet loop capture, wet
+stems and the performed mix consume this same stream once, while dry
+stems/capture preserve the source. Monitoring does not gate input capture. No
+latency compensation is added.
 
 Mixer state version 3 stores slot/backend/enabled/parameter values (plus the
-Compressor or Delay preset index when applicable) and the FX-only preset library.
-Existing version-1 empty chains, version-2 FX chains and projects without
-MixerState still load (with an empty preset library). Unknown or malformed effect
-or preset state is refused without replacing the session. The schema can gain
-backend IDs later; the current backend list is a supported implementation
-boundary, not a permanent effect-file catalog.
+Compressor, Delay or Drive preset index when applicable; Drive parameter values
+are stored as exact IEEE double state) and the FX-only preset library. Existing
+version-1 empty chains, version-2 FX chains and projects without MixerState still
+load (with an empty preset library). Unknown or malformed effect or preset state
+is refused without replacing the session. The schema can gain backend IDs later;
+the current backend list is a supported implementation boundary, not a permanent
+effect-file catalog.
 
 ### Input FX preset library (FX-only)
 

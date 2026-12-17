@@ -114,7 +114,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  // Native INPUT strip controls, meters and the persistent unmonitored-input
  // capture warning; snapshots are only presented, no OS dialog/recording starts.
  {
-  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,fxInInput:['native-input-fx-slot','native-input-fx-preset','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync'].filter(id=>!!input.querySelector('#'+id)).length,panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
+  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,fxInInput:['native-input-fx-slot','native-input-fx-preset','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-drive-mix'].filter(id=>!!input.querySelector('#'+id)).length,panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
   assert(strip.present&&strip.enabled,JSON.stringify(strip));
   assert(strip.meter.includes('INPUT METER')&&strip.recMeter.includes('REC METER'),JSON.stringify(strip));
   assert.equal(strip.fxInInput,0,'INPUT mixer/router contains no inline input FX/slot/EQ/Compressor/preset controls');
@@ -176,7 +176,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   // native track-selection or FX command.
   {
    const scopeBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
-   const scopeDom=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module'),input=document.getElementById('inputTracksContainer');if(!tab||!panel)return {found:false};const initial={panelVisible:panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};tab.focus();tab.click();const active={focused:document.activeElement===tab,label:tab.textContent.trim(),active:tab.classList.contains('active'),scope:tab.dataset.fxScope,inputId:tab.dataset.inputId,panelVisible:panel.getBoundingClientRect().height>0,panelScope:panel.dataset.fxScope,panelInputId:panel.dataset.inputId,title:document.getElementById('native-input-fx-title')?.textContent||'',header:panel.querySelector('.module-header')?.textContent||'',eqVisible:!!eq&&eq.getBoundingClientRect().height>0,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync'].map(id=>{const e=document.getElementById(id);return {id,exists:!!e,inPanel:!!e&&panel.contains(e),inInput:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};})};return {found:true,initial,active,tabCount:document.querySelectorAll('#fx-tabs-container .tab-btn').length,tabIsLast:document.querySelector('#fx-tabs-container .tab-btn:last-child')===tab};})()`);
+   const scopeDom=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module'),input=document.getElementById('inputTracksContainer');if(!tab||!panel)return {found:false};const initial={panelVisible:panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};tab.focus();tab.click();const active={focused:document.activeElement===tab,label:tab.textContent.trim(),active:tab.classList.contains('active'),scope:tab.dataset.fxScope,inputId:tab.dataset.inputId,panelVisible:panel.getBoundingClientRect().height>0,panelScope:panel.dataset.fxScope,panelInputId:panel.dataset.inputId,title:document.getElementById('native-input-fx-title')?.textContent||'',header:panel.querySelector('.module-header')?.textContent||'',eqVisible:!!eq&&eq.getBoundingClientRect().height>0,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-compressor-gain','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-mix','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-drive-mix'].map(id=>{const e=document.getElementById(id);return {id,exists:!!e,inPanel:!!e&&panel.contains(e),inInput:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};})};return {found:true,initial,active,tabCount:document.querySelectorAll('#fx-tabs-container .tab-btn').length,tabIsLast:document.querySelector('#fx-tabs-container .tab-btn:last-child')===tab};})()`);
    assert(scopeDom.found,'actual InputId 0 Effects Controls tab exists');
    assert.equal(scopeDom.tabCount,21,'Effects Controls has 20 loop tabs plus one actual input tab');
    assert(scopeDom.tabIsLast,'input tab is appended after existing loop tabs');
@@ -852,8 +852,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
       let restore={backend:'empty'};
       if(original){
        restore={backend:original.backend,enabled:original.enabled};
-       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay')restore.parameters=original.parameters;
-       if((original.backend==='native:compressor'||original.backend==='native:delay')&&original.preset)restore.preset=original.preset;
+       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')restore.parameters=original.parameters;
+       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')&&original.preset)restore.preset=original.preset;
       }
       await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
      }catch{}
@@ -1013,12 +1013,176 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
       let restore={backend:'empty'};
       if(original){
        restore={backend:original.backend,enabled:original.enabled};
-       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay')restore.parameters=original.parameters;
-       if((original.backend==='native:compressor'||original.backend==='native:delay')&&original.preset)restore.preset=original.preset;
+       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')restore.parameters=original.parameters;
+       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')&&original.preset)restore.preset=original.preset;
       }
       await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
      }catch{}
     }
+    try{await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.value=${JSON.stringify(originalSlotValue)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);}catch{}
+   }
+  }
+  // Actual InputId 0 native Drive controls through the real WebView2 DOM:
+  // appear only in the input tab, target the selected slot with exact
+  // generation-bound requests, preserve other slots/inputs/Loop track Drive
+  // settings and project reload state.
+  {
+   const driveDefaults={amount:40,shape:.5,tone:4000,volume:.8,mix:1};
+   const driveNames=['amount','shape','tone','volume','mix'];
+   const driveSteps={amount:1,shape:.01,tone:100,volume:.01,mix:.01};
+   const driveTape={amount:15,shape:.3,tone:5500,volume:.95,mix:.7};
+   const driveTube={amount:20,shape:.5,tone:3000,volume:.9,mix:.8};
+   const originalSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const originalSlots=originalSnap.mixer?.inputs?.[0]?.fxSlots||[];
+   const originalInput=(({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode})=>({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode}))(originalSnap.mixer?.inputs?.[0]||{});
+   const originalTrackDrives=JSON.stringify(originalSnap.tracks?.[0]?.drives??null);
+   const originalSlotValue=await evaluate(`document.getElementById('native-input-fx-slot').value`);
+   const drivePrefix='UI DRV '+Date.now().toString(36)+Math.random().toString(36).slice(2,5)+' ';
+   const driveProjectFile=path.join(output,'native-ui-smoke-drive-'+Date.now().toString(36)+'.aionp');
+   const driveNormalize=list=>(list||[]).filter(fx=>fx.backend&&fx.backend!=='empty').map(fx=>fx.backend==='native:drive'
+    ?{slot:fx.slot,backend:fx.backend,enabled:fx.enabled,preset:fx.preset||'',parameters:Object.fromEntries(driveNames.map(name=>[name,fx.parameters?.[name]]))}
+    :{slot:fx.slot,backend:fx.backend,enabled:fx.enabled,parameters:fx.parameters}).sort((a,b)=>a.slot-b.slot);
+   const driveSnap=async()=>{const snap=await evaluate(`AionNative.request({operation:'snapshot'})`);return {snap,slots:driveNormalize(snap.mixer?.inputs?.[0]?.fxSlots)};};
+   const driveUi=()=>evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot'),names=${JSON.stringify(driveNames)},panel=document.getElementById('native-input-fx-panel'),input=document.getElementById('inputTracksContainer');const ui={slot:s.value,focused:document.activeElement===s,enabled:el('native-input-drive-enabled').checked,preset:el('native-input-drive-preset').value,presetFocused:document.activeElement?.id==='native-input-drive-preset',active:document.activeElement?.id||'',inPanel:['native-input-drive-enabled','native-input-drive-preset',...names.flatMap(name=>['native-input-drive-'+name,'native-input-drive-'+name+'-value'])].every(id=>{const e=el(id);return !!e&&panel.contains(e)&&!input.querySelector('#'+id);}),values:{},texts:{}};for(const name of names){ui.values[name]=Number(el('native-input-drive-'+name).value);ui.texts[name]=el('native-input-drive-'+name+'-value').textContent;}return ui;})()`);
+   const driveRequest=async(slot,fields)=>{const reply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(fields)}});})()`);assert(reply.ok,'drive fixture accepted: '+JSON.stringify(reply));};
+   const driveWaitUi=async(predicate,label)=>{let dom,native;for(let n=0;n<180;++n){dom=await driveUi();native=await driveSnap();if(predicate(dom,native))return {dom,native};await delay(50);}assert.fail(label+': '+JSON.stringify({dom,native:native.slots}));};
+   const driveFocusSlot=async slot=>{
+    const focused=await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.focus();s.value='${slot}';s.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===s;})()`);
+    assert(focused,'drive slot selector keeps focus while choosing placement '+slot);
+   };
+   const driveNear=(actual,expected,tolerance=1e-4)=>Math.abs(actual-expected)<=tolerance;
+   const driveOnStep=(name,dom,native)=>Math.abs(dom-native)<=driveSteps[name]/2+1e-6;
+   let drivePresetId=null;
+   try{
+    for(let slot=0;slot<4;++slot)await driveRequest(slot,{backend:'empty'});
+    await driveRequest(1,{backend:'native:eq',enabled:true,parameters:{p1Freq:900,p1Gain:4}});
+    await driveRequest(3,{backend:'native:drive',enabled:true,preset:'tube-warmth'});
+    const trackDriveReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'drive',track:0,effect:'distortion',action:'set',values:{amount:30,shape:0.4,tone:5000,volume:0.7,mix:0.8},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+    assert(trackDriveReply.ok&&trackDriveReply.queued,'track Drive fixture accepted: '+JSON.stringify(trackDriveReply));
+    let trackDriveSet;
+    for(let n=0;n<80;++n){trackDriveSet=await evaluate(`AionNative.request({operation:'snapshot'})`);if(Math.abs(trackDriveSet.tracks[0].drives.distortion.values.amount-30)<1e-6&&Math.abs(trackDriveSet.tracks[0].drives.distortion.values.tone-5000)<1e-6)break;await delay(50);}
+    assert(Math.abs(trackDriveSet.tracks[0].drives.distortion.values.amount-30)<1e-6&&Math.abs(trackDriveSet.tracks[0].drives.distortion.values.tone-5000)<1e-6,'track Drive fixture committed');
+    const trackDriveFixture=JSON.stringify(trackDriveSet.tracks[0].drives);
+    const originalFixtureSlots=await driveSnap();
+    await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+    assert(await evaluate(`document.getElementById('native-input-fx-panel').getBoundingClientRect().height>0`),'input tab selected for Drive fixture');
+    await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.driveFxRequests={calls:[],restore(){b.emitEvent=original;delete window.driveFxRequests;}};b.emitEvent=function(name,message){if(name==='__juce__invoke'){const request=message?.params?.[0];if(request?.operation==='mixer'&&request.action==='fx'){const {_aionSession,...clean}=request;window.driveFxRequests.calls.push(clean);}}return original.call(this,name,message);};})()`);
+    await driveFocusSlot(0);
+    const emptyUi=await driveWaitUi((dom,native)=>dom.slot==='0'&&dom.focused&&!dom.enabled&&dom.preset===''
+      &&driveNames.every(name=>driveOnStep(name,dom.values[name],driveDefaults[name])&&dom.texts[name]===Number(dom.values[name]).toFixed(2))
+      &&dom.inPanel,'empty slot 0 shows Drive defaults/bypass in input panel');
+    assert.deepEqual(emptyUi.native.slots,originalFixtureSlots.slots,'empty Drive fixture state reads baseline');
+    assert.equal(await evaluate(`window.driveFxRequests.calls.length`),0,'selecting empty Drive slot sends no request');
+    const beforePreset=await driveSnap();
+    await evaluate(`(()=>{window.driveFxRequests.calls.length=0;const p=document.getElementById('native-input-drive-preset');p.focus();p.value='tape-saturate';p.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    const presetApplied=await driveWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.preset==='tape-saturate'&&dom.presetFocused&&!dom.enabled
+      &&changed?.backend==='native:drive'&&changed.enabled===false&&changed.preset==='tape-saturate'
+      &&driveNames.every(name=>driveNear(changed.parameters[name],driveTape[name],1e-12)&&driveOnStep(name,dom.values[name],changed.parameters[name])&&dom.texts[name]===Number(dom.values[name]).toFixed(2))
+      &&JSON.stringify(others)===JSON.stringify(beforePreset.slots.filter(fx=>fx.slot!==0));
+    },'Drive preset tape-saturate applies frozen native values with focus');
+    await evaluate(`window.driveFxRequests.calls.length===1||(()=>{throw Error('expected one Drive preset request, got '+window.driveFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.driveFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforePreset.snap.generation,backend:'native:drive',preset:'tape-saturate'},'Drive preset sends exact generation-bound request');
+    const beforeAmount=await driveSnap();
+    await evaluate(`(()=>{window.driveFxRequests.calls.length=0;const c=document.getElementById('native-input-drive-amount');c.focus();c.value='72';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    const amountEdited=await driveWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0),others=native.slots.filter(fx=>fx.slot!==0);
+     return dom.slot==='0'&&dom.active==='native-input-drive-amount'&&dom.preset===''&&dom.values.amount===72&&dom.texts.amount==='72.00'
+      &&changed?.preset===''&&changed.parameters.amount===72&&driveNear(changed.parameters.tone,driveTape.tone,1e-12)
+      &&JSON.stringify(others)===JSON.stringify(beforeAmount.slots.filter(fx=>fx.slot!==0));
+    },'Drive manual amount edit resets preset and preserves focus');
+    await evaluate(`window.driveFxRequests.calls.length===1||(()=>{throw Error('expected one Drive amount request, got '+window.driveFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.driveFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforeAmount.snap.generation,backend:'native:drive',parameters:{amount:72}},'Drive amount edit sends exact generation-bound changed-field request');
+    const beforeEnable=await driveSnap();
+    await evaluate(`(()=>{window.driveFxRequests.calls.length=0;const c=document.getElementById('native-input-drive-enabled');c.focus();c.checked=true;c.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await driveWaitUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===0);
+     return dom.slot==='0'&&dom.enabled&&dom.active==='native-input-drive-enabled'&&changed?.enabled===true&&changed.parameters.amount===72&&changed.preset==='';
+    },'Drive enable stores native enabled state and preserves focus');
+    assert.deepEqual(await evaluate(`window.driveFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforeEnable.snap.generation,backend:'native:drive',enabled:true},'Drive enable sends exact generation-bound request');
+    const savedChain=(await driveSnap()).slots;
+    const saveDrive=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'savePreset',inputId:0,name:${JSON.stringify(drivePrefix+'Chain')},generation:s.generation});})()`);
+    assert(saveDrive.ok&&saveDrive.preset?.id,'Drive chain preset saved');
+    drivePresetId=Number(saveDrive.preset.id);
+    assert(saveDrive.preset.fxSlots.some(fx=>fx.backend==='native:drive'&&fx.slot===0&&fx.enabled&&fx.parameters.amount===72),'Drive library preset captures Drive slot parameters');
+    await driveRequest(0,{backend:'empty'});
+    const mutated=await driveWaitUi(dom=>dom.slot==='0'&&!dom.enabled&&dom.preset===''&&driveOnStep('amount',dom.values.amount,driveDefaults.amount),'Drive slot cleared before preset apply');
+    assert(!mutated.native.slots.some(fx=>fx.slot===0),'Drive chain cleared before preset apply');
+    const applyUi=await evaluate(`(()=>{const p=document.getElementById('native-input-fx-preset');p.focus();p.value='${drivePresetId}';p.dispatchEvent(new Event('change',{bubbles:true}));return document.activeElement===p;})()`);
+    assert(applyUi,'FX library preset selector keeps focus while applying Drive chain');
+    const restoredChain=await driveWaitUi((dom,native)=>dom.slot==='0'&&dom.enabled&&dom.values.amount===72
+      &&JSON.stringify(native.slots)===JSON.stringify(savedChain),'FX library apply restores Drive and EQ chain');
+    assert.deepEqual(restoredChain.native.slots,savedChain,'applied library chain equals captured Drive/EQ chain');
+    await evaluate(`window.driveFxRequests.calls.length=0`);
+    await driveFocusSlot(3);
+    await driveWaitUi((dom,native)=>dom.slot==='3'&&dom.focused&&dom.enabled&&dom.preset==='tube-warmth'
+      &&driveNames.every(name=>driveNear(dom.values[name],driveTube[name],1e-4))&&JSON.stringify(native.slots)===JSON.stringify(savedChain),'slot 3 shows its own native Drive state');
+    assert.equal(await evaluate(`window.driveFxRequests.calls.length`),0,'switching to slot 3 sends no Drive request');
+    await driveFocusSlot(1);
+    await driveWaitUi((dom,native)=>dom.slot==='1'&&dom.focused&&!dom.enabled&&dom.preset===''
+      &&driveNames.every(name=>driveOnStep(name,dom.values[name],driveDefaults[name]))&&JSON.stringify(native.slots)===JSON.stringify(savedChain),'EQ slot 1 shows Drive defaults without mutating state');
+    assert.equal(await evaluate(`window.driveFxRequests.calls.length`),0,'switching to EQ slot sends no Drive request');
+    await driveFocusSlot(0);
+    await driveWaitUi(dom=>dom.slot==='0'&&dom.enabled&&dom.preset===''&&dom.values.amount===72,'slot 0 restores Drive display');
+    const afterSlotSwitch=await driveSnap();
+    assert.deepEqual(afterSlotSwitch.slots,savedChain,'slot switching preserves every input FX slot');
+    assert.deepEqual((({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode})=>({trim,fader,pan,mute,solo,loopCaptureTap,sourceMode}))(afterSlotSwitch.snap.mixer.inputs[0]),originalInput,'input Drive operations preserve InputId 0 router fields');
+    assert.equal(JSON.stringify(afterSlotSwitch.snap.tracks[0].drives),trackDriveFixture,'input Drive operations preserve Loop track Drive settings');
+    if(afterSlotSwitch.snap.audioReady){
+     const saveReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'save',path:${JSON.stringify(driveProjectFile)},overwrite:true,generation:s.generation,expiresAt:Date.now()+4000});})()`);
+     assert(saveReply.ok&&saveReply.queued,'Drive project save admitted: '+JSON.stringify(saveReply));
+     let savedSnap;
+     for(let n=0;n<300;++n){savedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy)break;await delay(100);}
+     assert(savedSnap.projectSaveState==='saved'&&!savedSnap.projectSaveBusy,'Drive project save completed');
+     const openReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'open',path:${JSON.stringify(driveProjectFile)},replace:false,generation:s.generation});})()`);
+     assert(openReply.ok&&openReply.queued,'Drive project open admitted: '+JSON.stringify(openReply));
+     let openedSnap;
+     for(let n=0;n<400;++n){openedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady&&openedSnap.mixer?.inputs?.[0]?.fxSlots?.some(fx=>fx.slot===0&&fx.backend==='native:drive'&&fx.parameters?.amount===72))break;await delay(100);}
+     assert(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady,'Drive project open completed');
+     const reopenedSlots=driveNormalize(openedSnap.mixer.inputs[0].fxSlots);
+     assert.deepEqual(reopenedSlots,savedChain,'project save/open restores Drive and EQ input FX slots');
+     await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+     await driveFocusSlot(0);
+     await driveWaitUi((dom,native)=>dom.slot==='0'&&dom.enabled&&dom.values.amount===72
+      &&native.slots.some(fx=>fx.slot===0&&fx.backend==='native:drive'&&fx.enabled&&fx.parameters.amount===72),'reopened project UI displays restored Drive slot');
+     assert.equal(JSON.stringify(openedSnap.tracks?.[0]?.drives??null),trackDriveFixture,'project save/open preserves Loop track Drive settings');
+    }
+    console.log('PASS: actual WebView2 InputId 0 Drive controls appear only in the input tab, target the selected slot with exact generation-bound requests, preserve other slots/inputs/Loop track Drive settings and project reload state');
+   }finally{
+    try{await evaluate(`window.driveFxRequests?.restore()`);}catch{}
+    try{fs.rmSync(driveProjectFile,{force:true});}catch{}
+    try{
+     const remaining=await evaluate(`AionNative.request({operation:'snapshot'})`);
+     for(const preset of remaining.mixer?.presets||[]){
+      if(!String(preset.name).startsWith(drivePrefix))continue;
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'deletePreset',inputId:0,presetId:${Number(preset.id)},generation:s.generation});})()`);
+     }
+    }catch{}
+    for(let slot=0;slot<4;++slot){
+     try{
+      const original=originalSlots.find(fx=>fx.slot===slot);
+      let restore={backend:'empty'};
+      if(original){
+       restore={backend:original.backend,enabled:original.enabled};
+       if(original.backend==='native:eq'||original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')restore.parameters=original.parameters;
+       if((original.backend==='native:compressor'||original.backend==='native:delay'||original.backend==='native:drive')&&original.preset)restore.preset=original.preset;
+      }
+      await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(restore)}});})()`);
+     }catch{}
+    }
+    try{
+     const originalDrives=JSON.parse(originalTrackDrives);
+     if(originalDrives){
+      for(const kind of ['distortion','overdrive','fuzz']){
+       const original=originalDrives[kind];
+       if(!original)continue;
+       await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'drive',track:0,effect:${JSON.stringify(kind)},action:'set',values:${JSON.stringify(original.values)},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+       if(original.preset)await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'drive',track:0,effect:${JSON.stringify(kind)},action:'preset',preset:${JSON.stringify(original.preset)},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+       await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'drive',track:0,effect:${JSON.stringify(kind)},action:'enable',enabled:${!!original.enabled},generation:s.generation,expiresAt:Date.now()+3000});})()`);
+      }
+     }
+    }catch{}
     try{await evaluate(`(()=>{const s=document.getElementById('native-input-fx-slot');s.value=${JSON.stringify(originalSlotValue)};s.dispatchEvent(new Event('change',{bubbles:true}));})()`);}catch{}
    }
   }
