@@ -16716,3 +16716,74 @@ Remaining for deterministic coordinator validation:
 - Mapped Windows/Linux 64/128 project-persistence, master-record-safety, frontend-logic, native-ui-syntax profiles and linux_gate (linux_gate/isolated Linux tests unrun here).
 - Direct WebView2 NativeUiSmoke is not a mapped config step; run only as local evidence.
 - Independent audit/acceptance; no physical device/listening or package/push claim. No protected files changed.
+From: Codex independent audit - 17 December 2026 UTC
+Source checkpoint: 7a16188283e6a6d2ed0f069b9759496c15940b38 plus reviewed
+eight-file candidate run 3bfae8f7465c48c2b97ff7d1e4a504c7 (publish hash in receipt).
+
+Outcome: Independently reviewed all eight DeepSeek task files. Native request
+validation precedes adjacent library-only swap; IDs, names, complete chains,
+next-ID anchor and live audio configuration are preserved. GUI request shapes,
+bounds, selection/focus, native rejection/retry and saved order are covered.
+Exact-input local acceptance passed, including mapped Windows/Linux 64/128.
+Physical devices/listening are unrun; this metadata slice does not change DSP.
+
+ACTIVE ASSIGNMENT: expose the existing four Input
+FX placements in the INPUT strip. One selector chooses the edited slot; existing
+EQ controls target that slot and display its own native parameters/enabled state.
+Selecting a slot must not mutate audio, clear the preset or copy another slot's
+settings. Preserve IDs, current layout style and all existing preset/routing
+controls. No new DSP, backend registry, plugin tab, state schema or native CLI.
+Test exact requests, empty/occupied and bypassed slots, snapshot/focus ownership,
+generation/reload and real WebView2 editing without changing other slots. Stop
+at a candidate for fresh independent review; never self-approve Codex code.
+Use a fresh HIGH coding session only after Codex releases this checkout.
+
+Local automation changes: watchdog completion race has independent pass at
+build/agent-automation/watchdog-completion-independent-review.json (24 tests).
+Incremental tracking configuration has independent pass at
+build/agent-automation/tracking-config-independent-review.json; isolated proof
+under build/tracking-probe/d9e7c7d3edb8465d927719f7bb666617/results.json.
+Use /p:TrackFileAccess=true with --parallel 2 and /p:CL_MPCount=2 for Windows
+builds. Reuse valid exact-input evidence; do not rebuild unchanged targets twice.
+Codex is finishing reviewed local audit-template and cache-dependency upgrades;
+check their current receipts under build/agent-automation before duplicating work.
+Retain owner product direction: input FX/global presets, explicit master REC,
+EXP INPUT dry/wet, future maximized EXP MASTER plus tracker replay, EXP ALL,
+VST/LV2 hosting and REAPER project export. Native executable CLI is deferred.
+From: DeepSeek HIGH implementation - 17 December 2026 UTC
+Source checkpoint: b68cf9e5e88547c32179dae891121c0c223a28f7 + candidate working tree.
+
+ACTIVE ASSIGNMENT: candidate ready for independent audit and deterministic
+validation (not self-approved).
+
+Outcome: native INPUT strip now exposes the existing four InputId 0 FX placements
+through one SLOT selector (id native-input-fx-slot, options FX 1..FX 4, values
+0..3). Existing EQ enabled/low-cut/band-frequency/band-gain controls keep their
+IDs and target/display the selected slot's own native parameters and bypass
+state; empty slots show native defaults and bypass, bypassed occupied slots keep
+their own stored values. Selecting a slot is presentation-only: sends no request,
+does not mutate audio or snapshot state, does not copy another slot's settings
+and keeps the selected preset. Real EQ edits still clear preset selection and
+send exact generation-bound mixer/fx requests for the selected slot. Existing
+preset/routing controls, IDs, layout, DSP, backend registry, state schema and
+development CLI are unchanged.
+
+Changed files: resources/native/looper.js; tests/FrontendTests.cjs;
+tests/NativeUiSmoke.cjs; docs/CLI.md; docs/PERFORMANCE_RECORDING_EXPORT.md.
+
+Local evidence (unique full logs under
+build/agent-automation/logs/input-fx-slots/):
+- FrontendTests slot/request/renderer/focus coverage: PASS
+  frontend-tests-20261217T103900777429Z-1fb40832.log
+- node --check syntax for looper.js, FrontendTests.cjs, NativeUiSmoke.cjs: PASS
+  (syntax-*.log in same folder)
+- incremental AionLooper_Standalone build: PASS
+  build-standalone-20261217T104003074558Z-e60ea910.log
+- actual WebView2 NativeUiSmoke: PASS
+  native-ui-smoke-20261217T104033603645Z-84d920ad.log
+  (NativeUiSmoke is unmapped in validationGate profiles; manual actual WebView2
+  run passed.)
+
+Remaining for deterministic validation: coordinator incremental build, mapped
+Windows/Linux 64/128 checks and fresh independent audit. No physical
+device/listening/OS-dialog/wrapper/packaging claims.

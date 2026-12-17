@@ -1,34 +1,4 @@
-From: Codex independent audit - 17 December 2026 UTC
-Source checkpoint: 7a16188283e6a6d2ed0f069b9759496c15940b38 plus reviewed
-eight-file candidate run 3bfae8f7465c48c2b97ff7d1e4a504c7 (publish hash in receipt).
+From: independent audit - 17 December 2026 UTC
+Source checkpoint: b68cf9e5e88547c32179dae891121c0c223a28f7 + accepted candidate working tree.
 
-Outcome: Independently reviewed all eight DeepSeek task files. Native request
-validation precedes adjacent library-only swap; IDs, names, complete chains,
-next-ID anchor and live audio configuration are preserved. GUI request shapes,
-bounds, selection/focus, native rejection/retry and saved order are covered.
-Exact-input local acceptance passed, including mapped Windows/Linux 64/128.
-Physical devices/listening are unrun; this metadata slice does not change DSP.
-
-ACTIVE ASSIGNMENT: expose the existing four Input
-FX placements in the INPUT strip. One selector chooses the edited slot; existing
-EQ controls target that slot and display its own native parameters/enabled state.
-Selecting a slot must not mutate audio, clear the preset or copy another slot's
-settings. Preserve IDs, current layout style and all existing preset/routing
-controls. No new DSP, backend registry, plugin tab, state schema or native CLI.
-Test exact requests, empty/occupied and bypassed slots, snapshot/focus ownership,
-generation/reload and real WebView2 editing without changing other slots. Stop
-at a candidate for fresh independent review; never self-approve Codex code.
-Use a fresh HIGH coding session only after Codex releases this checkout.
-
-Local automation changes: watchdog completion race has independent pass at
-build/agent-automation/watchdog-completion-independent-review.json (24 tests).
-Incremental tracking configuration has independent pass at
-build/agent-automation/tracking-config-independent-review.json; isolated proof
-under build/tracking-probe/d9e7c7d3edb8465d927719f7bb666617/results.json.
-Use /p:TrackFileAccess=true with --parallel 2 and /p:CL_MPCount=2 for Windows
-builds. Reuse valid exact-input evidence; do not rebuild unchanged targets twice.
-Codex is finishing reviewed local audit-template and cache-dependency upgrades;
-check their current receipts under build/agent-automation before duplicating work.
-Retain owner product direction: input FX/global presets, explicit master REC,
-EXP INPUT dry/wet, future maximized EXP MASTER plus tracker replay, EXP ALL,
-VST/LV2 hosting and REAPER project export. Native executable CLI is deferred.
+ACTIVE ASSIGNMENT: expose the remaining native:eq parameters for the selected InputId 0 FX placement in the native INPUT strip. Keep the SLOT selector (id native-input-fx-slot, values 0..3) and existing EQ controls/IDs unchanged; add focused controls for the remaining native EQ bands/Q/shelf parameters targeting only the changed field of the selected slot with exact generation-bound mixer/fx requests. Slot selection stays presentation-only, preserves preset selection and focus ownership, and real edits clear preset selection. No DSP, backend registry, state schema, CLI or layout regressions; extend FrontendTests and actual WebView2 NativeUiSmoke, document in docs, and await deterministic validation and fresh audit.

@@ -319,3 +319,30 @@ and physical-device checks are not established by software regressions.
   Windows/Linux validation and independent audit; no hosting, factory catalog
   import-export, whole-mixer scenes, physical device/listening, wrapper or
   native executable CLI claim is made here.
+
+## Input FX placement selector — candidate 17 December 2026
+
+- Exposed the existing four InputId 0 FX placement slots in the native INPUT
+  strip through one SLOT selector (stable indices 0..3, options FX 1..FX 4).
+  The existing EQ enable/low/high cut/first-band frequency/gain controls keep
+  their IDs and now target and display the selected slot's own native enabled
+  state and parameters; an empty slot shows native defaults and bypass while a
+  bypassed occupied slot shows its own stored parameters unchecked.
+- Selecting a placement is presentation-only: it sends no request, does not
+  edit audio or snapshot state, does not copy another slot's settings, and
+  keeps the selected input FX preset. Real EQ edits still clear preset
+  selection and send the existing generation-bound `mixer` `fx` action with
+  `slot` set to the edited placement, `backend: "native:eq"` and only the
+  changed `enabled` or `parameters` field. Current layout/IDs, preset/routing
+  controls, DSP, backend registry, plugin tab, state schema and development CLI
+  are unchanged.
+- Tests extend FrontendTests (production renderer/listener VM coverage for
+  empty/bypassed/occupied slots, exact per-slot request shapes, generation
+  freshness, focus/snapshot ownership and preset-selection preservation) and
+  actual WebView2 NativeUiSmoke (selector focus, no-request slot switches,
+  three slot-state cases, exact intercepted requests, other-slot/preset
+  preservation, and reload resetting the local edited slot to slot 0 while
+  displaying native slot 0 state). This candidate awaits deterministic
+  Windows/Linux validation and independent audit; physical device/listening,
+  hosting, factory catalog import-export and native executable CLI claims are
+  unchanged.

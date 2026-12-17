@@ -16,7 +16,8 @@
                 <label>SOURCE <select id="native-input-source" aria-label="Input source mode"><option value="stereo">STEREO</option><option value="mono-left">MONO L</option><option value="mono-right">MONO R</option></select></label>
                 <label>LOOP CAPTURE <select id="native-input-loop-tap" aria-label="Armed-loop input capture tap (WET includes input trim/FX; DRY is unprinted input)"><option value="wet">WET</option><option value="dry">DRY</option></select></label>
                 <label>TRIM <input id="native-input-trim" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input trim"><output id="native-input-trim-value">1.00</output></label>
-                <label>EQ 1 <input id="native-input-eq-enabled" type="checkbox" aria-label="Input EQ enabled"></label>
+                <label>SLOT <select id="native-input-fx-slot" aria-label="Input FX slot"><option value="0">FX 1</option><option value="1">FX 2</option><option value="2">FX 3</option><option value="3">FX 4</option></select></label>
+                <label>EQ ON <input id="native-input-eq-enabled" type="checkbox" aria-label="Input EQ enabled"></label>
                 <label>LOW CUT <input id="native-input-eq-lcFreq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="20" aria-label="Input EQ low cut frequency"><output id="native-input-eq-lcFreq-value">20</output></label>
                 <label>BAND Hz <input id="native-input-eq-p1Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="1000" aria-label="Input EQ first band frequency"><output id="native-input-eq-p1Freq-value">1000</output></label>
                 <label>BAND dB <input id="native-input-eq-p1Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ first band gain"><output id="native-input-eq-p1Gain-value">0.0</output></label>
@@ -131,6 +132,7 @@
         const inputSource=input.querySelector('#native-input-source'),inputLoopTap=input.querySelector('#native-input-loop-tap'),inputTrim=input.querySelector('#native-input-trim');
         const inputTrimValue=input.querySelector('#native-input-trim-value'),inputFader=input.querySelector('#native-input-fader');
         const inputFaderValue=input.querySelector('#native-input-fader-value'),inputPan=input.querySelector('#native-input-pan');
+        const inputFxSlotSelect=input.querySelector('#native-input-fx-slot');
         const inputEqEnabled=input.querySelector('#native-input-eq-enabled');
         const inputEqControls=Object.fromEntries(['lcFreq','p1Freq','p1Gain','hcFreq'].map(name=>[name,input.querySelector('#native-input-eq-'+name)]));
         const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,input.querySelector('#native-input-eq-'+name+'-value')]));
@@ -146,7 +148,7 @@
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputFxSlotSelect,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -893,12 +895,31 @@
         inputPan.addEventListener('input',()=>{inputPanValue.textContent=Number(inputPan.value).toFixed(1);sendMixer({pan:Number(inputPan.value)});});
         inputMute.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({mute:!strip.mute});});
         inputSolo.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({solo:!strip.solo});});
-        inputEqEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:0,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx');});
+        // INPUT_FX_SLOT_UI_BEGIN
+        let inputFxSlot=0;
+        function showInputEqSlot(strip,slot,preserveFocus){
+            const defaults={lcFreq:20,p1Freq:1000,p1Gain:0,hcFreq:20000};
+            const inputEq=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:eq');
+            inputEqEnabled.checked=!!inputEq?.enabled;
+            Object.entries(inputEqControls).forEach(([name,control])=>{
+                if(!preserveFocus||document.activeElement!==control)control.value=inputEq?.parameters?.[name]??defaults[name];
+                inputEqOutputs[name].textContent=Number(control.value).toFixed(name==='p1Gain'?1:0);
+            });
+        }
+        inputFxSlotSelect.addEventListener('change',()=>{
+            const value=Number(inputFxSlotSelect.value);
+            if(!Number.isInteger(value)||value<0||value>=4){inputFxSlotSelect.value=String(inputFxSlot);return;}
+            inputFxSlot=value;
+            const strip=snapshot?.mixer?.inputs?.[0];
+            if(strip)showInputEqSlot(strip,inputFxSlot,false);
+        });
+        inputEqEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx');});
         Object.entries(inputEqControls).forEach(([name,control])=>control.addEventListener('input',()=>{
             inputFxPresetSelection='';
             inputEqOutputs[name].textContent=Number(control.value).toFixed(name==='p1Gain'?1:0);
-            sendMixer({slot:0,backend:'native:eq',parameters:{[name]:Number(control.value)}},false,'fx');
+            sendMixer({slot:inputFxSlot,backend:'native:eq',parameters:{[name]:Number(control.value)}},false,'fx');
         }));
+        // INPUT_FX_SLOT_UI_END
         monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});
         async function setParameter(id, value) {
             const timing=['syncBpm','syncMode','syncBars','syncNum','syncDen','countInVisual','countInAudio','autoPlayAfterRecord'].includes(id);
@@ -1221,14 +1242,11 @@
                     if(document.activeElement!==inputTrim){inputTrim.value=strip.trim;inputTrimValue.textContent=Number(strip.trim).toFixed(2);}
                     if(document.activeElement!==inputFader){inputFader.value=strip.fader;inputFaderValue.textContent=Number(strip.fader).toFixed(2);}
                     if(document.activeElement!==inputPan){inputPan.value=strip.pan;inputPanValue.textContent=Number(strip.pan).toFixed(1);}
-                    const inputEq=strip.fxSlots?.find(effect=>effect.slot===0&&effect.backend==='native:eq');
-                    inputEqEnabled.checked=!!inputEq?.enabled;inputEqEnabled.disabled=!active;
-                    const defaults={lcFreq:20,p1Freq:1000,p1Gain:0,hcFreq:20000};
-                    Object.entries(inputEqControls).forEach(([name,control])=>{
-                        if(document.activeElement!==control)control.value=inputEq?.parameters?.[name]??defaults[name];
-                        control.disabled=!active;
-                        inputEqOutputs[name].textContent=Number(control.value).toFixed(name==='p1Gain'?1:0);
-                    });
+                    if(document.activeElement!==inputFxSlotSelect)inputFxSlotSelect.value=String(inputFxSlot);
+                    inputFxSlotSelect.disabled=!active;
+                    showInputEqSlot(strip,inputFxSlot,true);
+                    inputEqEnabled.disabled=!active;
+                    Object.values(inputEqControls).forEach(control=>{control.disabled=!active;});
                     inputMute.setAttribute('aria-pressed',String(!!strip.mute));
                     inputMute.style.background=strip.mute?'#f00':'#222';inputMute.style.color=strip.mute?'#000':'#fff';
                     inputSolo.setAttribute('aria-pressed',String(!!strip.solo));
