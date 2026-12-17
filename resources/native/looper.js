@@ -994,7 +994,7 @@
         inputMute.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({mute:!strip.mute});});
         inputSolo.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({solo:!strip.solo});});
         // INPUT_FX_SLOT_UI_BEGIN
-        let inputFxSlot=0;
+        let inputFxSlot=0,inputFxSlotEpoch=0,inputDrivePresetSerial=0,inputDrivePresetRejected=null,inputDrivePresetGeneration=null;
         const inputEqDefaults={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
         const inputCompressorDefaults={threshold:-16,ratio:4,knee:10,attack:.01,release:.15,gain:2,mix:1};
         const inputDelayDefaults={time:.375,repetitions:4,damp:3000,mix:.4,panSpeed:0,panDepth:.8,sync:0};
@@ -1035,7 +1035,12 @@
         function showInputDriveSlot(strip,slot,preserveFocus){
             const inputDrive=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:drive');
             inputDriveEnabled.checked=!!inputDrive?.enabled;
-            if(!preserveFocus||document.activeElement!==inputDrivePreset)
+            const generationChanged=inputDrivePresetGeneration!==snapshot?.generation;
+            inputDrivePresetGeneration=snapshot?.generation;
+            const followNative=inputDrivePresetRejected?.slot===slot
+                &&inputDrivePresetRejected.epoch===inputFxSlotEpoch
+                &&inputDrivePresetRejected.generation===snapshot?.generation;
+            if(!preserveFocus||document.activeElement!==inputDrivePreset||followNative||generationChanged)
                 inputDrivePreset.value=inputDrive?.preset??'';
             Object.entries(inputDriveControls).forEach(([name,control])=>{
                 if(!preserveFocus||document.activeElement!==control)control.value=inputDrive?.parameters?.[name]??inputDriveDefaults[name];
@@ -1055,6 +1060,7 @@
         inputFxSlotSelect.addEventListener('change',()=>{
             const value=Number(inputFxSlotSelect.value);
             if(!Number.isInteger(value)||value<0||value>=4){inputFxSlotSelect.value=String(inputFxSlot);return;}
+            ++inputFxSlotEpoch;inputDrivePresetRejected=null;
             inputFxSlot=value;
             const strip=snapshot?.mixer?.inputs?.[0];
             if(strip){showInputEqSlot(strip,inputFxSlot,false);showInputCompressorSlot(strip,inputFxSlot,false);showInputDelaySlot(strip,inputFxSlot,false);showInputDriveSlot(strip,inputFxSlot,false);showInputReverbSlot(strip,inputFxSlot,false);}
@@ -1105,11 +1111,22 @@
             sendMixer({slot:inputFxSlot,backend:'native:delay',parameters:{sync:inputDelaySync.checked?1:0}},false,'fx');
         });
         inputDriveEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:drive',enabled:inputDriveEnabled.checked},false,'fx');});
-        inputDrivePreset.addEventListener('change',()=>{
+        inputDrivePreset.addEventListener('change',async()=>{
+            const serial=++inputDrivePresetSerial;
+            inputDrivePresetRejected=null;
             if(!inputDrivePreset.value)return;
+            const slot=inputFxSlot,epoch=inputFxSlotEpoch,generation=snapshot?.generation;
+            const preset=inputDrivePreset.value;
             inputFxPresetSelection='';
             showInputFxPresetSelection();
-            sendMixer({slot:inputFxSlot,backend:'native:drive',preset:inputDrivePreset.value},false,'fx');
+            const reply=await sendMixer({slot,backend:'native:drive',preset},false,'fx');
+            if(!reply?.ok&&serial===inputDrivePresetSerial&&epoch===inputFxSlotEpoch
+                &&slot===inputFxSlot&&generation===snapshot?.generation){
+                // A failed edit no longer owns the focused selector. Restore
+                // native state now and keep following polls until the next edit.
+                inputDrivePresetRejected={slot,epoch,generation};
+                showInputDriveSlot(snapshot?.mixer?.inputs?.[0],slot,true);
+            }
         });
         Object.entries(inputDriveControls).forEach(([name,control])=>control.addEventListener('input',()=>{
             inputFxPresetSelection='';

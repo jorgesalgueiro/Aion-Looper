@@ -1084,6 +1084,26 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     },'Drive preset tape-saturate applies frozen native values with focus');
     await evaluate(`window.driveFxRequests.calls.length===1||(()=>{throw Error('expected one Drive preset request, got '+window.driveFxRequests.calls.length)})()`);
     assert.deepEqual(await evaluate(`window.driveFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:0,generation:beforePreset.snap.generation,backend:'native:drive',preset:'tape-saturate'},'Drive preset sends exact generation-bound request');
+    // A native rejection must release the focused optimistic selection, so
+    // choosing the same preset again really retries rather than staying stuck.
+    const beforeRejectedDrivePreset=await driveSnap();
+    await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.inputDriveRejectFixture={count:0,restore(){b.emitEvent=original;delete window.inputDriveRejectFixture;}};b.emitEvent=function(name,message){const request=message?.params?.[0];if(name==='__juce__invoke'&&request?.operation==='mixer'&&request.action==='fx'&&request.backend==='native:drive'&&request.preset==='tube-warmth'&&window.inputDriveRejectFixture.count++===0)message={...message,params:[{...request,preset:'missing-drive-preset'}]};return original.call(this,name,message);};})()`);
+    try{
+     await evaluate(`(()=>{const p=document.getElementById('native-input-drive-preset');p.focus();p.value='tube-warmth';p.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+     await driveWaitUi((dom,native)=>dom.slot==='0'&&dom.presetFocused&&dom.preset==='tape-saturate'
+       &&JSON.stringify(native.slots)===JSON.stringify(beforeRejectedDrivePreset.slots),'rejected input Drive preset restores native choice while focused');
+     assert.equal(await evaluate(`window.inputDriveRejectFixture.count`),1,'one actual rejected Drive preset invocation');
+    }finally{
+     await evaluate(`window.inputDriveRejectFixture?.restore()`);
+    }
+    await evaluate(`(()=>{const p=document.getElementById('native-input-drive-preset');p.value='tube-warmth';p.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await driveWaitUi((dom,native)=>dom.slot==='0'&&dom.presetFocused&&dom.preset==='tube-warmth'
+      &&native.slots.some(fx=>fx.slot===0&&fx.backend==='native:drive'&&fx.preset==='tube-warmth'),
+      'retrying the same rejected Drive preset applies natively');
+    await evaluate(`(()=>{const p=document.getElementById('native-input-drive-preset');p.value='tape-saturate';p.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await driveWaitUi((dom,native)=>dom.slot==='0'&&dom.presetFocused&&dom.preset==='tape-saturate'
+      &&JSON.stringify(native.slots)===JSON.stringify(beforeRejectedDrivePreset.slots),'Drive preset retry fixture restores prior chain');
+    console.log('PASS: actual WebView2 rejected input Drive preset restores focused native choice and same-choice retry applies');
     const beforeAmount=await driveSnap();
     await evaluate(`(()=>{window.driveFxRequests.calls.length=0;const c=document.getElementById('native-input-drive-amount');c.focus();c.value='72';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     const amountEdited=await driveWaitUi((dom,native)=>{

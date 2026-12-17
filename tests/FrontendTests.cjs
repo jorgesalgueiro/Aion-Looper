@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const root=path.resolve(__dirname,'..');
 require('./TapTempoControllerTests.cjs');
+require('./InputDrivePresetRejection.cjs');
 // Retain the failing real-WebView2 delayed-preset case at the ownership layer
 // too: old completions, cancelled queues and clear epochs cannot revive choices.
 {const scope={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),scope);
@@ -1898,7 +1899,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   const updateContext={document:{activeElement:null},snapshot:{},active:true,inputFxSlot:0,inputFxSlotSelect,inputEqEnabled,inputEqReset,inputEqClear,inputEqControls,inputEqOutputs,
    inputCompressorEnabled,inputCompressorPreset,inputCompressorControls,inputCompressorOutputs,
    inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDelayControls,inputDelayOutputs,
-   inputDriveEnabled,inputDrivePreset,inputDriveControls,inputDriveOutputs,
+   inputDriveEnabled,inputDrivePreset,inputDriveControls,inputDriveOutputs,inputDrivePresetRejected:null,inputDrivePresetGeneration:null,inputFxSlotEpoch:0,
    inputReverbEnabled,inputReverbPreset,inputReverbControls,inputReverbOutputs,
    inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
    inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
