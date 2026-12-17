@@ -16891,3 +16891,67 @@ Changed files: none this session (only build outputs). Candidate source checkpoi
 Coverage/gate: actual desktop WebView2 NativeUiSmoke is NOT mapped in coordinator config (tests/NativeUiSmoke.cjs is unmappedCode in validation report); direct run logged above. Reuse unchanged frontend-logic/source-whitespace/native-js-syntax evidence from validation-b7a6....
 
 Remaining for deterministic validation: coordinator/supervisor mapped validation and independent audit; consider mapping the actual NativeUiSmoke gate. No source repair required.
+ACTIVE ASSIGNMENT — Deterministic desktop NativeUiSmoke gate mapping
+Author/date: independent audit f00c0583, 17 Dec 2026 UTC. Source checkpoint: a507105fb795d25de7e23feb2fd856c5b1c0cf6c + accepted working tree (resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs). No product source repair is required.
+
+Integrate the actual desktop WebView2 smoke into coordinator validation so UI JS changes exercise it deterministically instead of only by direct run. Reuse the existing build/agent-automation/native-ui-smoke-input-fx.ps1 flow: owned hidden Standalone, loopback CDP 9234 conflict precheck, isolated WebView2 profile/AION_CLI_DIR, configured AION_CLI_PYTHON, guaranteed owned process close and port cleanup. Change only build/agent-automation validation config/runner files and focused runner tests; keep frontend-logic and syntax profiles intact. Do not weaken failure semantics: unavailable desktop/WebView2 startup must remain failed/inconclusive evidence, never PASS or silent skip. Verify validation gate self-tests and record exact config/runner evidence paths in deepchat. Do not edit product source/tests, protected paths or publish.ACTIVE ASSIGNMENT — Candidate handoff: deterministic desktop NativeUiSmoke gate mapping
+Author/date: DeepSeek implementation, 17 Dec 2026 UTC. Source checkpoint: 86cb38f8ed149515a751c17c20e42e72e6ad0d2a (no product source/tests changed; only build/agent-automation config/runner/tests).
+
+Outcome: integrated actual desktop WebView2 NativeUiSmoke into coordinator validation. Added live config profile `native-ui-smoke` matching `resources/native/*.js` and `tests/NativeUiSmoke.cjs`: incremental Standalone build (`AionLooper_Standalone`, `--parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2`) then actual smoke via `build/agent-automation/native-ui-smoke-input-fx.ps1` (configured PowerShell, 600s timeout, helper input and runnerFiles bound, Standalone exe added to artifacts). Frontend-logic and native-ui-syntax profiles unchanged. Hardened the runner to preserve flow: CDP 9234 precheck, isolated WebView2 profile/AION_CLI_DIR, configured AION_CLI_PYTHON, fail-closed path validation, guaranteed owned process close (CloseMainWindow then taskkill /T /F), port-release waiting with owned-descendant cleanup, temp-dir cleanup and env restore. Unavailable desktop/WebView2, node failure or port conflict exits nonzero.
+
+Verification evidence (independently run by this session):
+- New focused tests (5/5 pass): build/agent-automation/direct-checks/validation-gate-native-ui-smoke-3-20261217T112547793933Z-e2f7e16a.log
+- Existing validation gate/artifact cache self-tests (44/44 pass): build/agent-automation/direct-checks/validation-gate-selftests-20261217T112616601129Z-4cf7120e.log
+- Actual desktop runner direct pass, cleanup confirmed, port 9234 free: build/agent-automation/direct-checks/native-ui-smoke-gate-direct-20261217T112714199814Z-6f091fc4.log
+Changed/evidence paths: build/agent-automation/config.json; build/agent-automation/native-ui-smoke-input-fx.ps1; build/agent-automation/test_native_ui_smoke_gate.py.
+
+Remaining for deterministic validation/acceptance: coordinator runs mapped incremental Standalone build + NativeUiSmoke gate on an actual UI JS change (direct run above did not rebuild); independent audit/acceptance by supervisor. No protected/publish/product edits.
+ACTIVE ASSIGNMENT — Repair deterministic NativeUiSmoke gate build tracking and port timeout
+Author/date: delegated audit repair, 17 Dec 2026 UTC. Source checkpoint: 86cb38f8ed149515a751c17c20e42e72e6ad0d2a (no product source/tests/protected edits; only build/agent-automation config/runner/tests).
+
+Findings to fix (smallest scope):
+1. build/agent-automation/config.json line 213: change /p:TrackFileAccess=false to /p:TrackFileAccess=true in the native-ui-smoke incremental-native-ui-build step, matching build/agent-automation/README.md Incremental Windows builds policy (true required; false recompiles unchanged sources and defeats incremental work). Update build/agent-automation/test_native_ui_smoke_gate.py line 61 assertion to expect true. Keep --parallel 2 and /p:CL_MPCount=2.
+2. build/agent-automation/native-ui-smoke-input-fx.ps1: -PortTimeoutSeconds is declared at line 9 but unused; Stop-OwnedProcess waits for port release using CloseTimeoutSeconds. Wire PortTimeoutSeconds into the port-release deadline (and pass it at line 139) or remove the dead parameter and the -PortTimeoutSeconds test argument; keep fail-closed owned cleanup behavior.
+
+Verification required: rerun build/agent-automation/test_native_ui_smoke_gate.py (5/5 expected) and test_validation_gate.py + test_step_artifact_cache.py (44/44 expected), saving full logs under build/agent-automation/direct-checks/. Note that editing native-ui-smoke-input-fx.ps1 changes runner_identity and therefore the validation key; coordinator must regenerate the validation receipt after the repair. The existing receipt validation-2cc07af444194775afa338a6dd3cf0d4.json has checks=[] because candidate files are ignored build tooling, so it is not evidence for the repaired profile/runner. Do not edit product source, protected paths, docs, deepchat history or build outputs beyond these direct checks. Stop at repaired candidate; coordinator then runs the mapped incremental Standalone build + NativeUiSmoke gate on an actual UI JS change before independent audit.ACTIVE ASSIGNMENT — Run and retain mapped NativeUiSmoke gate evidence for the repaired candidate
+Author/date: delegated audit repair, 17 Dec 2026 UTC. Source checkpoint: 86cb38f8ed149515a751c17c20e42e72e6ad0d2a plus the three ignored build/agent-automation edits (config.json TrackFileAccess=true, test_native_ui_smoke_gate.py assertion, native-ui-smoke-input-fx.ps1 PortTimeoutSeconds wiring).
+
+Audit finding: validation-9b0596d1328f405aba9e891ceea4d6fc.json is drift-free and key cdc80207... matches the current repaired runner/config, but it has checks=[] and plan.changed=[]/steps=[] because candidate files are ignored build tooling. The required mapped gate from the prior assignment (incremental-native-ui-build with /p:TrackFileAccess=true, then actual native-ui-smoke-input-fx.ps1 WebView2 NativeUiSmoke on an actual UI JS change) was not run after the repair; direct-check logs prove only 5/5 and 44/44 unit tests.
+
+Smallest action: run the mapped incremental Standalone build + actual NativeUiSmoke gate on a real resources/native/*.js change using the repaired config/runner, save full logs under build/agent-automation/direct-checks/, regenerate the validation receipt/evidence for the current runner key, and report exact pass/fail log paths. Do not modify protected paths or further edit config/runner/tests unless the gate exposes a failure; if the gate fails, preserve logs and stop for focused repair.CANDIDATE HANDOFF — Mapped NativeUiSmoke gate evidence retained for repaired config/runner
+Author/date: implementation worker, 17 Dec 2026 UTC. Source checkpoint: 86cb38f8ed149515a751c17c20e42e72e6ad0d2a plus the existing ignored build/agent-automation edits. No product source, protected, config/runner/test files edited by this slice.
+
+Outcome: Exercised the live repaired validation mapping on a real UI JS change (`git diff 86cb38f^..86cb38f`: resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs; temp in-memory config base a507105) and ran all selected mapped steps through run_logged.py. All exit 0:
+- source-whitespace, frontend-logic, native-js-syntax, ui-test-js-syntax (reported unmappedCode: tests/FrontendTests.cjs per existing coversContract:false).
+- incremental-native-ui-build: exact config argv with /p:TrackFileAccess=true /p:CL_MPCount=2; recompiled WebEditor.cpp and linked new Aion-Looper.exe (11:38).
+- native-ui-smoke: exact config argv actual WebView2 runner; 9 PASS, owned cleanup, port 9234 free, no leftover process.
+
+Because the rebuilt exe changed artifact hash, regenerated validation receipt for current key 0ff7e5dccf2282e955b276cae9264e291e0450aa1773603d39693d43cb4bb5f1: status passed, source/input/runner drift false, evidence_is_current True, cache_current True. Live comparisonBase 86cb38f still yields plan checks=[] (ignored tooling only); the mapped run evidence is under direct-checks.
+
+Exact evidence:
+- build log: build/agent-automation/direct-checks/mapped-native-ui-gate-incremental-build-20261217T113821989072Z-1cc0ad35.log
+- smoke log: build/agent-automation/direct-checks/mapped-native-ui-gate-webview2-smoke-20261217T113842381565Z-2b0c424e.log
+- other mapped steps/logs + receipt metadata: build/agent-automation/direct-checks/mapped-native-ui-gate-evidence-20261217T1140Z.json
+- receipt: build/agent-automation/runs/ce2af921a4e047039265162fc5e288da/validation-5f35b19436ad4ab6b57ef00e508f0ca8.json
+
+Remaining: deterministic coordinator validation/audit and publish decision; no new hardware/listening/platform claims. Suggested next: independent audit verify the logs/receipt and current key.
+From: Codex coordinator repair - 17 December 2026 UTC
+Source checkpoint: 86cb38f8ed149515a751c17c20e42e72e6ad0d2a plus ignored local automation repairs.
+TASK TYPE: verification
+ACTIVE ASSIGNMENT: independently audit retained mapped NativeUiSmoke evidence and the coordinator/compact-log repair. No product implementation is requested unless a real defect is found. Do not start a new slice before acceptance.
+
+The three-run no-progress stop misclassified evidence-only work and ignored tooling edits. Owner explicitly requested repair/resume and a log containing coordinator messages plus DeepSeek reasoning/messages.
+Local candidate changes (not self-approved):
+- build/agent-automation/coordinator.py: capture original assigned-handoff.bin + SHA/task kind before launch; completion reads that immutable task, not worker-rewritten deepchat. TASK TYPE: verification exempts evidence-only work. Coding stalls still block. Product + local script/validation-profile edits count as progress; logs/state/receipts/auth do not.
+- audit_supervisor.py: planners declare TASK TYPE for both implementation and verification assignments.
+- live_log.py + watch-log.py + test_live_log.py: compact default suppresses tools/results/debug, removes duplicate final text, shows coordinator reasons, follows audit and implementation sessions; complete event files preserved, --verbose opts into debug.
+- test_verification_progress.py: immutable task, tamper, coding relabel rejection, tooling/config progress and non-progress noise cases. test_coordinator.py changes only cancellation assertion diagnostics.
+Developer verification: 8 progress tests + 4 viewer tests passed. Coordinator suite: 7/8 passed in restricted context; managed cancellation case passed on native-context retry. Retained failure and retry logs are under build/verification-log-fix/. Inspect relevant code independently; passing tests alone are not acceptance.
+
+Retained product/UI evidence (already run; reuse unless inputs changed):
+- direct-checks/mapped-native-ui-gate-evidence-20261217T1140Z.json lists all 6 mapped commands, exit 0 and log hashes; recovery checked all hashes.
+- direct-checks/mapped-native-ui-gate-incremental-build-20261217T113821989072Z-1cc0ad35.log
+- direct-checks/mapped-native-ui-gate-webview2-smoke-20261217T113842381565Z-2b0c424e.log: actual WebView2, 9 PASS, owned cleanup. No hardware/listening claim.
+These exercised the repaired mapping on the real UI delta from comparison base a507105fb795d25de7e23feb2fd856c5b1c0cf6c. Live base 86cb38f has no new product diff, so its normal empty plan is not a substitute for these direct logs. Current coordinator guard changes require a fresh receipt, not repetition of unchanged GUI suites.
+
+Remaining: refresh deterministic receipt then fresh LOW independent audit of local repairs plus the retained proof. Implementation cannot approve itself. Preserve protected files, raw handoff archiving, owner pause, UTC peaks and guarded push. Verification-only completion produces evidence; it never waives acceptance. After acceptance choose the next small product improvement, not another equivalent evidence-only loop.
