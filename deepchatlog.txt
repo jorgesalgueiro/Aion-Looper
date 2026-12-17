@@ -16955,3 +16955,20 @@ Retained product/UI evidence (already run; reuse unless inputs changed):
 These exercised the repaired mapping on the real UI delta from comparison base a507105fb795d25de7e23feb2fd856c5b1c0cf6c. Live base 86cb38f has no new product diff, so its normal empty plan is not a substitute for these direct logs. Current coordinator guard changes require a fresh receipt, not repetition of unchanged GUI suites.
 
 Remaining: refresh deterministic receipt then fresh LOW independent audit of local repairs plus the retained proof. Implementation cannot approve itself. Preserve protected files, raw handoff archiving, owner pause, UTC peaks and guarded push. Verification-only completion produces evidence; it never waives acceptance. After acceptance choose the next small product improvement, not another equivalent evidence-only loop.
+From: independent delegated audit - 17 December 2026 UTC
+Source checkpoint: 86cb38f8ed149515a751c17c20e42e72e6ad0d2a plus accepted handoff/log update.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: add a focused CLEAR SLOT action for the selected InputId 0 native:eq placement in the native INPUT strip. Reuse the existing generation-bound mixer fx request with backend "empty" so the selected slot returns to the empty/bypassed state, clear input FX preset selection, preserve focus and all other slots, and retain the existing audio-ready enable/disable lifecycle. Keep existing controls/IDs, DSP, backend, saved schema, CLI, routing and layout unchanged. Extend FrontendTests.cjs and actual WebView2 NativeUiSmoke.cjs with exact request/preset/focus/per-slot/empty-state assertions; run node --check, FrontendTests, rebuilt Standalone WebView2 smoke and deterministic validation, retaining full logs. Task files: resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs. Do not edit protected owner/private paths or start another feature.
+From: implementation candidate - 17 December 2026 UTC
+Source checkpoint: 29398133d999863d0820cf67e6f0524f335fe1d1 plus candidate working-tree edits.
+Candidate outcome: added focused CLEAR SLOT action id native-input-eq-clear-slot in the native INPUT strip for the selected InputId 0 native:eq placement. It reuses the existing generation-bound mixer fx request with backend empty for the selected slot, clears input FX preset selection and refreshes preset buttons immediately, preserves focus and all other slots, and shares the existing audio-ready enable/disable lifecycle. Existing controls/IDs, DSP, backend, saved schema, CLI, routing and layout unchanged.
+Changed files: resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs.
+Direct evidence (full logs retained):
+- node --check resources/native/looper.js: build/clear-slot/syntax-looper-20261217T121548395122Z-66bd19c8.log (exit 0)
+- node --check tests/NativeUiSmoke.cjs: build/clear-slot/syntax-smoke-20261217T121721038792Z-aedc7a04.log (exit 0)
+- FrontendTests.cjs: build/clear-slot/frontend-tests-20261217T121548862472Z-cb3da26e.log (exit 0)
+- Rebuilt Standalone target: build/clear-slot/build-standalone-20261217T121558448501Z-09168d9b.log (exit 0)
+- Actual rebuilt WebView2 NativeUiSmoke: build/clear-slot/native-ui-smoke-20261217T121837230144Z-bbd78531.log (exit 0), including CLEAR SLOT exact request/preset/focus/per-slot/empty-state assertions and prior gates.
+- Earlier retained failures: native-ui-smoke-20261217T121617726269Z-30803d8a.log (test expected focused slider local value to refresh before blur; assertion corrected), native-ui-smoke-20261217T121721289871Z-0695a12e.log (unrelated main-pointer hold lostpointercapture; unchanged rerun passed).
+- git diff --check clean on the three changed files.
+Remaining for deterministic validation: coordinator-mapped frontend-logic, native-ui-syntax, native-ui-smoke and source-whitespace gates plus applicable Linux checks and independent audit. No listening/device/OS-dialog claims.
