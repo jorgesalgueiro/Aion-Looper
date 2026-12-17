@@ -17116,3 +17116,70 @@ Required: configured mapped Standalone build + actual NativeUiSmoke, frontend/sy
 
 After acceptance, resume the previously queued product goal (context only):
 ACTIVE ASSIGNMENT: Add the next InputId 0 input FX backend, `native:dusk`, reusing the existing native Dusk DSP for its fixed owner-approved seed/storage contract (existing Dusk 8 controls/ranges, frozen 8 preset names/values, existing control/preset transition behavior; no new DSP, presets or engine/kind UI). Follow the implemented input FX chain pattern: four stable slots; generation-bound `mixer` `fx` validation (finite bounds, preset/parameter exclusivity, unknown rejection, atomic failure); snapshot `mixer.inputs[0].fxSlots`; strict MixerState v3 FxSlot XML with exact double state/preset index and v1/v2/v3 compatibility; FX-only preset library capture/apply. Dusk storage must stay fixed-size/off-callback with any shape-changing live replacement prepared off the audio callback into a bounded pool and handed off/retired lock-free, so live enable/bypass/parameter/preset changes allocate/free/lock nothing on the audio callback; add a focused saturation/recovery test for that bounded pool. Preserve DRY, WET after trim before fader/pan/mute, Loop track Dusk isolation, and Effects Controls INPUT 0 tab controls only. Add focused core/processor 64/128 tests, FrontendTests, project save/open and NativeUiSmoke coverage; update docs. Do not touch protected owner/private paths or unrelated build/output files. Report retained deterministic evidence honestly.
+TASK TYPE: implementation
+
+ADDENDUM (Drive verification accepted): The Drive preset rejection fix is accepted on candidate base a717e00ca744811be3d3b1ac0b16d4ccf9b820e2 with focused frontend/syntax, mapped Standalone build and actual WebView2 NativeUiSmoke evidence. Preserve the accepted Reverb and Drive behavior.
+
+ACTIVE ASSIGNMENT: Add the next InputId 0 input FX backend, native:dusk, reusing the existing native Dusk DSP for its fixed owner-approved seed/storage contract (existing Dusk 8 controls/ranges, frozen 8 preset names/values, existing control/preset transition behavior; no new DSP, presets or engine/kind UI). Follow the implemented input FX chain pattern: four stable slots; generation-bound mixer fx validation (finite bounds, preset/parameter exclusivity, unknown rejection, atomic failure); snapshot mixer.inputs[0].fxSlots; strict MixerState v3 FxSlot XML with exact double state/preset index and v1/v2/v3 compatibility; FX-only preset library capture/apply. Dusk storage must stay fixed-size/off-callback with any shape-changing live replacement prepared off the audio callback into a bounded pool and handed off/retired lock-free, so live enable/bypass/parameter/preset changes allocate/free/lock nothing on the audio callback; add a focused saturation/recovery test for that bounded pool. Preserve DRY, WET after trim before fader/pan/mute, Loop track Dusk isolation, and Effects Controls INPUT 0 tab controls only. Add focused core/processor 64/128 tests, FrontendTests, project save/open and NativeUiSmoke coverage; update docs. Do not touch protected owner/private paths or unrelated build/output files. Report retained deterministic evidence honestly.AUTHOR: DeepSeek implementation session, 17 December 2026 UTC.
+CANDIDATE HANDOFF — native:dusk InputId 0 input FX backend.
+Source checkpoint: working tree on base 44c5600f76996e41fb62c7777d8438479efd5767 (uncommitted candidate).
+
+OUTCOME
+- Added INPUT FX backend native:dusk reusing existing native Dusk DSP: existing 8 controls/ranges, frozen 8 preset names/values, existing enable/bypass/parameter/preset transitions and no new DSP/presets/engine UI. Fixed seed contract: 0x2001u + slot.
+- Four stable slots; generation-bound mixer fx validation (finite bounds, exclusive preset/parameters, unknown/stale/nonfinite atomic rejection); snapshot mixer.inputs[0].fxSlots; strict MixerState v3 FxSlot XML with exact double parameters + preset index and v1/v2/v3 compatibility; FX-only preset library capture/apply.
+- Dusk storage is fixed-size/off-callback: bounded 3-per-slot prepared pool (saturation refusal + recovery after audio retirement), lock-free handoff/return, project-open prepareAdopt/adopt staging, live edits reuse prepared Dusk with zero audio callback allocation/free. Loops Dusk/other slots/router preserved; DRY pre-trim/FX, WET after trim/FX before fader/pan/mute.
+- Effects Controls INPUT 0 tab only adds native-input-dusk-* controls/preset/readouts with focus ownership and fenced rejected-preset restore. Docs updated.
+
+CHANGED FILES
+resources/native/looper.js; source/core/InputMixer.h; source/plugin/Processor.cpp; tests/MasterRecordTests.cpp; tests/FrontendTests.cjs; tests/ProjectSaveTests.cpp; tests/NativeUiSmoke.cjs; docs/CLI.md; docs/PERFORMANCE_RECORDING_EXPORT.md; docs/DUSK.md.
+
+LOCAL EVIDENCE (reported, not independent audit)
+- node --check resources/native/looper.js tests/FrontendTests.cjs tests/NativeUiSmoke.cjs: exit 0 (direct).
+- FrontendTests logged PASS: build/agent-automation/worker-dev/input-dusk-frontend2-20261217T213507930587Z-cbe017da.log.
+- Processor test build exit 0: build/agent-automation/worker-dev/input-dusk-build3-20261217T212229233004Z-a5ea5f32.log.
+- Standalone incremental build exit 0: build/agent-automation/worker-dev/input-dusk-standalone-build-20261217T213013634602Z-8035e6e8.log.
+- master-record 64/128 exit 0 (Dusk core + processor PASS incl. pool saturation/recovery, adopt zero callback alloc/free, XML/presets/isolation): build/agent-automation/worker-dev/input-dusk-master64c-20261217T212839311140Z-54766df5.log and input-dusk-master128c-20261217T212839311331Z-cc64768d.log.
+- project-save 64/128 exit 0 (includes Dusk slot save/open assertions): build/agent-automation/worker-dev/input-dusk-projectsave64-20261217T212851925755Z-6f96bce0.log and input-dusk-projectsave128-20261217T213342657210Z-6ffafbbd.log.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+Coordinator mapped Windows/Linux 64/128 builds/tests and actual WebView2 NativeUiSmoke (Dusk block authored; not run locally), plus independent code audit. No listening/device/OS-dialog/DAW/native-CLI claim. Pre-existing dirty/untracked files and protected owner/private paths untouched. Supervisor owns audit, acceptance and next dispatch.TASK TYPE: implementation
+AUTHOR: independent audit d06370479ac045abb780a963850f0b74, 17 December 2026 UTC.
+CANDIDATE REPAIR — native:dusk re-prepare lifecycle.
+ACTIVE ASSIGNMENT
+Source checkpoint: candidate working tree on base 44c5600f76996e41fb62c7777d8438479efd5767 (uncommitted). Repairs only this defect; do not expand scope or touch protected owner/private paths.
+
+DEFECT (audit blocker)
+- source/core/InputMixer.h: fxPrepared is only set true at line 261 (default false at line 971) and never reset before prepareFx(). prepare() calls resetDuskRuntime(true) (clears runtime.duskActive/duskHandle and resets Dusk pools) and then prepareFx(); the Dusk branch (lines ~792-813) only activates Dusk from a staged adopt handle or `else if(!fxPrepared)`. After a first prepare has set fxPrepared=true, a second prepare() (same or changed sample rate) leaves any active native:dusk slot with duskActive==nullptr, so wet==dry until a later configure() succeeds. Processor::prepareToPlay currently hides this by calling engine.configureMixer(mixerSettings) immediately after engine.prepare, but the InputMixer/Engine prepare contract is broken (all other backends rebuild) and recovery depends on that post-prepare configure.
+Smallest reproducer (deterministic, no hardware): create InputMixer, configure MixerSettings with slot 0 backend=native:dusk enabled=true (e.g. ghost-choir), prepare(48000), begin/process (wet differs from dry per Dusk), then call prepare(48000) again (or prepare(96000)), begin/process with no new configure -> wet equals dry although settings still report Dusk enabled. Corresponding Engine/Processor path: configure an enabled input Dusk slot, run prepareToPlay(rate), then a second prepareToPlay(same or changed rate).
+
+REQUIRED REPAIR
+- Repair InputMixer prepare lifecycle so an already-active native:dusk slot is rebuilt/prepared off the audio callback during prepare() from current valid settings (for example reset fxPrepared=false at the start of prepare()/before prepareFx, or explicitly acquire+prepare Dusk during prepare) while preserving: off-callback preparation, fixed per-slot seed 0x2001+slot, bounded pool/free-bit accounting, zero audio-callback allocation/free/lock, project-open prepareAdopt/adopt staging, live edit reuse, and existing saturation/refusal semantics. Keep the smallest change in source/core/InputMixer.h; no DSP/preset/UI/schema changes.
+- Add focused regression coverage in tests/MasterRecordTests.cpp (input Dusk core) asserting that after a second prepare() at the same rate and at a changed rate an active Dusk slot still matches the native Dusk oracle (fixed seed) and that DRY/other slots are unaffected; retain zero-callback allocation/free watch where applicable. Add a Processor-level prepareToPlay rate-change check with an enabled input Dusk slot if it fits the focused suite without broad scope.
+
+VALIDATION TO RUN AFTER EDIT (development reproducer; coordinator owns full acceptance)
+- Build aion_core_tests and aion_dusk_processor_tests incrementally; run aion_dusk_processor_tests --project-save/--master-record 64 and 128 focused on input Dusk core/processor tests. Run node --check for resources/native/looper.js and affected JS tests only if touched (they should not be). Preserve full logs; report exact commands/exit codes in deepchat.txt.
+- Docs need only a concise note if behavior wording changes. Do not alter validation/status artifacts. Return a candidate handoff with exact diff and retained evidence; supervisor owns re-audit/acceptance.TASK TYPE: implementation
+AUTHOR: implementation worker, 17 December 2026 UTC.
+CANDIDATE HANDOFF — native:dusk re-prepare lifecycle.
+
+OUTCOME
+- Repaired source/core/InputMixer.h: prepare() resets fxPrepared=false before prepareFx() and restores true after, so a second/changed-rate prepare rebuilds active native:dusk slots off the audio callback from current valid settings with fixed per-slot seed and bounded pool accounting; adopt/prepareAdopt, live edit reuse and saturation/refusal semantics preserved.
+- Added focused coverage in tests/MasterRecordTests.cpp: core re-prepare same-rate twice and changed rate 48000->96000 with enabled Dusk slot0 (ghost-choir seed 0) plus enabled EQ slot1, exact DRY/oracle parity and zero callback allocation/free watch; processor prepareToPlay 48000->96000 with enabled input Dusk slot comparing master DRY/WET stems at 96000 to a fresh Dusk oracle. Helper runProcessorMaster gained optional sampleRate (default 48000).
+- No JS/docs/schema/DSP edits. No request/UI changes.
+
+CHANGED FILES
+- source/core/InputMixer.h (lines ~260-265)
+- tests/MasterRecordTests.cpp (lines 199/241 helper; 875-923 core; 2198-2245 processor)
+Source checkpoint: working tree on base 44c5600f76996e41fb62c7777d8438479efd5767 (uncommitted, includes prior candidate changes).
+
+LOCAL EVIDENCE (all exit 0; logs under build/agent-automation/worker-dev/)
+- input-dusk-reprepare-build3-20261217T222701631932Z-279507fc.log (aion_dusk_processor_tests build)
+- input-dusk-reprepare-core-build-20261217T223326429290Z-913092e6.log (aion_core_tests build)
+- input-dusk-repreparemaster-record3-64-20261217T223311268114Z-30080a18.log (exit 0)
+- input-dusk-repreparemaster-record3-128-20261217T223316658316Z-490ee6ba.log (exit 0)
+- input-dusk-reprepareproject-save3-64-20261217T223928314695Z-bde3b18e.log (exit 0)
+- input-dusk-reprepareproject-save3-128-20261217T224046376807Z-d87ec13e.log (exit 0)
+Earlier failed attempts retained in the same directory (test-harness stale generation fixed with zero-frame flush; pump zeros shifted Dusk grain phase before take).
+
+REMAINING DETERMINISTIC VALIDATION
+Coordinator incremental Standalone/processor builds, core-project-open, Linux isolated gate, unaffected JS/frontend checks, and independent audit.

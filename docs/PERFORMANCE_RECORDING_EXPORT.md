@@ -546,3 +546,44 @@ and physical-device checks are not established by software regressions.
   coverage. This candidate awaits deterministic Windows/Linux validation and
   independent audit; no hosting, listening/device, DAW or native executable CLI
   claim is made here.
+
+## Input FX Dusk backend — candidate 17 December 2026
+
+- Extended the InputId 0 input FX slice with the next backend, `native:dusk`,
+  reusing the existing native Dusk DSP without new DSP, presets or engine/kind
+  UI. The backend keeps the existing eight Dusk controls `time`/`grainMix`/
+  `grainSize`/`haunt`/`shimmer`/`verbMix`/`panSpeed`/`panDepth` and ranges, the
+  frozen eight preset names/values, and existing control/preset transition
+  behavior. The fixed per-slot seed contract is `0x2001 + slot`.
+- Four independent stable placement slots are preserved. Generation-bound
+  `mixer` `fx` requests accept `backend: "native:dusk"` with `enabled`,
+  exclusive `preset` or `parameters` (finite numeric bounds before exact double
+  storage) and reject unknown slots/backends/presets/parameters atomically.
+  Snapshots expose `mixer.inputs[0].fxSlots` with `backend`, `enabled`, frozen
+  preset name or empty, and exact double `parameters`. MixerState remains v3
+  with strict `FxSlot` XML storing the Dusk preset index and exact double
+  parameters; v1/v2/v3 compatibility and malformed/future-state rejection are
+  retained. FX-only preset library capture/apply includes Dusk slots while
+  strip/routing/monitor fields remain excluded.
+- Dusk storage is fixed-size and off-callback: every Dusk object is prepared off
+  the audio callback into a bounded three-per-slot pool, replacements are handed
+  across lock-free, and retired objects are collected off audio. Live
+  enable/bypass, parameter and preset transitions reuse the prepared Dusk object
+  and its existing smoothing, so the audio callback allocates, frees and locks
+  nothing. Pool saturation rejects atomically and recovers after audio consumes
+  and retires queued handles; project-open adoption stages prepared Dusk objects
+  off audio before the lock-free install boundary.
+- Effects Controls INPUT 0 tab exposes stable `native-input-dusk-enabled`,
+  `native-input-dusk-preset`, and `native-input-dusk-time`/`-grainMix`/
+  `-grainSize`/`-haunt`/`-shimmer`/`-verbMix`/`-panSpeed`/`-panDepth` plus
+  `-value` controls only in the input FX panel, with per-slot state/focus/
+  disabled lifecycle, fenced preset-rejection restore, preset clearing and
+  preserved Loop track Dusk/other-slot state.
+- Added focused core/processor 64/128 tests (exact DRY, native Dusk kernel/live
+  control/preset transition/bypass parity, bounded pool saturation/recovery,
+  project-open lock-free adoption, zero callback allocation/free, generation/
+  validation, exact double v3 XML roundtrip/rejection, FX library capture/apply,
+  Loop track Dusk isolation), FrontendTests, project save/open assertions and
+  actual WebView2 NativeUiSmoke coverage. This candidate awaits deterministic
+  Windows/Linux validation and independent audit; no hosting, listening/device,
+  DAW or native executable CLI claim is made here.

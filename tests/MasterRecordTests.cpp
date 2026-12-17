@@ -196,7 +196,7 @@ struct MixerFixture {
 struct ProcessorMasterRun {
     std::vector<float> monitorLeft,monitorRight,takeLeft,takeRight;
 };
-ProcessorMasterRun runProcessorMaster(MixerFixture& f,int frames,float left,float right,const juce::File& path){
+ProcessorMasterRun runProcessorMaster(MixerFixture& f,int frames,float left,float right,const juce::File& path,double sampleRate=48000.0){
     auto stateOf=[&](const juce::var& value){return value.getProperty("masterRecordState",{}).toString();};
     auto waitState=[&](const char* wanted,const char* why){
         juce::var observed;
@@ -238,7 +238,7 @@ ProcessorMasterRun runProcessorMaster(MixerFixture& f,int frames,float left,floa
     const auto bytes=readMasterFile(path);
     aion::WavData decoded;
     masterCheck(aion::decodeWavProjectFloat32(std::span<const std::uint8_t>(bytes.data(),bytes.size()),
-        48000,static_cast<std::uint32_t>(frames),decoded)==aion::WavDecodeStatus::ok,"mixer take WAV decode");
+        sampleRate,static_cast<std::uint32_t>(frames),decoded)==aion::WavDecodeStatus::ok,"mixer take WAV decode");
     out.takeLeft=decoded.left;out.takeRight=decoded.right;
     return out;
 }
@@ -248,7 +248,8 @@ double mixerSnapshotNumber(const juce::var& value,const juce::String& name){
 }
 int inputFxCoreTests(int block){
     using namespace aion;
-    InputMixer mixer;MixerSettings settings{};
+    auto mixerStorage=std::make_unique<InputMixer>();
+    auto& mixer=*mixerStorage;MixerSettings settings{};
     auto& fx=settings.input.fx[0];fx.backend=InputFxBackend::equalizer;fx.enabled=true;
     fx.parameters[3]=1200;fx.parameters[4]=12;
     masterCheck(mixer.configure(settings),"input EQ configure");mixer.prepare(48000);
@@ -293,7 +294,8 @@ int inputFxCoreTests(int block){
     mixer.begin();for(int n=0;n<block;++n)(void)mixer.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==before,"input FX callback zero allocation/free");
 #endif
-    InputMixer compMixer;MixerSettings compSettings{};
+    auto compMixerStorage=std::make_unique<InputMixer>();
+    auto& compMixer=*compMixerStorage;MixerSettings compSettings{};
     auto& compFx=compSettings.input.fx[0];
     compFx.backend=InputFxBackend::compressor;compFx.enabled=true;
     compFx.compressorPreset=3;compFx.compressor=compressorPresetValues(3);
@@ -352,7 +354,8 @@ int inputFxCoreTests(int block){
     compMixer.begin();for(int n=0;n<block;++n)(void)compMixer.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==compBefore,"input Compressor callback zero allocation/free");
 #endif
-    InputMixer delayMixer;MixerSettings delaySettings{};
+    auto delayMixerStorage=std::make_unique<InputMixer>();
+    auto& delayMixer=*delayMixerStorage;MixerSettings delaySettings{};
     auto& delayFx=delaySettings.input.fx[0];
     delayFx.backend=InputFxBackend::delay;delayFx.enabled=true;
     delayFx.delayPreset=4;delayFx.delay=delayPresetValues(4);
@@ -387,7 +390,8 @@ int inputFxCoreTests(int block){
     }
     masterCheck(delayChanged>0.01,"input Delay preset changes audio");
     {
-        InputMixer syncMixer;MixerSettings syncSettings{};
+        auto syncMixerStorage=std::make_unique<InputMixer>();
+        auto& syncMixer=*syncMixerStorage;MixerSettings syncSettings{};
         auto& syncFx=syncSettings.input.fx[0];
         syncFx.backend=InputFxBackend::delay;syncFx.enabled=true;
         syncFx.delay=DelayValues{.25,2,4000,.5,0,.8,1};
@@ -435,7 +439,8 @@ int inputFxCoreTests(int block){
             "input Delay settled bypass bit identity");
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
-    InputMixer delayWatch;MixerSettings delayWatchSettings{};
+    auto delayWatchStorage=std::make_unique<InputMixer>();
+    auto& delayWatch=*delayWatchStorage;MixerSettings delayWatchSettings{};
     delayWatchSettings.input.fx[0].backend=InputFxBackend::delay;
     delayWatchSettings.input.fx[0].delay=delayPresetValues(4);
     masterCheck(validMixerSettings(delayWatchSettings)&&delayWatch.configure(delayWatchSettings),"input Delay watched setup");
@@ -451,7 +456,8 @@ int inputFxCoreTests(int block){
     delayWatch.begin();for(int n=0;n<block;++n)(void)delayWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==delayEditBefore,"input Delay update callback zero allocation/free");
 #endif
-    InputMixer driveMixer;MixerSettings driveSettings{};
+    auto driveMixerStorage=std::make_unique<InputMixer>();
+    auto& driveMixer=*driveMixerStorage;MixerSettings driveSettings{};
     auto& driveFx=driveSettings.input.fx[0];
     driveFx.backend=InputFxBackend::drive;driveFx.enabled=true;
     driveFx.drivePreset=2;driveFx.drive=drivePresets(inputDriveKind)[1].values;
@@ -510,7 +516,8 @@ int inputFxCoreTests(int block){
             "input Drive settled bypass bit identity");
     }
 #ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
-    InputMixer driveWatch;MixerSettings driveWatchSettings{};
+    auto driveWatchStorage=std::make_unique<InputMixer>();
+    auto& driveWatch=*driveWatchStorage;MixerSettings driveWatchSettings{};
     driveWatchSettings.input.fx[0].backend=InputFxBackend::drive;
     masterCheck(validMixerSettings(driveWatchSettings)&&driveWatch.configure(driveWatchSettings),
         "input Drive watched setup");
@@ -665,6 +672,254 @@ int inputFxCoreTests(int block){
     watching=false;masterCheck(operations==reverbShapeBefore,
         "input Reverb preset/shape transition callback zero allocation/free");
 #endif
+    const auto tickDusk=[](Dusk& graph,float left,float right,float& outLeft,float& outRight) noexcept {
+        const float inLeft[1]{left},inRight[1]{right};
+        float resultLeft[1]{left},resultRight[1]{right};
+        const bool ok=graph.process(std::span<const float>(inLeft,1),std::span<const float>(inRight,1),
+            std::span<float>(resultLeft,1),std::span<float>(resultRight,1));
+        outLeft=resultLeft[0];outRight=resultRight[0];
+        return ok;
+    };
+    auto duskMixerStorage=std::make_unique<InputMixer>();
+    auto& duskMixer=*duskMixerStorage;MixerSettings duskSettings{};
+    auto& duskFx=duskSettings.input.fx[0];
+    duskFx.backend=InputFxBackend::dusk;duskFx.enabled=true;
+    duskFx.duskPreset=3;duskFx.dusk=duskPresetValues[2];
+    masterCheck(validMixerSettings(duskSettings),"input Dusk preset chain valid");
+    auto mismatchedDusk=duskSettings;mismatchedDusk.input.fx[0].duskPreset=2;
+    masterCheck(!validMixerSettings(mismatchedDusk),"input Dusk preset/value mismatch rejected");
+    auto outOfRangeDusk=duskSettings;outOfRangeDusk.input.fx[0].duskPreset=0;
+    outOfRangeDusk.input.fx[0].dusk[0]=5001;
+    masterCheck(!validMixerSettings(outOfRangeDusk),"input Dusk out-of-range rejected");
+    auto nonFiniteDusk=duskSettings;nonFiniteDusk.input.fx[0].duskPreset=0;
+    nonFiniteDusk.input.fx[0].dusk[5]=std::numeric_limits<double>::infinity();
+    masterCheck(!validMixerSettings(nonFiniteDusk),"input Dusk non-finite rejected");
+    auto staleDusk=settings;staleDusk.input.fx[0].dusk[0]=1400;
+    masterCheck(!validMixerSettings(staleDusk),"input Dusk canonical state rejected on other backend");
+    masterCheck(duskMixer.configure(duskSettings),"input Dusk configure");
+    duskMixer.prepare(48000);
+    DuskSettings duskOracleSettings{};
+    duskOracleSettings.values=duskFx.dusk;duskOracleSettings.enabled=true;duskOracleSettings.preset=3;
+    Dusk duskOracle;
+    masterCheck(duskOracle.prepare(48000,duskOracleSettings,inputDuskSeed(0)),
+        "input Dusk oracle prepare with fixed per-slot seed");
+    double duskChanged=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)duskMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickDusk(duskOracle,left,right,expectedLeft,expectedRight),"input Dusk oracle tick");
+        const auto taps=duskMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input Dusk exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Dusk existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,
+            "input Dusk single processing before fader/pan");
+        duskChanged=std::max(duskChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(duskChanged>0.01,"input Dusk preset changes audio");
+    auto duskNext=duskSettings;duskNext.input.fx[0].duskPreset=0;
+    duskNext.input.fx[0].dusk=DuskValues{1800,.25,.55,120,.35,.5,.2,.7};
+    masterCheck(validMixerSettings(duskNext)&&duskMixer.configure(duskNext),
+        "input Dusk live control update accepted");
+    masterCheck(duskOracle.set(inputDuskSettings(duskNext.input.fx[0])),
+        "input Dusk oracle live control update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)duskMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickDusk(duskOracle,left,right,expectedLeft,expectedRight),"input Dusk oracle edit tick");
+        const auto taps=duskMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Dusk native live control smoothing parity");
+    }
+    auto duskSwitch=duskNext;duskSwitch.input.fx[0].duskPreset=5;
+    duskSwitch.input.fx[0].dusk=duskPresetValues[4];
+    masterCheck(validMixerSettings(duskSwitch)&&duskMixer.configure(duskSwitch),
+        "input Dusk live preset update accepted");
+    masterCheck(duskOracle.set(inputDuskSettings(duskSwitch.input.fx[0])),
+        "input Dusk oracle preset update");
+    for(int n=0;n<8192;++n){
+        if(n%block==0)duskMixer.begin();
+        const float left=0.12f*std::sin(static_cast<float>(n)*0.19f);
+        const float right=0.09f*std::sin(static_cast<float>(n)*0.23f);
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickDusk(duskOracle,left,right,expectedLeft,expectedRight),"input Dusk oracle preset tick");
+        const auto taps=duskMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Dusk preset transition matches existing native DSP");
+    }
+    auto duskBypass=duskSwitch;duskBypass.input.fx[0].enabled=false;
+    masterCheck(validMixerSettings(duskBypass)&&duskMixer.configure(duskBypass),
+        "input Dusk bypass config");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)duskMixer.begin();
+        const auto taps=duskMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),
+            "input Dusk finite bypass ramp");
+        if(n>=2048)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input Dusk settled bypass bit identity");
+    }
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    auto duskWatchStorage=std::make_unique<InputMixer>();
+    auto& duskWatch=*duskWatchStorage;MixerSettings duskWatchSettings{};
+    duskWatchSettings.input.fx[0].backend=InputFxBackend::dusk;
+    duskWatchSettings.input.fx[0].duskPreset=2;duskWatchSettings.input.fx[0].dusk=duskPresetValues[1];
+    masterCheck(validMixerSettings(duskWatchSettings)&&duskWatch.configure(duskWatchSettings)
+        &&duskWatch.canConfigure(),"input Dusk watched setup");
+    duskWatch.prepare(48000);duskWatch.begin();
+    auto duskWatchNext=duskWatchSettings;duskWatchNext.input.fx[0].enabled=true;
+    masterCheck(duskWatch.configure(duskWatchNext),"input Dusk watched enable admitted");
+    const auto duskBefore=operations;watching=true;
+    duskWatch.begin();for(int n=0;n<block;++n)(void)duskWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==duskBefore,"input Dusk callback zero allocation/free");
+    auto duskWatchEdit=duskWatchNext;duskWatchEdit.input.fx[0].duskPreset=0;
+    duskWatchEdit.input.fx[0].dusk[1]=.4;
+    masterCheck(duskWatch.configure(duskWatchEdit),"input Dusk watched live edit admitted");
+    const auto duskEditBefore=operations;watching=true;
+    duskWatch.begin();for(int n=0;n<block;++n)(void)duskWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==duskEditBefore,
+        "input Dusk live edit callback zero allocation/free");
+    auto duskWatchPreset=duskWatchEdit;duskWatchPreset.input.fx[0].duskPreset=6;
+    duskWatchPreset.input.fx[0].dusk=duskPresetValues[5];
+    masterCheck(duskWatch.configure(duskWatchPreset),"input Dusk watched preset admitted");
+    const auto duskPresetBefore=operations;watching=true;
+    duskWatch.begin();for(int n=0;n<block*20;++n)(void)duskWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==duskPresetBefore,
+        "input Dusk preset transition callback zero allocation/free");
+#endif
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    // Bounded Dusk pool: queued live activations saturate atomically, recover
+    // after audio consumes/retires old handles, and never allocate on callback.
+    {
+        auto poolMixerStorage=std::make_unique<InputMixer>();
+        auto& poolMixer=*poolMixerStorage;MixerSettings poolBase{};
+        masterCheck(poolMixer.configure(poolBase)&&poolMixer.canConfigure(),"input Dusk pool base setup");
+        poolMixer.prepare(48000);
+        MixerSettings poolActive{};
+        poolActive.input.fx[0].backend=InputFxBackend::dusk;poolActive.input.fx[0].enabled=true;
+        poolActive.input.fx[0].duskPreset=2;poolActive.input.fx[0].dusk=duskPresetValues[1];
+        MixerSettings poolEmpty{};
+        for(std::size_t n=0;n<inputDuskPoolPerSlot;++n){
+            masterCheck(poolMixer.configure(poolActive),"input Dusk pool activation admitted");
+            masterCheck(poolMixer.configure(poolEmpty),"input Dusk pool deactivation admitted");
+        }
+        masterCheck(!poolMixer.configure(poolActive),
+            "input Dusk bounded pool saturation rejects atomically");
+        masterCheck(poolMixer.canConfigure(),
+            "input Dusk saturated refusal leaves configuration capacity");
+        poolMixer.begin();
+        masterCheck(poolMixer.configure(poolActive),
+            "input Dusk bounded pool recovers after audio retires handles");
+        DuskSettings poolOracleSettings{};
+        poolOracleSettings.values=poolActive.input.fx[0].dusk;
+        poolOracleSettings.enabled=true;poolOracleSettings.preset=2;
+        Dusk poolOracle;
+        masterCheck(poolOracle.prepare(48000,poolOracleSettings,inputDuskSeed(0)),
+            "input Dusk pool recovery oracle prepare");
+        const auto poolBefore=operations;watching=true;
+        poolMixer.begin();
+        bool poolMatch=true;
+        for(int n=0;n<4096;++n){
+            const float left=0.11f*std::sin(static_cast<float>(n)*0.13f);
+            const float right=-0.07f*std::sin(static_cast<float>(n)*0.17f);
+            float expectedLeft=0,expectedRight=0;
+            tickDusk(poolOracle,left,right,expectedLeft,expectedRight);
+            const auto taps=poolMixer.process(left,right);
+            if(std::abs(taps.wet.left-expectedLeft)>=1e-6f
+                ||std::abs(taps.wet.right-expectedRight)>=1e-6f)poolMatch=false;
+        }
+        watching=false;
+        masterCheck(poolMatch&&operations==poolBefore,
+            "input Dusk recovered pool audio matches native DSP with zero callback allocation/free");
+    }
+    {
+        auto adoptMixerStorage=std::make_unique<InputMixer>();
+        auto& adoptMixer=*adoptMixerStorage;MixerSettings adoptBase{};
+        masterCheck(adoptMixer.configure(adoptBase)&&adoptMixer.canConfigure(),
+            "input Dusk adopt base setup");
+        adoptMixer.prepare(48000);adoptMixer.begin();
+        MixerSettings adoptTarget{};
+        adoptTarget.input.fx[0].backend=InputFxBackend::dusk;adoptTarget.input.fx[0].enabled=true;
+        adoptTarget.input.fx[0].duskPreset=6;adoptTarget.input.fx[0].dusk=duskPresetValues[5];
+        masterCheck(validMixerSettings(adoptTarget)&&adoptMixer.prepareAdopt(adoptTarget,48000),
+            "input Dusk project-open adoption staged off audio");
+        DuskSettings adoptOracleSettings{};
+        adoptOracleSettings.values=adoptTarget.input.fx[0].dusk;
+        adoptOracleSettings.enabled=true;adoptOracleSettings.preset=6;
+        Dusk adoptOracle;
+        masterCheck(adoptOracle.prepare(48000,adoptOracleSettings,inputDuskSeed(0)),
+            "input Dusk adopt oracle prepare");
+        const auto adoptBefore=operations;watching=true;
+        adoptMixer.adopt(adoptTarget);adoptMixer.begin();
+        bool adoptMatch=true;
+        for(int n=0;n<4096;++n){
+            const float left=0.13f*std::sin(static_cast<float>(n)*0.11f);
+            const float right=-0.09f*std::sin(static_cast<float>(n)*0.19f);
+            float expectedLeft=0,expectedRight=0;
+            tickDusk(adoptOracle,left,right,expectedLeft,expectedRight);
+            const auto taps=adoptMixer.process(left,right);
+            if(std::abs(taps.wet.left-expectedLeft)>=1e-6f
+                ||std::abs(taps.wet.right-expectedRight)>=1e-6f)adoptMatch=false;
+        }
+        watching=false;
+        masterCheck(adoptMatch&&operations==adoptBefore,
+            "input Dusk project-open adoption callback zero allocation/free and native parity");
+    }
+    {
+        auto reprepareMixerStorage=std::make_unique<InputMixer>();
+        auto& reprepareMixer=*reprepareMixerStorage;MixerSettings reprepareSettings{};
+        auto& reprepareDusk=reprepareSettings.input.fx[0];
+        reprepareDusk.backend=InputFxBackend::dusk;reprepareDusk.enabled=true;
+        reprepareDusk.duskPreset=3;reprepareDusk.dusk=duskPresetValues[2];
+        auto& reprepareEq=reprepareSettings.input.fx[1];
+        reprepareEq.backend=InputFxBackend::equalizer;reprepareEq.enabled=true;
+        reprepareEq.parameters[3]=1200;reprepareEq.parameters[4]=6;
+        masterCheck(validMixerSettings(reprepareSettings)&&reprepareMixer.configure(reprepareSettings),
+            "input Dusk re-prepare setup admitted");
+        const auto checkReprepare=[&](double rateNow,const char* why){
+            DuskSettings oracleDuskSettings{};
+            oracleDuskSettings.values=reprepareDusk.dusk;oracleDuskSettings.enabled=true;
+            oracleDuskSettings.preset=3;
+            Dusk duskOracle;
+            masterCheck(duskOracle.prepare(rateNow,oracleDuskSettings,inputDuskSeed(0)),why);
+            SmoothedEqualizer eqOracle;
+            masterCheck(eqOracle.prepare(rateNow,reprepareEq.parameters),why);
+            const auto before=operations;watching=true;
+            bool matched=true,dryExact=true;
+            for(int n=0;n<4096;++n){
+                if(n%block==0)reprepareMixer.begin();
+                const float left=0.14f*std::sin(static_cast<float>(n)*0.13f);
+                const float right=-0.1f*std::sin(static_cast<float>(n)*0.19f);
+                float duskLeft=0,duskRight=0;
+                masterCheck(tickDusk(duskOracle,left,right,duskLeft,duskRight),why);
+                float expectedLeft=0,expectedRight=0;
+                eqOracle.process(&duskLeft,&duskRight,&expectedLeft,&expectedRight,1);
+                const auto taps=reprepareMixer.process(left,right);
+                if(taps.dry.left!=left||taps.dry.right!=right)dryExact=false;
+                if(std::abs(taps.wet.left-expectedLeft)>=1e-6f
+                    ||std::abs(taps.wet.right-expectedRight)>=1e-6f)matched=false;
+            }
+            watching=false;
+            masterCheck(dryExact&&matched&&operations==before,why);
+        };
+        reprepareMixer.prepare(48000);
+        checkReprepare(48000.0,
+            "input Dusk prepare keeps native DSP and other slots with exact DRY and zero callback allocation/free");
+        reprepareMixer.prepare(48000);
+        checkReprepare(48000.0,
+            "input Dusk second prepare at same rate rebuilds native DSP with zero callback allocation/free");
+        reprepareMixer.prepare(96000);
+        checkReprepare(96000.0,
+            "input Dusk prepare at changed rate rebuilds native DSP with exact DRY and zero callback allocation/free");
+    }
+#endif
     masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
         &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
         "input FX preset name accepts bounded text and UTF-8");
@@ -698,6 +953,7 @@ int inputFxCoreTests(int block){
     std::cout<<"PASS input Delay core "<<block<<": exact DRY, native Delay kernel/edit/bypass parity and bounded no-allocation ownership\n";
     std::cout<<"PASS input Drive core "<<block<<": exact DRY, native Drive kernel/edit/bypass parity and bounded no-allocation ownership\n";
     std::cout<<"PASS input Reverb core "<<block<<": exact DRY, native convolution kernel/edit/preset transition/bypass parity and bounded no-allocation ownership\n";
+    std::cout<<"PASS input Dusk core "<<block<<": exact DRY, native Dusk kernel/edit/preset transition/bypass parity, bounded pool saturation/recovery, project-open adoption and zero callback allocation/free\n";
     return 0;
 }
 
@@ -1674,6 +1930,324 @@ int inputFxReverbProcessorTests(int block){
     return 0;
 }
 
+int inputFxDuskProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto command=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action",action);o.setProperty("inputId",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            if(build)build(o);
+        });
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    const auto slotAt=[&](int which){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==which)found=slot;
+        return found;
+    };
+    const auto paramsMatch=[&](const juce::var& stored,const DuskValues& values,double tolerance=1e-12){
+        const auto params=stored.getProperty("parameters",{});
+        for(std::size_t n=0;n<duskControls.size();++n){
+            const juce::Identifier name(juce::String(duskControls[n].name.data(),
+                static_cast<int>(duskControls[n].name.size())));
+            if(!params.hasProperty(name)
+                ||std::abs(static_cast<double>(params.getProperty(name,{}))-values[n])>tolerance)return false;
+        }
+        return true;
+    };
+    const auto trackDusk=[&](){
+        return f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("dusk",{});
+    };
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",1);o.setProperty("backend","native:eq");o.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk fixture other slot");
+    // Distinct Loop track Dusk fixture must stay independent of input Dusk.
+    const auto trackDuskReply=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","dusk");o.setProperty("track",0);o.setProperty("action","set");
+        o.setProperty("parameter","haunt");o.setProperty("value",333.0);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis())+3000);
+    });
+    masterCheck(static_cast<bool>(trackDuskReply.getProperty("queued",{})),"track Dusk fixture accepted");
+    const auto trackDuskFixtureInit=[&](){
+        return static_cast<double>(trackDusk().getProperty("values",{}).getProperty("haunt",{}));
+    };
+    for(int n=0;n<40;++n){
+        f.pump(block);
+        if(std::abs(trackDuskFixtureInit()-333.0)<1e-6)break;
+    }
+    const auto trackDuskFixture=juce::JSON::toString(trackDusk(),false);
+    masterCheck(trackDuskFixture.contains("333"),"track Dusk fixture committed");
+    const auto staleBefore=slotAt(0);
+    const auto staleReply=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","fx");o.setProperty("inputId",0);
+        o.setProperty("slot",0);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{}))-1);
+        o.setProperty("backend","native:dusk");o.setProperty("preset","ghost-choir");
+    });
+    masterCheck(!static_cast<bool>(staleReply.getProperty("ok",{})),"input Dusk rejects stale generation");
+    masterCheck(!staleBefore.isObject()&&!slotAt(0).isObject(),"stale input Dusk request leaves slot untouched");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){o.setProperty("backend","native:unknown");}).getProperty("ok",{})),
+        "input Dusk rejects unknown backend");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:dusk");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input Dusk rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:dusk");o.setProperty("preset","ghost-choir");
+        auto* values=new juce::DynamicObject();values->setProperty("haunt",120);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk rejects preset plus parameters");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:dusk");
+        auto* values=new juce::DynamicObject();values->setProperty("time",9.999);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk rejects parameter below decimal minimum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:dusk");
+        auto* values=new juce::DynamicObject();values->setProperty("grainSize",1.0001);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk rejects parameter above decimal maximum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:dusk");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk rejects unknown parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:dusk");
+        auto* values=new juce::DynamicObject();values->setProperty("haunt","120");
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk rejects non-numeric parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:dusk");
+        auto* values=new juce::DynamicObject();
+        values->setProperty("shimmer",std::numeric_limits<double>::infinity());
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk rejects non-finite parameter");
+    masterCheck(!slotAt(0).isObject(),"rejected input Dusk requests leave slot0 untouched");
+    const auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:dusk");o.setProperty("preset","ghost-choir");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input Dusk preset selected");
+    const auto& ghost=duskPresetValues[2];
+    auto stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:dusk"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="ghost-choir"
+        &&paramsMatch(stored,ghost),
+        "input Dusk preset stores backend, bypass and frozen native values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:dusk");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input Dusk enabled through generation-bound fx request");
+    stored=slotAt(0);
+    masterCheck(static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="ghost-choir"
+        &&paramsMatch(stored,ghost),
+        "input Dusk enable keeps the selected preset values");
+    const auto presetSave=command("savePreset",[](juce::DynamicObject& o){o.setProperty("name","Dusk Chain");});
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "input FX library captures Dusk and other slots");
+    const auto capturedDusk=[&](){
+        const auto slots=presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)found=slot;
+        return found;
+    }();
+    masterCheck(capturedDusk.getProperty("backend",{}).toString()=="native:dusk"
+        &&static_cast<bool>(capturedDusk.getProperty("enabled",{}))
+        &&capturedDusk.getProperty("preset",{}).toString()=="ghost-choir"
+        &&paramsMatch(capturedDusk,ghost),
+        "input FX library preset captures Dusk enabled state, preset and values");
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    const DuskValues custom{1234.56789012345,.123456789012345,.654321098765432,
+        456.789012345678,.234567890123456,.567890123456789,.123456789012345,.876543210987654};
+    masterCheck(static_cast<bool>(fxRequest([&](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:dusk");
+        auto* values=new juce::DynamicObject();
+        for(std::size_t n=0;n<duskControls.size();++n)
+            values->setProperty(juce::Identifier(juce::String(duskControls[n].name.data(),
+                static_cast<int>(duskControls[n].name.size()))),custom[n]);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Dusk custom double parameter update accepted");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()
+        &&paramsMatch(stored,custom,0.0),
+        "input Dusk parameter edit resets preset and preserves exact double state");
+    {
+        juce::MemoryBlock customSaved;f.p->getStateInformation(customSaved);
+        MixerFixture customRestored(block);
+        customRestored.p->setStateInformation(customSaved.getData(),static_cast<int>(customSaved.getSize()));
+        customRestored.pump(block);
+        const auto mixer=customRestored.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var customSlot;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)customSlot=slot;
+        masterCheck(customSlot.getProperty("backend",{}).toString()=="native:dusk"
+            &&customSlot.getProperty("preset",{}).toString().isEmpty()
+            &&paramsMatch(customSlot,custom,0.0),
+            "MixerState v3 preserves exact double Dusk state without a preset");
+    }
+    const auto applied=command("applyPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",presetId);});
+    masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input FX library apply restores Dusk chain");
+    stored=slotAt(0);
+    const auto appliedMixer=f.snapshot();
+    const auto restoredSlots=appliedMixer.getProperty("mixer",{}).getProperty("inputs",{})
+        .getArray()->getUnchecked(0).getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredSlots&&restoredSlots->size()==2
+        &&stored.getProperty("backend",{}).toString()=="native:dusk"
+        &&static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="ghost-choir"
+        &&paramsMatch(stored,ghost)
+        &&static_cast<int>((*restoredSlots)[1].getProperty("slot",{}))==1
+        &&std::abs(static_cast<double>((*restoredSlots)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))-5)<1e-6,
+        "input FX library apply restores Dusk and EQ slots together");
+    masterCheck(juce::JSON::toString(trackDusk(),false)==trackDuskFixture,
+        "input Dusk edits preserve Loop track Dusk settings");
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3,
+        "input Dusk persists in MixerState v3");
+    auto* duskSlotXml=savedXml?savedXml->getChildByName("MixerState")->getChildByName("InputStrip")
+        ->getChildByName("FxSlots")->getChildElement(0):nullptr;
+    masterCheck(duskSlotXml!=nullptr&&duskSlotXml->getStringAttribute("slot")=="0"
+        &&duskSlotXml->getStringAttribute("backend")=="native:dusk"
+        &&duskSlotXml->getStringAttribute("enabled")=="1"
+        &&duskSlotXml->getStringAttribute("preset")=="3"
+        &&duskSlotXml->getChildByName("Parameters")!=nullptr,
+        "MixerState v3 stores strict native:dusk FxSlot XML");
+    MixerFixture restored(block);restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto restoredStrip=(*restored.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+    const auto restoredFx=restoredStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredFx&&restoredFx->size()==2
+        &&(*restoredFx)[0].getProperty("backend",{}).toString()=="native:dusk"
+        &&static_cast<bool>((*restoredFx)[0].getProperty("enabled",{}))
+        &&(*restoredFx)[0].getProperty("preset",{}).toString()=="ghost-choir"
+        &&paramsMatch((*restoredFx)[0],ghost,0.0),
+        "MixerState v3 restores Dusk slot identity/state");
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot().getProperty("mixer",{});
+        const auto strip=(*state.getProperty("inputs",{}).getArray())[0];
+        const auto fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(fx&&fx->size()==2
+            &&(*fx)[0].getProperty("backend",{}).toString()=="native:dusk"
+            &&(*fx)[0].getProperty("preset",{}).toString()=="ghost-choir"
+            &&static_cast<bool>((*fx)[0].getProperty("enabled",{}))
+            &&paramsMatch((*fx)[0],ghost)
+            &&static_cast<int>((*fx)[1].getProperty("slot",{}))==1,why);
+    };
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    const auto duskSlotOf=[](juce::XmlElement& xml){
+        return xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0);
+    };
+    rejectVariant("input Dusk state missing preset rejected",[&](juce::XmlElement& xml){
+        duskSlotOf(xml)->removeAttribute("preset");
+    });
+    rejectVariant("input Dusk state bad preset rejected",[&](juce::XmlElement& xml){
+        duskSlotOf(xml)->setAttribute("preset","9");
+    });
+    rejectVariant("input Dusk state preset mismatch rejected",[&](juce::XmlElement& xml){
+        duskSlotOf(xml)->getChildByName("Parameters")->setAttribute("haunt","121");
+    });
+    rejectVariant("input Dusk state out-of-range parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=duskSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("time","5001");
+    });
+    rejectVariant("input Dusk state non-finite parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=duskSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("shimmer","nan");
+    });
+    rejectVariant("input Dusk state missing parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=duskSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->removeAttribute("panDepth");
+    });
+    rejectVariant("input Dusk state extra parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=duskSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("extra","1");
+    });
+    {
+        auto v2=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v2->getChildByName("MixerState")->setAttribute("version",2);
+        v2->getChildByName("MixerState")->removeChildElement(v2->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*v2,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved("MixerState v2 loads the Dusk FX chain");
+        auto v1=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v1->getChildByName("MixerState")->setAttribute("version",1);
+        v1->getChildByName("MixerState")->removeChildElement(v1->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock v1Bytes;f.p->copyXmlToBinary(*v1,v1Bytes);
+        restored.p->setStateInformation(v1Bytes.getData(),static_cast<int>(v1Bytes.getSize()));
+        verifyPreserved("MixerState v1 non-empty Dusk chain rejected");
+    }
+    {
+        MixerFixture rateFixture(block);
+        rateFixture.setParameter("masterGain",1.0);rateFixture.setParameter("inputMonitor",0.0);
+        const auto preset=rateFixture.mixerFx([](juce::DynamicObject& o){
+            o.setProperty("slot",0);o.setProperty("backend","native:dusk");o.setProperty("preset","ghost-choir");
+        });
+        masterCheck(static_cast<bool>(preset.getProperty("ok",{})),"processor Dusk rate-change preset admitted");
+        const auto enable=rateFixture.mixerFx([](juce::DynamicObject& o){
+            o.setProperty("slot",0);o.setProperty("backend","native:dusk");o.setProperty("enabled",true);
+        });
+        masterCheck(static_cast<bool>(enable.getProperty("ok",{})),"processor Dusk rate-change enable admitted");
+        rateFixture.p->setPlayConfigDetails(2,2,96000,block);
+        rateFixture.p->prepareToPlay(96000,block);
+        // Publish the new audio generation without advancing Dusk DSP/grains.
+        rateFixture.p->processBlock(rateFixture.flush,rateFixture.midi);
+        rateFixture.midi.clear();
+        constexpr int rateFrames=4096;
+        auto run=runProcessorMaster(rateFixture,rateFrames,0.5f,-0.25f,
+            rateFixture.historyRoot.getChildFile("dusk-rate.wav"),96000.0);
+        const auto wetBytes=readMasterFile(rateFixture.historyRoot.getChildFile("dusk-rate.input0-wet.wav"));
+        WavData wet;masterCheck(decodeWavProjectFloat32(wetBytes,96000,rateFrames,wet)==WavDecodeStatus::ok,
+            "processor Dusk rate-change wet stem decode");
+        const auto dryBytes=readMasterFile(rateFixture.historyRoot.getChildFile("dusk-rate.input0-dry.wav"));
+        WavData dry;masterCheck(decodeWavProjectFloat32(dryBytes,96000,rateFrames,dry)==WavDecodeStatus::ok,
+            "processor Dusk rate-change dry stem decode");
+        DuskSettings oracleSettings{};
+        oracleSettings.values=duskPresetValues[2];oracleSettings.enabled=true;oracleSettings.preset=3;
+        Dusk oracle;masterCheck(oracle.prepare(96000.0,oracleSettings,inputDuskSeed(0)),
+            "processor Dusk rate-change oracle prepare");
+        bool wetMatched=true,dryExact=true,changed=false;
+        for(int n=0;n<rateFrames;++n){
+            const float left=0.5f,right=-0.25f;
+            const float inLeft[1]{left},inRight[1]{right};
+            float outLeft[1]{left},outRight[1]{right};
+            masterCheck(oracle.process(std::span<const float>(inLeft,1),std::span<const float>(inRight,1),
+                std::span<float>(outLeft,1),std::span<float>(outRight,1)),
+                "processor Dusk rate-change oracle tick");
+            if(std::abs(wet.left[static_cast<std::size_t>(n)]-outLeft[0])>=1e-6f
+                ||std::abs(wet.right[static_cast<std::size_t>(n)]-outRight[0])>=1e-6f)wetMatched=false;
+            if(dry.left[static_cast<std::size_t>(n)]!=left||dry.right[static_cast<std::size_t>(n)]!=right)
+                dryExact=false;
+            if(std::abs(outLeft[0]-left)>0.01f)changed=true;
+        }
+        masterCheck(dryExact,"processor Dusk rate-change dry stem exact");
+        masterCheck(wetMatched,"processor prepareToPlay rate change keeps enabled input Dusk active with native DSP parity");
+        masterCheck(changed,"processor Dusk rate-change oracle changes audio");
+    }
+    std::cout<<"PASS input Dusk processor "<<block
+        <<": generation-bound requests, preset/parameter validation, exact double v3 XML, FX library roundtrip, v1/v2 compatibility, prepareToPlay rate change and Loop Dusk isolation\n";
+    return 0;
+}
+
 int inputFxPresetProcessorTests(int block){
     using namespace aion;
     auto command=[&](MixerFixture& fixture,const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
@@ -2339,6 +2913,7 @@ int inputMixerProcessorTests(int block){
     if(const auto result=inputFxDelayProcessorTests(block))return result;
     if(const auto result=inputFxDriveProcessorTests(block))return result;
     if(const auto result=inputFxReverbProcessorTests(block))return result;
+    if(const auto result=inputFxDuskProcessorTests(block))return result;
     if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");

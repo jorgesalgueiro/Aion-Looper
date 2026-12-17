@@ -2148,6 +2148,9 @@ int projectSaveProcessorTests(int block){
     loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",2},
         {"backend","native:reverb"},{"enabled",true},{"preset","hall"}}))["ok"],
         "project input Reverb slot state");
+    loadCheck(send(object({{"operation","mixer"},{"action","fx"},{"inputId",0},{"slot",1},
+        {"backend","native:dusk"},{"enabled",true},{"preset","ghost-choir"}}))["ok"],
+        "project input Dusk slot state");
     auto state=waitFor([](const juce::var& value){
         return std::abs(static_cast<double>(value["tracks"][0]["equalizer"]["values"]["p1Gain"])-3.0)<1e-6;
     },"equalizer commits");
@@ -2216,6 +2219,17 @@ int projectSaveProcessorTests(int block){
         auto* mixerXml=stateXml?stateXml->getChildByName("MixerState"):nullptr;
         loadCheck(mixerXml!=nullptr&&mixerXml->getIntAttribute("version")==3,
             "project archive state carries MixerState v3");
+        auto* savedFxSlots=mixerXml?mixerXml->getChildByName("InputStrip")->getChildByName("FxSlots"):nullptr;
+        juce::XmlElement* savedDusk=nullptr;
+        if(savedFxSlots)for(int n=0;n<savedFxSlots->getNumChildElements();++n){
+            auto* child=savedFxSlots->getChildElement(n);
+            if(child&&child->getStringAttribute("slot")=="1")savedDusk=child;
+        }
+        loadCheck(savedDusk!=nullptr&&savedDusk->getStringAttribute("backend")=="native:dusk"
+            &&savedDusk->getStringAttribute("enabled")=="1"
+            &&savedDusk->getStringAttribute("preset")=="3"
+            &&savedDusk->getChildByName("Parameters")!=nullptr,
+            "project archive state carries strict native:dusk FxSlot XML");
         auto* libraryXml=mixerXml?mixerXml->getChildByName("InputFxLibrary"):nullptr;
         loadCheck(libraryXml!=nullptr&&libraryXml->getIntAttribute("version")==1
             &&libraryXml->getStringAttribute("nextPresetId")=="5"
@@ -3877,6 +3891,20 @@ int projectSaveProcessorTests(int block){
                 &&std::abs(static_cast<double>(reverbSlot.getProperty("parameters",{})
                     .getProperty("damp",{}))-5500)<1e-9,
                 "open restores saved Reverb slot state");
+            juce::var duskSlot;
+            if(restoredFxSlots)for(const auto& slot: *restoredFxSlots)
+                if(static_cast<int>(slot.getProperty("slot",{}))==1)duskSlot=slot;
+            loadCheck(duskSlot.isObject()
+                &&duskSlot.getProperty("backend",{}).toString()=="native:dusk"
+                &&static_cast<bool>(duskSlot.getProperty("enabled",{}))
+                &&duskSlot.getProperty("preset",{}).toString()=="ghost-choir"
+                &&std::abs(static_cast<double>(duskSlot.getProperty("parameters",{})
+                    .getProperty("time",{}))-980)<1e-9
+                &&std::abs(static_cast<double>(duskSlot.getProperty("parameters",{})
+                    .getProperty("haunt",{}))-413)<1e-9
+                &&std::abs(static_cast<double>(duskSlot.getProperty("parameters",{})
+                    .getProperty("grainSize",{}))-.8)<1e-9,
+                "open restores saved Dusk slot state");
         }
         {
             const auto restoredMixer=state.getProperty("mixer",{});

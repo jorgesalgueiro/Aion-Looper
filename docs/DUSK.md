@@ -5,6 +5,20 @@ reference `DuskProcessor` controls, tank/grain character and serial autopanner;
 it is not a renamed plate/octave shifter. Native quality repairs below intentionally
 change DSP arithmetic; unchanged-JS control/preset coverage is not browser PCM parity.
 
+## Input FX backend `native:dusk` — 17 December 2026
+
+The same prepared native Dusk component is also exposed as the InputId 0 input
+FX backend `native:dusk` (four stable slots). It keeps the eight controls,
+ranges and eight frozen presets above, with no new DSP, preset set or
+engine/kind UI. Each input slot owns a fixed seed `0x2001 + slot` and fixed
+off-callback prepared storage from a bounded three-per-slot pool. Live
+enable/bypass, parameter and preset edits reuse the prepared Dusk instance and
+its existing transition smoothing; replacements are handed off/retired
+lock-free and collected off audio. DRY remains pre-trim/FX; WET includes trim
+and input FX before fader/pan/mute. Loop track Dusk ownership and state remain
+separate. Project save/open uses strict MixerState v3 `FxSlot` XML with exact
+double parameters and preset index; v1/v2/v3 compatibility is retained.
+
 ## Connected audit — 28 November 2026
 
 Incoming `cddd643` contained K0–K3 only. Seven added audit cases all failed before

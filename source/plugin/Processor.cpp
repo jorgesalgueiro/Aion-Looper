@@ -808,6 +808,7 @@ const char* inputFxBackendName(aion::InputFxBackend backend) noexcept {
     case aion::InputFxBackend::delay:return "native:delay";
     case aion::InputFxBackend::drive:return "native:drive";
     case aion::InputFxBackend::reverb:return "native:reverb";
+    case aion::InputFxBackend::dusk:return "native:dusk";
     case aion::InputFxBackend::empty:return "empty";
     }
     return "empty";
@@ -830,6 +831,10 @@ juce::String inputFxPresetName(aion::InputFxBackend backend,std::uint8_t preset)
     }
     if(backend==aion::InputFxBackend::reverb&&preset&&preset<=aion::reverbPresetNames.size()){
         const auto name=aion::reverbPresetNames[preset-1];
+        return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+    }
+    if(backend==aion::InputFxBackend::dusk&&preset&&preset<=aion::duskPresetNames.size()){
+        const auto name=aion::duskPresetNames[preset-1];
         return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
     }
     return {};
@@ -872,6 +877,13 @@ juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
                 values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     mixerExactDouble(effect.reverb[n]),nullptr);
             }
+        }else if(effect.backend==aion::InputFxBackend::dusk){
+            fx.setProperty("preset",juce::String(static_cast<int>(effect.duskPreset)),nullptr);
+            for(std::size_t n=0;n<aion::duskControls.size();++n){
+                const auto& spec=aion::duskControls[n];
+                values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    mixerExactDouble(effect.dusk[n]),nullptr);
+            }
         }else{
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
                 values.setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),mixerExact(effect.parameters[n]),nullptr);
@@ -897,7 +909,7 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
         }
         const auto backend=fx.getProperty("backend").toString();
         if(backend!="native:eq"&&backend!="native:compressor"&&backend!="native:delay"
-            &&backend!="native:drive"&&backend!="native:reverb"){
+            &&backend!="native:drive"&&backend!="native:reverb"&&backend!="native:dusk"){
             reason="Project input FX slot is invalid or unsupported";return false;
         }
         const auto values=fx.getChild(0);
@@ -978,7 +990,7 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                 }
                 nextFx.drive[n]=number;
             }
-        }else{
+        }else if(backend=="native:reverb"){
             std::uint64_t preset=0;
             if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
                 ||!mixerUnsigned(fx.getProperty("preset"),aion::reverbPresetNames.size(),preset)
@@ -996,6 +1008,25 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                     reason="Project input Reverb parameter outside range";return false;
                 }
                 nextFx.reverb[n]=number;
+            }
+        }else{
+            std::uint64_t preset=0;
+            if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
+                ||!mixerUnsigned(fx.getProperty("preset"),aion::duskPresetNames.size(),preset)
+                ||!values.hasType("Parameters")||values.getNumChildren()!=0
+                ||values.getNumProperties()!=static_cast<int>(aion::duskControls.size())){
+                reason="Project input Dusk parameters are invalid";return false;
+            }
+            nextFx.backend=aion::InputFxBackend::dusk;
+            nextFx.duskPreset=static_cast<std::uint8_t>(preset);
+            for(std::size_t n=0;n<aion::duskControls.size();++n){
+                const auto& spec=aion::duskControls[n];double number=0;
+                const juce::Identifier name(juce::String(spec.name.data(),spec.name.size()));
+                if(!values.hasProperty(name)||!mixerNumber(values.getProperty(name),number)
+                    ||number<spec.minimum||number>spec.maximum){
+                    reason="Project input Dusk parameter outside range";return false;
+                }
+                nextFx.dusk[n]=number;
             }
         }
     }
@@ -1097,6 +1128,13 @@ juce::Array<juce::var> inputFxSlotsValue(const aion::InputFxChain& chain){
                 const auto& spec=aion::reverbControls[n];
                 values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     effect.reverb[n]);
+            }
+        }else if(effect.backend==aion::InputFxBackend::dusk){
+            fx->setProperty("preset",inputFxPresetName(effect.backend,effect.duskPreset));
+            for(std::size_t n=0;n<aion::duskControls.size();++n){
+                const auto& spec=aion::duskControls[n];
+                values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    effect.dusk[n]);
             }
         }else{
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
@@ -7198,6 +7236,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     else if(name=="native:delay")nextBackend=aion::InputFxBackend::delay;
                     else if(name=="native:drive")nextBackend=aion::InputFxBackend::drive;
                     else if(name=="native:reverb")nextBackend=aion::InputFxBackend::reverb;
+                    else if(name=="native:dusk")nextBackend=aion::InputFxBackend::dusk;
                     else return fail("Unsupported input FX backend");
                     if(effect.backend!=nextBackend){
                         const bool keepEnabled=effect.enabled;
@@ -7308,6 +7347,25 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         effect.reverb[n]=number;
                     }
                     effect.reverbPreset=0;
+                }else if(effect.backend==aion::InputFxBackend::dusk){
+                    if(!params)return fail("Expected native Dusk parameter object");
+                    const auto count=params->getProperties().size();
+                    if(count==0||count>static_cast<int>(aion::duskControls.size()))
+                        return fail("Expected bounded input Dusk parameters");
+                    for(const auto& item:params->getProperties()){
+                        const auto name=item.name.toString();std::size_t n=0;
+                        for(;n<aion::duskControls.size();++n)
+                            if(name==juce::String(aion::duskControls[n].name.data(),static_cast<int>(aion::duskControls[n].name.size())))break;
+                        if(n==aion::duskControls.size())return fail("Unknown input Dusk parameter");
+                        const auto value=item.value;
+                        if(!(value.isDouble()||value.isInt()||value.isInt64()))
+                            return fail("Expected numeric input Dusk parameter");
+                        const double number=static_cast<double>(value);const auto& spec=aion::duskControls[n];
+                        if(!std::isfinite(number)||number<spec.minimum||number>spec.maximum)
+                            return fail("Input Dusk parameter outside range");
+                        effect.dusk[n]=number;
+                    }
+                    effect.duskPreset=0;
                 }else return fail("Expected native EQ parameter object");
                 changed=true;
             }
@@ -7354,7 +7412,19 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         return fail("Unknown input Reverb preset");
                     effect.reverbPreset=static_cast<std::uint8_t>(which+1);
                     effect.reverb=presetState.values;
-                }else return fail("Expected native Compressor, Delay, Drive or Reverb backend");
+                }else if(effect.backend==aion::InputFxBackend::dusk){
+                    unsigned which=0;
+                    for(;which<aion::duskPresetNames.size();++which){
+                        const auto& spec=aion::duskPresetNames[which];
+                        if(preset.toString()==juce::String::fromUTF8(spec.data(),static_cast<int>(spec.size())))break;
+                    }
+                    if(which==aion::duskPresetNames.size())return fail("Unknown input Dusk preset");
+                    aion::DuskSettings presetState{};
+                    if(!aion::applyDuskPreset(presetState,which+1))
+                        return fail("Unknown input Dusk preset");
+                    effect.duskPreset=static_cast<std::uint8_t>(which+1);
+                    effect.dusk=presetState.values;
+                }else return fail("Expected native Compressor, Delay, Drive, Reverb or Dusk backend");
                 changed=true;
             }
             if(!changed||!aion::validMixerSettings(next))return fail("Invalid input FX settings");

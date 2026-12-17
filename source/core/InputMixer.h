@@ -5,6 +5,7 @@
 #include "core/CompressorSettings.h"
 #include "core/Delay.h"
 #include "core/Drive.h"
+#include "core/Dusk.h"
 #include "core/Reverb.h"
 #include "core/ReverbImpulse.h"
 #include <algorithm>
@@ -24,10 +25,10 @@ enum class InputSourceMode : std::uint8_t {stereo=0,monoLeft=1,monoRight=2};
 enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // Stable backend identity, independent of user labels or placement indices.
 // This slice implements native:eq, native:compressor, native:delay,
-// native:drive (fixed owner-approved distortion DriveKind) and native:reverb
-// (fixed convolution engine); the bounded registry can gain backends later
-// without renumbering existing IDs.
-enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5};
+// native:drive (fixed owner-approved distortion DriveKind), native:reverb
+// (fixed convolution engine) and native:dusk (fixed native Dusk DSP); the
+// bounded registry can gain backends later without renumbering existing IDs.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5,dusk=6};
 // Fixed native:drive kind contract. No kind UI or per-slot kind field exists;
 // the backend always reuses the existing Distortion controls/ranges/presets.
 inline constexpr DriveKind inputDriveKind=DriveKind::distortion;
@@ -42,6 +43,14 @@ inline constexpr std::uint32_t inputReverbSeed(std::size_t slot) noexcept {
 // directReverbs; live prepared replacements are handed off lock-free from the
 // non-audio owner and retired back for collection off the audio callback.
 inline constexpr std::size_t inputReverbPoolPerSlot=6;
+// Fixed native:dusk contract: existing Dusk controls/ranges/presets, fixed
+// per-slot seed and bounded prepared-object pool. All Dusk storage is prepared
+// off the audio callback; live parameter/enable/preset changes reuse the
+// existing Dusk instance smoothing and allocate/free/lock nothing on audio.
+inline constexpr std::uint32_t inputDuskSeed(std::size_t slot) noexcept {
+    return 0x2001u+static_cast<std::uint32_t>(slot);
+}
+inline constexpr std::size_t inputDuskPoolPerSlot=3;
 struct InputFxSettings {
     InputFxBackend backend=InputFxBackend::empty;
     bool enabled=false;
@@ -54,7 +63,16 @@ struct InputFxSettings {
     std::uint8_t drivePreset=0;
     ReverbValues reverb=reverbDefaults();
     std::uint8_t reverbPreset=0;
+    DuskValues dusk=duskDefaults();
+    std::uint8_t duskPreset=0;
 };
+inline DuskSettings inputDuskSettings(const InputFxSettings& fx) noexcept {
+    DuskSettings state{};
+    state.values=fx.dusk;
+    state.enabled=fx.enabled;
+    state.preset=fx.duskPreset;
+    return state;
+}
 inline ReverbSettings inputReverbSettings(const InputFxSettings& fx) noexcept {
     ReverbSettings state{};
     state.engine=ReverbEngine::convolution;
@@ -73,7 +91,8 @@ using InputFxChain=std::array<InputFxSettings,inputFxCapacity>;
 inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer
         &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay
-        &&fx.backend!=InputFxBackend::drive&&fx.backend!=InputFxBackend::reverb)return false;
+        &&fx.backend!=InputFxBackend::drive&&fx.backend!=InputFxBackend::reverb
+        &&fx.backend!=InputFxBackend::dusk)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
     if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
     if(fx.compressorPreset>compressorPresetNames.size())return false;
@@ -90,6 +109,7 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(fx.reverbPreset>reverbPresetNames.size())return false;
     const auto reverbState=inputReverbSettings(fx);
     if(reverbState.engine!=ReverbEngine::convolution||!validReverbSettings(reverbState))return false;
+    if(!validDuskSettings(inputDuskSettings(fx)))return false;
     // One canonical parameter block per backend; switching backend replaces the
     // previous backend data so presets/saved slots never carry hidden state.
     if(fx.backend!=InputFxBackend::equalizer&&fx.parameters!=eqDefaults())return false;
@@ -101,6 +121,8 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&(fx.drive!=inputDriveDefaults()||fx.drivePreset!=0))return false;
     if(fx.backend!=InputFxBackend::reverb
         &&(fx.reverb!=reverbDefaults()||fx.reverbPreset!=0))return false;
+    if(fx.backend!=InputFxBackend::dusk
+        &&(fx.dusk!=duskDefaults()||fx.duskPreset!=0))return false;
     return true;
 }
 inline bool validInputFxChain(const InputFxChain& chain) noexcept {
@@ -206,33 +228,45 @@ struct InputStripView {
 struct InputTapSample {Stereo dry{},wet{},metered{},performed{};};
 class InputMixer {
 public:
-    InputMixer(){snap();adoptHandles.fill(-1);}
+    InputMixer(){snap();adoptHandles.fill(-1);adoptDuskHandles.fill(-1);}
     void prepare(double sampleRate) noexcept {
         rate=std::isfinite(sampleRate)&&sampleRate>0?sampleRate:48000.0;
         rampStep=1.0f/static_cast<float>(std::max(1.0,rate*0.02));
         reverbFadeFrames=static_cast<unsigned>(std::ceil(rate*0.02));
+        duskFadeFrames=reverbFadeFrames;
         tempo=120.0;
         MixerConfig pending{};
         for(unsigned n=0;n<63&&configs.pop(pending);++n)
             if(validMixerSettings(pending.settings))settings=pending.settings;
         resetReverbRuntime(true);
+        resetDuskRuntime(true);
         ReverbPoolReturn returned{};
         while(reverbReturns.pop(returned)){}
+        DuskPoolReturn returnedDusk{};
+        while(duskReturns.pop(returnedDusk)){}
         for(std::size_t i=0;i<inputFxCapacity;++i){
             reverbPoolFree[i]=static_cast<std::uint16_t>((1u<<inputReverbPoolPerSlot)-1u);
             for(auto& graph:reverbPool[i])graph.reset();
+            duskPoolFree[i]=static_cast<std::uint16_t>((1u<<inputDuskPoolPerSlot)-1u);
+            for(auto& graph:duskPool[i])graph.reset();
         }
         adoptStaged.store(false,std::memory_order_release);
         adoptHandles.fill(-1);
+        adoptDuskHandles.fill(-1);
         seenReverbOpenSerial=reverbOpenSerial.load(std::memory_order_acquire);
+        seenDuskOpenSerial=duskOpenSerial.load(std::memory_order_acquire);
         inputMeter.prepare(rate);
         recordMeter.prepare(rate);
-        snap();prepareDelayStorage();prepareFx();
+        snap();prepareDelayStorage();
+        // Every prepare rebuilds active native effects off audio, including
+        // native:dusk slots already prepared by an earlier prepare().
+        fxPrepared=false;prepareFx();
         fxPrepared=true;
         for(std::size_t i=0;i<inputFxCapacity;++i){
             const auto& fx=settings.input.fx[i];
             messageReverbShapeValid[i]=fx.backend==InputFxBackend::reverb;
             if(messageReverbShapeValid[i])messageReverbShape[i]=fx.reverb;
+            messageDuskBackend[i]=fx.backend==InputFxBackend::dusk&&effects[i].duskActive!=nullptr;
         }
     }
     // Audio-owner tempo update. Delay sync derives its read position without
@@ -251,17 +285,26 @@ public:
     bool configure(const MixerSettings& next) noexcept {
         if(!validMixerSettings(next))return false;
         reclaimReverbHandles();
+        reclaimDuskHandles();
         if(!configs.canPush())return false;
         const auto openSerial=reverbOpenSerial.load(std::memory_order_acquire);
         if(openSerial!=seenReverbOpenSerial){
             for(std::size_t i=0;i<inputFxCapacity;++i)messageReverbShapeValid[i]=false;
             seenReverbOpenSerial=openSerial;
         }
+        const auto duskSerial=duskOpenSerial.load(std::memory_order_acquire);
+        if(duskSerial!=seenDuskOpenSerial){
+            for(std::size_t i=0;i<inputFxCapacity;++i)messageDuskBackend[i]=false;
+            seenDuskOpenSerial=duskSerial;
+        }
         MixerConfig config{};
         config.settings=next;
         config.reverbHandle.fill(-1);
+        config.duskHandle.fill(-1);
         std::array<int,inputFxCapacity> acquired{};
         acquired.fill(-1);
+        std::array<int,inputFxCapacity> acquiredDusk{};
+        acquiredDusk.fill(-1);
         bool ok=true;
         if(fxPrepared){
             for(std::size_t i=0;i<inputFxCapacity;++i){
@@ -280,16 +323,31 @@ public:
                 }
                 config.reverbHandle[i]=static_cast<std::int8_t>(handle);
             }
+            if(ok)for(std::size_t i=0;i<inputFxCapacity;++i){
+                const auto& fx=next.input.fx[i];
+                if(fx.backend!=InputFxBackend::dusk||messageDuskBackend[i])continue;
+                const int handle=acquireDuskHandle(i);
+                if(handle<0){ok=false;break;}
+                acquiredDusk[i]=handle;
+                if(!prepareDuskGraph(*duskPool[i][static_cast<std::size_t>(handle)],
+                    inputDuskSettings(fx),i)){
+                    ok=false;break;
+                }
+                config.duskHandle[i]=static_cast<std::int8_t>(handle);
+            }
         }
         if(!ok||!configs.push(config)){
-            for(std::size_t i=0;i<inputFxCapacity;++i)
+            for(std::size_t i=0;i<inputFxCapacity;++i){
                 if(acquired[i]>=0)freeReverbHandleNow(i,acquired[i]);
+                if(acquiredDusk[i]>=0)freeDuskHandleNow(i,acquiredDusk[i]);
+            }
             return false;
         }
         if(fxPrepared)for(std::size_t i=0;i<inputFxCapacity;++i){
             const auto& fx=next.input.fx[i];
             messageReverbShapeValid[i]=fx.backend==InputFxBackend::reverb;
             if(messageReverbShapeValid[i])messageReverbShape[i]=fx.reverb;
+            messageDuskBackend[i]=fx.backend==InputFxBackend::dusk;
         }
         return true;
     }
@@ -303,6 +361,7 @@ public:
         if(!fxPrepared||!std::isfinite(sampleRate)||sampleRate!=rate)return false;
         cancelAdopt();
         reclaimReverbHandles();
+        reclaimDuskHandles();
         for(std::size_t i=0;i<inputFxCapacity;++i){
             if(next.input.fx[i].backend!=InputFxBackend::reverb)continue;
             const int handle=acquireReverbHandle(i);
@@ -313,29 +372,46 @@ public:
                 cancelAdopt();return false;
             }
         }
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            if(next.input.fx[i].backend!=InputFxBackend::dusk)continue;
+            const int handle=acquireDuskHandle(i);
+            if(handle<0){cancelAdopt();return false;}
+            adoptDuskHandles[i]=static_cast<std::int8_t>(handle);
+            if(!prepareDuskGraph(*duskPool[i][static_cast<std::size_t>(handle)],
+                inputDuskSettings(next.input.fx[i]),i)){
+                cancelAdopt();return false;
+            }
+        }
         adoptStaged.store(true,std::memory_order_release);
         return true;
     }
     void cancelAdopt() noexcept {
         adoptStaged.store(false,std::memory_order_release);
-        for(std::size_t i=0;i<inputFxCapacity;++i)
+        for(std::size_t i=0;i<inputFxCapacity;++i){
             if(adoptHandles[i]>=0)freeReverbHandleNow(i,adoptHandles[i]);
+            if(adoptDuskHandles[i]>=0)freeDuskHandleNow(i,adoptDuskHandles[i]);
+        }
         adoptHandles.fill(-1);
+        adoptDuskHandles.fill(-1);
     }
     // Project-open audio-boundary adoption: prevalidated, non-failing, snap.
     void adopt(const MixerSettings& next) noexcept {
         if(!validMixerSettings(next))return;
         reverbOpenSerial.fetch_add(1u,std::memory_order_release);
+        duskOpenSerial.fetch_add(1u,std::memory_order_release);
         // Supersede every configuration queued before the install boundary. A
         // message-owner push after this sample is a genuinely newer intent.
         MixerConfig discarded{};
         const auto pendingConfigs=configs.size();
         for(std::uint32_t n=0;n<pendingConfigs&&configs.pop(discarded);++n){
-            for(std::size_t i=0;i<inputFxCapacity;++i)
+            for(std::size_t i=0;i<inputFxCapacity;++i){
                 if(discarded.reverbHandle[i]>=0)retireReverbHandle(i,discarded.reverbHandle[i]);
+                if(discarded.duskHandle[i]>=0)retireDuskHandle(i,discarded.duskHandle[i]);
+            }
         }
         settings=next;snap();
         resetReverbRuntime(true);
+        resetDuskRuntime(true);
         prepareFx();
         adoptStaged.store(false,std::memory_order_release);
     }
@@ -343,20 +419,30 @@ public:
         MixerSettings next{};
         std::array<std::int8_t,inputFxCapacity> pendingHandles{};
         pendingHandles.fill(-1);
+        std::array<std::int8_t,inputFxCapacity> pendingDuskHandles{};
+        pendingDuskHandles.fill(-1);
         MixerConfig config{};
         bool changed=false;
         for(unsigned n=0;n<63&&configs.pop(config);++n){
             if(!validMixerSettings(config.settings)){
-                for(std::size_t i=0;i<inputFxCapacity;++i)
+                for(std::size_t i=0;i<inputFxCapacity;++i){
                     if(config.reverbHandle[i]>=0)retireReverbHandle(i,config.reverbHandle[i]);
+                    if(config.duskHandle[i]>=0)retireDuskHandle(i,config.duskHandle[i]);
+                }
                 continue;
             }
             next=config.settings;changed=true;
             for(std::size_t i=0;i<inputFxCapacity;++i){
                 const auto handle=config.reverbHandle[i];
-                if(handle<0)continue;
-                if(pendingHandles[i]>=0)retireReverbHandle(i,pendingHandles[i]);
-                pendingHandles[i]=handle;
+                if(handle>=0){
+                    if(pendingHandles[i]>=0)retireReverbHandle(i,pendingHandles[i]);
+                    pendingHandles[i]=handle;
+                }
+                const auto duskHandle=config.duskHandle[i];
+                if(duskHandle>=0){
+                    if(pendingDuskHandles[i]>=0)retireDuskHandle(i,pendingDuskHandles[i]);
+                    pendingDuskHandles[i]=duskHandle;
+                }
             }
         }
         if(changed){
@@ -365,8 +451,12 @@ public:
                 if(settings.input.fx[i].backend!=InputFxBackend::reverb&&pendingHandles[i]>=0){
                     retireReverbHandle(i,pendingHandles[i]);pendingHandles[i]=-1;
                 }
+                if(settings.input.fx[i].backend!=InputFxBackend::dusk&&pendingDuskHandles[i]>=0){
+                    retireDuskHandle(i,pendingDuskHandles[i]);pendingDuskHandles[i]=-1;
+                }
             }
             applyPreparedReverbs(pendingHandles);
+            applyPreparedDusks(pendingDuskHandles);
         }
         syncFx();
     }
@@ -439,6 +529,16 @@ public:
                 }
                 wetLeft=nextLeft;wetRight=nextRight;
             }
+            if(effect.duskActive&&(effect.duskSettings.enabled||effect.duskFadeRemaining)){
+                const float il[1]{wetLeft},ir[1]{wetRight};
+                float ol[1]{wetLeft},orr[1]{wetRight};
+                if(effect.duskActive->process(std::span<const float>(il,1),
+                    std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
+                    wetLeft=ol[0];wetRight=orr[0];
+                }
+                if(!effect.duskSettings.enabled&&effect.duskFadeRemaining)
+                    --effect.duskFadeRemaining;
+            }
         }
         // Input meter: post-FX/fader/pan, before mute and solo.
         const float meteredLeft=wetLeft*faderCurrent*panLeftCurrent;
@@ -479,11 +579,17 @@ private:
         int reverbPreviousHandle=-1;
         unsigned reverbFadeRemaining=0;
         ReverbSettings reverbSettings{};
+        Dusk* duskActive=nullptr;
+        int duskHandle=-1;
+        unsigned duskFadeRemaining=0;
+        DuskSettings duskSettings{};
     };
     struct ReverbPoolReturn {std::uint8_t slot=0,handle=0;};
+    struct DuskPoolReturn {std::uint8_t slot=0,handle=0;};
     struct MixerConfig {
         MixerSettings settings{};
         std::array<std::int8_t,inputFxCapacity> reverbHandle{};
+        std::array<std::int8_t,inputFxCapacity> duskHandle{};
     };
     static_assert(std::is_trivially_copyable_v<MixerConfig>);
     void reclaimReverbHandles() noexcept {
@@ -560,6 +666,68 @@ private:
             runtime.reverbSettings=runtime.reverbActive->settings();
         }
     }
+    void reclaimDuskHandles() noexcept {
+        DuskPoolReturn item{};
+        while(duskReturns.pop(item)){
+            if(item.slot>=inputFxCapacity||item.handle>=inputDuskPoolPerSlot)continue;
+            const std::uint16_t bit=static_cast<std::uint16_t>(1u<<item.handle);
+            if(duskPoolFree[item.slot]&bit)continue;
+            duskPool[item.slot][item.handle].reset();
+            duskPoolFree[item.slot]|=bit;
+        }
+    }
+    int acquireDuskHandle(std::size_t slot) noexcept {
+        for(std::size_t handle=0;handle<inputDuskPoolPerSlot;++handle){
+            const std::uint16_t bit=static_cast<std::uint16_t>(1u<<handle);
+            if(!(duskPoolFree[slot]&bit))continue;
+            try {
+                duskPool[slot][handle]=std::make_unique<Dusk>();
+            }catch(...){return -1;}
+            duskPoolFree[slot]&=static_cast<std::uint16_t>(~bit);
+            return static_cast<int>(handle);
+        }
+        return -1;
+    }
+    void freeDuskHandleNow(std::size_t slot,int handle) noexcept {
+        if(slot>=inputFxCapacity||handle<0||handle>=static_cast<int>(inputDuskPoolPerSlot))return;
+        duskPool[slot][static_cast<std::size_t>(handle)].reset();
+        duskPoolFree[slot]|=static_cast<std::uint16_t>(1u<<handle);
+    }
+    bool prepareDuskGraph(Dusk& graph,const DuskSettings& target,std::size_t slot) noexcept {
+        if(!validDuskSettings(target))return false;
+        return graph.prepare(rate,target,inputDuskSeed(slot));
+    }
+    void retireDuskHandle(std::size_t slot,int handle) noexcept {
+        if(handle<0)return;
+        DuskPoolReturn item{static_cast<std::uint8_t>(slot),static_cast<std::uint8_t>(handle)};
+        (void)duskReturns.push(item);
+    }
+    void resetDuskRuntime(bool returnHandles) noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            auto& runtime=effects[i];
+            if(returnHandles&&runtime.duskHandle>=0)
+                retireDuskHandle(i,runtime.duskHandle);
+            runtime.duskActive=nullptr;runtime.duskHandle=-1;
+            runtime.duskFadeRemaining=0;runtime.duskSettings={};
+        }
+    }
+    void applyPreparedDusks(const std::array<std::int8_t,inputFxCapacity>& handles) noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            const auto handle=handles[i];
+            if(handle<0)continue;
+            if(handle>=static_cast<int>(inputDuskPoolPerSlot)||!duskPool[i][static_cast<std::size_t>(handle)]){
+                retireDuskHandle(i,handle);
+                continue;
+            }
+            auto& runtime=effects[i];
+            if(runtime.duskHandle>=0&&runtime.duskHandle!=handle)
+                retireDuskHandle(i,runtime.duskHandle);
+            runtime.duskActive=duskPool[i][static_cast<std::size_t>(handle)].get();
+            runtime.duskHandle=handle;
+            runtime.duskSettings=runtime.duskActive->settings();
+            runtime.duskFadeRemaining=0;
+        }
+    }
     void prepareDelayStorage() noexcept {
         for(std::size_t i=0;i<inputFxCapacity;++i){
             DelaySettings initial{};
@@ -619,6 +787,30 @@ private:
                     if(prepareReverbGraph(directReverbs[i],reverbTarget,i)){
                         runtime.reverbActive=&directReverbs[i];
                         runtime.reverbSettings=reverbTarget;
+                    }
+                }
+            }
+            runtime.duskActive=nullptr;runtime.duskHandle=-1;
+            runtime.duskFadeRemaining=0;runtime.duskSettings={};
+            if(target.backend==InputFxBackend::dusk){
+                const auto staged=adoptStaged.load(std::memory_order_acquire)?adoptDuskHandles[i]:-1;
+                if(staged>=0&&staged<static_cast<int>(inputDuskPoolPerSlot)
+                    &&duskPool[i][static_cast<std::size_t>(staged)]){
+                    adoptDuskHandles[i]=-1;
+                    runtime.duskActive=duskPool[i][static_cast<std::size_t>(staged)].get();
+                    runtime.duskHandle=staged;
+                    runtime.duskSettings=runtime.duskActive->settings();
+                    runtime.duskFadeRemaining=0;
+                }else if(!fxPrepared){
+                    const int handle=acquireDuskHandle(i);
+                    if(handle>=0){
+                        const auto duskTarget=inputDuskSettings(target);
+                        if(prepareDuskGraph(*duskPool[i][static_cast<std::size_t>(handle)],duskTarget,i)){
+                            runtime.duskActive=duskPool[i][static_cast<std::size_t>(handle)].get();
+                            runtime.duskHandle=handle;
+                            runtime.duskSettings=duskTarget;
+                            runtime.duskFadeRemaining=0;
+                        }else freeDuskHandleNow(i,handle);
                     }
                 }
             }
@@ -707,6 +899,19 @@ private:
                     }
                 }
             }
+            if(runtime.duskActive){
+                DuskSettings desired{};
+                if(target.backend==InputFxBackend::dusk)desired=inputDuskSettings(target);
+                else {desired=runtime.duskSettings;desired.enabled=false;}
+                if(runtime.duskSettings!=desired){
+                    const bool wasEnabled=runtime.duskSettings.enabled;
+                    if(runtime.duskActive->set(desired)){
+                        runtime.duskSettings=desired;
+                        if(desired.enabled)runtime.duskFadeRemaining=0;
+                        else if(wasEnabled)runtime.duskFadeRemaining=duskFadeFrames?duskFadeFrames:1u;
+                    }
+                }
+            }
             runtime.backend=target.backend;
         }
     }
@@ -751,12 +956,23 @@ private:
     std::array<std::int8_t,inputFxCapacity> adoptHandles{};
     std::atomic<bool> adoptStaged{false};
     SpscQueue<ReverbPoolReturn,64> reverbReturns;
+    // Dusk storage is fixed-size and prepared off the audio callback into a
+    // bounded per-slot pool. Live enable/bypass/parameter/preset edits reuse
+    // the prepared Dusk object; replacements are handed off lock-free and the
+    // retired objects are collected off audio through duskReturns.
+    std::array<std::array<std::unique_ptr<Dusk>,inputDuskPoolPerSlot>,inputFxCapacity> duskPool{};
+    std::array<std::uint16_t,inputFxCapacity> duskPoolFree{};
+    std::array<std::int8_t,inputFxCapacity> adoptDuskHandles{};
+    SpscQueue<DuskPoolReturn,64> duskReturns;
+    std::array<bool,inputFxCapacity> messageDuskBackend{};
+    std::atomic<std::uint32_t> duskOpenSerial{0};
+    std::uint32_t seenDuskOpenSerial=0;
     std::array<ReverbValues,inputFxCapacity> messageReverbShape{};
     std::array<bool,inputFxCapacity> messageReverbShapeValid{};
     std::atomic<std::uint32_t> reverbOpenSerial{0};
     std::uint32_t seenReverbOpenSerial=0;
     bool fxPrepared=false;
-    unsigned reverbFadeFrames=0;
+    unsigned reverbFadeFrames=0,duskFadeFrames=0;
     std::array<bool,inputFxCapacity> delayReady{};
     std::array<EffectRuntime,inputFxCapacity> effects{};
     MixerSettings settings{};

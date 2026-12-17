@@ -40,7 +40,7 @@
         inputFxPanel.style.cssText='grid-column:1 / -1;display:none;border-color:#4fd';
         inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — INPUT FX (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span></div>
             <div class="module-content">
-            <div class="mixer-label">INPUT 0 · INPUT FX SLOT, NATIVE EQ, COMPRESSOR, DELAY, DRIVE, REVERB &amp; PRESETS</div>
+            <div class="mixer-label">INPUT 0 · INPUT FX SLOT, NATIVE EQ, COMPRESSOR, DELAY, DRIVE, REVERB, DUSK &amp; PRESETS</div>
             <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
                 <label>SLOT <select id="native-input-fx-slot" aria-label="Input FX slot"><option value="0">FX 1</option><option value="1">FX 2</option><option value="2">FX 3</option><option value="3">FX 4</option></select></label>
                 <label>EQ ON <input id="native-input-eq-enabled" type="checkbox" aria-label="Input EQ enabled"></label>
@@ -105,6 +105,17 @@
                 <label>DECAY <input id="native-input-reverb-decay" class="mixer-slider" type="range" min="0.1" max="5" step="0.1" value="1.8" aria-label="Input Reverb decay"><output id="native-input-reverb-decay-value">1.80</output></label>
                 <label>DAMP <input id="native-input-reverb-damp" class="mixer-slider" type="range" min="500" max="20000" step="100" value="20000" aria-label="Input Reverb damp"><output id="native-input-reverb-damp-value">20000.00</output></label>
                 <label>PREDLY <input id="native-input-reverb-predelay" class="mixer-slider" type="range" min="0" max="0.25" step="0.005" value="0" aria-label="Input Reverb predelay"><output id="native-input-reverb-predelay-value">0.00</output></label>
+                <span style="flex-basis:100%;height:0;"></span>
+                <label>DUSK ON <input id="native-input-dusk-enabled" type="checkbox" aria-label="Input Dusk enabled"></label>
+                <label>DUSK PRESET <select id="native-input-dusk-preset" aria-label="Input Dusk preset"><option value="">-- CUSTOM --</option><option value="default">default</option><option value="shimmer-pad">shimmer-pad</option><option value="ghost-choir">ghost-choir</option><option value="horror-drone">horror-drone</option><option value="glitch-verb">glitch-verb</option><option value="deep-space">deep-space</option><option value="eerie-whisper">eerie-whisper</option><option value="frozen-texture">frozen-texture</option></select></label>
+                <label>TIME <input id="native-input-dusk-time" class="mixer-slider" type="range" min="10" max="5000" step="10" value="1500" aria-label="Input Dusk time"><output id="native-input-dusk-time-value">1500.00</output></label>
+                <label>G.MIX <input id="native-input-dusk-grainMix" class="mixer-slider" type="range" min="0" max="1" step="0.01" value="0.2" aria-label="Input Dusk grain mix"><output id="native-input-dusk-grainMix-value">0.20</output></label>
+                <label>G.SIZE <input id="native-input-dusk-grainSize" class="mixer-slider" type="range" min="0.01" max="1" step="0.01" value="0.5" aria-label="Input Dusk grain size"><output id="native-input-dusk-grainSize-value">0.50</output></label>
+                <label>HAUNT <input id="native-input-dusk-haunt" class="mixer-slider" type="range" min="0" max="880" step="1" value="0" aria-label="Input Dusk haunt"><output id="native-input-dusk-haunt-value">0.00</output></label>
+                <label>SHIM <input id="native-input-dusk-shimmer" class="mixer-slider" type="range" min="0" max="1" step="0.01" value="0" aria-label="Input Dusk shimmer"><output id="native-input-dusk-shimmer-value">0.00</output></label>
+                <label>V.MIX <input id="native-input-dusk-verbMix" class="mixer-slider" type="range" min="0" max="1" step="0.01" value="0.4" aria-label="Input Dusk verb mix"><output id="native-input-dusk-verbMix-value">0.40</output></label>
+                <label>PAN SPD <input id="native-input-dusk-panSpeed" class="mixer-slider" type="range" min="0" max="5" step="0.1" value="0" aria-label="Input Dusk pan speed"><output id="native-input-dusk-panSpeed-value">0.00</output></label>
+                <label>PAN DPT <input id="native-input-dusk-panDepth" class="mixer-slider" type="range" min="0" max="1" step="0.1" value="0.8" aria-label="Input Dusk pan depth"><output id="native-input-dusk-panDepth-value">0.80</output></label>
                 <label>PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label>
                 <button id="native-input-eq-reset-flat" type="button" class="small" aria-label="Reset selected input EQ slot to flat defaults">RESET FLAT</button>
                 <button id="native-input-eq-clear-slot" type="button" class="small" aria-label="Clear selected input FX slot to empty">CLEAR SLOT</button>
@@ -116,7 +127,7 @@
                 <button id="native-input-fx-preset-move-down" type="button" class="small">MOVE DOWN</button>
                 <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
             </div>
-            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. Loop track effects and Reverse stay in the Loop tabs. Native EQ (native:eq), Compressor (native:compressor), Delay (native:delay), Drive (native:drive, fixed distortion kind) and Reverb (native:reverb, fixed convolution engine) are the implemented input effects; other track effects are not yet available on inputs.</p>
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. Loop track effects and Reverse stay in the Loop tabs. Native EQ (native:eq), Compressor (native:compressor), Delay (native:delay), Drive (native:drive, fixed distortion kind), Reverb (native:reverb, fixed convolution engine) and Dusk (native:dusk, existing Dusk DSP) are the implemented input effects; other track effects are not yet available on inputs.</p>
             </div>`;
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const output = document.createElement('div'); output.className='mixer-row';
@@ -234,6 +245,11 @@
         const inputReverbNames=['volume','mix','duration','decay','damp','predelay'];
         const inputReverbControls=Object.fromEntries(inputReverbNames.map(name=>[name,inputFxPanel.querySelector('#native-input-reverb-'+name)]));
         const inputReverbOutputs=Object.fromEntries(Object.keys(inputReverbControls).map(name=>[name,inputFxPanel.querySelector('#native-input-reverb-'+name+'-value')]));
+        const inputDuskEnabled=inputFxPanel.querySelector('#native-input-dusk-enabled');
+        const inputDuskPreset=inputFxPanel.querySelector('#native-input-dusk-preset');
+        const inputDuskNames=['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'];
+        const inputDuskControls=Object.fromEntries(inputDuskNames.map(name=>[name,inputFxPanel.querySelector('#native-input-dusk-'+name)]));
+        const inputDuskOutputs=Object.fromEntries(Object.keys(inputDuskControls).map(name=>[name,inputFxPanel.querySelector('#native-input-dusk-'+name+'-value')]));
         const inputFxPresetSelect=inputFxPanel.querySelector('#native-input-fx-preset'),inputFxPresetName=inputFxPanel.querySelector('#native-input-fx-preset-name');
         const inputFxPresetSave=inputFxPanel.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=inputFxPanel.querySelector('#native-input-fx-preset-delete');
         const inputFxPresetRename=inputFxPanel.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=inputFxPanel.querySelector('#native-input-fx-preset-duplicate');
@@ -246,7 +262,7 @@
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDriveEnabled,inputDrivePreset,inputReverbEnabled,inputReverbPreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),...Object.values(inputDelayControls),...Object.values(inputDriveControls),...Object.values(inputReverbControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDriveEnabled,inputDrivePreset,inputReverbEnabled,inputReverbPreset,inputDuskEnabled,inputDuskPreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),...Object.values(inputDelayControls),...Object.values(inputDriveControls),...Object.values(inputReverbControls),...Object.values(inputDuskControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -994,12 +1010,13 @@
         inputMute.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({mute:!strip.mute});});
         inputSolo.addEventListener('click',()=>{const strip=snapshot?.mixer?.inputs?.[0];if(strip)sendMixer({solo:!strip.solo});});
         // INPUT_FX_SLOT_UI_BEGIN
-        let inputFxSlot=0,inputFxSlotEpoch=0,inputDrivePresetSerial=0,inputDrivePresetRejected=null,inputDrivePresetGeneration=null;
+        let inputFxSlot=0,inputFxSlotEpoch=0,inputDrivePresetSerial=0,inputDrivePresetRejected=null,inputDrivePresetGeneration=null,inputDuskPresetSerial=0,inputDuskPresetRejected=null,inputDuskPresetGeneration=null;
         const inputEqDefaults={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
         const inputCompressorDefaults={threshold:-16,ratio:4,knee:10,attack:.01,release:.15,gain:2,mix:1};
         const inputDelayDefaults={time:.375,repetitions:4,damp:3000,mix:.4,panSpeed:0,panDepth:.8,sync:0};
         const inputDriveDefaults={amount:40,shape:.5,tone:4000,volume:.8,mix:1};
         const inputReverbDefaults={volume:1,mix:.15,duration:1.2,decay:1.8,damp:20000,predelay:0};
+        const inputDuskDefaults={time:1500,grainMix:.2,grainSize:.5,haunt:0,shimmer:0,verbMix:.4,panSpeed:0,panDepth:.8};
         function inputCompressorDigits(name){return name==='attack'?3:2;}
         function showInputEqSlot(strip,slot,preserveFocus){
             const inputEq=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:eq');
@@ -1057,13 +1074,28 @@
                 inputReverbOutputs[name].textContent=Number(control.value).toFixed(2);
             });
         }
+        function showInputDuskSlot(strip,slot,preserveFocus){
+            const inputDusk=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:dusk');
+            inputDuskEnabled.checked=!!inputDusk?.enabled;
+            const generationChanged=inputDuskPresetGeneration!==snapshot?.generation;
+            inputDuskPresetGeneration=snapshot?.generation;
+            const followNative=inputDuskPresetRejected?.slot===slot
+                &&inputDuskPresetRejected.epoch===inputFxSlotEpoch
+                &&inputDuskPresetRejected.generation===snapshot?.generation;
+            if(!preserveFocus||document.activeElement!==inputDuskPreset||followNative||generationChanged)
+                inputDuskPreset.value=inputDusk?.preset??'';
+            Object.entries(inputDuskControls).forEach(([name,control])=>{
+                if(!preserveFocus||document.activeElement!==control)control.value=inputDusk?.parameters?.[name]??inputDuskDefaults[name];
+                inputDuskOutputs[name].textContent=Number(control.value).toFixed(2);
+            });
+        }
         inputFxSlotSelect.addEventListener('change',()=>{
             const value=Number(inputFxSlotSelect.value);
             if(!Number.isInteger(value)||value<0||value>=4){inputFxSlotSelect.value=String(inputFxSlot);return;}
-            ++inputFxSlotEpoch;inputDrivePresetRejected=null;
+            ++inputFxSlotEpoch;inputDrivePresetRejected=null;inputDuskPresetRejected=null;
             inputFxSlot=value;
             const strip=snapshot?.mixer?.inputs?.[0];
-            if(strip){showInputEqSlot(strip,inputFxSlot,false);showInputCompressorSlot(strip,inputFxSlot,false);showInputDelaySlot(strip,inputFxSlot,false);showInputDriveSlot(strip,inputFxSlot,false);showInputReverbSlot(strip,inputFxSlot,false);}
+            if(strip){showInputEqSlot(strip,inputFxSlot,false);showInputCompressorSlot(strip,inputFxSlot,false);showInputDelaySlot(strip,inputFxSlot,false);showInputDriveSlot(strip,inputFxSlot,false);showInputReverbSlot(strip,inputFxSlot,false);showInputDuskSlot(strip,inputFxSlot,false);}
         });
         inputEqEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx');});
         Object.entries(inputEqControls).forEach(([name,control])=>control.addEventListener('input',()=>{
@@ -1144,6 +1176,27 @@
             inputFxPresetSelection='';
             inputReverbOutputs[name].textContent=Number(control.value).toFixed(2);
             sendMixer({slot:inputFxSlot,backend:'native:reverb',parameters:{[name]:Number(control.value)}},false,'fx');
+        }));
+        inputDuskEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:dusk',enabled:inputDuskEnabled.checked},false,'fx');});
+        inputDuskPreset.addEventListener('change',async()=>{
+            const serial=++inputDuskPresetSerial;
+            inputDuskPresetRejected=null;
+            if(!inputDuskPreset.value)return;
+            const slot=inputFxSlot,epoch=inputFxSlotEpoch,generation=snapshot?.generation;
+            const preset=inputDuskPreset.value;
+            inputFxPresetSelection='';
+            showInputFxPresetSelection();
+            const reply=await sendMixer({slot,backend:'native:dusk',preset},false,'fx');
+            if(!reply?.ok&&serial===inputDuskPresetSerial&&epoch===inputFxSlotEpoch
+                &&slot===inputFxSlot&&generation===snapshot?.generation){
+                inputDuskPresetRejected={slot,epoch,generation};
+                showInputDuskSlot(snapshot?.mixer?.inputs?.[0],slot,true);
+            }
+        });
+        Object.entries(inputDuskControls).forEach(([name,control])=>control.addEventListener('input',()=>{
+            inputFxPresetSelection='';
+            inputDuskOutputs[name].textContent=Number(control.value).toFixed(2);
+            sendMixer({slot:inputFxSlot,backend:'native:dusk',parameters:{[name]:Number(control.value)}},false,'fx');
         }));
         // INPUT_FX_SLOT_UI_END
         monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});
@@ -1475,6 +1528,7 @@
                     showInputDelaySlot(strip,inputFxSlot,true);
                     showInputDriveSlot(strip,inputFxSlot,true);
                     showInputReverbSlot(strip,inputFxSlot,true);
+                    showInputDuskSlot(strip,inputFxSlot,true);
                     inputEqEnabled.disabled=!active;
                     inputEqReset.disabled=!active;
                     inputEqClear.disabled=!active;
@@ -1492,6 +1546,9 @@
                     inputReverbEnabled.disabled=!active;
                     inputReverbPreset.disabled=!active;
                     Object.values(inputReverbControls).forEach(control=>{control.disabled=!active;});
+                    inputDuskEnabled.disabled=!active;
+                    inputDuskPreset.disabled=!active;
+                    Object.values(inputDuskControls).forEach(control=>{control.disabled=!active;});
                     inputMute.setAttribute('aria-pressed',String(!!strip.mute));
                     inputMute.style.background=strip.mute?'#f00':'#222';inputMute.style.color=strip.mute?'#000':'#fff';
                     inputSolo.setAttribute('aria-pressed',String(!!strip.solo));
