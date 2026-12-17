@@ -22,6 +22,26 @@
                 <label>BAND Hz <input id="native-input-eq-p1Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="1000" aria-label="Input EQ first band frequency"><output id="native-input-eq-p1Freq-value">1000</output></label>
                 <label>BAND dB <input id="native-input-eq-p1Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ first band gain"><output id="native-input-eq-p1Gain-value">0.0</output></label>
                 <label>HIGH CUT <input id="native-input-eq-hcFreq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="20000" aria-label="Input EQ high cut frequency"><output id="native-input-eq-hcFreq-value">20000</output></label>
+                <label>LS Hz <input id="native-input-eq-lsFreq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="100" aria-label="Input EQ low shelf frequency"><output id="native-input-eq-lsFreq-value">100</output></label>
+                <label>LS dB <input id="native-input-eq-lsGain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ low shelf gain"><output id="native-input-eq-lsGain-value">0.0</output></label>
+                <label>B1 Q <input id="native-input-eq-p1Q" class="mixer-slider" type="range" min="0.1" max="10" step="0.01" value="0.707" aria-label="Input EQ first band Q"><output id="native-input-eq-p1Q-value">0.71</output></label>
+                <label>B2 Hz <input id="native-input-eq-p2Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="500" aria-label="Input EQ second band frequency"><output id="native-input-eq-p2Freq-value">500</output></label>
+                <label>B2 dB <input id="native-input-eq-p2Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ second band gain"><output id="native-input-eq-p2Gain-value">0.0</output></label>
+                <label>B2 Q <input id="native-input-eq-p2Q" class="mixer-slider" type="range" min="0.1" max="10" step="0.01" value="0.707" aria-label="Input EQ second band Q"><output id="native-input-eq-p2Q-value">0.71</output></label>
+                <label>B3 Hz <input id="native-input-eq-p3Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="1000" aria-label="Input EQ third band frequency"><output id="native-input-eq-p3Freq-value">1000</output></label>
+                <label>B3 dB <input id="native-input-eq-p3Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ third band gain"><output id="native-input-eq-p3Gain-value">0.0</output></label>
+                <label>B3 Q <input id="native-input-eq-p3Q" class="mixer-slider" type="range" min="0.1" max="10" step="0.01" value="0.707" aria-label="Input EQ third band Q"><output id="native-input-eq-p3Q-value">0.71</output></label>
+                <label>B4 Hz <input id="native-input-eq-p4Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="2000" aria-label="Input EQ fourth band frequency"><output id="native-input-eq-p4Freq-value">2000</output></label>
+                <label>B4 dB <input id="native-input-eq-p4Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ fourth band gain"><output id="native-input-eq-p4Gain-value">0.0</output></label>
+                <label>B4 Q <input id="native-input-eq-p4Q" class="mixer-slider" type="range" min="0.1" max="10" step="0.01" value="0.707" aria-label="Input EQ fourth band Q"><output id="native-input-eq-p4Q-value">0.71</output></label>
+                <label>B5 Hz <input id="native-input-eq-p5Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="4000" aria-label="Input EQ fifth band frequency"><output id="native-input-eq-p5Freq-value">4000</output></label>
+                <label>B5 dB <input id="native-input-eq-p5Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ fifth band gain"><output id="native-input-eq-p5Gain-value">0.0</output></label>
+                <label>B5 Q <input id="native-input-eq-p5Q" class="mixer-slider" type="range" min="0.1" max="10" step="0.01" value="0.707" aria-label="Input EQ fifth band Q"><output id="native-input-eq-p5Q-value">0.71</output></label>
+                <label>B6 Hz <input id="native-input-eq-p6Freq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="8000" aria-label="Input EQ sixth band frequency"><output id="native-input-eq-p6Freq-value">8000</output></label>
+                <label>B6 dB <input id="native-input-eq-p6Gain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ sixth band gain"><output id="native-input-eq-p6Gain-value">0.0</output></label>
+                <label>B6 Q <input id="native-input-eq-p6Q" class="mixer-slider" type="range" min="0.1" max="10" step="0.01" value="0.707" aria-label="Input EQ sixth band Q"><output id="native-input-eq-p6Q-value">0.71</output></label>
+                <label>HS Hz <input id="native-input-eq-hsFreq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="5000" aria-label="Input EQ high shelf frequency"><output id="native-input-eq-hsFreq-value">5000</output></label>
+                <label>HS dB <input id="native-input-eq-hsGain" class="mixer-slider" type="range" min="-24" max="24" step="0.1" value="0" aria-label="Input EQ high shelf gain"><output id="native-input-eq-hsGain-value">0.0</output></label>
                 <label>PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label>
                 <label>NAME <input id="native-input-fx-preset-name" type="text" maxlength="64" aria-label="Input FX preset name"></label>
                 <button id="native-input-fx-preset-save" type="button" class="small">SAVE PRESET</button>
@@ -134,7 +154,8 @@
         const inputFaderValue=input.querySelector('#native-input-fader-value'),inputPan=input.querySelector('#native-input-pan');
         const inputFxSlotSelect=input.querySelector('#native-input-fx-slot');
         const inputEqEnabled=input.querySelector('#native-input-eq-enabled');
-        const inputEqControls=Object.fromEntries(['lcFreq','p1Freq','p1Gain','hcFreq'].map(name=>[name,input.querySelector('#native-input-eq-'+name)]));
+        const inputEqNames=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];
+        const inputEqControls=Object.fromEntries(inputEqNames.map(name=>[name,input.querySelector('#native-input-eq-'+name)]));
         const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,input.querySelector('#native-input-eq-'+name+'-value')]));
         const inputFxPresetSelect=input.querySelector('#native-input-fx-preset'),inputFxPresetName=input.querySelector('#native-input-fx-preset-name');
         const inputFxPresetSave=input.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=input.querySelector('#native-input-fx-preset-delete');
@@ -898,12 +919,13 @@
         // INPUT_FX_SLOT_UI_BEGIN
         let inputFxSlot=0;
         function showInputEqSlot(strip,slot,preserveFocus){
-            const defaults={lcFreq:20,p1Freq:1000,p1Gain:0,hcFreq:20000};
+            const defaults={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
             const inputEq=strip?.fxSlots?.find(effect=>effect.slot===slot&&effect.backend==='native:eq');
             inputEqEnabled.checked=!!inputEq?.enabled;
             Object.entries(inputEqControls).forEach(([name,control])=>{
                 if(!preserveFocus||document.activeElement!==control)control.value=inputEq?.parameters?.[name]??defaults[name];
-                inputEqOutputs[name].textContent=Number(control.value).toFixed(name==='p1Gain'?1:0);
+                const digits=name.endsWith('Gain')?1:name.endsWith('Q')?2:0;
+                inputEqOutputs[name].textContent=Number(control.value).toFixed(digits);
             });
         }
         inputFxSlotSelect.addEventListener('change',()=>{
@@ -916,7 +938,8 @@
         inputEqEnabled.addEventListener('change',()=>{inputFxPresetSelection='';sendMixer({slot:inputFxSlot,backend:'native:eq',enabled:inputEqEnabled.checked},false,'fx');});
         Object.entries(inputEqControls).forEach(([name,control])=>control.addEventListener('input',()=>{
             inputFxPresetSelection='';
-            inputEqOutputs[name].textContent=Number(control.value).toFixed(name==='p1Gain'?1:0);
+            const digits=name.endsWith('Gain')?1:name.endsWith('Q')?2:0;
+            inputEqOutputs[name].textContent=Number(control.value).toFixed(digits);
             sendMixer({slot:inputFxSlot,backend:'native:eq',parameters:{[name]:Number(control.value)}},false,'fx');
         }));
         // INPUT_FX_SLOT_UI_END

@@ -346,3 +346,27 @@ and physical-device checks are not established by software regressions.
   Windows/Linux validation and independent audit; physical device/listening,
   hosting, factory catalog import-export and native executable CLI claims are
   unchanged.
+
+## Input EQ remaining parameters — candidate 17 December 2026
+
+- Exposed the remaining 20 native:eq parameters for the selected InputId 0 FX
+  placement in the existing native INPUT strip: low/high shelf
+  frequency/gain, bands 2..6 frequency/gain/Q and first-band Q. Each new
+  control keeps the `native-input-eq-<param>` and `-value` ID pattern, mirrors
+  the native parameter defaults/ranges, displays the selected slot's own value
+  (or native default for an empty slot) and sends the existing generation-bound
+  `mixer` `fx` request with `slot`, `backend: "native:eq"` and only the changed
+  `parameters` field.
+- The existing SLOT selector and low/high cut/first-band controls keep their
+  IDs, markup and behavior. Slot selection remains presentation-only with
+  focus ownership and preserved preset selection; real edits of any remaining
+  control clear preset selection. No DSP, backend registry, preset/state
+  schema, routing or development CLI changes are made.
+- Tests extend FrontendTests (all 24 markup/control bindings, defaults,
+  formatting, focused-control refresh, exact changed-field requests and
+  preset-selection clearing) and actual WebView2 NativeUiSmoke (defaults,
+  per-slot display, exact intercepted requests for Q/band/shelf edits with
+  focus ownership, preset clearing and post-reload display of native slot 0
+  values). This candidate awaits deterministic Windows/Linux validation and
+  independent audit; listening, hosting, wrapper and native executable CLI
+  claims are unchanged.

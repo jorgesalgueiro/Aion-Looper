@@ -1,4 +1,6 @@
-From: independent audit - 17 December 2026 UTC
-Source checkpoint: b68cf9e5e88547c32179dae891121c0c223a28f7 + accepted candidate working tree.
+AUDIT ACCEPTED - 17 December 2026 UTC
+Source checkpoint: 7b6dfee6a940d89e476eca905739bb70f3e14d61 + accepted working tree.
+Outcome: remaining native:eq INPUT strip controls and current-source WebView2 coverage accepted; exact-input validation passed drift-free.
 
-ACTIVE ASSIGNMENT: expose the remaining native:eq parameters for the selected InputId 0 FX placement in the native INPUT strip. Keep the SLOT selector (id native-input-fx-slot, values 0..3) and existing EQ controls/IDs unchanged; add focused controls for the remaining native EQ bands/Q/shelf parameters targeting only the changed field of the selected slot with exact generation-bound mixer/fx requests. Slot selection stays presentation-only, preserves preset selection and focus ownership, and real edits clear preset selection. No DSP, backend registry, state schema, CLI or layout regressions; extend FrontendTests and actual WebView2 NativeUiSmoke, document in docs, and await deterministic validation and fresh audit.
+ACTIVE ASSIGNMENT
+Task: Add one focused slice only: a RESET FLAT action for the selected InputId 0 native:eq placement in the native INPUT strip. Reuse the existing generation-bound mixer fx request with the 24 native defaults from source/core/Equalizer.h, clear preset selection, preserve focus and other slots, and keep all existing controls/IDs/state/DSP/backend/CLI unchanged. Extend FrontendTests and actual WebView2 NativeUiSmoke with exact request/default/focus/preset/per-slot assertions; record any unmapped harness evidence honestly and do not add hosting, mastering targets, tracker policy or packaging.

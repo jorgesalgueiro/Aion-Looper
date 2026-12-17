@@ -16787,3 +16787,61 @@ build/agent-automation/logs/input-fx-slots/):
 Remaining for deterministic validation: coordinator incremental build, mapped
 Windows/Linux 64/128 checks and fresh independent audit. No physical
 device/listening/OS-dialog/wrapper/packaging claims.
+From: independent audit - 17 December 2026 UTC
+Source checkpoint: b68cf9e5e88547c32179dae891121c0c223a28f7 + accepted candidate working tree.
+
+ACTIVE ASSIGNMENT: expose the remaining native:eq parameters for the selected InputId 0 FX placement in the native INPUT strip. Keep the SLOT selector (id native-input-fx-slot, values 0..3) and existing EQ controls/IDs unchanged; add focused controls for the remaining native EQ bands/Q/shelf parameters targeting only the changed field of the selected slot with exact generation-bound mixer/fx requests. Slot selection stays presentation-only, preserves preset selection and focus ownership, and real edits clear preset selection. No DSP, backend registry, state schema, CLI or layout regressions; extend FrontendTests and actual WebView2 NativeUiSmoke, document in docs, and await deterministic validation and fresh audit.From: implementation session - 17 December 2026 UTC
+Source checkpoint: 7b6dfee6a940d89e476eca905739bb70f3e14d61 + candidate working tree.
+ACTIVE ASSIGNMENT: awaiting supervisor audit and deterministic validation of the native INPUT strip remaining native:eq parameter controls. Do not start another slice until accepted.
+
+Outcome:
+- Exposed all remaining native:eq parameters for selected InputId 0 FX placement: lsFreq/lsGain, p1Q, p2..p6 Freq/Gain/Q, hsFreq/hsGain. Existing SLOT selector (native-input-fx-slot, 0..3) and lcFreq/p1Freq/p1Gain/hcFreq IDs/markup unchanged.
+- Controls use native-input-eq-<param> / -value IDs, native defaults/ranges, selected-slot display (defaults+bypass for empty slot), focus ownership, and exact generation-bound mixer/fx requests carrying only changed parameter. Slot selection remains presentation-only and preserves preset selection; real remaining-control edits clear preset selection.
+- No DSP/backend/state schema/CLI/layout changes.
+
+Changed files:
+- resources/native/looper.js
+- tests/FrontendTests.cjs
+- tests/NativeUiSmoke.cjs
+- docs/CLI.md
+- docs/PERFORMANCE_RECORDING_EXPORT.md
+
+Evidence:
+- Syntax checks: node --check passed for looper.js, FrontendTests.cjs, NativeUiSmoke.cjs.
+- FrontendTests: exit 0 log D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\dev-57a673719ae94e3fb84158d92a7e2cbf\frontend-input-eq-20261217T104835562113Z-dc283edc.log (covers all 24 controls, defaults/formatting, focus refresh, exact changed-field requests, preset clearing).
+- No native build, Windows/Linux acceptance matrices, or actual WebView2 NativeUiSmoke run in this session (left for coordinator).
+
+Next: deterministic incremental build, mapped Windows/Linux 64/128 tests, actual WebView2 NativeUiSmoke, then fresh independent audit.
+From: independent audit - 17 December 2026 UTC
+Source checkpoint: 7b6dfee6a940d89e476eca905739bb70f3e14d61 + candidate working tree.
+ACTIVE ASSIGNMENT: Close the coverage gap for the native INPUT strip remaining native:eq controls. Do not start another slice.
+
+Required focused verification (HIGH):
+- Incrementally rebuild the Windows Standalone target (windows-dev) so the updated resources/native/looper.js is embedded; do not edit DSP, backend, state schema, CLI or layout.
+- Run the actual Windows WebView2 NativeUiSmoke (node tests/NativeUiSmoke.cjs) against that rebuilt dedicated Standalone with a free remote-debugging port, serial with other GUI tests, real desktop access. Capture the full log in the run folder and report its exact path.
+- Confirm the existing four-slot INPUT FX PASS line and the new PASS line for actual WebView2 native input EQ exposing the remaining bands/Q/shelves with exact changed-field requests, focus ownership and preset-selection clearing, plus the reload assertions, all complete with exit 0.
+- If any real failure appears (e.g. Chromium range value/step or focus/preset behavior), make the smallest justified fix in the task files only, rerun node --check for changed JS, tests/FrontendTests.cjs, the rebuilt NativeUiSmoke, and re-run deterministic validation on the new exact input; retain failure evidence.
+- If no failure appears, leave product source/tests unchanged and return a fresh candidate handoff with the NativeUiSmoke log path and exact-input validation status.
+
+Evidence gap reference: build/agent-automation/runs/b0b9b45bc9b543ffbbcb51fba9366d7f/validation-f49628b6e1154009ab124ee373252887.json (only 4 JS/whitespace checks; no rebuild/NativeUiSmoke). Task files: docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, resources/native/looper.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs. Protected owner/private paths must remain untouched.CANDIDATE HANDOFF - 17 December 2026 UTC
+Author: DeepSeek HIGH implementation.
+Source checkpoint: 7b6dfee6a940d89e476eca905739bb70f3e14d61 + candidate working tree.
+Task: close WebView2 coverage gap for native INPUT strip remaining native:eq controls. One slice only.
+
+Outcome:
+- Incrementally rebuilt Windows Standalone (AionLooper_Standalone) so updated resources/native/looper.js is embedded; binary timestamp 10:52:56 > looper.js 10:46:11. No production source/DSP/backend/state/CLI/layout edits.
+- First actual smoke run failed on remaining-EQ p2Freq because tests/NativeUiSmoke.cjs line 217 used single-quoted placeholders like '${slot}' instead of JS expressions (test bug; native snapshot, DOM, requests were correct). Fixed line 217 only to use String(slot)/name/display expressions.
+- Final actual Windows WebView2 NativeUiSmoke exited 0 and logged the four-slot Input FX PASS line, the new remaining bands/Q/shelves changed-field/focus/preset-clearing PASS line, and reload assertions.
+
+Changed files since audit: tests/NativeUiSmoke.cjs only (plus unchanged candidate task files docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md, resources/native/looper.js, tests/FrontendTests.cjs). Protected owner/private paths untouched.
+
+Exact evidence (run folder build/agent-automation/runs/b0b9b45bc9b543ffbbcb51fba9366d7f):
+- standalone-rebuild-20261217T105239565075Z-7f1945c7.log exit 0
+- native-ui-smoke-input-fx-20261217T105300040558Z-8702a4bd.log exit 1 (retained failure: p2Freq predicate placeholders)
+- native-ui-smoke-syntax-20261217T105419016048Z-9c23c41e.log exit 0
+- frontend-syntax-20261217T105419248298Z-a3abac3d.log exit 0
+- native-ui-smoke-input-fx-rerun-20261217T105423235406Z-0423e955.log exit 0 (passing full smoke)
+- frontend-logic-after-fix-20261217T105522144927Z-a2e88769.log exit 0
+- git diff --check on tests/NativeUiSmoke.cjs passed.
+
+Remaining for deterministic validation: coordinator re-run exact-input validation (source-whitespace, frontend-logic, native-js-syntax, ui-test-js-syntax) on the new working tree. Standalone rebuild/NativeUiSmoke/WebView2 remain unmapped in validationGate; current-source direct evidence is above. Supervisor owns audit/acceptance and next dispatch. No listening, physical device, or Linux GUI claims.

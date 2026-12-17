@@ -754,13 +754,17 @@ executed Windows/Linux coverage and the remaining integration observation.
 InputId 0 has four bounded placement slots with stable indices 0..3. The first
 implemented backend is `native:eq`, reusing the existing stereo native EQ and
 its parameter names/ranges. The INPUT strip exposes one SLOT selector for the
-four stable placements (FX 1..FX 4) plus EQ enable, low/high cut and first-band
-frequency/gain controls that always target and display the selected slot's own
-native state (native defaults and bypass for an empty slot). Changing the
-selected slot is presentation-only: it sends no mixer request, never edits
-audio, snapshot state or another slot's settings, and never clears the selected
-preset. The generic development CLI can address every slot and all 24 native
-EQ parameters. This is native input processing, not third-party plugin hosting.
+four stable placements (FX 1..FX 4), EQ enable, the existing low/high cut and
+first-band frequency/gain controls, and focused controls for all remaining
+native EQ parameters: low/high shelf frequency/gain, bands 2..6
+frequency/gain/Q and first-band Q. Every control targets and displays the
+selected slot's own native state (native defaults and bypass for an empty
+slot). Changing the selected slot is presentation-only: it sends no mixer
+request, never edits audio, snapshot state or another slot's settings, and
+never clears the selected preset; real EQ edits still clear preset selection
+and send only the changed `enabled` or parameter field. The generic development
+CLI can address every slot and all 24 native EQ parameters. This is native
+input processing, not third-party plugin hosting.
 
 Use the current `generation` from `status` in the request (replace `123` below):
 

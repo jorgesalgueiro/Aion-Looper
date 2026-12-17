@@ -198,8 +198,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   {
    const slotOriginalSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);
    const slotOriginal=slotOriginalSnap.mixer?.inputs?.[0]?.fxSlots||[];
-   const normalizeSlots=list=>(list||[]).filter(fx=>fx.backend&&fx.backend!=='empty').map(fx=>({slot:fx.slot,backend:fx.backend,enabled:fx.enabled,parameters:{lcFreq:fx.parameters?.lcFreq,p1Freq:fx.parameters?.p1Freq,p1Gain:fx.parameters?.p1Gain,hcFreq:fx.parameters?.hcFreq}})).sort((a,b)=>a.slot-b.slot);
-   const slotUi=()=>evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot');return {slot:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,focused:document.activeElement===s,enabled:el('native-input-eq-enabled').checked,lcFreq:Number(el('native-input-eq-lcFreq').value),p1Freq:Number(el('native-input-eq-p1Freq').value),p1Gain:Number(el('native-input-eq-p1Gain').value),hcFreq:Number(el('native-input-eq-hcFreq').value),lcText:el('native-input-eq-lcFreq-value').textContent,freqText:el('native-input-eq-p1Freq-value').textContent,gainText:el('native-input-eq-p1Gain-value').textContent,hcText:el('native-input-eq-hcFreq-value').textContent};})()`);
+   const eqParamNames=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];
+   const normalizeSlots=list=>(list||[]).filter(fx=>fx.backend&&fx.backend!=='empty').map(fx=>({slot:fx.slot,backend:fx.backend,enabled:fx.enabled,parameters:Object.fromEntries(eqParamNames.map(name=>[name,fx.parameters?.[name]]))})).sort((a,b)=>a.slot-b.slot);
+   const slotUi=()=>evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot'),names=${JSON.stringify(eqParamNames)};const ui={slot:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,focused:document.activeElement===s,enabled:el('native-input-eq-enabled').checked,lcFreq:Number(el('native-input-eq-lcFreq').value),p1Freq:Number(el('native-input-eq-p1Freq').value),p1Gain:Number(el('native-input-eq-p1Gain').value),hcFreq:Number(el('native-input-eq-hcFreq').value),lcText:el('native-input-eq-lcFreq-value').textContent,freqText:el('native-input-eq-p1Freq-value').textContent,gainText:el('native-input-eq-p1Gain-value').textContent,hcText:el('native-input-eq-hcFreq-value').textContent,preset:el('native-input-fx-preset').value,active:document.activeElement?.id||'',values:{},texts:{}};for(const name of names){ui.values[name]=Number(el('native-input-eq-'+name).value);ui.texts[name]=el('native-input-eq-'+name+'-value').textContent;}return ui;})()`);
    const slotNative=async()=>{const snap=await evaluate(`AionNative.request({operation:'snapshot'})`);return {snap,slots:normalizeSlots(snap.mixer?.inputs?.[0]?.fxSlots)};};
    const setSlot=async(slot,fields)=>{
     const reply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:${slot},generation:s.generation,...${JSON.stringify(fields)}});})()`);
@@ -207,13 +208,26 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    };
    const clearSlot=async slot=>setSlot(slot,{backend:'empty'});
    const waitSlotUi=async(predicate,label)=>{let dom,native;for(let n=0;n<180;++n){dom=await slotUi();native=await slotNative();if(predicate(dom,native))return {dom,native};await delay(50);}assert.fail(label+': '+JSON.stringify({dom,native:native.slots}));};
+   const editRemainingEq=async(slot,name,value,display)=>{
+    const before=await slotNative(),beforeSlot=before.slots.find(fx=>fx.slot===slot);
+    const expected={...beforeSlot,parameters:{...beforeSlot.parameters,[name]:Number(value)}};
+    await evaluate(`(()=>{window.slotFxRequests.calls.length=0;const c=document.getElementById('native-input-eq-${name}');c.focus();c.value='${value}';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await waitSlotUi((dom,native)=>{
+     const changed=native.slots.find(fx=>fx.slot===slot),others=native.slots.filter(fx=>fx.slot!==slot);
+     return dom.slot===String(slot)&&dom.active==='native-input-eq-'+name&&dom.texts[name]===display&&JSON.stringify(changed)===JSON.stringify(expected)&&JSON.stringify(others)===JSON.stringify(before.slots.filter(fx=>fx.slot!==slot));
+    },'remaining EQ control '+name+' edits only slot '+slot);
+    await evaluate(`window.slotFxRequests.calls.length===1||(()=>{throw Error('expected one remaining EQ request, got '+window.slotFxRequests.calls.length)})()`);
+    assert.deepEqual(await evaluate(`window.slotFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:slot,generation:before.snap.generation,backend:'native:eq',parameters:{[name]:Number(value)}},'remaining EQ control '+name+' sends the exact changed-field request');
+   };
    const slotPrefix='UI SLOT '+Date.now().toString(36)+Math.random().toString(36).slice(2,5)+' ';
    let slotPresetId=null;
    try{
     for(let slot=0;slot<4;++slot)await clearSlot(slot);
-    await setSlot(1,{backend:'native:eq',enabled:false,parameters:{lcFreq:20,p1Freq:2000,p1Gain:6,hcFreq:20000}});
-    await setSlot(3,{backend:'native:eq',enabled:true,parameters:{lcFreq:30,p1Freq:250,p1Gain:-9,hcFreq:19000}});
-    const initial=await waitSlotUi((dom,native)=>dom.slot==='0'&&dom.options.length===4&&dom.options.every((option,index)=>option[0]===String(index)&&option[1]==='FX '+(index+1))&&!dom.disabled&&!dom.enabled&&dom.p1Freq===1000&&dom.p1Gain===0&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='0.0'&&dom.freqText==='1000'&&native.slots.length===2,'slot selector defaults to empty slot 0');
+    const slot1Params={lcFreq:20,lsFreq:120,lsGain:3,p1Freq:2000,p1Gain:6,p1Q:1.2,p2Freq:600,p2Gain:-2,p2Q:0.8,p3Freq:950,p3Gain:1.5,p3Q:2.4,p4Freq:2200,p4Gain:-3.5,p4Q:0.7,p5Freq:4300,p5Gain:4.5,p5Q:1.1,p6Freq:7900,p6Gain:-1,p6Q:1.6,hsFreq:4600,hsGain:-4.5,hcFreq:20000};
+    const slot3Params={lcFreq:30,lsFreq:160,lsGain:-2,p1Freq:250,p1Gain:-9,p1Q:2.1,p2Freq:420,p2Gain:3,p2Q:1.4,p3Freq:1100,p3Gain:-1,p3Q:0.9,p4Freq:1800,p4Gain:2,p4Q:2.2,p5Freq:3800,p5Gain:-2.5,p5Q:3.1,p6Freq:8600,p6Gain:1.5,p6Q:0.6,hsFreq:5400,hsGain:2.5,hcFreq:19000};
+    await setSlot(1,{backend:'native:eq',enabled:false,parameters:slot1Params});
+    await setSlot(3,{backend:'native:eq',enabled:true,parameters:slot3Params});
+    const initial=await waitSlotUi((dom,native)=>dom.slot==='0'&&dom.options.length===4&&dom.options.every((option,index)=>option[0]===String(index)&&option[1]==='FX '+(index+1))&&!dom.disabled&&!dom.enabled&&dom.p1Freq===1000&&dom.p1Gain===0&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='0.0'&&dom.freqText==='1000'&&dom.values.lsFreq===100&&dom.values.lsGain===0&&dom.values.p2Freq===500&&dom.values.p3Freq===1000&&dom.values.p4Freq===2000&&dom.values.p5Freq===4000&&dom.values.p6Freq===8000&&dom.values.hsFreq===5000&&dom.values.hsGain===0&&dom.texts.p1Q==='0.71'&&dom.texts.p2Q==='0.71'&&dom.texts.p3Q==='0.71'&&dom.texts.p4Q==='0.71'&&dom.texts.p5Q==='0.71'&&dom.texts.p6Q==='0.71'&&native.slots.length===2,'slot selector defaults to empty slot 0');
     const baseline=initial.native.slots;
     await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.slotFxRequests={calls:[],restore(){b.emitEvent=original;delete window.slotFxRequests;}};b.emitEvent=function(name,message){if(name==='__juce__invoke'){const request=message?.params?.[0];if(request?.operation==='mixer'&&request.action==='fx'){const {_aionSession,...clean}=request;window.slotFxRequests.calls.push(clean);}}return original.call(this,name,message);};})()`);
     const focusSlot=async slot=>{
@@ -221,15 +235,15 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
      assert(focused,'slot selector keeps focus while choosing placement '+slot);
     };
     await focusSlot(1);
-    const bypassed=await waitSlotUi((dom,native)=>dom.slot==='1'&&dom.focused&&!dom.enabled&&dom.p1Freq===2000&&dom.p1Gain===6&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='6.0'&&dom.freqText==='2000','selected bypassed occupied slot displays its own native controls');
+    const bypassed=await waitSlotUi((dom,native)=>dom.slot==='1'&&dom.focused&&!dom.enabled&&dom.p1Freq===2000&&dom.p1Gain===6&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='6.0'&&dom.freqText==='2000'&&eqParamNames.every(name=>dom.values[name]===slot1Params[name]||(name.endsWith('Q')&&dom.texts[name]===slot1Params[name].toFixed(2)))&&dom.texts.lsGain==='3.0'&&dom.texts.hsGain==='-4.5'&&dom.texts.hsFreq==='4600','selected bypassed occupied slot displays its own native controls');
     assert.deepEqual(bypassed.native.slots,baseline,'selecting a bypassed slot changes no native slot');
     assert.equal(await evaluate(`window.slotFxRequests.calls.length`),0,'selecting a slot sends no native request');
     await focusSlot(3);
-    const active=await waitSlotUi((dom,native)=>dom.slot==='3'&&dom.focused&&dom.enabled&&dom.p1Freq===250&&dom.p1Gain===-9&&dom.lcFreq===30&&dom.hcFreq===19000&&dom.gainText==='-9.0'&&dom.freqText==='250','selected enabled slot displays its own native parameters');
+    const active=await waitSlotUi((dom,native)=>dom.slot==='3'&&dom.focused&&dom.enabled&&dom.p1Freq===250&&dom.p1Gain===-9&&dom.lcFreq===30&&dom.hcFreq===19000&&dom.gainText==='-9.0'&&dom.freqText==='250'&&eqParamNames.every(name=>dom.values[name]===slot3Params[name]||(name.endsWith('Q')&&dom.texts[name]===slot3Params[name].toFixed(2)))&&dom.texts.lsGain==='-2.0'&&dom.texts.hsGain==='2.5'&&dom.texts.hsFreq==='5400','selected enabled slot displays its own native parameters');
     assert.deepEqual(active.native.slots,baseline,'selecting an enabled slot changes no native slot');
     assert.equal(await evaluate(`window.slotFxRequests.calls.length`),0,'switching occupied slots sends no native request');
     await focusSlot(2);
-    const empty=await waitSlotUi((dom,native)=>dom.slot==='2'&&dom.focused&&!dom.enabled&&dom.p1Freq===1000&&dom.p1Gain===0&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='0.0'&&dom.freqText==='1000','selected empty slot displays native defaults');
+    const empty=await waitSlotUi((dom,native)=>dom.slot==='2'&&dom.focused&&!dom.enabled&&dom.p1Freq===1000&&dom.p1Gain===0&&dom.lcFreq===20&&dom.hcFreq===20000&&dom.gainText==='0.0'&&dom.freqText==='1000'&&dom.values.lsFreq===100&&dom.values.p2Freq===500&&dom.values.p6Freq===8000&&dom.values.hsFreq===5000&&dom.values.hsGain===0&&dom.texts.p1Q==='0.71'&&dom.texts.p6Q==='0.71'&&dom.texts.hsGain==='0.0','selected empty slot displays native defaults');
     assert.deepEqual(empty.native.slots,baseline,'selecting an empty slot changes no native slot');
     assert.equal(await evaluate(`window.slotFxRequests.calls.length`),0,'switching to an empty slot sends no native request');
     // Empty slot parameter edit creates only that slot via the exact request.
@@ -239,7 +253,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     await evaluate(`(()=>{window.slotFxRequests.calls.length=0;const c=document.getElementById('native-input-eq-p1Freq');c.focus();c.value='1500';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     const created=await waitSlotUi((dom,native)=>{
      const slots=native.slots,added=slots.find(fx=>fx.slot===0),others=slots.filter(fx=>fx.slot!==0);
-     return added?.backend==='native:eq'&&!added.enabled&&added.parameters.lcFreq===20&&added.parameters.p1Freq===1500&&added.parameters.p1Gain===0&&added.parameters.hcFreq===20000&&JSON.stringify(others)===JSON.stringify(baseline)&&dom.slot==='0'&&dom.p1Freq===1500&&dom.freqText==='1500'&&!dom.enabled;
+     return added?.backend==='native:eq'&&!added.enabled&&added.parameters.lcFreq===20&&added.parameters.p1Freq===1500&&added.parameters.p1Gain===0&&added.parameters.hcFreq===20000&&added.parameters.lsFreq===100&&added.parameters.lsGain===0&&added.parameters.p2Freq===500&&added.parameters.p3Freq===1000&&added.parameters.p4Freq===2000&&added.parameters.p5Freq===4000&&added.parameters.p6Freq===8000&&added.parameters.hsFreq===5000&&added.parameters.hsGain===0&&JSON.stringify(others)===JSON.stringify(baseline)&&dom.slot==='0'&&dom.p1Freq===1500&&dom.freqText==='1500'&&dom.texts.p2Q==='0.71'&&!dom.enabled;
     },'empty selected slot parameter edit creates only that slot');
     await evaluate(`window.slotFxRequests.calls.length===1||(()=>{throw Error('expected one slot fx request, got '+window.slotFxRequests.calls.length)})()`);
     const emptyEditRequest=await evaluate(`window.slotFxRequests.calls[0]`);
@@ -268,6 +282,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     await evaluate(`window.slotFxRequests.calls.length===1||(()=>{throw Error('expected one slot parameter request, got '+window.slotFxRequests.calls.length)})()`);
     assert.deepEqual(await evaluate(`window.slotFxRequests.calls[0]`),{operation:'mixer',action:'fx',inputId:0,slot:3,generation:beforeSlot3.snap.generation,backend:'native:eq',parameters:{p1Gain:-2.5}},'occupied selected slot sends the exact generation-bound parameter request');
     const afterSlot3Edit=slot3Edited.native.slots;
+    for(const [name,value,display] of [['p2Freq','430','430'],['lsFreq','170','170'],['p3Q','2.75','2.75'],['hsFreq','6200','6200'],['hsGain','-3.5','-3.5']])
+     await editRemainingEq(3,name,value,display);
     // Selecting another slot keeps an already-selected preset and does not
     // mutate the chain.
     const savedPreset=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'savePreset',inputId:0,name:${JSON.stringify(slotPrefix+'Keep')},generation:s.generation});})()`);
@@ -289,7 +305,13 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     await waitSlotUi((dom,native)=>dom.slot==='1'&&dom.focused&&dom.enabled&&dom.p1Freq===2000&&dom.p1Gain===6&&JSON.stringify(native.slots)===JSON.stringify(beforePresetSwitch.slots),'slot switch shows selected slot and keeps chain');
     assert.equal(await evaluate(`document.getElementById('native-input-fx-preset').value`),String(slotPresetId),'selecting a slot does not clear the selected preset');
     assert.equal(await evaluate(`window.slotFxRequests.calls.length`),0,'selecting a slot sends no slot mutation request');
+    await editRemainingEq(1,'hsGain','-3.5','-3.5');
+    let presetCleared=false;
+    for(let n=0;n<120;++n){if(await evaluate(`document.getElementById('native-input-fx-preset').value===''`)){presetCleared=true;break;}await delay(50);}
+    assert(presetCleared,'real edit of a remaining EQ control clears the selected preset');
+    assert.equal(await evaluate(`document.activeElement.id`),'native-input-eq-hsGain','focused remaining EQ control keeps focus while editing');
     console.log('PASS: actual WebView2 four-slot Input FX selector displays native per-slot state, targets exact slots with generation-bound requests, preserves other slots/preset selection and handles empty/bypassed/occupied placements');
+    console.log('PASS: actual WebView2 native input EQ exposes all remaining bands/Q/shelves with exact changed-field requests, focus ownership and preset-selection clearing');
    }finally{
     try{await evaluate(`window.slotFxRequests?.restore()`);}catch{}
     try{
@@ -903,9 +925,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  let reloadedSlotUi,reloadedSlotNative;
  for(let n=0;n<120;++n){
   reloadedSlotNative=await evaluate(`AionNative.request({operation:'snapshot'})`);
-  reloadedSlotUi=await evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot');return {slot:s.value,options:[...s.options].map(o=>o.value),enabled:el('native-input-eq-enabled').checked,lcFreq:Number(el('native-input-eq-lcFreq').value),p1Freq:Number(el('native-input-eq-p1Freq').value),p1Gain:Number(el('native-input-eq-p1Gain').value),hcFreq:Number(el('native-input-eq-hcFreq').value),gainText:el('native-input-eq-p1Gain-value').textContent};})()`);
+  reloadedSlotUi=await evaluate(`(()=>{const el=id=>document.getElementById(id),s=el('native-input-fx-slot');return {slot:s.value,options:[...s.options].map(o=>o.value),enabled:el('native-input-eq-enabled').checked,lcFreq:Number(el('native-input-eq-lcFreq').value),p1Freq:Number(el('native-input-eq-p1Freq').value),p1Gain:Number(el('native-input-eq-p1Gain').value),hcFreq:Number(el('native-input-eq-hcFreq').value),gainText:el('native-input-eq-p1Gain-value').textContent,lsFreq:Number(el('native-input-eq-lsFreq').value),lsGain:Number(el('native-input-eq-lsGain').value),hsFreq:Number(el('native-input-eq-hsFreq').value),hsGain:Number(el('native-input-eq-hsGain').value),p3QText:el('native-input-eq-p3Q-value').textContent};})()`);
   const fx0=(reloadedSlotNative.mixer?.inputs?.[0]?.fxSlots||[]).find(fx=>fx.slot===0);
-  if(reloadedSlotUi.slot==='0'&&reloadedSlotUi.options.join(',')==='0,1,2,3'&&reloadedSlotUi.enabled===!!fx0?.enabled&&reloadedSlotUi.lcFreq===Number(fx0?.parameters?.lcFreq??20)&&reloadedSlotUi.p1Freq===Number(fx0?.parameters?.p1Freq??1000)&&reloadedSlotUi.p1Gain===Number(fx0?.parameters?.p1Gain??0)&&reloadedSlotUi.hcFreq===Number(fx0?.parameters?.hcFreq??20000))break;
+  if(reloadedSlotUi.slot==='0'&&reloadedSlotUi.options.join(',')==='0,1,2,3'&&reloadedSlotUi.enabled===!!fx0?.enabled&&reloadedSlotUi.lcFreq===Number(fx0?.parameters?.lcFreq??20)&&reloadedSlotUi.p1Freq===Number(fx0?.parameters?.p1Freq??1000)&&reloadedSlotUi.p1Gain===Number(fx0?.parameters?.p1Gain??0)&&reloadedSlotUi.hcFreq===Number(fx0?.parameters?.hcFreq??20000)&&reloadedSlotUi.lsFreq===Number(fx0?.parameters?.lsFreq??100)&&reloadedSlotUi.lsGain===Number(fx0?.parameters?.lsGain??0)&&reloadedSlotUi.hsFreq===Number(fx0?.parameters?.hsFreq??5000)&&reloadedSlotUi.hsGain===Number(fx0?.parameters?.hsGain??0)&&reloadedSlotUi.p3QText===Number(fx0?.parameters?.p3Q??.707).toFixed(2))break;
   await delay(50);
  }
  const reloadedFx0=(reloadedSlotNative.mixer?.inputs?.[0]?.fxSlots||[]).find(fx=>fx.slot===0);
@@ -916,6 +938,11 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert.equal(reloadedSlotUi.p1Freq,Number(reloadedFx0?.parameters?.p1Freq??1000),'reload displays native slot 0 band frequency');
  assert.equal(reloadedSlotUi.p1Gain,Number(reloadedFx0?.parameters?.p1Gain??0),'reload displays native slot 0 band gain');
  assert.equal(reloadedSlotUi.hcFreq,Number(reloadedFx0?.parameters?.hcFreq??20000),'reload displays native slot 0 high cut');
+ assert.equal(reloadedSlotUi.lsFreq,Number(reloadedFx0?.parameters?.lsFreq??100),'reload displays native slot 0 low shelf frequency');
+ assert.equal(reloadedSlotUi.lsGain,Number(reloadedFx0?.parameters?.lsGain??0),'reload displays native slot 0 low shelf gain');
+ assert.equal(reloadedSlotUi.hsFreq,Number(reloadedFx0?.parameters?.hsFreq??5000),'reload displays native slot 0 high shelf frequency');
+ assert.equal(reloadedSlotUi.hsGain,Number(reloadedFx0?.parameters?.hsGain??0),'reload displays native slot 0 high shelf gain');
+ assert.equal(reloadedSlotUi.p3QText,Number(reloadedFx0?.parameters?.p3Q??.707).toFixed(2),'reload displays native slot 0 third band Q');
  assert.equal(await evaluate(`document.querySelector('#loop-0 .track-name').value`),label,'Reload retains names from native session and escapes markup');
  assert.equal(await evaluate(`document.querySelectorAll('#loopContainer tag').length`),0,'Name is text, never injected markup');
  named=await evaluate(`AionNative.request({operation:'snapshot'})`);
