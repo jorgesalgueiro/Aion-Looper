@@ -292,3 +292,30 @@ and physical-device checks are not established by software regressions.
   deterministic Windows/Linux validation and independent audit; no hosting,
   factory catalog/import-export, whole-mixer scenes, physical
   device/listening, wrapper or native executable CLI claim is made here.
+
+## Input FX preset reorder — candidate 16 December 2026
+
+- Added generation/InputId-fenced `mixer` action `movePreset` (`presetId` +
+  direction `"up"` or `"down"`) beside save/delete/apply/rename/duplicate. It
+  validates the source ID, exact direction and target bounds before mutation,
+  swaps only adjacent stored library entry order, returns the moved `preset`
+  plus metadata `mixer`, and preserves stable IDs, names, FX chains,
+  `nextPresetId` anchor and the current accepted FX chain without queuing an
+  audio callback mixer update. Rejections (unknown/malformed ID, missing or
+  unsupported direction, first-up/last-down bounds, stale generation, wrong
+  InputId) are atomic.
+- Native INPUT strip adds focused MOVE UP / MOVE DOWN buttons using the selected
+  visible preset. They stay disabled without a selected visible preset or at the
+  corresponding order boundary, preserve selection/focus/disabled ownership
+  across library rebuilds, send exact direction requests, apply local guards
+  before sending and clear stale rejection status on retry.
+- Project v3 save/open preserves stored library entry order with stable IDs,
+  UTF-8 names and chains; project inspect accepts valid reordered libraries.
+  Tests extend FrontendTests (request shape/local guards/focus/disabled),
+  MasterRecordTests (atomic success/bounds/malformed/stale/wrong-InputId and
+  preserved chains/anchor), ProjectSaveTests (save/open/state/inspect order
+  persistence) and actual WebView2 NativeUiSmoke (move up/down, rejection retry,
+  focused reorder and save/open order). This candidate awaits deterministic
+  Windows/Linux validation and independent audit; no hosting, factory catalog
+  import-export, whole-mixer scenes, physical device/listening, wrapper or
+  native executable CLI claim is made here.

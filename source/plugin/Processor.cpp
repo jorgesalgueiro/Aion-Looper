@@ -7034,7 +7034,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const double level=static_cast<double>(value);
             if(!std::isfinite(level)||level<0.0||level>2.0)return fail("Monitor level outside range");
             next.monitorLevel=static_cast<float>(level);
-        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="renamePreset"||action=="duplicatePreset"){
+        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="renamePreset"||action=="duplicatePreset"||action=="movePreset"){
             const auto inputId=request.getProperty("inputId",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
             if(action=="savePreset"){
@@ -7099,6 +7099,27 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 ++inputFxLibrary.count;
                 result->setProperty("ok",true);
                 result->setProperty("preset",inputFxPresetValue(preset));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                return reply;
+            }
+            if(action=="movePreset"){
+                const auto* source=aion::findInputFxPreset(inputFxLibrary,presetId);
+                if(!source)return fail("Unknown input FX preset");
+                const auto directionValue=request.getProperty("direction",{});
+                if(!directionValue.isString())return fail("Expected input FX preset direction");
+                const auto direction=directionValue.toString();
+                if(direction!="up"&&direction!="down")return fail("Unsupported input FX preset direction");
+                std::size_t index=0;
+                for(;index<inputFxLibrary.count;++index)
+                    if(inputFxLibrary.presets[index].id==presetId)break;
+                if(index>=inputFxLibrary.count)return fail("Unknown input FX preset");
+                const bool up=direction=="up";
+                if(up&&index==0)return fail("Input FX preset is already first");
+                if(!up&&index+1>=inputFxLibrary.count)return fail("Input FX preset is already last");
+                const auto target=up?index-1:index+1;
+                std::swap(inputFxLibrary.presets[index],inputFxLibrary.presets[target]);
+                result->setProperty("ok",true);
+                result->setProperty("preset",inputFxPresetValue(inputFxLibrary.presets[target]));
                 result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
                 return reply;
             }

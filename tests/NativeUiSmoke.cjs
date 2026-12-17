@@ -202,7 +202,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const presetDelete=prefix+'Delete';
    const presetLeadRenamed=prefix+'Lead Ñ Ü';
    const presetProjectFile=path.join(output,'native-ui-smoke-preset-'+Date.now().toString(36)+'.aionp');
-   const presetState=()=>evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset'),d=document.getElementById('native-input-fx-preset-delete'),r=document.getElementById('native-input-fx-preset-rename'),u=document.getElementById('native-input-fx-preset-duplicate');return {value:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,deleteDisabled:d.disabled,renameDisabled:r.disabled,renameFocused:document.activeElement===r,duplicateDisabled:u.disabled,duplicateFocused:document.activeElement===u,focused:document.activeElement===s,name:document.getElementById('native-input-fx-preset-name').value,status:document.getElementById('native-status').textContent};})()`);
+   const presetState=()=>evaluate(`(()=>{const s=document.getElementById('native-input-fx-preset'),d=document.getElementById('native-input-fx-preset-delete'),r=document.getElementById('native-input-fx-preset-rename'),u=document.getElementById('native-input-fx-preset-duplicate'),mu=document.getElementById('native-input-fx-preset-move-up'),md=document.getElementById('native-input-fx-preset-move-down');return {value:s.value,options:[...s.options].map(o=>[o.value,o.textContent]),disabled:s.disabled,deleteDisabled:d.disabled,renameDisabled:r.disabled,renameFocused:document.activeElement===r,duplicateDisabled:u.disabled,duplicateFocused:document.activeElement===u,moveUpDisabled:mu.disabled,moveUpFocused:document.activeElement===mu,moveDownDisabled:md.disabled,moveDownFocused:document.activeElement===md,focused:document.activeElement===s,name:document.getElementById('native-input-fx-preset-name').value,status:document.getElementById('native-status').textContent};})()`);
    const nativePresetState=()=>evaluate(`(async()=>{const snap=await AionNative.request({operation:'snapshot'}),full=await AionNative.request({operation:'mixer',action:'presets'});const slots=list=>(list||[]).map(fx=>({slot:fx.slot,backend:fx.backend,enabled:fx.enabled,freq:fx.parameters?.p1Freq,gain:fx.parameters?.p1Gain}));return {generation:snap.generation,presets:(snap.mixer?.presets||[]).map(p=>({id:Number(p.id),name:String(p.name)})),stored:(full.presets||[]).map(p=>({id:Number(p.id),name:String(p.name),slots:slots(p.fxSlots)})),slots:slots(snap.mixer?.inputs?.[0]?.fxSlots)};})()`);
    const waitFxUi=async(predicate,label)=>{let dom,native;for(let n=0;n<160;++n){dom=await presetState();native=await nativePresetState();if(predicate(dom,native))return {dom,native};await delay(50);}assert.fail(label+': '+JSON.stringify({dom,native}));};
    const setInputFx=async(parameters,slot=0,enabled=true)=>{
@@ -229,13 +229,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const duplicateViaUi=async name=>{
     await evaluate(`(()=>{const n=document.getElementById('native-input-fx-preset-name');n.focus();n.value=${JSON.stringify(name)};n.dispatchEvent(new Event('input',{bubbles:true}));const b=document.getElementById('native-input-fx-preset-duplicate');b.focus();b.click();})()`);
    };
+   const moveViaUi=async direction=>{
+    await evaluate(`(()=>{const b=document.getElementById('native-input-fx-preset-move-${direction}');if(!b)throw Error('missing move control');b.focus();b.click();})()`);
+   };
+   const relativeOrder=(ids,values)=>values.filter(id=>ids.includes(id)).join(',');
    let createdIds=[];
    try{
     for(let slot=0;slot<4;++slot)await clearInputFx(slot);
-    const controls=await evaluate(`(()=>{const e=id=>document.getElementById(id);return ['native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save'].every(id=>e(id)&&!e(id).disabled)&&!!e('native-input-fx-preset-rename')&&!!e('native-input-fx-preset-duplicate')&&!!e('native-input-fx-preset-delete');})()`);
+    const controls=await evaluate(`(()=>{const e=id=>document.getElementById(id);return ['native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save'].every(id=>e(id)&&!e(id).disabled)&&!!e('native-input-fx-preset-rename')&&!!e('native-input-fx-preset-duplicate')&&!!e('native-input-fx-preset-move-up')&&!!e('native-input-fx-preset-move-down')&&!!e('native-input-fx-preset-delete');})()`);
     assert(controls,'input FX preset controls are enabled with audio');
     assert((await presetState()).renameDisabled,'rename disabled without a selected preset');
     assert((await presetState()).duplicateDisabled,'duplicate disabled without a selected preset');
+    assert((await presetState()).moveUpDisabled&&(await presetState()).moveDownDisabled,'move controls disabled without a selected preset');
     await setInputFx({p1Freq:1200,p1Gain:9});
     let saved=await savePresetViaUi(presetLead);
     const lead=saved.native.presets.find(p=>p.name===presetLead);
@@ -245,6 +250,36 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     saved=await savePresetViaUi(presetBass);
     const bass=saved.native.presets.find(p=>p.name===presetBass);
     assert(saved.dom.options.some(o=>o[0]===String(lead.id))&&saved.dom.options.some(o=>o[0]===String(bass.id))&&saved.dom.value===String(bass.id)&&!saved.dom.deleteDisabled,'second UI save selects its stable ID');
+    // Focused MOVE UP/MOVE DOWN use the selected visible preset. A rejected
+    // native move surfaces its error without changing order/focus/selection or
+    // the chain; retrying clears stale status and swaps only library order.
+    const beforeMovePresets=await nativePresetState();
+    assert(!saved.dom.moveUpDisabled&&saved.dom.moveDownDisabled,'last selected preset enables move up and disables move down');
+    await evaluate(`(()=>{const b=window.__JUCE__.backend,original=b.emitEvent;window.fxMoveReject={count:0,restore(){b.emitEvent=original;delete window.fxMoveReject;}};b.emitEvent=function(name,message){const request=message?.params?.[0];if(name==='__juce__invoke'&&request?.operation==='mixer'&&request.action==='movePreset'&&window.fxMoveReject.count++===0){message={...message,params:[{...request,presetId:999999999}]};}return original.call(this,name,message);};})()`);
+    try{
+     await moveViaUi('up');
+     const rejectedMove=await waitFxUi((dom,native)=>dom.value===String(bass.id)&&dom.moveUpFocused&&!dom.moveUpDisabled&&dom.moveDownDisabled&&dom.status.includes('Unknown input FX preset')&&relativeOrder([lead.id,bass.id],native.presets.map(p=>p.id))===`${lead.id},${bass.id}`,'rejected move surfaces error and keeps order/selection/focus');
+     assert.deepEqual(rejectedMove.native.stored,beforeMovePresets.stored,'rejected move leaves stored presets and chains untouched');
+     assert.deepEqual(rejectedMove.native.slots,beforeMovePresets.slots,'rejected move leaves the current FX chain untouched');
+    }finally{
+     await evaluate(`window.fxMoveReject?.restore()`);
+    }
+    await moveViaUi('up');
+    const movedUp=await waitFxUi((dom,native)=>{
+     const ids=[lead.id,bass.id],order=`${bass.id},${lead.id}`;
+     return dom.value===String(bass.id)&&dom.moveUpDisabled&&!dom.moveDownDisabled&&relativeOrder(ids,native.presets.map(p=>p.id))===order&&relativeOrder(ids,native.stored.map(p=>p.id))===order&&relativeOrder(ids,dom.options.map(o=>Number(o[0])))===order&&!dom.status.includes('Unknown input FX preset');
+    },'move up swaps selected preset order and clears rejection status');
+    assert.deepEqual(movedUp.native.stored.find(p=>p.id===lead.id),beforeMovePresets.stored.find(p=>p.id===lead.id),'move up preserves the other preset');
+    assert.deepEqual(movedUp.native.stored.find(p=>p.id===bass.id),beforeMovePresets.stored.find(p=>p.id===bass.id),'move up preserves the selected preset chain');
+    assert.deepEqual(movedUp.native.slots,beforeMovePresets.slots,'move up leaves the current FX chain untouched');
+    await moveViaUi('down');
+    const movedBack=await waitFxUi((dom,native)=>{
+     const ids=[lead.id,bass.id],order=`${lead.id},${bass.id}`;
+     return dom.value===String(bass.id)&&!dom.moveUpDisabled&&dom.moveDownDisabled&&relativeOrder(ids,native.presets.map(p=>p.id))===order&&relativeOrder(ids,native.stored.map(p=>p.id))===order&&relativeOrder(ids,dom.options.map(o=>Number(o[0])))===order;
+    },'move down restores selected preset order');
+    assert.deepEqual(movedBack.native.stored.find(p=>p.id===lead.id),beforeMovePresets.stored.find(p=>p.id===lead.id),'move down preserves the other preset');
+    assert.deepEqual(movedBack.native.stored.find(p=>p.id===bass.id),beforeMovePresets.stored.find(p=>p.id===bass.id),'move down preserves the selected preset chain');
+    assert.deepEqual(movedBack.native.slots,beforeMovePresets.slots,'move down leaves the current FX chain untouched');
     // Focused apply back to Lead.
     await focusAndChrome(String(lead.id));
     const appliedLead=await waitFxUi((dom,native)=>dom.value===String(lead.id)&&dom.focused&&!dom.deleteDisabled&&!dom.renameDisabled&&native.slots.length===1&&native.slots[0].gain===9&&native.slots[0].freq===1200,'focused Lead apply');
@@ -293,6 +328,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert.deepEqual(duplicated.native.stored.find(p=>p.id===lead.id),duplicateSourceStored,'duplicate leaves the source preset unchanged');
     assert.deepEqual(duplicated.native.stored.find(p=>p.id===bass.id),beforeDuplicatePresets.stored.find(p=>p.id===bass.id),'duplicate leaves other presets unchanged');
     assert.deepEqual(duplicated.native.slots,beforeDuplicatePresets.slots,'duplicate leaves the current FX chain untouched');
+    // Move the selected copy up one slot (last -> middle) so MOVE UP remains
+    // enabled: focus stays on the control and the reordered library is saved.
+    const beforeCopyMove=await nativePresetState();
+    await moveViaUi('up');
+    const reordered=await waitFxUi((dom,native)=>{
+     const ids=[lead.id,bass.id,copyEntry.id],order=`${lead.id},${copyEntry.id},${bass.id}`;
+     return dom.value===String(copyEntry.id)&&dom.moveUpFocused&&!dom.moveUpDisabled&&!dom.moveDownDisabled&&relativeOrder(ids,native.presets.map(p=>p.id))===order&&relativeOrder(ids,native.stored.map(p=>p.id))===order&&relativeOrder(ids,dom.options.map(o=>Number(o[0])))===order;
+    },'move up reorders selected copy while keeping focus');
+    assert.deepEqual(reordered.native.stored.find(p=>p.id===lead.id),beforeCopyMove.stored.find(p=>p.id===lead.id),'copy move preserves Lead preset');
+    assert.deepEqual(reordered.native.stored.find(p=>p.id===bass.id),beforeCopyMove.stored.find(p=>p.id===bass.id),'copy move preserves Bass preset');
+    assert.deepEqual(reordered.native.stored.find(p=>p.id===copyEntry.id),beforeCopyMove.stored.find(p=>p.id===copyEntry.id),'copy move preserves copied preset');
+    assert.deepEqual(reordered.native.slots,beforeCopyMove.slots,'copy move leaves the current FX chain untouched');
     if(snapshot.audioReady){
      const saveReply=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'project',action:'save',path:${JSON.stringify(presetProjectFile)},overwrite:true,generation:s.generation,expiresAt:Date.now()+4000});})()`);
      assert(saveReply.ok&&saveReply.queued,'WebView2 project save admitted: '+JSON.stringify(saveReply));
@@ -308,7 +355,10 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
      let openedSnap;
      for(let n=0;n<400;++n){openedSnap=await evaluate(`AionNative.request({operation:'snapshot'})`);if(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady&&(openedSnap.mixer?.inputs?.[0]?.fxSlots||[]).length===1&&openedSnap.mixer.inputs[0].fxSlots[0]?.parameters?.p1Gain===9)break;await delay(100);}
      assert(openedSnap.projectOpenState==='opened'&&!openedSnap.projectOpenBusy&&openedSnap.audioReady,'WebView2 project open completed: '+JSON.stringify({state:openedSnap.projectOpenState,status:openedSnap.projectOpenStatus}));
-     const reopened=await waitFxUi((dom,native)=>native.presets.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&native.stored.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&dom.options.some(o=>o[0]===String(lead.id)&&o[1]===presetLeadRenamed)&&native.presets.find(p=>p.id===bass.id)?.name===presetBass&&native.presets.find(p=>p.id===copyEntry.id)?.name===presetLeadCopy&&native.stored.find(p=>p.id===copyEntry.id)?.name===presetLeadCopy&&dom.options.some(o=>o[0]===String(copyEntry.id)&&o[1]===presetLeadCopy),'WebView2 save/open restores renamed and duplicated presets, UTF-8 names and stable IDs');
+     const reopened=await waitFxUi((dom,native)=>{
+      const ids=[lead.id,bass.id,copyEntry.id],order=`${lead.id},${copyEntry.id},${bass.id}`;
+      return native.presets.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&native.stored.find(p=>p.id===lead.id)?.name===presetLeadRenamed&&dom.options.some(o=>o[0]===String(lead.id)&&o[1]===presetLeadRenamed)&&native.presets.find(p=>p.id===bass.id)?.name===presetBass&&native.presets.find(p=>p.id===copyEntry.id)?.name===presetLeadCopy&&native.stored.find(p=>p.id===copyEntry.id)?.name===presetLeadCopy&&dom.options.some(o=>o[0]===String(copyEntry.id)&&o[1]===presetLeadCopy)&&relativeOrder(ids,native.presets.map(p=>p.id))===order&&relativeOrder(ids,native.stored.map(p=>p.id))===order&&relativeOrder(ids,dom.options.map(o=>Number(o[0])))===order;
+     },'WebView2 save/open restores renamed, duplicated and reordered presets, UTF-8 names, stable IDs and order');
      assert.deepEqual(reopened.native.stored.find(p=>p.id===lead.id).slots,beforeRename.stored.find(p=>p.id===lead.id).slots,'reopened preset keeps its FX chain');
      assert.deepEqual(reopened.native.stored.find(p=>p.id===copyEntry.id).slots,duplicateSourceStored.slots,'reopened duplicated preset keeps its copied FX chain');
      const afterOpenName=prefix+'AfterOpen';

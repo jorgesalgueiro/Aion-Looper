@@ -26,6 +26,8 @@
                 <button id="native-input-fx-preset-save" type="button" class="small">SAVE PRESET</button>
                 <button id="native-input-fx-preset-rename" type="button" class="small">RENAME PRESET</button>
                 <button id="native-input-fx-preset-duplicate" type="button" class="small">DUPLICATE PRESET</button>
+                <button id="native-input-fx-preset-move-up" type="button" class="small">MOVE UP</button>
+                <button id="native-input-fx-preset-move-down" type="button" class="small">MOVE DOWN</button>
                 <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
                 <label>FADER <input id="native-input-fader" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input fader"><output id="native-input-fader-value">1.00</output></label>
                 <label>PAN <input id="native-input-pan" class="mixer-slider" type="range" min="0" max="10" step="0.5" value="5" aria-label="Input pan"><output id="native-input-pan-value">5.0</output></label>
@@ -135,6 +137,7 @@
         const inputFxPresetSelect=input.querySelector('#native-input-fx-preset'),inputFxPresetName=input.querySelector('#native-input-fx-preset-name');
         const inputFxPresetSave=input.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=input.querySelector('#native-input-fx-preset-delete');
         const inputFxPresetRename=input.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=input.querySelector('#native-input-fx-preset-duplicate');
+        const inputFxPresetMoveUp=input.querySelector('#native-input-fx-preset-move-up'),inputFxPresetMoveDown=input.querySelector('#native-input-fx-preset-move-down');
         const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
         const inputSolo=input.querySelector('#native-input-solo'),monitorLevel=input.querySelector('#native-monitor-level');
         const monitorLevelValue=input.querySelector('#native-monitor-level-value'),inputMeterLine=input.querySelector('#native-input-meter');
@@ -143,7 +146,7 @@
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,...Object.values(inputEqControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -160,11 +163,18 @@
                 inputFxPresetLostFocus=null;
             }
         }
+        function inputFxPresetIndex(value){
+            return [...inputFxPresetSelect.children].findIndex(option=>option.value!==''&&option.value===value);
+        }
         function showInputFxPresetSelection(){
             const shown=optionShown(inputFxPresetSelection);
             inputFxPresetSelect.value=shown?inputFxPresetSelection:'';
+            const selected=inputFxPresetIndex(inputFxPresetSelection);
+            const last=inputFxPresetSelect.children.length-1;
             updatePresetButton(inputFxPresetRename,inputFxPresetSelect.disabled||!inputFxPresetSelection||!shown);
             updatePresetButton(inputFxPresetDuplicate,inputFxPresetSelect.disabled||!inputFxPresetSelection||!shown);
+            updatePresetButton(inputFxPresetMoveUp,inputFxPresetSelect.disabled||selected<0||selected<=1);
+            updatePresetButton(inputFxPresetMoveDown,inputFxPresetSelect.disabled||selected<0||selected>=last);
             updatePresetButton(inputFxPresetDelete,inputFxPresetSelect.disabled||!inputFxPresetSelection||!shown);
         }
         function syncInputFxPresetOptions(presets,active){
@@ -191,8 +201,12 @@
             inputFxPresetSelect.disabled=!active;
             inputFxPresetName.disabled=!active;
             inputFxPresetSave.disabled=!active;
+            const index=inputFxPresetIndex(shown?inputFxPresetSelection:'');
+            const last=inputFxPresetSelect.children.length-1;
             updatePresetButton(inputFxPresetRename,!active||!inputFxPresetSelection||!shown);
             updatePresetButton(inputFxPresetDuplicate,!active||!inputFxPresetSelection||!shown);
+            updatePresetButton(inputFxPresetMoveUp,!active||!shown||index<0||index<=1);
+            updatePresetButton(inputFxPresetMoveDown,!active||!shown||index<0||index>=last);
             updatePresetButton(inputFxPresetDelete,!active||!inputFxPresetSelection||!shown);
         }
         inputFxPresetSelect.addEventListener('change',async()=>{
@@ -245,6 +259,23 @@
             }
             refresh();
         });
+        async function moveInputFxPreset(direction){
+            const value=inputFxPresetSelect.value;
+            const values=[...inputFxPresetSelect.children].map(option=>option.value).filter(value=>value!=='');
+            const index=values.indexOf(value);
+            if(!value||index<0){notify('Select an input FX preset to move');return;}
+            const target=index+(direction==='up'?-1:1);
+            if(target<0||target>=values.length){
+                notify(direction==='up'?'Input FX preset is already first':'Input FX preset is already last');
+                return;
+            }
+            const reply=await sendMixer({presetId:Number(value),direction},false,'movePreset');
+            if(reply?.ok)inputFxPresetSelection=String(reply.preset?.id??value);
+            showInputFxPresetSelection();
+            refresh();
+        }
+        inputFxPresetMoveUp.addEventListener('click',()=>moveInputFxPreset('up'));
+        inputFxPresetMoveDown.addEventListener('click',()=>moveInputFxPreset('down'));
         inputFxPresetDelete.addEventListener('click',async()=>{
             const value=inputFxPresetSelect.value;
             if(!value){notify('Select an input FX preset to delete');return;}

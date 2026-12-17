@@ -901,6 +901,145 @@ int inputFxPresetProcessorTests(int block){
             &&static_cast<juce::int64>(afterDuplicateSave.getProperty("preset",{}).getProperty("id",{}))==6,
             "preset duplicate consumes exactly one stable ID");
     }
+    // Move swaps only stored library entry order after validating ID, direction
+    // and bounds, preserving stable IDs, names, chains, current FX and next ID.
+    {
+        auto move=[&](const juce::var& id,const juce::var& direction){
+            return command(f,"movePreset",[&](juce::DynamicObject& o){
+                if(!id.isVoid())o.setProperty("presetId",id);
+                if(!direction.isVoid())o.setProperty("direction",direction);
+            });
+        };
+        const auto beforeMove=f.snapshot();
+        const auto beforeStrip=(*beforeMove.getProperty("mixer",{})
+            .getProperty("inputs",{}).getArray())[0];
+        auto* beforeFx=beforeStrip.getProperty("fxSlots",{}).getArray();
+        const auto beforeList=command(f,"presets").getProperty("presets",{});
+        const auto listJson=[&](const juce::var& value){
+            return juce::JSON::toString(value,false);
+        };
+        const auto unchangedMove=[&](const char* why){
+            const auto state=f.snapshot();
+            const auto mixer=state.getProperty("mixer",{});
+            auto* presets=mixer.getProperty("presets",{}).getArray();
+            const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+            auto* fx=strip.getProperty("fxSlots",{}).getArray();
+            const auto list=command(f,"presets").getProperty("presets",{});
+            masterCheck(presets&&presets->size()==5
+                &&static_cast<int>((*presets)[0].getProperty("id",{}))==2
+                &&static_cast<int>((*presets)[1].getProperty("id",{}))==3
+                &&static_cast<int>((*presets)[2].getProperty("id",{}))==4
+                &&static_cast<int>((*presets)[3].getProperty("id",{}))==5
+                &&static_cast<int>((*presets)[4].getProperty("id",{}))==6
+                &&beforeFx&&beforeFx->size()==2&&fx&&fx->size()==2
+                &&std::abs(static_cast<double>((*fx)[0].getProperty("parameters",{})
+                    .getProperty("p1Gain",{}))-12)<1e-6
+                &&std::abs(static_cast<double>((*fx)[1].getProperty("parameters",{})
+                    .getProperty("p1Gain",{}))+3)<1e-6
+                &&listJson(list)==listJson(beforeList),why);
+        };
+        masterCheck(!static_cast<bool>(move({},"up").getProperty("ok",{})),
+            "movePreset requires a preset ID");
+        masterCheck(!static_cast<bool>(move("2","up").getProperty("ok",{})),
+            "movePreset rejects nonnumeric preset ID");
+        masterCheck(!static_cast<bool>(move(99,"up").getProperty("ok",{})),
+            "movePreset rejects unknown preset");
+        masterCheck(!static_cast<bool>(move(2,{}).getProperty("ok",{})),
+            "movePreset requires a direction");
+        masterCheck(!static_cast<bool>(move(2,7).getProperty("ok",{})),
+            "movePreset rejects non-string direction");
+        masterCheck(!static_cast<bool>(move(2,"left").getProperty("ok",{})),
+            "movePreset rejects unsupported direction");
+        masterCheck(!static_cast<bool>(move(2,"up").getProperty("ok",{})),
+            "movePreset rejects moving the first preset up");
+        masterCheck(!static_cast<bool>(move(6,"down").getProperty("ok",{})),
+            "movePreset rejects moving the last preset down");
+        unchangedMove("rejected move requests leave order, presets and FX chain untouched");
+        const auto staleMove=f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action","movePreset");o.setProperty("inputId",0);
+            o.setProperty("presetId",2);o.setProperty("direction","down");
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{}))-1);
+        });
+        masterCheck(!static_cast<bool>(staleMove.getProperty("ok",{})),"stale preset move rejected");
+        const auto wrongMoveInput=command(f,"movePreset",[](juce::DynamicObject& o){
+            o.setProperty("inputId",1);o.setProperty("presetId",2);o.setProperty("direction","down");
+        });
+        masterCheck(!static_cast<bool>(wrongMoveInput.getProperty("ok",{})),"preset move wrong InputId rejected");
+        unchangedMove("fenced move requests leave order, presets and FX chain untouched");
+        const auto movedUp=move(4,"up");
+        masterCheck(static_cast<bool>(movedUp.getProperty("ok",{}))
+            &&static_cast<juce::int64>(movedUp.getProperty("preset",{}).getProperty("id",{}))==4
+            &&movedUp.getProperty("preset",{}).getProperty("name",{}).toString()=="After Rename"
+            &&movedUp.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+            "movePreset up returns the moved stable preset and chain");
+        const auto afterUp=f.snapshot();
+        auto* upPresets=afterUp.getProperty("mixer",{}).getProperty("presets",{}).getArray();
+        masterCheck(upPresets&&upPresets->size()==5
+            &&static_cast<int>((*upPresets)[0].getProperty("id",{}))==2
+            &&static_cast<int>((*upPresets)[1].getProperty("id",{}))==4
+            &&(*upPresets)[1].getProperty("name",{}).toString()=="After Rename"
+            &&static_cast<int>((*upPresets)[2].getProperty("id",{}))==3
+            &&static_cast<int>((*upPresets)[3].getProperty("id",{}))==5
+            &&static_cast<int>((*upPresets)[4].getProperty("id",{}))==6,
+            "movePreset up swaps only adjacent library entries");
+        const auto afterUpList=command(f,"presets").getProperty("presets",{});
+        auto* upEntries=afterUpList.getArray();
+        masterCheck(upEntries&&upEntries->size()==5
+            &&static_cast<int>((*upEntries)[0].getProperty("id",{}))==2
+            &&static_cast<int>((*upEntries)[1].getProperty("id",{}))==4
+            &&static_cast<int>((*upEntries)[2].getProperty("id",{}))==3
+            &&static_cast<int>((*upEntries)[3].getProperty("id",{}))==5
+            &&static_cast<int>((*upEntries)[4].getProperty("id",{}))==6,
+            "presets action reports the reordered library");
+        for(const int id:{2,3,4,5,6}){
+            const juce::var* beforeEntry=nullptr;const juce::var* afterEntry=nullptr;
+            for(const auto& entry:*beforeList.getArray())
+                if(static_cast<int>(entry.getProperty("id",{}))==id)beforeEntry=&entry;
+            for(const auto& entry:*upEntries)
+                if(static_cast<int>(entry.getProperty("id",{}))==id)afterEntry=&entry;
+            masterCheck(beforeEntry&&afterEntry&&listJson(*beforeEntry)==listJson(*afterEntry),
+                "movePreset preserves each preset stable ID/name/chain exactly");
+        }
+        const auto afterUpStrip=(*afterUp.getProperty("mixer",{})
+            .getProperty("inputs",{}).getArray())[0];
+        auto* afterUpFx=afterUpStrip.getProperty("fxSlots",{}).getArray();
+        masterCheck(afterUpFx&&afterUpFx->size()==2
+            &&std::abs(static_cast<double>((*afterUpFx)[0].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))-12)<1e-6
+            &&std::abs(static_cast<double>((*afterUpFx)[1].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))+3)<1e-6,
+            "movePreset leaves the current FX chain untouched");
+        const auto movedDown=move(4,"down");
+        masterCheck(static_cast<bool>(movedDown.getProperty("ok",{}))
+            &&static_cast<juce::int64>(movedDown.getProperty("preset",{}).getProperty("id",{}))==4
+            &&static_cast<int>((*f.snapshot().getProperty("mixer",{}).getProperty("presets",{})
+                .getArray())[2].getProperty("id",{}))==4,
+            "movePreset down swaps the entry back to the next slot");
+        const auto movedSecondDown=move(2,"down");
+        const auto afterDown=f.snapshot();
+        auto* downPresets=afterDown.getProperty("mixer",{}).getProperty("presets",{}).getArray();
+        masterCheck(static_cast<bool>(movedSecondDown.getProperty("ok",{}))
+            &&downPresets&&downPresets->size()==5
+            &&static_cast<int>((*downPresets)[0].getProperty("id",{}))==3
+            &&static_cast<int>((*downPresets)[1].getProperty("id",{}))==2
+            &&static_cast<int>((*downPresets)[2].getProperty("id",{}))==4
+            &&static_cast<int>((*downPresets)[3].getProperty("id",{}))==5
+            &&static_cast<int>((*downPresets)[4].getProperty("id",{}))==6,
+            "movePreset down swaps only adjacent library entries");
+        const auto afterDownStrip=(*afterDown.getProperty("mixer",{})
+            .getProperty("inputs",{}).getArray())[0];
+        auto* afterDownFx=afterDownStrip.getProperty("fxSlots",{}).getArray();
+        masterCheck(afterDownFx&&afterDownFx->size()==2
+            &&std::abs(static_cast<double>((*afterDownFx)[0].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))-12)<1e-6
+            &&std::abs(static_cast<double>((*afterDownFx)[1].getProperty("parameters",{})
+                .getProperty("p1Gain",{}))+3)<1e-6,
+            "movePreset down leaves the current FX chain untouched");
+        const auto afterMoveSave=saveWithName("After Move");
+        masterCheck(static_cast<bool>(afterMoveSave.getProperty("ok",{}))
+            &&static_cast<juce::int64>(afterMoveSave.getProperty("preset",{}).getProperty("id",{}))==7,
+            "preset move does not consume or alter the stable ID anchor");
+    }
     // Bounded library capacity, deletions and stable ID continuation.
     {
         MixerFixture library(block);

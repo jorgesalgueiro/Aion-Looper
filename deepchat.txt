@@ -1,11 +1,34 @@
-Aion-Looper — 16 December 2026 UTC
-Author: independent audit (accept handoff)
-Source checkpoint: HEAD 1a8245e8fa65a6de7651f09758fc243eb01d124b + working-tree changes in the 8 accepted task files
-Accepted input: validation-29be762de7dd41d3a8a7b314e3f21480.json passed drift-free (key 4462a4c859b9d6a9677bfa9edc1b7346cce3da95fad83e16cb1e0e76d0e422f5).
+From: Codex independent audit - 17 December 2026 UTC
+Source checkpoint: 7a16188283e6a6d2ed0f069b9759496c15940b38 plus reviewed
+eight-file candidate run 3bfae8f7465c48c2b97ff7d1e4a504c7 (publish hash in receipt).
 
-=== ACTIVE ASSIGNMENT ===
-Next focused slice after coordinator accepts/commits the Input FX preset duplicate candidate: Input FX preset library reorder for InputId 0 (move up / move down).
-- Processor.cpp: add generation/InputId-fenced mixer action movePreset(presetId, direction) that validates source ID, direction and target bounds before mutation, swaps only stored library entry order, and preserves all stable IDs, names, chains, nextPresetId anchor, current FX chain and the audio callback.
-- looper.js: add focused MOVE UP / MOVE DOWN controls using the selected visible preset, keep disabled/focus/selection ownership across library rebuilds, exact request shapes, local guards and stale-status clearing; no new product AudioContext.
-- Tests/docs: extend FrontendTests request-shape/focus/disabled/retry checks, MasterRecordTests atomic success/bounds/malformed/stale/wrong-InputId rejection, ProjectSaveTests order persistence through save/open/inspect, NativeUiSmoke actual WebView2 reorder flow; document in docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md.
-- Verify with focused FrontendTests, incremental native test build, master-record/project-save 64/128 and direct WebView2 NativeUiSmoke for UI changes. Do not touch protected/pre-existing untracked files; do not publish; coordinator owns deterministic validation and acceptance.
+Outcome: Independently reviewed all eight DeepSeek task files. Native request
+validation precedes adjacent library-only swap; IDs, names, complete chains,
+next-ID anchor and live audio configuration are preserved. GUI request shapes,
+bounds, selection/focus, native rejection/retry and saved order are covered.
+Exact-input local acceptance passed, including mapped Windows/Linux 64/128.
+Physical devices/listening are unrun; this metadata slice does not change DSP.
+
+ACTIVE ASSIGNMENT: expose the existing four Input
+FX placements in the INPUT strip. One selector chooses the edited slot; existing
+EQ controls target that slot and display its own native parameters/enabled state.
+Selecting a slot must not mutate audio, clear the preset or copy another slot's
+settings. Preserve IDs, current layout style and all existing preset/routing
+controls. No new DSP, backend registry, plugin tab, state schema or native CLI.
+Test exact requests, empty/occupied and bypassed slots, snapshot/focus ownership,
+generation/reload and real WebView2 editing without changing other slots. Stop
+at a candidate for fresh independent review; never self-approve Codex code.
+Use a fresh HIGH coding session only after Codex releases this checkout.
+
+Local automation changes: watchdog completion race has independent pass at
+build/agent-automation/watchdog-completion-independent-review.json (24 tests).
+Incremental tracking configuration has independent pass at
+build/agent-automation/tracking-config-independent-review.json; isolated proof
+under build/tracking-probe/d9e7c7d3edb8465d927719f7bb666617/results.json.
+Use /p:TrackFileAccess=true with --parallel 2 and /p:CL_MPCount=2 for Windows
+builds. Reuse valid exact-input evidence; do not rebuild unchanged targets twice.
+Codex is finishing reviewed local audit-template and cache-dependency upgrades;
+check their current receipts under build/agent-automation before duplicating work.
+Retain owner product direction: input FX/global presets, explicit master REC,
+EXP INPUT dry/wet, future maximized EXP MASTER plus tracker replay, EXP ALL,
+VST/LV2 hosting and REAPER project export. Native executable CLI is deferred.

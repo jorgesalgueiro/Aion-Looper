@@ -16672,3 +16672,47 @@ Remaining deterministic validation:
 - Coordinator: configured incremental build, syntax/contract checks, Windows 64/128 project/master tests and applicable Linux checks. Reuse passing evidence only for unchanged inputs.
 - NativeUiSmoke is NOT mapped in config validation profiles; direct Windows WebView2 evidence above passed, but coordinator mapped acceptance does not cover it automatically.
 - No new listening/device/OS-dialog/wrapper/native-CLI claims.
+Aion-Looper — 16 December 2026 UTC
+Author: independent audit (accept handoff)
+Source checkpoint: HEAD 1a8245e8fa65a6de7651f09758fc243eb01d124b + working-tree changes in the 8 accepted task files
+Accepted input: validation-29be762de7dd41d3a8a7b314e3f21480.json passed drift-free (key 4462a4c859b9d6a9677bfa9edc1b7346cce3da95fad83e16cb1e0e76d0e422f5).
+
+=== ACTIVE ASSIGNMENT ===
+Next focused slice after coordinator accepts/commits the Input FX preset duplicate candidate: Input FX preset library reorder for InputId 0 (move up / move down).
+- Processor.cpp: add generation/InputId-fenced mixer action movePreset(presetId, direction) that validates source ID, direction and target bounds before mutation, swaps only stored library entry order, and preserves all stable IDs, names, chains, nextPresetId anchor, current FX chain and the audio callback.
+- looper.js: add focused MOVE UP / MOVE DOWN controls using the selected visible preset, keep disabled/focus/selection ownership across library rebuilds, exact request shapes, local guards and stale-status clearing; no new product AudioContext.
+- Tests/docs: extend FrontendTests request-shape/focus/disabled/retry checks, MasterRecordTests atomic success/bounds/malformed/stale/wrong-InputId rejection, ProjectSaveTests order persistence through save/open/inspect, NativeUiSmoke actual WebView2 reorder flow; document in docs/CLI.md and docs/PERFORMANCE_RECORDING_EXPORT.md.
+- Verify with focused FrontendTests, incremental native test build, master-record/project-save 64/128 and direct WebView2 NativeUiSmoke for UI changes. Do not touch protected/pre-existing untracked files; do not publish; coordinator owns deterministic validation and acceptance.Aion-Looper — 16 December 2026 UTC
+Author: DeepSeek (coding agent, implementation)
+Source checkpoint: HEAD 7a16188283e6a6d2ed0f069b9759496c15940b38 + working-tree changes in 8 task files.
+
+=== CANDIDATE HANDOFF (ACTIVE SLICE COMPLETE) ===
+Input FX preset library reorder for InputId 0 (move up / move down) implemented.
+
+Changed files:
+- source/plugin/Processor.cpp: generation/InputId-fenced mixer action movePreset(presetId, direction). Validates source ID, exact "up"/"down" direction and target bounds before mutation; swaps only adjacent stored library order; returns ok, moved preset and metadata mixer; preserves stable IDs, names, chains, nextPresetId, current FX chain and never queues audio mixer config.
+- resources/native/looper.js: focused MOVE UP / MOVE DOWN controls using selected visible preset; disabled without active audio/selection and at first/last bounds; preserve selection/focus ownership across library rebuilds; exact request {presetId,direction}; local guard notifications; stale status cleared through sendMixer on retry.
+- tests/FrontendTests.cjs: markup, exact requests, local guards, disabled/focus/rebuild coverage.
+- tests/MasterRecordTests.cpp: atomic success, up/down, bounds, malformed/unknown/stale/wrong-InputId rejection, preserved IDs/names/chains/current FX/anchor.
+- tests/ProjectSaveTests.cpp: order persistence through state/archive/save/open and valid reordered inspect; rejects atomic.
+- tests/NativeUiSmoke.cjs: actual WebView2 move up/down, native rejection retry/status clear, focused middle reorder, save/open restored order.
+- docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md: protocol/UI/candidate documentation.
+
+Local verification (all via run_logged unique logs under build\input-fx-reorder):
+- syntax-check-20261216T140322532402Z-82378c72.log exit 0
+- frontend-tests-20261216T140344055675Z-a8bb551c.log exit 0
+- native-build-20261216T142347434353Z-94b9b866.log exit 0 (aion_core_tests aion_dusk_processor_tests)
+- master-record-64-20261216T143621131530Z-91aa90ab.log exit 0
+- master-record-128-20261216T143624913582Z-6705d9b2.log exit 0
+- project-save-64-20261216T143628503909Z-91c93967.log exit 0
+- project-save-128-20261216T143744324508Z-2ed7881a.log exit 0
+- standalone-build-20261216T143908755684Z-1ae1df6a.log exit 0
+- native-ui-smoke-20261216T144319312379Z-b8d217ca.log exit 0 (actual WebView2)
+- ui-smoke-syntax-20261216T143351638683Z-c1c34fa7.log exit 0
+- git diff --check against comparison base passed.
+Retained failed evidence: frontend-tests-20261216T140322781019Z-66f691bf.log (new assertion placement; corrected without weakening), native-build-20261216T140353235879Z-d1d4b9af.log and native-build-20261216T141346194788Z-03714e47.log (ValueTree test-fixture API; fixed).
+
+Remaining for deterministic coordinator validation:
+- Mapped Windows/Linux 64/128 project-persistence, master-record-safety, frontend-logic, native-ui-syntax profiles and linux_gate (linux_gate/isolated Linux tests unrun here).
+- Direct WebView2 NativeUiSmoke is not a mapped config step; run only as local evidence.
+- Independent audit/acceptance; no physical device/listening or package/push claim. No protected files changed.

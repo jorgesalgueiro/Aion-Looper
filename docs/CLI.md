@@ -799,6 +799,7 @@ python tools/aion.py request '{"operation":"mixer","action":"presets"}'
 python tools/aion.py request '{"operation":"mixer","action":"applyPreset","inputId":0,"presetId":1,"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"renamePreset","inputId":0,"presetId":1,"name":"Guitar DI Lead","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"duplicatePreset","inputId":0,"presetId":1,"name":"Guitar DI Copy","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"movePreset","inputId":0,"presetId":1,"direction":"up","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"deletePreset","inputId":0,"presetId":1,"generation":123}'
 ```
 
@@ -812,12 +813,17 @@ and other presets and rejects malformed/duplicate/unknown requests atomically.
 with the supplied validated unique UTF-8 name, returns the new `preset` and
 metadata `mixer`, preserves the source/other presets and current chain untouched,
 and rejects unknown/malformed/duplicate/full-library/ID-exhaustion requests
-atomically before mutation. `deletePreset` removes only the library entry and
-never edits the current chain. `presets` is read-only and returns full
-`{id,name,fxSlots}` entries; snapshots expose only metadata
-`mixer.presets: [{id,name}]` so polling stays bounded. The native INPUT strip
-exposes the same selector, name field, SAVE PRESET, RENAME PRESET, DUPLICATE
-PRESET and DELETE PRESET controls.
+atomically before mutation. `movePreset` requires an existing `presetId` and
+exact `direction` `"up"` or `"down"` and validates the target bounds before
+swapping only the adjacent stored library entry order; it returns the moved
+`preset` and metadata `mixer`, preserves stable IDs, names, chains, the
+`nextPresetId` anchor and the current FX chain, and never queues an audio
+mixer update. `deletePreset` removes only the library entry and never edits the
+current chain. `presets` is read-only and returns full `{id,name,fxSlots}`
+entries; snapshots expose only metadata `mixer.presets: [{id,name}]` so polling
+stays bounded. The native INPUT strip exposes the same selector, name field,
+SAVE PRESET, RENAME PRESET, DUPLICATE PRESET, MOVE UP, MOVE DOWN and DELETE
+PRESET controls, with MOVE buttons disabled at the first/last visible slot.
 Library state lives on the message owner; the audio callback receives only the
 resolved chain and adds no allocations or locks. This slice does not implement
 factory catalog import/export, whole-mixer scenes, hosting or a native CLI pair;
