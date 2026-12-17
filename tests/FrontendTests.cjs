@@ -2354,6 +2354,127 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(select.disabled&&name.disabled&&save.disabled&&renameControl.disabled&&duplicateControl.disabled&&moveUpControl.disabled&&moveDownControl.disabled&&del.disabled,'preset controls disable without active audio');
    console.log('PASS: native INPUT FX preset library selector/save/rename/duplicate/move/delete controls share exact request shapes, stable IDs and focused ownership');
   }
+  // Input FX editing belongs to the Effects Controls input tab, never to the
+  // INPUT mixer/router strip. Check the production markup/placement and the
+  // production tab/scope controller against actual input IDs.
+  {
+   const inputMarkupStart=source.indexOf('input.innerHTML = `');
+   const inputMarkupEnd=source.indexOf('`;',inputMarkupStart);
+   assert(inputMarkupStart>=0&&inputMarkupEnd>inputMarkupStart,'locate production INPUT strip markup');
+   const inputMarkup=source.slice(inputMarkupStart,inputMarkupEnd);
+   assert(!inputMarkup.includes('native-input-fx-')&&!inputMarkup.includes('native-input-eq-'),
+    'INPUT mixer markup contains no inline input FX/EQ/slot/preset controls');
+   for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor','native-monitor-level','native-input-meter'])
+    assert(inputMarkup.includes(`id="${id}"`),'INPUT mixer keeps router/meter control '+id);
+   const panelStart=source.indexOf("const inputFxPanel=document.createElement('div');");
+   const panelEnd=source.indexOf("document.getElementById('fx-controls-container').append(inputFxPanel);",panelStart);
+   assert(panelStart>=0&&panelEnd>panelStart,'locate input FX panel and Effects Controls placement');
+   const panelSource=source.slice(panelStart,panelEnd);
+   assert(panelSource.includes("inputFxPanel.id='native-input-fx-panel';"),'input FX panel keeps a stable container id');
+   assert(panelSource.includes("inputFxPanel.dataset.fxScope='input';")&&panelSource.includes("inputFxPanel.dataset.inputId='0';"),
+    'input FX panel declares input scope and InputId 0');
+   assert(panelSource.includes('INPUT 0 — INPUT FX (InputId 0)')&&panelSource.includes('NOT LOOP TRACK FX'),
+    'input FX panel header distinguishes input scope from loop track scope');
+   const movedIds=['native-input-fx-slot','native-input-eq-enabled','native-input-fx-preset','native-input-fx-preset-name',
+    'native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up',
+    'native-input-fx-preset-move-down','native-input-fx-preset-delete','native-input-eq-reset-flat','native-input-eq-clear-slot',
+    ...inputEqParamIds.map(name=>'native-input-eq-'+name),...inputEqParamIds.map(name=>'native-input-eq-'+name+'-value')];
+   for(const id of movedIds)assert(panelSource.includes(`id="${id}"`),'Effects Controls input panel contains '+id);
+   assert(source.includes("const inputFxSlotSelect=inputFxPanel.querySelector('#native-input-fx-slot');"),
+    'input FX controls bind inside the Effects Controls input panel');
+   for(const id of ['native-input-fx-slot','native-input-eq-enabled','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
+    assert(!source.includes(`input.querySelector('#${id}')`),'input FX control '+id+' is not bound from the INPUT mixer');
+   for(const name of inputEqParamIds){
+    assert(!source.includes(`input.querySelector('#native-input-eq-${name}')`),'input EQ parameter '+name+' is not bound from the INPUT mixer');
+    assert(!source.includes(`input.querySelector('#native-input-eq-${name}-value')`),'input EQ readout '+name+' is not bound from the INPUT mixer');
+   }
+   assert(source.includes("document.getElementById('fx-controls-container').append(inputFxPanel);"),
+    'input FX panel is inserted into the existing Effects Controls area');
+   assert.equal((source.match(/id="native-input-fx-slot"/g)||[]).length,1,'the slot selector has exactly one production element');
+   assert.equal((source.match(/id="native-input-eq-p1Gain"/g)||[]).length,1,'input EQ controls are not duplicated inline');
+  }
+  {
+   const equalizer=fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8');
+   const blockStart=equalizer.indexOf('        // FX_SCOPE_UI_BEGIN');
+   const blockEnd=equalizer.indexOf('        // FX_SCOPE_UI_END',blockStart);
+   assert(blockStart>=0&&blockEnd>blockStart,'locate production FX scope controller');
+   const scopeBlock=equalizer.slice(equalizer.indexOf('\n',blockStart)+1,blockEnd);
+   const selectStart=equalizer.indexOf('        const select=id=>{');
+   const selectEnd=equalizer.indexOf('        };',selectStart)+10;
+   assert(selectStart>=0&&selectEnd>selectStart,'locate production FX track selector');
+   const selectBlock=equalizer.slice(selectStart,selectEnd);
+   const classList=()=>{const set=new Set();return {add:c=>set.add(c),remove:c=>set.delete(c),toggle:(c,on)=>{if(on)set.add(c);else set.delete(c);},contains:c=>set.has(c)};};
+   const makeButton=()=>{const listeners={};return {style:{},dataset:{},classList:classList(),attrs:{},textContent:'',id:'',parent:null,
+    addEventListener(type,fn){(listeners[type]??=[]).push(fn);},click(){(listeners.click??[]).forEach(fn=>fn());},
+    setAttribute(name,value){this.attrs[name]=value;},remove(){if(this.parent){const index=this.parent.children.indexOf(this);if(index>=0)this.parent.children.splice(index,1);this.parent=null;}}};};
+   const tabs={children:[],append(element){element.parent=this;this.children.push(element);}};
+   const panel={id:'native-input-fx-panel',style:{display:'none'}};
+   const moduleElement={id:'native-eq-module',style:{display:''}};
+   const otherElement={id:'native-reverb-module',style:{display:''}};
+   const container={children:[panel,moduleElement,otherElement]};
+   const document={createElement(tag){assert.equal(tag,'button');return makeButton();},getElementById(id){return id==='native-input-fx-panel'?panel:null;}};
+   const rpcCalls=[];
+   const context={document,tabs,container,drag:null,dirty:false,curve:null,curveKey:'',serial:0,alive:true,track:0,
+    selectionSequence:0,selectionPending:false,selectionFence:0,notify:()=>{},
+    rpc:request=>{rpcCalls.push(request);return Promise.resolve({ok:true,revision:1});}};
+   vm.createContext(context);
+   vm.runInContext(scopeBlock+'\n'+selectBlock+`
+    let renderCalls=0;
+    function render(){++renderCalls;applyScope();}
+    this.__fxScope={select,selectInput,syncInputTabs,applyScope,state:()=>({track,inputId,dirty,renderCalls}),setDrag:value=>{drag=value;}};`,context);
+   const api=context.__fxScope;
+   assert.equal(tabs.children.length,20,'twenty original loop tabs are created unchanged');
+   assert(tabs.children.every(button=>button.textContent.startsWith('Loop ')),'loop tabs keep their original labels');
+   api.syncInputTabs({mixer:{inputs:[]}});api.applyScope();
+   assert.equal(tabs.children.length,20,'no input tab exists without an actual input');
+   assert(tabs.children[0].classList.contains('active')&&container.children[0].style.display==='none'&&moduleElement.style.display==='',
+    'empty input list keeps track scope visible and input panel hidden');
+   api.syncInputTabs({mixer:{inputs:[{inputId:0,sourceMode:'stereo'}]}});api.applyScope();
+   assert.equal(tabs.children.length,21,'one actual InputId 0 creates one Effects Controls input tab');
+   const inputTab=tabs.children[20];
+   assert.equal(inputTab.id,'native-fx-tab-input-0','input tab has a stable ID');
+   assert.equal(inputTab.textContent,'INPUT 0','input tab label identifies the actual input');
+   assert.equal(inputTab.dataset.fxScope,'input');assert.equal(inputTab.dataset.inputId,'0');
+   assert(inputTab.title.includes('InputId 0')&&inputTab.title.includes('not Loop track FX'),'input tab title distinguishes input and track scope');
+   assert.equal(inputTab.attrs['aria-label'],'InputId 0 input effects controls','input tab keeps a scope-labelled accessible name');
+   api.syncInputTabs({mixer:{inputs:[{inputId:0,sourceMode:'mono-left'}]}});api.applyScope();
+   assert.equal(tabs.children.length,21,'unchanged actual input list does not duplicate the input tab');
+   assert(tabs.children[20]===inputTab,'repeated snapshots keep the same input tab element');
+   const state=()=>JSON.parse(JSON.stringify(api.state()));
+   inputTab.click();
+   assert.deepEqual(state(),{track:0,inputId:0,dirty:true,renderCalls:1},'selecting the input tab enters input scope without changing the selected loop track');
+   assert.equal(rpcCalls.length,0,'input tab selection sends no native midiConfig request');
+   assert.equal(panel.style.display,'block','selected input tab shows the input FX panel');
+   assert.equal(moduleElement.style.display,'none','selected input tab hides loop track effect modules');
+   assert.equal(otherElement.style.display,'none','selected input tab hides all other loop track effect modules');
+   assert(inputTab.classList.contains('active')&&!tabs.children[0].classList.contains('active'),
+    'input tab becomes the only active Effects Controls tab');
+   api.selectInput(99);
+   assert.deepEqual(state(),{track:0,inputId:0,dirty:true,renderCalls:1},'unknown input tab selection is ignored');
+   api.setDrag({});
+   api.selectInput(0);
+   assert.equal(api.state().renderCalls,1,'drag blocks input tab switching like track selection');
+   api.setDrag(null);
+   api.select(3);
+   assert.deepEqual({track:api.state().track,inputId:api.state().inputId,renderCalls:api.state().renderCalls},{track:3,inputId:null,renderCalls:2},
+    'selecting a loop tab leaves input scope and restores the loop track');
+   assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls)),[{operation:'midiConfig',action:'eqTrack',track:3}],
+    'loop tab selection keeps the existing native eqTrack routing request');
+   assert.equal(panel.style.display,'none','track scope hides the input FX panel');
+   assert.equal(moduleElement.style.display,'','track scope shows the track effect modules');
+   assert.equal(otherElement.style.display,'','track scope shows all track effect modules');
+   assert(!inputTab.classList.contains('active')&&tabs.children[3].classList.contains('active')&&!tabs.children[0].classList.contains('active'),
+    'track tab selection activates exactly the chosen loop tab');
+   inputTab.click();
+   assert.equal(api.state().inputId,0);
+   api.syncInputTabs({mixer:{inputs:[]}});api.applyScope();
+   assert.equal(api.state().inputId,null,'removing the selected actual input returns to track scope');
+   assert.equal(tabs.children.length,20,'removing the actual input removes its Effects Controls tab');
+   assert(panel.style.display==='none'&&moduleElement.style.display===''&&tabs.children[3].classList.contains('active'),
+    'input removal restores track scope visibility and selected loop tab');
+   console.log('PASS: Effects Controls input tab/scope controller creates tabs from actual inputs only, hides track modules in input scope, sends no selection request and restores track scope');
+  }
+  console.log('PASS: input FX slot/EQ/preset controls live only in the Effects Controls input panel, not inline in the INPUT mixer strip');
   console.log('PASS: native INPUT strip controls/meters bridge request shapes, snapshot refresh, focused-slider ownership and dBFS/clip display');
   console.log('PASS: unmonitored non-muted input shows a persistent recorded-input warning and master capture indicator while master recording is active');
  })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -16971,4 +16971,44 @@ Direct evidence (full logs retained):
 - Actual rebuilt WebView2 NativeUiSmoke: build/clear-slot/native-ui-smoke-20261217T121837230144Z-bbd78531.log (exit 0), including CLEAR SLOT exact request/preset/focus/per-slot/empty-state assertions and prior gates.
 - Earlier retained failures: native-ui-smoke-20261217T121617726269Z-30803d8a.log (test expected focused slider local value to refresh before blur; assertion corrected), native-ui-smoke-20261217T121721289871Z-0695a12e.log (unrelated main-pointer hold lostpointercapture; unchanged rerun passed).
 - git diff --check clean on the three changed files.
-Remaining for deterministic validation: coordinator-mapped frontend-logic, native-ui-syntax, native-ui-smoke and source-whitespace gates plus applicable Linux checks and independent audit. No listening/device/OS-dialog claims.
+Remaining for deterministic validation: coordinator-mapped frontend-logic, native-ui-syntax, native-ui-smoke and source-whitespace gates plus applicable Linux checks and independent audit. No listening/device/OS-dialog claims.TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+Add an atomic CLEAR ALL INPUT FX action to the native INPUT strip for InputId 0 that clears all four input FX placements through one generation-bound mixer request, reusing the existing mixer/engine ownership and leaving preset library, DSP and saved schema unchanged. Update native INPUT FX UI controls, disable lifecycle, preset-selection clearing and focus preservation consistently with CLEAR SLOT; reject nothing new for valid clients while keeping invalid/out-of-range requests rejected. Add focused FrontendTests.cjs request-shape/state/focus/lifecycle coverage and actual WebView2 NativeUiSmoke coverage for occupied/bypassed/empty placements, other-input and preset-library preservation. Rebuild Standalone, run syntax/frontend/native-ui-smoke/whitespace checks, retain evidence and report unmapped/unrun checks honestly. Do not reopen accepted CLEAR SLOT, recording/mixer foundation or deferred hosting/latency/export decisions.From: Codex owner UI correction - 17 December 2026 UTC
+Source checkpoint: 2f93189d6df79e46d0e5251c094693d688bd4c51 plus retained cancelled CLEAR ALL INPUT FX partial work.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: move input effect editing into per-input tabs in the existing Effects Controls area. The owner explicitly rejects EQ/effect parameter controls embedded in the INPUT mixer. This supersedes previous inline-input control assignments.
+
+Owner requirements:
+- Effects Controls must have a tab for each actual input, alongside/preserving existing track effect editing. Every input ultimately supports the same effects as tracks EXCEPT Reverse.
+- INPUT remains the input mixer/router: source, trim/fader/pan, mute/solo/monitor, capture routing and meters. Remove inline EQ parameter editing from that section.
+- Input effect-chain/slot editing and effect presets belong to the selected input's Effects Controls tab. Reuse shared control widgets/native ownership where practical; do not duplicate DSP or change stable IDs/saved compatibility.
+- First focused slice: move the existing InputId 0 EQ/FX-slot/preset editor into its own Effects Controls input tab with clear input/track scope. Keep existing track controls and per-slot state intact. No fake unsupported inputs or claim that non-EQ input DSP is already implemented. Follow-on small slices must extend input backends toward the complete track effect set except Reverse.
+- Do not continue adding CLEAR ALL INPUT FX or additional inline controls. Review the cancelled run's partial diff first; retain useful work only if coherent with this relocation, otherwise revert ONLY that run's specific unaccepted changes. Preserve all protected/pre-existing owner changes; never reset/clean the checkout.
+
+Verification: focused frontend routing/selection/scope tests plus actual WebView2 checks that input EQ controls are absent from INPUT, present only in the selected input Effects Controls tab, send generation-bound InputId/slot commands, preserve other inputs/tracks/slots/presets, and follow disabled/focus/project reload ownership. Rebuild only needed Standalone/UI targets with tracking enabled and bounded parallelism. If backend code changes, run affected native Windows/Linux 64/128 contracts. Preserve failed logs and report unavailable checks honestly.
+
+Stop at a candidate for independent audit; no self-approval. Archive the full old deepchat bytes before every update. Current product direction is standalone VST/LV2 hosting, no CLAP, REAPER project export, per-input FX chains/global presets and explicit master recording/export. Plugins-tab hosting layout is still separate from this explicitly requested input-tab placement.
+CANDIDATE HANDOFF - 17 December 2026 UTC
+Author: DeepSeek HIGH implementation.
+Source checkpoint: 2f93189d6df79e46d0e5251c094693d688bd4c51 + candidate working tree.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT (candidate only, not self-approved): move InputId 0 input FX editing into its own Effects Controls input tab.
+
+Outcome:
+- Removed slot/EQ/preset/reset-flat/clear-slot controls from native INPUT mixer markup; INPUT keeps source, loop capture, trim/fader/pan, mute/solo/monitor, levels/meters/status.
+- Added #native-input-fx-panel in #fx-controls-container with clear INPUT 0 (InputId 0) / not-Loop-track scope; retained existing native-input-* IDs, request shapes and state.
+- FX tab/scope controller in equalizer.js now appends one tab per actual snapshot mixer.inputs[] entry after the 20 loop tabs, shows only the input panel in input scope and hides loop FX modules; loop tabs restore track scope; input tab selection sends no midiConfig/mixer request and leaves selected track intact.
+- Reviewed cancelled CLEAR ALL INPUT FX work: no partial diff or CLEAR ALL code found in working tree; nothing reverted. Pre-existing owner/untracked files untouched.
+- Docs updated.
+
+Changed files:
+resources/native/looper.js, resources/native/equalizer.js, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs, docs/PERFORMANCE_RECORDING_EXPORT.md.
+
+Local evidence (run_logged.py full logs):
+- FrontendTests exit 0: build/agent-automation/direct-checks/input-fx-tab-frontend-rerun-20261217T123141460181Z-d0f9cc29.log
+- Windows Standalone incremental build exit 0: build/agent-automation/direct-checks/input-fx-tab-standalone-build-20261217T123228386371Z-2cc49268.log
+- Actual desktop WebView2 NativeUiSmoke exit 0, explicit new INPUT 0 tab PASS line: build/agent-automation/direct-checks/input-fx-tab-native-ui-smoke-final-20261217T123417426856Z-1fc77216.log
+- Retained assertion failures before test fixes: input-fx-tab-frontend-20261217T123128737919Z-e7098062.log; input-fx-tab-native-ui-smoke-20261217T123248304327Z-c1b91088.log
+- Final syntax/whitespace checks exit 0: build/agent-automation/direct-checks/input-fx-tab-final-checks-20261217T123522423974Z-971fb435.log
+
+Remaining for deterministic validation: coordinator mapped frontend-logic, js syntax, source-whitespace and native-ui-smoke gates; independent code audit. No DSP/backend/state/CLI changes, so no affected Windows/Linux 64/128 native contract rerun was required; no listening/physical-device claims. Supervisor owns acceptance/next dispatch.

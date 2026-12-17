@@ -23,7 +23,7 @@
         const controls=new Map(),toggles=[];
         const send=(action,data={},key)=>{dirty=true;enqueue(track,{action,...data},key);};
         const select=id=>{
-            if(drag)return;const owner=++selectionSequence;selectionPending=true;
+            if(drag)return;inputId=null;const owner=++selectionSequence;selectionPending=true;
             track=id;dirty=true;curve=null;curveKey='';++serial;render();
             rpc({operation:'midiConfig',action:'eqTrack',track:id}).then(reply=>{
                 if(!alive||owner!==selectionSequence)return;if(!reply.ok)throw Error(reply.error);
@@ -42,7 +42,49 @@
         preset.addEventListener('change',()=>{if(preset.value)send('preset',{preset:preset.value});});
         enabled.addEventListener('change',()=>send('toggle'));
         module.querySelector('#native-eq-reset').addEventListener('click',()=>send('reset'));
-        for(let i=0;i<20;++i){const b=document.createElement('button');b.className='tab-btn';b.textContent=`Loop ${i+1}`;b.addEventListener('click',()=>select(i));tabs.append(b);}
+        // FX_SCOPE_UI_BEGIN
+        let inputId=null,inputTabKey='',inputTabs=new Map();
+        const loopTabs=[];
+        for(let i=0;i<20;++i){const b=document.createElement('button');b.className='tab-btn';b.textContent=`Loop ${i+1}`;b.addEventListener('click',()=>select(i));tabs.append(b);loopTabs.push(b);}
+        function selectInput(id){
+            if(drag)return;
+            if(!inputTabs.has(id))return;
+            inputId=id;dirty=true;render();
+        }
+        function syncInputTabs(s){
+            const inputs=Array.isArray(s?.mixer?.inputs)?s.mixer.inputs:[];
+            const ids=inputs.filter(input=>input&&Number.isInteger(input.inputId)).map(input=>input.inputId);
+            const key=ids.join(',');
+            if(key===inputTabKey)return;
+            inputTabKey=key;
+            for(const button of inputTabs.values())button.remove();
+            inputTabs.clear();
+            if(inputId!==null&&!ids.includes(inputId))inputId=null;
+            for(const id of ids){
+                const button=document.createElement('button');
+                button.className='tab-btn fx-input-tab';
+                button.id=`native-fx-tab-input-${id}`;
+                button.type='button';
+                button.dataset.fxScope='input';
+                button.dataset.inputId=String(id);
+                button.textContent=`INPUT ${id}`;
+                button.title=`InputId ${id} input FX controls (not Loop track FX)`;
+                button.setAttribute('aria-label',`InputId ${id} input effects controls`);
+                button.addEventListener('click',()=>selectInput(id));
+                tabs.append(button);inputTabs.set(id,button);
+            }
+        }
+        function applyScope(){
+            const panel=document.getElementById('native-input-fx-panel');
+            const inputScope=inputId!==null;
+            for(const child of [...container.children]){
+                if(child===panel)child.style.display=inputScope?'block':'none';
+                else child.style.display=inputScope?'none':'';
+            }
+            loopTabs.forEach((button,index)=>button.classList.toggle('active',inputId===null&&index===track));
+            for(const [id,button] of inputTabs)button.classList.toggle('active',inputId===id);
+        }
+        // FX_SCOPE_UI_END
         for(const [index,group] of groups.entries()){
             const col=document.createElement('div');col.style.cssText='border:1px solid #222;padding:2px';
             const title=document.createElement('div');title.textContent=['LOWS','MIDS','HIGHS'][index];title.style.cssText=`text-align:center;color:${['#0f0','#ff0','#0ff'][index]};border-bottom:1px solid #222`;col.append(title);
@@ -105,10 +147,12 @@
         }
         function render(){
             const s=current();
+            if(!alive)return;
             if(!selectionPending&&!drag&&Number.isInteger(s?.midi?.eqTrack)&&s.midi.revision>=selectionFence&&s.midi.eqTrack!==track){track=s.midi.eqTrack;curve=null;curveKey='';++serial;dirty=true;}
-            const settings=s?.tracks[track]?.equalizer;if(!settings||!alive)return;
+            syncInputTabs(s);
+            applyScope();
+            const settings=s?.tracks[track]?.equalizer;if(!settings)return;
             module.querySelector('#native-eq-title').textContent=`Loop ${track+1} — EQ (10-Band) (Q)`;
-            [...tabs.children].forEach((b,i)=>b.classList.toggle('active',i===track));
             enabled.checked=settings.enabled;preset.value=settings.preset;
             for(const [name,c]of controls){const v=settings.values[name];c.input.min=Math.min(Number(c.input.min),v);c.input.max=Math.max(Number(c.input.max),v);c.edit.update(v,true);c.value.textContent=Number(v).toFixed(name.endsWith('Freq')?0:name.endsWith('Q')?2:1);}
             for(const t of toggles){t.input.checked=!!s.tracks[t.track].equalizer?.enabled;t.input.disabled=!s.audioReady;}
@@ -132,6 +176,6 @@
             toggles.push({input,track:id});
         }
         window.addEventListener('pagehide',()=>{alive=false;++serial;drag=null;});
-        return {bindRow,select,selectedTrack:()=>track,update(){dirty=true;render();}};
+        return {bindRow,select,selectedTrack:()=>track,selectedInputId:()=>inputId,selectInput,update(){dirty=true;render();}};
     };
 })();

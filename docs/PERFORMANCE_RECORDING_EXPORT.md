@@ -370,3 +370,29 @@ and physical-device checks are not established by software regressions.
   values). This candidate awaits deterministic Windows/Linux validation and
   independent audit; listening, hosting, wrapper and native executable CLI
   claims are unchanged.
+
+## Input FX Effects Controls tab — candidate 17 December 2026
+
+- Moved the existing InputId 0 slot selector, native:eq parameter controls,
+  RESET FLAT, CLEAR SLOT and FX-only preset library controls out of the native
+  INPUT mixer/router strip into a dedicated INPUT 0 tab in the existing Effects
+  Controls area. The INPUT strip keeps source, loop capture, trim, fader, pan,
+  mute, solo, monitor, levels and meters.
+- Effects Controls creates input tabs only from actual snapshot
+  `mixer.inputs[]` entries, appended after the 20 loop tabs. Selecting an input
+  tab shows only the input-scope FX panel and hides loop track effect modules;
+  selecting a loop tab restores track scope. Input tab selection is
+  presentation-only (no midiConfig/mixer request and no change to the selected
+  loop track). All existing control IDs, generation-bound `mixer` `fx`/preset
+  request shapes, per-slot state, focus ownership, disabled lifecycle and
+  preset selection behavior are preserved.
+- The input panel labels its scope as INPUT 0 (InputId 0) and states that
+  native EQ is the only implemented input effect and that Loop track effects
+  and Reverse remain in the Loop tabs. No DSP, backend, saved-state schema, CLI
+  protocol, fake additional inputs or additional input effects are added.
+- Focused FrontendTests cover markup relocation, actual-input tab creation,
+  scope visibility and selection request ownership. Actual WebView2
+  NativeUiSmoke covers absence from INPUT, visible-only selected input tab,
+  track/input tab switching, preserved state and reload scope. This candidate
+  awaits deterministic validation and independent audit; listening/physical
+  device claims remain separate.

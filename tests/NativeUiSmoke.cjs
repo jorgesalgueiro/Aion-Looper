@@ -114,9 +114,11 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  // Native INPUT strip controls, meters and the persistent unmonitored-input
  // capture warning; snapshots are only presented, no OS dialog/recording starts.
  {
-  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id);return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent};})()`);
+  const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,fxInInput:['native-input-fx-slot','native-input-fx-preset','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-eq-clear-slot'].filter(id=>!!input.querySelector('#'+id)).length,panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
   assert(strip.present&&strip.enabled,JSON.stringify(strip));
   assert(strip.meter.includes('INPUT METER')&&strip.recMeter.includes('REC METER'),JSON.stringify(strip));
+  assert.equal(strip.fxInInput,0,'INPUT mixer/router contains no inline input FX/slot/EQ/preset controls');
+  assert(strip.panelPresent&&!strip.panelVisible,'input FX panel lives in Effects Controls and starts hidden under track scope');
   const originalInput=await evaluate(`AionNative.request({operation:'snapshot'})`);
   assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:0})`)).ok,'monitor off parameter for warning fixture');
   let inputState;
@@ -168,6 +170,41 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   for(let n=0;n<60;++n){if(await evaluate(`document.getElementById('native-input-loop-tap').value==='wet'`))break;await delay(50);}
   assert.equal(await evaluate(`document.getElementById('native-input-loop-tap').value`),'wet','restored WET tap is shown after polling');
   assert((await evaluate(`AionNative.request({operation:'setParameter',id:'inputMonitor',value:${originalInput.inputMonitor?1:0}})`)).ok,'restore input monitor parameter');
+  // Effects Controls owns input FX editing in a per-input tab: the controls
+  // are absent from the INPUT mixer, hidden under track scope, visible only
+  // after selecting the actual InputId 0 tab, and selecting the tab sends no
+  // native track-selection or FX command.
+  {
+   const scopeBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const scopeDom=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module'),input=document.getElementById('inputTracksContainer');if(!tab||!panel)return {found:false};const initial={panelVisible:panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};tab.focus();tab.click();const active={focused:document.activeElement===tab,label:tab.textContent.trim(),active:tab.classList.contains('active'),scope:tab.dataset.fxScope,inputId:tab.dataset.inputId,panelVisible:panel.getBoundingClientRect().height>0,panelScope:panel.dataset.fxScope,panelInputId:panel.dataset.inputId,title:document.getElementById('native-input-fx-title')?.textContent||'',header:panel.querySelector('.module-header')?.textContent||'',eqVisible:!!eq&&eq.getBoundingClientRect().height>0,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot'].map(id=>{const e=document.getElementById(id);return {id,exists:!!e,inPanel:!!e&&panel.contains(e),inInput:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};})};return {found:true,initial,active,tabCount:document.querySelectorAll('#fx-tabs-container .tab-btn').length,tabIsLast:document.querySelector('#fx-tabs-container .tab-btn:last-child')===tab};})()`);
+   assert(scopeDom.found,'actual InputId 0 Effects Controls tab exists');
+   assert.equal(scopeDom.tabCount,21,'Effects Controls has 20 loop tabs plus one actual input tab');
+   assert(scopeDom.tabIsLast,'input tab is appended after existing loop tabs');
+   assert(!scopeDom.initial.panelVisible&&scopeDom.initial.eqVisible,'track scope hides input FX panel and shows loop track effects');
+   assert(scopeDom.active.focused&&scopeDom.active.active&&scopeDom.active.label==='INPUT 0'&&scopeDom.active.scope==='input'&&scopeDom.active.inputId==='0','input tab exposes clear input scope and focus');
+   assert(scopeDom.active.panelVisible&&scopeDom.active.panelScope==='input'&&scopeDom.active.panelInputId==='0','selected input tab shows the input-scope FX panel');
+   assert(scopeDom.active.title.includes('INPUT 0')&&scopeDom.active.title.includes('InputId 0')&&scopeDom.active.header.includes('NOT LOOP TRACK FX'),'input FX panel header identifies InputId 0 and separates it from loop track FX');
+   assert(!scopeDom.active.eqVisible,'selected input tab hides loop track effect modules');
+   assert(scopeDom.active.controls.every(control=>control.exists&&control.inPanel&&!control.inInput&&control.visible),'input FX controls exist only inside the visible selected input Effects Controls panel: '+JSON.stringify(scopeDom.active.controls));
+   await delay(200);
+   const scopeAfter=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   assert.equal(scopeAfter.midi.eqTrack,scopeBefore.midi.eqTrack,'selecting the input tab does not change the selected loop track');
+   assert.equal(scopeAfter.midi.revision,scopeBefore.midi.revision,'selecting the input tab sends no native eqTrack selection');
+   assert.equal(scopeAfter.lastRequestId,scopeBefore.lastRequestId,'selecting the input tab sends no mixer or transport command');
+   // Track tabs restore track scope without touching input FX state; returning
+   // to the input tab restores the hidden input editor.
+   const fxBeforeSwitch=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   await evaluate(`document.querySelector('#fx-tabs-container button:nth-child(1)').click()`);
+   for(let n=0;n<60;++n){if(await evaluate(`!document.getElementById('native-input-fx-panel').getBoundingClientRect().height&&document.getElementById('native-eq-enabled')?.closest('.retro-module')?.getBoundingClientRect().height>0`))break;await delay(50);}
+   const trackScope=await evaluate(`({panelVisible:document.getElementById('native-input-fx-panel').getBoundingClientRect().height>0,eqVisible:document.getElementById('native-eq-enabled').closest('.retro-module').getBoundingClientRect().height>0,active:[...document.querySelectorAll('#fx-tabs-container .tab-btn')].filter(b=>b.classList.contains('active')).map(b=>b.textContent.trim())})`);
+   assert(!trackScope.panelVisible&&trackScope.eqVisible&&JSON.stringify(trackScope.active)===JSON.stringify(['Loop 1']),'loop tab restores track scope visibility and active tab: '+JSON.stringify(trackScope));
+   await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+   await delay(100);
+   const fxAfterSwitch=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   assert.deepEqual(fxAfterSwitch.mixer.inputs[0].fxSlots||[],fxBeforeSwitch.mixer.inputs[0].fxSlots||[],'switching between input and track tabs preserves input FX slots');
+   assert(fxAfterSwitch.mixer.inputs[0].fader===fxBeforeSwitch.mixer.inputs[0].fader&&fxAfterSwitch.mixer.inputs[0].trim===fxBeforeSwitch.mixer.inputs[0].trim,'switching tabs preserves input router state');
+   assert(await evaluate(`document.getElementById('native-input-fx-panel').getBoundingClientRect().height>0`),'returning to the input tab shows the input editor again');
+  }
    const beforeEq=await evaluate(`AionNative.request({operation:'snapshot'})`);
   const originalEq=beforeEq.mixer.inputs[0].fxSlots?.find(s=>s.slot===0);
   try{
@@ -1015,6 +1052,12 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await delay(50);
  }
  const reloadedFx0=(reloadedSlotNative.mixer?.inputs?.[0]?.fxSlots||[]).find(fx=>fx.slot===0);
+ const reloadScope=await evaluate(`(()=>{const tab=document.getElementById('native-fx-tab-input-0'),panel=document.getElementById('native-input-fx-panel'),eq=document.getElementById('native-eq-enabled')?.closest('.retro-module');const before={tab:!!tab,panelVisible:!!panel&&panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};if(tab)tab.click();const inputScope={panelVisible:!!panel&&panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0,slot:document.getElementById('native-input-fx-slot').value,controls:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-fx-preset','native-input-eq-reset-flat','native-input-eq-clear-slot'].every(id=>document.getElementById(id)?.getBoundingClientRect().height>0)};document.querySelector('#fx-tabs-container button:nth-child(1)').click();const restored={panelVisible:!!panel&&panel.getBoundingClientRect().height>0,eqVisible:!!eq&&eq.getBoundingClientRect().height>0};return {before,inputScope,restored};})()`);
+ assert(reloadScope.before.tab&&reloadScope.before.eqVisible&&!reloadScope.before.panelVisible,'reload starts in track scope with the input FX panel hidden and track effects visible');
+ assert(reloadScope.inputScope.panelVisible&&!reloadScope.inputScope.eqVisible&&reloadScope.inputScope.controls,'reloaded input tab shows only the input FX editor and all of its controls');
+ assert.equal(reloadScope.inputScope.slot,'0','reloaded input tab shows the reset local slot selector');
+ assert(!reloadScope.restored.panelVisible&&reloadScope.restored.eqVisible,'loop tab after reload restores track scope visibility');
+ console.log('PASS: actual WebView2 Effects Controls INPUT 0 tab keeps input FX controls out of INPUT, shows them only in the selected input tab, preserves input/track state across tab switches and restores track scope on reload');
  assert.equal(reloadedSlotUi.slot,'0','reload resets the local edited placement to slot 0');
  assert.equal(reloadedSlotUi.options.join(','),'0,1,2,3','reload preserves the four stable placement options');
  assert.equal(reloadedSlotUi.enabled,!!reloadedFx0?.enabled,'reload displays native slot 0 bypass state');

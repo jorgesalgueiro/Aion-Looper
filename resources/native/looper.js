@@ -16,6 +16,32 @@
                 <label>SOURCE <select id="native-input-source" aria-label="Input source mode"><option value="stereo">STEREO</option><option value="mono-left">MONO L</option><option value="mono-right">MONO R</option></select></label>
                 <label>LOOP CAPTURE <select id="native-input-loop-tap" aria-label="Armed-loop input capture tap (WET includes input trim/FX; DRY is unprinted input)"><option value="wet">WET</option><option value="dry">DRY</option></select></label>
                 <label>TRIM <input id="native-input-trim" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input trim"><output id="native-input-trim-value">1.00</output></label>
+                <label>FADER <input id="native-input-fader" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input fader"><output id="native-input-fader-value">1.00</output></label>
+                <label>PAN <input id="native-input-pan" class="mixer-slider" type="range" min="0" max="10" step="0.5" value="5" aria-label="Input pan"><output id="native-input-pan-value">5.0</output></label>
+                <button id="native-input-mute" type="button" class="small" aria-pressed="false">MUTE</button>
+                <button id="native-input-solo" type="button" class="small" aria-pressed="false">SOLO</button>
+                <label><input id="native-monitor" type="checkbox"> MONITOR</label>
+                <label>MON LEVEL <input id="native-monitor-level" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Monitor level"><output id="native-monitor-level-value">1.00</output></label>
+            </div>
+            <p id="native-input-meter" role="meter" aria-label="Input meter post-FX/fader/pan pre-mute/solo" style="font-size:11px;color:#0ff;">INPUT METER | -inf dBFS</p>
+            <p id="native-input-capture-indicator" role="status" aria-live="polite" style="font-size:11px;color:#ff0;" hidden></p>
+            <p id="native-input-capture-warning" role="alert" style="font-size:12px;color:#ff0;font-weight:bold;" hidden></p>
+            <p>Standalone: choose device/ASIO driver and buffer in Options, then Unmute Input. Plugins use the host's audio routing.</p>
+            <p id="native-status" role="status">Waiting for audio...</p>
+            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV. Same-rate float samples are kept exactly. Offline band-limited conversion is supported only between 44.1 and 48 kHz; other mismatched rates are rejected. Float input must be finite and within +/-16.0; larger or nonfinite values reject the whole file. Conversion filters samples without clipping or normalization. Click a recorded loop waveform to export PCM16 WAV; Shift+click exports 32-bit float WAV. SAVE PROJ writes a versioned .aionp archive; LOAD PROJ restores it into an empty idle session, or replaces an idle stopped session after an explicit confirmation, at the exact same engine sample rate. Changing sample rate clears session audio and names.</p></div>`;
+        // Input FX editing lives in the Effects Controls input tab, never inline
+        // with the INPUT mixer/router strip. The panel stays hidden until the
+        // matching actual input tab is selected.
+        const inputFxPanel=document.createElement('div');
+        inputFxPanel.id='native-input-fx-panel';
+        inputFxPanel.className='retro-module';
+        inputFxPanel.dataset.fxScope='input';
+        inputFxPanel.dataset.inputId='0';
+        inputFxPanel.style.cssText='grid-column:1 / -1;display:none;border-color:#4fd';
+        inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — INPUT FX (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span></div>
+            <div class="module-content">
+            <div class="mixer-label">INPUT 0 · INPUT FX SLOT, NATIVE EQ &amp; PRESETS</div>
+            <div style="display:flex; flex-wrap:wrap; gap:5px; align-items:center;">
                 <label>SLOT <select id="native-input-fx-slot" aria-label="Input FX slot"><option value="0">FX 1</option><option value="1">FX 2</option><option value="2">FX 3</option><option value="3">FX 4</option></select></label>
                 <label>EQ ON <input id="native-input-eq-enabled" type="checkbox" aria-label="Input EQ enabled"></label>
                 <label>LOW CUT <input id="native-input-eq-lcFreq" class="mixer-slider" type="range" min="10" max="22000" step="1" value="20" aria-label="Input EQ low cut frequency"><output id="native-input-eq-lcFreq-value">20</output></label>
@@ -52,19 +78,10 @@
                 <button id="native-input-fx-preset-move-up" type="button" class="small">MOVE UP</button>
                 <button id="native-input-fx-preset-move-down" type="button" class="small">MOVE DOWN</button>
                 <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
-                <label>FADER <input id="native-input-fader" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Input fader"><output id="native-input-fader-value">1.00</output></label>
-                <label>PAN <input id="native-input-pan" class="mixer-slider" type="range" min="0" max="10" step="0.5" value="5" aria-label="Input pan"><output id="native-input-pan-value">5.0</output></label>
-                <button id="native-input-mute" type="button" class="small" aria-pressed="false">MUTE</button>
-                <button id="native-input-solo" type="button" class="small" aria-pressed="false">SOLO</button>
-                <label><input id="native-monitor" type="checkbox"> MONITOR</label>
-                <label>MON LEVEL <input id="native-monitor-level" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="1" aria-label="Monitor level"><output id="native-monitor-level-value">1.00</output></label>
             </div>
-            <p id="native-input-meter" role="meter" aria-label="Input meter post-FX/fader/pan pre-mute/solo" style="font-size:11px;color:#0ff;">INPUT METER | -inf dBFS</p>
-            <p id="native-input-capture-indicator" role="status" aria-live="polite" style="font-size:11px;color:#ff0;" hidden></p>
-            <p id="native-input-capture-warning" role="alert" style="font-size:12px;color:#ff0;font-weight:bold;" hidden></p>
-            <p>Standalone: choose device/ASIO driver and buffer in Options, then Unmute Input. Plugins use the host's audio routing.</p>
-            <p id="native-status" role="status">Waiting for audio...</p>
-            <p>Use LOAD on an empty loop to import a mono/stereo 16- or 24-bit PCM or 32-bit IEEE float WAV. Same-rate float samples are kept exactly. Offline band-limited conversion is supported only between 44.1 and 48 kHz; other mismatched rates are rejected. Float input must be finite and within +/-16.0; larger or nonfinite values reject the whole file. Conversion filters samples without clipping or normalization. Click a recorded loop waveform to export PCM16 WAV; Shift+click exports 32-bit float WAV. SAVE PROJ writes a versioned .aionp archive; LOAD PROJ restores it into an empty idle session, or replaces an idle stopped session after an explicit confirmation, at the exact same engine sample rate. Changing sample rate clears session audio and names.</p></div>`;
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. Loop track effects and Reverse stay in the Loop tabs. Native EQ is the only implemented input effect; other track effects are not yet available on inputs.</p>
+            </div>`;
+        document.getElementById('fx-controls-container').append(inputFxPanel);
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
@@ -154,15 +171,15 @@
         const inputSource=input.querySelector('#native-input-source'),inputLoopTap=input.querySelector('#native-input-loop-tap'),inputTrim=input.querySelector('#native-input-trim');
         const inputTrimValue=input.querySelector('#native-input-trim-value'),inputFader=input.querySelector('#native-input-fader');
         const inputFaderValue=input.querySelector('#native-input-fader-value'),inputPan=input.querySelector('#native-input-pan');
-        const inputFxSlotSelect=input.querySelector('#native-input-fx-slot');
-        const inputEqEnabled=input.querySelector('#native-input-eq-enabled'),inputEqReset=input.querySelector('#native-input-eq-reset-flat'),inputEqClear=input.querySelector('#native-input-eq-clear-slot');
+        const inputFxSlotSelect=inputFxPanel.querySelector('#native-input-fx-slot');
+        const inputEqEnabled=inputFxPanel.querySelector('#native-input-eq-enabled'),inputEqReset=inputFxPanel.querySelector('#native-input-eq-reset-flat'),inputEqClear=inputFxPanel.querySelector('#native-input-eq-clear-slot');
         const inputEqNames=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];
-        const inputEqControls=Object.fromEntries(inputEqNames.map(name=>[name,input.querySelector('#native-input-eq-'+name)]));
-        const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,input.querySelector('#native-input-eq-'+name+'-value')]));
-        const inputFxPresetSelect=input.querySelector('#native-input-fx-preset'),inputFxPresetName=input.querySelector('#native-input-fx-preset-name');
-        const inputFxPresetSave=input.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=input.querySelector('#native-input-fx-preset-delete');
-        const inputFxPresetRename=input.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=input.querySelector('#native-input-fx-preset-duplicate');
-        const inputFxPresetMoveUp=input.querySelector('#native-input-fx-preset-move-up'),inputFxPresetMoveDown=input.querySelector('#native-input-fx-preset-move-down');
+        const inputEqControls=Object.fromEntries(inputEqNames.map(name=>[name,inputFxPanel.querySelector('#native-input-eq-'+name)]));
+        const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,inputFxPanel.querySelector('#native-input-eq-'+name+'-value')]));
+        const inputFxPresetSelect=inputFxPanel.querySelector('#native-input-fx-preset'),inputFxPresetName=inputFxPanel.querySelector('#native-input-fx-preset-name');
+        const inputFxPresetSave=inputFxPanel.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=inputFxPanel.querySelector('#native-input-fx-preset-delete');
+        const inputFxPresetRename=inputFxPanel.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=inputFxPanel.querySelector('#native-input-fx-preset-duplicate');
+        const inputFxPresetMoveUp=inputFxPanel.querySelector('#native-input-fx-preset-move-up'),inputFxPresetMoveDown=inputFxPanel.querySelector('#native-input-fx-preset-move-down');
         const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
         const inputSolo=input.querySelector('#native-input-solo'),monitorLevel=input.querySelector('#native-monitor-level');
         const monitorLevelValue=input.querySelector('#native-monitor-level-value'),inputMeterLine=input.querySelector('#native-input-meter');
