@@ -17432,4 +17432,24 @@ LOCAL EVIDENCE (under D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automatio
 - webview2-input-fx-summary-fixed-metadata-20261218T122226919157Z-5d71b075.log + input-fx-summary-host-evidence.json (copied script under preflight direct-checks excludes only `visible` from metadataUnchanged; visibility still asserted elsewhere; 12/12 PASS)
 - input-fx-summary-host-evidence-failed-before-fix.json (preserved original pre-fix 0/12 evidence)
 NOTE: Original 265ad verify script remains untouched; its evidence.json was overwritten by rerun (6/12). Copied corrected script differs only in metadataUnchanged ignoring visibility.
-REMAINING: Coordinator deterministic incremental build, syntax/contract checks, applicable Windows/Linux 64/128 tests and independent audit. No product change pending. Not manually device/listening tested; no push.
+REMAINING: Coordinator deterministic incremental build, syntax/contract checks, applicable Windows/Linux 64/128 tests and independent audit. No product change pending. Not manually device/listening tested; no push.TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Continue the owner-prioritized input FX/chain-preset slice with a small INPUT 0 FX scope usability increment: add a CHAIN PRESET selector inside the existing INPUT FX SCOPE panel header/module that reuses the existing input chain-preset request shape and applyInputFxOrder fence/rejection handling shared with the strip selector.
+OUTCOME: One chain-order control is reachable from the open INPUT 0 scope panel without duplicating native state, schema, DSP or request shapes; rejected/focused/rapid choices preserve existing ownership rules; existing strip selector and full-preset library behavior stay unchanged.
+SCOPE: resources/native/looper.js and focused tests/FrontendTests.cjs; no DSP, APVTS/schema, MIDI, wrapper or protected-path edits.
+EVIDENCE: Keep failing-before/passing focused frontend checks and an actual WebView2/Standalone host check for selection, rejected chain input, focus/draft preservation, unchanged snapshot/RPC/audio state and 64/128 unaffected behavior; report Linux WebKit/runtime limits honestly. Stop for independent audit; no push or package.Author/date: DeepSeek implementation session, 2026-12-18 UTC.
+Source checkpoint: working tree on HEAD 6d03c79b6c8cf3cc51c9ba95e6d7b83eeb32626d with uncommitted changes in resources/native/looper.js and tests/FrontendTests.cjs only (candidate; not committed or pushed).
+ACTIVE ASSIGNMENT: None; stop at candidate handoff. Supervisor owns independent audit, deterministic acceptance and next dispatch.
+
+OUTCOME (implementation, uncommitted):
+Added a CHAIN PRESET selector inside the existing INPUT FX SCOPE panel (`native-input-fx-scope-chain-preset`) that shares strip option population, placeholder/title, enable/disable state and the single `selectInputFxChainPreset` -> `applyInputFxOrder` handler. It reuses the existing order/applyChainPreset request shapes and serial/generation/rejection/focus-preservation ownership rules. No schema, DSP, APVTS, MIDI, wrapper or protected-path edits; strip selector and full-preset library behavior retained.
+Changed files: resources/native/looper.js; tests/FrontendTests.cjs.
+
+VERIFICATION (independently run this session; all under build/agent-automation/runs/b8d95e4838e8495f855eee5d80aba329/direct-checks/):
+- Failing-before frontend: input-fx-scope-chain-selector-failing-before-20261218T123051443422Z-be04cb89.log exit 1 (missing scope selector markup).
+- Passing frontend logic: input-fx-scope-chain-selector-frontend-r2-20261218T123135355376Z-d967c5ec.log exit 0 (includes new scope option/request/rejection/focus/draft/rapid/generation tests). Earlier intermediate harness failure log retained: input-fx-scope-chain-selector-frontend-20261218T123120675006Z-2a471ec5.log.
+- Looper syntax: input-fx-scope-chain-selector-syntax-20261218T123126898319Z-801a0c19.log exit 0.
+- Standalone incremental build: input-fx-scope-chain-selector-build-standalone-20261218T123144004038Z-16ded8f0.log exit 0.
+- Actual WebView2 host check: input-fx-scope-chain-selector-host-r2-20261218T123359321678Z-ac8621cb.log exit 0; evidence input-fx-scope-chain-selector-host-evidence.json passed=true, cleanup restored original input FX exactly. Verified visible selector in panel, option parity with strip, one exact applyChainPreset request, TTQ order-only recall preserving slot 1 drive amount 64, unchanged snapshot/audio/track/input fields with audioReady=true, focused draft "Q" preserved across polling, rejected focused chain "R" restored to TTQ and reported allowed letters. Earlier failed host attempt retained: input-fx-scope-chain-selector-host-20261218T123330520422Z-1a8ef1cf.log.
+- 64/128 native focused checks: input-fx-scope-chain-selector-master-record-64-20261218T123421877764Z-93d0b50e.log and ...-128-20261218T123427306117Z-c436d250.log exit 0 (input chain/preset/mixer/processor paths).
+
+No required failures remain. Linux WebKit/runtime host, OS audio/device dialogs and listening were not tested; mapped coordinator acceptance on this exact candidate is still pending. No package, push or protected-file changes.

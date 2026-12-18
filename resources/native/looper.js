@@ -35,6 +35,8 @@
         const inputFxStyle=document.createElement('style');
         inputFxStyle.textContent=`.input-fx-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding-top:6px;border-top:1px dashed var(--term-dim,#444);font-size:10px}
 .input-fx-strip label{display:flex;align-items:center;gap:4px;font-size:10px}
+.input-fx-scope-chain-preset{display:flex;align-items:center;gap:4px;font-size:10px;margin:0 0 6px}
+.input-fx-scope-chain-preset select{font-family:monospace}
 .input-fx-strip input[type=text]{width:72px;font-family:monospace;text-transform:uppercase}
 .input-fx-links{display:flex;flex-wrap:wrap;gap:7px}
 .input-fx-link{white-space:nowrap}
@@ -68,6 +70,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — EFFECTS CONTROLS (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span><button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button></div>
             <div class="module-content">
             <div class="mixer-label">INPUT 0 · SHARED REGULAR EFFECT CONTROLS (USE THE INPUT STRIP CHAIN, LINKS AND PRESETS)</div>
+            <label class="input-fx-scope-chain-preset">CHAIN PRESET <select id="native-input-fx-scope-chain-preset" aria-label="Input 0 FX scope chain preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select></label>
             <div id="native-input-fx-panels" class="input-fx-panels"></div>
             <details class="input-fx-library" open>
                 <summary>PRESET LIBRARY / PLACEMENT</summary>
@@ -185,6 +188,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const inputFxPresetRename=inputFxPanel.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=inputFxPanel.querySelector('#native-input-fx-preset-duplicate');
         const inputFxPresetMoveUp=inputFxPanel.querySelector('#native-input-fx-preset-move-up'),inputFxPresetMoveDown=inputFxPanel.querySelector('#native-input-fx-preset-move-down');
         const inputFxScopeActiveCount=inputFxPanel.querySelector('#native-input-fx-scope-active-count');
+        const inputFxScopeChainPreset=inputFxPanel.querySelector('#native-input-fx-scope-chain-preset');
         const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
         const inputSolo=input.querySelector('#native-input-solo'),monitorLevel=input.querySelector('#native-monitor-level');
         const monitorLevelValue=input.querySelector('#native-monitor-level-value'),inputMeterLine=input.querySelector('#native-input-meter');
@@ -193,7 +197,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputFxChain,inputFxChainPreset,inputFxOpen,inputFxActiveCount,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputFxChain,inputFxChainPreset,inputFxScopeChainPreset,inputFxOpen,inputFxActiveCount,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -1133,7 +1137,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const list=inputFxSlots();
             if(inputFxLayoutGeneration!==snapshot.generation){inputFxLayoutGeneration=snapshot.generation;++inputFxChainSerial;inputFxRejectedChain=true;}
             const order=list.map(fx=>inputFxMetaByBackend[fx.backend]?.letter??'').join('');
-            inputFxChain.disabled=inputFxChainPreset.disabled=inputFxOpen.disabled=!active;
+            inputFxChain.disabled=inputFxChainPreset.disabled=inputFxScopeChainPreset.disabled=inputFxOpen.disabled=!active;
             if(inputFxRejectedChain||document.activeElement!==inputFxChain)inputFxChain.value=order;
             const key=JSON.stringify(list.map(fx=>[fx.slot,fx.backend]));
             if(key!==inputFxLinkKey){
@@ -1163,11 +1167,14 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 ...(snapshot.mixer?.presets??[]).map(p=>({name:p.name,order:'preset:'+p.id}))];
             const presetKey=JSON.stringify(presets);
             if(presetKey!==inputFxChainPresetKey){
-                inputFxChainPresetKey=presetKey;const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='CHAIN PRESET';
-                inputFxChainPreset.replaceChildren(placeholder);
-                for(const preset of presets){const option=document.createElement('option');option.value=preset.order;option.textContent=preset.name;inputFxChainPreset.append(option);}
+                inputFxChainPresetKey=presetKey;
+                for(const select of [inputFxChainPreset,inputFxScopeChainPreset]){
+                    const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='CHAIN PRESET';
+                    select.replaceChildren(placeholder);
+                    for(const preset of presets){const option=document.createElement('option');option.value=preset.order;option.textContent=preset.name;select.append(option);}
+                }
             }
-            inputFxChainPreset.title='Load chain order only; keep current effect settings';
+            inputFxChainPreset.title=inputFxScopeChainPreset.title='Load chain order only; keep current effect settings';
             updateInputFxActiveCount();
         }
         async function applyInputFxOrder(order,presetId=null){
@@ -1183,14 +1190,18 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             if(reply?.ok)clearInputFxPresetSelection();
             syncInputFxStrip(inputFxActive);
         }
+        function selectInputFxChainPreset(select){
+            const value=select.value;
+            let pending=null;
+            if(value.startsWith('preset:'))pending=applyInputFxOrder(null,Number(value.slice(7)));
+            else if(value)pending=applyInputFxOrder(value);
+            inputFxChainPreset.value='';inputFxScopeChainPreset.value='';
+            return pending;
+        }
         inputFxChain.addEventListener('change',()=>applyInputFxOrder(inputFxChain.value.trim().toUpperCase()));
         inputFxChain.addEventListener('input',()=>{++inputFxChainSerial;inputFxRejectedChain=false;});
-        inputFxChainPreset.addEventListener('change',()=>{
-            const value=inputFxChainPreset.value;
-            if(value.startsWith('preset:'))applyInputFxOrder(null,Number(value.slice(7)));
-            else if(value)applyInputFxOrder(value);
-            inputFxChainPreset.value='';
-        });
+        inputFxChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxChainPreset));
+        inputFxScopeChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxScopeChainPreset));
         inputFxOpen.addEventListener('click',()=>openInputFxTarget(null));
         bindInputFxSummaryControls([inputFxActiveCount,inputFxScopeActiveCount]);
         monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});

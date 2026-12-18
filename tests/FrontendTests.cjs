@@ -1802,12 +1802,18 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(panelStart>=0&&panelEnd>panelStart,'locate input scope panel');
  const panelSource=looper.slice(panelStart,panelEnd);
  assert(panelSource.includes('id="native-input-fx-panels"')&&panelSource.includes('class="input-fx-panels"'),'input scope panel hosts shared regular effect panels');
+ assert(panelSource.includes('class="input-fx-scope-chain-preset"'),'input scope panel carries a chain preset selector row');
+ assert(panelSource.includes('id="native-input-fx-scope-chain-preset"')&&panelSource.includes('aria-label="Input 0 FX scope chain preset"'),'input scope panel chain preset selector has a stable unique ID and accessible label');
+ assert(panelSource.includes('<option value="">CHAIN PRESET</option>'),'input scope chain preset selector keeps the strip placeholder');
+ assert(!stripSource.includes('native-input-fx-scope-chain-preset'),'input scope chain preset selector is distinct from the strip selector');
  assert(panelSource.includes('INPUT FX SCOPE · NOT LOOP TRACK FX'),'input scope panel is clearly distinguished from loop track FX');
   assert(panelSource.includes('<button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button>'),'input scope panel header active-placement summary is a keyboard-accessible button');
   assert(stripSource.includes('<button type="button" id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></button>'),'input strip active-placement summary is a keyboard-accessible button');
   assert(looper.includes("link.addEventListener('click',()=>openInputFxTarget(inputFxPanelsBySlot.get(fx.slot)));"),'letter links share the input FX navigation helper');
   assert(looper.includes('inputFxOpen.addEventListener(\'click\',()=>openInputFxTarget(null));'),'FX button shares the input FX navigation helper');
   assert(looper.includes('bindInputFxSummaryControls([inputFxActiveCount,inputFxScopeActiveCount]);'),'both active-placement summaries bind the shared navigation control');
+  assert(looper.includes("inputFxChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxChainPreset));"),'strip chain preset selector uses the shared chain preset choice handler');
+  assert(looper.includes("inputFxScopeChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxScopeChainPreset));"),'scope chain preset selector reuses the strip chain preset choice handler');
   assert(looper.includes('button.input-fx-active-count{background:transparent;border:0;padding:0;font-family:inherit;cursor:pointer;text-decoration:underline dotted}'),'summary buttons are visibly actionable');
   assert(looper.includes('button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outline-offset:2px}'),'summary buttons expose keyboard focus');
   {
@@ -1823,7 +1829,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(listStart>enableStart,'locate production enable list');
    const enableNames=looper.slice(listStart+1,enableEnd).split(',').map(name=>name.trim()).filter(Boolean);
    assert(enableNames.every(name=>/^[A-Za-z_$][\w$]*$/.test(name)),'enable list carries control identifiers');
-   for(const name of ['inputFxActiveCount','inputFxScopeActiveCount'])
+   for(const name of ['inputFxActiveCount','inputFxScopeActiveCount','inputFxScopeChainPreset'])
     assert(enableNames.includes(name),name+' is explicitly enabled after the host preview disable');
    const ariaLabels={inputFxActiveCount:'Input 0 FX chain active placements',inputFxScopeActiveCount:'Input 0 FX scope active placements'};
    const makeControl=name=>({disabled:false,title:'',textContent:name,getAttribute:key=>key==='aria-label'?(ariaLabels[name]||''):null});
@@ -1861,13 +1867,16 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
  const intentStart=source.indexOf('        const inputFxCatalog=window.AionEffectCatalog;');
  const intentEnd=source.indexOf('        async function applyInputFxOrder(',intentStart);
+ const orderEnd=source.indexOf('        inputFxOpen.addEventListener',intentStart);
  const pollStart=source.indexOf('        async function poll() {');
  const pollEnd=source.indexOf("        window.addEventListener('pagehide'",pollStart);
  assert(sendStart>=0&&sendEnd>sendStart,'locate production sendMixer');
  assert(intentStart>=0&&intentEnd>intentStart,'locate production input FX intent lifecycle');
+ assert(orderEnd>intentEnd,'locate production input FX chain choice handling');
  assert(pollStart>=0&&pollEnd>pollStart,'locate production snapshot poll');
  const sendBody=source.slice(sendStart,sendEnd);
  const intentBody=source.slice(intentStart,intentEnd);
+ const orderBody=source.slice(intentStart,orderEnd);
  const pollBody=source.slice(pollStart,pollEnd);
  const inputFxCatalogStub=[
   {key:'eq',backend:'native:eq',letter:'Q',name:'EQ (10-Band)'},
@@ -1963,10 +1972,11 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     inputFxActiveCount:activeCount,
     inputFxScopeActiveCount:scopeActiveCount,
     inputFxPanel:scopePanel,
-    inputFxChain:{disabled:false,value:''},
-    inputFxChainPreset:{disabled:false,title:'',append(){},replaceChildren(){}},
-    inputFxOpen:{disabled:false},
-    inputFxLinks:{append(){},replaceChildren(){},querySelectorAll:()=>[]},
+    inputFxChain:makeEl(),
+    inputFxChainPreset:makeEl(),
+    inputFxScopeChainPreset:makeEl(),
+    inputFxOpen:makeEl(),
+    inputFxLinks:makeEl(),
     inputFxLayoutGeneration:null,inputFxChainSerial:0,inputFxRejectedChain:false,
     document:{activeElement:null,createElement:()=>makeEl(),
      querySelector:selector=>selector==='.sticky-top'?sticky:null,
@@ -1980,13 +1990,18 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     setTimeout:()=>1,clearTimeout:()=>{}
    };
    vm.createContext(context);
-   vm.runInContext(sendBody+'\n'+intentBody+'\n'+pollBody+`
+   vm.runInContext(sendBody+'\n'+orderBody+'\n'+pollBody+`
     this.__fx={
      sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,
      effectiveEnabled:inputFxEffectiveEnabled,intents:inputFxEnabledIntents,
      mutationSerial:()=>inputFxMutationSerial,
      renderInputFxPanels,syncInputFxStrip,poll,entries:()=>inputFxPanelsBySlot,panels:()=>inputFxPanels,
-     openInputFxTarget,openInputFxSummary,bindInputFxSummaryControls
+     openInputFxTarget,openInputFxSummary,bindInputFxSummaryControls,
+     applyInputFxOrder,rejected:()=>inputFxRejectedChain,serial:()=>inputFxChainSerial,
+     chainPresetControls:()=>({strip:inputFxChainPreset,scope:inputFxScopeChainPreset}),
+     chainInput:()=>inputFxChain,
+     setActiveElement:element=>{document.activeElement=element;},
+     activeElement:()=>document.activeElement
     };`,context);
    api=context.__fx;
    api.setRpc=fn=>{handler=fn;};
@@ -2296,6 +2311,112 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.state.refreshes,refreshes,'pre-fence summary activation does not refresh');
    assert.equal(h.state.snapshot,snapshot,'pre-fence summary activation leaves snapshot untouched');
    console.log('PASS: INPUT 0 FX active-placement summary navigation follows effective pre-fence state without mutating or dispatching');
+  }
+  {
+   const baseSnapshot=generation=>({generation,chainPresets:[
+    {name:'Vocal Air',order:'QCD'},
+    {name:'Ignored letter',order:'R'},
+    {name:'Master Glue',order:'TT'}],
+    mixer:{presets:[{id:4,name:'My Full'}],inputs:[{fxSlots:[
+     {slot:0,backend:'native:eq',enabled:true},
+     {slot:1,backend:'native:compressor',enabled:false},
+     {slot:2,backend:'native:delay',enabled:true}]}]}});
+   const h=await makeHarness();
+   await h.setSnapshot(baseSnapshot(7));
+   const {strip,scope}=h.api.chainPresetControls();
+   const expectedOptions=[['','CHAIN PRESET'],['QCD','Vocal Air'],['TT','Master Glue'],['preset:4','My Full']];
+   for(const [name,select] of [['strip',strip],['scope',scope]]){
+    assert.deepEqual(JSON.parse(JSON.stringify(select.children.map(option=>[option.value,option.textContent]))),expectedOptions,name+' chain preset options mirror native chain and full presets');
+    assert.equal(select.disabled,false,name+' chain preset selector is enabled with active input FX');
+    assert.equal(select.title,'Load chain order only; keep current effect settings',name+' chain preset selector keeps the order-only title');
+    assert.equal(select.value,'',name+' chain preset selector starts at the placeholder');
+   }
+   assert.equal(h.api.chainInput().value,'QCD','native chain order is displayed on the strip');
+   assert.equal(h.state.calls.length,0,'initial input snapshot sends no mixer request');
+   const snapshotBefore=JSON.stringify(h.state.snapshot);
+   h.state.errors.length=0;
+   h.api.setActiveElement(scope);
+   scope.value='TT';
+   const pendingOrder=scope.listeners.change[0]();
+   assert.equal(scope.value,'','scope chain preset selector resets immediately after a choice');
+   assert.equal(strip.value,'','strip chain preset selector shares the placeholder reset');
+   await pendingOrder;
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'chain',inputId:0,generation:7,order:'TT'},'scope chain preset order selection reuses the exact chain request');
+   assert.equal(JSON.stringify(h.state.snapshot),snapshotBefore,'accepted scope chain choice leaves the snapshot unchanged');
+   assert.deepEqual(h.state.errors,[],'accepted scope chain choice emits no notify error');
+   assert.equal(h.api.activeElement(),scope,'accepted scope chain choice keeps selector focus');
+   await h.setSnapshot(baseSnapshot(7));
+   assert.equal(h.api.chainInput().value,'QCD','snapshot refresh restores authoritative native chain order');
+   assert.equal(scope.value,'');assert.equal(strip.value,'');
+   scope.value='preset:4';
+   await scope.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'applyChainPreset',inputId:0,generation:7,presetId:4},'scope chain preset choice reuses the exact applyChainPreset request');
+   assert.equal(scope.value,'','scope preset choice resets selector');
+   assert.equal(strip.value,'','strip selector shares preset choice reset');
+   assert.equal(h.api.rejected(),false,'accepted scope preset choice keeps chain state accepted');
+   // Rejected scope choice restores the native chain order and preserves focus.
+   h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
+   h.api.setActiveElement(scope);
+   scope.value='QCD';
+   await scope.listeners.change[0]();
+   assert.equal(h.state.errors.at(-1),'Input mixer command rejected','rejected scope chain choice surfaces the native error');
+   assert.equal(h.api.rejected(),true,'rejected scope chain choice marks the chain for restore');
+   assert.equal(scope.value,'');assert.equal(strip.value,'');
+   assert.equal(h.api.chainInput().value,'QCD','rejected scope chain choice restores the native chain order');
+   assert.equal(h.api.activeElement(),scope,'rejected scope chain choice preserves selector focus');
+   // Focused chain draft survives sync; local rejection restores even while focused.
+   h.api.setActiveElement(h.api.chainInput());
+   h.api.chainInput().value='Q';
+   h.api.chainInput().listeners.input[0]();
+   const callsBeforeDraft=h.state.calls.length;
+   h.api.syncInputFxStrip(true);
+   assert.equal(h.api.chainInput().value,'Q','focused chain draft is preserved by strip/scope sync');
+   assert.equal(scope.value,'','focused chain draft sync leaves the scope selector at the placeholder');
+   h.api.chainInput().value='R';
+   await h.api.chainInput().listeners.change[0]();
+   assert.equal(h.state.calls.length,callsBeforeDraft,'rejected focused chain input sends no mixer request');
+   assert.equal(h.api.rejected(),true,'rejected focused chain input marks restore');
+   assert.equal(h.api.chainInput().value,'QCD','rejected focused chain input restores the native order');
+   assert(h.state.errors.at(-1).startsWith('Use up to four input effect letters: '),'rejected chain input reports allowed letters');
+   h.api.syncInputFxStrip(false);
+   assert(scope.disabled&&strip.disabled,'scope and strip chain preset selectors disable together');
+   h.api.syncInputFxStrip(true);
+   assert(!scope.disabled&&!strip.disabled,'scope and strip chain preset selectors enable together');
+   // Rapid scope choices keep exact requests and stale rejection fencing.
+   const pending=[];
+   h.setRpc(()=>new Promise(resolve=>pending.push(resolve)));
+   const callsBeforeRapid=h.state.calls.length;
+   h.api.setActiveElement(scope);
+   scope.value='QCD';
+   const first=scope.listeners.change[0]();
+   scope.value='preset:4';
+   const second=scope.listeners.change[0]();
+   assert.equal(h.state.calls.length,callsBeforeRapid+2,'rapid scope choices send both guarded requests');
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.slice(-2).map(request=>({operation:request.operation,action:request.action,order:request.order,presetId:request.presetId,generation:request.generation,inputId:request.inputId})))),
+    [{operation:'mixer',action:'chain',order:'QCD',generation:7,inputId:0},{operation:'mixer',action:'applyChainPreset',presetId:4,generation:7,inputId:0}],'rapid scope choices keep exact request shapes');
+   pending[0]({ok:false,error:'stale rejection'});await first;
+   assert.equal(h.api.rejected(),false,'stale earlier scope rejection cannot mark the newer choice rejected');
+   assert.equal(scope.value,'');assert.equal(strip.value,'');
+   pending[1]({ok:true});await second;
+   assert.equal(h.api.rejected(),false,'newer scope choice acceptance remains authoritative');
+   assert.equal(h.api.activeElement(),scope,'rapid scope choices preserve selector focus');
+   // Generation change retires an in-flight scope choice without overwriting a focused draft.
+   const stale=[];
+   h.setRpc(()=>new Promise(resolve=>stale.push(resolve)));
+   scope.value='QCD';
+   const fenced=scope.listeners.change[0]();
+   await h.setSnapshot(baseSnapshot(8));
+   h.api.setActiveElement(h.api.chainInput());
+   h.api.chainInput().value='TT';
+   h.api.chainInput().listeners.input[0]();
+   const callsAfterFence=h.state.calls.length;
+   stale[0]({ok:false,error:'late stale rejection'});await fenced;
+   assert.equal(h.state.calls.length,callsAfterFence,'stale scope reply sends no follow-up request');
+   assert.equal(h.api.rejected(),false,'generation change retires stale scope rejection');
+   assert.equal(h.api.chainInput().value,'TT','stale reply leaves the focused chain draft untouched');
+   console.log('PASS: INPUT 0 FX scope chain preset selector shares option catalog, exact chain/applyChainPreset requests, rejection restore, focused draft and rapid/generation fencing with the strip selector');
   }
   console.log('PASS: input FX bypass intents cover rapid double toggles from both states, stale pre-fence retention, post-fence expiry, accepted mutation/preset clearing and failed-toggle rollback');
  }
