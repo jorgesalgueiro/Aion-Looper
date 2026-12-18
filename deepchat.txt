@@ -1,7 +1,5 @@
-TASK TYPE: verification
+TASK TYPE: implementation
 AUTHOR/DATE: DeepSeek audit lead, 2026-12-18 UTC
-SOURCE CHECKPOINT: f954367d8c1c5c1afc939a8b69b4172116ed0574 + accepted tests/InputFxLayoutUi.cjs candidate
-OUTCOME: Audit accepted the test-only dual main+LIVE loop FX focus regression; no product source changed. Run/retain the remaining platform-appropriate deterministic acceptance evidence for this candidate before commit/push if the coordinator requires it beyond the passed Windows native-ui-smoke receipt.
-REPRODUCER/COVERAGE: Existing passed receipt validation-194d8bb6477348a5baa086921bfdd6e1.json covers incremental Standalone build and native-ui-smoke, which executes tests/InputFxLayoutUi.cjs (PASS line present in check-ee70e02c31e746bea4b7f79cc47cbbdd.log). No product edits are required.
-REMAINING DETERMINISTIC VALIDATION: Confirm whether any additional 64/128 or Linux checks are required for a test-only change; retain exact evidence paths. Do not rerun unchanged passing Windows checks without a new reason.
-ACTIVE ASSIGNMENT: TASK TYPE: verification — retain/confirm any coordinator-required platform acceptance evidence for the accepted test-only candidate and report exact paths; no product edits.
+SOURCE CHECKPOINT: e0414d4aefac46a3df54ebaf47f11d8203c125b1
+OUTCOME: Accepted verification-only slice for the dual main+LIVE loop FX focus regression test.
+ACTIVE ASSIGNMENT: Preserve focused loop FX placement and scroll position across main/LIVE tab switches for the same loop track, matching the accepted dual-card focus restoration without changing DSP, saved state, APVTS or command semantics. Add a focused deterministic WebView2 regression in tests/InputFxLayoutUi.cjs and report Windows native-ui-smoke evidence; keep existing InputFxLayoutUi/NativeUiSmoke coverage intact. No audio/DSP/state schema changes and no package.
