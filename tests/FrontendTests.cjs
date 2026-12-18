@@ -1817,16 +1817,27 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
  const sendStart=source.indexOf('        async function sendMixer(');
  const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
- const intentStart=source.indexOf('        const inputFxPanelsBySlot=');
- const intentEnd=source.indexOf('        function buildInputFxPanel(',intentStart);
+ const intentStart=source.indexOf('        const inputFxCatalog=window.AionEffectCatalog;');
+ const intentEnd=source.indexOf('        function syncInputFxStrip(',intentStart);
+ const pollStart=source.indexOf('        async function poll() {');
+ const pollEnd=source.indexOf("        window.addEventListener('pagehide'",pollStart);
  assert(sendStart>=0&&sendEnd>sendStart,'locate production sendMixer');
  assert(intentStart>=0&&intentEnd>intentStart,'locate production input FX intent lifecycle');
+ assert(pollStart>=0&&pollEnd>pollStart,'locate production snapshot poll');
  const sendBody=source.slice(sendStart,sendEnd);
  const intentBody=source.slice(intentStart,intentEnd);
+ const pollBody=source.slice(pollStart,pollEnd);
+ const inputFxCatalogStub=[
+  {key:'eq',backend:'native:eq',letter:'Q',name:'EQ (10-Band)'},
+  {key:'compressor',backend:'native:compressor',letter:'C',name:'COMPRESSOR'},
+  {key:'delay',backend:'native:delay',letter:'D',name:'DELAY'},
+  {key:'drive',backend:'native:drive',letter:'T',name:'DISTORTION'},
+  {key:'reverb',backend:'native:reverb',letter:'B',name:'CONV. REVERB'},
+  {key:'dusk',backend:'native:dusk',letter:'K',name:'DUSK'}];
  {
   let snapshot={generation:7},calls=[],errors=[],refreshes=0;
   let rpcHandler=async request=>{calls.push(request);return {ok:true};};
-  const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),notify:message=>errors.push(message),refresh:()=>{++refreshes;},showInputFxPresetSelection:()=>{},inputFxPresetSelection:'',document:{}};
+  const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),notify:message=>errors.push(message),refresh:()=>{++refreshes;},showInputFxPresetSelection:()=>{},inputFxPresetSelection:'',document:{},window:{AionEffectCatalog:inputFxCatalogStub}};
   vm.createContext(sendContext);
   const sendMixer=vm.runInContext(sendBody+'\n'+intentBody+'\nsendMixer',sendContext);
   await sendMixer({trim:0.5});
@@ -1873,33 +1884,55 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   console.log('PASS: native INPUT strip controls bridge exact generation-bound request shapes, expectedBackend placement guards, chain/full presets and monitor isolation');
  }
  {
-  const makeHarness=()=>{
-   const state={snapshot:{generation:7,mixer:{inputs:[{fxSlots:[
-    {slot:0,backend:'native:eq',enabled:false},
-    {slot:1,backend:'native:delay',enabled:false}]}]}},calls:[],errors:[],refreshes:0};
+  const makeHarness=async()=>{
+   const state={snapshot:null,calls:[],errors:[],refreshes:0,snapshotQueue:[]};
    let handler=async()=>({ok:true});
+   const makeEl=()=>({className:'',textContent:'',disabled:false,value:'',dataset:{},style:{},children:[],
+    append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
+    addEventListener(){},setAttribute(){},querySelectorAll:()=>[],querySelector:()=>null});
+   let api=null;
    const context={
     get snapshot(){return state.snapshot;},
-    rpc:request=>{state.calls.push(request);return handler(request);},
+    set snapshot(value){state.snapshot=value;},
+    rpc:request=>{
+     if(request.operation==='snapshot'){
+      const next=state.snapshotQueue.shift();
+      if(next===undefined)return Promise.reject(Error('No snapshot reply queued'));
+      return Promise.resolve(next).then(reply=>({ok:true,tracks:[],...(reply||{})}));
+     }
+     state.calls.push(request);return handler(request);
+    },
     notify:message=>state.errors.push(message),
-    refresh:()=>{++state.refreshes;},
+    refresh:()=>{++state.refreshes;api.renderInputFxPanels(true);},
     showInputFxPresetSelection:()=>{},
     inputFxPresetSelection:'',
-    document:{}
+    document:{activeElement:null,createElement:()=>makeEl(),querySelector:()=>null,getElementById:()=>null},
+    window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}})},
+    inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,
+    scheduler:{reset(){},cancel(){},pump(){}},stutter:{cancel(){}},keyboard:{cancel(){}},
+    midi:{render(){}},mergeNotice:{observe(){}},
+    releaseStutter:()=>{},createRows:()=>{},createLiveRows:()=>{},
+    lastFrame:0,advancedAt:Date.now(),pending:null,pollTimer:0,
+    setTimeout:()=>1,clearTimeout:()=>{}
    };
    vm.createContext(context);
-   vm.runInContext(sendBody+'\n'+intentBody+`
+   vm.runInContext(sendBody+'\n'+intentBody+'\n'+pollBody+`
     this.__fx={
      sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,
      effectiveEnabled:inputFxEffectiveEnabled,intents:inputFxEnabledIntents,
-     setActive:value=>{inputFxActive=value;},
-     setSnapshotSerial:value=>{inputFxSnapshotSerial=value;},
-     mutationSerial:()=>inputFxMutationSerial
+     mutationSerial:()=>inputFxMutationSerial,
+     renderInputFxPanels,poll
     };`,context);
-   const api=context.__fx;
-   api.setActive(true);
-   return {state,api,setRpc:fn=>{handler=fn;},setSnapshot:value=>{state.snapshot=value;},
+   api=context.__fx;
+   api.setRpc=fn=>{handler=fn;};
+   api.queueSnapshot=value=>{state.snapshotQueue.push(value);};
+   api.setSnapshot=async value=>{api.queueSnapshot(value);await api.poll();};
+   const h={state,api,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
     eqTarget:()=>api.createTarget({key:'eq',backend:'native:eq'},0)};
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:false},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
+   return h;
   };
   const seedTwo=async harness=>{
    await harness.api.setEnabled(0,'native:eq',true);
@@ -1909,8 +1942,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   // Rapid double toggle from both native enabled states keeps the immediate
   // checkbox intent while still dispatching both guarded requests.
   for(const baseline of [false,true]){
-   const h=makeHarness();
-   h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+   const h=await makeHarness();
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:baseline},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
    const resolvers=[];
@@ -1933,28 +1966,39 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(intent&&intent.settled&&intent.value===baseline,'final rapid toggle intent settles to the starting state');
   }
   {
-   const h=makeHarness();
+   const h=await makeHarness();
+   let deliverSnapshot=null;
+   const staleSnapshot=new Promise(resolve=>{deliverSnapshot=resolve;});
+   h.api.queueSnapshot(staleSnapshot);
+   const polling=h.api.poll();
    await h.eqTarget().dispatch('toggle');
    const fence=h.api.mutationSerial();
-   h.api.setSnapshotSerial(fence-1);
+   deliverSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:false},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
+   await polling;
+   assert(fence>0,'toggle advanced the input FX mutation serial');
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),true,'settled intent overrides a stale pre-fence snapshot');
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),true,'repeated pre-fence snapshots retain the settled intent');
    assert(h.api.intents.has('0:native:eq'),'stale pre-fence snapshot does not delete the settled intent');
    assert.deepEqual(h.state.errors,[]);
   }
   {
-   const h=makeHarness();
+   const h=await makeHarness();
    await h.eqTarget().dispatch('toggle');
-   const fence=h.api.mutationSerial();
-   h.api.setSnapshotSerial(fence);
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:false},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'post-fence snapshot expires settled intent to native state');
    assert(!h.api.intents.has('0:native:eq'),'post-fence expiry removes the settled intent');
-   h.api.setSnapshotSerial(fence+1);
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:true},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
    assert.equal(h.api.effectiveEnabled(0,'native:eq',true),true,'expired intent no longer overrides later native state');
    assert.deepEqual(h.state.errors,[]);
   }
   {
-   const h=makeHarness();
+   const h=await makeHarness();
    await seedTwo(h);
    const reply=await h.api.sendMixer({slot:0,backend:'native:eq',expectedBackend:'native:eq',parameters:{p1Gain:3}},false,'fx');
    assert.equal(reply.ok,true);
@@ -1966,7 +2010,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.deepEqual(h.state.errors,[]);
   }
   {
-   const h=makeHarness();
+   const h=await makeHarness();
    await seedTwo(h);
    h.setRpc(async()=>({ok:false,error:'rejected'}));
    const reply=await h.api.sendMixer({slot:0,backend:'native:eq',expectedBackend:'native:eq',reset:true},false,'fx');
@@ -1979,7 +2023,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    ['applyChainPreset',{presetId:4}],
    ['applyPreset',{presetId:5}]
   ]){
-   const h=makeHarness();
+   const h=await makeHarness();
    await seedTwo(h);
    const reply=await h.api.sendMixer(fields,false,action);
    assert.equal(reply.ok,true,'accepted '+action+' input mutation succeeds');
@@ -1989,7 +2033,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.deepEqual(h.state.errors,[]);
   }
   {
-   const h=makeHarness();
+   const h=await makeHarness();
    h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
    const reply=await h.eqTarget().dispatch('toggle');
    assert.deepEqual(JSON.parse(JSON.stringify(reply)),{ok:false,error:'Input mixer command rejected'});
@@ -1998,8 +2042,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.deepEqual(h.state.errors,['Input mixer command rejected'],'rejected toggle surfaces once without spurious errors');
   }
   {
-   const h=makeHarness();
-   h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[{slot:0,backend:'native:eq',enabled:true}]}]}});
+   const h=await makeHarness();
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[{slot:0,backend:'native:eq',enabled:true}]}]}});
    h.setRpc(async()=>{throw Error('transport');});
    const reply=await h.eqTarget().dispatch('toggle');
    assert.equal(reply,null,'transport-failed toggle returns no reply');
