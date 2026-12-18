@@ -1,2 +1,8 @@
-TASK TYPE: verification
-ACTIVE ASSIGNMENT: Independently verify the committed Input 0 FX scope chain-preset selector (HEAD 66ca78c) in the actual Windows Standalone WebView2 host using trusted CDP pointer/keyboard events, since the Linux WebKit check used DOM-dispatched change events and made no trusted OS-input claim. Confirm visible/enabled control, exact option parity with the strip selector before/after temporary full-preset save, single applyChainPreset request and chain-only recall preserving settings, focused chain-draft survival, rejected input restoration, and cleanup; retain exit log/evidence under the run direct-checks folder without product edits, then stop at candidate handoff.
+AUTHOR: audit session - 18 December 2026 UTC
+SOURCE CHECKPOINT: 4d833f4b4be25574e1c4279d175b07870525d91e (candidate, uncommitted)
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+Add additive input EQ preset persistence so the regular INPUT 0 EQ preset selector reliably displays and restores the chosen native EQ preset across snapshot refresh/reload.
+- Extend the existing InputId 0 mixer fx native equalizer placement with an optional stored EQ preset name/ID (empty/custom when edited), updated atomically with preset/parameters/reset/applyPreset; validate any mismatch; keep saved-state compatibility (optional field, old states load custom), no DSP, capacity or CLI-protocol break.
+- Expose the stored preset in snapshot and input equalizer settings; update equalizer.js input display to use it while preserving manual/MIDI edit clearing, rejection restore and duplicate-placement isolation.
+- Keep the accepted Input FX strip, toggle labels and factory CHAIN PRESET listing/rejection semantics unchanged. Add focused FrontendTests plus real WebView2 InputFxLayoutUi/NativeUiSmoke assertions for input EQ preset apply, manual edit clearing, failed-request restore and reload. Validate affected native/frontend/WebView2 checks; report unrun/listening/device gates honestly. No hosting, packaging or push.

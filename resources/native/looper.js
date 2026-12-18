@@ -34,17 +34,17 @@
         // matching actual input tab is selected.
         const inputFxStyle=document.createElement('style');
         inputFxStyle.textContent=`.input-fx-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding-top:6px;border-top:1px dashed var(--term-dim,#444);font-size:10px}
-.input-fx-strip label{display:flex;align-items:center;gap:4px;font-size:10px}
+.input-fx-strip .loop-track-fx-group{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.input-fx-strip input[type=text]{width:120px;font-family:monospace;text-transform:uppercase}
 .input-fx-scope-chain-preset{display:flex;align-items:center;gap:4px;font-size:10px;margin:0 0 6px}
 .input-fx-scope-chain-preset select{font-family:monospace}
-.input-fx-strip input[type=text]{width:72px;font-family:monospace;text-transform:uppercase}
-.input-fx-links{display:flex;flex-wrap:wrap;gap:7px}
+.input-fx-links{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
 .input-fx-link{white-space:nowrap}
 .input-fx-active-count{font-size:10px;color:#888;white-space:nowrap}
 .input-fx-active-count[data-enabled="true"]{color:#0f0}
 button.input-fx-active-count{background:transparent;border:0;padding:0;font-family:inherit;cursor:pointer;text-decoration:underline dotted}
 button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outline-offset:2px}
-.input-fx-strip .effect-link{padding:0 2px;background:transparent;border:0;text-decoration:underline;color:var(--term-cyan,#0ff);cursor:pointer;font:inherit}
+.input-fx-strip .effect-link{padding:0 2px;background:transparent;border:0;text-decoration:underline;color:inherit;cursor:pointer;font:inherit}
 .input-fx-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px;align-items:start}
 .input-fx-placement{min-width:0;margin:0;border:1px solid var(--term-dim,#333);padding:6px}
 .input-fx-placement-header{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;color:var(--term-cyan,#0ff);margin-bottom:4px}
@@ -73,7 +73,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             <label class="input-fx-scope-chain-preset">CHAIN PRESET <select id="native-input-fx-scope-chain-preset" aria-label="Input 0 FX scope chain preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select></label>
             <div id="native-input-fx-panels" class="input-fx-panels"></div>
             <details class="input-fx-library" open>
-                <summary>PRESET LIBRARY / PLACEMENT</summary>
+                <summary>GLOBAL/FULL PRESET LIBRARY</summary>
                 <div class="input-fx-library-controls">
                     <label>NAME <input id="native-input-fx-preset-name" type="text" maxlength="64" aria-label="Input FX preset name"></label>
                     <button id="native-input-fx-preset-save" type="button" class="small">SAVE PRESET</button>
@@ -84,12 +84,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
                 </div>
             </details>
-            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path. It reuses the same regular effect controls, presets and interactive EQ graph as loop tracks. Loop track effects and Reverse stay in the Loop tabs. Native EQ (native:eq), Compressor (native:compressor), Delay (native:delay), Drive (native:drive, fixed distortion kind), Reverb (native:reverb, fixed convolution engine) and Dusk (native:dusk, existing Dusk DSP) are the implemented input effects; other track effects are not yet available on inputs.</p>
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path, using the same regular panels, EQ graph/band editing/controls/presets and FULL/CHAIN preset semantics as loop tracks. Input FX supports up to four placements from Q (EQ), C (Compressor), D (Delay), T (Distortion), B (Reverb) and K (Dusk); loop-only effects and Reverse stay in the Loop tabs and factory chain presets that need unsupported letters or more than four placements are rejected by native without truncation. FULL PRESET loads the complete input FX state; CHAIN PRESET loads order only and keeps matching placement settings.</p>
             </div>`;
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const inputFxStrip=document.createElement('div');
-        inputFxStrip.className='input-fx-strip loop-track-fx-group';
-        inputFxStrip.innerHTML=`<button type="button" class="small" id="native-input-fx-open" data-input-fx-open>FX</button><label>CHAIN <input id="native-input-fx-chain" type="text" maxlength="4" aria-label="Input FX chain" placeholder="QCDT" title="Up to four input effects: Q EQ, C Compressor, D Delay, T Distortion, B Reverb, K Dusk"></label><select id="native-input-chain-preset" aria-label="Input chain preset"><option value="">CHAIN PRESET</option></select><label>FULL PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label><span id="native-input-fx-links" class="input-fx-links"></span><button type="button" id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></button>`;
+        inputFxStrip.className='input-fx-strip loop-track-fx-toolbar';
+        inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="QCDT" title="Manual FX Chain — Q/C/D/T/B/K, up to four placements; other loop effects and Reverse are unavailable on inputs"></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group"></span><button type="button" id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></button>`;
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
         const inputFxActiveCount=document.getElementById('native-input-fx-active-count');
         const output = document.createElement('div'); output.className='mixer-row';
@@ -235,10 +235,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 inputFxPresetKey=key;
                 inputFxPresetSelect.replaceChildren();
                 const custom=document.createElement('option');
-                custom.value='';custom.textContent='-- CUSTOM --';inputFxPresetSelect.appendChild(custom);
+                custom.value='';custom.textContent='FULL PRESET';inputFxPresetSelect.appendChild(custom);
                 for(const preset of list){
                     const option=document.createElement('option');
-                    option.value=String(preset.id);option.textContent=String(preset.name);
+                    option.value=String(preset.id);option.textContent=`[FULL] ${String(preset.name)}`;
                     inputFxPresetSelect.appendChild(option);
                 }
                 // Rebuild/removal is the only snapshot fact that retires a
@@ -250,6 +250,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const shown=optionShown(inputFxPresetSelection);
             inputFxPresetSelect.value=shown?inputFxPresetSelection:'';
             inputFxPresetSelect.disabled=!active;
+            inputFxPresetSelect.title='Load Complete Input FX Preset';
             inputFxPresetName.disabled=!active;
             inputFxPresetSave.disabled=!active;
             const index=inputFxPresetIndex(shown?inputFxPresetSelection:'');
@@ -952,6 +953,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const inputFxMetaByKey=Object.fromEntries(inputFxCatalog.map(effect=>[effect.key,effect]));
         const inputFxMetaByBackend=Object.fromEntries(inputFxCatalog.map(effect=>[effect.backend,effect]));
         const inputFxOrderPattern=new RegExp('^['+inputFxCatalog.map(effect=>effect.letter).join('')+']{0,4}$');
+        // Same labels/colours as the regular loop-track toggle hyperlinks.
+        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue']};
+        const inputFxToggleMeta=meta=>{
+            const fallback=inputFxToggleFallback[meta.key]||[String(meta.letter||''),'#888'];
+            return {label:meta.toggle||fallback[0],color:meta.color||fallback[1]};
+        };
         const inputFxPanelsBySlot=new Map(),inputFxEnabledIntents=new Map();
         let inputFxActive=false,inputFxRenderKey='',inputFxLinkKey='',inputFxChainPresetKey='',inputFxChainSerial=0,inputFxRejectedChain=false,inputFxLayoutGeneration=null,inputFxMutationSerial=0,inputFxSnapshotSerial=0;
         const inputFxIntentKey=(slot,backend)=>`${slot}:${backend}`;
@@ -1008,7 +1015,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(action==='toggle')return setInputFxEnabled(slot,backend,!inputFxEffectiveEnabled(slot,backend,!!inputFxEntry(slot,backend)?.enabled));
                 clearInputFxPresetSelection();
                 let fields={};
-                if(action==='preset')fields={preset:String(data.preset)};
+                if(action==='preset'){
+                    if(meta.key==='eq'){
+                        const values=window.AionEqPresetValues?.(String(data.preset));
+                        if(!values)return Promise.resolve({ok:false,error:'Unknown input EQ preset'});
+                        fields={parameters:values};
+                    }else fields={preset:String(data.preset)};
+                }
                 else if(action==='reset')fields={reset:true};
                 else if(action==='width')fields={width:{band:Number(data.band),edge:Number(data.edge)}};
                 else if(action==='set'){
@@ -1022,7 +1035,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 kind:'input',key:meta.key,document:document,
                 inputId:0,slot,backend,
                 id:name=>`native-input-0-fx-${slot}-${name}`,
-                mount:null,capabilities:{presets:meta.key!=='eq',exactRepeats:false,machineEngine:false},
+                mount:null,capabilities:{presets:true,exactRepeats:false,machineEngine:false},
                 variant:{name:'distortion',code:'T',color:'yellow'},
                 label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='reverb'?'CONV. REVERB (B)':'DUSK (K)'}`,
                 identity,state,
@@ -1144,18 +1157,24 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 inputFxLinkKey=key;inputFxLinks.replaceChildren();
                 for(const fx of list){
                     const meta=inputFxMetaByBackend[fx.backend];if(!meta)continue;
-                    const label=document.createElement('label');label.className='input-fx-link';
+                    const toggleMeta=inputFxToggleMeta(meta);
+                    const holder=document.createElement('span');holder.className='input-fx-link';
+                    holder.style.color=toggleMeta.color;
                     const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=inputFxEffectiveEnabled(fx.slot,fx.backend,fx.enabled);toggle.dataset.slot=String(fx.slot);toggle.dataset.backend=fx.backend;
                     toggle.setAttribute('aria-label',`Input ${meta.name} placement ${fx.slot+1} enabled`);
+                    toggle.title='Toggle '+toggleMeta.label;
                     toggle.addEventListener('change',async()=>{
                         if(!inputFxActive||!enabled())return;
                         await setInputFxEnabled(fx.slot,fx.backend,toggle.checked);
                         syncInputFxStrip(inputFxActive);
+                        document.getElementById('native-fx-tab-input-0')?.click();
                     });
-                    const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=meta.letter;
-                    link.title=`${meta.name} · placement ${fx.slot+1}`;
+                    const link=document.createElement('button');link.type='button';link.className='effect-link';
+                    link.textContent=toggleMeta.label;link.dataset.letter=String(meta.letter);link.dataset.slot=String(fx.slot);link.dataset.backend=fx.backend;
+                    link.title='Go to Controls';
+                    link.setAttribute('aria-label',`Go to Input ${meta.name} placement ${fx.slot+1} Controls`);
                     link.addEventListener('click',()=>openInputFxTarget(inputFxPanelsBySlot.get(fx.slot)));
-                    label.append(toggle,link);inputFxLinks.append(label);
+                    holder.append(toggle,link);inputFxLinks.append(holder);
                 }
             }
             for(const toggle of inputFxLinks.querySelectorAll('input')){
@@ -1163,15 +1182,30 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(fx)toggle.checked=inputFxEffectiveEnabled(fx.slot,fx.backend,fx.enabled);
             }
             for(const control of inputFxLinks.querySelectorAll('input,button'))control.disabled=!active;
-            const presets=[...(snapshot.chainPresets??[]).filter(p=>(p.order===''||inputFxOrderPattern.test(String(p.order)))),
-                ...(snapshot.mixer?.presets??[]).map(p=>({name:p.name,order:'preset:'+p.id}))];
+            // Factory order-only presets are listed in full, never filtered or
+            // truncated. Unsupported letters/capacity are rejected by native (with
+            // the honest error surfaced) just like the editable chain field. Saved
+            // input presets contribute order-only chain recall via applyChainPreset.
+            const factoryPresets=(snapshot.chainPresets??[]).map(p=>({name:p.name,order:String(p.order??''),kind:'factory'}));
+            const savedPresets=(snapshot.mixer?.presets??[]).map(p=>({name:p.name,id:p.id,kind:'saved'}));
+            const presets=[...factoryPresets,...savedPresets];
             const presetKey=JSON.stringify(presets);
             if(presetKey!==inputFxChainPresetKey){
                 inputFxChainPresetKey=presetKey;
                 for(const select of [inputFxChainPreset,inputFxScopeChainPreset]){
                     const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='CHAIN PRESET';
                     select.replaceChildren(placeholder);
-                    for(const preset of presets){const option=document.createElement('option');option.value=preset.order;option.textContent=preset.name;select.append(option);}
+                    for(const preset of presets){
+                        const option=document.createElement('option');
+                        if(preset.kind==='factory'){
+                            option.value='factory:'+preset.name;option.textContent='[CHAIN] '+preset.name;
+                            option.title=`Chain order only: ${preset.order}`;
+                        }else{
+                            option.value='preset:'+preset.id;option.textContent='[CHAIN] '+preset.name;
+                            option.title='Order only; keep current input FX settings';
+                        }
+                        select.append(option);
+                    }
                 }
             }
             inputFxChainPreset.title=inputFxScopeChainPreset.title='Load chain order only; keep current effect settings';
@@ -1181,7 +1215,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const serial=++inputFxChainSerial,generation=snapshot?.generation;
             inputFxRejectedChain=false;
             if(presetId===null&&!inputFxOrderPattern.test(order)){
-                notify('Use up to four input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' '));
+                notify('Use up to four input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' ')+'; other loop effects and Reverse are unavailable on inputs');
                 inputFxRejectedChain=true;syncInputFxStrip(inputFxActive);return;
             }
             const reply=await sendMixer(presetId===null?{order}:{presetId},false,presetId===null?'chain':'applyChainPreset');
@@ -1194,7 +1228,11 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const value=select.value;
             let pending=null;
             if(value.startsWith('preset:'))pending=applyInputFxOrder(null,Number(value.slice(7)));
-            else if(value)pending=applyInputFxOrder(value);
+            else if(value.startsWith('factory:')){
+                const name=value.slice(8),preset=(snapshot?.chainPresets??[]).find(item=>String(item.name)===name);
+                if(preset)pending=applyInputFxOrder(String(preset.order??'').toUpperCase());
+                else notify('Unknown factory chain preset');
+            }else if(value)pending=applyInputFxOrder(value);
             inputFxChainPreset.value='';inputFxScopeChainPreset.value='';
             return pending;
         }

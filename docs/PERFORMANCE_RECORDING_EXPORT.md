@@ -547,6 +547,32 @@ and physical-device checks are not established by software regressions.
   independent audit; no hosting, listening/device, DAW or native executable CLI
   claim is made here.
 
+## Input FX loop-track UI alignment — candidate 18 December 2026
+
+- Aligned the InputId 0 FX strip with the regular loop-track FX workflow: the
+  same toolbar/group structure and control order (FX button, FULL PRESET,
+  CHAIN PRESET, editable effect-letter CHAIN field) plus per-placement bypass
+  checkboxes and effect-label hyperlinks using the regular loop-track labels,
+  colours and tab/reveal behaviour. The chain field is bounded to 256 characters
+  like loop tracks instead of silently truncating at four; no Reverse or
+  loop-only effect is added. Chain membership/order edits remain separate from
+  effect bypass, duplicate placements keep independent toggles/panels, and input
+  and loop track targets remain isolated.
+- FULL PRESET now uses the loop-track `FULL PRESET`/`[FULL] name` presentation
+  for complete input FX settings; CHAIN PRESET uses `CHAIN PRESET`/`[CHAIN] name`
+  order-only semantics. All factory chain presets are listed in full rather than
+  filtered out; unsupported letters or over-capacity orders are rejected through
+  the existing native validation with an honest input-capacity/backend message
+  and no truncation. Saved input preset order-only recall via `applyChainPreset`
+  is retained, and the input library controls remain below the shared panels.
+- The regular EQ panel now enables its preset selector for input placements by
+  mapping the shared native EQ_PRESETS values through the existing generation-
+  /expectedBackend-bound `mixer` `fx` `parameters` command; the regular graph,
+  band handles, controls and reset keep the same shared panel. The new behavior
+  is covered by FrontendTests and the real WebView2 InputFxLayoutUi/NativeUiSmoke
+  checks (not rerun here); no DSP, state schema, CLI protocol or capacity
+  expansion is added by this UI slice.
+
 ## Input FX Dusk backend — candidate 17 December 2026
 
 - Extended the InputId 0 input FX slice with the next backend, `native:dusk`,

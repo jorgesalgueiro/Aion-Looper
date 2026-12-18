@@ -139,7 +139,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   try{
    // Chain order through the actual input strip; rejected chain restores focus.
    await editElement('#native-input-fx-chain','QCDT');
-   await waitFor(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join('')==='QCDT'`,'input chain links QCDT');
+   await waitFor(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')==='QCDT'`,'input chain links QCDT');
    assert.equal(await evaluate(`document.querySelectorAll('#native-input-fx-links input').length`),4,'input strip exposes one bypass toggle per placement');
    assert.equal(await evaluate(`document.querySelector('#native-input-fx-links input').getAttribute('aria-label')`),'Input EQ placement 1 enabled');
    await waitFor(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===4`,'four shared regular input panels');
@@ -273,11 +273,11 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    await editElement('#native-input-fx-preset',String(saved.id));
    await waitFor(`document.getElementById('native-input-fx-preset').value==='${saved.id}'`,'input full preset selected');
    await editElement('#native-input-fx-chain','KBBK');
-   await waitFor(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join('')==='KBBK'`,'chain reorder KBBK');
+   await waitFor(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')==='KBBK'`,'chain reorder KBBK');
    assert.equal(await evaluate(`document.getElementById('native-input-fx-preset').value`),'','chain edit clears stale full preset selection');
    await waitFor(`document.getElementById('native-input-chain-preset').options.length>1`,'input chain preset options');
    await editElement('#native-input-chain-preset','preset:'+saved.id);
-   await waitFor(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join('')==='BBKK'`,'chain-only preset restores order');
+   await waitFor(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')==='BBKK'`,'chain-only preset restores order');
    const orderOnly=await evaluate(`AionNative.request({operation:'snapshot'})`);
    assert(orderOnly.mixer.inputs[0].fxSlots.find(fx=>fx.slot===3)?.parameters?.grainMix===0.64,'chain-only preset recall preserves current input settings');
    await editElement('#native-input-fx-chain','R');
@@ -301,7 +301,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    fs.writeFileSync(path.join(layoutOutput,'shared-input-effects.png'),Buffer.from(sharedScreenshot.data,'base64'));
    console.log('PASS: actual WebView2 shared regular input panels reuse controls/presets, interactive EQ graph/band editing isolates input vs loop targets and duplicate placements stay independent');
   }catch(error){
-   try{console.error('Input shared panel failure state',JSON.stringify(await evaluate(`(()=>{const p=document.getElementById('native-input-fx-panels');return {chain:document.getElementById('native-input-fx-chain')?.value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join(''),panels:p?[...p.children].map(w=>({slot:w.dataset.inputSlot,key:w.dataset.effect,html:w.textContent.slice(0,120)})):[],status:document.getElementById('native-status')?.textContent};})()`)));}catch{}
+   try{console.error('Input shared panel failure state',JSON.stringify(await evaluate(`(()=>{const p=document.getElementById('native-input-fx-panels');return {chain:document.getElementById('native-input-fx-chain')?.value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join(''),panels:p?[...p.children].map(w=>({slot:w.dataset.inputSlot,key:w.dataset.effect,html:w.textContent.slice(0,120)})):[],status:document.getElementById('native-status')?.textContent};})()`)));}catch{}
    throw error;
   }finally{
    try{
@@ -682,7 +682,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  let reloadedFxState=null,reloadedSharedUi=null;
  for(let n=0;n<120;++n){
   reloadedFxState=await evaluate(`AionNative.request({operation:'snapshot'})`);
-  reloadedSharedUi=await evaluate(`(()=>{const panel=document.getElementById('native-input-fx-panel'),strip=document.getElementById('inputTracksContainer');if(!panel||!strip)return {found:false};const wrappers=[...panel.querySelectorAll('.input-fx-placement')].map(w=>({slot:w.dataset.inputSlot,backend:w.dataset.backend,effect:w.dataset.effect,module:w.querySelector('.retro-module')?.dataset.fxScope,moduleSlot:w.querySelector('.retro-module')?.dataset.inputSlot}));const ids=[...panel.querySelectorAll('[id]')].map(e=>e.id);return {found:true,strip:['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'].every(id=>!!strip.querySelector('#'+id)),panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel'),panelVisible:panel.getBoundingClientRect().height>0,wrappers,uniqueIds:new Set(ids).size===ids.length,chain:document.getElementById('native-input-fx-chain').value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join('')};})()`);
+  reloadedSharedUi=await evaluate(`(()=>{const panel=document.getElementById('native-input-fx-panel'),strip=document.getElementById('inputTracksContainer');if(!panel||!strip)return {found:false};const wrappers=[...panel.querySelectorAll('.input-fx-placement')].map(w=>({slot:w.dataset.inputSlot,backend:w.dataset.backend,effect:w.dataset.effect,module:w.querySelector('.retro-module')?.dataset.fxScope,moduleSlot:w.querySelector('.retro-module')?.dataset.inputSlot}));const ids=[...panel.querySelectorAll('[id]')].map(e=>e.id);return {found:true,strip:['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'].every(id=>!!strip.querySelector('#'+id)),panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel'),panelVisible:panel.getBoundingClientRect().height>0,wrappers,uniqueIds:new Set(ids).size===ids.length,chain:document.getElementById('native-input-fx-chain').value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')};})()`);
   const slots=(reloadedFxState.mixer?.inputs?.[0]?.fxSlots||[]).slice().sort((x,y)=>x.slot-y.slot);
   if(reloadedSharedUi.found&&reloadedSharedUi.wrappers.length===slots.length&&slots.every((fx,index)=>reloadedSharedUi.wrappers[index].slot===String(fx.slot)&&reloadedSharedUi.wrappers[index].backend===fx.backend&&reloadedSharedUi.wrappers[index].module==='input'&&reloadedSharedUi.wrappers[index].moduleSlot===String(fx.slot)))break;
   await delay(50);

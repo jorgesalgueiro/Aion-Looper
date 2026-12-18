@@ -6,14 +6,34 @@
     // input-placement UI both provision the same regular panel factories with
     // explicit target adapters; no second effect catalog is cloned.
     const catalog=Object.freeze([
-        {key:'eq',backend:'native:eq',letter:'Q',name:'EQ',panel:'AionEqualizerPanel'},
-        {key:'compressor',backend:'native:compressor',letter:'C',name:'Compressor',panel:'AionCompressorPanel'},
-        {key:'delay',backend:'native:delay',letter:'D',name:'Delay',panel:'AionDelayPanel'},
-        {key:'drive',backend:'native:drive',letter:'T',name:'Distortion',panel:'AionDrivePanel'},
-        {key:'reverb',backend:'native:reverb',letter:'B',name:'Reverb',panel:'AionReverbPanel'},
-        {key:'dusk',backend:'native:dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel'}
+        {key:'eq',backend:'native:eq',letter:'Q',name:'EQ',panel:'AionEqualizerPanel',toggle:'eQ',color:'#4fd'},
+        {key:'compressor',backend:'native:compressor',letter:'C',name:'Compressor',panel:'AionCompressorPanel',toggle:'Comp',color:'lightgreen'},
+        {key:'delay',backend:'native:delay',letter:'D',name:'Delay',panel:'AionDelayPanel',toggle:'Dlay',color:'green'},
+        {key:'drive',backend:'native:drive',letter:'T',name:'Distortion',panel:'AionDrivePanel',toggle:'disTr',color:'yellow'},
+        {key:'reverb',backend:'native:reverb',letter:'B',name:'Reverb',panel:'AionReverbPanel',toggle:'revB',color:'lightblue'},
+        {key:'dusk',backend:'native:dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel',toggle:'dusK',color:'SlateBlue'}
     ]);
     window.AionEffectCatalog=catalog;
+    // Native EQ preset values, matching source/core/EqSettings.cpp. Input FX has
+    // no stored EQ preset name field, so the shared regular EQ panel sends these
+    // complete native parameters through the existing input placement command.
+    const eqPresetDefaults={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
+    const eqPresetOverrides={
+        'Drums':{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000},
+        'Low End Clean':{lcFreq:40,lsFreq:120,lsGain:-2,p1Freq:300,p1Gain:-4,p1Q:.7,hsFreq:5000,hsGain:0,hcFreq:22000},
+        'Vocal Presence':{lcFreq:100,lsFreq:200,lsGain:-2,p1Freq:3000,p1Gain:3,p1Q:.7,hsFreq:10000,hsGain:2,hcFreq:20000},
+        'De-Ess & Clean':{lcFreq:90,lsFreq:200,lsGain:0,p1Freq:1000,p1Gain:-4,p1Q:2,hsFreq:5000,hsGain:0,hcFreq:20000},
+        'Guitar':{lcFreq:80,lsFreq:150,lsGain:0,p1Freq:2500,p1Gain:3,p1Q:.7,hsFreq:6000,hsGain:0,hcFreq:12000},
+        'Master Air':{lcFreq:30,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.7,hsFreq:12000,hsGain:3,hcFreq:22000},
+        'Bass':{lcFreq:30,lsFreq:80,lsGain:4,p1Freq:300,p1Gain:-3,p1Q:1,hsFreq:2000,hsGain:0,hcFreq:5000},
+        'Radio':{lcFreq:300,lsFreq:400,lsGain:-12,p1Freq:1500,p1Gain:8,p1Q:2,hsFreq:4000,hsGain:-12,hcFreq:5000},
+        'Synth Pad':{lcFreq:50,lsFreq:120,lsGain:1,p1Freq:800,p1Gain:-2,p1Q:.7,hsFreq:8000,hsGain:2,hcFreq:16000},
+        'Telephone':{lcFreq:400,lsFreq:500,lsGain:-6,p1Freq:2000,p1Gain:4,p1Q:1.5,hsFreq:3000,hsGain:-8,hcFreq:4000}
+    };
+    window.AionEqPresetValues=name=>{
+        const overlay=eqPresetOverrides[name];
+        return overlay?{...eqPresetDefaults,...overlay}:null;
+    };
     window.AionCreateEffectPanel=({key,...options})=>{
         const entry=catalog.find(item=>item.key===key);
         if(!entry)throw Error('Unknown regular effect panel: '+key);
@@ -40,7 +60,7 @@
         const doc=target.document||document;
         const id=name=>target.id?target.id(name):name;
         const mount=target.mount||doc.getElementById('fx-controls-container');
-        let alive=true,selected=2,serial=0,curveBusy=false,curveKey='',curve=null,drag=null,dirty=true,drawAt=0,lastOwner=null,presetSerial=0,presetRejected=null;
+        let alive=true,selected=2,serial=0,curveBusy=false,curveKey='',curve=null,drag=null,dirty=true,drawAt=0,lastOwner=null,presetSerial=0,presetRejected=null,inputPreset='',inputPresetBaseline=null;
         const controls=new Map(),windowListeners=[];
         const onWindow=(type,handler)=>{window.addEventListener(type,handler);windowListeners.push([type,handler]);};
         const module=doc.createElement('div');module.className='retro-module';module.style.borderColor='#4fd';
@@ -55,16 +75,32 @@
         bands.forEach(([label],i)=>bandSelect.add(new Option(label,String(i))));bandSelect.value=String(selected);readout.before(bandSelect);
         bandSelect.addEventListener('change',()=>{selected=Number(bandSelect.value);dirty=true;});
         for(const title of presets)preset.add(new Option(title,title));
-        const send=(action,data={},key)=>{dirty=true;if(target.onEdit)target.onEdit();return target.dispatch(action,data,key);};
+        const send=(action,data={},key)=>{
+            dirty=true;
+            if(target.kind==='input'&&action!=='preset'){inputPreset='';inputPresetBaseline=null;}
+            if(target.onEdit)target.onEdit();
+            return target.dispatch(action,data,key);
+        };
+        const eqPresetMatches=(values,expected)=>{
+            if(!values||!expected)return false;
+            for(const [name,value]of Object.entries(expected))
+                if(!Number.isFinite(Number(values[name]))||Math.abs(Number(values[name])-value)>1e-4)return false;
+            return true;
+        };
         const presetChange=async()=>{
             if(!preset.value)return;
             const owner=target.identity(current()),s=++presetSerial;presetRejected=null;
-            const pending=send('preset',{preset:preset.value});
-            if(pending&&typeof pending.then==='function'){
-                const reply=await pending;
-                if(alive&&!reply?.ok&&s===presetSerial&&owner===target.identity(current())&&target.kind==='input'){
-                    presetRejected=owner;update();
-                }
+            const chosen=preset.value,previous=inputPreset,previousBaseline=inputPresetBaseline;
+            const before=target.kind==='input'?JSON.stringify(target.state(current())?.values??null):null;
+            const pending=send('preset',{preset:chosen});
+            if(target.kind==='input'){
+                if(pending&&typeof pending.then==='function'){
+                    const reply=await pending;
+                    if(alive&&s===presetSerial&&owner===target.identity(current())){
+                        if(reply?.ok){inputPreset=chosen;inputPresetBaseline=before;update();}
+                        else {inputPreset=previous;inputPresetBaseline=previousBaseline;presetRejected=owner;update();}
+                    }
+                }else if(pending?.ok){inputPreset=chosen;inputPresetBaseline=before;update();}
             }
         };
         preset.addEventListener('change',()=>{presetChange();});
@@ -136,7 +172,7 @@
             const s=current(),settings=target.state(s);
             if(!settings)return;
             const owner=target.identity(s),ownerChanged=owner!==lastOwner;
-            if(ownerChanged){lastOwner=owner;curve=null;curveKey='';dirty=true;presetRejected=null;}
+            if(ownerChanged){lastOwner=owner;curve=null;curveKey='';dirty=true;presetRejected=null;if(target.kind==='input'){inputPreset='';inputPresetBaseline=null;}}
             const forcePreset=presetRejected===owner;
             const ready=target.ready(s),disabled=target.kind==='input'&&!ready;
             titleEl.textContent=target.label(s);
@@ -146,7 +182,14 @@
                 preset.value='';preset.disabled=true;preset.title='Presets are unavailable for this input effect';
             }else{
                 preset.disabled=disabled;
-                if(target.syncField?target.syncField(preset,ownerChanged,forcePreset):true)preset.value=settings.preset??'';
+                if(target.kind==='input'){
+                    if(inputPreset){
+                        const currentValues=JSON.stringify(settings.values??null);
+                        if(eqPresetMatches(settings.values,window.AionEqPresetValues(inputPreset)))inputPresetBaseline=null;
+                        else if(inputPresetBaseline===null||currentValues!==inputPresetBaseline){inputPreset='';inputPresetBaseline=null;}
+                    }
+                    preset.value=inputPreset;
+                }else if(target.syncField?target.syncField(preset,ownerChanged,forcePreset):true)preset.value=settings.preset??'';
             }
             reset.disabled=disabled;
             for(const [name,c]of controls){

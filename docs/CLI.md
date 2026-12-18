@@ -771,23 +771,34 @@ Dusk DSP with its fixed 8 controls `time`/`grainMix`/`grainSize`/`haunt`/
 `shimmer`/`verbMix`/`panSpeed`/`panDepth`, existing ranges, frozen 8 preset
 names/values and existing control/preset transition behavior; there is no new
 DSP, preset set or engine/kind UI).
-The input strip has compact effect-letter links, enable/bypass switches, editable
-CHAIN, CHAIN PRESET (order only) and FULL PRESET (complete input FX settings).
-Links open that input's tab in Effects Controls and reveal that placement's
-panel. Input placements use the SAME regular effect presentation components as
-loop track FX (`equalizer.js`, `compressor.js`, `delay.js`, `drive.js`,
-`reverb.js`, `dusk.js` and the shared catalog/panel provisioning in
-`equalizer.js`) through explicit target adapters carrying `inputId` and `slot`.
-There is no second effect catalog or input-only slider/card approximation.
-Each occupied placement renders its own regular panel with prefixed unique DOM
-IDs: the interactive EQ canvas/band handles/sliders, Compressor curve and
-controls, Delay controls, Distortion controls, fixed-convolution Reverb
-controls and Dusk controls, plus the regular effect preset selectors for the
-backends that store presets. Input EQ has no native saved-preset field, so its
-regular preset selector is shown disabled; the regular Reset button restores
-flat native defaults. Repeated placements (for example two Distortion or two
-Reverb occurrences) render independent regular panels. The FX-only preset
-library stays below the panels; routing and gain controls stay in the mixer.
+The input strip uses the same regular loop-track FX workflow: an FX button, FULL
+PRESET (complete input FX settings), CHAIN PRESET (order only), an editable
+effect-letter CHAIN field (bounded text, never truncated to four characters) and
+one bypass checkbox plus regular effect-label hyperlink per placement (the same
+labels/colours as loop tracks; duplicate placements each get their own toggle).
+Links select that input's tab in Effects Controls and reveal that placement's
+panel. No Reverse control or loop-only effect is added to inputs. All factory
+chain presets are listed in full instead of silently filtering out unsupported
+letters or over-capacity orders; selecting one that input capacity/backends
+cannot represent (input supports up to four of Q C D T B K) is rejected with an
+honest error and no truncated order is sent. Saved input presets also provide
+order-only chain recall through `applyChainPreset`.
+Input placements use the SAME regular effect presentation components as loop
+track FX (`equalizer.js`, `compressor.js`, `delay.js`, `drive.js`, `reverb.js`,
+`dusk.js` and the shared catalog/panel provisioning in `equalizer.js`) through
+explicit target adapters carrying `inputId` and `slot`. There is no second
+effect catalog or input-only slider/card approximation. Each occupied placement
+renders its own regular panel with prefixed unique DOM IDs: the interactive EQ
+canvas/band handles/sliders and presets, Compressor curve and controls, Delay
+controls, Distortion controls, fixed-convolution Reverb controls and Dusk
+controls, plus the regular effect preset selectors for the backends that store
+presets. Input EQ has no stored native preset-name/settings field, so its
+regular preset selector applies the same native EQ preset values through the
+existing input placement `parameters` command while the current values match;
+the regular Reset button restores flat native defaults. Repeated placements (for
+example two Distortion or two Reverb occurrences) render independent regular
+panels. The GLOBAL/FULL preset library stays below the panels; routing and gain
+controls stay in the mixer.
 
 `mixer` action `chain`, `inputId:0`, `order:"QCDT"` edits the whole input chain
 atomically. Letters are Q (EQ), C (Compressor), D (Delay), T (Distortion),

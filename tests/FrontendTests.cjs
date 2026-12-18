@@ -1773,6 +1773,13 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   ['reverb','native:reverb','B','AionReverbPanel'],
   ['dusk','native:dusk','K','AionDuskPanel']
  ],'shared catalog keeps stable backend/letter/panel identities');
+ assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.toggle,entry.color]))),[
+  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['revB','lightblue'],['dusK','SlateBlue']
+ ],'shared catalog carries the regular loop-track toggle labels and colours');
+ assert(!catalog.some(entry=>entry.key==='reverse'||entry.letter==='R'),'input/regular catalog excludes loop-only Reverse');
+ const drumsPreset=catalogScope.window.AionEqPresetValues('Drums');
+ assert(drumsPreset&&drumsPreset.lcFreq===30&&drumsPreset.p1Gain===-4&&drumsPreset.hcFreq===18000&&drumsPreset.p2Freq===500,'shared EQ preset values match native EQ_PRESETS overlay');
+ assert.equal(catalogScope.window.AionEqPresetValues('Unknown'),null,'unknown shared EQ preset is rejected');
  for(const [file,factory] of [['equalizer.js','AionEqualizerPanel'],['compressor.js','AionCompressorPanel'],['delay.js','AionDelayPanel'],['drive.js','AionDrivePanel'],['reverb.js','AionReverbPanel'],['dusk.js','AionDuskPanel']]){
   const text=read(file);
   assert(text.includes(`window.${factory}=({target`),file+' exports target-aware regular panel factory');
@@ -1794,8 +1801,12 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const stripSource=looper.slice(stripStart,stripEnd);
  for(const id of ['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links','native-input-fx-active-count'])
   assert(stripSource.includes(`id="${id}"`),'input strip markup carries '+id);
- assert(stripSource.includes('class="input-fx-links"'),'compact letter links live on the actual input strip');
+ assert(stripSource.includes("inputFxStrip.className='input-fx-strip loop-track-fx-toolbar'")&&stripSource.includes('class="loop-track-fx-group"'),'input strip reuses the regular loop-track FX toolbar/group structure');
+ assert(stripSource.includes('class="input-fx-links loop-track-fx-group"'),'compact effect-letter links live on the actual input strip');
  assert(stripSource.includes('class="input-fx-active-count"'),'compact input FX active count lives beside the chain/link area');
+ assert(stripSource.includes('id="native-input-fx-chain"')&&stripSource.includes('maxlength="256"')&&!stripSource.includes('maxlength="4"'),'editable input FX chain field is never silently truncated to four characters');
+ assert(stripSource.includes('aria-label="Load Complete Input FX Preset"')&&stripSource.includes('<option value="">FULL PRESET</option>'),'input FULL PRESET selector mirrors loop-track semantics');
+ assert(stripSource.includes('aria-label="Apply Input FX Preset"')&&stripSource.includes('<option value="">CHAIN PRESET</option>'),'input CHAIN PRESET selector mirrors loop-track semantics');
  assert(looper.includes('.input-fx-active-count[data-enabled="true"]{color:#0f0}'),'input FX active count uses the existing active-state colour');
  const panelStart=looper.indexOf('const inputFxPanel=document.createElement');
  const panelEnd=looper.indexOf("document.getElementById('fx-controls-container').append(inputFxPanel)",panelStart);
@@ -1981,7 +1992,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     document:{activeElement:null,createElement:()=>makeEl(),
      querySelector:selector=>selector==='.sticky-top'?sticky:null,
      getElementById:id=>id==='native-fx-tab-input-0'?tab:null},
-    window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}})},
+    window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}}),
+     AionEqPresetValues:name=>name==='Drums'?{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000}:null},
     inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,
     scheduler:{reset(){},cancel(){},pump(){}},stutter:{cancel(){}},keyboard:{cancel(){}},
     midi:{render(){}},mergeNotice:{observe(){}},
@@ -2324,7 +2336,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const h=await makeHarness();
    await h.setSnapshot(baseSnapshot(7));
    const {strip,scope}=h.api.chainPresetControls();
-   const expectedOptions=[['','CHAIN PRESET'],['QCD','Vocal Air'],['TT','Master Glue'],['preset:4','My Full']];
+   const expectedOptions=[['','CHAIN PRESET'],['factory:Vocal Air','[CHAIN] Vocal Air'],['factory:Ignored letter','[CHAIN] Ignored letter'],['factory:Master Glue','[CHAIN] Master Glue'],['preset:4','[CHAIN] My Full']];
    for(const [name,select] of [['strip',strip],['scope',scope]]){
     assert.deepEqual(JSON.parse(JSON.stringify(select.children.map(option=>[option.value,option.textContent]))),expectedOptions,name+' chain preset options mirror native chain and full presets');
     assert.equal(select.disabled,false,name+' chain preset selector is enabled with active input FX');
@@ -2417,6 +2429,33 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.rejected(),false,'generation change retires stale scope rejection');
    assert.equal(h.api.chainInput().value,'TT','stale reply leaves the focused chain draft untouched');
    console.log('PASS: INPUT 0 FX scope chain preset selector shares option catalog, exact chain/applyChainPreset requests, rejection restore, focused draft and rapid/generation fencing with the strip selector');
+  }
+  {
+   const h=await makeHarness();
+   h.setRpc(async()=>({ok:true}));
+   const reply=await h.eqTarget().dispatch('preset',{preset:'Drums'});
+   assert.equal(reply.ok,true,'input EQ preset dispatches through the regular placement command');
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),{
+    operation:'mixer',action:'fx',inputId:0,generation:7,slot:0,backend:'native:eq',expectedBackend:'native:eq',
+    parameters:{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000}
+   },'input EQ preset sends the complete native preset parameter set to its own placement');
+   const beforeUnknown=h.state.calls.length;
+   const unknown=await h.eqTarget().dispatch('preset',{preset:'Unknown'});
+   assert.equal(unknown.ok,false);
+   assert.equal(h.state.calls.length,beforeUnknown,'unknown input EQ preset sends no native request');
+   const h2=await makeHarness();
+   h2.setRpc(async()=>({ok:true}));
+   await h2.setSnapshot({generation:7,chainPresets:[{name:'Long',order:'QCDTBK'},{name:'Vocal Air',order:'QCD'}],mixer:{inputs:[{fxSlots:[]}]}});
+   const {strip}=h2.api.chainPresetControls();
+   strip.value='factory:Vocal Air';
+   await strip.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h2.state.calls.at(-1))),{operation:'mixer',action:'chain',inputId:0,generation:7,order:'QCD'},'factory chain preset selection resolves and sends its exact canonical order');
+   const beforeLong=h2.state.calls.length;
+   strip.value='factory:Long';
+   await strip.listeners.change[0]();
+   assert.equal(h2.state.calls.length,beforeLong,'unsupported factory chain preset sends no truncated request');
+   assert(h2.state.errors.at(-1).startsWith('Use up to four input effect letters: ')&&h2.state.errors.at(-1).includes('unavailable on inputs'),'unsupported factory chain preset surfaces an honest input capacity/backend message');
+   assert.equal(h2.api.chainInput().value,'','rejected unsupported factory chain preset keeps the authoritative native chain');
   }
   console.log('PASS: input FX bypass intents cover rapid double toggles from both states, stale pre-fence retention, post-fence expiry, accepted mutation/preset clearing and failed-toggle rollback');
  }
@@ -2666,15 +2705,15 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     sendMixer,notify:message=>errors.push(message),refresh:()=>{++refreshes;}};
    vm.createContext(context);
    vm.runInContext(block+'\nthis.syncInputFxPresetOptions=syncInputFxPresetOptions;',context);
-   assert(source.includes('id="native-input-fx-preset"')&&source.includes('aria-label="Input FX preset"'),'preset selector markup');
+   assert(source.includes('id="native-input-fx-preset"')&&source.includes('aria-label="Load Complete Input FX Preset"'),'preset selector markup');
    assert(source.includes('id="native-input-fx-preset-rename"')&&source.includes('>RENAME PRESET</button>'),'preset rename control markup');
    assert(source.includes('id="native-input-fx-preset-duplicate"')&&source.includes('>DUPLICATE PRESET</button>'),'preset duplicate control markup');
    assert(source.includes('id="native-input-fx-preset-move-up"')&&source.includes('>MOVE UP</button>'),'preset move up control markup');
    assert(source.includes('id="native-input-fx-preset-move-down"')&&source.includes('>MOVE DOWN</button>'),'preset move down control markup');
    assert(source.includes("syncInputFxPresetOptions(snapshot.mixer?.presets,active)"),'refresh synchronizes the input FX preset library');
    context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass'}],true);
-   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','<b>Lead</b>'],['5','Bass']],
-    'preset options use stable IDs and plain-text names');
+   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','FULL PRESET'],['2','[FULL] <b>Lead</b>'],['5','[FULL] Bass']],
+    'full preset options use stable IDs, FULL label and plain-text names');
    assert.equal(select.disabled,false);assert.equal(name.disabled,false);assert.equal(save.disabled,false);
    assert.equal(del.disabled,true,'delete disabled without selection');
    assert.equal(renameControl.disabled,true,'rename disabled without selection');
@@ -2737,7 +2776,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    reply={ok:true};select.value='5';await select.listeners.change[0]();
    assert.equal(select.value,'5');assert.equal(del.disabled,false);
    context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'},{id:5,name:'Bass 2'}],true);
-   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','<b>Lead</b>'],['5','Bass 2']],
+   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','FULL PRESET'],['2','[FULL] <b>Lead</b>'],['5','[FULL] Bass 2']],
     'focused library rebuild refreshes options');
    assert.equal(select.value,'5','focused library rename rebuild preserves the selected display');
    context.syncInputFxPresetOptions([{id:2,name:'<b>Lead</b>'}],true);
@@ -2770,7 +2809,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(document.activeElement,renameControl,'rename keeps control focus');
    assert.equal(del.disabled,false);assert.equal(renameControl.disabled,false,'successful rename keeps rename/delete state coherent');
    context.syncInputFxPresetOptions([{id:2,name:'Lead Renamed Ñ'},{id:5,name:'Bass'}],true);
-   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','Lead Renamed Ñ'],['5','Bass']],
+   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','FULL PRESET'],['2','[FULL] Lead Renamed Ñ'],['5','[FULL] Bass']],
     'library refresh displays renamed UTF-8 preset under the same stable ID');
    assert.equal(select.value,'2');assert.equal(del.disabled,false);assert.equal(renameControl.disabled,false);
    assert.equal(document.activeElement,renameControl,'focused library rebuild preserves rename control focus');
@@ -2833,7 +2872,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     'move down targets the selected stable ID with exact direction');
    assert.equal(select.value,'5');assert.equal(document.activeElement,moveDownControl,'accepted move down keeps focus');
    context.syncInputFxPresetOptions([{id:2,name:'Lead Renamed Ñ'},{id:6,name:'Lead Copy Ñ'},{id:5,name:'Bass'}],true);
-   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','-- CUSTOM --'],['2','Lead Renamed Ñ'],['6','Lead Copy Ñ'],['5','Bass']],
+   assert.deepEqual(select.children.map(o=>[o.value,o.textContent]),[['','FULL PRESET'],['2','[FULL] Lead Renamed Ñ'],['6','[FULL] Lead Copy Ñ'],['5','[FULL] Bass']],
     'library reorder refresh displays native preset order');
    assert.equal(select.value,'5','library reorder refresh keeps selected stable ID');
    assert.equal(moveUpControl.disabled,false,'moved-down selection enables move up');
