@@ -17453,3 +17453,25 @@ VERIFICATION (independently run this session; all under build/agent-automation/r
 - 64/128 native focused checks: input-fx-scope-chain-selector-master-record-64-20261218T123421877764Z-93d0b50e.log and ...-128-20261218T123427306117Z-c436d250.log exit 0 (input chain/preset/mixer/processor paths).
 
 No required failures remain. Linux WebKit/runtime host, OS audio/device dialogs and listening were not tested; mapped coordinator acceptance on this exact candidate is still pending. No package, push or protected-file changes.
+TASK TYPE: verification
+Author/date: independent audit acceptance, 2026-12-18 UTC.
+Source checkpoint: commit the accepted candidate on HEAD 6d03c79b6c8cf3cc51c9ba95e6d7b83eeb32626d (pending supervisor validation of the exact staged pair resources/native/looper.js and tests/FrontendTests.cjs).
+ACTIVE ASSIGNMENT: On the committed accepted snapshot, run a focused Linux Standalone/WSL WebKit runtime check of the new INPUT 0 FX scope CHAIN PRESET selector (native-input-fx-scope-chain-preset) against the real host using the existing input-FX UI smoke path: confirm it is visible/enabled in the INPUT 0 FX scope panel, options mirror the strip selector (placeholder plus chain/full presets), a selection emits exactly one mixer applyChainPreset/chain request, focus and rejected focused chain-draft recovery match behavior, and cleanup restores original input FX. Retain the exit log and evidence JSON under the run folder. If the Linux/WebKit runtime host is unavailable or cannot start, record that precisely as unrun/blocked with the exact failure log; do not edit product source, tests, configuration, credentials or protected paths, and do not claim listening/device/OS-dialog validation. Stop at candidate handoff for independent audit.Author/date: DeepSeek verification session, 2026-12-18 UTC.
+Source checkpoint: committed HEAD 66ca78c08a871576c7919b07ca5c6b8def865344 (verified; no product source/tests/config/protected edits).
+ACTIVE ASSIGNMENT: None; stop at candidate handoff for independent audit. Supervisor owns acceptance/next dispatch.
+
+OUTCOME (independently run this session):
+- Built Linux Debug Standalone from committed snapshot in isolated /home/jorge/aion-verify-66ca78c (no repo checkout/config edits) because JUCE Linux only enables WebKit developer extras under JUCE_DEBUG. Ran the actual WebKitGTK X11 host under WSLg via raw WEBKIT_INSPECTOR_SERVER; WEBKIT_INSPECTOR_HTTP_SERVER deadlocked WebKitGTK 2.52.6 X11 WebView creation under WSLg (observed separately).
+- Isolated HOME/XDG with a temporary home-only .asoundrc mapping default PCM to the WSLg Pulse software sink so Standalone reached audioReady; no physical device/listening/OS-dialog validation is claimed.
+- PASS actual-host check: native-input-fx-scope-chain-preset exists only in the INPUT 0 FX scope panel, visible/enabled with correct aria-label/title/unique ID/CHAIN PRESET placeholder, and its options exactly mirror the strip selector before and after saving a temporary full preset. Selecting that full preset emitted exactly one mixer applyChainPreset request (inputId 0, generation 1, presetId 1), recalled TTQ order preserving current drive amount 64, and left snapshot/audio/track/input fields unchanged. Focused chain draft survived real snapshot polling; rejected focused chain input restored TTQ while keeping focus and emitting no non-snapshot RPC. Cleanup deleted the temporary preset and restored original input FX exactly.
+- Catalog note: fresh host had 0 valid input-order factory chain-preset options and no built-in full presets; after temporary save both selectors showed placeholder + that full preset. DOM focus/change was exercised through production controls; WebKit raw remote inspector has no CDP Input domain, so no trusted OS keyboard/mouse events were sent.
+
+EVIDENCE under build/agent-automation/runs/41d018114a304552945a74522222cccf/direct-checks/:
+- exit log linux-webkit-scope-chain-selector-host-20261218T131200846161Z-5b43edc2.log exit 0
+- input-fx-scope-chain-selector-linux-webkit-evidence.json (passed true)
+- input-fx-scope-chain-selector-linux-webkit-app.log
+- verify-input-fx-scope-chain-selector-linux-webkit.py
+- build log linux-webkit-rebuild-20261218T130321005068Z-40830813.log exit 0; earlier configure failure linux-webkit-configure-20261218T124720469041Z-15bc0306.log retained
+- First-driver hung app log retained as input-fx-scope-chain-selector-linux-webkit-app-first-driver-hung.log; zero-byte linux-webkit-scope-selector-check-20261218T130812637307Z-57be14b5.log was an internal driver protocol bug, fixed before the passing run (not a product failure).
+
+No listening/device/OS-dialog validation; no push or package.
