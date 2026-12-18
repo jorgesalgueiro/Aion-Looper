@@ -11,7 +11,8 @@
   const id=name=>target.id?target.id(name):name;
   const mount=target.mount||doc.getElementById('fx-controls-container');
   let alive=true,curveBusy=false,curveKey='',points=null,changed=true,drawAt=0,lastOwner=null,presetSerial=0,presetRejected=null;
-  const controls=[];
+  const controls=[],windowListeners=[];
+  const onWindow=(type,handler)=>{window.addEventListener(type,handler);windowListeners.push([type,handler]);};
   const module=doc.createElement('div');module.className='retro-module';module.style.borderColor='lightgreen';
   module.dataset.fxScope=target.kind||'loop';module.dataset.effectKey=target.key||'compressor';
   if(target.kind==='input'){module.dataset.inputId=String(target.inputId);module.dataset.inputSlot=String(target.slot);}
@@ -33,7 +34,7 @@
    }
   };
   preset.addEventListener('change',()=>{presetChange();});
-  enabled.addEventListener('change',()=>send('toggle'));
+  enabled.addEventListener('change',()=>{if(target.toggle)target.toggle(enabled);else send('toggle');});
   for(const [p,name]of names.entries()){
    const [label,min,max,step]=fields[p],row=document.createElement('div');row.className='slider-container';row.style.cssText='display:flex;align-items:center;gap:4px;margin-bottom:20px';
    const text=document.createElement('label'),input=document.createElement('input'),value=document.createElement('span');
@@ -53,8 +54,8 @@
    if(points){ctx.strokeStyle='#0f0';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(0,120);points.forEach((db,i)=>ctx.lineTo(i,120-((db+60)/60)*120));ctx.stroke();}
   }
   const reveal=()=>{module.style.scrollMarginTop=`${Math.ceil(doc.querySelector('.sticky-top')?.getBoundingClientRect().height||0)+16}px`;module.scrollIntoView({block:'start',behavior:'instant'});};
-  window.addEventListener('blur',()=>{for(const c of controls)c.input.blur();});
-  window.addEventListener('pagehide',()=>{alive=false;points=null;});
+  onWindow('blur',()=>{for(const c of controls)c.input.blur();});
+  onWindow('pagehide',()=>{alive=false;points=null;});
   function update(){
    const s=current(),settings=target.state(s);if(!alive||!s||!settings)return;
    const owner=target.identity(s),ownerChanged=owner!==lastOwner;
@@ -85,7 +86,13 @@
    }
    if(changed){draw();changed=false;}
   }
-  return {module,update,reveal};
+  const destroy=()=>{
+   alive=false;points=null;
+   for(const [type,handler]of windowListeners)if(typeof window.removeEventListener==='function')window.removeEventListener(type,handler);
+   windowListeners.length=0;
+   for(const c of controls)c.edit.destroy?.();
+  };
+  return {module,update,reveal,destroy};
  };
  window.AionCompressorUI=({rpc,enqueue,current,notify,equalizer})=>{
   let alive=true;const toggles=[];

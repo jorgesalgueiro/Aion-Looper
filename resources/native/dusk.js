@@ -8,7 +8,8 @@
   const id=name=>target.id?target.id(name):name;
   const mount=target.mount||doc.getElementById('fx-controls-container');
   let alive=true,lastOwner=null,presetSerial=0,presetRejected=null;
-  const controls=[];
+  const controls=[],windowListeners=[];
+  const onWindow=(type,handler)=>{window.addEventListener(type,handler);windowListeners.push([type,handler]);};
   const module=doc.createElement('div');module.id=id('native-dusk-panel');module.className='retro-module';module.style.borderColor='SlateBlue';
   module.dataset.fxScope=target.kind||'loop';module.dataset.effectKey=target.key||'dusk';
   if(target.kind==='input'){module.dataset.inputId=String(target.inputId);module.dataset.inputSlot=String(target.slot);}
@@ -33,7 +34,7 @@
     }
    }
   };
-  preset.addEventListener('change',()=>{presetChange();});enabled.addEventListener('change',()=>send('toggle'));reset.addEventListener('click',()=>send('reset'));
+  preset.addEventListener('change',()=>{presetChange();});enabled.addEventListener('change',()=>{if(target.toggle)target.toggle(enabled);else send('toggle');});reset.addEventListener('click',()=>send('reset'));
   preset.disabled=enabled.disabled=reset.disabled=true;
   for(const [name,text,min,max,step,initial] of fields){
    const row=doc.createElement('div');row.className='slider-container';row.style.cssText='display:flex;align-items:center;gap:4px;margin-bottom:20px';
@@ -42,7 +43,7 @@
    const edit=new window.AionMidiSliderEdit(input);input.addEventListener('input',()=>{value.textContent=input.value;send('set',{parameter:name,value:Number(input.value)},'dusk:'+name);});
    input.addEventListener('dblclick',()=>send('set',{parameter:name,value:initial},'dusk:'+name));controls.push({name,input,value,edit});row.append(label,input,value);rows.append(row);
   }
-  module.addEventListener('keydown',e=>e.stopPropagation());window.addEventListener('pagehide',()=>{alive=false;});
+  module.addEventListener('keydown',e=>e.stopPropagation());onWindow('pagehide',()=>{alive=false;});
   const reveal=()=>{module.style.scrollMarginTop=`${Math.ceil(doc.querySelector('.sticky-top')?.getBoundingClientRect().height||0)+16}px`;module.scrollIntoView({block:'start',behavior:'instant'});};
   function update(){
    const s=current(),settings=target.state(s);if(!alive||!s||!settings)return;
@@ -72,7 +73,13 @@
     }
    }
   }
-  return {module,update,reveal};
+  const destroy=()=>{
+   alive=false;
+   for(const [type,handler]of windowListeners)if(typeof window.removeEventListener==='function')window.removeEventListener(type,handler);
+   windowListeners.length=0;
+   for(const c of controls)c.edit.destroy?.();
+  };
+  return {module,update,reveal,destroy};
  };
  window.AionDuskUI=({current,equalizer,enqueue})=>{
   let alive=true;const toggles=[];

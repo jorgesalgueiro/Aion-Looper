@@ -17279,3 +17279,60 @@ LOCAL EVIDENCE (development checks only):
 - Syntax checks passed for all modified JS files; git diff --check passed.
 
 REMAINING FOR DETERMINISTIC VALIDATION: coordinator incremental build/syntax/contract gates and Windows/Linux 64/128 matrices, including master-record-safety and native-ui-smoke; no listening/device/OS-dialog/Linux or native-CLI acceptance claimed. Update docs historical candidate notes if audit requires.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+AUTHOR: automatic audit handoff
+STATUS: ready
+SOURCE CHECKPOINT: HEAD 07389bbdcb205ff654e09f01df729935041427fa plus the accepted shared input-effect panel working tree.
+
+Small reliability slice on the accepted shared input-effect UI:
+- Stop accumulating detached panel global listeners when the input chain slot/backend layout changes: either reuse panel instances by slot/backend or remove each panel's window blur/pagehide listeners on teardown, preserving existing DOM IDs, focus/drag ownership and duplicate-placement isolation.
+- Make shared input placement bypass/toggle dispatch honor the immediate checkbox intent while retaining generation and expectedBackend placement guards, including rapid double-clicks before the next poll.
+- Add focused WebView2/UI regression coverage for repeated chain rebuilds (no listener growth/detached work) and rapid bypass toggles, then retain evidence and hand off for deterministic validation/audit. Do not alter DSP, saved-state schema, protected owner/private paths or the accepted normal-path panel behavior.TASK TYPE: implementation
+CANDIDATE HANDOFF (author: implementation session, 2026-12-18)
+SOURCE CHECKPOINT: HEAD ffe23942bba1d8b0aa3df2eec8334b653b2fe913 plus working tree changes below.
+
+OUTCOME
+- Shared input-effect panels now expose destroy() teardown: each catalog panel (eq, compressor, delay, drive, reverb, dusk) tracks/removes its own window blur/pagehide listeners and disposes AionMidiSliderEdit global pointer/key/blur listeners, marking panels dead so pending async work stops. Input chain layout rebuilds call destroy before detaching wrappers; existing DOM IDs, focus/drag ownership and duplicate-placement isolation are unchanged.
+- Input placement bypass toggles (strip and panel checkboxes) now dispatch immediate checkbox intent via target.toggle/setInputFxEnabled, keep pending intent across stale polls until settled, and retain generation + expectedBackend guards. Rapid double-clicks before the next poll honor both clicks.
+- Added focused WebView2 coverage in tests/InputFxLayoutUi.cjs for repeated chain rebuilds (listener adds==removes, zero detached blur work) and rapid panel/strip bypass double clicks from both initial states.
+
+CHANGED FILES
+resources/native/{looper,midi,equalizer,compressor,delay,drive,reverb,dusk}.js; tests/InputFxLayoutUi.cjs
+
+LOCAL EVIDENCE (direct development checks)
+- build/agent-automation/worker-dev/inputfx-frontend-20261218T110822243190Z-3392cb05.log (FrontendTests exit 0)
+- build/agent-automation/worker-dev/inputfx-ui-build-20261218T110840512642Z-14f8ee0b.log (Standalone incremental build exit 0)
+- build/agent-automation/worker-dev/inputfx-layout-ui-20261218T110903183095Z-db8efd5c.log (actual WebView2 InputFxLayoutUi PASS exit 0)
+- JS syntax checks passed for modified files; git diff --check clean.
+
+REMAINING
+Deterministic coordinator: incremental build, syntax/contract profiles, native-ui-smoke (NativeUiSmoke + InputFxLayoutUi), source-whitespace and applicable Windows/Linux checks; independent audit required. No DSP, saved-state schema or protected owner files changed. No Linux, physical device or listening checks run.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Repair input-FX bypass intent lifecycle so a settled intent cannot override later authoritative enabled-state changes, and add focused WebView2 coverage in tests/InputFxLayoutUi.cjs.
+
+CONTEXT: Candidate working tree on HEAD ffe23942bba1d8b0aa3df2eec8334b653b2fe913 (resources/native/{looper,midi,equalizer,compressor,delay,drive,reverb,dusk}.js; tests/InputFxLayoutUi.cjs) passed validation-33ea0ea3ab8c42ecbc6218f491ee2fbb.json, but independent audit found a real defect in resources/native/looper.js:945-962.
+
+DEFECT: inputFxEnabledIntents entries stay keyed only by slot:backend and clear only when snapshot fallback equals intent.value. If another command changes that placement's enabled state before confirmation (e.g. input full preset apply with identical chain layout; renderInputFxPanels cleanup at 1048-1049 only removes keys absent from the chain), the settled intent has the opposite value forever, so inputFxEffectiveEnabled permanently overrides snapshots and checkbox/toggle state desyncs from native.
+
+TASK: Fence/expire bypass intents against later authoritative state changes (for example clear matching settled intents when any other input-FX mutation/preset apply is accepted, or fence them to the snapshot frame/generation they were created against). Keep generation + expectedBackend guards, rapid double-click intent from both states, stale-poll retention, and existing listener teardown unchanged. Add a deterministic WebView2 regression in tests/InputFxLayoutUi.cjs that toggles EQ bypass, settles it, then applies an input full preset with the same chain layout and opposite enabled state before/around the next poll, asserting both panel and strip checkboxes match native enabled; retain existing rebuild/listener/double-click tests.
+
+EVIDENCE TO RETAIN: focused InputFxLayoutUi/WebView2 log, FrontendTests, JS syntax, git diff --check, then coordinator incremental build and native-ui-smoke. No DSP/schema changes; no protected paths may be staged.Author: DeepSeek implementation worker; 2026-12-18 UTC
+Source checkpoint: working tree on HEAD ffe23942bba1d8b0aa3df2eec8334b653b2fe913 (candidate; unpushed)
+Active assignment: input-FX bypass intent lifecycle repair (candidate handoff).
+
+Outcome:
+- Fixed bypass intents in resources/native/looper.js. Settled intents now expire against snapshots requested after their toggle fence; accepted non-toggle input-FX mutations and chain/full preset applies clear affected intents. Generation/expectedBackend guards, rapid double-click intent from both states, stale-poll retention and listener teardown remain unchanged.
+- Added deterministic WebView2 regression in tests/InputFxLayoutUi.cjs: baseline enabled EQ is toggled off, then a same-layout full preset with opposite enabled state is applied via the shared selector and via direct native apply before the next poll; panel and strip checkboxes must match native enabled. Existing tests retained; temporary preset cleanup added.
+
+Changed files (this slice): resources/native/looper.js, tests/InputFxLayoutUi.cjs. No DSP/schema changes.
+
+Focused local evidence (all under build/agent-automation/runs/34f95a7ca84841e6b293fdbb1b2b7c63):
+- WebView2 pass: inputfx-webview2-fixed2-20261218T112208770577Z-fb5ec806.log
+- FrontendTests pass: frontend-tests-20261218T111750273653Z-2465d6f6.log
+- JS syntax pass: syntax-looper-20261218T111749797087Z-b3dc450b.log; syntax-inputfx-test-20261218T111750044717Z-9e729549.log
+- git diff --check pass: diff-check-bypass-20261218T112243957281Z-aa54c633.log
+- Focused Standalone rebuild prerequisite: build-standalone-bypass-fence-20261218T112114172108Z-432e14fb.log
+Failed old-binary regression logs retained for diagnosis.
+
+Remaining deterministic validation: coordinator incremental build, native-ui-smoke/FrontendTests/syntax acceptance, independent audit, then push if accepted. No device/listening validation claimed.

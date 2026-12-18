@@ -19,7 +19,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const wait=async(expression,label,attempts=140)=>{for(let n=0;n<attempts;n++){if(await evaluate(expression))return;await delay(50);}throw Error('Timed out: '+label);};
  const request=async fields=>evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({...${JSON.stringify(fields)},generation:s.generation});})()`);
  const edit=async(selector,value,event='change')=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.focus();e.value=${JSON.stringify(value)};e.dispatchEvent(new Event(${JSON.stringify(event)},{bubbles:true}));return e.value;})()`);
- let original,temporaryPreset;
+ let original,temporaryPreset,bypassPreset;
  try{
   await wait(`!!document.getElementById('native-input-fx-chain')&&!!document.getElementById('native-input-fx-panels')`,'shared input FX mounted');
   await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[0]?.click();document.getElementById('native-fx-tab-input-0')?.click();})()`);
@@ -94,12 +94,97 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   let screenshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(output,'input-strip.png'),Buffer.from(screenshot.data,'base64'));
   await evaluate(`(()=>{const e=document.getElementById('native-input-fx-panel');e.style.scrollMarginTop=(Math.ceil(document.querySelector('.sticky-top').getBoundingClientRect().height)+16)+'px';e.scrollIntoView({behavior:'instant',block:'start'});})()`);await delay(200);
   screenshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(output,'input-effects.png'),Buffer.from(screenshot.data,'base64'));
+  // Repeated chain rebuilds destroy detached panels and their global window
+  // blur/pagehide/slider listeners instead of accumulating them.
+  assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
+  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===0`,'empty input FX layout');
+  await evaluate(`(()=>{const tracked=new Set(['blur','pagehide','pointerup','pointercancel','keyup']);const add=window.addEventListener,remove=window.removeEventListener;const audit=window.__fxListenerAudit={adds:0,removes:0};window.addEventListener=function(type,fn,options){if(tracked.has(type))++audit.adds;return add.call(this,type,fn,options);};window.removeEventListener=function(type,fn,options){if(tracked.has(type))++audit.removes;return remove.call(this,type,fn,options);};window.__fxRestoreListeners=()=>{window.addEventListener=add;window.removeEventListener=remove;};})()`);
+  try{
+   for(let cycle=0;cycle<4;++cycle){
+    for(const order of ['QCDT','TTQ','BBKK','QCDT']){
+     assert((await request({operation:'mixer',action:'chain',inputId:0,order})).ok);
+     await wait(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join('')===${JSON.stringify(order)}&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===${order.length}`,'rebuild input FX '+order);
+     const driveCount=(order.match(/T/g)||[]).length;
+     if(driveCount)await wait(`document.querySelectorAll('#native-input-fx-panels .retro-module[data-effect-key="drive"] input[type="range"]').length===${driveCount*5}`,'drive controls ready');
+     if(order==='QCDT'){
+      await evaluate(`(()=>{const input=document.querySelector('#native-input-0-fx-0-eqP1Gain');window.__detachedBlur=0;if(input)input.blur=()=>{++window.__detachedBlur;};})()`);
+     }
+    }
+    const beforeClear=await evaluate(`window.__fxListenerAudit.adds-window.__fxListenerAudit.removes`);
+    assert(beforeClear>0,'rebuilt panels register global listeners');
+    assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
+    await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===0`,'cleared input FX layout');
+    const afterClear=await evaluate(`(()=>{const delta=window.__fxListenerAudit.adds-window.__fxListenerAudit.removes;window.dispatchEvent(new Event('blur'));return {delta,detachedBlur:window.__detachedBlur||0};})()`);
+    assert.equal(afterClear.delta,0,'destroyed input panels leave no global window listeners behind');
+    assert.equal(afterClear.detachedBlur,0,'detached input panel controls receive no blur work');
+   }
+   const audit=await evaluate(`({adds:window.__fxListenerAudit.adds,removes:window.__fxListenerAudit.removes})`);
+   assert(audit.adds>0&&audit.adds===audit.removes,JSON.stringify(audit));
+  }finally{
+   await evaluate(`window.__fxRestoreListeners?.();delete window.__fxRestoreListeners;delete window.__fxListenerAudit;delete window.__detachedBlur;`);
+  }
+  // Rapid bypass toggles use immediate checkbox intent while preserving the
+  // placement generation/expectedBackend guards for every dispatch.
+  assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
+  await wait(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join('')==='QCDT'&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===4`,'rapid toggle layout');
+  const setEqEnabled=async enabled=>{
+   assert((await request({operation:'mixer',action:'fx',inputId:0,slot:0,backend:'native:eq',expectedBackend:'native:eq',enabled})).ok);
+   await wait(`document.querySelector('#native-input-0-fx-0-native-eq-enabled')?.checked===${enabled}&&document.querySelector('#native-input-fx-links input[data-slot="0"]')?.checked===${enabled}`,'EQ bypass baseline '+enabled);
+  };
+  const rapidDouble=async(selector,label)=>{
+   const result=await evaluate(`(async()=>{const t=document.querySelector(${JSON.stringify(selector)});if(!t)throw Error('Missing '+${JSON.stringify(selector)});const start=t.checked;t.checked=!start;t.dispatchEvent(new Event('change',{bubbles:true}));t.checked=start;t.dispatchEvent(new Event('change',{bubbles:true}));const s=await AionNative.request({operation:'snapshot'});return {start,checked:t.checked,enabled:s.mixer.inputs[0].fxSlots.find(fx=>fx.slot===0)?.enabled};})()`);
+   assert.equal(result.enabled,result.start,label+' honours both immediate checkbox intents');
+   assert.equal(result.checked,result.start,label+' keeps the immediate checkbox state');
+   await delay(180);
+   const settled=await evaluate(`({panel:document.querySelector('#native-input-0-fx-0-native-eq-enabled')?.checked,strip:document.querySelector('#native-input-fx-links input[data-slot="0"]')?.checked})`);
+   assert.equal(settled.panel,result.start,label+' panel stays at final native state');
+   assert.equal(settled.strip,result.start,label+' strip stays at final native state');
+  };
+  for(const baseline of [false,true]){
+   await setEqEnabled(baseline);
+   await rapidDouble('#native-input-0-fx-0-native-eq-enabled','panel bypass double toggle');
+   await setEqEnabled(baseline);
+   await rapidDouble('#native-input-fx-links input[data-slot="0"]','strip bypass double toggle');
+  }
+  // A settled bypass intent must expire against a later authoritative full
+  // preset apply on the same chain layout, both through the shared selector
+  // and through a direct native apply before the next poll.
+  await setEqEnabled(true);
+  const bypassSaved=await request({operation:'mixer',action:'savePreset',inputId:0,name:'bypass-layout-'+Date.now()});
+  assert(bypassSaved.ok);bypassPreset=Number(bypassSaved.preset.id);
+  assert.equal(bypassSaved.preset.fxSlots.find(fx=>fx.slot===0)?.enabled,true,'same-layout full preset stores opposite enabled EQ');
+  await wait(`[...document.getElementById('native-input-fx-preset').options].some(o=>o.value==='${bypassPreset}')`,'saved bypass-layout preset option');
+  const presetOverridesBypass=async mode=>{
+   const start=await evaluate(`(async()=>{
+    const s=await AionNative.request({operation:'snapshot'});
+    const toggle=document.querySelector(${JSON.stringify(mode==='ui'?'#native-input-0-fx-0-native-eq-enabled':'#native-input-fx-links input[data-slot="0"]')});
+    if(!toggle)throw Error('Missing EQ bypass toggle');
+    const start=toggle.checked;toggle.checked=!start;toggle.dispatchEvent(new Event('change',{bubbles:true}));
+    if(${JSON.stringify(mode==='ui')}){
+     const select=document.getElementById('native-input-fx-preset');
+     select.value='${bypassPreset}';select.dispatchEvent(new Event('change',{bubbles:true}));
+    }else{
+     const reply=await AionNative.request({operation:'mixer',action:'applyPreset',inputId:0,presetId:${bypassPreset},generation:s.generation});
+     if(!reply.ok)throw Error(reply.error||'applyPreset rejected');
+    }
+    return start;
+   })()`);
+   assert.equal(start,true,mode+' preset override starts from enabled bypass');
+   await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0&&item.backend==='native:eq');return fx?.enabled===true&&document.querySelector('#native-input-0-fx-0-native-eq-enabled')?.checked===true&&document.querySelector('#native-input-fx-links input[data-slot="0"]')?.checked===true;})()`,'full preset overrides settled bypass intent '+mode);
+   const aligned=await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0&&item.backend==='native:eq');return {native:fx?.enabled,panel:document.querySelector('#native-input-0-fx-0-native-eq-enabled')?.checked,strip:document.querySelector('#native-input-fx-links input[data-slot="0"]')?.checked,layout:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join('')};})()`);
+   assert.deepEqual({native:aligned.native,panel:aligned.panel,strip:aligned.strip},{native:true,panel:true,strip:true},'panel and strip checkboxes match native enabled after '+mode+' preset');
+   assert.equal(aligned.layout,'QCDT','same-layout full preset keeps chain layout');
+  };
+  await presetOverridesBypass('ui');
+  await setEqEnabled(true);
+  await presetOverridesBypass('native');
  }catch(error){
   try{console.error('Layout failure state',JSON.stringify(await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {chain:document.getElementById('native-input-fx-chain')?.value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.textContent).join(''),status:document.getElementById('native-status')?.textContent,mixer:s.mixer};})()`)));}catch{}
   throw error;
  }finally{
   try{
    if(temporaryPreset)assert((await request({operation:'mixer',action:'deletePreset',inputId:0,presetId:temporaryPreset})).ok,'temporary input preset cleanup');
+   if(bypassPreset)assert((await request({operation:'mixer',action:'deletePreset',inputId:0,presetId:bypassPreset})).ok,'temporary bypass preset cleanup');
    if(original){
     for(let slot=0;slot<4;slot++){
      const fx=original.mixer.inputs[0].fxSlots.find(fx=>fx.slot===slot);

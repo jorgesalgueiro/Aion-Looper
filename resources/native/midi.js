@@ -69,13 +69,26 @@ window.AionMidiSliderEdit=class {
     constructor(element,{events=window,active=()=>document.activeElement}={}){
         this.element=element;this.active=active;this.pointers=new Set();this.keys=new Set();
         const clear=()=>{this.pointers.clear();this.keys.clear();};
-        element.addEventListener('pointerdown',e=>{if(e.button===0&&e.isPrimary!==false)this.pointers.add(e.pointerId);});
+        const down=e=>{if(e.button===0&&e.isPrimary!==false)this.pointers.add(e.pointerId);};
         const release=e=>this.pointers.delete(e.pointerId);
+        const keyDown=e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.code))this.keys.add(e.code);};
+        const keyUp=e=>this.keys.delete(e.code);
+        element.addEventListener('pointerdown',down);
         events.addEventListener('pointerup',release,true);events.addEventListener('pointercancel',release,true);
         element.addEventListener('lostpointercapture',release);
-        element.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End','PageUp','PageDown'].includes(e.code))this.keys.add(e.code);});
-        events.addEventListener('keyup',e=>this.keys.delete(e.code),true);
+        element.addEventListener('keydown',keyDown);
+        events.addEventListener('keyup',keyUp,true);
         events.addEventListener('blur',clear);element.addEventListener('blur',clear);
+        this.destroy=()=>{
+            clear();
+            const remove=(target,type,handler,capture)=>{if(typeof target.removeEventListener==='function')target.removeEventListener(type,handler,capture);};
+            remove(element,'pointerdown',down);
+            remove(events,'pointerup',release,true);remove(events,'pointercancel',release,true);
+            remove(element,'lostpointercapture',release);
+            remove(element,'keydown',keyDown);
+            remove(events,'keyup',keyUp,true);
+            remove(events,'blur',clear);remove(element,'blur',clear);
+        };
     }
     update(value,bound){if(!this.pointers.size&&!this.keys.size&&(this.active()!==this.element||bound))this.element.value=value;}
 };

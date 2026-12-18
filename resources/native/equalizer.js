@@ -41,7 +41,8 @@
         const id=name=>target.id?target.id(name):name;
         const mount=target.mount||doc.getElementById('fx-controls-container');
         let alive=true,selected=2,serial=0,curveBusy=false,curveKey='',curve=null,drag=null,dirty=true,drawAt=0,lastOwner=null,presetSerial=0,presetRejected=null;
-        const controls=new Map();
+        const controls=new Map(),windowListeners=[];
+        const onWindow=(type,handler)=>{window.addEventListener(type,handler);windowListeners.push([type,handler]);};
         const module=doc.createElement('div');module.className='retro-module';module.style.borderColor='#4fd';
         module.dataset.fxScope=target.kind||'loop';module.dataset.effectKey=target.key||'eq';
         if(target.kind==='input'){module.dataset.inputId=String(target.inputId);module.dataset.inputSlot=String(target.slot);}
@@ -67,7 +68,7 @@
             }
         };
         preset.addEventListener('change',()=>{presetChange();});
-        enabled.addEventListener('change',()=>send('toggle'));
+        enabled.addEventListener('change',()=>{if(target.toggle)target.toggle(enabled);else send('toggle');});
         reset.addEventListener('click',()=>send('reset'));
         for(const [index,group] of groups.entries()){
             const col=document.createElement('div');col.style.cssText='border:1px solid #222;padding:2px';
@@ -110,7 +111,7 @@
             e.preventDefault();canvas.focus();canvas.setPointerCapture(e.pointerId);drag={x:p.x,y:p.y,start:points[selected],edge};dirty=true;
         });
         canvas.addEventListener('pointermove',move);canvas.addEventListener('pointerup',finish);canvas.addEventListener('pointercancel',finish);canvas.addEventListener('lostpointercapture',finish);
-        window.addEventListener('blur',()=>{finish();for(const c of controls.values())c.input.blur();});
+        onWindow('blur',()=>{finish();for(const c of controls.values())c.input.blur();});
         canvas.addEventListener('keydown',e=>{
             const values=target.state(current())?.values;if(!values)return;const b=bands[selected],factor=e.shiftKey?.1:1,patch={};
             if(e.key==='ArrowLeft'||e.key==='ArrowRight')patch[b[1]]=clamp(values[b[1]]*Math.pow(2,(e.key==='ArrowLeft'?-1:1)*factor/12),10,22000);
@@ -172,8 +173,14 @@
             if(dirty){draw();dirty=false;}
         }
         const reveal=()=>{const sticky=doc.querySelector('.sticky-top');canvas.style.scrollMarginTop=`${Math.ceil(sticky?.getBoundingClientRect().height||0)+16}px`;canvas.scrollIntoView({block:'start',behavior:'instant'});};
-        window.addEventListener('pagehide',()=>{alive=false;++serial;drag=null;});
-        return {module,update,reveal,dragging:()=>!!drag,setSelectedBand:value=>{selected=value;bandSelect.value=String(value);dirty=true;}};
+        onWindow('pagehide',()=>{alive=false;++serial;drag=null;});
+        const destroy=()=>{
+            alive=false;++serial;drag=null;curve=null;
+            for(const [type,handler]of windowListeners)if(typeof window.removeEventListener==='function')window.removeEventListener(type,handler);
+            windowListeners.length=0;
+            for(const c of controls.values())c.edit.destroy?.();
+        };
+        return {module,update,reveal,destroy,dragging:()=>!!drag,setSelectedBand:value=>{selected=value;bandSelect.value=String(value);dirty=true;}};
     };
     window.AionEqualizerUI=({rpc,enqueue,current,notify})=>{
         let track=0,inputId=null,alive=true,selectionSequence=0,selectionPending=false,selectionFence=0;

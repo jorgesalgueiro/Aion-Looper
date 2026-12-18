@@ -10,6 +10,8 @@
   const {name,code,color}=target.variant;
   let alive=true,lastOwner=null,presetSerial=0,presetRejected=null;
   const panel={name,code,color,module:null,enabled:null,preset:null,controls:[],ready:false};
+  const windowListeners=[];
+  const onWindow=(type,handler)=>{window.addEventListener(type,handler);windowListeners.push([type,handler]);};
   const module=doc.createElement('div');module.className='retro-module';module.style.borderColor=color;
   module.dataset.fxScope=target.kind||'loop';module.dataset.effectKey=target.key||'drive';module.dataset.driveKind=name;
   if(target.kind==='input'){module.dataset.inputId=String(target.inputId);module.dataset.inputSlot=String(target.slot);}
@@ -37,7 +39,7 @@
     }
    }
   };
-  enabled.addEventListener('change',()=>send('toggle'));preset.addEventListener('change',()=>{presetChange();});
+  enabled.addEventListener('change',()=>{if(target.toggle)target.toggle(enabled);else send('toggle');});preset.addEventListener('change',()=>{presetChange();});
   module.addEventListener('keydown',e=>e.stopPropagation());
   rpc({operation:'drive',track:0,effect:name,action:'get'}).then(reply=>{
    if(!alive)return;if(!reply.ok||reply.schema!==1||!Array.isArray(reply.controls)||reply.controls.length>5||!Array.isArray(reply.presets)||reply.presets.length>17)throw Error(reply.error||'Invalid drive control schema');
@@ -54,8 +56,8 @@
     row.append(label,input,value);rows.append(row);panel.controls.push({name:p,input,value,edit});
    }panel.ready=true;update();
   }).catch(e=>{if(alive)notify(e.message);});
-  window.addEventListener('blur',()=>{for(const c of panel.controls)c.input.blur();});
-  window.addEventListener('pagehide',()=>alive=false);
+  onWindow('blur',()=>{for(const c of panel.controls)c.input.blur();});
+  onWindow('pagehide',()=>alive=false);
   const reveal=()=>{module.style.scrollMarginTop=`${Math.ceil(doc.querySelector('.sticky-top')?.getBoundingClientRect().height||0)+16}px`;module.scrollIntoView({block:'start',behavior:'instant'});};
   function update(){
    const s=current(),settings=target.state(s);if(!alive||!s||!settings)return;
@@ -78,7 +80,13 @@
     }
    }
   }
-  return {module,update,reveal,ready:()=>panel.ready,controls:()=>panel.controls,target};
+  const destroy=()=>{
+   alive=false;
+   for(const [type,handler]of windowListeners)if(typeof window.removeEventListener==='function')window.removeEventListener(type,handler);
+   windowListeners.length=0;
+   for(const c of panel.controls)c.edit.destroy?.();
+  };
+  return {module,update,reveal,destroy,ready:()=>panel.ready,controls:()=>panel.controls,target};
  };
  window.AionDriveUI=({rpc,current,enqueue,notify,equalizer})=>{
   let alive=true;const panels=[];

@@ -20,7 +20,8 @@
   const id=name=>target.id?target.id(name):name;
   const mount=target.mount||doc.getElementById('fx-controls-container');
   let alive=true,engineShown='',lastOwner=null,presetSerial=0,presetRejected=null;
-  const controls=[];
+  const controls=[],windowListeners=[];
+  const onWindow=(type,handler)=>{window.addEventListener(type,handler);windowListeners.push([type,handler]);};
   const module=doc.createElement('div');module.id=id('native-reverb-panel');module.className='retro-module';module.style.borderColor='lightblue';
   module.dataset.fxScope=target.kind||'loop';module.dataset.effectKey=target.key||'reverb';
   if(target.kind==='input'){module.dataset.inputId=String(target.inputId);module.dataset.inputSlot=String(target.slot);}
@@ -56,7 +57,7 @@
   };
   preset.addEventListener('change',()=>{presetChange();});
   engine.addEventListener('change',()=>{if(target.capabilities?.machineEngine===false)return;send('engine',{engine:engine.value});});
-  enabled.addEventListener('change',()=>send('toggle'));
+  enabled.addEventListener('change',()=>{if(target.toggle)target.toggle(enabled);else send('toggle');});
   reset.addEventListener('click',()=>send('reset'));
   preset.disabled=enabled.disabled=reset.disabled=true;
   for(const [name,label,min,max,step,initial] of fields){
@@ -72,7 +73,7 @@
    input.addEventListener('dblclick',()=>{input.value=control.initial;value.textContent=control.initial.toFixed(2);send('set',{parameter:control.name,value:control.initial},'reverb:'+control.name);});
    controls.push(control);row.append(text,input,value);rows.append(row);
   }
-  module.addEventListener('keydown',e=>e.stopPropagation());window.addEventListener('pagehide',()=>{alive=false;});
+  module.addEventListener('keydown',e=>e.stopPropagation());onWindow('pagehide',()=>{alive=false;});
   const reveal=()=>{module.style.scrollMarginTop=`${Math.ceil(doc.querySelector('.sticky-top')?.getBoundingClientRect().height||0)+16}px`;module.scrollIntoView({block:'start',behavior:'instant'});};
   function update(){
    const s=current(),settings=target.state(s);if(!alive||!s||!settings)return;
@@ -111,7 +112,13 @@
     }
    }
   }
-  return {module,update,reveal};
+  const destroy=()=>{
+   alive=false;
+   for(const [type,handler]of windowListeners)if(typeof window.removeEventListener==='function')window.removeEventListener(type,handler);
+   windowListeners.length=0;
+   for(const c of controls)c.edit.destroy?.();
+  };
+  return {module,update,reveal,destroy};
  };
  window.AionReverbUI=({current,equalizer,enqueue})=>{
   let alive=true;const toggles=[];

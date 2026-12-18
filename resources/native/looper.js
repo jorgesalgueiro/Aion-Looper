@@ -921,6 +921,7 @@
                     :{operation:'mixer',action,inputId:0,generation:snapshot.generation,...fields};
                 reply=await rpc(request);
                 if(!reply.ok)throw Error(reply.error||'Input mixer command rejected');
+                inputFxMutationAccepted(fields,action,monitorOnly);
             } catch(e) {notify(e.message);}
             refresh();
             return reply;
@@ -939,8 +940,36 @@
         const inputFxMetaByKey=Object.fromEntries(inputFxCatalog.map(effect=>[effect.key,effect]));
         const inputFxMetaByBackend=Object.fromEntries(inputFxCatalog.map(effect=>[effect.backend,effect]));
         const inputFxOrderPattern=new RegExp('^['+inputFxCatalog.map(effect=>effect.letter).join('')+']{0,4}$');
-        const inputFxPanelsBySlot=new Map();
-        let inputFxActive=false,inputFxRenderKey='',inputFxLinkKey='',inputFxChainPresetKey='',inputFxChainSerial=0,inputFxRejectedChain=false,inputFxLayoutGeneration=null;
+        const inputFxPanelsBySlot=new Map(),inputFxEnabledIntents=new Map();
+        let inputFxActive=false,inputFxRenderKey='',inputFxLinkKey='',inputFxChainPresetKey='',inputFxChainSerial=0,inputFxRejectedChain=false,inputFxLayoutGeneration=null,inputFxMutationSerial=0,inputFxSnapshotSerial=0;
+        const inputFxIntentKey=(slot,backend)=>`${slot}:${backend}`;
+        function inputFxEffectiveEnabled(slot,backend,fallback){
+            const key=inputFxIntentKey(slot,backend),intent=inputFxEnabledIntents.get(key);
+            if(!intent)return !!fallback;
+            if(intent.settled&&!!fallback===intent.value){inputFxEnabledIntents.delete(key);return !!fallback;}
+            if(intent.settled&&inputFxSnapshotSerial>=intent.fence){inputFxEnabledIntents.delete(key);return !!fallback;}
+            return intent.value;
+        }
+        function inputFxMutationAccepted(fields,action,monitorOnly){
+            if(monitorOnly)return;
+            if(action==='chain'||action==='applyChainPreset'||action==='applyPreset'){inputFxEnabledIntents.clear();return;}
+            if(action!=='fx'||Object.prototype.hasOwnProperty.call(fields||{},'enabled'))return;
+            const slot=fields?.slot;
+            if(typeof slot==='number')for(const [key,intent] of [...inputFxEnabledIntents])if(intent.slot===slot)inputFxEnabledIntents.delete(key);
+        }
+        async function setInputFxEnabled(slot,backend,value){
+            if(!inputFxActive)return null;
+            clearInputFxPresetSelection();
+            const key=inputFxIntentKey(slot,backend),serial=(inputFxEnabledIntents.get(key)?.serial??0)+1;
+            inputFxEnabledIntents.set(key,{value:!!value,serial,settled:false,fence:++inputFxMutationSerial,slot});
+            const reply=await sendMixer({slot,backend,expectedBackend:backend,enabled:!!value},false,'fx');
+            const intent=inputFxEnabledIntents.get(key);
+            if(intent?.serial===serial){
+                if(reply?.ok)intent.settled=true;
+                else inputFxEnabledIntents.delete(key);
+            }
+            return reply;
+        }
         function inputFxSlots(){
             return [...(snapshot?.mixer?.inputs?.[0]?.fxSlots??[])].sort((a,b)=>a.slot-b.slot);
         }
@@ -956,18 +985,18 @@
             const state=snapshot=>{
                 const fx=snapshot?.mixer?.inputs?.[0]?.fxSlots?.find(item=>item.slot===slot&&item.backend===backend);
                 if(!fx)return null;
-                const values={...(fx.parameters||{})};
-                if(meta.key==='eq')return {enabled:!!fx.enabled,preset:'',values};
-                if(meta.key==='delay'){values.sync=Number(values.sync??0);return {enabled:!!fx.enabled,preset:fx.preset||'',values};}
-                if(meta.key==='reverb')return {enabled:!!fx.enabled,preset:fx.preset||'',engine:'convolution',values};
-                return {enabled:!!fx.enabled,preset:fx.preset||'',values};
+                const values={...(fx.parameters||{})},enabled=inputFxEffectiveEnabled(slot,backend,fx.enabled);
+                if(meta.key==='eq')return {enabled,preset:'',values};
+                if(meta.key==='delay'){values.sync=Number(values.sync??0);return {enabled,preset:fx.preset||'',values};}
+                if(meta.key==='reverb')return {enabled,preset:fx.preset||'',engine:'convolution',values};
+                return {enabled,preset:fx.preset||'',values};
             };
             const dispatch=(action,data={},key)=>{
                 if(!inputFxActive)return Promise.resolve(null);
+                if(action==='toggle')return setInputFxEnabled(slot,backend,!inputFxEffectiveEnabled(slot,backend,!!inputFxEntry(slot,backend)?.enabled));
                 clearInputFxPresetSelection();
                 let fields={};
-                if(action==='toggle')fields={enabled:!inputFxEntry(slot,backend)?.enabled};
-                else if(action==='preset')fields={preset:String(data.preset)};
+                if(action==='preset')fields={preset:String(data.preset)};
                 else if(action==='reset')fields={reset:true};
                 else if(action==='width')fields={width:{band:Number(data.band),edge:Number(data.edge)}};
                 else if(action==='set'){
@@ -987,6 +1016,7 @@
                 identity,state,
                 ready:snapshot=>inputFxActive&&!!snapshot?.audioReady,
                 dispatch,
+                toggle:element=>setInputFxEnabled(slot,backend,!!element?.checked),
                 curve:snapshot=>{
                     if(meta.key==='eq')return rpc({operation:'equalizer',action:'curve',inputId:0,slot});
                     if(meta.key==='compressor')return rpc({operation:'compressor',action:'curve',inputId:0,slot});
@@ -1024,6 +1054,8 @@
             const list=inputFxSlots();
             const key=list.map(fx=>`${fx.slot}:${fx.backend}`).join('|');
             if(key!==inputFxRenderKey){
+                for(const entry of inputFxPanelsBySlot.values())entry.panel.destroy?.();
+                for(const intentKey of [...inputFxEnabledIntents.keys()])if(!list.some(fx=>inputFxIntentKey(fx.slot,fx.backend)===intentKey))inputFxEnabledIntents.delete(intentKey);
                 inputFxRenderKey=key;inputFxPanels.replaceChildren();inputFxPanelsBySlot.clear();
                 const known=list.filter(fx=>inputFxMetaByBackend[fx.backend]);
                 if(!known.length){
@@ -1056,12 +1088,11 @@
                 for(const fx of list){
                     const meta=inputFxMetaByBackend[fx.backend];if(!meta)continue;
                     const label=document.createElement('label');label.className='input-fx-link';
-                    const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=!!fx.enabled;toggle.dataset.slot=String(fx.slot);
+                    const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=inputFxEffectiveEnabled(fx.slot,fx.backend,fx.enabled);toggle.dataset.slot=String(fx.slot);toggle.dataset.backend=fx.backend;
                     toggle.setAttribute('aria-label',`Input ${meta.name} placement ${fx.slot+1} enabled`);
                     toggle.addEventListener('change',async()=>{
                         if(!inputFxActive||!enabled())return;
-                        clearInputFxPresetSelection();
-                        await sendMixer({slot:fx.slot,backend:fx.backend,expectedBackend:fx.backend,enabled:toggle.checked},false,'fx');
+                        await setInputFxEnabled(fx.slot,fx.backend,toggle.checked);
                         syncInputFxStrip(inputFxActive);
                     });
                     const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=meta.letter;
@@ -1076,7 +1107,10 @@
                     label.append(toggle,link);inputFxLinks.append(label);
                 }
             }
-            for(const toggle of inputFxLinks.querySelectorAll('input'))toggle.checked=!!list.find(fx=>fx.slot===Number(toggle.dataset.slot))?.enabled;
+            for(const toggle of inputFxLinks.querySelectorAll('input')){
+                const fx=list.find(item=>item.slot===Number(toggle.dataset.slot)&&item.backend===toggle.dataset.backend);
+                if(fx)toggle.checked=inputFxEffectiveEnabled(fx.slot,fx.backend,fx.enabled);
+            }
             for(const control of inputFxLinks.querySelectorAll('input,button'))control.disabled=!active;
             const presets=[...(snapshot.chainPresets??[]).filter(p=>(p.order===''||inputFxOrderPattern.test(String(p.order)))),
                 ...(snapshot.mixer?.presets??[]).map(p=>({name:p.name,order:'preset:'+p.id}))];
@@ -1688,11 +1722,12 @@
         }
         async function poll() {
             try {
+                const snapshotFence=inputFxMutationSerial;
                 const reply=await rpc({operation:'snapshot',knownGeneration:snapshot?.generation??0,knownWaveforms:rows.map(r=>r.waveformId??0)});if(!reply.ok)throw Error(reply.error || 'State unavailable');
                 if(!alive)return;
                 if(snapshot && reply.generation!==snapshot.generation){scheduler.reset();stutter.cancel();keyboard.cancel();rows.forEach(r=>{r.waveformId=0;r.wavePeaks=null;});}
                 if(reply.frame!==lastFrame || reply.generation!==snapshot?.generation){lastFrame=reply.frame;advancedAt=Date.now();}
-                snapshot=reply;
+                snapshot=reply;inputFxSnapshotSerial=snapshotFence;
                 midi.render(reply.midi);
                 mergeNotice.observe(reply);
                 // Native navigation owns export cancellation; late frontend cleanup could cancel a new picker.

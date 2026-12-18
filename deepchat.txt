@@ -1,10 +1,12 @@
 TASK TYPE: implementation
 ACTIVE ASSIGNMENT
-AUTHOR: automatic audit handoff
-STATUS: ready
-SOURCE CHECKPOINT: HEAD 07389bbdcb205ff654e09f01df729935041427fa plus the accepted shared input-effect panel working tree.
+Repair the stale isolated sendMixer unit fixture in tests/FrontendTests.cjs and add deterministic unit regression coverage for the input-FX bypass intent lifecycle in resources/native/looper.js.
 
-Small reliability slice on the accepted shared input-effect UI:
-- Stop accumulating detached panel global listeners when the input chain slot/backend layout changes: either reuse panel instances by slot/backend or remove each panel's window blur/pagehide listeners on teardown, preserving existing DOM IDs, focus/drag ownership and duplicate-placement isolation.
-- Make shared input placement bypass/toggle dispatch honor the immediate checkbox intent while retaining generation and expectedBackend placement guards, including rapid double-clicks before the next poll.
-- Add focused WebView2/UI regression coverage for repeated chain rebuilds (no listener growth/detached work) and rapid bypass toggles, then retain evidence and hand off for deterministic validation/audit. Do not alter DSP, saved-state schema, protected owner/private paths or the accepted normal-path panel behavior.
+Outcome:
+- Update the FrontendTests sendMixer extraction context to include the production inputFxMutationAccepted logic (or execute a wider production slice) and assert successful mixer sends emit no spurious notify errors while retaining exact request-shape assertions.
+- Add focused deterministic cases for rapid double toggle from both enabled states, stale pre-fence snapshot retention, settled intent expiry on a post-fence snapshot, clearing affected intents on accepted non-toggle input-FX mutation and all intents on accepted chain/applyChainPreset/applyPreset, and failed-toggle rollback.
+- Keep product behavior unchanged unless a real defect is reproduced with retained evidence; do not change DSP, schema, UI behavior or weaken existing tests.
+
+Expected changed files: tests/FrontendTests.cjs (and only the minimal resources/native/looper.js fix if deterministic reproduction proves a real defect).
+
+Evidence: FrontendTests pass, node --check for any changed JS, git diff --check, and retained logs under build/agent-automation/runs/<run>. No device/listening validation is claimed.
