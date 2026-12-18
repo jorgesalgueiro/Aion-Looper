@@ -1810,6 +1810,39 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert(looper.includes('bindInputFxSummaryControls([inputFxActiveCount,inputFxScopeActiveCount]);'),'both active-placement summaries bind the shared navigation control');
   assert(looper.includes('button.input-fx-active-count{background:transparent;border:0;padding:0;font-family:inherit;cursor:pointer;text-decoration:underline dotted}'),'summary buttons are visibly actionable');
   assert(looper.includes('button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outline-offset:2px}'),'summary buttons expose keyboard focus');
+  {
+   // Model host initialization: the document-wide preview disable runs first,
+   // then the production enable list runs. Both summary controls must become
+   // actionable through that existing path; unrelated controls stay disabled.
+   const disableText="document.querySelectorAll('button,input,select,textarea').forEach(e => {e.disabled=true; e.title='Unavailable in this preview';});";
+   const disableStart=looper.indexOf(disableText);
+   const enableStart=looper.indexOf('const enable = element =>',disableStart);
+   const enableEnd=looper.indexOf('].forEach(enable);',enableStart);
+   assert(disableStart>=0&&enableStart>disableStart&&enableEnd>enableStart,'locate host initialization disable/enable path');
+   const listStart=looper.lastIndexOf('[',enableEnd);
+   assert(listStart>enableStart,'locate production enable list');
+   const enableNames=looper.slice(listStart+1,enableEnd).split(',').map(name=>name.trim()).filter(Boolean);
+   assert(enableNames.every(name=>/^[A-Za-z_$][\w$]*$/.test(name)),'enable list carries control identifiers');
+   for(const name of ['inputFxActiveCount','inputFxScopeActiveCount'])
+    assert(enableNames.includes(name),name+' is explicitly enabled after the host preview disable');
+   const ariaLabels={inputFxActiveCount:'Input 0 FX chain active placements',inputFxScopeActiveCount:'Input 0 FX scope active placements'};
+   const makeControl=name=>({disabled:false,title:'',textContent:name,getAttribute:key=>key==='aria-label'?(ariaLabels[name]||''):null});
+   const controls={};
+   for(const name of enableNames)controls[name]=makeControl(name);
+   const unrelated=makeControl('unrelated');
+   const all=[...Object.values(controls),unrelated];
+   const initContext={document:{querySelectorAll:()=>all},...controls};
+   vm.createContext(initContext);
+   vm.runInContext(looper.slice(disableStart,looper.indexOf('\n',disableStart)),initContext);
+   for(const control of all)assert.equal(control.disabled,true,'host preview disable marks every control disabled');
+   vm.runInContext(looper.slice(enableStart,enableEnd)+'].forEach(enable);',initContext);
+   for(const name of ['inputFxActiveCount','inputFxScopeActiveCount']){
+    assert.equal(controls[name].disabled,false,name+' summary is actionable after host initialization');
+    assert.equal(controls[name].title,ariaLabels[name],name+' summary keeps its accessible title after enable');
+   }
+   assert.equal(unrelated.disabled,true,'unrelated controls are not re-enabled by the input FX summary fix');
+   assert.equal(unrelated.title,'Unavailable in this preview','unrelated control preview title is preserved');
+  }
  assert(panelSource.includes('id="native-input-fx-preset-name"')&&panelSource.includes('id="native-input-fx-preset-save"'),'input FX-only preset library remains available');
  const provision=read('equalizer.js');
  const provisionScope={window:{}};vm.runInNewContext(provision,provisionScope);
