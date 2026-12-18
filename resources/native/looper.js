@@ -1055,6 +1055,40 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 onEdit:clearInputFxPresetSelection
             };
         }
+        function labelInputFxPlacementControls(wrapper,meta,slot){
+            const module=wrapper.querySelector?.('.retro-module');
+            if(!module)return;
+            const prefix=`Input 0 FX placement ${slot+1} ${meta.name}`,slotPrefix=`native-input-0-fx-${slot}-`;
+            const setLabel=(control,label)=>{
+                if(!control||!label||control.getAttribute('aria-label')===label)return;
+                control.setAttribute('aria-label',label);
+            };
+            for(const control of module.querySelectorAll('input,select,button,textarea,canvas,[role="application"],[tabindex]')){
+                const id=String(control.id||''),tag=String(control.tagName||'').toUpperCase();
+                if(tag==='INPUT'&&id.startsWith(slotPrefix)&&id.endsWith('-enabled')){
+                    setLabel(control,`${prefix} enabled`);
+                    continue;
+                }
+                if(tag==='SELECT'&&id.startsWith(slotPrefix+'sel_')&&!id.endsWith('_engine')){
+                    setLabel(control,`${prefix} preset`);
+                    continue;
+                }
+                const current=String(control.getAttribute('aria-label')||'');
+                if(current===prefix||current.startsWith(prefix+' '))continue;
+                let base=current;
+                if(!base&&control.id){
+                    const associated=module.querySelector(`label[for="${control.id}"]`);
+                    if(associated)base=String(associated.textContent||'').trim();
+                }
+                if(!base&&typeof control.closest==='function'){
+                    const holder=control.closest('label');
+                    if(holder)base=String(holder.textContent||'').trim();
+                }
+                if(!base)base=String(control.textContent||'').trim();
+                if(base.startsWith(meta.name+' '))base=base.slice(meta.name.length+1);
+                setLabel(control,base?`${prefix} ${base}`:prefix);
+            }
+        }
         function buildInputFxPanel(fx,meta){
             const slot=fx.slot,backend=fx.backend;
             const wrapper=document.createElement('section');
@@ -1078,6 +1112,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             wrapper.append(header,mount);
             const target=createInputFxTarget(meta,slot);target.mount=mount;
             const panel=window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify});
+            labelInputFxPlacementControls(wrapper,meta,slot);
             return {slot,backend,meta,wrapper,panel,clear,status};
         }
         function openInputFxTarget(entry){
@@ -1148,6 +1183,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             }
             for(const entry of inputFxPanelsBySlot.values()){
                 entry.panel.update();
+                labelInputFxPlacementControls(entry.wrapper,entry.meta,entry.slot);
                 const fx=inputFxEntry(entry.slot,entry.backend);
                 const enabledState=inputFxEffectiveEnabled(entry.slot,entry.backend,!!fx?.enabled);
                 const preset=inputFxStoredPreset(fx);

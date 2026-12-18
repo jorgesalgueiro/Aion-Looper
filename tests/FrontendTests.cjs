@@ -2383,6 +2383,110 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    console.log('PASS: INPUT 0 FX placement sections carry accessible effect names and status spans are non-spamming polite live regions');
   }
   {
+   // Nested controls inside shared input placement panels receive placement-
+   // specific accessible names without touching shared loop-track markup,
+   // visible labels, titles, IDs or focus/event behavior.
+   const helperStart=source.indexOf('        function labelInputFxPlacementControls(');
+   const helperEnd=source.indexOf('        function buildInputFxPanel(',helperStart);
+   assert(helperStart>=0&&helperEnd>helperStart,'locate production input FX nested control labeling helper');
+   assert(source.includes('labelInputFxPlacementControls(wrapper,meta,slot);'),'placement construction labels nested controls');
+   assert(source.includes('labelInputFxPlacementControls(entry.wrapper,entry.meta,entry.slot);'),'panel refresh labels late-created nested controls');
+   for(const file of ['equalizer.js','compressor.js','delay.js','drive.js','reverb.js','dusk.js'])
+    assert(!fs.readFileSync(path.join(root,'resources/native',file),'utf8').includes('labelInputFxPlacementControls'),file+' keeps shared loop-track panel provisioning untouched');
+   const helperScope={};
+   vm.createContext(helperScope);
+   vm.runInContext(source.slice(helperStart,helperEnd)+'\nthis.labelPlacement=labelInputFxPlacementControls;',helperScope);
+   const makeControl=(tag,id,options={})=>{
+    const attrs={};
+    if(options.aria!==undefined)attrs['aria-label']=options.aria;
+    const control={
+     tagName:tag.toUpperCase(),id,textContent:options.text||'',title:options.title||'',className:options.className||'',
+     checked:false,disabled:false,attrs,
+     getAttribute(name){return attrs[name]??null;},
+     setAttribute(name,value){attrs[name]=String(value);},
+     closest(selector){return selector==='label'?options.parentLabel||null:null;}
+    };
+    return control;
+   };
+   const makePlacement=(slot,meta,controls,labelTexts={})=>{
+    const labels=new Map(Object.entries(labelTexts).map(([id,text])=>[id,{textContent:text}]));
+    const module={querySelectorAll:()=>controls,querySelector:selector=>{
+     const match=/^label\[for="([^"]+)"\]$/.exec(selector);
+     return match?labels.get(match[1])||null:null;
+    }};
+    return {slot,meta,controls,module,wrapper:{querySelector:selector=>selector==='.retro-module'?module:null}};
+   };
+   const buildEq=(slot)=>{
+    const prefix=`native-input-0-fx-${slot}-`;
+    const parentLabel={textContent:' Sync to Tempo'};
+    const controls=[
+     makeControl('input',prefix+'native-eq-enabled',{className:'enabled'}),
+     makeControl('select',prefix+'sel_eq',{aria:'EQ Preset',title:'preset title'}),
+     makeControl('button',prefix+'native-eq-reset',{text:'RESET',title:'reset tooltip'}),
+     makeControl('select',prefix+'native-eq-band',{aria:'EQ point'}),
+     makeControl('canvas',prefix+'eqCanvas',{aria:'EQ curve: click a point, drag frequency and gain'}),
+     makeControl('input',prefix+'eqP1Gain'),
+     makeControl('input',prefix+'native-eq-sync-check',{parentLabel})
+    ];
+    return makePlacement(slot,{key:'eq',name:'EQ',letter:'Q'},controls,{[prefix+'eqP1Gain']:'P1 G'});
+   };
+   const first=buildEq(0),second=buildEq(1);
+   const firstTitles=first.controls.map(control=>control.title),firstText=first.controls.map(control=>control.textContent);
+   const firstIds=first.controls.map(control=>control.id);
+   helperScope.labelPlacement(first.wrapper,first.meta,0);
+   helperScope.labelPlacement(second.wrapper,second.meta,1);
+   const labelsOf=fixture=>Object.fromEntries(fixture.controls.map(control=>[control.id,control.getAttribute('aria-label')]));
+   const firstLabels=labelsOf(first),secondLabels=labelsOf(second);
+   const prefix0='Input 0 FX placement 1 ',prefix1='Input 0 FX placement 2 ';
+   assert.equal(firstLabels[`native-input-0-fx-0-native-eq-enabled`],prefix0+'EQ enabled','shared effect enabled checkbox gets exact placement-specific accessible name');
+   assert.equal(secondLabels[`native-input-0-fx-1-native-eq-enabled`],prefix1+'EQ enabled','duplicate placement enabled checkbox gets its own slot name');
+   assert.equal(firstLabels[`native-input-0-fx-0-sel_eq`],prefix0+'EQ preset','shared effect preset selector gets exact placement-specific accessible name');
+   assert.equal(secondLabels[`native-input-0-fx-1-sel_eq`],prefix1+'EQ preset','duplicate placement preset selector stays distinguishable');
+   assert.equal(firstLabels[`native-input-0-fx-0-native-eq-reset`],prefix0+'EQ RESET','reset button keeps visible text with placement context');
+   assert.equal(firstLabels[`native-input-0-fx-0-native-eq-band`],prefix0+'EQ point','existing descriptive aria-label is retained with placement context');
+   assert.equal(firstLabels[`native-input-0-fx-0-eqCanvas`],prefix0+'EQ curve: click a point, drag frequency and gain','canvas keeps existing instructions with placement context');
+   assert.equal(firstLabels[`native-input-0-fx-0-eqP1Gain`],prefix0+'EQ P1 G','labeled slider receives placement-specific name from its visible label');
+   assert.equal(firstLabels[`native-input-0-fx-0-native-eq-sync-check`],prefix0+'EQ Sync to Tempo','checkbox in visible label receives placement context');
+   assert.deepEqual(first.controls.map(control=>control.title),firstTitles,'title tooltips are unchanged');
+   assert.deepEqual(first.controls.map(control=>control.textContent),firstText,'visible text is unchanged');
+   assert.deepEqual(first.controls.map(control=>control.id),firstIds,'IDs are unchanged');
+   assert.equal(first.controls[0].checked,false,'checked state is untouched');
+   assert.equal(first.controls[0].disabled,false,'disabled state is untouched');
+   // Repeated polling/re-render passes are idempotent and never rewrite labels.
+   const beforeWrites=first.controls.map(control=>control.writes||0);
+   let writes=0;
+   for(const control of first.controls){
+    const original=control.setAttribute;
+    control.setAttribute=function(name,value){++writes;return original.call(control,name,value);};
+   }
+   helperScope.labelPlacement(first.wrapper,first.meta,0);
+   assert.equal(writes,0,'repeated labeling pass writes no aria-labels');
+   assert.deepEqual(first.controls.map(control=>control.writes||0),beforeWrites,'unchanged control labels stay untouched');
+   // Reverb engine selection is not mistaken for the preset selector.
+   const rvPrefix='native-input-0-fx-2-';
+   const reverbControls=[
+    makeControl('input',rvPrefix+'native-reverb-enabled'),
+    makeControl('select',rvPrefix+'sel_reverb',{aria:'Reverb Preset'}),
+    makeControl('select',rvPrefix+'sel_reverb_engine',{aria:'Reverb Engine'}),
+    makeControl('input',rvPrefix+'reverbVolume',{aria:'Volume'}),
+    makeControl('button',rvPrefix+'native-reverb-reset',{text:'Reset'})
+   ];
+   const reverb=makePlacement(2,{key:'reverb',name:'Reverb',letter:'B'},reverbControls);
+   helperScope.labelPlacement(reverb.wrapper,reverb.meta,2);
+   const rvLabels=labelsOf(reverb);
+   assert.equal(rvLabels[rvPrefix+'sel_reverb'],'Input 0 FX placement 3 Reverb preset','Reverb preset selector keeps exact preset name pattern');
+   assert.equal(rvLabels[rvPrefix+'sel_reverb_engine'],'Input 0 FX placement 3 Reverb Engine','Reverb engine select keeps descriptive name with placement context');
+   assert.equal(rvLabels[rvPrefix+'reverbVolume'],'Input 0 FX placement 3 Reverb Volume','existing slider aria-label is retained with placement context');
+   assert.equal(rvLabels[rvPrefix+'native-reverb-reset'],'Input 0 FX placement 3 Reverb Reset','Reverb reset keeps visible text with placement context');
+   assert.equal(reverbControls[0].getAttribute('aria-label'),'Input 0 FX placement 3 Reverb enabled','Reverb enabled checkbox has placement-specific name');
+   // The shared loop-track panels still carry their original markup.
+   assert(source.includes('wrapper.setAttribute(\'aria-label\',`Input 0 FX placement ${slot+1} ${meta.name} (${meta.letter})`);'),'placement section accessible name remains unchanged');
+   assert(source.includes('clear.setAttribute(\'aria-label\',`Clear input FX slot ${slot+1}`);'),'clear button accessible name remains unchanged');
+   assert(source.includes('statusLabel=`Input 0 FX placement ${entry.slot+1} ${statusText}`;'),'status live-region accessible name remains unchanged');
+   assert(source.includes('toggle.setAttribute(\'aria-label\',`Input ${meta.name} placement ${fx.slot+1} enabled`);'),'input strip bypass toggle accessible name remains unchanged');
+   console.log('PASS: nested INPUT 0 FX placement controls receive idempotent placement-specific accessible names for duplicate and cross-effect panels without altering visible labels, titles, IDs or shared loop-track provisioning');
+  }
+  {
    const h=await makeHarness();
    const clickEl=el=>{const event={type:'click',target:el,preventDefault(){},stopPropagation(){}};for(const fn of el.listeners.click||[])fn(event);return event;};
    const keyEl=(el,key,extra={})=>{const event={type:'keydown',key,code:key===' '?'Space':'',target:el,repeat:false,defaultPrevented:false,propagationStopped:false,preventDefault(){event.defaultPrevented=true;},stopPropagation(){event.propagationStopped=true;},...extra};for(const fn of el.listeners.keydown||[])fn(event);return event;};

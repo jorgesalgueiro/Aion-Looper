@@ -17664,4 +17664,100 @@ FILES
 - tests/NativeUiSmoke.cjs
 
 REPRODUCER / COVERAGE
-- Run node --check on changed JS files; FrontendTests.cjs; affected native incremental build and WebView2 smoke as needed per testing cadence. Retain logs and report exact commands/results. Do not alter protected files.
+- Run node --check on changed JS files; FrontendTests.cjs; affected native incremental build and WebView2 smoke as needed per testing cadence. Retain logs and report exact commands/results. Do not alter protected files.TASK TYPE: implementation
+ACTIVE ASSIGNMENT: accessible names for duplicated INPUT 0 FX placement controls
+
+OUTCOME
+- In resources/native/looper.js (and shared panel provisioning only if strictly required), give the controls nested inside each INPUT 0 FX placement a placement-specific accessible name, at minimum the shared effect enabled checkbox and preset selector, e.g. "Input 0 FX placement 1 EQ enabled" and "Input 0 FX placement 1 EQ preset". Duplicate placements of the same effect must remain distinguishable to assistive technology.
+- Preserve visible text, visible labels, title tooltips, IDs, CSS, focus/keyboard ownership, bypass/preset behavior, DSP/schema/state, original loop-track panel labels/markup, and all existing aria-labels. Behave identically in active and inactive input scope and across reload/re-render.
+FILES
+- resources/native/looper.js
+- tests/FrontendTests.cjs
+- tests/InputFxLayoutUi.cjs
+- tests/NativeUiSmoke.cjs
+REPRODUCER / COVERAGE
+- Run node --check on changed JS files; FrontendTests.cjs; incremental AionLooper_Standalone build; existing WebView2 smoke/InputFxLayoutUi.cjs. Assert duplicate EQ/other placements expose distinct control names, visible labels unchanged, and bypass/preset dispatch plus focus ownership retained. Do not alter protected files.Author: DeepSeek HIGH — 18 December 2026
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: accessible names for duplicated INPUT 0 FX placement controls (candidate ready; supervisor audit/acceptance pending)
+
+OUTCOME
+- resources/native/looper.js: added labelInputFxPlacementControls(wrapper,meta,slot), called after panel construction and after each shared-panel update. Labels nested controls in each INPUT 0 FX placement module with placement-specific accessible names: enabled checkbox "Input 0 FX placement N Effect enabled", preset selector "Input 0 FX placement N Effect preset"; other nested controls keep their descriptive/visible text prefixed with the placement (reset, sliders, canvases, engine/mode/sync controls). ID-based matching avoids treating Reverb engine as the preset. Pass is idempotent (no attribute writes on unchanged polls); active/inactive scope and reload are identical. Shared loop-track panels and their markup/aria-labels are untouched; visible text, titles, IDs, CSS, focus/keyboard ownership, bypass/preset dispatch, DSP/schema/state are unchanged.
+- tests/FrontendTests.cjs: extracted-helper unit coverage with duplicate EQ and Reverb, idempotence, preserved titles/text/IDs/state, wiring assertions, shared panel files untouched.
+- tests/InputFxLayoutUi.cjs: WebView2 assertions for QCDT enabled/preset names, visible labels/options/headers, loop-track aria-labels, duplicate Drive (TTQ) and duplicate EQ (QQ) names.
+- tests/NativeUiSmoke.cjs: WebView2 assertions for QCDT nested names/visible labels/loop labels/Drive slider, duplicate BBKK Reverb/Dusk nested control names, reload and active/inactive scope identical names and loop labels.
+
+EVIDENCE (candidate source: working tree on 863f43cc103466a0d0b0fc7a0c2bc623f6f25561, uncommitted)
+- node --check resources/native/looper.js tests/FrontendTests.cjs tests/InputFxLayoutUi.cjs tests/NativeUiSmoke.cjs: passed.
+- FrontendTests.cjs: passed exit 0; full log D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\dev-inputfx-a11y-7c95b485fcdb4da2a9c62f652b02b377\frontend-20261218T145315269313Z-76979d4f.log
+- Earlier dev failure log retained: build\agent-automation\runs\dev-inputfx-a11y-ab3c8a67292d4e54a8aafae56aae784b\frontend-20261218T145303467041Z-81fa1689.log (test typo looper vs source in new assertion, fixed; not product failure).
+- No protected files changed.
+
+REMAINING DETERMINISTIC VALIDATION (not run by worker)
+- Incremental AionLooper_Standalone build.
+- WebView2 NativeUiSmoke.cjs and InputFxLayoutUi.cjs against rebuilt binary (coordinator).
+- Mapped Windows/Linux 64/128 checks; independent audit.Author: DeepSeek HIGH — 18 December 2026
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: fix NativeUiSmoke nested-control selector overreach that failed native-ui-smoke (candidate repair; supervisor validation/audit pending)
+
+FAILURE
+- Deterministic validation status failed, only failing check native-ui-smoke (exit 1). Report: build\agent-automation\runs\2b9d1bae9e3740e79536b1e8533f9a21\validation-3a88d7d43066469b983222980024ac6e.json; log: build\agent-automation\runs\2b9d1bae9e3740e79536b1e8533f9a21\check-b6f06872a04c4e76bbcce1ff5ee96bed.log.
+- AssertionError at tests/NativeUiSmoke.cjs:276 ('duplicate placement controls all carry their own slot name'): slot 0 labels included "Clear input FX slot 1" plus correctly prefixed inner controls.
+
+ROOT CAUSE
+- tests/NativeUiSmoke.cjs:268 queries w.querySelectorAll('.retro-module input,...'). The outer #native-input-fx-panel also has class 'retro-module' (resources/native/looper.js:66), so the selector also matches the placement header clear button outside the inner effect module. Its aria-label 'Clear input FX slot N' is intentionally unchanged (resources/native/looper.js:1103; FrontendTests asserts unchanged).
+
+REPAIR (test-only unless a real defect is found)
+- Scope the labels query in tests/NativeUiSmoke.cjs:268 to the placement's own inner effect module, e.g. const m=w.querySelector('.input-fx-panel-mount .retro-module'); query inputs/selects/buttons/canvases under m, or explicitly exclude [data-input-fx-clear] and assert the clear button's existing slot-specific label separately.
+- Keep the duplicate Reverb/Dusk distinct-name assertions and all product helper behavior unchanged. Do not weaken assertions or relabel product clear button unless a genuine a11y defect is demonstrated.
+- Run node --check tests/NativeUiSmoke.cjs, then coordinator fresh validation including native-ui-smoke and the pending InputFxLayoutUi WebView2 check against the rebuilt binary. Keep evidence paths and report honestly.
+
+CONSTRAINTS
+- Read-only for protected owner/private paths; do not stage them. No commit/push. Finish this repair before new features.
+Author: DeepSeek HIGH — 18 December 2026
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: candidate handoff pending coordinator validation/audit (repair of NativeUiSmoke nested-control selector overreach)
+
+OUTCOME
+- Source checkpoint: 863f43cc103466a0d0b0fc7a0c2bc623f6f25561 plus working tree.
+- Changed only tests/NativeUiSmoke.cjs: scoped duplicate-placement nested label query to each placement's inner `.input-fx-panel-mount .retro-module` instead of `.retro-module` (outer #native-input-fx-panel is also `.retro-module`), and added explicit assertion that placement clear buttons keep slot-specific `Clear input FX slot N` labels. Product helper behavior/looper.js labels unchanged.
+- Duplicate Reverb/Dusk distinct-name assertions retained.
+
+EVIDENCE (candidate-local, not acceptance)
+- Preflight failure (assigned): build\agent-automation\runs\preflight-a8c62f3570b54777b677ceb69d789006\validation-e8c8c7058f0f4490a7bc3aafb47f32cd.json (native-ui-smoke failed line 276).
+- `node --check tests/NativeUiSmoke.cjs`: exit 0, log build\agent-automation\runs\candidate-a8c62f3570b54777b677ceb69d789006\node-check-native-ui-smoke-20261218T150018122104Z-997562e5.log.
+- `git diff --check -- tests/NativeUiSmoke.cjs`: exit 0 (whitespace-ok).
+- Focused run 1: build\agent-automation\runs\candidate-a8c62f3570b54777b677ceb69d789006\native-ui-smoke-20261218T145846495784Z-8683a08f.log — passed repaired duplicate-placement/nested-label assertions (and subsequent Input FX checks); later failed at unrelated NativeUiSmoke.cjs:546 "Mouse cancel target is the visible main button".
+- Focused run 2: build\agent-automation\runs\candidate-a8c62f3570b54777b677ceb69d789006\native-ui-smoke-retry-20261218T145932484014Z-8feae3fb.log — failed earlier at NativeUiSmoke.cjs:214 "input EQ canvas drag edits the selected input band in native state" (real-pointer interaction flakiness; both failures retained).
+
+REMAINING
+- Coordinator fresh validation including native-ui-smoke and the pending InputFxLayoutUi WebView2 check against rebuilt binary; deterministic incremental build/frontend checks; independent audit; no commit/push performed.
+- Observed unrelated real-pointer smoke failures at lines 214/546 need deterministic validation/triage; do not count as passed.TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Repair deterministic native-ui-smoke failure in tests/InputFxLayoutUi.cjs (fresh validation run a04174965ea44d199f1aa883930ce782).
+
+OUTCOME
+- tests/InputFxLayoutUi.cjs:81 selector `.input-fx-placement-header > span` also selects the `.input-fx-placement-state` status span, so duplicateDriveA11y.headers at line 85 returns ['FX 1 · Distortion (T)','BYPASSED','FX 2 · Distortion (T)','BYPASSED'] instead of the two visible headers. Scope that query to the visible label span only (e.g. `.input-fx-placement-header > span:not(.input-fx-placement-state)` or `:first-child` per placement), matching the existing placementA11y/duplicateEqA11y first-span queries. Keep every new assertion; do not weaken or remove it.
+- Do not change resources/native/looper.js or product behavior unless a genuine product defect is reproduced; the accessible-label helper is scoped, idempotent and only sets aria-label metadata.
+
+EVIDENCE
+- Failed validation: build\agent-automation\runs\a04174965ea44d199f1aa883930ce782\validation-1900265faef74064a2d05d40c51ffee8.json; log build\agent-automation\runs\a04174965ea44d199f1aa883930ce782\check-353c8483721b4f42a5b73cd3b16713c3.log (InputFxLayoutUi.cjs:85 via NativeUiSmoke.cjs:786).
+- Candidate run1 stopped at NativeUiSmoke.cjs:546 and run2 at :214, both before the InputFxLayoutUi child ran; neither exercised the new InputFxLayoutUi assertions.
+
+VERIFY
+- Rerun coordinator native-ui-smoke and confirm InputFxLayoutUi.cjs passes and the full NativeUiSmoke suite completes. If real-pointer failures recur at NativeUiSmoke.cjs:214 or :546, preserve logs and triage them separately; do not fold them into this selector repair or count them as passed. No commit/push.CANDIDATE HANDOFF — implementation, 18 Dec 2026
+ACTIVE ASSIGNMENT: Repair deterministic native-ui-smoke failure in tests/InputFxLayoutUi.cjs (preflight validation c8e6cc4256fe4e2ea8496007b8d1b6c3).
+
+OUTCOME
+- tests/InputFxLayoutUi.cjs:81 now scopes the duplicate Drive visible-header query to `.input-fx-placement-header > span:not(.input-fx-placement-state)`, excluding the BYPASSED live-region status span. All assertions retained unchanged.
+- No product code/resource edits; resources/native/looper.js untouched.
+- Reproducer: duplicateDriveA11y.headers now returns exactly ['FX 1 · Distortion (T)','FX 2 · Distortion (T)'].
+
+SOURCE / FILES
+- Checkpoint: 863f43cc103466a0d0b0fc7a0c2bc623f6f25561 (working changes pre-existing plus this one-line test edit).
+- Changed: tests/InputFxLayoutUi.cjs only.
+
+EVIDENCE (reported candidate evidence, not independent acceptance)
+- Syntax: node --check tests/InputFxLayoutUi.cjs exit 0.
+- Focused run: build\agent-automation\runs\inputfx-selector\native-ui-smoke-20261218T150558335749Z-cc83283b.log (run_logged.py, exit 0). Full NativeUiSmoke suite completed, including InputFxLayoutUi PASS; no real-pointer failures at NativeUiSmoke.cjs:214/:546 observed in this run.
+
+REMAINING DETERMINISTIC VALIDATION
+- Coordinator: rerun configured incremental build/syntax and full native-ui-smoke acceptance, then independent code audit. No commit/push. Unrun gates remain unclaimed.

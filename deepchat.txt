@@ -1,13 +1,12 @@
 TASK TYPE: implementation
-ACTIVE ASSIGNMENT: accessible names for duplicated INPUT 0 FX placement controls
+ACTIVE ASSIGNMENT: Preserve keyboard focus across INPUT 0 FX placement panel rebuilds/reorders in resources/native/looper.js.
 
-OUTCOME
-- In resources/native/looper.js (and shared panel provisioning only if strictly required), give the controls nested inside each INPUT 0 FX placement a placement-specific accessible name, at minimum the shared effect enabled checkbox and preset selector, e.g. "Input 0 FX placement 1 EQ enabled" and "Input 0 FX placement 1 EQ preset". Duplicate placements of the same effect must remain distinguishable to assistive technology.
-- Preserve visible text, visible labels, title tooltips, IDs, CSS, focus/keyboard ownership, bypass/preset behavior, DSP/schema/state, original loop-track panel labels/markup, and all existing aria-labels. Behave identically in active and inactive input scope and across reload/re-render.
-FILES
-- resources/native/looper.js
-- tests/FrontendTests.cjs
-- tests/InputFxLayoutUi.cjs
-- tests/NativeUiSmoke.cjs
-REPRODUCER / COVERAGE
-- Run node --check on changed JS files; FrontendTests.cjs; incremental AionLooper_Standalone build; existing WebView2 smoke/InputFxLayoutUi.cjs. Assert duplicate EQ/other placements expose distinct control names, visible labels unchanged, and bypass/preset dispatch plus focus ownership retained. Do not alter protected files.
+OUTCOME TARGET
+- When the INPUT 0 FX chain order or preset recall rebuilds panels while focus is inside a placement control, restore focus to the equivalent control in the surviving slot/effect, otherwise to #native-input-fx-chain (or the placement summary when appropriate), never to a detached element.
+- Do not alter visible markup, titles, IDs, DSP, saved state, preset behavior, or the placement aria-label pass.
+- Keep shared loop-track panels unchanged.
+
+ACCEPTANCE
+- Add focused assertions in tests/FrontendTests.cjs for the focus-restore decision and in tests/InputFxLayoutUi.cjs or tests/NativeUiSmoke.cjs for actual WebView2 focus retention across chain rebuild/reorder.
+- Run affected syntax/UI checks and retain evidence; coordinator runs mapped acceptance.
+- No protected owner/private paths may change; no commit or push.
