@@ -61,18 +61,21 @@
    if(summary&&!summary.disabled&&typeof summary.focus==='function')return summary;
    return null;
   }
+  function focusLoopFxPlacement(focus,scope,targetGroups){
+   if(!focus||!focus.key)return false;
+   const group=(targetGroups||[]).find(item=>item.track===focus.track&&loopFxScope(item.container)===scope);
+   const node=group?.nodes?.get(focus.key),input=node?.querySelector?.('input');
+   const connected=node&&group?.container&&typeof group.container.contains==='function'&&group.container.contains(node);
+   if(connected&&input&&!input.disabled&&typeof input.focus==='function'){
+    input.focus({preventScroll:true});
+    return true;
+   }
+   return false;
+  }
   function restoreLoopFxFocus(focus,previous,next,groups){
    if(!loopFxFocusOwnsGroup(focus,previous))return;
    const destination=loopFxFocusDecision(focus,previous,next);
-   if(destination){
-    const group=(groups||[]).find(item=>item.track===destination.track&&loopFxScope(item.container)===destination.scope);
-    const node=group?.nodes?.get(destination.key),input=node?.querySelector?.('input');
-    const connected=node&&group?.container&&typeof group.container.contains==='function'&&group.container.contains(node);
-    if(connected&&input&&!input.disabled&&typeof input.focus==='function'){
-     input.focus({preventScroll:true});
-     return;
-    }
-   }
+   if(destination&&focusLoopFxPlacement(destination,destination.scope,groups))return;
    const group=(groups||[]).find(item=>item.track===focus?.track&&loopFxScope(item.container)===focus?.scope);
    const fallback=loopFxFocusFallback(group?.row);
    if(fallback)fallback.focus({preventScroll:true});
@@ -122,6 +125,8 @@
   return {
    presetStarted(choice){intent.start(choice,current());},
    presetSettled(choice){intent.settle(choice);},
+   focusDescriptor(active){return loopFxFocusDescriptor(active,groups);},
+   restoreTabFocus(focus,scope){return focusLoopFxPlacement(focus,scope,groups);},
    bindRow(row,track){
     const container=row.querySelector(`[id$="-fx-container-${track}"]`);
     if(container){

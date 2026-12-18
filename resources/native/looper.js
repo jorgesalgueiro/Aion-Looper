@@ -532,6 +532,25 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const toggleMetronome=async()=>{try{const reply=await rpc({operation:'toggleMetronome'});if(!reply.ok)throw Error(reply.error||'Metronome unavailable');}catch(e){notify(e.message);}};
         metroButton.addEventListener('click',toggleMetronome);
         metroVolume.addEventListener('input',()=>{document.getElementById('metroVolDisplay').textContent=Number(metroVolume.value).toFixed(2);setParameter('metronomeVolume',Number(metroVolume.value));});
+        let pendingMainTabSwitch=null,lastLoopFxTabFocus=null;
+        const mainTabIds=['ws-loops','ws-drone','ws-tracker','ws-live'];
+        const workspaceScope=id=>id==='ws-live'?'live-loop':'loop';
+        document.addEventListener('click',event=>{
+            const button=event.target?.closest?.('.main-tab-btn');
+            if(!button)return;
+            const buttons=[...document.querySelectorAll('.main-tab-btn')];
+            const targetId=mainTabIds[buttons.indexOf(button)];
+            const sourceId=document.querySelector('.workspace-panel.active')?.id||'';
+            if(!((sourceId==='ws-loops'||sourceId==='ws-live')&&(targetId==='ws-loops'||targetId==='ws-live')&&targetId!==sourceId)){
+                if(sourceId!==targetId)lastLoopFxTabFocus=null;
+                pendingMainTabSwitch=null;return;
+            }
+            const sourceScope=workspaceScope(sourceId),active=document.activeElement;
+            const activeFocus=active&&typeof active.closest==='function'&&!active.closest('.main-tab-btn')?signalChain.focusDescriptor(active):null;
+            const focus=(activeFocus&&activeFocus.scope===sourceScope?activeFocus:null)
+                ||(active&&active.classList?.contains('main-tab-btn')&&lastLoopFxTabFocus&&lastLoopFxTabFocus.scope===sourceScope?lastLoopFxTabFocus:null);
+            pendingMainTabSwitch={sourceId,targetId,focus:focus?{scope:focus.scope,track:focus.track,key:focus.key}:null,scrollX:window.scrollX,scrollY:window.scrollY};
+        },true);
         const bindTabs=(buttonClass,panelClass,ids)=>{
             const buttons=[...document.querySelectorAll(buttonClass)];
             buttons.forEach((button,i)=>{enable(button);button.addEventListener('click',()=>{
@@ -539,6 +558,15 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 buttons.forEach(b=>b.classList.remove('active'));
                 document.getElementById(ids[i]).classList.add('active');button.classList.add('active');
                 if(ids[i]==='ws-live'&&snapshot){createLiveRows(snapshot);refresh();}
+                if(buttonClass==='.main-tab-btn'){
+                    const pending=pendingMainTabSwitch;pendingMainTabSwitch=null;
+                    if(pending&&pending.targetId===ids[i]){
+                        const restored=pending.focus?signalChain.restoreTabFocus(pending.focus,workspaceScope(pending.targetId)):false;
+                        if(pending.focus&&!restored)lastLoopFxTabFocus=null;
+                        if(window.scrollX!==pending.scrollX||window.scrollY!==pending.scrollY)
+                            window.scrollTo({left:pending.scrollX,top:pending.scrollY,behavior:'instant'});
+                    }
+                }
             });});
         };
         bindTabs('.main-tab-btn','.workspace-panel',['ws-loops','ws-drone','ws-tracker','ws-live']);
@@ -815,6 +843,15 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const signalChain=window.AionSignalChainUI({current:()=>snapshot,select:id=>equalizer.select(id),
             enqueue:(track,order)=>scheduler.enqueue(()=>({action:'signalChain',track,order}),{track}),
             enqueuePreset:(track,preset,intent)=>scheduler.enqueue(()=>({action:'signalChainPreset',track,preset,intent}),{track})});
+        const rememberLoopFxFocus=active=>{
+            if(!active||typeof active.closest!=='function'||active.closest('.main-tab-btn'))return;
+            const desc=signalChain.focusDescriptor(active);
+            lastLoopFxTabFocus=desc&&(desc.scope==='loop'||desc.scope==='live-loop')?desc:null;
+        };
+        document.addEventListener('focusin',event=>rememberLoopFxFocus(event.target),true);
+        document.addEventListener('pointerdown',event=>{
+            if(event.target?.closest?.('.main-tab-btn'))rememberLoopFxFocus(document.activeElement);
+        },true);
         // File-defined effects: one generated panel built from the accepted
         // native descriptors, per-loop values and the native import chooser.
         const afx=window.AionAfxUI({rpc,current:()=>snapshot,notify:message=>notify(message),

@@ -1,5 +1,5 @@
 TASK TYPE: implementation
-AUTHOR/DATE: DeepSeek audit lead, 2026-12-18 UTC
-SOURCE CHECKPOINT: e0414d4aefac46a3df54ebaf47f11d8203c125b1
-OUTCOME: Accepted verification-only slice for the dual main+LIVE loop FX focus regression test.
-ACTIVE ASSIGNMENT: Preserve focused loop FX placement and scroll position across main/LIVE tab switches for the same loop track, matching the accepted dual-card focus restoration without changing DSP, saved state, APVTS or command semantics. Add a focused deterministic WebView2 regression in tests/InputFxLayoutUi.cjs and report Windows native-ui-smoke evidence; keep existing InputFxLayoutUi/NativeUiSmoke coverage intact. No audio/DSP/state schema changes and no package.
+AUTHOR/DATE: independent audit, 2026-12-18 UTC
+SOURCE CHECKPOINT: fc59eabfdb712f828d1a001c74dd43e8b86368ac + accepted candidate edits
+OUTCOME: Pending focused keyboard/edge-case regression for main/LIVE tab-switch placement focus and scroll preservation.
+ACTIVE ASSIGNMENT: Add focused WebView2 regressions in tests/InputFxLayoutUi.cjs proving keyboard-only main<->LIVE tab activation (Enter/Space on a focused .main-tab-btn) preserves the same-track loop FX placement focus and scroll position, and that passing through ws-drone/ws-tracker clears stale placement focus/scroll so returning to main does not restore old placement or scroll. If the tests expose a real defect, make only the minimal corresponding looper.js/signal-chain.js repair; do not change DSP, saved state, APVTS or command semantics. Run focused InputFxLayoutUi and FrontendTests, retain logs, and stop at candidate for coordinator validation and independent audit.

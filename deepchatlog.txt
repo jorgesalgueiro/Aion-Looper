@@ -17861,4 +17861,20 @@ OUTCOME: Verified the accepted test-only candidate. Commit changed only tests/In
 CHANGED FILES: build/agent-automation/verification-evidence-e0414d4.json (ignored evidence artifact only); deepchat.txt/deepchatlog.txt handoff archive. No product/test edits.
 REPRODUCER/COVERAGE: Mapped profiles in build/agent-automation/config.json; test execution evidence in build/agent-automation/runs/abec8b8be7d54d80b21557fe4bacb668/ (validation-194d8bb6477348a5baa086921bfdd6e1.json and check-ee70e02c31e746bea4b7f79cc47cbbdd.log). Current preflight: build/agent-automation/runs/preflight-fec8ede6f08946c5b11ef9fa3a6d8ad0/validation-d527d8370ff1433baec3bb564d173f0c.json. Evidence summary: build/agent-automation/verification-evidence-e0414d4.json.
 REMAINING DETERMINISTIC VALIDATION: None required by config beyond the passed mapped Windows native-ui-smoke receipt; Linux native UI smoke is not configured for this test file. No listening/device/OS-dialog claims. No checks rerun this task without a new reason.
-ACTIVE ASSIGNMENT: verification slice complete; awaiting supervisor deterministic validation/audit and next dispatch.
+ACTIVE ASSIGNMENT: verification slice complete; awaiting supervisor deterministic validation/audit and next dispatch.TASK TYPE: implementation
+AUTHOR/DATE: DeepSeek audit lead, 2026-12-18 UTC
+SOURCE CHECKPOINT: e0414d4aefac46a3df54ebaf47f11d8203c125b1
+OUTCOME: Accepted verification-only slice for the dual main+LIVE loop FX focus regression test.
+ACTIVE ASSIGNMENT: Preserve focused loop FX placement and scroll position across main/LIVE tab switches for the same loop track, matching the accepted dual-card focus restoration without changing DSP, saved state, APVTS or command semantics. Add a focused deterministic WebView2 regression in tests/InputFxLayoutUi.cjs and report Windows native-ui-smoke evidence; keep existing InputFxLayoutUi/NativeUiSmoke coverage intact. No audio/DSP/state schema changes and no package.TASK TYPE: implementation
+AUTHOR/DATE: DeepSeek implementation, 2026-12-18 UTC
+SOURCE CHECKPOINT: fc59eabfdb712f828d1a001c74dd43e8b86368ac + candidate working-tree edits
+OUTCOME: Implemented focused loop FX placement and scroll preservation across main/LIVE tab switches for the same loop track, with a focused WebView2 regression.
+ACTIVE ASSIGNMENT: Candidate handoff only; stop for coordinator deterministic validation and independent audit.
+DETAIL: signal-chain.js exposes loop FX placement descriptor/target restoration; looper.js records the focused placement via focusin/pointerdown/pre-switch active element, restores the same track and effect key in the counterpart main/LIVE card with preventScroll, and preserves scroll position. No DSP, saved state, APVTS or command semantics changed.
+CHANGED FILES: resources/native/signal-chain.js, resources/native/looper.js, tests/InputFxLayoutUi.cjs
+EVIDENCE:
+- Focused WebView2 InputFxLayoutUi PASS: build/agent-automation/logs/inputfx-tab-focus-20261218T163730431831Z-faf09225.log
+- FrontendTests PASS: build/agent-automation/logs/frontend-focus-20261218T163815268092Z-b39a987d.log
+- Syntax PASS: build/agent-automation/logs/syntax-20261218T163629106265Z-a9ec7e2a.log; build/agent-automation/logs/syntax3-20261218T163730186182Z-5a8bc148.log
+- Standalone incremental build PASS: build/agent-automation/logs/standalone-build-20261218T163629590111Z-3e7fd488.log
+REMAINING: Full native-ui-smoke/NativeUiSmoke and configured coordinator matrices unrun locally; coordinator owns deterministic validation and independent audit.

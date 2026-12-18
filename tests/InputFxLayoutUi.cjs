@@ -365,6 +365,41 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     }finally{
      await evaluate(`(()=>{window.__dualFocusRestore?.();delete window.__dualFocusRestore;delete window.__dualFocusCalls;delete window.__dualScrollY;document.querySelectorAll('.main-tab-btn')[0]?.click();})()`);
     }
+    // Main/LIVE tab switches preserve the focused loop FX placement and scroll
+    // position for the same track in both directions, including real clicks
+    // where the tab button takes focus before the switch handler runs.
+    try{
+     await waitDualOrders(['reverse','compressor','eq']);
+     const mainTab=0,liveTab=3;
+     const clickTab=async index=>{
+      const box=await evaluate(`(()=>{const b=document.querySelectorAll('.main-tab-btn')[${index}],r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!b.disabled};})()`);
+      assert(!box.disabled,'main tab button enabled');
+      await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:box.x,y:box.y});
+      await call('Input.dispatchMouseEvent',{type:'mousePressed',x:box.x,y:box.y,button:'left',clickCount:1});
+      await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:box.x,y:box.y,button:'left',clickCount:1});
+     };
+     await clickTab(liveTab);
+     await wait(`document.getElementById('ws-live')?.classList.contains('active')&&!!document.getElementById('live-loop-${loopTrack}-compressor')&&!document.getElementById('live-loop-${loopTrack}-compressor')?.disabled`,'LIVE tab switch fixture ready');
+     assert.equal(await evaluate(`(()=>{const c=document.getElementById('live-loop-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__tabScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused LIVE placement before tab switch to main');
+     await installFocusAudit();
+     const liveBeforeSwitch=await evaluate(`window.scrollY`);
+     await clickTab(mainTab);
+     await wait(`document.getElementById('ws-loops')?.classList.contains('active')&&!document.getElementById('loop-${loopTrack}-compressor')?.disabled`,'main tab switch restored');
+     const toMain=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('loop-${loopTrack}-compressor'),live=document.getElementById('live-loop-${loopTrack}');return {focused:active===current,connected:!!current?.isConnected,sameScroll:window.scrollY===window.__tabScrollY,activeId:active?.id||'',nonOwningFocused:!!active&&live?.contains(active),calls:window.__dualFocusCalls.slice()};})()`);
+     assert(liveBeforeSwitch===await evaluate(`window.__tabScrollY`),'precondition: LIVE scroll position captured');
+     assert(toMain.focused&&toMain.connected&&toMain.sameScroll&&toMain.activeId===`loop-${loopTrack}-compressor`&&!toMain.nonOwningFocused,'LIVE to main tab switch restores the same-track placement focus without scrolling or landing on LIVE/chain controls: '+JSON.stringify(toMain));
+     assert(toMain.calls.some(call=>call.id===`loop-${loopTrack}-compressor`&&call.card===`loop-${loopTrack}`&&call.preventScroll)&&!toMain.calls.some(call=>call.card===`live-loop-${loopTrack}`||call.aria==='Apply FX Preset'||call.aria==='Loop FX Chain'),'main tab switch restores its surviving placement with preventScroll and never falls back to chain/LIVE controls: '+JSON.stringify(toMain.calls));
+     const mainBeforeSwitch=await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.focus({preventScroll:true});window.__tabSwitchScrollY=window.scrollY;return window.scrollY;})()`);
+     await installFocusAudit();
+     await clickTab(liveTab);
+     await wait(`document.getElementById('ws-live')?.classList.contains('active')&&!!document.getElementById('live-loop-${loopTrack}-compressor')&&!document.getElementById('live-loop-${loopTrack}-compressor')?.disabled`,'LIVE tab switch rebuilt placements');
+     const toLive=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('live-loop-${loopTrack}-compressor'),main=document.getElementById('loop-${loopTrack}');return {focused:active===current,connected:!!current?.isConnected,sameScroll:window.scrollY===window.__tabSwitchScrollY,activeId:active?.id||'',nonOwningFocused:!!active&&(main?.contains(active)||active===document.querySelector('#live-loop-${loopTrack} select[aria-label="Apply FX Preset"]')),calls:window.__dualFocusCalls.slice()};})()`);
+     assert(mainBeforeSwitch===await evaluate(`window.__tabSwitchScrollY`),'precondition: main scroll position captured before LIVE switch');
+     assert(toLive.focused&&toLive.connected&&toLive.sameScroll&&toLive.activeId===`live-loop-${loopTrack}-compressor`&&!toLive.nonOwningFocused,'main to LIVE tab switch restores the same-track rebuilt placement focus without scrolling or landing on main/chain controls: '+JSON.stringify(toLive));
+     assert(toLive.calls.some(call=>call.id===`live-loop-${loopTrack}-compressor`&&call.card===`live-loop-${loopTrack}`&&call.preventScroll)&&!toLive.calls.some(call=>call.card===`loop-${loopTrack}`||call.aria==='Apply FX Preset'||call.aria==='Loop FX Chain'),'LIVE tab switch restores its rebuilt placement with preventScroll and never falls back to chain/main controls: '+JSON.stringify(toLive.calls));
+    }finally{
+     await evaluate(`(()=>{window.__dualFocusRestore?.();delete window.__dualFocusRestore;delete window.__dualFocusCalls;delete window.__tabScrollY;delete window.__tabSwitchScrollY;})()`);
+    }
    }finally{
     try{
      await setLoopChain(originalChain,'restore original loop chain');
