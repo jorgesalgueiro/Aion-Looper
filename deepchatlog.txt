@@ -17878,3 +17878,22 @@ EVIDENCE:
 - Syntax PASS: build/agent-automation/logs/syntax-20261218T163629106265Z-a9ec7e2a.log; build/agent-automation/logs/syntax3-20261218T163730186182Z-5a8bc148.log
 - Standalone incremental build PASS: build/agent-automation/logs/standalone-build-20261218T163629590111Z-3e7fd488.log
 REMAINING: Full native-ui-smoke/NativeUiSmoke and configured coordinator matrices unrun locally; coordinator owns deterministic validation and independent audit.
+TASK TYPE: implementation
+AUTHOR/DATE: independent audit, 2026-12-18 UTC
+SOURCE CHECKPOINT: fc59eabfdb712f828d1a001c74dd43e8b86368ac + accepted candidate edits
+OUTCOME: Pending focused keyboard/edge-case regression for main/LIVE tab-switch placement focus and scroll preservation.
+ACTIVE ASSIGNMENT: Add focused WebView2 regressions in tests/InputFxLayoutUi.cjs proving keyboard-only main<->LIVE tab activation (Enter/Space on a focused .main-tab-btn) preserves the same-track loop FX placement focus and scroll position, and that passing through ws-drone/ws-tracker clears stale placement focus/scroll so returning to main does not restore old placement or scroll. If the tests expose a real defect, make only the minimal corresponding looper.js/signal-chain.js repair; do not change DSP, saved state, APVTS or command semantics. Run focused InputFxLayoutUi and FrontendTests, retain logs, and stop at candidate for coordinator validation and independent audit.TASK TYPE: implementation
+AUTHOR/DATE: DeepSeek implementation, 2026-12-18 UTC
+SOURCE CHECKPOINT: 007e788d9fbffbd1525182060f7e95e1a857bfac + candidate edits (uncommitted resources/native/looper.js, tests/InputFxLayoutUi.cjs)
+OUTCOME: Added focused WebView2 regressions proving keyboard-only Enter/Space activation of a focused .main-tab-btn preserves same-track loop FX placement focus and scroll for main<->LIVE, and that passing through DRONE/TRACKER clears stale placement focus/scroll so returning to main does not restore them. The reproducer exposed a real defect: Space on a focused tab button was consumed by the global STOP ALL keydown handler (preventDefault) and never activated the button. Minimal repair in looper.js bindTabs stops keydown propagation for Enter/Space on .main-tab-btn so native button activation reaches the existing click handler. Also extended the initial mount wait to require native-fx-tab-input-0 so the focused script can run standalone. No DSP, saved state, APVTS or command semantics changed.
+CHANGED FILES:
+- resources/native/looper.js (main-tab keydown Enter/Space isolation)
+- tests/InputFxLayoutUi.cjs (keyboard tab regression, stale pass-through regression, mount readiness wait)
+REPRODUCER/COVERAGE:
+- Pre-repair focused failure (Space main->LIVE timeout): build/task-tab-keyboard/input-fx-keyboard-repro-before4-20261218T165218461508Z-700ca86f.log
+- Failed test/probe logs retained under build/task-tab-keyboard/ (including input-fx-layout-after-... and probe logs)
+- Local incremental Standalone build (passed): build/task-tab-keyboard/incremental-build-20261218T165308996000Z-eb65596e.log
+- Focused InputFxLayoutUi (passed): build/task-tab-keyboard/input-fx-layout-after2-20261218T165519330661Z-027bdcc6.log
+- Focused FrontendTests (passed, unchanged JS+routing): build/task-tab-keyboard/frontend-tests-after-20261218T165433528601Z-eaafc65d.log
+REMAINING DETERMINISTIC VALIDATION: Coordinator incremental build, syntax/contract checks, mapped native-ui-smoke/FrontendTests and applicable Windows/Linux 64/128 validation, then independent audit. No listening/device/OS-dialog claims.
+NEXT: Supervisor owns audit/acceptance and next dispatch.

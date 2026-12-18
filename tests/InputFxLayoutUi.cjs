@@ -21,7 +21,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const edit=async(selector,value,event='change')=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.focus();e.value=${JSON.stringify(value)};e.dispatchEvent(new Event(${JSON.stringify(event)},{bubbles:true}));return e.value;})()`);
  let original,temporaryPreset,bypassPreset,visibilityPreset;
  try{
-  await wait(`!!document.getElementById('native-input-fx-chain')&&!!document.getElementById('native-input-fx-panels')`,'shared input FX mounted');
+  await wait(`!!document.getElementById('native-input-fx-chain')&&!!document.getElementById('native-input-fx-panels')&&!!document.getElementById('native-fx-tab-input-0')`,'shared input FX mounted');
   await evaluate(`(()=>{document.querySelectorAll('.main-tab-btn')[0]?.click();document.getElementById('native-fx-tab-input-0')?.click();})()`);
   await wait(`document.getElementById('native-fx-tab-input-0')?.classList.contains('active')&&document.getElementById('native-input-fx-panel')?.getBoundingClientRect().height>0`,'input FX scope selected');
   original=await evaluate(`AionNative.request({operation:'snapshot'})`);
@@ -399,6 +399,61 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
      assert(toLive.calls.some(call=>call.id===`live-loop-${loopTrack}-compressor`&&call.card===`live-loop-${loopTrack}`&&call.preventScroll)&&!toLive.calls.some(call=>call.card===`loop-${loopTrack}`||call.aria==='Apply FX Preset'||call.aria==='Loop FX Chain'),'LIVE tab switch restores its rebuilt placement with preventScroll and never falls back to chain/main controls: '+JSON.stringify(toLive.calls));
     }finally{
      await evaluate(`(()=>{window.__dualFocusRestore?.();delete window.__dualFocusRestore;delete window.__dualFocusCalls;delete window.__tabScrollY;delete window.__tabSwitchScrollY;})()`);
+    }
+    // Keyboard-only main/LIVE activation with Enter or Space on a focused tab
+    // button preserves the same-track loop FX placement focus and scroll.
+    try{
+     const pressTab=async(index,key,code,vk)=>{
+      assert.equal(await evaluate(`(()=>{const b=document.querySelectorAll('.main-tab-btn')[${index}];if(b.disabled)return false;b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused main tab button for '+key);
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk,text:key==='Enter'?'\r':' '});
+      await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});
+     };
+     await evaluate(`document.querySelectorAll('.main-tab-btn')[0]?.click()`);
+     await wait(`document.getElementById('ws-loops')?.classList.contains('active')&&!!document.getElementById('loop-${loopTrack}-compressor')&&!document.getElementById('loop-${loopTrack}-compressor')?.disabled`,'keyboard tab main fixture ready');
+     for(const tab of [
+      {fromTab:0,toTab:3,key:'Enter',code:'Enter',vk:13,sourceId:'ws-loops',targetId:'ws-live',fromPrefix:'loop',toPrefix:'live-loop'},
+      {fromTab:3,toTab:0,key:'Enter',code:'Enter',vk:13,sourceId:'ws-live',targetId:'ws-loops',fromPrefix:'live-loop',toPrefix:'loop'},
+      {fromTab:0,toTab:3,key:' ',code:'Space',vk:32,sourceId:'ws-loops',targetId:'ws-live',fromPrefix:'loop',toPrefix:'live-loop'},
+      {fromTab:3,toTab:0,key:' ',code:'Space',vk:32,sourceId:'ws-live',targetId:'ws-loops',fromPrefix:'live-loop',toPrefix:'loop'}
+     ]){
+      await wait(`document.getElementById('${tab.sourceId}')?.classList.contains('active')&&!!document.getElementById('${tab.fromPrefix}-${loopTrack}-compressor')&&!document.getElementById('${tab.fromPrefix}-${loopTrack}-compressor')?.disabled`,'keyboard tab source ready '+tab.key);
+      assert.equal(await evaluate(`(()=>{const c=document.getElementById('${tab.fromPrefix}-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__keyboardScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused '+tab.fromPrefix+' placement before keyboard tab activation '+tab.key);
+      const before=await evaluate(`window.scrollY`);
+      assert(before===await evaluate(`window.__keyboardScrollY`),'precondition: keyboard tab scroll captured');
+      await installFocusAudit();
+      await pressTab(tab.toTab,tab.key,tab.code,tab.vk);
+      await wait(`document.getElementById('${tab.targetId}')?.classList.contains('active')&&!!document.getElementById('${tab.toPrefix}-${loopTrack}-compressor')&&!document.getElementById('${tab.toPrefix}-${loopTrack}-compressor')?.disabled`,'keyboard tab target '+tab.toPrefix+' '+tab.key);
+      const moved=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('${tab.toPrefix}-${loopTrack}-compressor'),other=document.getElementById('${tab.fromPrefix}-${loopTrack}');return {focused:active===current,connected:!!current?.isConnected,sameScroll:window.scrollY===window.__keyboardScrollY,activeId:active?.id||'',nonOwningFocused:!!active&&other?.contains(active),calls:window.__dualFocusCalls.slice()};})()`);
+      assert(moved.focused&&moved.connected&&moved.sameScroll&&moved.activeId===`${tab.toPrefix}-${loopTrack}-compressor`&&!moved.nonOwningFocused,'keyboard '+tab.key+' '+tab.fromPrefix+' to '+tab.toPrefix+' tab switch restores same-track placement focus without scrolling: '+JSON.stringify(moved));
+      assert(moved.calls.some(call=>call.id===`${tab.toPrefix}-${loopTrack}-compressor`&&call.card===`${tab.toPrefix}-${loopTrack}`&&call.preventScroll)&&!moved.calls.some(call=>call.card===`${tab.fromPrefix}-${loopTrack}`||call.aria==='Apply FX Preset'||call.aria==='Loop FX Chain'),'keyboard '+tab.key+' '+tab.toPrefix+' switch restores its placement with preventScroll and never falls back: '+JSON.stringify(moved.calls));
+     }
+    }finally{
+     await evaluate(`(()=>{window.__dualFocusRestore?.();delete window.__dualFocusRestore;delete window.__dualFocusCalls;delete window.__keyboardScrollY;})()`);
+    }
+    // Passing through DRONE/TRACKER clears stale placement focus and scroll so
+    // returning to main does not restore the old placement or scroll position.
+    try{
+     const switchTab=async index=>{
+      assert.equal(await evaluate(`(()=>{const b=document.querySelectorAll('.main-tab-btn')[${index}];if(b.disabled)return false;b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'pass-through tab button focused');
+      await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+      await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+     };
+     await evaluate(`document.querySelectorAll('.main-tab-btn')[0]?.click()`);
+     await wait(`document.getElementById('ws-loops')?.classList.contains('active')&&!!document.getElementById('loop-${loopTrack}-compressor')&&!document.getElementById('loop-${loopTrack}-compressor')?.disabled`,'stale pass-through main fixture ready');
+     assert.equal(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__stalePlacement=c;window.__staleScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused main placement before stale pass-through');
+     assert(await evaluate(`window.__staleScrollY>0`),'precondition: stale placement scroll is nonzero');
+     await switchTab(1);
+     await wait(`document.getElementById('ws-drone')?.classList.contains('active')`,'DRONE tab active during stale pass-through');
+     await evaluate(`window.scrollTo({left:0,top:0,behavior:'instant'})`);
+     await switchTab(2);
+     await wait(`document.getElementById('ws-tracker')?.classList.contains('active')`,'TRACKER tab active during stale pass-through');
+     await evaluate(`window.scrollTo({left:0,top:0,behavior:'instant'})`);
+     await switchTab(0);
+     await wait(`document.getElementById('ws-loops')?.classList.contains('active')&&!document.getElementById('loop-${loopTrack}-compressor')?.disabled`,'return to main after stale pass-through');
+     const stale=await evaluate(`(()=>{const active=document.activeElement;return {oldFocused:active===window.__stalePlacement,oldScroll:window.__staleScrollY,scrollY:window.scrollY,activeId:active?.id||'',activeTag:active?.tagName||''};})()`);
+     assert(!stale.oldFocused&&stale.scrollY!==stale.oldScroll,'returning to main after DRONE/TRACKER does not restore stale placement focus or scroll: '+JSON.stringify(stale));
+    }finally{
+     await evaluate(`(()=>{delete window.__stalePlacement;delete window.__staleScrollY;document.querySelectorAll('.main-tab-btn')[0]?.click();})()`);
     }
    }finally{
     try{

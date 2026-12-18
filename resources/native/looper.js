@@ -553,7 +553,11 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         },true);
         const bindTabs=(buttonClass,panelClass,ids)=>{
             const buttons=[...document.querySelectorAll(buttonClass)];
-            buttons.forEach((button,i)=>{enable(button);button.addEventListener('click',()=>{
+            buttons.forEach((button,i)=>{enable(button);
+                if(buttonClass==='.main-tab-btn')button.addEventListener('keydown',event=>{
+                    if(event.key==='Enter'||event.key===' '||event.code==='Space')event.stopPropagation();
+                });
+                button.addEventListener('click',()=>{
                 document.querySelectorAll(panelClass).forEach(p=>p.classList.remove('active'));
                 buttons.forEach(b=>b.classList.remove('active'));
                 document.getElementById(ids[i]).classList.add('active');button.classList.add('active');

@@ -1,5 +1,7 @@
 TASK TYPE: implementation
-AUTHOR/DATE: independent audit, 2026-12-18 UTC
-SOURCE CHECKPOINT: fc59eabfdb712f828d1a001c74dd43e8b86368ac + accepted candidate edits
-OUTCOME: Pending focused keyboard/edge-case regression for main/LIVE tab-switch placement focus and scroll preservation.
-ACTIVE ASSIGNMENT: Add focused WebView2 regressions in tests/InputFxLayoutUi.cjs proving keyboard-only main<->LIVE tab activation (Enter/Space on a focused .main-tab-btn) preserves the same-track loop FX placement focus and scroll position, and that passing through ws-drone/ws-tracker clears stale placement focus/scroll so returning to main does not restore old placement or scroll. If the tests expose a real defect, make only the minimal corresponding looper.js/signal-chain.js repair; do not change DSP, saved state, APVTS or command semantics. Run focused InputFxLayoutUi and FrontendTests, retain logs, and stop at candidate for coordinator validation and independent audit.
+ACTIVE ASSIGNMENT
+AUTHOR/DATE: Next DeepSeek implementation
+SOURCE CHECKPOINT: accepted commit containing the current main-tab keyboard fix (exact HEAD set by supervisor) + candidate edits
+OUTCOME: Space on focused .main-tab-btn now activates the tab instead of global STOP ALL, but other focused tab controls (.manual-tab-btn, Effects Controls/fx-input-tab and mapping .tab-btn) are still swallowed by the global Space preventDefault. Extend the same minimal keydown isolation to those tab-button classes so Enter/Space activates focused tabs while preserving STOP ALL for non-tab controls and unchanged original generic button routing. Add focused actual WebView2 regressions for manual-tab and Effects Controls tab Space activation and assert no STOP ALL transport command; keep existing keyboard/routing regressions passing. No DSP, saved state, APVTS or command semantics changes.
+CHANGED FILES: resources/native/looper.js, resources/native/equalizer.js (or shared tabbinding helper if cleaner), tests/InputFxLayoutUi.cjs and focused keyboard regression test(s).
+NEXT: Run focused reproducer/tests and incremental Standalone build, then supervisor validation and independent audit.
