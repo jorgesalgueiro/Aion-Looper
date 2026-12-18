@@ -14,9 +14,9 @@
         {key:'dusk',backend:'native:dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel',toggle:'dusK',color:'SlateBlue'}
     ]);
     window.AionEffectCatalog=catalog;
-    // Native EQ preset values, matching source/core/EqSettings.cpp. Input FX has
-    // no stored EQ preset name field, so the shared regular EQ panel sends these
-    // complete native parameters through the existing input placement command.
+    // Native EQ preset values, matching source/core/EqSettings.cpp. The input
+    // placement stores its preset name/ID natively; this table validates names
+    // before the shared regular panel sends the existing placement command.
     const eqPresetDefaults={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
     const eqPresetOverrides={
         'Drums':{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000},
@@ -60,7 +60,7 @@
         const doc=target.document||document;
         const id=name=>target.id?target.id(name):name;
         const mount=target.mount||doc.getElementById('fx-controls-container');
-        let alive=true,selected=2,serial=0,curveBusy=false,curveKey='',curve=null,drag=null,dirty=true,drawAt=0,lastOwner=null,presetSerial=0,presetRejected=null,inputPreset='',inputPresetBaseline=null;
+        let alive=true,selected=2,serial=0,curveBusy=false,curveKey='',curve=null,drag=null,dirty=true,drawAt=0,lastOwner=null,presetSerial=0,presetRejected=null,inputPreset=null,inputPresetBase='',inputEditSerial=0;
         const controls=new Map(),windowListeners=[];
         const onWindow=(type,handler)=>{window.addEventListener(type,handler);windowListeners.push([type,handler]);};
         const module=doc.createElement('div');module.className='retro-module';module.style.borderColor='#4fd';
@@ -75,32 +75,39 @@
         bands.forEach(([label],i)=>bandSelect.add(new Option(label,String(i))));bandSelect.value=String(selected);readout.before(bandSelect);
         bandSelect.addEventListener('change',()=>{selected=Number(bandSelect.value);dirty=true;});
         for(const title of presets)preset.add(new Option(title,title));
+        const storedPreset=()=>String(target.state(current())?.preset??'');
         const send=(action,data={},key)=>{
             dirty=true;
-            if(target.kind==='input'&&action!=='preset'){inputPreset='';inputPresetBaseline=null;}
+            const inputEdit=target.kind==='input'&&action!=='preset';
+            if(inputEdit){inputPreset='';inputPresetBase=storedPreset();++inputEditSerial;}
             if(target.onEdit)target.onEdit();
-            return target.dispatch(action,data,key);
-        };
-        const eqPresetMatches=(values,expected)=>{
-            if(!values||!expected)return false;
-            for(const [name,value]of Object.entries(expected))
-                if(!Number.isFinite(Number(values[name]))||Math.abs(Number(values[name])-value)>1e-4)return false;
-            return true;
+            const pending=target.dispatch(action,data,key);
+            if(inputEdit){
+                const editSerial=inputEditSerial,owner=target.identity(current());
+                const settle=reply=>{
+                    if(!alive||editSerial!==inputEditSerial||owner!==target.identity(current()))return;
+                    if(!reply?.ok&&inputPreset===''){inputPreset=null;inputPresetBase='';}
+                    update();
+                };
+                if(pending&&typeof pending.then==='function')pending.then(settle);
+                else settle(pending);
+            }
+            return pending;
         };
         const presetChange=async()=>{
             if(!preset.value)return;
             const owner=target.identity(current()),s=++presetSerial;presetRejected=null;
-            const chosen=preset.value,previous=inputPreset,previousBaseline=inputPresetBaseline;
-            const before=target.kind==='input'?JSON.stringify(target.state(current())?.values??null):null;
+            const chosen=preset.value;
+            if(target.kind==='input'){inputPreset=chosen;inputPresetBase=storedPreset();++inputEditSerial;}
             const pending=send('preset',{preset:chosen});
             if(target.kind==='input'){
-                if(pending&&typeof pending.then==='function'){
-                    const reply=await pending;
-                    if(alive&&s===presetSerial&&owner===target.identity(current())){
-                        if(reply?.ok){inputPreset=chosen;inputPresetBaseline=before;update();}
-                        else {inputPreset=previous;inputPresetBaseline=previousBaseline;presetRejected=owner;update();}
-                    }
-                }else if(pending?.ok){inputPreset=chosen;inputPresetBaseline=before;update();}
+                const settle=reply=>{
+                    if(!alive||s!==presetSerial||owner!==target.identity(current()))return;
+                    if(reply?.ok){update();}
+                    else {inputPreset=null;inputPresetBase='';presetRejected=owner;update();}
+                };
+                if(pending&&typeof pending.then==='function'){const reply=await pending;settle(reply);}
+                else settle(pending);
             }
         };
         preset.addEventListener('change',()=>{presetChange();});
@@ -172,7 +179,7 @@
             const s=current(),settings=target.state(s);
             if(!settings)return;
             const owner=target.identity(s),ownerChanged=owner!==lastOwner;
-            if(ownerChanged){lastOwner=owner;curve=null;curveKey='';dirty=true;presetRejected=null;if(target.kind==='input'){inputPreset='';inputPresetBaseline=null;}}
+            if(ownerChanged){lastOwner=owner;curve=null;curveKey='';dirty=true;presetRejected=null;if(target.kind==='input'){inputPreset=null;inputPresetBase='';}}
             const forcePreset=presetRejected===owner;
             const ready=target.ready(s),disabled=target.kind==='input'&&!ready;
             titleEl.textContent=target.label(s);
@@ -183,12 +190,9 @@
             }else{
                 preset.disabled=disabled;
                 if(target.kind==='input'){
-                    if(inputPreset){
-                        const currentValues=JSON.stringify(settings.values??null);
-                        if(eqPresetMatches(settings.values,window.AionEqPresetValues(inputPreset)))inputPresetBaseline=null;
-                        else if(inputPresetBaseline===null||currentValues!==inputPresetBaseline){inputPreset='';inputPresetBaseline=null;}
-                    }
-                    preset.value=inputPreset;
+                    const stored=String(settings.preset??'');
+                    if(inputPreset!==null&&(stored===inputPreset||stored!==inputPresetBase)){inputPreset=null;inputPresetBase='';}
+                    preset.value=inputPreset!==null?inputPreset:stored;
                 }else if(target.syncField?target.syncField(preset,ownerChanged,forcePreset):true)preset.value=settings.preset??'';
             }
             reset.disabled=disabled;

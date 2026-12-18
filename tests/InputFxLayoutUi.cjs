@@ -183,6 +183,31 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   await presetOverridesBypass('ui');
   await setEqEnabled(true);
   await presetOverridesBypass('native');
+  // Input EQ preset persistence: native apply, manual edit clearing and failed-request restore.
+  await wait(`document.querySelector('#native-input-0-fx-0-sel_eq')?.disabled===false`,'input EQ preset ready');
+  await evaluate(`(()=>{const s=document.getElementById('native-input-0-fx-0-sel_eq'),e=document.querySelector('#native-input-0-fx-0-native-eq-enabled');if(!e.checked){e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));}})()`);
+  await edit('#native-input-0-fx-0-sel_eq','Drums');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0&&item.backend==='native:eq');return fx?.preset==='Drums'&&Math.abs(fx.parameters?.p1Gain+4)<1e-4&&document.querySelector('#native-input-0-fx-0-sel_eq')?.value==='Drums';})()`,'input EQ preset apply persisted');
+  const eqPresetCurve=await evaluate(`AionNative.request({operation:'equalizer',action:'curve',inputId:0,slot:0})`);
+  assert(eqPresetCurve.ok&&eqPresetCurve.equalizer?.preset==='Drums','input EQ curve settings expose stored preset name');
+  await evaluate(`(()=>{const c=document.querySelector('#native-input-0-fx-0-eqP1Gain');c.focus();c.value='5';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0&&item.backend==='native:eq');return fx?.preset===''&&fx.parameters?.p1Gain===5&&document.querySelector('#native-input-0-fx-0-sel_eq')?.value==='';})()`,'manual input EQ edit clears displayed and stored preset');
+  await edit('#native-input-0-fx-0-sel_eq','Drums');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0&&item.backend==='native:eq');return fx?.preset==='Drums'&&document.querySelector('#native-input-0-fx-0-sel_eq')?.value==='Drums';})()`,'input EQ preset reapplied before rejection');
+  const failedEqRestore=await evaluate(`(async()=>{
+   const select=document.querySelector('#native-input-0-fx-0-sel_eq');
+   const original=window.AionEqPresetValues;
+   window.AionEqPresetValues=name=>name==='Rejected Preset'?{lcFreq:20}:original(name);
+   const option=document.createElement('option');option.value='Rejected Preset';option.textContent='Rejected Preset';select.add(option);
+   select.focus();select.value='Rejected Preset';select.dispatchEvent(new Event('change',{bubbles:true}));
+   for(let n=0;n<80;++n){if(select.value==='Drums')break;await new Promise(resolve=>setTimeout(resolve,50));}
+   const ok=select.value==='Drums';
+   option.remove();window.AionEqPresetValues=original;
+   const s=await AionNative.request({operation:'snapshot'});
+   const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0&&item.backend==='native:eq');
+   return {ok,value:select.value,focused:document.activeElement===select,preset:fx?.preset,p1Gain:fx?.parameters?.p1Gain};
+  })()`);
+  assert(failedEqRestore.ok&&failedEqRestore.value==='Drums'&&failedEqRestore.preset==='Drums'&&Math.abs(failedEqRestore.p1Gain+4)<1e-4,'failed native input EQ preset request restores the stored selection: '+JSON.stringify(failedEqRestore));
  }catch(error){
   try{console.error('Layout failure state',JSON.stringify(await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {chain:document.getElementById('native-input-fx-chain')?.value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join(''),status:document.getElementById('native-status')?.textContent,mixer:s.mixer};})()`)));}catch{}
   throw error;

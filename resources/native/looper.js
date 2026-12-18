@@ -1005,7 +1005,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const fx=snapshot?.mixer?.inputs?.[0]?.fxSlots?.find(item=>item.slot===slot&&item.backend===backend);
                 if(!fx)return null;
                 const values={...(fx.parameters||{})},enabled=inputFxEffectiveEnabled(slot,backend,fx.enabled);
-                if(meta.key==='eq')return {enabled,preset:'',values};
+                if(meta.key==='eq')return {enabled,preset:fx.preset||'',values};
                 if(meta.key==='delay'){values.sync=Number(values.sync??0);return {enabled,preset:fx.preset||'',values};}
                 if(meta.key==='reverb')return {enabled,preset:fx.preset||'',engine:'convolution',values};
                 return {enabled,preset:fx.preset||'',values};
@@ -1017,9 +1017,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 let fields={};
                 if(action==='preset'){
                     if(meta.key==='eq'){
-                        const values=window.AionEqPresetValues?.(String(data.preset));
-                        if(!values)return Promise.resolve({ok:false,error:'Unknown input EQ preset'});
-                        fields={parameters:values};
+                        if(!window.AionEqPresetValues?.(String(data.preset)))return Promise.resolve({ok:false,error:'Unknown input EQ preset'});
+                        fields={preset:String(data.preset)};
                     }else fields={preset:String(data.preset)};
                 }
                 else if(action==='reset')fields={reset:true};

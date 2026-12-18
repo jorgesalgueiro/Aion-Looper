@@ -948,6 +948,21 @@ int inputFxCoreTests(int block){
     masterCheck(!validInputFxLibrary(badChain),"invalid preset FX chain rejected");
     auto futureId=library;futureId.nextPresetId=1;
     masterCheck(!validInputFxLibrary(futureId),"preset ID anchor must exceed stored IDs");
+    {
+        InputFxChain presetChain{};
+        auto& presetFx=presetChain[0];
+        presetFx.backend=InputFxBackend::equalizer;presetFx.enabled=true;
+        presetFx.equalizerPreset=1;presetFx.parameters=eqPresetValues(1);
+        masterCheck(validInputFxChain(presetChain),"input EQ stored preset matches native values");
+        presetFx.parameters[4]=9;
+        masterCheck(!validInputFxChain(presetChain),"input EQ stored preset parameter mismatch rejected");
+        presetFx.equalizerPreset=static_cast<std::uint8_t>(eqPresetNames.size()+1);
+        presetFx.parameters=eqDefaults();
+        masterCheck(!validInputFxChain(presetChain),"input EQ preset ID outside catalog rejected");
+        InputFxChain stray{};
+        stray[0].backend=InputFxBackend::drive;stray[0].equalizerPreset=1;
+        masterCheck(!validInputFxChain(stray),"non-EQ input backend cannot carry an EQ preset");
+    }
     std::cout<<"PASS input FX preset core: UTF-8/name bounds, stable ID/name uniqueness and valid FX-only chain\n";
     std::cout<<"PASS input EQ core "<<block<<": exact DRY, native stereo EQ/smoothing, bypass identity and bounded ownership\n";
     std::cout<<"PASS input Delay core "<<block<<": exact DRY, native Delay kernel/edit/bypass parity and bounded no-allocation ownership\n";
@@ -1044,6 +1059,83 @@ int inputFxProcessorTests(int block){
             &&static_cast<double>(reset.getProperty("equalizer",{}).getProperty("values",{}).getProperty("p1Q",{}))
                 ==static_cast<double>(eqDefaults()[5]),
             "input FX reset restores native defaults");
+        const auto eqSlot=[&]{
+            return f.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0]
+                .getProperty("fxSlots",{})[0];
+        };
+        const auto eqCurve=[&]{
+            return f.call([&](juce::DynamicObject& object){
+                object.setProperty("operation","equalizer");object.setProperty("action","curve");
+                object.setProperty("inputId",0);object.setProperty("slot",0);
+            });
+        };
+        {
+            const auto applied=f.mixerFx([](juce::DynamicObject& object){object.setProperty("preset","Drums");});
+            masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input EQ preset command accepted");
+            const auto slot=eqSlot();
+            masterCheck(slot.getProperty("preset",{}).toString()=="Drums"
+                &&static_cast<double>(slot.getProperty("parameters",{}).getProperty("p1Gain",{}))
+                    ==static_cast<double>(eqPresetValues(1)[4]),
+                "input EQ preset stores its canonical name and native parameters");
+            const auto presetCurve=eqCurve();
+            masterCheck(static_cast<bool>(presetCurve.getProperty("ok",{}))
+                &&presetCurve.getProperty("equalizer",{}).getProperty("preset",{}).toString()=="Drums",
+                "input EQ curve settings expose the stored preset name");
+            const auto combined=f.mixerFx([](juce::DynamicObject& object){
+                object.setProperty("preset","Drums");
+                auto* values=new juce::DynamicObject();values->setProperty("p1Gain",1.0);
+                object.setProperty("parameters",juce::var(values));
+            });
+            masterCheck(!static_cast<bool>(combined.getProperty("ok",{}))
+                &&eqSlot().getProperty("preset",{}).toString()=="Drums",
+                "input EQ rejects combined preset/parameter writes atomically");
+            const auto manual=f.mixerFx([](juce::DynamicObject& object){
+                auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5.0);
+                object.setProperty("parameters",juce::var(values));
+            });
+            masterCheck(static_cast<bool>(manual.getProperty("ok",{}))
+                &&eqSlot().getProperty("preset",{}).toString().isEmpty()
+                &&static_cast<double>(eqSlot().getProperty("parameters",{}).getProperty("p1Gain",{}))==5.0,
+                "manual input EQ parameter edit clears the stored preset");
+            const auto width=f.mixerFx([](juce::DynamicObject& object){
+                auto* width=new juce::DynamicObject();width->setProperty("band",2);width->setProperty("edge",900.0);
+                object.setProperty("width",juce::var(width));
+            });
+            masterCheck(static_cast<bool>(width.getProperty("ok",{}))
+                &&eqSlot().getProperty("preset",{}).toString().isEmpty(),
+                "input EQ bandwidth edit clears the stored preset");
+            masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("preset","Vocal Presence");}).getProperty("ok",{}))
+                &&eqSlot().getProperty("preset",{}).toString()=="Vocal Presence",
+                "input EQ preset reapplied after manual edits");
+            masterCheck(!static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("preset","Not A Preset");}).getProperty("ok",{}))
+                &&eqSlot().getProperty("preset",{}).toString()=="Vocal Presence",
+                "unknown input EQ preset rejected without changing state");
+            masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("reset",true);}).getProperty("ok",{}))
+                &&eqSlot().getProperty("preset",{}).toString().isEmpty(),
+                "input EQ reset clears the stored preset");
+            masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("preset","Drums");}).getProperty("ok",{})),"input EQ preset fixture for full preset");
+            const auto savedEq=f.mixerSet([](juce::DynamicObject& object){
+                object.setProperty("action","savePreset");object.setProperty("name","EQ preset fixture");
+            });
+            const auto savedEqSlots=savedEq.getProperty("preset",{}).getProperty("fxSlots",{});
+            masterCheck(static_cast<bool>(savedEq.getProperty("ok",{}))
+                &&savedEqSlots.isArray()&&savedEqSlots.size()>0
+                &&savedEqSlots[0].getProperty("preset",{}).toString()=="Drums",
+                "input full preset captures the stored EQ preset");
+            const auto eqPresetId=savedEq.getProperty("preset",{}).getProperty("id",{});
+            masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("preset","Bass");}).getProperty("ok",{})),
+                "input EQ preset changed before full preset recall");
+            masterCheck(static_cast<bool>(f.mixerSet([&](juce::DynamicObject& object){
+                object.setProperty("action","applyPreset");object.setProperty("presetId",eqPresetId);
+            }).getProperty("ok",{})),"input EQ full preset apply accepted");
+            masterCheck(eqSlot().getProperty("preset",{}).toString()=="Drums"
+                &&static_cast<double>(eqSlot().getProperty("parameters",{}).getProperty("p1Gain",{}))
+                    ==static_cast<double>(eqPresetValues(1)[4]),
+                "input full preset apply restores the stored EQ preset atomically");
+            masterCheck(static_cast<bool>(f.mixerSet([&](juce::DynamicObject& object){
+                object.setProperty("action","deletePreset");object.setProperty("presetId",eqPresetId);
+            }).getProperty("ok",{})),"input EQ preset fixture cleaned");
+        }
         const auto setComp=f.mixerFx([](juce::DynamicObject& object){
             object.setProperty("backend","native:compressor");object.setProperty("enabled",true);
         });
@@ -1170,6 +1262,42 @@ int inputFxProcessorTests(int block){
         masterCheck(currentFx.getProperty("backend",{}).toString()=="native:eq"
             &&static_cast<double>(currentFx.getProperty("parameters",{}).getProperty("p1Gain",{}))==12,
             "malformed input FX restore preserves accepted chain");
+    }
+    // Stored EQ preset roundtrip, mismatch rejection and legacy optional-field load.
+    masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("preset","Drums");}).getProperty("ok",{})),
+        "input EQ preset fixture before state roundtrip");
+    juce::MemoryBlock presetSaved;f.p->getStateInformation(presetSaved);
+    MixerFixture presetRestored(block);
+    presetRestored.p->setStateInformation(presetSaved.getData(),static_cast<int>(presetSaved.getSize()));presetRestored.pump(2048);
+    const auto presetRoundtrip=presetRestored.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0]
+        .getProperty("fxSlots",{})[0];
+    masterCheck(presetRoundtrip.getProperty("backend",{}).toString()=="native:eq"
+        &&presetRoundtrip.getProperty("preset",{}).toString()=="Drums"
+        &&static_cast<double>(presetRoundtrip.getProperty("parameters",{}).getProperty("p1Gain",{}))
+            ==static_cast<double>(eqPresetValues(1)[4]),
+        "input EQ stored preset persists and restores through MixerState");
+    {
+        auto badPreset=f.p->getXmlFromBinary(presetSaved.getData(),static_cast<int>(presetSaved.getSize()));
+        auto* eqSlotXml=badPreset->getChildByName("MixerState")->getChildByName("InputStrip")
+            ->getChildByName("FxSlots")->getChildElement(0);
+        eqSlotXml->setAttribute("preset","2");
+        juce::MemoryBlock mismatch;f.p->copyXmlToBinary(*badPreset,mismatch);
+        presetRestored.p->setStateInformation(mismatch.getData(),static_cast<int>(mismatch.getSize()));
+        const auto preserved=presetRestored.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0]
+            .getProperty("fxSlots",{})[0];
+        masterCheck(preserved.getProperty("preset",{}).toString()=="Drums",
+            "mismatched input EQ preset/parameters state rejected atomically");
+        auto legacyPreset=f.p->getXmlFromBinary(presetSaved.getData(),static_cast<int>(presetSaved.getSize()));
+        legacyPreset->getChildByName("MixerState")->getChildByName("InputStrip")
+            ->getChildByName("FxSlots")->getChildElement(0)->removeAttribute("preset");
+        juce::MemoryBlock legacyField;f.p->copyXmlToBinary(*legacyPreset,legacyField);
+        presetRestored.p->setStateInformation(legacyField.getData(),static_cast<int>(legacyField.getSize()));
+        const auto legacyLoaded=presetRestored.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0]
+            .getProperty("fxSlots",{})[0];
+        masterCheck(legacyLoaded.getProperty("preset",{}).toString().isEmpty()
+            &&static_cast<double>(legacyLoaded.getProperty("parameters",{}).getProperty("p1Gain",{}))
+                ==static_cast<double>(eqPresetValues(1)[4]),
+            "legacy input EQ state without optional preset field loads as custom");
     }
     // Existing v1 state with an empty slot container still loads and resets FX.
     auto xml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));

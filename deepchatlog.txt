@@ -17504,4 +17504,56 @@ LOCAL EVIDENCE:
 
 REMAINING DETERMINISTIC VALIDATION: coordinator build/syntax/contract checks and applicable Windows/Linux 64/128 tests, including updated real WebView2 InputFxLayoutUi.cjs and NativeUiSmoke.cjs (not run here; no app build). No listening/device/OS-dialog validation, no push/package.
 
-HONEST LIMITS: Input capacity remains four placements of Q/C/D/T/B/K; factory loop chain presets exceeding that/needing other loop-only letters are listed but rejected, not applied/truncated. Input EQ has no native stored preset-name field; preset UI maps parameter values and resets to custom on reload.
+HONEST LIMITS: Input capacity remains four placements of Q/C/D/T/B/K; factory loop chain presets exceeding that/needing other loop-only letters are listed but rejected, not applied/truncated. Input EQ has no native stored preset-name field; preset UI maps parameter values and resets to custom on reload.AUTHOR: audit session - 18 December 2026 UTC
+SOURCE CHECKPOINT: 4d833f4b4be25574e1c4279d175b07870525d91e (candidate, uncommitted)
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+Add additive input EQ preset persistence so the regular INPUT 0 EQ preset selector reliably displays and restores the chosen native EQ preset across snapshot refresh/reload.
+- Extend the existing InputId 0 mixer fx native equalizer placement with an optional stored EQ preset name/ID (empty/custom when edited), updated atomically with preset/parameters/reset/applyPreset; validate any mismatch; keep saved-state compatibility (optional field, old states load custom), no DSP, capacity or CLI-protocol break.
+- Expose the stored preset in snapshot and input equalizer settings; update equalizer.js input display to use it while preserving manual/MIDI edit clearing, rejection restore and duplicate-placement isolation.
+- Keep the accepted Input FX strip, toggle labels and factory CHAIN PRESET listing/rejection semantics unchanged. Add focused FrontendTests plus real WebView2 InputFxLayoutUi/NativeUiSmoke assertions for input EQ preset apply, manual edit clearing, failed-request restore and reload. Validate affected native/frontend/WebView2 checks; report unrun/listening/device gates honestly. No hosting, packaging or push.AUTHOR: implementation session - 18 December 2026 UTC
+SOURCE CHECKPOINT: 15a4820ff1f0909b940cc12bbcad5c371aca9e70 (candidate, uncommitted)
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: input EQ preset persistence (completed candidate handoff)
+
+OUTCOME
+Added optional stored EQ preset ID to InputFxSettings (InputMixer.h) with validation:
+EQ preset ID range, preset/parameter mismatch rejection, non-EQ stray preset rejection.
+Processor.cpp persists optional FxSlot preset field (old states without it load custom),
+exposes snapshot fxSlots[].preset and input equalizer curve equalizer.preset, accepts
+input fx preset name atomically with parameters, clears stored preset on manual
+parameters/width/reset edits, and carries it through save/apply/duplicate full presets.
+Frontend looper dispatch sends native preset name; equalizer.js input panel displays
+stored preset, clears optimistically on manual/MIDI edits, restores on rejection,
+fences stale replies and keeps duplicate placements independent. No DSP/capacity/CLI
+schema break. Input FX strip, toggle labels and factory CHAIN PRESET semantics unchanged.
+
+CHANGED FILES
+source/core/InputMixer.h
+source/plugin/Processor.cpp
+resources/native/equalizer.js
+resources/native/looper.js
+tests/MasterRecordTests.cpp
+tests/FrontendTests.cjs
+tests/InputFxLayoutUi.cjs
+tests/NativeUiSmoke.cjs
+
+LOCAL EVIDENCE (unique run_logged logs)
+build/agent-automation/runs/eq-preset-focus-20261218/
+- frontend-20261218T133934983035Z-bfc2d779.log: PASS FrontendTests
+- build-dusk-20261218T134144331510Z-10bd200a.log: build PASS
+- native-master-64-20261218T134759069912Z-f1510346.log: PASS --master-record 64
+- native-master-128-20261218T134809465081Z-4f558125.log: PASS --master-record 128
+node --check passed for changed JS/tests.
+
+COVERAGE / REPRODUCER
+Native core+processor tests cover preset apply/clear/reset/width, full-preset capture/
+apply, curve/snapshot name, mismatch/legacy state load, 64/128. FrontendTests cover
+real AionEqualizerPanel stored display, reload, manual clearing, rejection restore and
+duplicate isolation. Added WebView2 assertions in InputFxLayoutUi (apply, manual clear,
+failed native request restore) and NativeUiSmoke (reload display/restore).
+
+REMAINING DETERMINISTIC VALIDATION (not run here)
+Incremental full build including embedded UI/Standalone; real WebView2 suites
+InputFxLayoutUi and NativeUiSmoke; mapped Windows/Linux 64/128 acceptance matrices.
+No listening/device/OS-dialog checks performed or claimed.

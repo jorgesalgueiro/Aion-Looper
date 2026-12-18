@@ -2437,8 +2437,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(reply.ok,true,'input EQ preset dispatches through the regular placement command');
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),{
     operation:'mixer',action:'fx',inputId:0,generation:7,slot:0,backend:'native:eq',expectedBackend:'native:eq',
-    parameters:{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000}
-   },'input EQ preset sends the complete native preset parameter set to its own placement');
+    preset:'Drums'
+   },'input EQ preset sends the native preset name to its own placement');
    const beforeUnknown=h.state.calls.length;
    const unknown=await h.eqTarget().dispatch('preset',{preset:'Unknown'});
    assert.equal(unknown.ok,false);
@@ -2680,6 +2680,125 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   const reset=byId('native-reverb-reset');fire(reset,'click');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{action:'reset',data:{}});
   console.log('PASS: shared regular Reverb panel under an explicit input placement target reuses controls/presets, isolates IDs and dispatches, preserves input focus and fences rejected presets');
+ }
+ {
+  // Shared regular EQ panel under an explicit input placement target uses the
+  // natively stored preset name across refresh/reload, clears on manual edits,
+  // restores rejected selections and isolates duplicate placements.
+  const handlers={};
+  const makeCanvasContext=()=>({clearRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},fillText(){},arc(){},fill(){},strokeRect(){},strokeStyle:'',fillStyle:'',lineWidth:1});
+  const create=tag=>{
+   const el={tagName:String(tag).toUpperCase(),children:[],style:{},dataset:{},listeners:{},id:'',className:'',textContent:'',value:'',checked:false,disabled:false,title:'',type:'',htmlFor:'',min:'',max:'',step:'',width:0,height:0,innerHTML:'',
+    append(...nodes){for(const node of nodes){node.parentNode=el;el.children.push(node);}},
+    appendChild(node){el.append(node);return node;},
+    add(option){el.appendChild(option);},
+    before(){},
+    removeChild(node){const index=el.children.indexOf(node);if(index>=0)el.children.splice(index,1);node.parentNode=null;return node;},
+    addEventListener(type,fn){(el.listeners[type]??=[]).push(fn);},
+    setAttribute(name,value){el[name]=String(value);},
+    getAttribute(name){return el[name]??null;},
+    focus(){doc.activeElement=el;},
+    blur(){if(doc.activeElement===el)doc.activeElement=null;},
+    click(){for(const fn of el.listeners.click||[])fn({type:'click',target:el,preventDefault(){},stopPropagation(){}});},
+    scrollIntoView(){},
+    getBoundingClientRect(){return {left:0,top:0,width:600,height:180};}
+   };
+   const lower=String(tag).toLowerCase();
+   if(lower==='canvas'){el.width=600;el.height=240;el.getContext=()=>makeCanvasContext();}
+   if(lower==='div'){
+    const cache=new Map();el.__ids=cache;
+    const search=(node,target)=>{if(node.id===target)return node;for(const child of node.children||[]){const found=search(child,target);if(found)return found;}return null;};
+    el.querySelector=selector=>{
+     if(!selector.startsWith('#'))return null;
+     const name=selector.slice(1);
+     if(cache.has(name))return cache.get(name);
+     for(const cached of cache.values()){const found=search(cached,name);if(found)return found;}
+     let guess='div';
+     if(name.endsWith('-eqCanvas'))guess='canvas';
+     else if(name.endsWith('-sel_eq'))guess='select';
+     else if(name.endsWith('-native-eq-enabled'))guess='input';
+     else if(name.endsWith('-native-eq-reset'))guess='button';
+     else if(name.endsWith('-native-eq-point'))guess='div';
+     else if(name.endsWith('-native-eq-title'))guess='span';
+     else if(name.endsWith('-native-eq-controls'))guess='div';
+     else return null;
+     const child=create(guess);child.id=name;cache.set(name,child);
+     return child;
+    };
+   }
+   return el;
+  };
+  const doc={activeElement:null,createElement:create,getElementById:()=>null,querySelector:()=>null};
+  const win={addEventListener(type,fn){(handlers[type]??=[]).push(fn);}};
+  win.AionMidiSliderEdit=class{constructor(element){this.element=element;}update(value,bound){if(!this.element.held&&(bound||doc.activeElement!==this.element))this.element.value=value;}};
+  const scope={window:win,document:doc,Option:function(text,value){return {textContent:String(text),value:String(value)};},console,Promise};
+  vm.createContext(scope);vm.runInContext(equalizer,scope);
+  const flat={lcFreq:20,lsFreq:100,lsGain:0,p1Freq:1000,p1Gain:0,p1Q:.707,p2Freq:500,p2Gain:0,p2Q:.707,p3Freq:1000,p3Gain:0,p3Q:.707,p4Freq:2000,p4Gain:0,p4Q:.707,p5Freq:4000,p5Gain:0,p5Q:.707,p6Freq:8000,p6Gain:0,p6Q:.707,hsFreq:5000,hsGain:0,hcFreq:20000};
+  const drums={...flat,lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000};
+  const bass={...flat,lcFreq:30,lsFreq:80,lsGain:4,p1Freq:300,p1Gain:-3,p1Q:1,hsFreq:2000,hsGain:0,hcFreq:5000};
+  const guitar={...flat,lcFreq:80,lsFreq:150,lsGain:0,p1Freq:2500,p1Gain:3,p1Q:.7,hsFreq:6000,hsGain:0,hcFreq:12000};
+  const makeSnapshot=(p0,v0,p1,v1)=>({generation:7,mixer:{inputs:[{fxSlots:[
+   {slot:0,backend:'native:eq',enabled:true,preset:p0,parameters:{...v0}},
+   {slot:1,backend:'native:eq',enabled:true,preset:p1,parameters:{...v1}}
+  ]}]}});
+  let snapshot=makeSnapshot('Drums',drums,'Bass',bass);
+  const calls=[];let reply=async()=>({ok:true});
+  const makePanel=slot=>{
+   const target={
+    kind:'input',key:'eq',inputId:0,slot,document:doc,id:name=>`native-input-0-fx-${slot}-${name}`,mount:create('div'),capabilities:{presets:true},
+    label:()=>`Input 0 · FX ${slot+1} — EQ (10-Band) (Q)`,
+    identity:s=>`${s.generation}:0:${slot}:native:eq`,
+    state:s=>{const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===slot&&item.backend==='native:eq');return fx?{enabled:fx.enabled,preset:fx.preset||'',values:{...fx.parameters}}:null;},
+    ready:()=>true,
+    dispatch:(action,data,key)=>{calls.push({slot,action,data,key});return reply(action,data,key);},
+    midiBound:()=>false,onEdit:()=>{}
+   };
+   const panel=scope.window.AionEqualizerPanel({target,rpc:async()=>({ok:true}),current:()=>snapshot,notify(){}});
+   return {panel,preset:panel.module.querySelector(`#native-input-0-fx-${slot}-sel_eq`),gain:panel.module.querySelector(`#native-input-0-fx-${slot}-eqP1Gain`)};
+  };
+  const fire=(element,type)=>{for(const fn of element.listeners[type]||[])fn({type,target:element,stopPropagation(){}});};
+  const settle=async()=>{for(let n=0;n<10;++n)await Promise.resolve();};
+  const first=makePanel(0),second=makePanel(1);
+  first.panel.update();second.panel.update();
+  assert.equal(first.preset.value,'Drums','input EQ panel displays the natively stored preset name');
+  assert.equal(second.preset.value,'Bass','duplicate input EQ placement displays its own stored preset');
+  const reload=makePanel(0);reload.panel.update();
+  assert.equal(reload.preset.value,'Drums','reloaded input EQ panel restores the stored preset without local state');
+  // Apply a preset on the second duplicate; only that placement changes.
+  doc.activeElement=second.preset;
+  second.preset.value='Guitar';fire(second.preset,'change');await settle();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{slot:1,action:'preset',data:{preset:'Guitar'}},'input EQ preset targets its own placement');
+  assert.equal(second.preset.value,'Guitar','successful input EQ preset keeps focused selection');
+  snapshot=makeSnapshot('Drums',drums,'Guitar',guitar);first.panel.update();second.panel.update();
+  assert.equal(first.preset.value,'Drums');assert.equal(second.preset.value,'Guitar');
+  // Manual range edit clears the stored selection immediately and remains
+  // custom after the authoritative snapshot arrives.
+  doc.activeElement=first.gain;
+  first.gain.value='5';fire(first.gain,'input');
+  assert.equal(calls.at(-1).slot,0);assert.equal(calls.at(-1).action,'set');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1).data)),{values:{p1Gain:5}});
+  first.panel.update();assert.equal(first.preset.value,'','manual input EQ edit clears the displayed preset');
+  snapshot=makeSnapshot('',{...drums,p1Gain:5},'Guitar',guitar);first.panel.update();second.panel.update();
+  assert.equal(first.preset.value,'','authoritative custom state keeps manual clearing');
+  assert.equal(second.preset.value,'Guitar','manual edit cannot clear the duplicate placement preset');
+  // Rejected preset restores the stored native selection even while focused.
+  snapshot=makeSnapshot('Vocal Presence',{...flat,lcFreq:100,lsFreq:200,lsGain:-2,p1Freq:3000,p1Gain:3,p1Q:.7,hsFreq:10000,hsGain:2,hcFreq:20000},'Guitar',guitar);
+  first.panel.update();
+  assert.equal(first.preset.value,'Vocal Presence');
+  doc.activeElement=first.preset;
+  reply=async()=>({ok:false,error:'Mixer queue is full'});
+  first.preset.value='Drums';fire(first.preset,'change');await settle();
+  assert.equal(first.preset.value,'Vocal Presence','rejected input EQ preset restores native selection even while focused');
+  assert.equal(doc.activeElement,first.preset,'rejected input EQ preset keeps focus');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{slot:0,action:'preset',data:{preset:'Drums'}});
+  reply=async()=>({ok:true});
+  doc.activeElement=null;
+  first.preset.value='Telephone';fire(first.preset,'change');await settle();
+  snapshot=makeSnapshot('Telephone',{...flat,lcFreq:400,lsFreq:500,lsGain:-6,p1Freq:2000,p1Gain:4,p1Q:1.5,hsFreq:3000,hsGain:-8,hcFreq:4000},'Guitar',guitar);
+  first.panel.update();second.panel.update();
+  assert.equal(first.preset.value,'Telephone','accepted input EQ preset follows the stored snapshot');
+  assert.equal(second.preset.value,'Guitar','accepted input EQ preset leaves the duplicate placement unchanged');
+  console.log('PASS: shared regular EQ panel uses the stored input preset across refresh/reload, clears on manual edits, restores rejected selections and isolates duplicate placements');
  }
 })().catch(error=>{console.error(error);process.exitCode=1;});
 

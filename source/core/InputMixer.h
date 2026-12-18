@@ -2,6 +2,7 @@
 #pragma once
 #include "core/LoopBank.h"
 #include "core/Equalizer.h"
+#include "core/EqSettings.h"
 #include "core/CompressorSettings.h"
 #include "core/Delay.h"
 #include "core/Drive.h"
@@ -55,6 +56,7 @@ struct InputFxSettings {
     InputFxBackend backend=InputFxBackend::empty;
     bool enabled=false;
     EqValues parameters=eqDefaults();
+    std::uint8_t equalizerPreset=0;
     CompressorValues compressor=compressorDefaults();
     std::uint8_t compressorPreset=0;
     DelayValues delay=delayDefaults();
@@ -125,6 +127,8 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&fx.backend!=InputFxBackend::dusk)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
     if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
+    if(fx.equalizerPreset>eqPresetNames.size())return false;
+    if(fx.equalizerPreset&&fx.parameters!=eqPresetValues(fx.equalizerPreset))return false;
     if(fx.compressorPreset>compressorPresetNames.size())return false;
     if(fx.compressorPreset){
         CompressorValues expected{};
@@ -142,7 +146,8 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(!validDuskSettings(inputDuskSettings(fx)))return false;
     // One canonical parameter block per backend; switching backend replaces the
     // previous backend data so presets/saved slots never carry hidden state.
-    if(fx.backend!=InputFxBackend::equalizer&&fx.parameters!=eqDefaults())return false;
+    if(fx.backend!=InputFxBackend::equalizer
+        &&(fx.parameters!=eqDefaults()||fx.equalizerPreset!=0))return false;
     if(fx.backend!=InputFxBackend::compressor
         &&(fx.compressor!=compressorDefaults()||fx.compressorPreset!=0))return false;
     if(fx.backend!=InputFxBackend::delay

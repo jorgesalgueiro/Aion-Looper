@@ -814,6 +814,10 @@ const char* inputFxBackendName(aion::InputFxBackend backend) noexcept {
     return "empty";
 }
 juce::String inputFxPresetName(aion::InputFxBackend backend,std::uint8_t preset){
+    if(backend==aion::InputFxBackend::equalizer&&preset&&preset<=aion::eqPresetNames.size()){
+        const auto name=aion::eqPresetNames[preset-1];
+        return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+    }
     if(backend==aion::InputFxBackend::compressor&&preset&&preset<=aion::compressorPresetNames.size()){
         const auto name=aion::compressorPresetNames[preset-1];
         return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
@@ -848,7 +852,11 @@ juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
         fx.setProperty("slot",juce::String(static_cast<int>(slot)),nullptr);
         fx.setProperty("backend",inputFxBackendName(effect.backend),nullptr);
         fx.setProperty("enabled",effect.enabled?"1":"0",nullptr);
-        if(effect.backend==aion::InputFxBackend::compressor){
+        if(effect.backend==aion::InputFxBackend::equalizer){
+            fx.setProperty("preset",juce::String(static_cast<int>(effect.equalizerPreset)),nullptr);
+            for(std::size_t n=0;n<aion::eqParameters.size();++n)
+                values.setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),mixerExact(effect.parameters[n]),nullptr);
+        }else if(effect.backend==aion::InputFxBackend::compressor){
             fx.setProperty("preset",juce::String(static_cast<int>(effect.compressorPreset)),nullptr);
             for(std::size_t n=0;n<aion::compressorParameters.size();++n){
                 const auto& spec=aion::compressorParameters[n];
@@ -884,9 +892,6 @@ juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
                 values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     mixerExactDouble(effect.dusk[n]),nullptr);
             }
-        }else{
-            for(std::size_t n=0;n<aion::eqParameters.size();++n)
-                values.setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),mixerExact(effect.parameters[n]),nullptr);
         }
         fx.appendChild(values,nullptr);fxSlots.appendChild(fx,nullptr);
     }
@@ -916,11 +921,20 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
         auto& nextFx=chain[slot];seenFx[slot]=true;
         nextFx.enabled=enabled;
         if(backend=="native:eq"){
-            if(fx.getNumProperties()!=3||!values.hasType("Parameters")||values.getNumChildren()!=0
+            if((fx.getNumProperties()!=3&&fx.getNumProperties()!=4)
+                ||(fx.getNumProperties()==4&&!fx.hasProperty("preset"))
+                ||!values.hasType("Parameters")||values.getNumChildren()!=0
                 ||values.getNumProperties()!=static_cast<int>(aion::eqParameters.size())){
                 reason="Project input EQ parameters are invalid";return false;
             }
             nextFx.backend=aion::InputFxBackend::equalizer;
+            if(fx.hasProperty("preset")){
+                std::uint64_t preset=0;
+                if(!mixerUnsigned(fx.getProperty("preset"),aion::eqPresetNames.size(),preset)){
+                    reason="Project input EQ preset is invalid";return false;
+                }
+                nextFx.equalizerPreset=static_cast<std::uint8_t>(preset);
+            }
             for(std::size_t n=0;n<aion::eqParameters.size();++n){
                 const auto& spec=aion::eqParameters[n];double number=0;
                 const juce::Identifier name(juce::String(spec.name.data(),spec.name.size()));
@@ -1137,6 +1151,7 @@ juce::Array<juce::var> inputFxSlotsValue(const aion::InputFxChain& chain){
                     effect.dusk[n]);
             }
         }else{
+            fx->setProperty("preset",inputFxPresetName(effect.backend,effect.equalizerPreset));
             for(std::size_t n=0;n<aion::eqParameters.size();++n)
                 values->setProperty(juce::Identifier(juce::String(aion::eqParameters[n].name.data(),aion::eqParameters[n].name.size())),static_cast<double>(effect.parameters[n]));
         }
@@ -6898,7 +6913,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             result->setProperty("points",points);result->setProperty("ranges",ranges);
             result->setProperty("maximum",maximum);result->setProperty("sampleRate",latest.sampleRate);
             auto* settings=new juce::DynamicObject;
-            settings->setProperty("enabled",effect.enabled);settings->setProperty("preset",juce::String());
+            settings->setProperty("enabled",effect.enabled);settings->setProperty("preset",inputFxPresetName(effect.backend,effect.equalizerPreset));
             auto* values=new juce::DynamicObject;
             for(unsigned p=0;p<24;++p)values->setProperty(juce::String(aion::eqParameters[p].name.data(),static_cast<int>(aion::eqParameters[p].name.size())),effect.parameters[p]);
             settings->setProperty("values",juce::var(values));
@@ -7299,7 +7314,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     if(fields->hasProperty("parameters")||fields->hasProperty("preset")||hasWidth)
                         return fail("Input FX reset cannot be combined with preset, parameters or width");
                     if(effect.backend==aion::InputFxBackend::empty)return fail("No input effect to reset");
-                    if(effect.backend==aion::InputFxBackend::equalizer)effect.parameters=aion::eqDefaults();
+                    if(effect.backend==aion::InputFxBackend::equalizer){effect.parameters=aion::eqDefaults();effect.equalizerPreset=0;}
                     else if(effect.backend==aion::InputFxBackend::compressor){effect.compressor=aion::compressorDefaults();effect.compressorPreset=0;}
                     else if(effect.backend==aion::InputFxBackend::delay){effect.delay=aion::delayDefaults();effect.delayPreset=0;}
                     else if(effect.backend==aion::InputFxBackend::drive){effect.drive=aion::inputDriveDefaults();effect.drivePreset=0;}
@@ -7325,7 +7340,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 float q=0;
                 if(!aion::eqPeakQ(effect.parameters[p],static_cast<double>(edge),latest.sampleRate,q))
                     return fail("Invalid input EQ bandwidth edge");
-                effect.parameters[p+2]=q;
+                effect.parameters[p+2]=q;effect.equalizerPreset=0;
                 changed=true;
             }
             if(fields->hasProperty("expectedBackend")){
@@ -7383,6 +7398,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         if(!std::isfinite(number)||number<spec.minimum||number>spec.maximum)return fail("Input EQ parameter outside range");
                         effect.parameters[n]=static_cast<float>(number);
                     }
+                    effect.equalizerPreset=0;
                 }else if(effect.backend==aion::InputFxBackend::compressor){
                     if(!params)return fail("Expected native Compressor parameter object");
                     const auto count=params->getProperties().size();
@@ -7487,7 +7503,16 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             if(hasPreset){
                 const auto preset=request.getProperty("preset",{});
                 if(!preset.isString())return fail("Expected input effect preset name");
-                if(effect.backend==aion::InputFxBackend::compressor){
+                if(effect.backend==aion::InputFxBackend::equalizer){
+                    unsigned which=0;
+                    for(;which<aion::eqPresetNames.size();++which){
+                        const auto& spec=aion::eqPresetNames[which];
+                        if(preset.toString()==juce::String::fromUTF8(spec.data(),static_cast<int>(spec.size())))break;
+                    }
+                    if(which==aion::eqPresetNames.size())return fail("Unknown input EQ preset");
+                    effect.equalizerPreset=static_cast<std::uint8_t>(which+1);
+                    effect.parameters=aion::eqPresetValues(which+1);
+                }else if(effect.backend==aion::InputFxBackend::compressor){
                     unsigned which=0;
                     for(;which<aion::compressorPresetNames.size();++which){
                         const auto& spec=aion::compressorPresetNames[which];

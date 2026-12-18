@@ -676,6 +676,11 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert.equal(named.tracks[17].name,'Name survives STOP ALL Á','STOP ALL preserves pending label edits');
  assert((await evaluate(`AionNative.request({operation:'renameLoop',track:17,name:'Loop label 17'})`)).ok);
  assert(await evaluate(`['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'].every(id=>!!document.querySelector('#inputTracksContainer #'+id))`),'shared input strip controls remain in the actual INPUT strip before reload');
+ const reloadInputBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
+ const reloadEqOriginalSlot=(reloadInputBefore.mixer?.inputs?.[0]?.fxSlots||[]).find(fx=>fx.slot===0)||null;
+ assert((await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:0,generation:s.generation,backend:'native:eq',enabled:true,preset:'Drums'});})()`)).ok,'input EQ preset fixture before reload');
+ for(let n=0;n<80;++n){if(await evaluate(`document.querySelector('#native-input-0-fx-0-sel_eq')?.value==='Drums'`))break;await delay(50);}
+ assert.equal(await evaluate(`document.querySelector('#native-input-0-fx-0-sel_eq')?.value`),'Drums','input EQ preset displayed before reload');
  await call('Page.reload');
  for(let n=0;n<80;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
  await delay(200);
@@ -693,6 +698,20 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert(reloadedScope.before.tab&&reloadedScope.before.eqVisible&&!reloadedScope.before.panelVisible,'reload starts in track scope with shared input panel hidden and track effects visible');
  assert(reloadedScope.inputScope.panelVisible&&!reloadedScope.inputScope.eqVisible&&reloadedScope.inputScope.panels&&reloadedScope.inputScope.strip,'reloaded input tab shows only the shared input panel and strip controls');
  assert(!reloadedScope.restored.panelVisible&&reloadedScope.restored.eqVisible,'loop tab after reload restores track scope visibility');
+ await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+ await delay(100);
+ const reloadedEqPreset=await evaluate(`(()=>{const s=document.getElementById('native-input-0-fx-0-sel_eq'),p=document.getElementById('native-input-fx-panel');return {value:s?.value,panelVisible:!!p&&p.getBoundingClientRect().height>0};})()`);
+ assert.equal(reloadedEqPreset.value,'Drums','reloaded input EQ panel restores the stored preset name');
+ assert(reloadedEqPreset.panelVisible,'reloaded input EQ preset selector is visible in the shared panel');
+ await evaluate(`document.querySelector('#fx-tabs-container button:nth-child(1)').click()`);
+ const reloadEqRestore=reloadEqOriginalSlot?{backend:reloadEqOriginalSlot.backend,enabled:reloadEqOriginalSlot.enabled,...(reloadEqOriginalSlot.preset?{preset:reloadEqOriginalSlot.preset}:reloadEqOriginalSlot.parameters&&reloadEqOriginalSlot.backend!=='empty'?{parameters:reloadEqOriginalSlot.parameters}:{})}:{backend:'empty'};
+ assert((await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:0,generation:s.generation,...${JSON.stringify(reloadEqRestore)}});})()`)).ok,'input EQ reload fixture restored');
+ for(let n=0;n<80;++n){
+  const restoredEq=await evaluate(`AionNative.request({operation:'snapshot'})`);
+  const fx=restoredEq.mixer?.inputs?.[0]?.fxSlots?.find(item=>item.slot===0);
+  if((reloadEqOriginalSlot?fx?.backend===reloadEqOriginalSlot.backend&&(fx?.preset||'')===(reloadEqOriginalSlot.preset||''):!fx))break;
+  await delay(50);
+ }
  console.log('PASS: actual WebView2 Effects Controls INPUT 0 tab reuses shared regular panels, keeps input controls out of INPUT, preserves input/track state across tab switches and restores native shared panels after reload');
  assert.equal(await evaluate(`document.querySelector('#loop-0 .track-name').value`),label,'Reload retains names from native session and escapes markup');
  assert.equal(await evaluate(`document.querySelectorAll('#loopContainer tag').length`),0,'Name is text, never injected markup');
