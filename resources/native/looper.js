@@ -63,7 +63,7 @@
         inputFxPanel.dataset.fxScope='input';
         inputFxPanel.dataset.inputId='0';
         inputFxPanel.style.cssText='grid-column:1 / -1;display:none;border-color:#4fd';
-        inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — EFFECTS CONTROLS (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span></div>
+        inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — EFFECTS CONTROLS (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span><span id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></span></div>
             <div class="module-content">
             <div class="mixer-label">INPUT 0 · SHARED REGULAR EFFECT CONTROLS (USE THE INPUT STRIP CHAIN, LINKS AND PRESETS)</div>
             <div id="native-input-fx-panels" class="input-fx-panels"></div>
@@ -182,6 +182,7 @@
         const inputFxPresetSave=inputFxPanel.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=inputFxPanel.querySelector('#native-input-fx-preset-delete');
         const inputFxPresetRename=inputFxPanel.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=inputFxPanel.querySelector('#native-input-fx-preset-duplicate');
         const inputFxPresetMoveUp=inputFxPanel.querySelector('#native-input-fx-preset-move-up'),inputFxPresetMoveDown=inputFxPanel.querySelector('#native-input-fx-preset-move-down');
+        const inputFxScopeActiveCount=inputFxPanel.querySelector('#native-input-fx-scope-active-count');
         const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
         const inputSolo=input.querySelector('#native-input-solo'),monitorLevel=input.querySelector('#native-monitor-level');
         const monitorLevelValue=input.querySelector('#native-monitor-level-value'),inputMeterLine=input.querySelector('#native-input-meter');
@@ -1056,13 +1057,16 @@
             return {slot,backend,meta,wrapper,panel,clear,status};
         }
         function updateInputFxActiveCount(){
-            if(!inputFxActiveCount)return;
             const list=inputFxSlots();
             let active=0;
             for(const fx of list)if(inputFxEffectiveEnabled(fx.slot,fx.backend,!!fx.enabled))++active;
-            inputFxActiveCount.textContent=`${active}/${list.length} ACTIVE`;
-            inputFxActiveCount.dataset.enabled=String(active>0);
-            inputFxActiveCount.title=`Input 0 FX chain: ${active} of ${list.length} placements active`;
+            const text=`${active}/${list.length} ACTIVE`,enabled=String(active>0),title=`Input 0 FX chain: ${active} of ${list.length} placements active`;
+            for(const count of [inputFxActiveCount,inputFxScopeActiveCount]){
+                if(!count)continue;
+                count.textContent=text;
+                count.dataset.enabled=enabled;
+                count.title=title;
+            }
         }
         function renderInputFxPanels(active=inputFxActive){
             inputFxActive=active;

@@ -1803,6 +1803,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const panelSource=looper.slice(panelStart,panelEnd);
  assert(panelSource.includes('id="native-input-fx-panels"')&&panelSource.includes('class="input-fx-panels"'),'input scope panel hosts shared regular effect panels');
  assert(panelSource.includes('INPUT FX SCOPE · NOT LOOP TRACK FX'),'input scope panel is clearly distinguished from loop track FX');
+  assert(panelSource.includes('id="native-input-fx-scope-active-count"')&&panelSource.includes('class="input-fx-active-count"'),'input scope panel header carries the shared compact active-placement summary');
  assert(panelSource.includes('id="native-input-fx-preset-name"')&&panelSource.includes('id="native-input-fx-preset-save"'),'input FX-only preset library remains available');
  const provision=read('equalizer.js');
  const provisionScope={window:{}};vm.runInNewContext(provision,provisionScope);
@@ -1893,6 +1894,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
     addEventListener(){},setAttribute(){},querySelectorAll:()=>[],querySelector:()=>null});
    const activeCount=makeEl();
+   const scopeActiveCount=makeEl();
    let api=null;
    const context={
     get snapshot(){return state.snapshot;},
@@ -1910,6 +1912,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     showInputFxPresetSelection:()=>{},
     inputFxPresetSelection:'',
     inputFxActiveCount:activeCount,
+    inputFxScopeActiveCount:scopeActiveCount,
     inputFxChain:{disabled:false,value:''},
     inputFxChainPreset:{disabled:false,title:'',append(){},replaceChildren(){}},
     inputFxOpen:{disabled:false},
@@ -1936,7 +1939,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    api.setRpc=fn=>{handler=fn;};
    api.queueSnapshot=value=>{state.snapshotQueue.push(value);};
    api.setSnapshot=async value=>{api.queueSnapshot(value);await api.poll();};
-   const h={state,api,activeCount,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
+   const h={state,api,activeCount,scopeActiveCount,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
     eqTarget:()=>api.createTarget({key:'eq',backend:'native:eq'},0)};
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
@@ -1974,10 +1977,14 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const intent=h.api.intents.get('0:native:eq');
    assert(intent&&intent.settled&&intent.value===baseline,'final rapid toggle intent settles to the starting state');
    assert.equal(h.activeCount.textContent,`${baseline?1:0}/2 ACTIVE`,'active-count summary follows the rapid toggle intent state');
+   assert.equal(h.scopeActiveCount.textContent,h.activeCount.textContent,'scope-panel summary matches the strip summary after rapid toggle');
+   assert.equal(h.scopeActiveCount.dataset.enabled,h.activeCount.dataset.enabled,'scope-panel summary matches the strip active-state colour flag');
   }
   {
    const h=await makeHarness();
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','active-count summary reflects native disabled placements');
+   assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','scope-panel summary reflects native disabled placements');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'false','scope-panel summary shows the inactive colour state');
    let deliverSnapshot=null;
    const staleSnapshot=new Promise(resolve=>{deliverSnapshot=resolve;});
    h.api.queueSnapshot(staleSnapshot);
@@ -1989,6 +1996,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(entry.status.dataset.enabled,'true');
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary reflects effective toggle intent');
    assert.equal(h.activeCount.dataset.enabled,'true');
+   assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','scope-panel summary reflects effective toggle intent');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true','scope-panel summary shows the active colour state');
    const fence=h.api.mutationSerial();
    deliverSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
@@ -2000,6 +2009,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(h.api.intents.has('0:native:eq'),'stale pre-fence snapshot does not delete the settled intent');
    assert.equal(entry.status.textContent,'ACTIVE','pre-fence snapshot keeps the active header state');
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','pre-fence snapshot retains the effective active-count summary');
+   assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','pre-fence snapshot retains the effective scope-panel summary');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true');
    assert.deepEqual(h.state.errors,[]);
   }
   {
@@ -2009,6 +2020,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(entry.status.textContent,'ACTIVE','production renderInputFxPanels shows active state after effective toggle');
    assert.equal(entry.status.dataset.enabled,'true');
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary reflects the effective toggle intent');
+   assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','scope-panel summary reflects the effective toggle intent');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true');
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
@@ -2018,17 +2031,22 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(entry.status.dataset.enabled,'false');
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','post-fence expiry returns the active-count summary to native state');
    assert.equal(h.activeCount.dataset.enabled,'false');
+   assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','post-fence expiry returns the scope-panel summary to native state');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'false');
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:true},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
    assert.equal(h.api.effectiveEnabled(0,'native:eq',true),true,'expired intent no longer overrides later native state');
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary reflects later native enabled state');
+   assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','scope-panel summary reflects later native enabled state');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true');
    assert.deepEqual(h.state.errors,[]);
   }
   {
    const h=await makeHarness();
    await seedTwo(h);
    assert.equal(h.activeCount.textContent,'2/2 ACTIVE','active-count summary reflects both seeded placement intents');
+   assert.equal(h.scopeActiveCount.textContent,'2/2 ACTIVE','scope-panel summary reflects both seeded placement intents');
    const reply=await h.api.sendMixer({slot:0,backend:'native:eq',expectedBackend:'native:eq',parameters:{p1Gain:3}},false,'fx');
    assert.equal(reply.ok,true);
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
@@ -2037,6 +2055,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'cleared slot falls back to native disabled state');
    assert.equal(h.api.effectiveEnabled(1,'native:delay',false),true,'other-slot input FX intent remains');
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary drops the cleared slot intent');
+   assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','scope-panel summary drops the cleared slot intent');
    assert.deepEqual(h.state.errors,[]);
   }
   {
@@ -2046,6 +2065,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const reply=await h.api.sendMixer({slot:0,backend:'native:eq',expectedBackend:'native:eq',reset:true},false,'fx');
    assert.equal(reply.ok,false);
    assert.equal(h.api.intents.size,2,'rejected non-toggle input FX mutation retains slot intents');
+   assert.equal(h.scopeActiveCount.textContent,'2/2 ACTIVE','rejected non-toggle input FX mutation retains the scope-panel summary');
    assert.deepEqual(h.state.errors,['rejected']);
   }
   for(const [action,fields] of [
@@ -2059,6 +2079,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(reply.ok,true,'accepted '+action+' input mutation succeeds');
    assert.equal(h.api.intents.size,0,'accepted '+action+' clears all input FX enabled intents');
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','accepted '+action+' resets the active-count summary');
+   assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','accepted '+action+' resets the scope-panel summary');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'false');
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
     {operation:'mixer',action,inputId:0,generation:7,...fields},'accepted '+action+' sends exact request');
    assert.deepEqual(h.state.errors,[]);
@@ -2068,6 +2090,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const entry=h.api.entries().get(0);
    assert.equal(entry.status.textContent,'BYPASSED','initial disabled placement header shows bypassed');
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','initial active-count summary reflects native disabled placements');
+   assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','initial scope-panel summary reflects native disabled placements');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'false');
    h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
    const reply=await h.eqTarget().dispatch('toggle');
    assert.deepEqual(JSON.parse(JSON.stringify(reply)),{ok:false,error:'Input mixer command rejected'});
@@ -2076,18 +2100,24 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(entry.status.textContent,'BYPASSED','rejected toggle rolls the placement header back to bypassed');
    assert.equal(entry.status.dataset.enabled,'false');
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','rejected toggle rolls the active-count summary back to native state');
+   assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','rejected toggle rolls the scope-panel summary back to native state');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'false');
    assert.deepEqual(h.state.errors,['Input mixer command rejected'],'rejected toggle surfaces once without spurious errors');
   }
   {
    const h=await makeHarness();
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[{slot:0,backend:'native:eq',enabled:true}]}]}});
    assert.equal(h.activeCount.textContent,'1/1 ACTIVE','active-count summary reflects native enabled placement');
+   assert.equal(h.scopeActiveCount.textContent,'1/1 ACTIVE','scope-panel summary reflects native enabled placement');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true');
    h.setRpc(async()=>{throw Error('transport');});
    const reply=await h.eqTarget().dispatch('toggle');
    assert.equal(reply,null,'transport-failed toggle returns no reply');
    assert.equal(h.api.intents.size,0,'transport-failed toggle rolls back its intent');
    assert.equal(h.api.effectiveEnabled(0,'native:eq',true),true,'transport-failed toggle rolls back to native enabled state');
    assert.equal(h.activeCount.textContent,'1/1 ACTIVE','transport-failed toggle rolls the active-count summary back to native enabled state');
+   assert.equal(h.scopeActiveCount.textContent,'1/1 ACTIVE','transport-failed toggle rolls the scope-panel summary back to native enabled state');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true');
    assert.deepEqual(h.state.errors,['transport'],'transport-failed toggle surfaces once');
   }
   console.log('PASS: input FX bypass intents cover rapid double toggles from both states, stale pre-fence retention, post-fence expiry, accepted mutation/preset clearing and failed-toggle rollback');
