@@ -17648,3 +17648,20 @@ EVIDENCE
 
 REMAINING
 - Deterministic coordinator validation/audit/acceptance and publish. No unrelated/protected paths staged or altered.
+AUTHOR: audit worker - 18 December 2026 UTC
+SOURCE CHECKPOINT: 22aa470231896e0f42163cb06d1487773d2fa52e + accepted accessible stored-preset labels for INPUT 0 FX placement status and active summaries
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: accessible naming and status announcements for INPUT 0 FX placements
+
+OUTCOME
+- Give each INPUT 0 FX placement section in resources/native/looper.js an accessible name (for example aria-label "Input 0 FX placement N <effect name> (<letter>)") matching the visible placement header, and expose the placement header status span to assistive technology properly (role="status" or equivalent non-intrusive live region only if it does not spam on polls, or an appropriate semantic label) so stored-preset/ACTIVE|BYPASSED state changes are accessible without relying on a bare aria-label on a generic span.
+- Preserve visible text, title tooltips, data-enabled, focus/navigation, existing markup structure, CSS, DSP/schema/state and all current aria-labels/behavior.
+
+FILES
+- resources/native/looper.js
+- tests/FrontendTests.cjs
+- tests/InputFxLayoutUi.cjs
+- tests/NativeUiSmoke.cjs
+
+REPRODUCER / COVERAGE
+- Run node --check on changed JS files; FrontendTests.cjs; affected native incremental build and WebView2 smoke as needed per testing cadence. Retain logs and report exact commands/results. Do not alter protected files.

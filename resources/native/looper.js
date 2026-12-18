@@ -1059,10 +1059,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const slot=fx.slot,backend=fx.backend;
             const wrapper=document.createElement('section');
             wrapper.className='input-fx-placement';
+            wrapper.setAttribute('aria-label',`Input 0 FX placement ${slot+1} ${meta.name} (${meta.letter})`);
             wrapper.dataset.inputSlot=String(slot);wrapper.dataset.backend=backend;wrapper.dataset.effect=meta.key;
             const header=document.createElement('div');header.className='input-fx-placement-header';
             const label=document.createElement('span');label.textContent=`FX ${slot+1} · ${meta.name} (${meta.letter})`;
             const status=document.createElement('span');status.className='input-fx-placement-state';status.id=`native-input-0-fx-${slot}-state`;
+            status.setAttribute('role','status');status.setAttribute('aria-live','polite');
             const clear=document.createElement('button');clear.type='button';clear.className='small';clear.textContent='CLEAR SLOT';
             clear.setAttribute('aria-label',`Clear input FX slot ${slot+1}`);clear.dataset.inputFxClear=String(slot);
             clear.addEventListener('click',()=>{
@@ -1150,10 +1152,16 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const enabledState=inputFxEffectiveEnabled(entry.slot,entry.backend,!!fx?.enabled);
                 const preset=inputFxStoredPreset(fx);
                 const state=enabledState?'ACTIVE':'BYPASSED';
-                entry.status.textContent=preset?`${state} · ${preset}`:state;
-                entry.status.dataset.enabled=String(enabledState);
-                entry.status.title=preset?`${state} · stored preset: ${preset}`:'';
-                entry.status.setAttribute('aria-label',`Input 0 FX placement ${entry.slot+1} ${entry.status.textContent}`);
+                const statusText=preset?`${state} · ${preset}`:state;
+                const statusLabel=`Input 0 FX placement ${entry.slot+1} ${statusText}`;
+                const statusTitle=preset?`${state} · stored preset: ${preset}`:'';
+                const enabledFlag=String(enabledState);
+                // A live region must only mutate when the announced state or
+                // stored preset actually changes, never on every 66ms poll.
+                if(entry.status.textContent!==statusText)entry.status.textContent=statusText;
+                if(entry.status.dataset.enabled!==enabledFlag)entry.status.dataset.enabled=enabledFlag;
+                if(entry.status.title!==statusTitle)entry.status.title=statusTitle;
+                if(entry.status.getAttribute('aria-label')!==statusLabel)entry.status.setAttribute('aria-label',statusLabel);
                 entry.clear.disabled=!active;
             }
             updateInputFxActiveCount();

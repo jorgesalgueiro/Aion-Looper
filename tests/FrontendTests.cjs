@@ -2246,6 +2246,13 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     {slot:1,backend:'native:eq',enabled:true,preset:'Bass'},
     {slot:2,backend:'native:compressor',enabled:false,preset:'drums'}]));
    const entries=h.api.entries();
+   assert.equal(entries.get(0).wrapper.getAttribute('aria-label'),'Input 0 FX placement 1 EQ (10-Band) (Q)','placement section accessible name matches its visible header effect and letter');
+   assert.equal(entries.get(1).wrapper.getAttribute('aria-label'),'Input 0 FX placement 2 EQ (10-Band) (Q)','duplicate placement section keeps its own slot in the accessible name');
+   assert.equal(entries.get(2).wrapper.getAttribute('aria-label'),'Input 0 FX placement 3 COMPRESSOR (C)','bypassed placement section is named from its own header effect and letter');
+   for(const entry of entries.values()){
+    assert.equal(entry.status.getAttribute('role'),'status',entry.status.id+' status span is a live status region');
+    assert.equal(entry.status.getAttribute('aria-live'),'polite',entry.status.id+' status span announces non-intrusively');
+   }
    assert.equal(entries.get(0).status.textContent,'ACTIVE · Drums','active EQ placement header shows its stored preset');
    assert.equal(entries.get(1).status.textContent,'ACTIVE · Bass','duplicate EQ placement keeps its own stored preset in its header');
    assert.equal(entries.get(2).status.textContent,'BYPASSED · drums','bypassed placement header still reports its natively stored preset');
@@ -2347,6 +2354,33 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(reloaded.activeCount.getAttribute('aria-label'),expectedTitle,'reload restores the strip summary aria-label from the native snapshot');
    assert.equal(reloaded.scopeActiveCount.getAttribute('aria-label'),expectedTitle,'reload restores the scope summary aria-label from the native snapshot');
    console.log('PASS: input FX placement headers/status, active summary tooltips and accessible names surface natively stored presets through apply, manual/MIDI clearing, rejection, full/chain recall and reload');
+  }
+  {
+   // The placement status live region must not mutate or re-announce on
+   // unchanged polls, while real ACTIVE/BYPASSED and stored-preset changes do.
+   const h=await makeHarness();
+   const entry=h.api.entries().get(0);
+   let textWrites=0,labelWrites=0;
+   let text=entry.status.textContent;
+   Object.defineProperty(entry.status,'textContent',{configurable:true,get(){return text;},set(value){++textWrites;text=String(value);}});
+   const setAttribute=entry.status.setAttribute;
+   entry.status.setAttribute=function(name,value){if(name==='aria-label')++labelWrites;return setAttribute.call(entry.status,name,value);};
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:false},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
+   assert.equal(textWrites,0,'unchanged snapshot poll does not rewrite the live status text');
+   assert.equal(labelWrites,0,'unchanged snapshot poll does not rewrite the live status aria-label');
+   assert.equal(entry.status.getAttribute('role'),'status','placement status keeps its status role across polls');
+   assert.equal(entry.status.getAttribute('aria-live'),'polite','placement status keeps polite live semantics across polls');
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:true,preset:'Drums'},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
+   assert.equal(textWrites,1,'state/preset change rewrites the live status text once');
+   assert.equal(labelWrites,1,'state/preset change rewrites the live status aria-label once');
+   assert.equal(entry.status.textContent,'ACTIVE · Drums','live status text exposes the stored preset state change');
+   assert.equal(entry.status.getAttribute('aria-label'),'Input 0 FX placement 1 ACTIVE · Drums','live status accessible label exposes the stored preset state change');
+   assert.equal(h.activeCount.getAttribute('aria-label'),'Input 0 FX chain: 1 of 2 placements active · FX 1 Q: Drums','summary accessible label still follows the same state');
+   console.log('PASS: INPUT 0 FX placement sections carry accessible effect names and status spans are non-spamming polite live regions');
   }
   {
    const h=await makeHarness();

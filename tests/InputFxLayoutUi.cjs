@@ -50,6 +50,13 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert(layout.effects.map(e=>e.key).join(',')==='eq,compressor,delay,drive');
   assert(layout.effects.every(e=>e.scope==='input'&&e.visible),'shared regular input panels are visible');
   assert(layout.eqCanvas&&layout.compressorCurve&&layout.compressorPreset&&layout.delaySync&&layout.drivePreset,'shared regular controls and canvases exist on input placements');
+  const a11y=await evaluate(`[...document.querySelectorAll('#native-input-fx-panels .input-fx-placement')].map(w=>{const label=w.querySelector('.input-fx-placement-header > span'),status=w.querySelector('.input-fx-placement-state');return {slot:Number(w.dataset.inputSlot),name:w.getAttribute('aria-label'),header:label?.textContent,state:status?.textContent,stateLabel:status?.getAttribute('aria-label'),role:status?.getAttribute('role'),live:status?.getAttribute('aria-live')};})`);
+  assert.deepEqual(a11y.map(item=>item.name),['Input 0 FX placement 1 EQ (Q)','Input 0 FX placement 2 Compressor (C)','Input 0 FX placement 3 Delay (D)','Input 0 FX placement 4 Distortion (T)'],'each placement section has an accessible name matching its visible effect header: '+JSON.stringify(a11y));
+  assert.deepEqual(a11y.map(item=>item.header),['FX 1 · EQ (Q)','FX 2 · Compressor (C)','FX 3 · Delay (D)','FX 4 · Distortion (T)'],'visible placement headers are unchanged: '+JSON.stringify(a11y.map(item=>item.header)));
+  assert(a11y.every((item,index)=>item.state&&item.role==='status'&&item.live==='polite'&&item.stateLabel===`Input 0 FX placement ${index+1} ${item.state}`),'placement status spans are polite status regions with matching accessible labels: '+JSON.stringify(a11y));
+  const idleStatus=await evaluate(`(async()=>{const statuses=[...document.querySelectorAll('#native-input-fx-panels .input-fx-placement-state')];let mutations=0;const observer=new MutationObserver(records=>{mutations+=records.length;});for(const status of statuses)observer.observe(status,{attributes:true,childList:true,characterData:true,subtree:true});await new Promise(resolve=>setTimeout(resolve,400));observer.disconnect();return {count:statuses.length,mutations};})()`);
+  assert.equal(idleStatus.count,4,'placement status live regions are observed');
+  assert.equal(idleStatus.mutations,0,'unchanged snapshot polls do not mutate placement status live regions');
   // Regular input controls target only their explicit input placement.
   const beforeComp=await evaluate(`AionNative.request({operation:'snapshot'})`);
   const beforeEq=JSON.stringify(beforeComp.mixer.inputs[0].fxSlots.find(fx=>fx.slot===0));
@@ -135,6 +142,11 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const setEqEnabled=async enabled=>{
    assert((await request({operation:'mixer',action:'fx',inputId:0,slot:0,backend:'native:eq',expectedBackend:'native:eq',enabled})).ok);
    await wait(`document.querySelector('#native-input-0-fx-0-native-eq-enabled')?.checked===${enabled}&&document.querySelector('#native-input-fx-links input[data-slot="0"]')?.checked===${enabled}`,'EQ bypass baseline '+enabled);
+   const state=await evaluate(`(()=>{const status=document.querySelector('#native-input-0-fx-0-state');return {text:status?.textContent,label:status?.getAttribute('aria-label'),enabled:status?.dataset.enabled,role:status?.getAttribute('role'),live:status?.getAttribute('aria-live')};})()`);
+   assert.equal(state.text,enabled?'ACTIVE':'BYPASSED','placement status announces the native bypass state');
+   assert.equal(state.label,`Input 0 FX placement 1 ${state.text}`,'placement status accessible label follows the bypass state');
+   assert.equal(state.enabled,String(enabled),'placement status colour flag follows the bypass state');
+   assert(state.role==='status'&&state.live==='polite','placement status keeps its live status semantics after bypass changes');
   };
   const rapidDouble=async(selector,label)=>{
    const result=await evaluate(`(async()=>{const t=document.querySelector(${JSON.stringify(selector)});if(!t)throw Error('Missing '+${JSON.stringify(selector)});const start=t.checked;t.checked=!start;t.dispatchEvent(new Event('change',{bubbles:true}));t.checked=start;t.dispatchEvent(new Event('change',{bubbles:true}));const s=await AionNative.request({operation:'snapshot'});return {start,checked:t.checked,enabled:s.mixer.inputs[0].fxSlots.find(fx=>fx.slot===0)?.enabled};})()`);
