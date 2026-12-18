@@ -1502,7 +1502,16 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         });
         document.addEventListener('keydown',e=>keyboard.down(e));
         document.addEventListener('keyup',e=>keyboard.up(e));
-        window.addEventListener('blur',()=>keyboard.cancel());
+        window.addEventListener('blur',()=>{
+            keyboard.cancel();
+            rows.forEach(r=>{
+                const pointer=r.main._capturedPointer;
+                if(pointer===undefined)return;
+                delete r.main._capturedPointer;
+                try{r.main.releasePointerCapture?.(pointer);}catch{}
+            });
+            refresh();
+        });
         function createRows(s) {
             const markup=window.AionLoopMarkup(s,mode), container=document.getElementById('loopContainer');
             container.replaceChildren();
