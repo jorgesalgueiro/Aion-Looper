@@ -959,6 +959,21 @@ int inputFxCoreTests(int block){
 
 int inputFxProcessorTests(int block){
     using namespace aion;
+    {
+        InputFxChain chain{};
+        chain[0].backend=InputFxBackend::drive;chain[0].drive[0]=23;chain[0].enabled=true;chain[0].drivePreset=2;
+        chain[2].backend=InputFxBackend::drive;chain[2].drive[0]=67;
+        masterCheck(reorderInputFx(chain,"TQT"),"input chain accepts repeated effect occurrences");
+        masterCheck(chain[0].drive[0]==23&&chain[0].enabled&&chain[0].drivePreset==2
+            &&chain[2].drive[0]==67&&!chain[2].enabled,"input chain preserves distinct settings/bypass/preset per occurrence");
+        masterCheck(chain[1].backend==InputFxBackend::equalizer&&!chain[1].enabled,"new chain member starts bypassed");
+        for(const auto invalid:{"QCDTB","R","q","Q?"}){
+            masterCheck(!reorderInputFx(chain,invalid),"input chain rejects capacity/unsupported/Reverse references");
+            masterCheck(chain[0].drive[0]==23&&chain[2].drive[0]==67,"rejected input chain is atomic");
+        }
+        masterCheck(reorderInputFx(chain,""),"input chain supports explicit clear");
+        for(const auto& fx:chain)masterCheck(fx.backend==InputFxBackend::empty,"input chain clear empties every slot");
+    }
     MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
     const auto set=f.mixerSet([](juce::DynamicObject& object){object.setProperty("trim",0.5);object.setProperty("fader",0.4);});
     masterCheck(static_cast<bool>(set.getProperty("ok",{})),"input FX trim/fader setup");
@@ -968,6 +983,103 @@ int inputFxProcessorTests(int block){
         object.setProperty("parameters",juce::var(values));
     });};
     masterCheck(static_cast<bool>(configure(12).getProperty("ok",{})),"input FX shared request accepted");
+    const auto order=[&](const juce::var& letters){return f.mixerSet([&](juce::DynamicObject& object){object.setProperty("action","chain");object.setProperty("order",letters);});};
+    masterCheck(static_cast<bool>(order("DQ").getProperty("ok",{})),"input chain shared native command accepted");
+    const auto chainState=juce::JSON::toString(f.snapshot().getProperty("mixer",{}));
+    for(const auto invalid:{juce::var("R"),juce::var("QCDTB"),juce::var(123)})
+        masterCheck(!static_cast<bool>(order(invalid).getProperty("ok",{})),"input chain shared command rejects invalid order");
+    masterCheck(juce::JSON::toString(f.snapshot().getProperty("mixer",{}))==chainState,"input chain invalid request preserves mixer state");
+    masterCheck(static_cast<bool>(order("Q").getProperty("ok",{})),"input chain restores EQ after reordering without losing values");
+    masterCheck(!static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("expectedBackend","empty");object.setProperty("enabled",false);}).getProperty("ok",{})),"stale empty-slot edit cannot replace an occupied effect");
+    masterCheck(!static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("expectedBackend",123);object.setProperty("enabled",false);}).getProperty("ok",{})),"placement guard rejects non-string identity");
+    masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("expectedBackend","empty");object.setProperty("backend","native:eq");object.setProperty("enabled",true);}).getProperty("ok",{})),"rapid creation gestures can update the same newly-created backend");
+    const auto savedOrder=f.mixerSet([](juce::DynamicObject& object){object.setProperty("action","savePreset");object.setProperty("name","Order-only regression");});
+    masterCheck(static_cast<bool>(savedOrder.getProperty("ok",{})),"input order-only fixture saved");
+    const auto orderId=savedOrder.getProperty("preset",{}).getProperty("id",{});
+    masterCheck(static_cast<bool>(configure(6).getProperty("ok",{})),"input order-only fixture current settings differ");
+    masterCheck(static_cast<bool>(order("DQ").getProperty("ok",{})),"input order-only fixture reordered");
+    const auto recallOrder=f.mixerSet([&](juce::DynamicObject& object){object.setProperty("action","applyChainPreset");object.setProperty("presetId",orderId);});
+    masterCheck(static_cast<bool>(recallOrder.getProperty("ok",{})),"input chain preset order command accepted");
+    const auto recalledFx=f.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0].getProperty("fxSlots",{});
+    masterCheck(recalledFx.size()==1&&recalledFx[0].getProperty("backend",{}).toString()=="native:eq"
+        &&static_cast<double>(recalledFx[0].getProperty("parameters",{}).getProperty("p1Gain",{}))==6.0,
+        "input chain preset recalls order without restoring saved effect settings");
+    masterCheck(!static_cast<bool>(f.mixerSet([](juce::DynamicObject& object){object.setProperty("action","applyChainPreset");object.setProperty("presetId",0);}).getProperty("ok",{})),"input chain preset rejects unknown identity");
+    masterCheck(static_cast<bool>(f.mixerSet([&](juce::DynamicObject& object){object.setProperty("action","deletePreset");object.setProperty("presetId",orderId);}).getProperty("ok",{})),"input order-only fixture cleaned");
+    masterCheck(static_cast<bool>(configure(12).getProperty("ok",{})),"input EQ settings restored after order-only regression");
+    {
+        const auto curve=f.call([&](juce::DynamicObject& object){
+            object.setProperty("operation","equalizer");object.setProperty("action","curve");
+            object.setProperty("inputId",0);object.setProperty("slot",0);
+        });
+        masterCheck(static_cast<bool>(curve.getProperty("ok",{}))
+            &&curve.getProperty("points",{}).size()==256
+            &&curve.getProperty("ranges",{}).size()==6
+            &&static_cast<double>(curve.getProperty("maximum",{}))>0,
+            "input EQ curve shares native response calculation");
+        const auto width=f.mixerFx([](juce::DynamicObject& object){
+            auto* width=new juce::DynamicObject();
+            width->setProperty("band",1);width->setProperty("edge",1800.0);
+            object.setProperty("width",juce::var(width));
+        });
+        masterCheck(static_cast<bool>(width.getProperty("ok",{})),"input EQ bandwidth edit accepted");
+        const auto withed=f.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0].getProperty("fxSlots",{})[0];
+        const double changedQ=static_cast<double>(withed.getProperty("parameters",{}).getProperty("p1Q",{}));
+        float expectedQ=0;
+        masterCheck(eqPeakQ(1200.0f,1800.0,48000.0,expectedQ)
+            &&std::abs(changedQ-expectedQ)<1e-6,"input EQ bandwidth uses native Q calculation");
+        masterCheck(!static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){
+            auto* width=new juce::DynamicObject();width->setProperty("band",1);width->setProperty("edge",1800.0);
+            auto* values=new juce::DynamicObject();values->setProperty("p1Gain",1.0);
+            object.setProperty("width",juce::var(width));object.setProperty("parameters",juce::var(values));
+        }).getProperty("ok",{})),"input EQ bandwidth rejects combined edits");
+        masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("reset",true);}).getProperty("ok",{})),
+            "input FX reset accepted");
+        const auto reset=f.call([&](juce::DynamicObject& object){
+            object.setProperty("operation","equalizer");object.setProperty("action","curve");
+            object.setProperty("inputId",0);object.setProperty("slot",0);
+        });
+        masterCheck(static_cast<bool>(reset.getProperty("ok",{}))
+            &&static_cast<double>(reset.getProperty("equalizer",{}).getProperty("values",{}).getProperty("p1Freq",{}))==1000.0
+            &&static_cast<double>(reset.getProperty("equalizer",{}).getProperty("values",{}).getProperty("p1Q",{}))
+                ==static_cast<double>(eqDefaults()[5]),
+            "input FX reset restores native defaults");
+        const auto setComp=f.mixerFx([](juce::DynamicObject& object){
+            object.setProperty("backend","native:compressor");object.setProperty("enabled",true);
+        });
+        masterCheck(static_cast<bool>(setComp.getProperty("ok",{})),"input Compressor fixture accepted");
+        const auto compCurve=f.call([&](juce::DynamicObject& object){
+            object.setProperty("operation","compressor");object.setProperty("action","curve");
+            object.setProperty("inputId",0);object.setProperty("slot",0);
+        });
+        masterCheck(static_cast<bool>(compCurve.getProperty("ok",{}))
+            &&compCurve.getProperty("points",{}).size()==321,"input Compressor curve shares native response calculation");
+        masterCheck(!static_cast<bool>(f.call([&](juce::DynamicObject& object){
+            object.setProperty("operation","equalizer");object.setProperty("action","curve");
+            object.setProperty("inputId",0);object.setProperty("slot",0);
+        }).getProperty("ok",{})),"input EQ curve rejects non-EQ backend");
+        masterCheck(static_cast<bool>(f.mixerFx([](juce::DynamicObject& object){object.setProperty("reset",true);}).getProperty("ok",{})),
+            "input Compressor reset accepted");
+        {
+            struct ResetCase{const char* backend;const char* parameter;double value;};
+            for(const auto& item:{ResetCase{"native:delay","time",0.375},ResetCase{"native:drive","amount",40.0},
+                ResetCase{"native:reverb","volume",1.0},ResetCase{"native:dusk","time",1500.0}}){
+                masterCheck(static_cast<bool>(f.mixerFx([&](juce::DynamicObject& object){
+                    object.setProperty("backend",item.backend);
+                    auto* values=new juce::DynamicObject();values->setProperty(item.parameter,item.value==1.0?2.0:item.value+1.0);
+                    object.setProperty("parameters",juce::var(values));
+                }).getProperty("ok",{})),"input reset fixture accepted");
+                masterCheck(static_cast<bool>(f.mixerFx([&](juce::DynamicObject& object){object.setProperty("reset",true);}).getProperty("ok",{})),
+                    "input reset accepted for all backends");
+                const auto fxSlot=f.snapshot().getProperty("mixer",{}).getProperty("inputs",{})[0].getProperty("fxSlots",{})[0];
+                masterCheck(fxSlot.getProperty("backend",{}).toString()==item.backend
+                    &&fxSlot.getProperty("preset",{}).toString().isEmpty()
+                    &&std::abs(static_cast<double>(fxSlot.getProperty("parameters",{}).getProperty(item.parameter,{}))-item.value)<1e-6,
+                    "input reset restores native defaults and clears preset");
+            }
+        }
+        masterCheck(static_cast<bool>(configure(12).getProperty("ok",{})),"input EQ fixture restored after shared curve checks");
+    }
     masterCheck(!static_cast<bool>(configure(24.0000001).getProperty("ok",{})),"input FX rejects out-of-range before float rounding");
     const auto bad=f.mixerFx([](juce::DynamicObject& object){
         auto* values=new juce::DynamicObject();values->setProperty("notAParameter",1);

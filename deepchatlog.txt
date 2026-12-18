@@ -17182,4 +17182,100 @@ LOCAL EVIDENCE (all exit 0; logs under build/agent-automation/worker-dev/)
 Earlier failed attempts retained in the same directory (test-harness stale generation fixed with zero-frame flush; pump zeros shifted Dusk grain phase before take).
 
 REMAINING DETERMINISTIC VALIDATION
-Coordinator incremental Standalone/processor builds, core-project-open, Linux isolated gate, unaffected JS/frontend checks, and independent audit.
+Coordinator incremental Standalone/processor builds, core-project-open, Linux isolated gate, unaffected JS/frontend checks, and independent audit.TASK TYPE: implementation
+AUTHOR: audit coordinator, 17 December 2026 UTC.
+ACTIVE ASSIGNMENT — next native input FX backend slice (native:zigz).
+
+OUTCOME
+- The accepted input mixer slice now provides native:eq, native:compressor, native:delay, native:drive, native:reverb and native:dusk backends with bounded off-callback prepared pools, strict MixerState v3 state, FX-only preset library and INPUT 0 Effects Controls UI/CLI parity.
+- Implement the next existing native effect as an InputId 0 input FX backend (prefer native:zigz; if its DSP contract needs an owner decision, stop and report instead of inventing one), reusing existing native ZigZ DSP controls/ranges/presets without new DSP or runtime migration.
+- Preserve the approved input mixer path: channel source -> DRY -> trim/FX on WET -> performed fader/pan/mute -> master; monitoring independent; solo monitor-only; click/count-in excluded from master; no CLAP hosting, live DAW integration or plugin latency compensation in this slice.
+- Keep storage off the audio callback with a bounded per-slot prepared pool and fixed per-slot seed (or document the existing seed contract if ZigZ uses one), reuse prepared objects for live enable/bypass/parameter/preset edits with existing smoothing, refuse saturation atomically and retire/reclaim handles lock-free. No audio-callback allocation, free, locks or file/UI work.
+- Extend strict MixerState v3 FxSlot parse/serialize with exact-double parameters and preset index, retain v1/v2/v3 compatibility, reject malformed/out-of-range/non-finite state atomically, keep Loop track effect ownership separate and include the backend in FX-only preset capture/apply.
+- Extend the INPUT 0 FX UI, CLI docs and focused 64/128 core/processor tests symmetrically for the new backend. Keep changes limited to the active slice; do not touch protected owner/private paths.
+
+CHANGED FILES
+- Expected: source/core/InputMixer.h, source/plugin/Processor.cpp, resources/native/looper.js, docs/CLI.md, docs/DUSK.md (or the new effect's doc), docs/PERFORMANCE_RECORDING_EXPORT.md, tests/MasterRecordTests.cpp, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs, tests/ProjectSaveTests.cpp.
+- Source checkpoint: working tree on base 44c5600f76996e41fb62c7777d8438479efd5767 after accepted input Dusk commit (stage only the 10 accepted task files; leave protected snapshot paths untouched).
+
+LOCAL EVIDENCE
+- Run focused core/processor master-record and project-save 64/128 checks plus FrontendTests and JS syntax; retain logs and exit status. Report unrun/device/listening checks honestly.AUTHOR: Codex, relaying explicit owner UI correction - 17 December 2026 UTC
+SOURCE CHECKPOINT: 07389bbdcb205ff654e09f01df729935041427fa (accepted/pushed current task)
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Correct input FX UI to match loop tracks, before another backend.
+
+OWNER UI CORRECTION — 17 December 2026 UTC
+
+Priority immediately after the current Dusk lifecycle repair is accepted: align input FX presentation and interactions with existing LOOP tracks and the pinned Ascii-Looper reference. No new input backend before this UI correction is complete. This is an implementation assignment, not another speculative UI design gate.
+
+The owner explicitly requests:
+- Each actual input strip has compact effect-letter hyperlinks with enable/bypass, an editable FX chain, chain presets and general/full FX presets, like loop tracks.
+- Clicking an effect link selects that input's tab in the existing Effects Controls area and brings the matching effect panel into view. Changing an input must never target a loop or a different input.
+- One Effects Controls tab per real input, with individually headed, well organized effect panels using the same spacing, grouping, labels, units and control conventions as loop tracks. Do not retain the single long wrapping row of all input effect controls, the generic FX 1/2/3/4 selector as the primary user workflow, or implementation/backend/ownership labels as product copy.
+- The old Ascii shared input bus was a software limitation, not the desired architecture. Effects belong to each input. Every input eventually supports the same effects as loop tracks except Reverse. No bus recreation, fake extra inputs, speculative plugin UI or audio backend migration.
+- Keep input source, gain, fader, pan, monitoring, routing and meters in the input mixer. Detailed effect controls live below in Effects Controls. Keep built-in effect letters and saved IDs stable.
+
+Source inspected by Codex:
+- .reference/Ascii-Looper/main.js:2756-2838: compact Input Bus chain/preset row and effect-character hyperlinks. Transfer these interaction conventions to each real input, not its shared bus topology.
+- .reference/Ascii-Looper/Modules/loopTracks.js:3961 and 4469 onward: effect navigation and Effects Controls tabs.
+- resources/native/loop-view.js:245-263: current Aion loop FULL PRESET, CHAIN PRESET and chain controls; :30 effect-link navigation. Use current loop card/control styles as the implementation exemplar.
+- resources/ui/Modules/loopTracks.js generateEffectsControlsHTML and renderEffectsTabs; resources/ui/Modules/effects.js goToControl and preset handling. Verify current definitions before editing; reuse shared layout/catalog where practical, keep native ownership.
+- resources/native/looper.js:35 onward is the inconsistent input panel: flat concatenated controls, generic slot selector, technical labels. Backend support is currently EQ, Compressor, Delay, Drive/Distortion, Reverb and candidate Dusk. Do not invent unsupported capabilities.
+
+Implement one focused UI correction with the existing native input chain and exact processor command path. Preserve all accepted Drive rejection/retry and Dusk ownership fixes. Existing internal slot IDs/capacity and state compatibility must remain intact; letters are user references, not backend IDs. Never drop or replace an occupied slot silently, collapse duplicate placements, or show an unapplied/unsupported effect as active. Reordering/preset application must preserve existing parameter/preset state and have atomic rejection/recovery. If a desired full/chain preset is incompatible with the current input schema/capacity, report the concrete gap and implement the smallest independently testable shared command/state extension needed, rather than a disconnected cosmetic control. General/full presets mean complete FX state as in loop tracks, not unapproved whole-mixer/routing recall.
+
+Acceptance: frontend checks for chain letters/order, target-scoped navigation and presets; actual WebView2 checks that input strip links select the proper input tab and panel, grouped panels are visible and usable at the normal window size, loop state is unchanged, and rejected commands restore native truth. Check for accidental loop-trigger shortcuts/bubbling and keyboard focus loss. Retain screenshots of input strip and Effects Controls for visual review. Run mapped local checks and affected state/audio regressions if command/state changes; reuse exact unchanged DSP evidence. Fresh independent review must assess interaction/layout against loop tracks, not merely check that controls exist. No musical/device claims from software tests.
+
+AUTHOR: Codex - 18 December 2026 UTC
+SOURCE CHECKPOINT: 07389bbdcb205ff654e09f01df729935041427fa plus eight-file unaccepted candidate.
+TASK TYPE: verification
+ACTIVE ASSIGNMENT: Fresh LOW independent audit of the input FX consistency repair after mapped local acceptance. Repair concrete failures before acceptance; no new backend until this UI slice is accepted. Codex implemented this candidate and cannot approve itself.
+
+Owner requires loop-style per-input UI: strip letter links/bypass, CHAIN + chain/full presets; effect parameters in named, organized panels under each real input tab. No shared-bus topology or Reverse. Only actual InputId 0 currently exists. All six implemented input backends have grouped panels; EQ has band groups. Duplicate occurrences keep independent placement selection. Secondary manual placement/library controls remain; occupied selection affects only the matching card. Help is collapsed without hiding meters/capture warnings.
+Native additions: bounded staged Q/C/D/T/B/K chain reorder preserving occurrence settings, applyChainPreset using validated library ID lookup for order-only recall, and optional expectedBackend guard preventing different-occupant replacement while allowing rapid same-backend creation edits. Full applyPreset/state schema/IDs/routing/DSP stay intact. Input controls still use shared native commands; no product AudioContext or reference-asset changes.
+
+Evidence: build/input-ui-codex/implementation-evidence.json pins files/logs and scope. Final native 64/128 master-record/input FX/state regressions and full frontend passed. Full NativeUiSmoke passed before the final cosmetic EQ toolbar grouping; final focused InputFxLayoutUi actual WebView2 test passed afterward, including working order-only recall preserving newer settings, reject/retry, duplicate/card isolation, sticky-header reveal and exact preset-aware cleanup. Screenshots: input-strip.png, input-effects.png. Read-only reviewer /root/review_input_ui_correction found no concrete source blocker; this is preliminary, not acceptance. Historical failed development logs retained in the same folder.
+
+Run/reuse mapped exact-input gates, including affected Linux checks and full UI gate on the sealed candidate. NativeUiSmoke invokes the new focused UI test. Changed legacy assertions now check owner-approved strip presets/per-card ownership and exact expectedBackend fields; no tolerance increases, DSP regressions or state assertions removed. Audit actual source, saved-state/queue safety and visual consistency against loop tracks; tests alone do not accept. Protected files/raw handoff history and owner cost/pause guards remain mandatory. Fresh independent receipt, guarded commit/push and next focused assignment belong to the supervisor. No packaging requested.
+
+Owner asked handback before 10:00. This candidate reserves its independent audit for DeepSeek; local checks run now, model audit waits for the normal 10:00 UTC off-peak window. Do not wake Codex for routine success or overlap work.
+AUTHOR: Codex relaying explicit owner correction - 18 December 2026 UTC
+TASK TYPE: verification
+ACTIVE ASSIGNMENT: Independently assess current candidate against the corrected SHARED regular-effects-controls requirement below. Do not accept the separate input widget implementation as finished. Return a focused HIGH implementation repair assignment, then retain independent review before any push.
+
+Owner correction: inputs must use the REGULAR effects and REGULAR effect controls, including the same interactive EQ graph, band editing, controls and presets used on loop tracks. The current native:eq already uses the regular SmoothedEqualizer DSP; its separate input-only slider panel is the wrong UI implementation. Reuse shared presentation components with explicit input/placement versus loop target adapters. Do not clone a second catalog or approximate the regular panels. Apply this to all implemented input effects, and preserve the requirement that inputs eventually support all regular effects except Reverse.
+
+Keep compact letter links, chain order, chain-only/full presets on each actual input strip. Below, each actual input has an Effects Controls tab using the shared regular panels. Preserve independent duplicate placements, regular presets, stable IDs/schema, native GUI/CLI/audio ownership, rejection/focus/generation guards, exact state, DRY/WET routing and real-time safety. No shared-bus restoration, fake inputs, plugin UI or backend rewrite. Finish shared-control reuse before adding another backend.
+
+Current unaccepted eight-file candidate is on 07389bbdcb205ff654e09f01df729935041427fa. Evidence, exact files and prior passing scope: build/input-ui-codex/implementation-evidence.json. Keep useful native chain/order-only preset and placement guard fixes; avoid discarding unrelated accepted work. Current Linux validation is retrying after staging only tests/InputFxLayoutUi.cjs. Old UI checks prove the old design's behavior, not acceptance of these corrected controls. Add focused real WebView2 tests for the shared EQ graph and input/loop target isolation; retain native state/audio regressions and independent review. Archive raw handoffs, protect owner/private files and honor pause/cost windows. Codex is at its allowance floor; delegate routine repair/audit to fresh DeepSeek sessions. No commit/push until corrected acceptance succeeds.
+AUTHOR: DeepSeek audit - 18 December 2026 UTC
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: HIGH repair of the unaccepted candidate on 07389bbdcb205ff654e09f01df729935041427fa to satisfy the owner-corrected SHARED regular-effects-controls requirement.
+
+BLOCKER EVIDENCE: resources/native/looper.js (~lines 2-215) clones a second catalog (inputFxCatalog) and createInputFxLayout input-only cards that merely regroup the old #native-input-* sliders; no interactive EQ graph (#eqCanvas) or shared components from resources/native/equalizer.js, compressor.js, delay.js, drive.js, reverb.js, dusk.js are reused, and there are no explicit input/placement vs loop target adapters. tests/InputFxLayoutUi.cjs and tests/NativeUiSmoke.cjs only validate the rejected input-only widgets. docs/CLI.md documents the rejected design. Smallest reproducer: node -e "const s=require('fs').readFileSync('resources/native/looper.js','utf8');console.log(/inputFxCatalog|createInputFxLayout/.test(s),/eqCanvas|AionEqualizerUI/.test(s))" -> true false; in WebView2, open Effects Controls INPUT 0 tab and observe slider grid, no shared EQ graph canvas.
+
+REQUIRED REPAIR: Refactor the regular effect presentation components (equalizer.js, compressor.js, delay.js, drive.js, reverb.js, dusk.js and their shared catalog/panel provisioning) to accept explicit target adapters for loop track FX versus input placement (input id/slot), preserving stable internal IDs/schema and the existing native GUI/CLI/audio ownership. Inputs must render the SAME regular controls, interactive EQ graph and band editing, regular effect presets, and regular parameter controls, with input-vs-loop target isolation and independent duplicate placements. Do not clone a second catalog or approximate regular panels with input-only sliders/cards. Keep compact letter links, chain order, chain-only/full presets on each actual input strip, and keep the useful native reorderInputFx/chain/applyChainPreset/expectedBackend placement-guard fixes from this candidate. Preserve rejection/focus/generation guards, exact state, DRY/WET routing, real-time safety, input support eventually for all regular effects except Reverse, and do not reopen shared-bus/plugin/backend scope.
+
+TESTS/EVIDENCE: Update tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs and tests/InputFxLayoutUi.cjs to add focused real WebView2 tests for the shared interactive EQ graph/band editing on an input placement, regular presets/controls reuse, and input/loop target isolation, plus keep native state/audio regressions (MasterRecordTests.cpp, 64/128) passing. Update docs/CLI.md. Do not touch protected owner/private paths; archive raw handoffs; no commit/push until independent review and corrected acceptance succeed.AUTHOR: DeepSeek implementation HIGH - 18 December 2026 UTC
+STATUS: candidate handoff awaiting deterministic validation/independent audit; working tree, no commit/push.
+SOURCE CHECKPOINT: HEAD 07389bbdcb205ff654e09f01df729935041427fa plus uncommitted working-tree edits below.
+
+ACTIVE ASSIGNMENT RESULT: repaired the rejected SHARED regular-effects-controls candidate.
+- Added one shared catalog and panel provisioning (`window.AionEffectCatalog`, `window.AionCreateEffectPanel`) in `resources/native/equalizer.js`; removed `inputFxCatalog`/`createInputFxLayout` and all input-only slider/card markup/handlers from `resources/native/looper.js`.
+- Refactored `equalizer.js`, `compressor.js`, `delay.js`, `drive.js`, `reverb.js`, `dusk.js` into target-aware `Aion*Panel` factories (`target.kind/state/dispatch/identity/label/ready/mount/curve`, focus/rejection guards) with loop track and input placement adapters. Loop DOM IDs/wiring preserved; input panels reuse the same regular controls/presets, interactive EQ canvas + point/bandwidth-band editing, Compressor curve, and unique prefixed IDs per `inputId/slot`, including independent duplicate placements. Input EQ's regular preset selector is disabled (native input EQ has no stored preset field); Reset uses native defaults.
+- Preserved compact strip letter links/toggles, CHAIN/CHAIN PRESET/FULL PRESET, chain order, clear-slot wrappers, expectedBackend placement guards, rejection/focus/generation fencing, and native reorderInputFx/chain/applyChainPreset fixes. Input FX adapters carry expectedBackend on every placement edit.
+- Added read-only native input curve support (`equalizer`/`compressor` `action:"curve"` with `inputId:0,slot`) and native input `fx` `reset:true` and EQ `width:{band,edge}` in `source/plugin/Processor.cpp`; no DSP/backend/state schema changes beyond additive request fields.
+
+CHANGED FILES:
+docs/CLI.md; resources/native/{looper,equalizer,compressor,delay,drive,reverb,dusk}.js; source/plugin/Processor.cpp; tests/{FrontendTests.cjs,NativeUiSmoke.cjs,InputFxLayoutUi.cjs,InputDrivePresetRejection.cjs,MasterRecordTests.cpp}.
+No protected owner/private paths edited.
+
+LOCAL EVIDENCE (development checks only):
+- FrontendTests PASS: build/local-input-shared-frontend.log
+- Standalone build PASS: build/local-input-shared-standalone-build.log
+- Full WebView2 NativeUiSmoke + InputFxLayoutUi PASS (shared panels, EQ pointer drag + bandwidth Q drag, duplicate placement isolation, loop/input target isolation, chain/presets, reload): build/local-input-shared-native-smoke.log
+- Focused InputFxLayoutUi PASS: build/local-input-shared-layout-ui.log
+- Native test build + MasterRecordTests --master-record 64 PASS including new input curve/width/reset assertions: build/local-input-shared-processor-build.log, build/local-input-shared-master-record-64.log
+- Syntax checks passed for all modified JS files; git diff --check passed.
+
+REMAINING FOR DETERMINISTIC VALIDATION: coordinator incremental build/syntax/contract gates and Windows/Linux 64/128 matrices, including master-record-safety and native-ui-smoke; no listening/device/OS-dialog/Linux or native-CLI acceptance claimed. Update docs historical candidate notes if audit requires.

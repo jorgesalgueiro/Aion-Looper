@@ -1,18 +1,10 @@
 TASK TYPE: implementation
-AUTHOR: audit coordinator, 17 December 2026 UTC.
-ACTIVE ASSIGNMENT — next native input FX backend slice (native:zigz).
+ACTIVE ASSIGNMENT
+AUTHOR: automatic audit handoff
+STATUS: ready
+SOURCE CHECKPOINT: HEAD 07389bbdcb205ff654e09f01df729935041427fa plus the accepted shared input-effect panel working tree.
 
-OUTCOME
-- The accepted input mixer slice now provides native:eq, native:compressor, native:delay, native:drive, native:reverb and native:dusk backends with bounded off-callback prepared pools, strict MixerState v3 state, FX-only preset library and INPUT 0 Effects Controls UI/CLI parity.
-- Implement the next existing native effect as an InputId 0 input FX backend (prefer native:zigz; if its DSP contract needs an owner decision, stop and report instead of inventing one), reusing existing native ZigZ DSP controls/ranges/presets without new DSP or runtime migration.
-- Preserve the approved input mixer path: channel source -> DRY -> trim/FX on WET -> performed fader/pan/mute -> master; monitoring independent; solo monitor-only; click/count-in excluded from master; no CLAP hosting, live DAW integration or plugin latency compensation in this slice.
-- Keep storage off the audio callback with a bounded per-slot prepared pool and fixed per-slot seed (or document the existing seed contract if ZigZ uses one), reuse prepared objects for live enable/bypass/parameter/preset edits with existing smoothing, refuse saturation atomically and retire/reclaim handles lock-free. No audio-callback allocation, free, locks or file/UI work.
-- Extend strict MixerState v3 FxSlot parse/serialize with exact-double parameters and preset index, retain v1/v2/v3 compatibility, reject malformed/out-of-range/non-finite state atomically, keep Loop track effect ownership separate and include the backend in FX-only preset capture/apply.
-- Extend the INPUT 0 FX UI, CLI docs and focused 64/128 core/processor tests symmetrically for the new backend. Keep changes limited to the active slice; do not touch protected owner/private paths.
-
-CHANGED FILES
-- Expected: source/core/InputMixer.h, source/plugin/Processor.cpp, resources/native/looper.js, docs/CLI.md, docs/DUSK.md (or the new effect's doc), docs/PERFORMANCE_RECORDING_EXPORT.md, tests/MasterRecordTests.cpp, tests/FrontendTests.cjs, tests/NativeUiSmoke.cjs, tests/ProjectSaveTests.cpp.
-- Source checkpoint: working tree on base 44c5600f76996e41fb62c7777d8438479efd5767 after accepted input Dusk commit (stage only the 10 accepted task files; leave protected snapshot paths untouched).
-
-LOCAL EVIDENCE
-- Run focused core/processor master-record and project-save 64/128 checks plus FrontendTests and JS syntax; retain logs and exit status. Report unrun/device/listening checks honestly.
+Small reliability slice on the accepted shared input-effect UI:
+- Stop accumulating detached panel global listeners when the input chain slot/backend layout changes: either reuse panel instances by slot/backend or remove each panel's window blur/pagehide listeners on teardown, preserving existing DOM IDs, focus/drag ownership and duplicate-placement isolation.
+- Make shared input placement bypass/toggle dispatch honor the immediate checkbox intent while retaining generation and expectedBackend placement guards, including rapid double-clicks before the next poll.
+- Add focused WebView2/UI regression coverage for repeated chain rebuilds (no listener growth/detached work) and rapid bypass toggles, then retain evidence and hand off for deterministic validation/audit. Do not alter DSP, saved-state schema, protected owner/private paths or the accepted normal-path panel behavior.

@@ -1610,8 +1610,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   const byId=new Map(),handlers={};
   const create=tag=>{
    const el={tagName:String(tag).toUpperCase(),children:[],style:{},dataset:{},listeners:{},id:'',className:'',textContent:'',value:'',checked:false,disabled:false,title:'',type:'',htmlFor:'',min:'',max:'',step:'',
+    get firstChild(){return el.children[0]||null;},
     append(...nodes){for(const node of nodes){node.parentNode=el;el.children.push(node);}},
     appendChild(node){el.append(node);return node;},
+    removeChild(node){const index=el.children.indexOf(node);if(index>=0)el.children.splice(index,1);return node;},
     addEventListener(type,fn){(el.listeners[type]??=[]).push(fn);},
     removeEventListener(type,fn){el.listeners[type]=(el.listeners[type]||[]).filter(f=>f!==fn);},
     setAttribute(name,value){el[name]=String(value);},
@@ -1755,222 +1757,137 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  console.log('PASS: K sliders append 159..166 without changing earlier MIDI IDs');
 }
 
+// Shared regular-effect catalog, explicit target adapters and shared input panels.
+{
+ const read=name=>fs.readFileSync(path.join(root,'resources/native',name),'utf8');
+ const looper=read('looper.js');
+ const catalogScope={window:{}};vm.runInNewContext(read('equalizer.js'),catalogScope);
+ const catalog=catalogScope.window.AionEffectCatalog;
+ assert(Array.isArray(catalog)&&catalog.length===6,'one shared regular-effect catalog');
+ assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.key,entry.backend,entry.letter,entry.panel]))),[
+
+  ['eq','native:eq','Q','AionEqualizerPanel'],
+  ['compressor','native:compressor','C','AionCompressorPanel'],
+  ['delay','native:delay','D','AionDelayPanel'],
+  ['drive','native:drive','T','AionDrivePanel'],
+  ['reverb','native:reverb','B','AionReverbPanel'],
+  ['dusk','native:dusk','K','AionDuskPanel']
+ ],'shared catalog keeps stable backend/letter/panel identities');
+ for(const [file,factory] of [['equalizer.js','AionEqualizerPanel'],['compressor.js','AionCompressorPanel'],['delay.js','AionDelayPanel'],['drive.js','AionDrivePanel'],['reverb.js','AionReverbPanel'],['dusk.js','AionDuskPanel']]){
+  const text=read(file);
+  assert(text.includes(`window.${factory}=({target`),file+' exports target-aware regular panel factory');
+  for(const token of ['target.kind','target.state','target.dispatch','target.identity','target.label','target.ready'])
+   assert(text.includes(token),file+' accepts the shared target adapter fields ('+token+')');
+ }
+ assert(looper.includes('const inputFxCatalog=window.AionEffectCatalog;'),'looper consumes the shared catalog');
+ assert(!/const\s+inputFxCatalog\s*=\s*\[/.test(looper),'looper does not clone a second effect catalog');
+ assert(!looper.includes('createInputFxLayout'),'rejected input-only layout helper is gone');
+ assert(looper.includes('window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify})'),'input panels are provisioned from shared regular panel factories');
+ assert(looper.includes('function createInputFxTarget(meta,slot)'),'input placement target adapter is explicit');
+ assert(looper.includes("kind:'input'")&&looper.includes('inputId:0,slot,backend'),'input target adapter carries inputId and slot');
+ assert(looper.includes('expectedBackend:backend,...fields'),'input target edits carry the expected backend placement guard');
+ for(const legacy of ['id="native-input-fx-slot"','id="native-input-eq-','id="native-input-compressor-','id="native-input-delay-','id="native-input-drive-','id="native-input-reverb-','id="native-input-dusk-','id="native-input-eq-reset-flat"','id="native-input-eq-clear-slot"'])
+  assert(!looper.includes(legacy),'input-only control markup removed: '+legacy);
+ const stripStart=looper.indexOf('const inputFxStrip=document.createElement');
+ const stripEnd=looper.indexOf("input.querySelector('.input-track-row",stripStart);
+ assert(stripStart>=0&&stripEnd>stripStart,'locate input strip toolbar');
+ const stripSource=looper.slice(stripStart,stripEnd);
+ for(const id of ['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'])
+  assert(stripSource.includes(`id="${id}"`),'input strip markup carries '+id);
+ assert(stripSource.includes('class="input-fx-links"'),'compact letter links live on the actual input strip');
+ const panelStart=looper.indexOf('const inputFxPanel=document.createElement');
+ const panelEnd=looper.indexOf("document.getElementById('fx-controls-container').append(inputFxPanel)",panelStart);
+ assert(panelStart>=0&&panelEnd>panelStart,'locate input scope panel');
+ const panelSource=looper.slice(panelStart,panelEnd);
+ assert(panelSource.includes('id="native-input-fx-panels"')&&panelSource.includes('class="input-fx-panels"'),'input scope panel hosts shared regular effect panels');
+ assert(panelSource.includes('INPUT FX SCOPE · NOT LOOP TRACK FX'),'input scope panel is clearly distinguished from loop track FX');
+ assert(panelSource.includes('id="native-input-fx-preset-name"')&&panelSource.includes('id="native-input-fx-preset-save"'),'input FX-only preset library remains available');
+ const provision=read('equalizer.js');
+ const provisionScope={window:{}};vm.runInNewContext(provision,provisionScope);
+ let received=null;provisionScope.window.AionReverbPanel=options=>{received=options;return {ok:true};};
+ const provisioned=provisionScope.window.AionCreateEffectPanel({key:'reverb',target:'input-target',rpc:'rpc',current:'current',notify:'notify'});
+ assert(provisioned.ok&&received.target==='input-target'&&received.rpc==='rpc'&&received.current==='current');
+ assert.throws(()=>provisionScope.window.AionCreateEffectPanel({key:'reverse'}),/Unknown regular effect panel/);
+ console.log('PASS: shared regular-effect catalog, target-aware panel provisioning and input strip/scope markup reuse the same components without a cloned catalog or input-only sliders');
+}
+
 // Native INPUT strip controls and meters: production bridge request shapes and
 // production snapshot/update logic, including focused-slider ownership.
-{
+(async()=>{
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
- for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan',
-  'native-input-mute','native-input-solo','native-monitor-level','native-input-meter',
-  'native-input-capture-indicator','native-input-capture-warning','native-input-fx-slot','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-reverb-enabled','native-input-reverb-preset','native-input-dusk-enabled','native-input-dusk-preset','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
-  assert(source.includes(`id="${id}"`),'input strip markup control '+id);
- assert(source.includes('<option value="wet">WET</option><option value="dry">DRY</option></select></label>'),
-  'loop capture selector exposes WET/DRY');
- assert(source.includes('<select id="native-input-fx-slot" aria-label="Input FX slot"><option value="0">FX 1</option><option value="1">FX 2</option><option value="2">FX 3</option><option value="3">FX 4</option></select>'),
-  'input FX slot selector exposes the four stable placements');
- assert(source.includes('<button id="native-input-eq-reset-flat" type="button" class="small" aria-label="Reset selected input EQ slot to flat defaults">RESET FLAT</button>'),
-  'input EQ reset-flat action exposes its stable button, label and description');
- assert(source.includes('<button id="native-input-eq-clear-slot" type="button" class="small" aria-label="Clear selected input FX slot to empty">CLEAR SLOT</button>'),
-  'input FX clear-slot action exposes its stable button, label and description');
- const inputEqParamIds=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];
- for(const name of inputEqParamIds){
-  assert(source.includes(`id="native-input-eq-${name}"`),'input strip exposes native EQ parameter '+name);
-  assert(source.includes(`id="native-input-eq-${name}-value"`),'input strip displays native EQ parameter '+name);
- }
- assert(source.includes("const inputEqNames=['lcFreq','lsFreq','lsGain','p1Freq','p1Gain','p1Q','p2Freq','p2Gain','p2Q','p3Freq','p3Gain','p3Q','p4Freq','p4Gain','p4Q','p5Freq','p5Gain','p5Q','p6Freq','p6Gain','p6Q','hsFreq','hsGain','hcFreq'];"),
-  'input strip binds all 24 native EQ parameters in stable order');
- const inputCompressorParamIds=['threshold','ratio','knee','attack','release','gain','mix'];
- for(const name of inputCompressorParamIds){
-  assert(source.includes(`id="native-input-compressor-${name}"`),'input strip exposes native Compressor parameter '+name);
-  assert(source.includes(`id="native-input-compressor-${name}-value"`),'input strip displays native Compressor parameter '+name);
- }
- assert(source.includes("const inputCompressorNames=['threshold','ratio','knee','attack','release','gain','mix'];"),
-  'input strip binds all 7 native Compressor parameters in stable order');
- assert(source.includes('<select id="native-input-compressor-preset" aria-label="Input Compressor preset"><option value="">-- CUSTOM --</option><option value="default">default</option>'),
-  'input compressor preset selector exposes the native preset list');
- const inputDelayParamIds=['time','repetitions','damp','mix','panSpeed','panDepth'];
- for(const name of inputDelayParamIds){
-  assert(source.includes(`id="native-input-delay-${name}"`),'input strip exposes native Delay parameter '+name);
-  assert(source.includes(`id="native-input-delay-${name}-value"`),'input strip displays native Delay parameter '+name);
- }
- assert(source.includes("const inputDelayNames=['time','repetitions','damp','mix','panSpeed','panDepth'];"),
-  'input strip binds all 6 native Delay sliders in stable order');
- assert(source.includes('id="native-input-delay-sync"'),'input strip exposes native Delay sync control');
- assert(source.includes('<select id="native-input-delay-preset" aria-label="Input Delay preset"><option value="">-- CUSTOM --</option><option value="default">default</option>'),
-  'input Delay preset selector exposes the native preset list');
- const inputDriveParamIds=['amount','shape','tone','volume','mix'];
- for(const name of inputDriveParamIds){
-  assert(source.includes(`id="native-input-drive-${name}"`),'input strip exposes native Drive parameter '+name);
-  assert(source.includes(`id="native-input-drive-${name}-value"`),'input strip displays native Drive parameter '+name);
- }
- assert(source.includes("const inputDriveNames=['amount','shape','tone','volume','mix'];"),
-  'input strip binds all 5 native Drive sliders in stable order');
- assert(source.includes('<select id="native-input-drive-preset" aria-label="Input Drive preset"><option value="">-- CUSTOM --</option><option value="default">default</option>'),
-  'input Drive preset selector exposes the native preset list');
- const inputReverbParamIds=['volume','mix','duration','decay','damp','predelay'];
- for(const name of inputReverbParamIds){
-  assert(source.includes(`id="native-input-reverb-${name}"`),'input strip exposes native Reverb parameter '+name);
-  assert(source.includes(`id="native-input-reverb-${name}-value"`),'input strip displays native Reverb parameter '+name);
- }
- assert(source.includes("const inputReverbNames=['volume','mix','duration','decay','damp','predelay'];"),
-  'input strip binds all 6 native Reverb sliders in stable order');
- assert(source.includes('<select id="native-input-reverb-preset" aria-label="Input Reverb preset"><option value="">-- CUSTOM --</option><option value="small">small</option>'),
-  'input Reverb preset selector exposes the native convolution preset list');
- const inputDuskParamIds=['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'];
- for(const name of inputDuskParamIds){
-  assert(source.includes(`id="native-input-dusk-${name}"`),'input strip exposes native Dusk parameter '+name);
-  assert(source.includes(`id="native-input-dusk-${name}-value"`),'input strip displays native Dusk parameter '+name);
- }
- assert(source.includes("const inputDuskNames=['time','grainMix','grainSize','haunt','shimmer','verbMix','panSpeed','panDepth'];"),
-  'input strip binds all 8 native Dusk sliders in stable order');
- assert(source.includes('<select id="native-input-dusk-preset" aria-label="Input Dusk preset"><option value="">-- CUSTOM --</option><option value="default">default</option>'),
-  'input Dusk preset selector exposes the frozen native preset list');
- assert(source.includes("recordMeterLine.id='native-rec-meter'"),
-  'record meter element has stable id');
- assert(source.includes('[master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputEqEnabled,inputEqReset,inputEqClear,inputCompressorEnabled,inputCompressorPreset,inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDriveEnabled,inputDrivePreset,inputReverbEnabled,inputReverbPreset,inputDuskEnabled,inputDuskPreset,inputFxSlotSelect,...Object.values(inputEqControls),...Object.values(inputCompressorControls),...Object.values(inputDelayControls),...Object.values(inputDriveControls),...Object.values(inputReverbControls),...Object.values(inputDuskControls),inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable)'),
-  'input strip controls including clear action and compressor/delay/drive/reverb/dusk controls enable with accepted audio readiness');
- assert(source.includes("inputLoopTap.addEventListener('change',()=>sendMixer({loopCaptureTap:inputLoopTap.value}))"),
-  'loop capture selector sends loopCaptureTap through the mixer set action');
- (async()=>{
+ {
   const sendStart=source.indexOf('        async function sendMixer(');
   const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
   assert(sendStart>=0&&sendEnd>sendStart,'locate production sendMixer');
   const sendBody=source.slice(sendStart,sendEnd);
   let snapshot={generation:7},calls=[],errors=[],refreshes=0;
   let rpcHandler=async request=>{calls.push(request);return {ok:true};};
-  const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),
-   notify:message=>errors.push(message),refresh:()=>{++refreshes;}};
+  const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),notify:message=>errors.push(message),refresh:()=>{++refreshes;}};
   const sendMixer=vm.runInNewContext(sendBody+'\nsendMixer',sendContext);
   await sendMixer({trim:0.5});
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),
-   {operation:'mixer',action:'set',inputId:0,generation:7,trim:0.5},
-   'trim sends InputId 0 generation-bound mixer set');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),{operation:'mixer',action:'set',inputId:0,generation:7,trim:0.5});
   await sendMixer({monitorLevel:0.25},true);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),
-   {operation:'mixer',action:'monitor',generation:7,monitorLevel:0.25},
-   'monitor level uses the monitor action');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),{operation:'mixer',action:'monitor',generation:7,monitorLevel:0.25});
   await sendMixer({loopCaptureTap:'dry'});
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[2])),
-   {operation:'mixer',action:'set',inputId:0,generation:7,loopCaptureTap:'dry'},
-   'dry loop capture tap sends generation-bound mixer set');
-  await sendMixer({loopCaptureTap:'wet'});
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[3])),
-   {operation:'mixer',action:'set',inputId:0,generation:7,loopCaptureTap:'wet'},
-   'wet loop capture tap sends generation-bound mixer set');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[2])),{operation:'mixer',action:'set',inputId:0,generation:7,loopCaptureTap:'dry'});
   rpcHandler=async()=>({ok:false,error:'Input mixer command rejected'});
   await sendMixer({fader:1.5});
   assert.equal(errors.at(-1),'Input mixer command rejected','native mixer rejection surfaces');
   rpcHandler=async()=>{throw Error('transport');};
   await sendMixer({pan:3});
   assert.equal(errors.at(-1),'transport','mixer transport failure surfaces');
-  assert.equal(refreshes,6,'every attempted mixer send refreshes telemetry');
+  assert.equal(refreshes,5,'every attempted mixer send refreshes telemetry');
   rpcHandler=async request=>{calls.push(request);return {ok:true};};
   snapshot={generation:11};
-  await sendMixer({slot:2,backend:'native:eq',enabled:true},false,'fx');
+  await sendMixer({slot:2,backend:'native:eq',expectedBackend:'native:eq',enabled:true},false,'fx');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-   {operation:'mixer',action:'fx',inputId:0,generation:11,slot:2,backend:'native:eq',enabled:true},
-   'selected-slot enable sends the exact generation-bound fx request');
+   {operation:'mixer',action:'fx',inputId:0,generation:11,slot:2,backend:'native:eq',expectedBackend:'native:eq',enabled:true},
+   'input placement enable sends generation and expectedBackend guard');
   snapshot={generation:12};
-  await sendMixer({slot:1,backend:'native:eq',parameters:{p1Gain:7.5}},false,'fx');
+  await sendMixer({slot:1,backend:'native:eq',expectedBackend:'native:eq',parameters:{p1Gain:7.5}},false,'fx');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-   {operation:'mixer',action:'fx',inputId:0,generation:12,slot:1,backend:'native:eq',parameters:{p1Gain:7.5}},
-   'selected-slot parameter edit sends the exact generation-bound fx request');
+   {operation:'mixer',action:'fx',inputId:0,generation:12,slot:1,backend:'native:eq',expectedBackend:'native:eq',parameters:{p1Gain:7.5}},
+   'input parameter edit sends exact changed-field request');
   snapshot={generation:13};
-  await sendMixer({slot:2,backend:'empty'},false,'fx');
+  await sendMixer({slot:1,backend:'native:eq',expectedBackend:'native:eq',reset:true},false,'fx');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-   {operation:'mixer',action:'fx',inputId:0,generation:13,slot:2,backend:'empty'},
-   'selected-slot clear sends the exact generation-bound empty backend fx request');
-  assert.equal(refreshes,9,'every attempted mixer send refreshes telemetry');
+   {operation:'mixer',action:'fx',inputId:0,generation:13,slot:1,backend:'native:eq',expectedBackend:'native:eq',reset:true},
+   'input reset sends native reset field');
+  await sendMixer({order:'QCDT'},false,'chain');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+   {operation:'mixer',action:'chain',inputId:0,generation:13,order:'QCDT'},
+   'chain order sends chain-only request');
+  await sendMixer({presetId:4},false,'applyChainPreset');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+   {operation:'mixer',action:'applyChainPreset',inputId:0,generation:13,presetId:4},
+   'chain preset recall sends order-only request');
   snapshot=null;const beforeNull=calls.length;await sendMixer({mute:true});
   assert.equal(calls.length,beforeNull,'no snapshot sends no mixer request');
-  const updateStart=source.indexOf('                const strip=snapshot.mixer?.inputs?.[0];');
+  console.log('PASS: native INPUT strip controls bridge exact generation-bound request shapes, expectedBackend placement guards, chain/full presets and monitor isolation');
+ }
+ {
+  const updateStart=source.indexOf('            {\n                const strip=snapshot.mixer?.inputs?.[0];');
   const updateEnd=source.indexOf('            {\n                const state=snapshot.masterRecordState',updateStart);
   assert(updateStart>=0&&updateEnd>updateStart,'locate production mixer UI update');
   const updateBlock=source.slice(updateStart,updateEnd);
-  const helperStart=source.indexOf('        const inputEqDefaults=');
-  const helperEnd=source.indexOf('        inputFxSlotSelect.addEventListener',helperStart);
-  assert(helperStart>=0&&helperEnd>helperStart,'locate production input EQ slot renderer');
-  const slotRenderer=source.slice(helperStart,helperEnd);
   const makeEl=()=>({value:'',textContent:'',style:{},attrs:{},disabled:false,setAttribute(name,value){this.attrs[name]=value;}});
   const inputSource=makeEl(),inputLoopTap=makeEl(),inputTrim=makeEl(),inputTrimValue=makeEl(),inputFader=makeEl(),
    inputFaderValue=makeEl(),inputPan=makeEl(),inputPanValue=makeEl(),inputMute=makeEl(),
    inputSolo=makeEl(),monitorLevel=makeEl(),monitorLevelValue=makeEl(),inputMeterLine=makeEl(),
    recordMeterLine=makeEl(),inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
-  const inputFxSlotSelect=makeEl(),inputEqEnabled=makeEl(),inputEqReset=makeEl(),inputEqClear=makeEl(),inputEqControls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeEl()]));
-  const inputEqOutputs=Object.fromEntries(Object.keys(inputEqControls).map(name=>[name,makeEl()]));
-  const inputCompressorEnabled=makeEl(),inputCompressorPreset=makeEl(),inputCompressorControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeEl()]));
-  const inputCompressorOutputs=Object.fromEntries(Object.keys(inputCompressorControls).map(name=>[name,makeEl()]));
-  const inputDelayEnabled=makeEl(),inputDelayPreset=makeEl(),inputDelaySync=makeEl(),inputDelayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeEl()]));
-  const inputDelayOutputs=Object.fromEntries(Object.keys(inputDelayControls).map(name=>[name,makeEl()]));
-  const inputDriveEnabled=makeEl(),inputDrivePreset=makeEl(),inputDriveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeEl()]));
-  const inputDriveOutputs=Object.fromEntries(Object.keys(inputDriveControls).map(name=>[name,makeEl()]));
-  const inputReverbEnabled=makeEl(),inputReverbPreset=makeEl(),inputReverbControls=Object.fromEntries(inputReverbParamIds.map(name=>[name,makeEl()]));
-  const inputReverbOutputs=Object.fromEntries(Object.keys(inputReverbControls).map(name=>[name,makeEl()]));
-  const inputDuskEnabled=makeEl(),inputDuskPreset=makeEl(),inputDuskControls=Object.fromEntries(inputDuskParamIds.map(name=>[name,makeEl()]));
-  const inputDuskOutputs=Object.fromEntries(Object.keys(inputDuskControls).map(name=>[name,makeEl()]));
-  const updateContext={document:{activeElement:null},snapshot:{},active:true,inputFxSlot:0,inputFxSlotSelect,inputEqEnabled,inputEqReset,inputEqClear,inputEqControls,inputEqOutputs,
-   inputCompressorEnabled,inputCompressorPreset,inputCompressorControls,inputCompressorOutputs,
-   inputDelayEnabled,inputDelayPreset,inputDelaySync,inputDelayControls,inputDelayOutputs,
-   inputDriveEnabled,inputDrivePreset,inputDriveControls,inputDriveOutputs,inputDrivePresetRejected:null,inputDrivePresetGeneration:null,inputFxSlotEpoch:0,
-   inputReverbEnabled,inputReverbPreset,inputReverbControls,inputReverbOutputs,
-   inputDuskEnabled,inputDuskPreset,inputDuskControls,inputDuskOutputs,inputDuskPresetRejected:null,inputDuskPresetGeneration:null,inputDuskPresetSerial:0,
+  const syncs=[],renders=[];
+  const updateContext={document:{activeElement:null},snapshot:{},active:true,
+   syncInputFxStrip:active=>syncs.push(active),renderInputFxPanels:active=>renders.push(active),
    inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
    inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
    inputCaptureIndicator,inputCaptureWarning};
   vm.createContext(updateContext);
-  vm.runInContext(slotRenderer,updateContext);
   updateContext.snapshot={mixer:{monitorLevel:0.5,inputs:[
-    {sourceMode:'mono-right',trim:0.75,fader:1.25,pan:3.0,mute:true,solo:false,loopCaptureTap:'dry'}]},
+    {sourceMode:'mono-right',trim:0.75,fader:1.25,pan:3.0,mute:true,solo:false,loopCaptureTap:'dry',fxSlots:[]}]},
    inputMonitor:false,masterRecordState:'idle',
    inputMeter:{peak:0.5,clipped:false},recordMeter:{peak:0,clipped:true}};
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputFxSlotSelect.value,'0','unfocused slot selector displays slot 0');
-  assert.equal(inputFxSlotSelect.disabled,false,'slot selector enabled with active audio');
-  assert.equal(inputEqEnabled.checked,false,'Missing input FX defaults to bypass');
-  assert.equal(inputEqControls.p1Gain.value,0,'Missing EQ snapshot uses the native default');
-  assert.equal(inputCompressorEnabled.checked,false,'Missing input Compressor defaults to bypass');
-  assert.equal(inputCompressorPreset.value,'','Missing input Compressor defaults to custom preset');
-  assert.equal(Number(inputCompressorControls.threshold.value),-16,'Missing input Compressor snapshot uses native threshold default');
-  assert.equal(Number(inputCompressorControls.release.value),.15,'Missing input Compressor snapshot uses native release default');
-  assert.equal(inputCompressorOutputs.attack.textContent,'0.010','Missing input Compressor attack formats three decimals');
-  assert.equal(inputCompressorOutputs.gain.textContent,'2.00','Missing input Compressor gain formats two decimals');
-  assert.equal(inputDelayEnabled.checked,false,'Missing input Delay defaults to bypass');
-  assert.equal(inputDelayPreset.value,'','Missing input Delay defaults to custom preset');
-  assert.equal(inputDelaySync.checked,false,'Missing input Delay sync defaults off');
-  assert.equal(Number(inputDelayControls.time.value),.375,'Missing input Delay snapshot uses native time default');
-  assert.equal(Number(inputDelayControls.damp.value),3000,'Missing input Delay snapshot uses native damp default');
-  assert.equal(Number(inputDelayControls.panDepth.value),.8,'Missing input Delay snapshot uses native pan depth default');
-  assert.equal(inputDelayOutputs.time.textContent,'0.38','Missing input Delay time formats two decimals');
-  assert.equal(inputDelayOutputs.damp.textContent,'3000.00','Missing input Delay damp formats two decimals');
-  assert.equal(inputDriveEnabled.checked,false,'Missing input Drive defaults to bypass');
-  assert.equal(inputDrivePreset.value,'','Missing input Drive defaults to custom preset');
-  assert.equal(Number(inputDriveControls.amount.value),40,'Missing input Drive snapshot uses native amount default');
-  assert.equal(Number(inputDriveControls.shape.value),.5,'Missing input Drive snapshot uses native shape default');
-  assert.equal(Number(inputDriveControls.tone.value),4000,'Missing input Drive snapshot uses native tone default');
-  assert.equal(Number(inputDriveControls.volume.value),.8,'Missing input Drive snapshot uses native volume default');
-  assert.equal(Number(inputDriveControls.mix.value),1,'Missing input Drive snapshot uses native mix default');
-  assert.equal(inputDriveOutputs.amount.textContent,'40.00','Missing input Drive amount formats two decimals');
-  assert.equal(inputDriveOutputs.shape.textContent,'0.50','Missing input Drive shape formats two decimals');
-  assert.equal(inputDriveOutputs.tone.textContent,'4000.00','Missing input Drive tone formats two decimals');
-  assert.equal(inputReverbEnabled.checked,false,'Missing input Reverb defaults to bypass');
-  assert.equal(inputReverbPreset.value,'','Missing input Reverb defaults to custom preset');
-  assert.equal(Number(inputReverbControls.volume.value),1,'Missing input Reverb snapshot uses native volume default');
-  assert.equal(Number(inputReverbControls.mix.value),.15,'Missing input Reverb snapshot uses native mix default');
-  assert.equal(Number(inputReverbControls.duration.value),1.2,'Missing input Reverb snapshot uses native duration default');
-  assert.equal(Number(inputReverbControls.decay.value),1.8,'Missing input Reverb snapshot uses native decay default');
-  assert.equal(Number(inputReverbControls.damp.value),20000,'Missing input Reverb snapshot uses native damp default');
-  assert.equal(Number(inputReverbControls.predelay.value),0,'Missing input Reverb snapshot uses native predelay default');
-  assert.equal(inputReverbOutputs.duration.textContent,'1.20','Missing input Reverb duration formats two decimals');
-  assert.equal(inputDuskEnabled.checked,false,'Missing input Dusk defaults to bypass');
-  assert.equal(inputDuskPreset.value,'','Missing input Dusk defaults to custom preset');
-  assert.equal(Number(inputDuskControls.time.value),1500,'Missing input Dusk snapshot uses native time default');
-  assert.equal(Number(inputDuskControls.grainMix.value),.2,'Missing input Dusk snapshot uses native grain mix default');
-  assert.equal(Number(inputDuskControls.grainSize.value),.5,'Missing input Dusk snapshot uses native grain size default');
-  assert.equal(Number(inputDuskControls.haunt.value),0,'Missing input Dusk snapshot uses native haunt default');
-  assert.equal(Number(inputDuskControls.shimmer.value),0,'Missing input Dusk snapshot uses native shimmer default');
-  assert.equal(Number(inputDuskControls.verbMix.value),.4,'Missing input Dusk snapshot uses native verb mix default');
-  assert.equal(Number(inputDuskControls.panSpeed.value),0,'Missing input Dusk snapshot uses native pan speed default');
-  assert.equal(Number(inputDuskControls.panDepth.value),.8,'Missing input Dusk snapshot uses native pan depth default');
-  assert.equal(inputDuskOutputs.time.textContent,'1500.00','Missing input Dusk time formats two decimals');
+  vm.runInContext('{'+updateBlock+'}',updateContext);
+  assert.deepEqual(syncs,[true]);assert.deepEqual(renders,[true]);
   assert.equal(inputSource.value,'mono-right');
   assert.equal(inputLoopTap.value,'dry','unfocused selector refreshes to native loop capture tap');
   assert.equal(inputTrim.value,0.75);assert.equal(inputTrimValue.textContent,'0.75');
@@ -1986,913 +1903,196 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputCaptureIndicator.textContent,'','idle master has no capture indicator');
   assert.equal(inputCaptureIndicator.hidden,true);
   updateContext.document.activeElement=inputTrim;
+  updateContext.active=false;
   updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:true,loopCaptureTap:'wet'}]},
+    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:true,loopCaptureTap:'wet',fxSlots:[]}]},
    inputMonitor:false,masterRecordState:'recording',
    inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
-  vm.runInContext('{'+updateBlock,updateContext);
+  vm.runInContext('{'+updateBlock+'}',updateContext);
   assert.equal(inputTrim.value,0.75,'focused trim keeps its local slider value');
   assert.equal(inputTrimValue.textContent,'0.75','focused trim keeps its local readout');
-  assert.equal(inputSource.value,'mono-left');
-  assert.equal(inputLoopTap.value,'wet');
+  assert.equal(inputSource.value,'mono-left');assert.equal(inputLoopTap.value,'wet');
   assert.equal(inputFader.value,0.5);assert.equal(inputPan.value,8);
-  assert.equal(inputMute.attrs['aria-pressed'],'false');
-  assert.equal(inputSolo.attrs['aria-pressed'],'true');assert.equal(inputSolo.style.background,'#ff0');
-  assert.equal(monitorLevelValue.textContent,'0.75');
+  assert.equal(inputMute.attrs['aria-pressed'],'false');assert.equal(inputSolo.attrs['aria-pressed'],'true');
   assert.equal(inputMeterLine.textContent,'INPUT METER | -12.0 dBFS');
   assert.equal(recordMeterLine.textContent,'REC METER (pre-limiter) | -60.0 dBFS');
-  assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED'),'active take warns about unmonitored recorded input');
-  assert(inputCaptureWarning.textContent.includes('active master take'),'recording warning identifies the active take');
+  assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED')&&inputCaptureWarning.textContent.includes('active master take'),'active take warns about unmonitored recorded input');
   assert.equal(inputCaptureWarning.hidden,false);
   assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.textContent.includes('unmonitored input'),'recording shows unmonitored capture indicator');
-  assert.equal(inputCaptureIndicator.hidden,false);
-  updateContext.document.activeElement=inputLoopTap;
-  inputLoopTap.value='dry';
-  updateContext.snapshot={mixer:{monitorLevel:0.5,inputs:[
-    {sourceMode:'stereo',trim:1.0,fader:1.0,pan:5.0,mute:false,solo:false,loopCaptureTap:'wet'}]},
-   inputMonitor:false,masterRecordState:'idle',
-   inputMeter:{peak:0.5,clipped:false},recordMeter:{peak:0,clipped:false}};
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputLoopTap.value,'dry','focused loop capture selector keeps its local selection');
-  assert.equal(inputMeterLine.textContent,'INPUT METER | -6.0 dBFS','tap selection leaves input meter unchanged');
-  assert.equal(recordMeterLine.textContent,'REC METER (pre-limiter) | -inf dBFS');
-  assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED')&&!inputCaptureWarning.hidden,'tap selection leaves unmonitored warning unchanged');
-  updateContext.document.activeElement=inputTrim;
-  updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false,loopCaptureTap:'wet'}]},
-   inputMonitor:false,masterRecordState:'idle',
-   inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputLoopTap.value,'wet','blurred selector refreshes to the native tap');
-  assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED')&&inputCaptureWarning.textContent.includes('contributes to M'),'idle unmonitored non-muted input keeps a persistent warning');
-  assert.equal(inputCaptureWarning.hidden,false);
-  assert.equal(inputCaptureIndicator.textContent,'','idle unmonitored input has no capture indicator');
-  assert.equal(inputCaptureIndicator.hidden,true);
-  updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:false,solo:false,loopCaptureTap:'wet'}]},
-   inputMonitor:true,masterRecordState:'recording',
-   inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputCaptureWarning.textContent,'','monitored input has no unmonitored warning');
-  assert.equal(inputCaptureWarning.hidden,true);
-  assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.textContent.includes('performed mix'),'recording still shows capture indicator when monitored');
-  assert.equal(inputCaptureIndicator.hidden,false);
-  updateContext.snapshot={mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'mono-left',trim:0.25,fader:0.5,pan:8.0,mute:true,solo:false,loopCaptureTap:'dry'}]},
-   inputMonitor:false,masterRecordState:'starting',
-   inputMeter:{peakLeft:0.25,peakRight:0.125},recordMeter:{peak:0.001,clipped:false}};
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputCaptureWarning.textContent,'','muted input has no unmonitored warning while recording');
-  assert.equal(inputCaptureWarning.hidden,true);
-  assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.hidden===false,'capture indicator persists during master starting');
-  const sixSlot=(slot,enabled,freq,gain)=>({slot,backend:'native:eq',enabled,parameters:{lcFreq:20,p1Freq:freq,p1Gain:gain,hcFreq:20000}});
-  const slotSnapshot=(fxSlots,generation=7)=>({generation,mixer:{monitorLevel:0.75,inputs:[
-    {sourceMode:'stereo',trim:1,fader:1,pan:5,mute:false,solo:false,loopCaptureTap:'wet',fxSlots}]},
-   inputMonitor:true,masterRecordState:'idle',inputMeter:{peak:0,clipped:false},recordMeter:{peak:0,clipped:false}});
-  updateContext.inputFxSlot=1;
-  updateContext.document.activeElement=null;
-  updateContext.snapshot=slotSnapshot([sixSlot(1,false,2000,6),sixSlot(3,true,250,-9)]);
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputFxSlotSelect.value,'1','unfocused slot selector displays the edited slot');
-  assert.equal(inputEqEnabled.checked,false,'occupied bypassed slot shows its native bypass state');
-  assert.equal(Number(inputEqControls.p1Freq.value),2000,'selected slot displays its own native frequency');
-  assert.equal(Number(inputEqControls.p1Gain.value),6,'selected slot displays its own native gain');
-  assert.equal(inputEqOutputs.p1Freq.textContent,'2000');assert.equal(inputEqOutputs.p1Gain.textContent,'6.0');
-  assert.equal(Number(inputEqControls.hcFreq.value),20000,'selected slot displays its own native high cut');
-  assert.equal(Number(inputEqControls.lsFreq.value),100,'missing low shelf uses native default');
-  assert.equal(Number(inputEqControls.p2Freq.value),500,'missing second band uses native default');
-  assert.equal(Number(inputEqControls.p6Q.value),.707,'missing sixth band Q uses native default');
-  assert.equal(Number(inputEqControls.hsFreq.value),5000,'missing high shelf uses native default');
-  assert.equal(inputEqOutputs.p2Q.textContent,'0.71','Q displays two decimals');
-  assert.equal(inputEqOutputs.hsGain.textContent,'0.0','shelf gain displays one decimal');
-  updateContext.document.activeElement=inputEqControls.p1Gain;
-  inputEqControls.p1Gain.value='-8';
-  updateContext.snapshot=slotSnapshot([sixSlot(1,true,1500,4),sixSlot(3,true,250,-9)],9);
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(Number(inputEqControls.p1Gain.value),-8,'focused selected-slot gain keeps its local edit');
-  assert.equal(inputEqOutputs.p1Gain.textContent,'-8.0','focused selected-slot gain keeps its local readout');
-  assert.equal(Number(inputEqControls.p1Freq.value),1500,'other selected-slot controls still refresh');
-  assert.equal(inputEqEnabled.checked,true,'selected-slot enabled state still refreshes');
-  updateContext.document.activeElement=null;
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(Number(inputEqControls.p1Gain.value),4,'blurred selected-slot gain refreshes to native');
-  assert.equal(inputEqOutputs.p1Gain.textContent,'4.0');
-  updateContext.document.activeElement=inputFxSlotSelect;
-  inputFxSlotSelect.value='3';updateContext.inputFxSlot=3;
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputFxSlotSelect.value,'3','focused slot selector keeps its local selection');
-  assert.equal(inputEqEnabled.checked,true,'selected enabled slot shows native enabled state');
-  assert.equal(Number(inputEqControls.p1Freq.value),250);
-  assert.equal(Number(inputEqControls.p1Gain.value),-9);assert.equal(inputEqOutputs.p1Gain.textContent,'-9.0');
-  inputFxSlotSelect.value='2';updateContext.inputFxSlot=2;
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(inputFxSlotSelect.value,'2');
-  assert.equal(inputEqEnabled.checked,false,'empty selected slot shows bypass');
-  assert.equal(Number(inputEqControls.p1Freq.value),1000,'empty selected slot shows native default frequency');
-  assert.equal(Number(inputEqControls.p1Gain.value),0,'empty selected slot shows native default gain');
-  assert.equal(inputEqOutputs.p1Gain.textContent,'0.0');
-  updateContext.active=false;
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert(inputFxSlotSelect.disabled&&inputEqEnabled.disabled&&inputEqReset.disabled&&inputEqClear.disabled&&Object.values(inputEqControls).every(control=>control.disabled),'slot selector, reset-flat/clear actions and EQ controls disable without active audio');
-  assert(inputCompressorEnabled.disabled&&inputCompressorPreset.disabled&&Object.values(inputCompressorControls).every(control=>control.disabled),'input Compressor controls disable without active audio');
-  assert(inputDelayEnabled.disabled&&inputDelayPreset.disabled&&inputDelaySync.disabled&&Object.values(inputDelayControls).every(control=>control.disabled),'input Delay controls disable without active audio');
-  assert(inputDriveEnabled.disabled&&inputDrivePreset.disabled&&Object.values(inputDriveControls).every(control=>control.disabled),'input Drive controls disable without active audio');
-  assert(inputReverbEnabled.disabled&&inputReverbPreset.disabled&&Object.values(inputReverbControls).every(control=>control.disabled),'input Reverb controls disable without active audio');
-  assert(inputDuskEnabled.disabled&&inputDuskPreset.disabled&&Object.values(inputDuskControls).every(control=>control.disabled),'input Dusk controls disable without active audio');
-  updateContext.active=true;
-  const fullEqParams={lcFreq:25,lsFreq:140,lsGain:4.5,p1Freq:1200,p1Gain:-3,p1Q:1.25,p2Freq:350,p2Gain:2.5,p2Q:0.8,p3Freq:900,p3Gain:-1.5,p3Q:2.4,p4Freq:2100,p4Gain:3.5,p4Q:0.6,p5Freq:5100,p5Gain:-4.5,p5Q:1.1,p6Freq:7900,p6Gain:5.5,p6Q:3.2,hsFreq:6200,hsGain:-2.5,hcFreq:18500};
-  updateContext.inputFxSlot=3;
-  updateContext.snapshot=slotSnapshot([{slot:3,backend:'native:eq',enabled:true,parameters:fullEqParams}],14);
-  vm.runInContext('{'+updateBlock,updateContext);
-  for(const [name,value] of Object.entries(fullEqParams)){
-   assert.equal(Number(inputEqControls[name].value),value,'selected occupied slot displays native '+name);
-   const digits=name.endsWith('Gain')?1:name.endsWith('Q')?2:0;
-   assert.equal(inputEqOutputs[name].textContent,value.toFixed(digits),'selected occupied slot formats '+name);
-  }
-  updateContext.document.activeElement=inputEqControls.p4Q;
-  inputEqControls.p4Q.value='0.9';
-  updateContext.snapshot=slotSnapshot([{slot:3,backend:'native:eq',enabled:true,parameters:{...fullEqParams,p4Q:0.5}}],15);
-  vm.runInContext('{'+updateBlock,updateContext);
-  assert.equal(Number(inputEqControls.p4Q.value),0.9,'focused remaining EQ control keeps its local edit');
-  assert.equal(inputEqOutputs.p4Q.textContent,'0.90');
-  assert.equal(Number(inputEqControls.p5Q.value),1.1,'other remaining EQ controls still refresh');
-  updateContext.document.activeElement=null;updateContext.inputFxSlot=0;inputFxSlotSelect.value='0';
-  {
-   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
-   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
-   assert(begin>=0&&finish>begin,'locate production input FX slot UI');
-   const block=source.slice(source.indexOf('\n',begin)+1,finish);
-   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
-   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
-   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
-   const compEnabled=makeControl(),compPreset=makeControl();
-   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
-   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
-   const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
-   const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
-   const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
-   const driveEnabled=makeControl(),drivePreset=makeControl();
-   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
-   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
-   const reverbEnabled=makeControl(),reverbPreset=makeControl();
-   const reverbControls=Object.fromEntries(inputReverbParamIds.map(name=>[name,makeControl()]));
-   const reverbOutputs=Object.fromEntries(Object.keys(reverbControls).map(name=>[name,makeControl()]));
-   const duskEnabled=makeControl(),duskPreset=makeControl();
-   const duskControls=Object.fromEntries(inputDuskParamIds.map(name=>[name,makeControl()]));
-   const duskOutputs=Object.fromEntries(Object.keys(duskControls).map(name=>[name,makeControl()]));
-   const eqHeader=fs.readFileSync(path.join(root,'source/core/Equalizer.h'),'utf8');
-   const eqBlock=eqHeader.slice(eqHeader.indexOf('eqParameters{{'),eqHeader.indexOf('}};',eqHeader.indexOf('eqParameters{{')));
-   const nativeEqDefaults={};
-   for(const match of eqBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+)f?,/g))nativeEqDefaults[match[1]]=Number(match[2]);
-   assert.deepEqual(Object.keys(nativeEqDefaults),inputEqParamIds,'native EQ header defines the 24 parameters in stable order');
-   const document={activeElement:null};let presetShows=0;
-   const calls=[],errors=[];
-   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
-   const context={document,snapshot:slotSnapshot([sixSlot(1,false,2000,6),sixSlot(3,true,250,-9)],7),
-    inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
-    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
-    inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
-    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
-    inputReverbEnabled:reverbEnabled,inputReverbPreset:reverbPreset,inputReverbControls:reverbControls,inputReverbOutputs:reverbOutputs,
-    inputDuskEnabled:duskEnabled,inputDuskPreset:duskPreset,inputDuskControls:duskControls,inputDuskOutputs:duskOutputs,
-    showInputFxPresetSelection:()=>{++presetShows;},
-    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
-   vm.createContext(context);
-   vm.runInContext(block+'\nthis.showInputEqSlot=showInputEqSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
-   const baseline=JSON.stringify(context.snapshot);
-   document.activeElement=select;select.value='1';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'slot selection sends no native request');
-   assert.equal(errors.length,0,'slot selection has no error');
-   assert.equal(context.inputFxPresetSelection,'5','slot selection does not clear the preset selection');
-   assert.equal(context.readInputFxSlot(),1,'slot selection changes the edited slot');
-   assert(document.activeElement===select,'slot selection keeps selector focus');
-   assert.equal(enabled.checked,false,'bypassed slot displays its native bypass');
-   assert.equal(Number(controls.p1Freq.value),2000);assert.equal(Number(controls.p1Gain.value),6);
-   assert.equal(outputs.p1Freq.textContent,'2000');assert.equal(outputs.p1Gain.textContent,'6.0');
-   assert.equal(JSON.stringify(context.snapshot),baseline,'slot selection leaves snapshot state untouched');
-   select.value='3';await select.listeners.change[0]();
-   assert.equal(enabled.checked,true);assert.equal(Number(controls.p1Freq.value),250);assert.equal(Number(controls.p1Gain.value),-9);
-   assert.equal(outputs.p1Gain.textContent,'-9.0');
-   assert.equal(calls.length,0,'switching between occupied slots sends no request');
-   assert.equal(context.inputFxPresetSelection,'5','switching to enabled slot keeps preset selection');
-   select.value='2';await select.listeners.change[0]();
-   assert.equal(enabled.checked,false);assert.equal(Number(controls.p1Freq.value),1000);assert.equal(Number(controls.p1Gain.value),0);
-   assert.equal(outputs.p1Gain.textContent,'0.0');
-   assert.equal(calls.length,0,'switching to an empty slot sends no request');
-   assert.equal(JSON.stringify(context.snapshot),baseline,'slot switching never mutates snapshot state');
-   select.value='4';await select.listeners.change[0]();
-   assert.equal(select.value,'2','invalid slot selection restores the edited slot');
-   assert.equal(context.readInputFxSlot(),2);
-   assert.equal(calls.length,0,'invalid slot selection sends no request');
-   select.value='0';await select.listeners.change[0]();
-   assert.equal(context.readInputFxSlot(),0);
-   context.snapshot=slotSnapshot([sixSlot(1,false,2000,6),sixSlot(3,true,250,-9)],11);
-   controls.p1Freq.value='1500';await controls.p1Freq.listeners.input[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:0,backend:'native:eq',parameters:{p1Freq:1500}},monitorOnly:false,action:'fx'},
-    'empty selected slot parameter edit targets that exact slot');
-   assert.equal(outputs.p1Freq.textContent,'1500');
-   assert.equal(context.inputFxPresetSelection,'','real EQ edit clears the preset selection');
-   select.value='1';await select.listeners.change[0]();
-   context.inputFxPresetSelection='7';
-   enabled.checked=true;await enabled.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:eq',enabled:true},monitorOnly:false,action:'fx'},
-    'bypassed selected slot enable toggle targets that exact slot');
-   assert.equal(context.inputFxPresetSelection,'');
-   select.value='3';await select.listeners.change[0]();
-   context.snapshot=slotSnapshot([sixSlot(1,false,2000,6),sixSlot(3,true,250,-9)],12);
-   controls.p1Gain.value='-2.5';await controls.p1Gain.listeners.input[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:3,backend:'native:eq',parameters:{p1Gain:-2.5}},monitorOnly:false,action:'fx'},
-    'occupied selected slot parameter edit targets that exact slot');
-   assert.equal(outputs.p1Gain.textContent,'-2.5');
-   document.activeElement=controls.p1Gain;controls.p1Gain.value='-1';
-   context.showInputEqSlot(context.snapshot.mixer.inputs[0],3,true);
-   assert.equal(Number(controls.p1Gain.value),-1,'focused selected-slot control keeps local value');
-   assert.equal(outputs.p1Gain.textContent,'-1.0');
-   assert.equal(Number(controls.p1Freq.value),250,'other selected-slot controls still update');
-   context.showInputEqSlot(context.snapshot.mixer.inputs[0],3,false);
-   assert.equal(Number(controls.p1Gain.value),-9,'slot change refreshes the newly selected control');
-   assert.equal(outputs.p1Gain.textContent,'-9.0');
-   assert.equal(Number(controls.lsFreq.value),100,'remaining EQ controls show native defaults on slots without stored values');
-   assert.equal(outputs.p6Q.textContent,'0.71');
-   select.value='1';await select.listeners.change[0]();
-   context.snapshot=slotSnapshot([sixSlot(1,false,2000,6),sixSlot(3,true,250,-9)],13);
-   context.inputFxPresetSelection='9';
-   for(const [name,value,display] of [['p2Freq','350','350'],['p3Q','2.4','2.40'],['lsGain','4.5','4.5'],['hsFreq','6200','6200'],['p6Gain','-4.5','-4.5'],['p6Q','1.2','1.20']]){
-    controls[name].value=value;await controls[name].listeners.input[0]();
-    assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-     {fields:{slot:1,backend:'native:eq',parameters:{[name]:Number(value)}},monitorOnly:false,action:'fx'},
-     'remaining EQ control '+name+' targets only the changed field of the selected slot');
-    assert.equal(outputs[name].textContent,display,'remaining EQ control '+name+' formats its readout');
-    assert.equal(context.inputFxPresetSelection,'','remaining EQ control '+name+' edit clears preset selection');
-    context.inputFxPresetSelection='9';
-   }
-   context.inputFxPresetSelection='9';document.activeElement=controls.p3Q;controls.p3Q.value='2.2';
-   const beforeReset=JSON.stringify(context.snapshot),showsBefore=presetShows;calls.length=0;
-   await reset.listeners.click[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:eq',parameters:nativeEqDefaults},monitorOnly:false,action:'fx'},
-    'RESET FLAT sends the 24 native EQ defaults to the selected slot with the generation-bound fx request');
-   assert.equal(context.inputFxPresetSelection,'','RESET FLAT clears the preset selection');
-   assert.equal(presetShows,showsBefore+1,'RESET FLAT immediately refreshes the preset display');
-   assert.equal(document.activeElement,controls.p3Q,'RESET FLAT preserves focused EQ control ownership');
-   assert.equal(controls.p3Q.value,'2.2','RESET FLAT does not rewrite a focused local edit before native refresh');
-   assert.equal(JSON.stringify(context.snapshot),beforeReset,'RESET FLAT leaves snapshot and other slots untouched');
-   context.inputFxPresetSelection='9';document.activeElement=reset;calls.length=0;
-   await reset.listeners.click[0]();
-   assert.equal(document.activeElement,reset,'RESET FLAT keeps its own focused action');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:eq',parameters:nativeEqDefaults},monitorOnly:false,action:'fx'});
-   select.value='2';await select.listeners.change[0]();
-   context.inputFxPresetSelection='9';calls.length=0;
-   await reset.listeners.click[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:2,backend:'native:eq',parameters:nativeEqDefaults},monitorOnly:false,action:'fx'},
-    'RESET FLAT targets the selected empty placement as well');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.equal(JSON.stringify(context.snapshot),beforeReset,'RESET FLAT on another slot leaves snapshot slots untouched');
-   select.value='1';await select.listeners.change[0]();
-   context.inputFxPresetSelection='9';document.activeElement=clear;calls.length=0;
-   const beforeClear=JSON.stringify(context.snapshot),clearShows=presetShows;
-   await clear.listeners.click[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'empty'},monitorOnly:false,action:'fx'},
-    'CLEAR SLOT sends backend empty to the selected placement with the generation-bound fx request');
-   assert.equal(context.inputFxPresetSelection,'','CLEAR SLOT clears the preset selection');
-   assert.equal(presetShows,clearShows+1,'CLEAR SLOT immediately refreshes the preset display');
-   assert.equal(document.activeElement,clear,'CLEAR SLOT keeps its own focused action');
-   assert.equal(JSON.stringify(context.snapshot),beforeClear,'CLEAR SLOT leaves snapshot and other slots untouched');
-   context.inputFxPresetSelection='9';document.activeElement=controls.p1Freq;calls.length=0;
-   await clear.listeners.click[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'empty'},monitorOnly:false,action:'fx'},
-    'CLEAR SLOT requests only the selected slot without enable or parameter fields');
-   assert.equal(context.inputFxPresetSelection,'','focused-control CLEAR SLOT still clears the preset selection');
-   assert.equal(document.activeElement,controls.p1Freq,'CLEAR SLOT preserves focused EQ control ownership');
-   select.value='3';await select.listeners.change[0]();
-   context.inputFxPresetSelection='9';calls.length=0;
-   await clear.listeners.click[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:3,backend:'empty'},monitorOnly:false,action:'fx'},
-    'CLEAR SLOT targets the newly selected occupied placement');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.equal(JSON.stringify(context.snapshot),beforeClear,'CLEAR SLOT on another slot leaves snapshot slots untouched');
-   console.log('PASS: native INPUT FX slot selector targets all four placements, preserves preset selection/audio state and keeps exact generation-bound request shapes and focus ownership');
-   console.log('PASS: native INPUT RESET FLAT sends the 24 source defaults to the selected slot, clears preset selection, preserves focus/other slots and keeps its exact request shape');
-   console.log('PASS: native INPUT CLEAR SLOT sends backend empty to the selected slot, clears preset selection, preserves focus/other slots and keeps its exact request shape');
-  }
-  {
-   const compressorHeader=fs.readFileSync(path.join(root,'source/core/Compressor.h'),'utf8');
-   const parametersBlock=compressorHeader.slice(compressorHeader.indexOf('compressorParameters{{'),compressorHeader.indexOf('}};',compressorHeader.indexOf('compressorParameters{{')));
-   const nativeCompressorDefaults={},nativeCompressorRanges={};
-   for(const match of parametersBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+)f?,([-0-9.]+)f?,([-0-9.]+)f?\}/g)){
-    nativeCompressorDefaults[match[1]]=Number(match[2]);
-    nativeCompressorRanges[match[1]]=[Number(match[3]),Number(match[4])];
-   }
-   assert.deepEqual(Object.keys(nativeCompressorDefaults),inputCompressorParamIds,'native Compressor header defines the 7 parameters in stable order');
-   const presetsBlock=compressorHeader.slice(compressorHeader.indexOf('compressorPresetNames{{'),compressorHeader.indexOf('}};',compressorHeader.indexOf('compressorPresetNames{{')));
-   const nativeCompressorPresets=[...presetsBlock.matchAll(/"([a-z-]+)"/g)].map(match=>match[1]);
-   assert.deepEqual(nativeCompressorPresets,['default','modern','drums','guitar','vocals','soft','hard','sustain','parallel-crush','gentle-glide','snap'],'native Compressor header defines the preset names');
-   const compressorSteps={threshold:1,ratio:.1,knee:1,attack:.001,release:.01,gain:.1,mix:.01};
-   for(const [name,value] of Object.entries(nativeCompressorDefaults)){
-    const [minimum,maximum]=nativeCompressorRanges[name];
-    assert(source.includes(`<input id="native-input-compressor-${name}" class="mixer-slider" type="range" min="${minimum}" max="${maximum}" step="${compressorSteps[name]}" value="${value}" aria-label="Input Compressor`),'input Compressor control '+name+' mirrors native descriptor bounds/defaults');
-   }
-   for(const preset of nativeCompressorPresets)
-    assert(source.includes(`<option value="${preset}">${preset}</option>`),'input Compressor preset selector exposes '+preset);
-   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
-   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
-   assert(begin>=0&&finish>begin,'locate production input FX slot UI for compressor coverage');
-   const block=source.slice(source.indexOf('\n',begin)+1,finish);
-   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const document={activeElement:null};
-   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
-   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
-   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
-   const compEnabled=makeControl(),compPreset=makeControl();
-   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
-   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
-   const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
-   const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
-   const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
-   const driveEnabled=makeControl(),drivePreset=makeControl();
-   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
-   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
-   const reverbEnabled=makeControl(),reverbPreset=makeControl();
-   const reverbControls=Object.fromEntries(inputReverbParamIds.map(name=>[name,makeControl()]));
-   const reverbOutputs=Object.fromEntries(Object.keys(reverbControls).map(name=>[name,makeControl()]));
-   const duskEnabled=makeControl(),duskPreset=makeControl();
-   const duskControls=Object.fromEntries(inputDuskParamIds.map(name=>[name,makeControl()]));
-   const duskOutputs=Object.fromEntries(Object.keys(duskControls).map(name=>[name,makeControl()]));
-   const compressorSlot={slot:3,backend:'native:compressor',enabled:true,preset:'drums',parameters:{threshold:-20,ratio:6,knee:5,attack:.015,release:.1,gain:4.5,mix:.8}};
-   const snapshot=slotSnapshot([sixSlot(1,true,1200,3),compressorSlot],7);
-   const calls=[],errors=[];let presetShows=0;
-   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
-   const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
-    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
-    inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
-    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
-    inputReverbEnabled:reverbEnabled,inputReverbPreset:reverbPreset,inputReverbControls:reverbControls,inputReverbOutputs:reverbOutputs,
-    inputDuskEnabled:duskEnabled,inputDuskPreset:duskPreset,inputDuskControls:duskControls,inputDuskOutputs:duskOutputs,
-    showInputFxPresetSelection:()=>{++presetShows;},
-    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
-   vm.createContext(context);
-   vm.runInContext(block+'\nthis.showInputCompressorSlot=showInputCompressorSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
-   document.activeElement=null;
-   context.showInputCompressorSlot(snapshot.mixer.inputs[0],0,false);
-   assert.equal(compEnabled.checked,false,'empty selected slot bypasses input Compressor');
-   assert.equal(compPreset.value,'','empty selected slot displays custom Compressor preset');
-   for(const name of inputCompressorParamIds)
-    assert.equal(Number(compControls[name].value),nativeCompressorDefaults[name],'empty selected slot displays native Compressor default '+name);
-   assert.equal(compOutputs.attack.textContent,'0.010');assert.equal(compOutputs.gain.textContent,'2.00');
-   select.value='3';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'selecting a Compressor slot sends no native request');
-   assert.equal(context.inputFxPresetSelection,'5','selecting a Compressor slot keeps the FX library preset selection');
-   assert.equal(compEnabled.checked,true,'selected Compressor slot displays native enable');
-   assert.equal(compPreset.value,'drums','selected Compressor slot displays its native preset');
-   for(const name of inputCompressorParamIds)
-    assert.equal(Number(compControls[name].value),compressorSlot.parameters[name],'selected Compressor slot displays native '+name);
-   assert.equal(compOutputs.gain.textContent,'4.50');assert.equal(compOutputs.mix.textContent,'0.80');
-   assert.equal(Number(controls.p1Gain.value),0,'selected Compressor slot shows EQ defaults without changing snapshot');
-   document.activeElement=compControls.release;compControls.release.value='0.3';
-   const updatedSnapshot=slotSnapshot([sixSlot(1,true,1200,3),{...compressorSlot,parameters:{...compressorSlot.parameters,release:.2}}],8);
-   context.snapshot=updatedSnapshot;
-   context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(Number(compControls.release.value),.3,'focused Compressor release keeps local edit');
-   assert.equal(compOutputs.release.textContent,'0.30','focused Compressor release keeps local readout');
-   assert.equal(Number(compControls.threshold.value),-20,'other Compressor controls still refresh');
-   document.activeElement=null;context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,false);
-   assert.equal(Number(compControls.release.value),.2,'blurred Compressor release refreshes to native');
-   assert.equal(compOutputs.release.textContent,'0.20');
-   document.activeElement=compPreset;compPreset.value='hard';
-   context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(compPreset.value,'hard','focused Compressor preset keeps local selection');
-   document.activeElement=null;context.showInputCompressorSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(compPreset.value,'drums','blurred Compressor preset refreshes to native');
-   select.value='1';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'switching to an EQ slot sends no request');
-   assert.equal(compEnabled.checked,false,'EQ slot shows Compressor bypass');
-   assert.equal(compPreset.value,'','EQ slot shows custom Compressor preset');
-   assert.equal(Number(compControls.gain.value),2,'EQ slot shows native Compressor defaults');
-   assert.equal(context.inputFxPresetSelection,'5','slot switch keeps FX library preset selection');
-   context.inputFxPresetSelection='9';
-   compControls.gain.value='3.5';await compControls.gain.listeners.input[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:compressor',parameters:{gain:3.5}},monitorOnly:false,action:'fx'},
-    'Compressor parameter edit targets the selected InputId 0 slot with changed field only');
-   assert.equal(compOutputs.gain.textContent,'3.50');
-   assert.equal(context.inputFxPresetSelection,'','Compressor parameter edit clears FX library preset selection');
-   context.inputFxPresetSelection='9';compEnabled.checked=true;await compEnabled.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:compressor',enabled:true},monitorOnly:false,action:'fx'},
-    'Compressor enable targets the selected slot');
-   assert.equal(context.inputFxPresetSelection,'');
-   context.inputFxPresetSelection='9';const showsBeforePreset=presetShows;compPreset.value='drums';await compPreset.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:compressor',preset:'drums'},monitorOnly:false,action:'fx'},
-    'Compressor preset targets the selected slot by stable preset name');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.equal(presetShows,showsBeforePreset+1,'Compressor preset edit immediately clears the FX library preset display');
-   const beforeCustom=calls.length;compPreset.value='';await compPreset.listeners.change[0]();
-   assert.equal(calls.length,beforeCustom,'empty Compressor custom selection sends no request');
-   assert.equal(errors.length,0,'Compressor controls have no runtime errors');
-   console.log('PASS: native INPUT Compressor controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes and clear FX library preset selection');
-  }
-  {
-   const delayHeader=fs.readFileSync(path.join(root,'source/core/DelaySettings.h'),'utf8');
-   const controlsBlock=delayHeader.slice(delayHeader.indexOf('delayControls{{'),delayHeader.indexOf('}};',delayHeader.indexOf('delayControls{{')));
-   const nativeDelayDefaults={},nativeDelayRanges={},nativeDelaySteps={};
-   for(const match of controlsBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+),([-0-9.]+),([-0-9.]+),([-0-9.]+)\}/g)){
-    nativeDelayDefaults[match[1]]=Number(match[2]);
-    nativeDelayRanges[match[1]]=[Number(match[3]),Number(match[4])];
-    nativeDelaySteps[match[1]]=Number(match[5]);
-   }
-   assert.deepEqual(Object.keys(nativeDelayDefaults),['time','repetitions','damp','mix','panSpeed','panDepth','sync'],'native Delay header defines the 7 parameters in stable order');
-   const presetsBlock=delayHeader.slice(delayHeader.indexOf('delayPresetNames{'),delayHeader.indexOf('};',delayHeader.indexOf('delayPresetNames{')));
-   const nativeDelayPresets=[...presetsBlock.matchAll(/"([a-z0-9-]+)"/g)].map(match=>match[1]);
-   assert.deepEqual(nativeDelayPresets,['default','slapback','dotted8th','dub','infinite','ping-pong','short-ambience','tape-echo','rhythmic'],'native Delay header defines the frozen preset names');
-   for(const name of inputDelayParamIds){
-    const [minimum,maximum]=nativeDelayRanges[name];
-    assert(source.includes(`<input id="native-input-delay-${name}" class="mixer-slider" type="range" min="${minimum}" max="${maximum}" step="${nativeDelaySteps[name]}" value="${nativeDelayDefaults[name]}" aria-label="Input Delay`),'input Delay control '+name+' mirrors native descriptor bounds/defaults');
-   }
-   assert(source.includes(`<input id="native-input-delay-sync" type="checkbox" aria-label="Input Delay sync">`),'input Delay sync checkbox mirrors native 0/1 control');
-   for(const preset of nativeDelayPresets)
-    assert(source.includes(`<option value="${preset}">${preset}</option>`),'input Delay preset selector exposes '+preset);
-   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
-   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
-   assert(begin>=0&&finish>begin,'locate production input FX slot UI for Delay coverage');
-   const block=source.slice(source.indexOf('\n',begin)+1,finish);
-   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const document={activeElement:null};
-   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
-   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
-   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
-   const compEnabled=makeControl(),compPreset=makeControl();
-   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
-   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
-   const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
-   const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
-   const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
-   const driveEnabled=makeControl(),drivePreset=makeControl();
-   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
-   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
-   const reverbEnabled=makeControl(),reverbPreset=makeControl();
-   const reverbControls=Object.fromEntries(inputReverbParamIds.map(name=>[name,makeControl()]));
-   const reverbOutputs=Object.fromEntries(Object.keys(reverbControls).map(name=>[name,makeControl()]));
-   const duskEnabled=makeControl(),duskPreset=makeControl();
-   const duskControls=Object.fromEntries(inputDuskParamIds.map(name=>[name,makeControl()]));
-   const duskOutputs=Object.fromEntries(Object.keys(duskControls).map(name=>[name,makeControl()]));
-   const delaySlot={slot:3,backend:'native:delay',enabled:true,preset:'dub',parameters:{time:.6,repetitions:8,damp:600,mix:.6,panSpeed:.1,panDepth:.8,sync:0}};
-   const snapshot=slotSnapshot([sixSlot(1,true,1200,3),delaySlot],7);
-   const calls=[],errors=[];let presetShows=0;
-   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
-   const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
-    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
-    inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
-    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
-    inputReverbEnabled:reverbEnabled,inputReverbPreset:reverbPreset,inputReverbControls:reverbControls,inputReverbOutputs:reverbOutputs,
-    inputDuskEnabled:duskEnabled,inputDuskPreset:duskPreset,inputDuskControls:duskControls,inputDuskOutputs:duskOutputs,
-    showInputFxPresetSelection:()=>{++presetShows;},
-    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
-   vm.createContext(context);
-   vm.runInContext(block+'\nthis.showInputDelaySlot=showInputDelaySlot;this.readInputFxSlot=()=>inputFxSlot;',context);
-   context.showInputDelaySlot(snapshot.mixer.inputs[0],0,false);
-   assert.equal(delayEnabled.checked,false,'empty selected slot bypasses input Delay');
-   assert.equal(delayPreset.value,'','empty selected slot displays custom Delay preset');
-   assert.equal(delaySync.checked,false,'empty selected slot displays native Delay sync off');
-   for(const name of inputDelayParamIds)
-    assert.equal(Number(delayControls[name].value),nativeDelayDefaults[name],'empty selected slot displays native Delay default '+name);
-   assert.equal(delayOutputs.time.textContent,'0.38');assert.equal(delayOutputs.damp.textContent,'3000.00');
-   select.value='3';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'selecting a Delay slot sends no native request');
-   assert.equal(context.inputFxPresetSelection,'5','selecting a Delay slot keeps the FX library preset selection');
-   assert.equal(delayEnabled.checked,true,'selected Delay slot displays native enable');
-   assert.equal(delayPreset.value,'dub','selected Delay slot displays its native preset');
-   for(const name of inputDelayParamIds)
-    assert.equal(Number(delayControls[name].value),delaySlot.parameters[name],'selected Delay slot displays native '+name);
-   assert.equal(delayOutputs.time.textContent,'0.60');assert.equal(delayOutputs.mix.textContent,'0.60');
-   assert.equal(Number(controls.p1Gain.value),0,'selected Delay slot shows EQ defaults without changing snapshot');
-   document.activeElement=delayControls.time;delayControls.time.value='0.25';
-   const updatedSnapshot=slotSnapshot([sixSlot(1,true,1200,3),{...delaySlot,parameters:{...delaySlot.parameters,time:.3}}],8);
-   context.snapshot=updatedSnapshot;
-   context.showInputDelaySlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(Number(delayControls.time.value),.25,'focused Delay time keeps local edit');
-   assert.equal(delayOutputs.time.textContent,'0.25','focused Delay time keeps local readout');
-   assert.equal(Number(delayControls.mix.value),.6,'other Delay controls still refresh');
-   document.activeElement=null;context.showInputDelaySlot(updatedSnapshot.mixer.inputs[0],3,false);
-   assert.equal(Number(delayControls.time.value),.3,'blurred Delay time refreshes to native');
-   assert.equal(delayOutputs.time.textContent,'0.30');
-   document.activeElement=delayPreset;delayPreset.value='slapback';
-   context.showInputDelaySlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(delayPreset.value,'slapback','focused Delay preset keeps local selection');
-   document.activeElement=null;context.showInputDelaySlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(delayPreset.value,'dub','blurred Delay preset refreshes to native');
-   document.activeElement=delaySync;delaySync.checked=true;
-   context.showInputDelaySlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(delaySync.checked,true,'focused Delay sync keeps local toggle');
-   document.activeElement=null;context.showInputDelaySlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(delaySync.checked,false,'blurred Delay sync refreshes to native');
-   select.value='1';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'switching to an EQ slot sends no Delay request');
-   assert.equal(delayEnabled.checked,false,'EQ slot shows Delay bypass');
-   assert.equal(delayPreset.value,'','EQ slot shows custom Delay preset');
-   assert.equal(delaySync.checked,false,'EQ slot shows native Delay sync off');
-   assert.equal(Number(delayControls.time.value),nativeDelayDefaults.time,'EQ slot shows native Delay time default');
-   assert.equal(context.inputFxPresetSelection,'5','slot switch keeps FX library preset selection');
-   context.inputFxPresetSelection='9';
-   delayControls.mix.value='0.75';await delayControls.mix.listeners.input[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:delay',parameters:{mix:.75}},monitorOnly:false,action:'fx'},
-    'Delay parameter edit targets the selected InputId 0 slot with changed field only');
-   assert.equal(delayOutputs.mix.textContent,'0.75');
-   assert.equal(context.inputFxPresetSelection,'','Delay parameter edit clears FX library preset selection');
-   context.inputFxPresetSelection='9';delayEnabled.checked=true;await delayEnabled.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:delay',enabled:true},monitorOnly:false,action:'fx'},
-    'Delay enable targets the selected slot');
-   assert.equal(context.inputFxPresetSelection,'');
-   context.inputFxPresetSelection='9';const showsBeforePreset=presetShows;delayPreset.value='rhythmic';await delayPreset.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:delay',preset:'rhythmic'},monitorOnly:false,action:'fx'},
-    'Delay preset targets the selected slot by stable preset name');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.equal(presetShows,showsBeforePreset+1,'Delay preset edit immediately clears the FX library preset display');
-   const beforeCustom=calls.length;delayPreset.value='';await delayPreset.listeners.change[0]();
-   assert.equal(calls.length,beforeCustom,'empty Delay custom selection sends no request');
-   context.inputFxPresetSelection='9';delaySync.checked=true;await delaySync.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:delay',parameters:{sync:1}},monitorOnly:false,action:'fx'},
-    'Delay sync sends the changed native 0/1 parameter for the selected slot');
-   assert.equal(context.inputFxPresetSelection,'','Delay sync edit clears FX library preset selection');
-   delaySync.checked=false;await delaySync.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:delay',parameters:{sync:0}},monitorOnly:false,action:'fx'},
-    'Delay sync off sends native zero parameter');
-   assert.equal(errors.length,0,'Delay controls have no runtime errors');
-   console.log('PASS: native INPUT Delay controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes and clear FX library preset selection');
-  }
-  {
-   const distortionHeader=fs.readFileSync(path.join(root,'source/core/DistortionSettings.h'),'utf8');
-   const controlsBlock=distortionHeader.slice(distortionHeader.indexOf('distortionControls{{'),distortionHeader.indexOf('}};',distortionHeader.indexOf('distortionControls{{')));
-   const nativeDriveDefaults={},nativeDriveRanges={},nativeDriveSteps={};
-   for(const match of controlsBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+),([-0-9.]+),([-0-9.]+),([-0-9.]+)\}/g)){
-    nativeDriveDefaults[match[1]]=Number(match[2]);
-    nativeDriveRanges[match[1]]=[Number(match[3]),Number(match[4])];
-    nativeDriveSteps[match[1]]=Number(match[5]);
-   }
-   assert.deepEqual(Object.keys(nativeDriveDefaults),inputDriveParamIds,'native Drive fixed distortion kind defines the 5 parameters in stable order');
-   const driveSettingsSource=fs.readFileSync(path.join(root,'source/core/DriveSettings.cpp'),'utf8');
-   const presetsBlock=driveSettingsSource.slice(driveSettingsSource.indexOf('distortionPresets[]{'),driveSettingsSource.indexOf('};',driveSettingsSource.indexOf('distortionPresets[]{')));
-   const nativeDrivePresets=[...presetsBlock.matchAll(/"([^"]+)"/g)].map(match=>match[1]);
-   assert.deepEqual(nativeDrivePresets,['default','tube-warmth','analog-edge','console-slam','bit-crush','tape-saturate'],'native Drive header defines the frozen distortion preset names');
-   for(const name of inputDriveParamIds){
-    const [minimum,maximum]=nativeDriveRanges[name];
-    assert(source.includes(`<input id="native-input-drive-${name}" class="mixer-slider" type="range" min="${minimum}" max="${maximum}" step="${nativeDriveSteps[name]}" value="${nativeDriveDefaults[name]}" aria-label="Input Drive`),'input Drive control '+name+' mirrors native descriptor bounds/defaults');
-   }
-   assert(source.includes('<input id="native-input-drive-enabled" type="checkbox" aria-label="Input Drive enabled">'),'input Drive enable checkbox mirrors native control');
-   for(const preset of nativeDrivePresets)
-    assert(source.includes(`<option value="${preset}">${preset}</option>`),'input Drive preset selector exposes '+preset);
-   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
-   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
-   assert(begin>=0&&finish>begin,'locate production input FX slot UI for Drive coverage');
-   const block=source.slice(source.indexOf('\n',begin)+1,finish);
-   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const document={activeElement:null};
-   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
-   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
-   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
-   const compEnabled=makeControl(),compPreset=makeControl();
-   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
-   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
-   const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
-   const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
-   const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
-   const driveEnabled=makeControl(),drivePreset=makeControl();
-   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
-   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
-   const reverbEnabled=makeControl(),reverbPreset=makeControl();
-   const reverbControls=Object.fromEntries(inputReverbParamIds.map(name=>[name,makeControl()]));
-   const reverbOutputs=Object.fromEntries(Object.keys(reverbControls).map(name=>[name,makeControl()]));
-   const duskEnabled=makeControl(),duskPreset=makeControl();
-   const duskControls=Object.fromEntries(inputDuskParamIds.map(name=>[name,makeControl()]));
-   const duskOutputs=Object.fromEntries(Object.keys(duskControls).map(name=>[name,makeControl()]));
-   const driveSlot={slot:3,backend:'native:drive',enabled:true,preset:'tube-warmth',parameters:{amount:20,shape:.5,tone:3000,volume:.9,mix:.8}};
-   const snapshot=slotSnapshot([sixSlot(1,true,1200,3),driveSlot],7);
-   const calls=[],errors=[];let presetShows=0;
-   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
-   const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
-    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
-    inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
-    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
-    inputReverbEnabled:reverbEnabled,inputReverbPreset:reverbPreset,inputReverbControls:reverbControls,inputReverbOutputs:reverbOutputs,
-    inputDuskEnabled:duskEnabled,inputDuskPreset:duskPreset,inputDuskControls:duskControls,inputDuskOutputs:duskOutputs,
-    showInputFxPresetSelection:()=>{++presetShows;},
-    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
-   vm.createContext(context);
-   vm.runInContext(block+'\nthis.showInputDriveSlot=showInputDriveSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
-   context.showInputDriveSlot(snapshot.mixer.inputs[0],0,false);
-   assert.equal(driveEnabled.checked,false,'empty selected slot bypasses input Drive');
-   assert.equal(drivePreset.value,'','empty selected slot displays custom Drive preset');
-   for(const name of inputDriveParamIds)
-    assert.equal(Number(driveControls[name].value),nativeDriveDefaults[name],'empty selected slot displays native Drive default '+name);
-   assert.equal(driveOutputs.amount.textContent,'40.00');assert.equal(driveOutputs.shape.textContent,'0.50');assert.equal(driveOutputs.tone.textContent,'4000.00');
-   select.value='3';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'selecting a Drive slot sends no native request');
-   assert.equal(context.inputFxPresetSelection,'5','selecting a Drive slot keeps the FX library preset selection');
-   assert.equal(driveEnabled.checked,true,'selected Drive slot displays native enable');
-   assert.equal(drivePreset.value,'tube-warmth','selected Drive slot displays its native preset');
-   for(const name of inputDriveParamIds)
-    assert.equal(Number(driveControls[name].value),driveSlot.parameters[name],'selected Drive slot displays native '+name);
-   assert.equal(driveOutputs.amount.textContent,'20.00');assert.equal(driveOutputs.mix.textContent,'0.80');
-   assert.equal(Number(controls.p1Gain.value),0,'selected Drive slot shows EQ defaults without changing snapshot');
-   document.activeElement=driveControls.amount;driveControls.amount.value='72';
-   const updatedSnapshot=slotSnapshot([sixSlot(1,true,1200,3),{...driveSlot,parameters:{...driveSlot.parameters,amount:60}}],8);
-   context.snapshot=updatedSnapshot;
-   context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(Number(driveControls.amount.value),72,'focused Drive amount keeps local edit');
-   assert.equal(driveOutputs.amount.textContent,'72.00','focused Drive amount keeps local readout');
-   assert.equal(Number(driveControls.volume.value),.9,'other Drive controls still refresh');
-   document.activeElement=null;context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,false);
-   assert.equal(Number(driveControls.amount.value),60,'blurred Drive amount refreshes to native');
-   assert.equal(driveOutputs.amount.textContent,'60.00');
-   document.activeElement=drivePreset;drivePreset.value='tape-saturate';
-   context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(drivePreset.value,'tape-saturate','focused Drive preset keeps local selection');
-   document.activeElement=null;context.showInputDriveSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(drivePreset.value,'tube-warmth','blurred Drive preset refreshes to native');
-   select.value='1';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'switching to an EQ slot sends no Drive request');
-   assert.equal(driveEnabled.checked,false,'EQ slot shows Drive bypass');
-   assert.equal(drivePreset.value,'','EQ slot shows custom Drive preset');
-   assert.equal(Number(driveControls.amount.value),nativeDriveDefaults.amount,'EQ slot shows native Drive amount default');
-   assert.equal(context.inputFxPresetSelection,'5','slot switch keeps FX library preset selection');
-   context.inputFxPresetSelection='9';
-   driveControls.volume.value='0.55';await driveControls.volume.listeners.input[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:drive',parameters:{volume:.55}},monitorOnly:false,action:'fx'},
-    'Drive parameter edit targets the selected InputId 0 slot with changed field only');
-   assert.equal(driveOutputs.volume.textContent,'0.55');
-   assert.equal(context.inputFxPresetSelection,'','Drive parameter edit clears FX library preset selection');
-   context.inputFxPresetSelection='9';driveEnabled.checked=true;await driveEnabled.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:drive',enabled:true},monitorOnly:false,action:'fx'},
-    'Drive enable targets the selected slot');
-   assert.equal(context.inputFxPresetSelection,'');
-   context.inputFxPresetSelection='9';const showsBeforePreset=presetShows;drivePreset.value='analog-edge';await drivePreset.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:drive',preset:'analog-edge'},monitorOnly:false,action:'fx'},
-    'Drive preset targets the selected slot by stable preset name');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.equal(presetShows,showsBeforePreset+1,'Drive preset edit immediately clears the FX library preset display');
-   const beforeCustom=calls.length;drivePreset.value='';await drivePreset.listeners.change[0]();
-   assert.equal(calls.length,beforeCustom,'empty Drive custom selection sends no request');
-   assert.equal(errors.length,0,'Drive controls have no runtime errors');
-   console.log('PASS: native INPUT Drive controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes and clear FX library preset selection');
-  }
-  {
-   const reverbHeader=fs.readFileSync(path.join(root,'source/core/ReverbSettings.h'),'utf8');
-   const controlsBlock=reverbHeader.slice(reverbHeader.indexOf('reverbControls{{'),reverbHeader.indexOf('}};',reverbHeader.indexOf('reverbControls{{')));
-   const nativeReverbDefaults={},nativeReverbRanges={},nativeReverbSteps={};
-   for(const match of controlsBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+),([-0-9.]+),([-0-9.]+),([-0-9.]+)\}/g)){
-    nativeReverbDefaults[match[1]]=Number(match[2]);
-    nativeReverbRanges[match[1]]=[Number(match[3]),Number(match[4])];
-    nativeReverbSteps[match[1]]=Number(match[5]);
-   }
-   assert.deepEqual(Object.keys(nativeReverbDefaults),inputReverbParamIds,'native Reverb header defines the 6 convolution parameters in stable order');
-   const presetsBlock=reverbHeader.slice(reverbHeader.indexOf('reverbPresetNames{'),reverbHeader.indexOf('};',reverbHeader.indexOf('reverbPresetNames{')));
-   const nativeReverbPresets=[...presetsBlock.matchAll(/"([a-z-]+)"/g)].map(match=>match[1]);
-   assert.deepEqual(nativeReverbPresets,['small','studio','medium','large','hall','plate','bright-plate','spring','cathedral','washed-out','tight-drum','ambient-cloud','dark-cave','dub-space','vocal-room','garage','shimmer-hall'],'native Reverb header defines the frozen convolution preset names');
-   for(const name of inputReverbParamIds){
-    const [minimum,maximum]=nativeReverbRanges[name];
-    assert(source.includes(`<input id="native-input-reverb-${name}" class="mixer-slider" type="range" min="${minimum}" max="${maximum}" step="${nativeReverbSteps[name]}" value="${nativeReverbDefaults[name]}" aria-label="Input Reverb`),'input Reverb control '+name+' mirrors native descriptor bounds/defaults');
-   }
-   assert(source.includes('<input id="native-input-reverb-enabled" type="checkbox" aria-label="Input Reverb enabled">'),'input Reverb enable checkbox mirrors native control');
-   for(const preset of nativeReverbPresets)
-    assert(source.includes(`<option value="${preset}">${preset}</option>`),'input Reverb preset selector exposes '+preset);
-   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
-   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
-   assert(begin>=0&&finish>begin,'locate production input FX slot UI for Reverb coverage');
-   const block=source.slice(source.indexOf('\n',begin)+1,finish);
-   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const document={activeElement:null};
-   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
-   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
-   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
-   const compEnabled=makeControl(),compPreset=makeControl();
-   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
-   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
-   const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
-   const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
-   const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
-   const driveEnabled=makeControl(),drivePreset=makeControl();
-   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
-   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
-   const reverbEnabled=makeControl(),reverbPreset=makeControl();
-   const reverbControls=Object.fromEntries(inputReverbParamIds.map(name=>[name,makeControl()]));
-   const reverbOutputs=Object.fromEntries(Object.keys(reverbControls).map(name=>[name,makeControl()]));
-   const duskEnabled=makeControl(),duskPreset=makeControl();
-   const duskControls=Object.fromEntries(inputDuskParamIds.map(name=>[name,makeControl()]));
-   const duskOutputs=Object.fromEntries(Object.keys(duskControls).map(name=>[name,makeControl()]));
-   const reverbSlot={slot:3,backend:'native:reverb',enabled:true,preset:'hall',parameters:{volume:1,mix:.5,duration:2.5,decay:1.8,damp:5500,predelay:.04}};
-   const snapshot=slotSnapshot([sixSlot(1,true,1200,3),reverbSlot],7);
-   const calls=[],errors=[];let presetShows=0;
-   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return {ok:true};};
-   const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
-    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
-    inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
-    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
-    inputReverbEnabled:reverbEnabled,inputReverbPreset:reverbPreset,inputReverbControls:reverbControls,inputReverbOutputs:reverbOutputs,
-    inputDuskEnabled:duskEnabled,inputDuskPreset:duskPreset,inputDuskControls:duskControls,inputDuskOutputs:duskOutputs,
-    showInputFxPresetSelection:()=>{++presetShows;},
-    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
-   vm.createContext(context);
-   vm.runInContext(block+'\nthis.showInputReverbSlot=showInputReverbSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
-   context.showInputReverbSlot(snapshot.mixer.inputs[0],0,false);
-   assert.equal(reverbEnabled.checked,false,'empty selected slot bypasses input Reverb');
-   assert.equal(reverbPreset.value,'','empty selected slot displays custom Reverb preset');
-   for(const name of inputReverbParamIds)
-    assert.equal(Number(reverbControls[name].value),nativeReverbDefaults[name],'empty selected slot displays native Reverb default '+name);
-   assert.equal(reverbOutputs.volume.textContent,'1.00');assert.equal(reverbOutputs.duration.textContent,'1.20');assert.equal(reverbOutputs.damp.textContent,'20000.00');
-   select.value='3';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'selecting a Reverb slot sends no native request');
-   assert.equal(context.inputFxPresetSelection,'5','selecting a Reverb slot keeps the FX library preset selection');
-   assert.equal(reverbEnabled.checked,true,'selected Reverb slot displays native enable');
-   assert.equal(reverbPreset.value,'hall','selected Reverb slot displays its native preset');
-   for(const name of inputReverbParamIds)
-    assert.equal(Number(reverbControls[name].value),reverbSlot.parameters[name],'selected Reverb slot displays native '+name);
-   assert.equal(reverbOutputs.duration.textContent,'2.50');assert.equal(reverbOutputs.predelay.textContent,'0.04');
-   assert.equal(Number(controls.p1Gain.value),0,'selected Reverb slot shows EQ defaults without changing snapshot');
-   document.activeElement=reverbControls.damp;reverbControls.damp.value='6200';
-   const updatedSnapshot=slotSnapshot([sixSlot(1,true,1200,3),{...reverbSlot,parameters:{...reverbSlot.parameters,damp:8000}}],8);
-   context.snapshot=updatedSnapshot;
-   context.showInputReverbSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(Number(reverbControls.damp.value),6200,'focused Reverb damp keeps local edit');
-   assert.equal(reverbOutputs.damp.textContent,'6200.00','focused Reverb damp keeps local readout');
-   assert.equal(Number(reverbControls.mix.value),.5,'other Reverb controls still refresh');
-   document.activeElement=null;context.showInputReverbSlot(updatedSnapshot.mixer.inputs[0],3,false);
-   assert.equal(Number(reverbControls.damp.value),8000,'blurred Reverb damp refreshes to native');
-   assert.equal(reverbOutputs.damp.textContent,'8000.00');
-   document.activeElement=reverbPreset;reverbPreset.value='cathedral';
-   context.showInputReverbSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(reverbPreset.value,'cathedral','focused Reverb preset keeps local selection');
-   document.activeElement=null;context.showInputReverbSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(reverbPreset.value,'hall','blurred Reverb preset refreshes to native');
-   select.value='1';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'switching to an EQ slot sends no Reverb request');
-   assert.equal(reverbEnabled.checked,false,'EQ slot shows Reverb bypass');
-   assert.equal(reverbPreset.value,'','EQ slot shows custom Reverb preset');
-   assert.equal(Number(reverbControls.duration.value),nativeReverbDefaults.duration,'EQ slot shows native Reverb duration default');
-   assert.equal(context.inputFxPresetSelection,'5','slot switch keeps FX library preset selection');
-   context.inputFxPresetSelection='9';
-   reverbControls.mix.value='0.65';await reverbControls.mix.listeners.input[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:reverb',parameters:{mix:.65}},monitorOnly:false,action:'fx'},
-    'Reverb parameter edit targets the selected InputId 0 slot with changed field only');
-   assert.equal(reverbOutputs.mix.textContent,'0.65');
-   assert.equal(context.inputFxPresetSelection,'','Reverb parameter edit clears FX library preset selection');
-   context.inputFxPresetSelection='9';reverbEnabled.checked=true;await reverbEnabled.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:reverb',enabled:true},monitorOnly:false,action:'fx'},
-    'Reverb enable targets the selected slot');
-   assert.equal(context.inputFxPresetSelection,'');
-   context.inputFxPresetSelection='9';const showsBeforePreset=presetShows;reverbPreset.value='shimmer-hall';await reverbPreset.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:reverb',preset:'shimmer-hall'},monitorOnly:false,action:'fx'},
-    'Reverb preset targets the selected slot by stable convolution preset name');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.equal(presetShows,showsBeforePreset+1,'Reverb preset edit immediately clears the FX library preset display');
-   const beforeCustom=calls.length;reverbPreset.value='';await reverbPreset.listeners.change[0]();
-   assert.equal(calls.length,beforeCustom,'empty Reverb custom selection sends no request');
-   assert.equal(errors.length,0,'Reverb controls have no runtime errors');
-   console.log('PASS: native INPUT Reverb controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes and clear FX library preset selection');
-  }
-  {
-   const duskHeader=fs.readFileSync(path.join(root,'source/core/DuskSettings.h'),'utf8');
-   const controlsBlock=duskHeader.slice(duskHeader.indexOf('duskControls{{'),duskHeader.indexOf('}};',duskHeader.indexOf('duskControls{{')));
-   const nativeDuskDefaults={},nativeDuskRanges={},nativeDuskSteps={};
-   for(const match of controlsBlock.matchAll(/\{"([A-Za-z0-9]+)",([-0-9.]+),([-0-9.]+),([-0-9.]+),([-0-9.]+)\}/g)){
-    nativeDuskDefaults[match[1]]=Number(match[2]);
-    nativeDuskRanges[match[1]]=[Number(match[3]),Number(match[4])];
-    nativeDuskSteps[match[1]]=Number(match[5]);
-   }
-   assert.deepEqual(Object.keys(nativeDuskDefaults),inputDuskParamIds,'native Dusk header defines the 8 controls in stable order');
-   const presetsBlock=duskHeader.slice(duskHeader.indexOf('duskPresetNames{'),duskHeader.indexOf('};',duskHeader.indexOf('duskPresetNames{')));
-   const nativeDuskPresets=[...presetsBlock.matchAll(/"([a-z-]+)"/g)].map(match=>match[1]);
-   assert.deepEqual(nativeDuskPresets,['default','shimmer-pad','ghost-choir','horror-drone','glitch-verb','deep-space','eerie-whisper','frozen-texture'],'native Dusk header defines the frozen preset names');
-   for(const name of inputDuskParamIds){
-    const [minimum,maximum]=nativeDuskRanges[name];
-    assert(source.includes(`<input id="native-input-dusk-${name}" class="mixer-slider" type="range" min="${minimum}" max="${maximum}" step="${nativeDuskSteps[name]}" value="${nativeDuskDefaults[name]}" aria-label="Input Dusk`),'input Dusk control '+name+' mirrors native descriptor bounds/defaults');
-   }
-   assert(source.includes('<input id="native-input-dusk-enabled" type="checkbox" aria-label="Input Dusk enabled">'),'input Dusk enable checkbox mirrors native control');
-   for(const preset of nativeDuskPresets)
-    assert(source.includes(`<option value="${preset}">${preset}</option>`),'input Dusk preset selector exposes '+preset);
-   const begin=source.indexOf('        // INPUT_FX_SLOT_UI_BEGIN');
-   const finish=source.indexOf('        // INPUT_FX_SLOT_UI_END',begin);
-   assert(begin>=0&&finish>begin,'locate production input FX slot UI for Dusk coverage');
-   const block=source.slice(source.indexOf('\n',begin)+1,finish);
-   const makeControl=()=>({value:'',textContent:'',checked:false,disabled:false,listeners:{},addEventListener(type,fn){(this.listeners[type]??=[]).push(fn);}});
-   const document={activeElement:null};
-   const select=makeControl(),enabled=makeControl(),reset=makeControl(),clear=makeControl();
-   const controls=Object.fromEntries(inputEqParamIds.map(name=>[name,makeControl()]));
-   const outputs=Object.fromEntries(Object.keys(controls).map(name=>[name,makeControl()]));
-   const compEnabled=makeControl(),compPreset=makeControl();
-   const compControls=Object.fromEntries(inputCompressorParamIds.map(name=>[name,makeControl()]));
-   const compOutputs=Object.fromEntries(Object.keys(compControls).map(name=>[name,makeControl()]));
-   const delayEnabled=makeControl(),delayPreset=makeControl(),delaySync=makeControl();
-   const delayControls=Object.fromEntries(inputDelayParamIds.map(name=>[name,makeControl()]));
-   const delayOutputs=Object.fromEntries(Object.keys(delayControls).map(name=>[name,makeControl()]));
-   const driveEnabled=makeControl(),drivePreset=makeControl();
-   const driveControls=Object.fromEntries(inputDriveParamIds.map(name=>[name,makeControl()]));
-   const driveOutputs=Object.fromEntries(Object.keys(driveControls).map(name=>[name,makeControl()]));
-   const reverbEnabled=makeControl(),reverbPreset=makeControl();
-   const reverbControls=Object.fromEntries(inputReverbParamIds.map(name=>[name,makeControl()]));
-   const reverbOutputs=Object.fromEntries(Object.keys(reverbControls).map(name=>[name,makeControl()]));
-   const duskEnabled=makeControl(),duskPreset=makeControl();
-   const duskControls=Object.fromEntries(inputDuskParamIds.map(name=>[name,makeControl()]));
-   const duskOutputs=Object.fromEntries(Object.keys(duskControls).map(name=>[name,makeControl()]));
-   const duskSlot={slot:3,backend:'native:dusk',enabled:true,preset:'ghost-choir',parameters:{time:980,grainMix:.3,grainSize:.8,haunt:413,shimmer:0,verbMix:.5,panSpeed:0,panDepth:.8}};
-   const snapshot=slotSnapshot([sixSlot(1,true,1200,3),duskSlot],7);
-   const calls=[],errors=[];let presetShows=0,reply={ok:true};
-   const sendMixer=async(fields,monitorOnly,action)=>{calls.push({fields,monitorOnly,action});return reply;};
-   const context={document,snapshot,inputFxSlotSelect:select,inputEqEnabled:enabled,inputEqReset:reset,inputEqClear:clear,inputEqControls:controls,inputEqOutputs:outputs,
-    inputCompressorEnabled:compEnabled,inputCompressorPreset:compPreset,inputCompressorControls:compControls,inputCompressorOutputs:compOutputs,inputFxPresetSelection:'5',
-    inputDelayEnabled:delayEnabled,inputDelayPreset:delayPreset,inputDelaySync:delaySync,inputDelayControls:delayControls,inputDelayOutputs:delayOutputs,
-    inputDriveEnabled:driveEnabled,inputDrivePreset:drivePreset,inputDriveControls:driveControls,inputDriveOutputs:driveOutputs,
-    inputReverbEnabled:reverbEnabled,inputReverbPreset:reverbPreset,inputReverbControls:reverbControls,inputReverbOutputs:reverbOutputs,
-    inputDuskEnabled:duskEnabled,inputDuskPreset:duskPreset,inputDuskControls:duskControls,inputDuskOutputs:duskOutputs,
-    showInputFxPresetSelection:()=>{++presetShows;},
-    sendMixer,notify:message=>errors.push(message),refresh:()=>{}};
-   vm.createContext(context);
-   vm.runInContext(block+'\nthis.showInputDuskSlot=showInputDuskSlot;this.readInputFxSlot=()=>inputFxSlot;',context);
-   context.showInputDuskSlot(snapshot.mixer.inputs[0],0,false);
-   assert.equal(duskEnabled.checked,false,'empty selected slot bypasses input Dusk');
-   assert.equal(duskPreset.value,'','empty selected slot displays custom Dusk preset');
-   for(const name of inputDuskParamIds)
-    assert.equal(Number(duskControls[name].value),nativeDuskDefaults[name],'empty selected slot displays native Dusk default '+name);
-   assert.equal(duskOutputs.time.textContent,'1500.00');assert.equal(duskOutputs.grainMix.textContent,'0.20');assert.equal(duskOutputs.haunt.textContent,'0.00');
-   select.value='3';await select.listeners.change[0]();
-   assert.equal(calls.length,0,'selecting a Dusk slot sends no native request');
-   assert.equal(context.inputFxPresetSelection,'5','selecting a Dusk slot keeps the FX library preset selection');
-   assert.equal(duskEnabled.checked,true,'selected Dusk slot displays native enable');
-   assert.equal(duskPreset.value,'ghost-choir','selected Dusk slot displays its native preset');
-   for(const name of inputDuskParamIds)
-    assert.equal(Number(duskControls[name].value),duskSlot.parameters[name],'selected Dusk slot displays native '+name);
-   assert.equal(duskOutputs.time.textContent,'980.00');assert.equal(duskOutputs.haunt.textContent,'413.00');
-   assert.equal(Number(controls.p1Gain.value),0,'selected Dusk slot shows EQ defaults without changing snapshot');
-   document.activeElement=duskControls.grainMix;duskControls.grainMix.value='0.65';
-   const updatedSnapshot=slotSnapshot([sixSlot(1,true,1200,3),{...duskSlot,parameters:{...duskSlot.parameters,grainMix:.66}}],8);
-   context.snapshot=updatedSnapshot;
-   context.showInputDuskSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(Number(duskControls.grainMix.value),.65,'focused Dusk grain mix keeps local edit');
-   assert.equal(duskOutputs.grainMix.textContent,'0.65','focused Dusk grain mix keeps local readout');
-   assert.equal(Number(duskControls.time.value),980,'other Dusk controls still refresh');
-   document.activeElement=null;context.showInputDuskSlot(updatedSnapshot.mixer.inputs[0],3,false);
-   assert.equal(Number(duskControls.grainMix.value),.66,'blurred Dusk grain mix refreshes to native');
-   assert.equal(duskOutputs.grainMix.textContent,'0.66');
-   document.activeElement=duskPreset;duskPreset.value='frozen-texture';
-   context.showInputDuskSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(duskPreset.value,'frozen-texture','focused Dusk preset keeps local selection');
-   document.activeElement=null;context.showInputDuskSlot(updatedSnapshot.mixer.inputs[0],3,true);
-   assert.equal(duskPreset.value,'ghost-choir','blurred Dusk preset refreshes to native');
-   document.activeElement=duskPreset;duskPreset.value='deep-space';reply={ok:false,error:'rejected'};
-   await duskPreset.listeners.change[0]();
-   assert.equal(duskPreset.value,'ghost-choir','rejected Dusk preset restores focused native selection');
-   assert.equal(document.activeElement,duskPreset,'rejected Dusk preset preserves focus');
-   assert.equal(context.inputFxPresetSelection,'','rejected Dusk preset clears provisional library selection');
-   reply={ok:true};document.activeElement=null;context.inputFxPresetSelection='5';
-   select.value='1';await select.listeners.change[0]();
-   assert.equal(calls.length,1,'rejected Dusk preset sent one request total');
-   assert.equal(duskEnabled.checked,false,'EQ slot shows Dusk bypass');
-   assert.equal(duskPreset.value,'','EQ slot shows custom Dusk preset');
-   assert.equal(Number(duskControls.time.value),nativeDuskDefaults.time,'EQ slot shows native Dusk time default');
-   assert.equal(context.inputFxPresetSelection,'5','slot switch keeps FX library preset selection');
-   context.inputFxPresetSelection='9';
-   duskControls.grainMix.value='0.65';await duskControls.grainMix.listeners.input[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:dusk',parameters:{grainMix:.65}},monitorOnly:false,action:'fx'},
-    'Dusk parameter edit targets the selected InputId 0 slot with changed field only');
-   assert.equal(duskOutputs.grainMix.textContent,'0.65');
-   assert.equal(context.inputFxPresetSelection,'','Dusk parameter edit clears FX library preset selection');
-   context.inputFxPresetSelection='9';duskEnabled.checked=true;await duskEnabled.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:dusk',enabled:true},monitorOnly:false,action:'fx'},
-    'Dusk enable targets the selected slot');
-   assert.equal(context.inputFxPresetSelection,'');
-   context.inputFxPresetSelection='9';const showsBeforePreset=presetShows;duskPreset.value='frozen-texture';await duskPreset.listeners.change[0]();
-   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
-    {fields:{slot:1,backend:'native:dusk',preset:'frozen-texture'},monitorOnly:false,action:'fx'},
-    'Dusk preset targets the selected slot by stable preset name');
-   assert.equal(context.inputFxPresetSelection,'');
-   assert.equal(presetShows,showsBeforePreset+1,'Dusk preset edit immediately clears the FX library preset display');
-   const beforeCustom=calls.length;duskPreset.value='';await duskPreset.listeners.change[0]();
-   assert.equal(calls.length,beforeCustom,'empty Dusk custom selection sends no request');
-   assert.equal(errors.length,0,'Dusk controls have no runtime errors');
-   console.log('PASS: native INPUT Dusk controls display per-slot native state/presets/defaults, preserve focus, target the selected slot with exact generation-bound request shapes, fence rejected presets and clear FX library preset selection');
-  }
+  assert.deepEqual(syncs,[true,false]);assert.deepEqual(renders,[true,false]);
+  console.log('PASS: native INPUT strip controls/meters bridge shared effect panel updates, snapshot refresh, focused-slider ownership and dBFS/clip/warning display');
+ }
+})().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Effects Controls input tab/scope controller and shared regular input panels.
+(async()=>{
+ const equalizer=fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8');
+ {
+  const blockStart=equalizer.indexOf('        // FX_SCOPE_UI_BEGIN');
+  const blockEnd=equalizer.indexOf('        // FX_SCOPE_UI_END',blockStart);
+  assert(blockStart>=0&&blockEnd>blockStart,'locate production FX scope controller');
+  const scopeBlock=equalizer.slice(equalizer.indexOf('\n',blockStart)+1,blockEnd);
+  const selectStart=equalizer.indexOf('        const select=id=>{');
+  const selectEnd=equalizer.indexOf('        };',selectStart)+10;
+  assert(selectStart>=0&&selectEnd>selectStart,'locate production FX track selector');
+  const selectBlock=equalizer.slice(selectStart,selectEnd);
+  const classList=()=>{const set=new Set();return {add:c=>set.add(c),remove:c=>set.delete(c),toggle:(c,on)=>{if(on)set.add(c);else set.delete(c);},contains:c=>set.has(c)};};
+  const makeButton=()=>{const listeners={};return {style:{},dataset:{},classList:classList(),attrs:{},textContent:'',id:'',parent:null,
+   addEventListener(type,fn){(listeners[type]??=[]).push(fn);},click(){(listeners.click??[]).forEach(fn=>fn());},
+   setAttribute(name,value){this.attrs[name]=value;},remove(){if(this.parent){const index=this.parent.children.indexOf(this);if(index>=0)this.parent.children.splice(index,1);this.parent=null;}}};};
+  const tabs={children:[],append(element){element.parent=this;this.children.push(element);}};
+  const panel={id:'native-input-fx-panel',style:{display:'none'}};
+  const moduleElement={id:'native-eq-module',style:{display:''}};
+  const otherElement={id:'native-reverb-module',style:{display:''}};
+  const container={children:[panel,moduleElement,otherElement]};
+  const document={createElement(tag){assert.equal(tag,'button');return makeButton();},getElementById(id){return id==='native-input-fx-panel'?panel:null;}};
+  const rpcCalls=[];
+  const context={document,tabs,container,panel:{dragging:()=>!!context.drag},drag:null,
+   track:0,inputId:null,alive:true,selectionSequence:0,selectionPending:false,selectionFence:0,
+   loopTabs:[],inputTabs:new Map(),inputTabKey:'',notify:()=>{},
+   rpc:request=>{rpcCalls.push(request);return Promise.resolve({ok:true,revision:1});}};
+  vm.createContext(context);
+  vm.runInContext(scopeBlock+'\n'+selectBlock+`
+   let updateCalls=0;
+   function update(){++updateCalls;applyScope();}
+   this.__fxScope={select,selectInput,syncInputTabs,applyScope,state:()=>({track,inputId,updateCalls}),setDrag:value=>{drag=value;}};`,context);
+  const api=context.__fxScope;
+  assert.equal(tabs.children.length,20,'twenty original loop tabs are created unchanged');
+  assert(tabs.children.every(button=>button.textContent.startsWith('Loop ')),'loop tabs keep their original labels');
+  api.syncInputTabs({mixer:{inputs:[]}});api.applyScope();
+  assert.equal(tabs.children.length,20,'no input tab exists without an actual input');
+  assert(tabs.children[0].classList.contains('active')&&container.children[0].style.display==='none'&&moduleElement.style.display==='',
+   'empty input list keeps track scope visible and input panel hidden');
+  api.syncInputTabs({mixer:{inputs:[{inputId:0,sourceMode:'stereo'}]}});api.applyScope();
+  assert.equal(tabs.children.length,21,'one actual InputId 0 creates one Effects Controls input tab');
+  const inputTab=tabs.children[20];
+  assert.equal(inputTab.id,'native-fx-tab-input-0','input tab has a stable ID');
+  assert.equal(inputTab.textContent,'INPUT 0','input tab label identifies the actual input');
+  assert.equal(inputTab.dataset.fxScope,'input');assert.equal(inputTab.dataset.inputId,'0');
+  assert(inputTab.title.includes('InputId 0')&&inputTab.title.includes('not Loop track FX'),'input tab title distinguishes input and track scope');
+  assert.equal(inputTab.attrs['aria-label'],'InputId 0 input effects controls','input tab keeps a scope-labelled accessible name');
+  api.syncInputTabs({mixer:{inputs:[{inputId:0,sourceMode:'mono-left'}]}});api.applyScope();
+  assert.equal(tabs.children.length,21,'unchanged actual input list does not duplicate the input tab');
+  assert(tabs.children[20]===inputTab,'repeated snapshots keep the same input tab element');
+  const state=()=>JSON.parse(JSON.stringify(api.state()));
+  inputTab.click();
+  assert.deepEqual(state(),{track:0,inputId:0,updateCalls:1},'selecting the input tab enters input scope without changing the selected loop track');
+  assert.equal(rpcCalls.length,0,'input tab selection sends no native midiConfig request');
+  assert.equal(panel.style.display,'block','selected input tab shows the input FX panel');
+  assert.equal(moduleElement.style.display,'none','selected input tab hides loop track effect modules');
+  assert.equal(otherElement.style.display,'none','selected input tab hides all other loop track effect modules');
+  assert(inputTab.classList.contains('active')&&!tabs.children[0].classList.contains('active'),'input tab becomes the only active Effects Controls tab');
+  api.selectInput(99);
+  assert.deepEqual(state(),{track:0,inputId:0,updateCalls:1},'unknown input tab selection is ignored');
+  api.setDrag({});
+  api.selectInput(0);
+  assert.equal(api.state().updateCalls,1,'drag blocks input tab switching like track selection');
+  api.setDrag(null);
+  api.select(3);
+  assert.deepEqual({track:api.state().track,inputId:api.state().inputId,updateCalls:api.state().updateCalls},{track:3,inputId:null,updateCalls:2},
+   'selecting a loop tab leaves input scope and restores the loop track');
+  assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls)),[{operation:'midiConfig',action:'eqTrack',track:3}],
+   'loop tab selection keeps the existing native eqTrack routing request');
+  assert.equal(panel.style.display,'none','track scope hides the input FX panel');
+  assert.equal(moduleElement.style.display,'','track scope shows the track effect modules');
+  assert(!inputTab.classList.contains('active')&&tabs.children[3].classList.contains('active')&&!tabs.children[0].classList.contains('active'),
+   'track tab selection activates exactly the chosen loop tab');
+  inputTab.click();
+  assert.equal(api.state().inputId,0);
+  api.syncInputTabs({mixer:{inputs:[]}});api.applyScope();
+  assert.equal(api.state().inputId,null,'removing the selected actual input returns to track scope');
+  assert.equal(tabs.children.length,20,'removing the actual input removes its Effects Controls tab');
+  assert(panel.style.display==='none'&&moduleElement.style.display===''&&tabs.children[3].classList.contains('active'),
+   'input removal restores track scope visibility and selected loop tab');
+  console.log('PASS: Effects Controls input tab/scope controller creates tabs from actual inputs only, hides track modules in input scope, sends no selection request and restores track scope');
+ }
+ {
+  // Shared regular Reverb panel under an explicit input placement adapter:
+  // same interactive controls/presets, prefixed stable IDs, target isolation,
+  // input focus ownership, rejection fencing and generation refresh.
+  const handlers={};
+  const create=tag=>{
+   const el={tagName:String(tag).toUpperCase(),children:[],style:{},dataset:{},listeners:{},id:'',className:'',textContent:'',value:'',checked:false,disabled:false,title:'',type:'',htmlFor:'',min:'',max:'',step:'',
+    get firstChild(){return el.children[0]||null;},
+    append(...nodes){for(const node of nodes){node.parentNode=el;el.children.push(node);}},
+    appendChild(node){el.append(node);return node;},
+    removeChild(node){const index=el.children.indexOf(node);if(index>=0)el.children.splice(index,1);return node;},
+    addEventListener(type,fn){(el.listeners[type]??=[]).push(fn);},
+    setAttribute(name,value){el[name]=String(value);},
+    getAttribute(name){return el[name]??null;},
+    scrollIntoView(){},
+    getBoundingClientRect(){return {height:0,width:0};}
+   };
+   return el;
+  };
+  const doc={activeElement:null,createElement:create,createTextNode:text=>({nodeType:3,textContent:String(text)}),getElementById:()=>null,querySelector:()=>null};
+  const win={addEventListener(type,fn){(handlers[type]??=[]).push(fn);}};
+  win.AionMidiSliderEdit=class{constructor(element){this.element=element;}update(value,bound){if(!this.element.held&&(bound||doc.activeElement!==this.element))this.element.value=value;}};
+  const scope={window:win,document:doc,console,Promise};
+  vm.createContext(scope);
+  vm.runInContext(equalizer,scope);
+  vm.runInContext(fs.readFileSync(path.join(root,'resources/native/reverb.js'),'utf8'),scope);
+  const mount=create('div');
+  let snapshot={generation:5,mixer:{inputs:[{fxSlots:[{slot:1,backend:'native:reverb',enabled:true,preset:'hall',parameters:{volume:1.1,mix:.4,duration:2.5,decay:1.9,damp:6500,predelay:.04}}]}]}};
+  const calls=[],edits=[];let reply=async()=>({ok:true});
+  const target={
+   kind:'input',key:'reverb',inputId:0,slot:1,document:doc,id:name=>`native-input-0-fx-1-${name}`,mount,capabilities:{machineEngine:false,presets:true},
+   label:()=>`Input 0 · FX 2 — CONV. REVERB (B)`,
+   identity:s=>`${s.generation}:0:1:native:reverb`,
+   state:s=>{const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1&&item.backend==='native:reverb');return fx?{enabled:fx.enabled,preset:fx.preset||'',engine:'convolution',values:{...fx.parameters}}:null;},
+   ready:()=>true,
+   dispatch:(action,data,key)=>{calls.push({action,data,key});return reply(action,data,key);},
+   midiBound:()=>false,
+   syncField:(element,changed,force)=>changed||force||doc.activeElement!==element,
+   onEdit:()=>edits.push('edit')
+  };
+  const panel=scope.window.AionCreateEffectPanel({key:'reverb',target,current:()=>snapshot,notify(){}});
+  assert.equal(panel.module.id,'native-input-0-fx-1-native-reverb-panel','input placement panel keeps prefixed unique ID');
+  assert.equal(panel.module.dataset.fxScope,'input');assert.equal(panel.module.dataset.inputId,'0');assert.equal(panel.module.dataset.inputSlot,'1');assert.equal(panel.module.dataset.effectKey,'reverb');
+  const nodes=[];const walk=node=>{if(node.id)nodes.push(node);for(const child of node.children||[])walk(child);};walk(panel.module);
+  const byId=name=>nodes.find(node=>node.id===`native-input-0-fx-1-${name}`);
+  const title=byId('native-reverb-title'),preset=byId('sel_reverb'),engine=byId('sel_reverb_engine'),enabled=byId('native-reverb-enabled'),volume=byId('reverbVolume'),mix=byId('reverbMix');
+  assert(title&&preset&&engine&&enabled&&volume&&mix,'regular Reverb controls are reused under input placement IDs');
+  panel.update();
+  assert.equal(title.textContent,'Input 0 · FX 2 — CONV. REVERB (B)');
+  assert.equal(engine.value,'convolution');assert.equal(engine.disabled,true,'input Reverb exposes the fixed convolution engine');
+  assert.deepEqual(preset.children.slice(1).map(option=>option.textContent),['small','studio','medium','large','hall','plate','bright-plate','spring','cathedral','washed-out','tight-drum','ambient-cloud','dark-cave','dub-space','vocal-room','garage','shimmer-hall'],'regular convolution preset catalog is reused');
+  assert.equal(preset.value,'hall');assert.equal(enabled.checked,true);
+  assert.equal(Number(volume.value),1.1);assert.equal(byId('reverbVolumeVal').textContent,'1.10');
+  assert.equal(Number(mix.value),.4);assert.equal(Number(byId('reverbDamp').value),6500);
+  const fire=(element,type,event={})=>{for(const fn of element.listeners[type]||[])fn({stopPropagation(){},...event});};
+  const settle=async()=>{for(let n=0;n<8;++n)await Promise.resolve();};
+  doc.activeElement=volume;
+  snapshot={generation:5,mixer:{inputs:[{fxSlots:[{slot:1,backend:'native:reverb',enabled:true,preset:'hall',parameters:{volume:.7,mix:.6,duration:2.5,decay:1.9,damp:6500,predelay:.04}}]}]}};
+  panel.update();
+  assert.equal(Number(volume.value),1.1,'focused input regular slider keeps local value while polling');
+  assert.equal(Number(mix.value),.6,'other regular controls refresh from the input placement');
+  volume.value='.95';fire(volume,'input');
+  assert(edits.length>0,'regular input edits clear the full-preset selection');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{action:'set',data:{parameter:'volume',value:.95},key:'reverb:volume'});
+  doc.activeElement=preset;reply=async()=>({ok:false,error:'Mixer queue is full'});
+  preset.value='cathedral';fire(preset,'change');await settle();
+  assert.equal(preset.value,'hall','rejected input preset restores native selection even while focused');
+  assert.equal(doc.activeElement,preset,'rejected input preset keeps focus');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
+   {action:'preset',data:{preset:'cathedral',engine:'convolution'}},'regular Reverb preset edit targets the input placement adapter');
+  reply=async()=>({ok:true});
+  preset.value='plate';fire(preset,'change');await settle();
+  assert.equal(preset.value,'plate','successful input preset keeps its focused selection');
+  snapshot={generation:6,mixer:{inputs:[{fxSlots:[{slot:1,backend:'native:reverb',enabled:false,preset:'studio',parameters:{volume:.8,mix:.3,duration:1.8,decay:1.5,damp:5000,predelay:.02}}]}]}};
+  panel.update();
+  assert.equal(preset.value,'studio','generation change refreshes focused preset');
+  assert.equal(enabled.checked,false);assert.equal(Number(volume.value),.8);
+  const reset=byId('native-reverb-reset');fire(reset,'click');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),{action:'reset',data:{}});
+  console.log('PASS: shared regular Reverb panel under an explicit input placement target reuses controls/presets, isolates IDs and dispatches, preserves input focus and fences rejected presets');
+ }
+})().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Native INPUT FX preset library UI: production bridge request shapes, focused
+// ownership, stable IDs and rejection fencing.
+(async()=>{
+  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
   {
    const begin=source.indexOf('        // INPUT_FX_PRESET_UI_BEGIN');
    const end=source.indexOf('        // INPUT_FX_PRESET_UI_END',begin);
@@ -3093,182 +2293,4 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(select.disabled&&name.disabled&&save.disabled&&renameControl.disabled&&duplicateControl.disabled&&moveUpControl.disabled&&moveDownControl.disabled&&del.disabled,'preset controls disable without active audio');
    console.log('PASS: native INPUT FX preset library selector/save/rename/duplicate/move/delete controls share exact request shapes, stable IDs and focused ownership');
   }
-  // Input FX editing belongs to the Effects Controls input tab, never to the
-  // INPUT mixer/router strip. Check the production markup/placement and the
-  // production tab/scope controller against actual input IDs.
-  {
-   const inputMarkupStart=source.indexOf('input.innerHTML = `');
-   const inputMarkupEnd=source.indexOf('`;',inputMarkupStart);
-   assert(inputMarkupStart>=0&&inputMarkupEnd>inputMarkupStart,'locate production INPUT strip markup');
-   const inputMarkup=source.slice(inputMarkupStart,inputMarkupEnd);
-   assert(!inputMarkup.includes('native-input-fx-')&&!inputMarkup.includes('native-input-eq-')&&!inputMarkup.includes('native-input-compressor-')&&!inputMarkup.includes('native-input-delay-')&&!inputMarkup.includes('native-input-drive-')&&!inputMarkup.includes('native-input-reverb-')&&!inputMarkup.includes('native-input-dusk-'),
-    'INPUT mixer markup contains no inline input FX/EQ/Compressor/Delay/Drive/Reverb/slot/preset controls');
-   for(const id of ['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor','native-monitor-level','native-input-meter'])
-    assert(inputMarkup.includes(`id="${id}"`),'INPUT mixer keeps router/meter control '+id);
-   const panelStart=source.indexOf("const inputFxPanel=document.createElement('div');");
-   const panelEnd=source.indexOf("document.getElementById('fx-controls-container').append(inputFxPanel);",panelStart);
-   assert(panelStart>=0&&panelEnd>panelStart,'locate input FX panel and Effects Controls placement');
-   const panelSource=source.slice(panelStart,panelEnd);
-   assert(panelSource.includes("inputFxPanel.id='native-input-fx-panel';"),'input FX panel keeps a stable container id');
-   assert(panelSource.includes("inputFxPanel.dataset.fxScope='input';")&&panelSource.includes("inputFxPanel.dataset.inputId='0';"),
-    'input FX panel declares input scope and InputId 0');
-   assert(panelSource.includes('INPUT 0 — INPUT FX (InputId 0)')&&panelSource.includes('NOT LOOP TRACK FX'),
-    'input FX panel header distinguishes input scope from loop track scope');
-   const movedIds=['native-input-fx-slot','native-input-eq-enabled','native-input-fx-preset','native-input-fx-preset-name',
-    'native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up',
-    'native-input-fx-preset-move-down','native-input-fx-preset-delete','native-input-eq-reset-flat','native-input-eq-clear-slot',
-    'native-input-compressor-enabled','native-input-compressor-preset',
-    'native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync',
-    'native-input-drive-enabled','native-input-drive-preset',
-    'native-input-reverb-enabled','native-input-reverb-preset',
-    'native-input-dusk-enabled','native-input-dusk-preset',
-    ...inputEqParamIds.map(name=>'native-input-eq-'+name),...inputEqParamIds.map(name=>'native-input-eq-'+name+'-value'),
-    ...inputCompressorParamIds.map(name=>'native-input-compressor-'+name),...inputCompressorParamIds.map(name=>'native-input-compressor-'+name+'-value'),
-    ...inputDelayParamIds.map(name=>'native-input-delay-'+name),...inputDelayParamIds.map(name=>'native-input-delay-'+name+'-value'),
-    ...inputDriveParamIds.map(name=>'native-input-drive-'+name),...inputDriveParamIds.map(name=>'native-input-drive-'+name+'-value'),
-    ...inputReverbParamIds.map(name=>'native-input-reverb-'+name),...inputReverbParamIds.map(name=>'native-input-reverb-'+name+'-value'),
-    ...inputDuskParamIds.map(name=>'native-input-dusk-'+name),...inputDuskParamIds.map(name=>'native-input-dusk-'+name+'-value')];
-   for(const id of movedIds)assert(panelSource.includes(`id="${id}"`),'Effects Controls input panel contains '+id);
-   assert(source.includes("const inputCompressorEnabled=inputFxPanel.querySelector('#native-input-compressor-enabled');")&&source.includes("const inputCompressorPreset=inputFxPanel.querySelector('#native-input-compressor-preset');"),
-   'input Compressor controls bind inside the Effects Controls input panel');
-   assert(source.includes("const inputDelayEnabled=inputFxPanel.querySelector('#native-input-delay-enabled');")&&source.includes("const inputDelayPreset=inputFxPanel.querySelector('#native-input-delay-preset');")&&source.includes("const inputDelaySync=inputFxPanel.querySelector('#native-input-delay-sync');"),
-   'input Delay controls bind inside the Effects Controls input panel');
-   assert(source.includes("const inputDriveEnabled=inputFxPanel.querySelector('#native-input-drive-enabled');")&&source.includes("const inputDrivePreset=inputFxPanel.querySelector('#native-input-drive-preset');"),
-    'input Drive controls bind inside the Effects Controls input panel');
-   assert(source.includes("const inputReverbEnabled=inputFxPanel.querySelector('#native-input-reverb-enabled');")&&source.includes("const inputReverbPreset=inputFxPanel.querySelector('#native-input-reverb-preset');"),
-    'input Reverb controls bind inside the Effects Controls input panel');
-   assert(source.includes("const inputDuskEnabled=inputFxPanel.querySelector('#native-input-dusk-enabled');")&&source.includes("const inputDuskPreset=inputFxPanel.querySelector('#native-input-dusk-preset');"),
-    'input Dusk controls bind inside the Effects Controls input panel');
-  assert(source.includes("const inputFxSlotSelect=inputFxPanel.querySelector('#native-input-fx-slot');"),
-    'input FX controls bind inside the Effects Controls input panel');
-   for(const id of ['native-input-fx-slot','native-input-eq-enabled','native-input-eq-reset-flat','native-input-eq-clear-slot','native-input-compressor-enabled','native-input-compressor-preset','native-input-delay-enabled','native-input-delay-preset','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-reverb-enabled','native-input-reverb-preset','native-input-dusk-enabled','native-input-dusk-preset','native-input-fx-preset','native-input-fx-preset-name','native-input-fx-preset-save','native-input-fx-preset-rename','native-input-fx-preset-duplicate','native-input-fx-preset-move-up','native-input-fx-preset-move-down','native-input-fx-preset-delete'])
-    assert(!source.includes(`input.querySelector('#${id}')`),'input FX control '+id+' is not bound from the INPUT mixer');
-   for(const name of inputEqParamIds){
-    assert(!source.includes(`input.querySelector('#native-input-eq-${name}')`),'input EQ parameter '+name+' is not bound from the INPUT mixer');
-    assert(!source.includes(`input.querySelector('#native-input-eq-${name}-value')`),'input EQ readout '+name+' is not bound from the INPUT mixer');
-   }
-   for(const name of inputCompressorParamIds){
-    assert(!source.includes(`input.querySelector('#native-input-compressor-${name}')`),'input Compressor parameter '+name+' is not bound from the INPUT mixer');
-    assert(!source.includes(`input.querySelector('#native-input-compressor-${name}-value')`),'input Compressor readout '+name+' is not bound from the INPUT mixer');
-   }
-   for(const name of inputDelayParamIds){
-    assert(!source.includes(`input.querySelector('#native-input-delay-${name}')`),'input Delay parameter '+name+' is not bound from the INPUT mixer');
-    assert(!source.includes(`input.querySelector('#native-input-delay-${name}-value')`),'input Delay readout '+name+' is not bound from the INPUT mixer');
-   }
-   for(const name of inputDriveParamIds){
-    assert(!source.includes(`input.querySelector('#native-input-drive-${name}')`),'input Drive parameter '+name+' is not bound from the INPUT mixer');
-    assert(!source.includes(`input.querySelector('#native-input-drive-${name}-value')`),'input Drive readout '+name+' is not bound from the INPUT mixer');
-   }
-   for(const name of inputReverbParamIds){
-    assert(!source.includes(`input.querySelector('#native-input-reverb-${name}')`),'input Reverb parameter '+name+' is not bound from the INPUT mixer');
-    assert(!source.includes(`input.querySelector('#native-input-reverb-${name}-value')`),'input Reverb readout '+name+' is not bound from the INPUT mixer');
-   }
-   for(const name of inputDuskParamIds){
-    assert(!source.includes(`input.querySelector('#native-input-dusk-${name}')`),'input Dusk parameter '+name+' is not bound from the INPUT mixer');
-    assert(!source.includes(`input.querySelector('#native-input-dusk-${name}-value')`),'input Dusk readout '+name+' is not bound from the INPUT mixer');
-   }
-   assert(source.includes("document.getElementById('fx-controls-container').append(inputFxPanel);"),
-    'input FX panel is inserted into the existing Effects Controls area');
-   assert.equal((source.match(/id="native-input-fx-slot"/g)||[]).length,1,'the slot selector has exactly one production element');
-   assert.equal((source.match(/id="native-input-eq-p1Gain"/g)||[]).length,1,'input EQ controls are not duplicated inline');
-   assert.equal((source.match(/id="native-input-compressor-threshold"/g)||[]).length,1,'input Compressor controls are not duplicated inline');
-   assert.equal((source.match(/id="native-input-compressor-enabled"/g)||[]).length,1,'input Compressor enable exists once only');
-   assert.equal((source.match(/id="native-input-delay-time"/g)||[]).length,1,'input Delay controls are not duplicated inline');
-   assert.equal((source.match(/id="native-input-delay-enabled"/g)||[]).length,1,'input Delay enable exists once only');
-   assert.equal((source.match(/id="native-input-delay-sync"/g)||[]).length,1,'input Delay sync exists once only');
-   assert.equal((source.match(/id="native-input-drive-amount"/g)||[]).length,1,'input Drive controls are not duplicated inline');
-   assert.equal((source.match(/id="native-input-drive-enabled"/g)||[]).length,1,'input Drive enable exists once only');
-   assert.equal((source.match(/id="native-input-drive-preset"/g)||[]).length,1,'input Drive preset exists once only');
-   assert.equal((source.match(/id="native-input-reverb-volume"/g)||[]).length,1,'input Reverb controls are not duplicated inline');
-   assert.equal((source.match(/id="native-input-reverb-enabled"/g)||[]).length,1,'input Reverb enable exists once only');
-   assert.equal((source.match(/id="native-input-reverb-preset"/g)||[]).length,1,'input Reverb preset exists once only');
-   assert.equal((source.match(/id="native-input-dusk-time"/g)||[]).length,1,'input Dusk controls are not duplicated inline');
-   assert.equal((source.match(/id="native-input-dusk-enabled"/g)||[]).length,1,'input Dusk enable exists once only');
-   assert.equal((source.match(/id="native-input-dusk-preset"/g)||[]).length,1,'input Dusk preset exists once only');
-  }
-  {
-   const equalizer=fs.readFileSync(path.join(root,'resources/native/equalizer.js'),'utf8');
-   const blockStart=equalizer.indexOf('        // FX_SCOPE_UI_BEGIN');
-   const blockEnd=equalizer.indexOf('        // FX_SCOPE_UI_END',blockStart);
-   assert(blockStart>=0&&blockEnd>blockStart,'locate production FX scope controller');
-   const scopeBlock=equalizer.slice(equalizer.indexOf('\n',blockStart)+1,blockEnd);
-   const selectStart=equalizer.indexOf('        const select=id=>{');
-   const selectEnd=equalizer.indexOf('        };',selectStart)+10;
-   assert(selectStart>=0&&selectEnd>selectStart,'locate production FX track selector');
-   const selectBlock=equalizer.slice(selectStart,selectEnd);
-   const classList=()=>{const set=new Set();return {add:c=>set.add(c),remove:c=>set.delete(c),toggle:(c,on)=>{if(on)set.add(c);else set.delete(c);},contains:c=>set.has(c)};};
-   const makeButton=()=>{const listeners={};return {style:{},dataset:{},classList:classList(),attrs:{},textContent:'',id:'',parent:null,
-    addEventListener(type,fn){(listeners[type]??=[]).push(fn);},click(){(listeners.click??[]).forEach(fn=>fn());},
-    setAttribute(name,value){this.attrs[name]=value;},remove(){if(this.parent){const index=this.parent.children.indexOf(this);if(index>=0)this.parent.children.splice(index,1);this.parent=null;}}};};
-   const tabs={children:[],append(element){element.parent=this;this.children.push(element);}};
-   const panel={id:'native-input-fx-panel',style:{display:'none'}};
-   const moduleElement={id:'native-eq-module',style:{display:''}};
-   const otherElement={id:'native-reverb-module',style:{display:''}};
-   const container={children:[panel,moduleElement,otherElement]};
-   const document={createElement(tag){assert.equal(tag,'button');return makeButton();},getElementById(id){return id==='native-input-fx-panel'?panel:null;}};
-   const rpcCalls=[];
-   const context={document,tabs,container,drag:null,dirty:false,curve:null,curveKey:'',serial:0,alive:true,track:0,
-    selectionSequence:0,selectionPending:false,selectionFence:0,notify:()=>{},
-    rpc:request=>{rpcCalls.push(request);return Promise.resolve({ok:true,revision:1});}};
-   vm.createContext(context);
-   vm.runInContext(scopeBlock+'\n'+selectBlock+`
-    let renderCalls=0;
-    function render(){++renderCalls;applyScope();}
-    this.__fxScope={select,selectInput,syncInputTabs,applyScope,state:()=>({track,inputId,dirty,renderCalls}),setDrag:value=>{drag=value;}};`,context);
-   const api=context.__fxScope;
-   assert.equal(tabs.children.length,20,'twenty original loop tabs are created unchanged');
-   assert(tabs.children.every(button=>button.textContent.startsWith('Loop ')),'loop tabs keep their original labels');
-   api.syncInputTabs({mixer:{inputs:[]}});api.applyScope();
-   assert.equal(tabs.children.length,20,'no input tab exists without an actual input');
-   assert(tabs.children[0].classList.contains('active')&&container.children[0].style.display==='none'&&moduleElement.style.display==='',
-    'empty input list keeps track scope visible and input panel hidden');
-   api.syncInputTabs({mixer:{inputs:[{inputId:0,sourceMode:'stereo'}]}});api.applyScope();
-   assert.equal(tabs.children.length,21,'one actual InputId 0 creates one Effects Controls input tab');
-   const inputTab=tabs.children[20];
-   assert.equal(inputTab.id,'native-fx-tab-input-0','input tab has a stable ID');
-   assert.equal(inputTab.textContent,'INPUT 0','input tab label identifies the actual input');
-   assert.equal(inputTab.dataset.fxScope,'input');assert.equal(inputTab.dataset.inputId,'0');
-   assert(inputTab.title.includes('InputId 0')&&inputTab.title.includes('not Loop track FX'),'input tab title distinguishes input and track scope');
-   assert.equal(inputTab.attrs['aria-label'],'InputId 0 input effects controls','input tab keeps a scope-labelled accessible name');
-   api.syncInputTabs({mixer:{inputs:[{inputId:0,sourceMode:'mono-left'}]}});api.applyScope();
-   assert.equal(tabs.children.length,21,'unchanged actual input list does not duplicate the input tab');
-   assert(tabs.children[20]===inputTab,'repeated snapshots keep the same input tab element');
-   const state=()=>JSON.parse(JSON.stringify(api.state()));
-   inputTab.click();
-   assert.deepEqual(state(),{track:0,inputId:0,dirty:true,renderCalls:1},'selecting the input tab enters input scope without changing the selected loop track');
-   assert.equal(rpcCalls.length,0,'input tab selection sends no native midiConfig request');
-   assert.equal(panel.style.display,'block','selected input tab shows the input FX panel');
-   assert.equal(moduleElement.style.display,'none','selected input tab hides loop track effect modules');
-   assert.equal(otherElement.style.display,'none','selected input tab hides all other loop track effect modules');
-   assert(inputTab.classList.contains('active')&&!tabs.children[0].classList.contains('active'),
-    'input tab becomes the only active Effects Controls tab');
-   api.selectInput(99);
-   assert.deepEqual(state(),{track:0,inputId:0,dirty:true,renderCalls:1},'unknown input tab selection is ignored');
-   api.setDrag({});
-   api.selectInput(0);
-   assert.equal(api.state().renderCalls,1,'drag blocks input tab switching like track selection');
-   api.setDrag(null);
-   api.select(3);
-   assert.deepEqual({track:api.state().track,inputId:api.state().inputId,renderCalls:api.state().renderCalls},{track:3,inputId:null,renderCalls:2},
-    'selecting a loop tab leaves input scope and restores the loop track');
-   assert.deepEqual(JSON.parse(JSON.stringify(rpcCalls)),[{operation:'midiConfig',action:'eqTrack',track:3}],
-    'loop tab selection keeps the existing native eqTrack routing request');
-   assert.equal(panel.style.display,'none','track scope hides the input FX panel');
-   assert.equal(moduleElement.style.display,'','track scope shows the track effect modules');
-   assert.equal(otherElement.style.display,'','track scope shows all track effect modules');
-   assert(!inputTab.classList.contains('active')&&tabs.children[3].classList.contains('active')&&!tabs.children[0].classList.contains('active'),
-    'track tab selection activates exactly the chosen loop tab');
-   inputTab.click();
-   assert.equal(api.state().inputId,0);
-   api.syncInputTabs({mixer:{inputs:[]}});api.applyScope();
-   assert.equal(api.state().inputId,null,'removing the selected actual input returns to track scope');
-   assert.equal(tabs.children.length,20,'removing the actual input removes its Effects Controls tab');
-   assert(panel.style.display==='none'&&moduleElement.style.display===''&&tabs.children[3].classList.contains('active'),
-    'input removal restores track scope visibility and selected loop tab');
-   console.log('PASS: Effects Controls input tab/scope controller creates tabs from actual inputs only, hides track modules in input scope, sends no selection request and restores track scope');
-  }
-  console.log('PASS: input FX slot/EQ/preset controls live only in the Effects Controls input panel, not inline in the INPUT mixer strip');
-  console.log('PASS: native INPUT strip controls/meters bridge request shapes, snapshot refresh, focused-slider ownership and dBFS/clip display');
-  console.log('PASS: unmonitored non-muted input shows a persistent recorded-input warning and master capture indicator while master recording is active');
- })().catch(error=>{console.error(error);process.exitCode=1;});
-}
+})().catch(error=>{console.error(error);process.exitCode=1;});

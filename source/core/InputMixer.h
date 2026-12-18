@@ -88,6 +88,36 @@ inline ReverbSettings inputReverbSettings(const InputFxSettings& fx) noexcept {
     return state;
 }
 using InputFxChain=std::array<InputFxSettings,inputFxCapacity>;
+// Letters are presentation references. Reordering retains each occurrence's
+// complete settings; parsing stages the result so rejection changes nothing.
+inline char inputFxLetter(InputFxBackend backend) noexcept {
+    switch(backend){
+        case InputFxBackend::equalizer:return 'Q';
+        case InputFxBackend::compressor:return 'C';
+        case InputFxBackend::delay:return 'D';
+        case InputFxBackend::drive:return 'T';
+        case InputFxBackend::reverb:return 'B';
+        case InputFxBackend::dusk:return 'K';
+        default:return '\0';
+    }
+}
+inline bool reorderInputFx(InputFxChain& chain,std::string_view order) noexcept {
+    if(order.size()>inputFxCapacity)return false;
+    InputFxChain next{};
+    std::array<bool,inputFxCapacity> used{};
+    for(std::size_t i=0;i<order.size();++i){
+        InputFxBackend backend=InputFxBackend::empty;
+        for(unsigned b=1;b<=static_cast<unsigned>(InputFxBackend::dusk);++b)
+            if(inputFxLetter(static_cast<InputFxBackend>(b))==order[i])backend=static_cast<InputFxBackend>(b);
+        if(backend==InputFxBackend::empty)return false;
+        next[i].backend=backend;
+        for(std::size_t j=0;j<inputFxCapacity;++j){
+            if(!used[j]&&chain[j].backend==backend){next[i]=chain[j];used[j]=true;break;}
+        }
+    }
+    chain=next;
+    return true;
+}
 inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer
         &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay

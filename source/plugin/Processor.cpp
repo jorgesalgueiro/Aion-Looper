@@ -6865,9 +6865,67 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
     } else if(operation=="afx") {
         result->setProperty("ok",afxRequest(request,*result));
     } else if(operation=="equalizer") {
-        result->setProperty("ok",equalizerRequest(request,*result));
+        const auto inputId=request.getProperty("inputId",{});
+        if(inputId.isVoid()){
+            result->setProperty("ok",equalizerRequest(request,*result));
+        }else{
+            const auto action=request.getProperty("action","get").toString();
+            const auto slotValue=request.getProperty("slot",{});
+            if(!inputId.isInt()||static_cast<int>(inputId)!=0||!slotValue.isInt()
+                ||static_cast<int>(slotValue)<0||static_cast<int>(slotValue)>=static_cast<int>(aion::inputFxCapacity))
+                return fail("Unsupported input FX equalizer slot");
+            if(action!="curve")return fail("Unsupported input FX equalizer action");
+            std::lock_guard guard(midiSettingsMutex);
+            const auto& effect=mixerSettings.input.fx[static_cast<std::size_t>(static_cast<int>(slotValue))];
+            if(effect.backend!=aion::InputFxBackend::equalizer)return fail("Input FX slot is not native:eq");
+            aion::Equalizer curve;
+            if(!curve.prepare(latest.sampleRate,effect.parameters))return fail("EQ curve unavailable");
+            constexpr unsigned count=256;
+            const double maximum=std::min(22000.0,latest.sampleRate*.5*(1-1e-6));
+            juce::Array<juce::var> points,ranges;
+            points.ensureStorageAllocated(count);
+            for(unsigned n=0;n<count;++n){
+                const double frequency=10*std::pow(maximum/10,static_cast<double>(n)/(count-1));
+                double magnitude=0;
+                if(!curve.magnitude(frequency,magnitude))return fail("EQ curve unavailable");
+                points.add(20*std::log10(std::max(magnitude,1e-12)));
+            }
+            for(unsigned p=0;p<6;++p){
+                double low=0,high=0;
+                (void)aion::eqPeakRange(effect.parameters[3+p*3],effect.parameters[5+p*3],latest.sampleRate,low,high);
+                juce::Array<juce::var> range;range.add(low);range.add(high);ranges.add(range);
+            }
+            result->setProperty("points",points);result->setProperty("ranges",ranges);
+            result->setProperty("maximum",maximum);result->setProperty("sampleRate",latest.sampleRate);
+            auto* settings=new juce::DynamicObject;
+            settings->setProperty("enabled",effect.enabled);settings->setProperty("preset",juce::String());
+            auto* values=new juce::DynamicObject;
+            for(unsigned p=0;p<24;++p)values->setProperty(juce::String(aion::eqParameters[p].name.data(),static_cast<int>(aion::eqParameters[p].name.size())),effect.parameters[p]);
+            settings->setProperty("values",juce::var(values));
+            result->setProperty("equalizer",juce::var(settings));
+            result->setProperty("ok",true);
+        }
     } else if(operation=="compressor") {
-        result->setProperty("ok",compressorRequest(request,*result));
+        const auto inputId=request.getProperty("inputId",{});
+        if(inputId.isVoid()){
+            result->setProperty("ok",compressorRequest(request,*result));
+        }else{
+            const auto action=request.getProperty("action","get").toString();
+            const auto slotValue=request.getProperty("slot",{});
+            if(!inputId.isInt()||static_cast<int>(inputId)!=0||!slotValue.isInt()
+                ||static_cast<int>(slotValue)<0||static_cast<int>(slotValue)>=static_cast<int>(aion::inputFxCapacity))
+                return fail("Unsupported input FX Compressor slot");
+            if(action!="curve")return fail("Unsupported input FX Compressor action");
+            std::lock_guard guard(midiSettingsMutex);
+            const auto& effect=mixerSettings.input.fx[static_cast<std::size_t>(static_cast<int>(slotValue))];
+            if(effect.backend!=aion::InputFxBackend::compressor)return fail("Input FX slot is not native:compressor");
+            juce::Array<juce::var> points;
+            points.ensureStorageAllocated(321);
+            for(unsigned x=0;x<=320;++x)
+                points.add(aion::compressorDisplayCurveDb(-60+(x/320.0)*60,effect.compressor));
+            result->setProperty("points",points);
+            result->setProperty("ok",true);
+        }
     } else if(operation=="drive") {
         result->setProperty("ok",driveRequest(request,*result));
     } else if (operation == "project") {
@@ -7215,6 +7273,15 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                 else return fail("Unsupported loop capture tap");
             }
             if(!aion::validMixerSettings(next))return fail("Invalid mixer settings");
+        }else if(action=="chain"){
+            const auto inputId=request.getProperty("inputId",{}),order=request.getProperty("order",{});
+            if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
+            if(!order.isString())return fail("Expected input FX chain letters");
+            const auto text=order.toString();
+            const auto utf8=text.toRawUTF8();
+            if(!aion::reorderInputFx(next.input.fx,std::string_view(utf8,static_cast<std::size_t>(text.getNumBytesAsUTF8()))))
+                return fail("Input chain supports up to four effects: Q C D T B K");
+            if(!aion::validMixerSettings(next))return fail("Invalid input FX chain");
         }else if(action=="fx"){
             const auto inputId=request.getProperty("inputId",{}),slotValue=request.getProperty("slot",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
@@ -7224,6 +7291,54 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const auto* fields=request.getDynamicObject();
             if(!fields)return fail("Expected input FX object");
             bool changed=false;
+            const bool hasReset=fields->hasProperty("reset"),hasWidth=fields->hasProperty("width");
+            if(hasReset){
+                const auto reset=request.getProperty("reset",{});
+                if(!reset.isBool())return fail("Expected boolean input FX reset");
+                if(static_cast<bool>(reset)){
+                    if(fields->hasProperty("parameters")||fields->hasProperty("preset")||hasWidth)
+                        return fail("Input FX reset cannot be combined with preset, parameters or width");
+                    if(effect.backend==aion::InputFxBackend::empty)return fail("No input effect to reset");
+                    if(effect.backend==aion::InputFxBackend::equalizer)effect.parameters=aion::eqDefaults();
+                    else if(effect.backend==aion::InputFxBackend::compressor){effect.compressor=aion::compressorDefaults();effect.compressorPreset=0;}
+                    else if(effect.backend==aion::InputFxBackend::delay){effect.delay=aion::delayDefaults();effect.delayPreset=0;}
+                    else if(effect.backend==aion::InputFxBackend::drive){effect.drive=aion::inputDriveDefaults();effect.drivePreset=0;}
+                    else if(effect.backend==aion::InputFxBackend::reverb){effect.reverb=aion::reverbDefaults();effect.reverbPreset=0;}
+                    else if(effect.backend==aion::InputFxBackend::dusk){effect.dusk=aion::duskDefaults();effect.duskPreset=0;}
+                    changed=true;
+                }
+            }
+            if(hasWidth){
+                if(fields->hasProperty("parameters")||fields->hasProperty("preset")||hasReset)
+                    return fail("Input EQ bandwidth cannot be combined with reset, preset or parameters");
+                if(effect.backend!=aion::InputFxBackend::equalizer)return fail("Input EQ bandwidth requires native:eq");
+                const auto width=request.getProperty("width",{});
+                const auto* values=width.getDynamicObject();
+                if(!values)return fail("Expected input EQ bandwidth object");
+                const auto band=width.getProperty("band",{});
+                const auto edge=width.getProperty("edge",{});
+                if(!band.isInt()||static_cast<int>(band)<1||static_cast<int>(band)>6)
+                    return fail("Invalid input EQ bandwidth band");
+                if(!(edge.isDouble()||edge.isInt()||edge.isInt64())||!std::isfinite(static_cast<double>(edge)))
+                    return fail("Invalid input EQ bandwidth edge");
+                const auto p=3+3*static_cast<std::size_t>(static_cast<int>(band)-1);
+                float q=0;
+                if(!aion::eqPeakQ(effect.parameters[p],static_cast<double>(edge),latest.sampleRate,q))
+                    return fail("Invalid input EQ bandwidth edge");
+                effect.parameters[p+2]=q;
+                changed=true;
+            }
+            if(fields->hasProperty("expectedBackend")){
+                const auto expected=request.getProperty("expectedBackend",{});
+                const auto requested=request.getProperty("backend",{});
+                // Rapid enable + parameter gestures may share the same empty
+                // snapshot. Once the first creates this backend, later edits
+                // can still update it; a different occupant must never be replaced.
+                const bool sameNewBackend=expected.isString()&&expected.toString()=="empty"
+                    &&requested.isString()&&requested.toString()==inputFxBackendName(effect.backend);
+                if(!expected.isString()||(expected.toString()!=inputFxBackendName(effect.backend)&&!sameNewBackend))
+                    return fail("Input effect placement changed; retry with current chain");
+            }
             if(fields->hasProperty("backend")){
                 const auto backend=request.getProperty("backend",{});
                 if(!backend.isString())return fail("Expected input FX backend");
@@ -7434,7 +7549,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const double level=static_cast<double>(value);
             if(!std::isfinite(level)||level<0.0||level>2.0)return fail("Monitor level outside range");
             next.monitorLevel=static_cast<float>(level);
-        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="renamePreset"||action=="duplicatePreset"||action=="movePreset"){
+        }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="applyChainPreset"||action=="renamePreset"||action=="duplicatePreset"||action=="movePreset"){
             const auto inputId=request.getProperty("inputId",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
             if(action=="savePreset"){
@@ -7538,7 +7653,11 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             }
             const auto* preset=aion::findInputFxPreset(inputFxLibrary,presetId);
             if(!preset)return fail("Unknown input FX preset");
-            next.input.fx=preset->chain;
+            if(action=="applyChainPreset"){
+                std::string order;
+                for(const auto& effect:preset->chain)if(const char letter=aion::inputFxLetter(effect.backend))order+=letter;
+                if(!aion::reorderInputFx(next.input.fx,order))return fail("Invalid input chain preset");
+            }else next.input.fx=preset->chain;
             if(!aion::validMixerSettings(next))return fail("Invalid input FX settings");
         }else return fail("Unknown mixer action");
         if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");

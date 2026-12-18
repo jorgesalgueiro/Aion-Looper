@@ -764,24 +764,52 @@ owner-approved distortion `DriveKind`: existing `amount`/`shape`/`tone`/`volume`
 `native:reverb` (existing native Reverb convolution DSP for the fixed
 convolution engine: existing `volume`/`mix`/`duration`/`decay`/`damp`/`predelay`
 control names/ranges, frozen 17 convolution preset names/values and existing
-control/predelay smoothing and 20 ms prepared-graph crossfade; there is no engine
-selector, machine engine field or kind UI) and `native:dusk` (existing native
+control/predelay smoothing and 20 ms prepared-graph crossfade; the regular engine
+control stays fixed/disabled to convolution with no machine engine field or kind
+UI) and `native:dusk` (existing native
 Dusk DSP with its fixed 8 controls `time`/`grainMix`/`grainSize`/`haunt`/
 `shimmer`/`verbMix`/`panSpeed`/`panDepth`, existing ranges, frozen 8 preset
 names/values and existing control/preset transition behavior; there is no new
 DSP, preset set or engine/kind UI).
-The Effects Controls INPUT 0 tab exposes one SLOT selector for the four stable
-placements (FX 1..FX 4), EQ enable/parameters, Compressor enable/preset/
-parameters, Delay enable/preset/parameters/sync, Drive enable/preset/parameters,
-Reverb enable/preset/parameters, Dusk enable/preset/parameters, RESET FLAT,
-CLEAR SLOT and the FX-only preset library controls. Every control targets and
-displays the selected slot's own native state (native defaults and bypass for an
-empty slot). Changing the selected slot is presentation-only: it sends no mixer
-request, never edits audio, snapshot state or another slot's settings, and never
-clears the selected preset; real EQ, Compressor, Delay, Drive, Reverb or Dusk
-edits still clear preset selection and send only the changed field. The generic
-development CLI can address every slot and all six backend parameter sets. This
-is native input processing, not third-party plugin hosting.
+The input strip has compact effect-letter links, enable/bypass switches, editable
+CHAIN, CHAIN PRESET (order only) and FULL PRESET (complete input FX settings).
+Links open that input's tab in Effects Controls and reveal that placement's
+panel. Input placements use the SAME regular effect presentation components as
+loop track FX (`equalizer.js`, `compressor.js`, `delay.js`, `drive.js`,
+`reverb.js`, `dusk.js` and the shared catalog/panel provisioning in
+`equalizer.js`) through explicit target adapters carrying `inputId` and `slot`.
+There is no second effect catalog or input-only slider/card approximation.
+Each occupied placement renders its own regular panel with prefixed unique DOM
+IDs: the interactive EQ canvas/band handles/sliders, Compressor curve and
+controls, Delay controls, Distortion controls, fixed-convolution Reverb
+controls and Dusk controls, plus the regular effect preset selectors for the
+backends that store presets. Input EQ has no native saved-preset field, so its
+regular preset selector is shown disabled; the regular Reset button restores
+flat native defaults. Repeated placements (for example two Distortion or two
+Reverb occurrences) render independent regular panels. The FX-only preset
+library stays below the panels; routing and gain controls stay in the mixer.
+
+`mixer` action `chain`, `inputId:0`, `order:"QCDT"` edits the whole input chain
+atomically. Letters are Q (EQ), C (Compressor), D (Delay), T (Distortion),
+B (Reverb) and K (Dusk). The current capacity remains four placements. Each
+retained occurrence keeps its complete settings and bypass/preset state;
+new occurrences start with native defaults, bypassed. Empty order clears the
+chain. Unsupported letters (including Reverse), invalid types and over-capacity
+orders reject without changing settings. All requests require the current
+generation. `fx` requests may also supply `expectedBackend` to reject a stale
+placement instead of replacing another effect, `reset:true` (exclusive with
+preset/parameters/width from a populated slot) to restore that backend's native
+defaults, and EQ-only `width:{"band":1..6,"edge":frequency}` to apply the same
+native bandwidth-to-Q calculation as the interactive input EQ graph. Read-only
+`equalizer`/`compressor` `action:"curve"` with `inputId:0` and `slot` returns the
+same native response data used by the shared regular input panels. The
+development CLI shares these commands with the GUI. This is native input
+processing, not plugin hosting.
+
+`mixer` action `applyChainPreset` with `inputId:0` and a valid `presetId` recalls
+only a saved input preset's chain order, preserving current settings for retained
+occurrences. `applyPreset` continues to recall its complete FX state. Both use
+stable preset IDs and reject unknown IDs without changing the mixer.
 
 Use the current `generation` from `status` in the request (replace `123` below):
 
@@ -799,6 +827,10 @@ python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"sl
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":3,"backend":"native:reverb","parameters":{"volume":1.1,"mix":0.4,"damp":6500,"predelay":0.03},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:dusk","enabled":true,"preset":"ghost-choir","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:dusk","parameters":{"time":1800,"haunt":120,"shimmer":0.25,"verbMix":0.55},"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","expectedBackend":"native:eq","width":{"band":1,"edge":1800},"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","expectedBackend":"native:eq","reset":true,"generation":123}'
+python tools/aion.py request '{"operation":"equalizer","action":"curve","inputId":0,"slot":0}'
+python tools/aion.py request '{"operation":"compressor","action":"curve","inputId":0,"slot":1}'
 ```
 
 Replies acknowledge admission through the existing mixer owner; snapshots expose

@@ -2,6 +2,25 @@
 // Presentation only. Commands and response curves use the SAME native settings
 // as CLI. No AudioContext, live filter access, analyser or second audio engine.
 (() => {
+    // Shared regular-effect catalog and panel provisioning. Loop track and
+    // input-placement UI both provision the same regular panel factories with
+    // explicit target adapters; no second effect catalog is cloned.
+    const catalog=Object.freeze([
+        {key:'eq',backend:'native:eq',letter:'Q',name:'EQ',panel:'AionEqualizerPanel'},
+        {key:'compressor',backend:'native:compressor',letter:'C',name:'Compressor',panel:'AionCompressorPanel'},
+        {key:'delay',backend:'native:delay',letter:'D',name:'Delay',panel:'AionDelayPanel'},
+        {key:'drive',backend:'native:drive',letter:'T',name:'Distortion',panel:'AionDrivePanel'},
+        {key:'reverb',backend:'native:reverb',letter:'B',name:'Reverb',panel:'AionReverbPanel'},
+        {key:'dusk',backend:'native:dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel'}
+    ]);
+    window.AionEffectCatalog=catalog;
+    window.AionCreateEffectPanel=({key,...options})=>{
+        const entry=catalog.find(item=>item.key===key);
+        if(!entry)throw Error('Unknown regular effect panel: '+key);
+        const factory=window[entry.panel];
+        if(typeof factory!=='function')throw Error('Regular effect panel unavailable: '+key);
+        return factory(options);
+    };
     const presets=['Drums','Low End Clean','Vocal Presence','De-Ess & Clean','Guitar','Master Air','Bass','Radio','Synth Pad','Telephone'];
     const groups=[[
         ['Cut','lcFreq',20,500,20],['ShF','lsFreq',40,1000,100],['ShG','lsGain',-24,24,0],
@@ -17,90 +36,55 @@
     ]];
     const bands=[['LC','lcFreq',null],['LS','lsFreq','lsGain'],...Array.from({length:6},(_,i)=>[`P${i+1}`,`p${i+1}Freq`,`p${i+1}Gain`]),['HS','hsFreq','hsGain'],['HC','hcFreq',null]];
     const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-    window.AionEqualizerUI=({rpc,enqueue,current,notify})=>{
-        let track=0,selected=2,alive=true,serial=0,curveBusy=false,curveKey='',curve=null,drag=null,dirty=true,drawAt=0,selectionSequence=0,selectionPending=false,selectionFence=0;
-        const tabs=document.getElementById('fx-tabs-container'),container=document.getElementById('fx-controls-container');
-        const controls=new Map(),toggles=[];
-        const send=(action,data={},key)=>{dirty=true;enqueue(track,{action,...data},key);};
-        const select=id=>{
-            if(drag)return;inputId=null;const owner=++selectionSequence;selectionPending=true;
-            track=id;dirty=true;curve=null;curveKey='';++serial;render();
-            rpc({operation:'midiConfig',action:'eqTrack',track:id}).then(reply=>{
-                if(!alive||owner!==selectionSequence)return;if(!reply.ok)throw Error(reply.error);
-                selectionFence=reply.revision;selectionPending=false;
-            }).catch(e=>{if(alive&&owner===selectionSequence){selectionPending=false;selectionFence=0;notify(e.message);}});
-        };
-        const module=document.createElement('div');module.className='retro-module';module.style.borderColor='#4fd';
-        module.innerHTML='<div class="module-header" style="color:#4fd"><span id="native-eq-title">EQ (10-Band) (Q)</span><label><input id="native-eq-enabled" type="checkbox"> eQ</label></div><div class="module-content"><div class="effect-preset-row effect-preset-row-wide"><select id="sel_eq" class="effect-preset-select" aria-label="EQ Preset"><option value="">Load Preset...</option></select><button id="native-eq-reset" type="button">RESET</button></div><canvas id="eqCanvas" class="eq-canvas" width="600" height="240" tabindex="0" role="application" aria-label="EQ curve: click a point, drag frequency and gain; horizontal handles edit bandwidth. Arrow keys move selected point, brackets change Q."></canvas><div id="native-eq-point" style="font-size:10px;color:#4fd;min-height:2em"></div><div id="native-eq-controls" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px"></div></div>';
-        container.append(module);
-        const canvas=module.querySelector('#eqCanvas'),context=canvas.getContext('2d'),preset=module.querySelector('#sel_eq'),enabled=module.querySelector('#native-eq-enabled'),readout=module.querySelector('#native-eq-point');
+    window.AionEqualizerPanel=({target,rpc,current,notify})=>{
+        const doc=target.document||document;
+        const id=name=>target.id?target.id(name):name;
+        const mount=target.mount||doc.getElementById('fx-controls-container');
+        let alive=true,selected=2,serial=0,curveBusy=false,curveKey='',curve=null,drag=null,dirty=true,drawAt=0,lastOwner=null,presetSerial=0,presetRejected=null;
+        const controls=new Map();
+        const module=doc.createElement('div');module.className='retro-module';module.style.borderColor='#4fd';
+        module.dataset.fxScope=target.kind||'loop';module.dataset.effectKey=target.key||'eq';
+        if(target.kind==='input'){module.dataset.inputId=String(target.inputId);module.dataset.inputSlot=String(target.slot);}
+        module.innerHTML=`<div class="module-header" style="color:#4fd"><span id="${id('native-eq-title')}">EQ (10-Band) (Q)</span><label><input id="${id('native-eq-enabled')}" type="checkbox"> eQ</label></div><div class="module-content"><div class="effect-preset-row effect-preset-row-wide"><select id="${id('sel_eq')}" class="effect-preset-select" aria-label="EQ Preset"><option value="">Load Preset...</option></select><button id="${id('native-eq-reset')}" type="button">RESET</button></div><canvas id="${id('eqCanvas')}" class="eq-canvas" width="600" height="240" tabindex="0" role="application" aria-label="EQ curve: click a point, drag frequency and gain; horizontal handles edit bandwidth. Arrow keys move selected point, brackets change Q."></canvas><div id="${id('native-eq-point')}" style="font-size:10px;color:#4fd;min-height:2em"></div><div id="${id('native-eq-controls')}" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px"></div></div>`;
+        mount.append(module);
+        const byId=name=>module.querySelector('#'+id(name));
+        const canvas=byId('eqCanvas'),context=canvas.getContext('2d'),preset=byId('sel_eq'),enabled=byId('native-eq-enabled'),readout=byId('native-eq-point'),titleEl=byId('native-eq-title'),reset=byId('native-eq-reset'),bandSelect=doc.createElement('select');
         canvas.style.cssText='width:100%;height:180px;touch-action:none;background:#000;cursor:crosshair';
-        const bandSelect=document.createElement('select');bandSelect.id='native-eq-band';bandSelect.setAttribute('aria-label','EQ point');
+        bandSelect.id=id('native-eq-band');bandSelect.setAttribute('aria-label','EQ point');
         bands.forEach(([label],i)=>bandSelect.add(new Option(label,String(i))));bandSelect.value=String(selected);readout.before(bandSelect);
         bandSelect.addEventListener('change',()=>{selected=Number(bandSelect.value);dirty=true;});
         for(const title of presets)preset.add(new Option(title,title));
-        preset.addEventListener('change',()=>{if(preset.value)send('preset',{preset:preset.value});});
+        const send=(action,data={},key)=>{dirty=true;if(target.onEdit)target.onEdit();return target.dispatch(action,data,key);};
+        const presetChange=async()=>{
+            if(!preset.value)return;
+            const owner=target.identity(current()),s=++presetSerial;presetRejected=null;
+            const pending=send('preset',{preset:preset.value});
+            if(pending&&typeof pending.then==='function'){
+                const reply=await pending;
+                if(alive&&!reply?.ok&&s===presetSerial&&owner===target.identity(current())&&target.kind==='input'){
+                    presetRejected=owner;update();
+                }
+            }
+        };
+        preset.addEventListener('change',()=>{presetChange();});
         enabled.addEventListener('change',()=>send('toggle'));
-        module.querySelector('#native-eq-reset').addEventListener('click',()=>send('reset'));
-        // FX_SCOPE_UI_BEGIN
-        let inputId=null,inputTabKey='',inputTabs=new Map();
-        const loopTabs=[];
-        for(let i=0;i<20;++i){const b=document.createElement('button');b.className='tab-btn';b.textContent=`Loop ${i+1}`;b.addEventListener('click',()=>select(i));tabs.append(b);loopTabs.push(b);}
-        function selectInput(id){
-            if(drag)return;
-            if(!inputTabs.has(id))return;
-            inputId=id;dirty=true;render();
-        }
-        function syncInputTabs(s){
-            const inputs=Array.isArray(s?.mixer?.inputs)?s.mixer.inputs:[];
-            const ids=inputs.filter(input=>input&&Number.isInteger(input.inputId)).map(input=>input.inputId);
-            const key=ids.join(',');
-            if(key===inputTabKey)return;
-            inputTabKey=key;
-            for(const button of inputTabs.values())button.remove();
-            inputTabs.clear();
-            if(inputId!==null&&!ids.includes(inputId))inputId=null;
-            for(const id of ids){
-                const button=document.createElement('button');
-                button.className='tab-btn fx-input-tab';
-                button.id=`native-fx-tab-input-${id}`;
-                button.type='button';
-                button.dataset.fxScope='input';
-                button.dataset.inputId=String(id);
-                button.textContent=`INPUT ${id}`;
-                button.title=`InputId ${id} input FX controls (not Loop track FX)`;
-                button.setAttribute('aria-label',`InputId ${id} input effects controls`);
-                button.addEventListener('click',()=>selectInput(id));
-                tabs.append(button);inputTabs.set(id,button);
-            }
-        }
-        function applyScope(){
-            const panel=document.getElementById('native-input-fx-panel');
-            const inputScope=inputId!==null;
-            for(const child of [...container.children]){
-                if(child===panel)child.style.display=inputScope?'block':'none';
-                else child.style.display=inputScope?'none':'';
-            }
-            loopTabs.forEach((button,index)=>button.classList.toggle('active',inputId===null&&index===track));
-            for(const [id,button] of inputTabs)button.classList.toggle('active',inputId===id);
-        }
-        // FX_SCOPE_UI_END
+        reset.addEventListener('click',()=>send('reset'));
         for(const [index,group] of groups.entries()){
             const col=document.createElement('div');col.style.cssText='border:1px solid #222;padding:2px';
-            const title=document.createElement('div');title.textContent=['LOWS','MIDS','HIGHS'][index];title.style.cssText=`text-align:center;color:${['#0f0','#ff0','#0ff'][index]};border-bottom:1px solid #222`;col.append(title);
-            for(const [label,name,min,max,initial] of group){
+            const heading=document.createElement('div');heading.textContent=['LOWS','MIDS','HIGHS'][index];heading.style.cssText=`text-align:center;color:${['#0f0','#ff0','#0ff'][index]};border-bottom:1px solid #222`;col.append(heading);
+            for(const [label2,name,min,max,initial] of group){
                 const row=document.createElement('div'),text=document.createElement('label'),input=document.createElement('input'),value=document.createElement('span');
-                row.style.cssText='display:flex;align-items:center;font-size:9px;margin-bottom:20px';text.textContent=label;text.style.cssText='width:24px;color:#888';
-                input.id='eq'+name[0].toUpperCase()+name.slice(1);text.htmlFor=input.id;input.type='range';input.min=min;input.max=max;input.step=name.endsWith('Freq')?1:name.endsWith('Gain')?.1:.01;input.value=initial;input.style.cssText='width:100%;min-width:20px;margin:8px 4px';
+                row.style.cssText='display:flex;align-items:center;font-size:9px;margin-bottom:20px';text.textContent=label2;text.style.cssText='width:24px;color:#888';
+                input.id=id('eq'+name[0].toUpperCase()+name.slice(1));text.htmlFor=input.id;input.type='range';input.min=min;input.max=max;input.step=name.endsWith('Freq')?1:name.endsWith('Gain')?.1:.01;input.value=initial;input.style.cssText='width:100%;min-width:20px;margin:8px 4px';
                 value.id=input.id+'Val';value.style.cssText='width:38px;text-align:right';
                 const edit=new window.AionMidiSliderEdit(input);
                 input.addEventListener('input',()=>{value.textContent=input.value;send('set',{values:{[name]:Number(input.value)}},`eq:${name}`);});
                 input.addEventListener('dblclick',()=>{input.value=initial;send('set',{values:{[name]:initial}},`eq:${name}`);});
                 controls.set(name,{input,value,edit});row.append(text,input,value);col.append(row);
-            }module.querySelector('#native-eq-controls').append(col);
+            }module.querySelector('#'+id('native-eq-controls')).append(col);
         }
         const positions=()=>{
-            const values=current()?.tracks[track]?.equalizer?.values;if(!values)return [];
+            const values=target.state(current())?.values;if(!values)return [];
             const maximum=curve?.maximum??Math.min(22000,(current()?.sampleRate??48000)*.5*(1-1e-6));
             return bands.map(([label,f,g])=>({label,f,g,x:Math.log(clamp(values[f],10,maximum)/10)/Math.log(maximum/10)*canvas.width,y:(24-(g?values[g]:0))/48*canvas.height}));
         };
@@ -128,7 +112,7 @@
         canvas.addEventListener('pointermove',move);canvas.addEventListener('pointerup',finish);canvas.addEventListener('pointercancel',finish);canvas.addEventListener('lostpointercapture',finish);
         window.addEventListener('blur',()=>{finish();for(const c of controls.values())c.input.blur();});
         canvas.addEventListener('keydown',e=>{
-            const values=current()?.tracks[track]?.equalizer?.values;if(!values)return;const b=bands[selected],factor=e.shiftKey?.1:1,patch={};
+            const values=target.state(current())?.values;if(!values)return;const b=bands[selected],factor=e.shiftKey?.1:1,patch={};
             if(e.key==='ArrowLeft'||e.key==='ArrowRight')patch[b[1]]=clamp(values[b[1]]*Math.pow(2,(e.key==='ArrowLeft'?-1:1)*factor/12),10,22000);
             else if(b[2]&&(e.key==='ArrowUp'||e.key==='ArrowDown'))patch[b[2]]=clamp(values[b[2]]+(e.key==='ArrowUp'?.1:-.1)*factor,-24,24);
             else if(selected>=2&&selected<=7&&(e.key==='['||e.key===']'))patch[`p${selected-1}Q`]=clamp(values[`p${selected-1}Q`]+(e.key==='['?-.1:.1)*factor,.1,10);
@@ -142,40 +126,138 @@
             const points=positions();if(!points.length)return;
             if(selected>=2&&selected<=7&&curve?.ranges){const p=points[selected];context.strokeStyle='#ff0';context.beginPath();for(const [i,f] of curve.ranges[selected-2].entries()){const x=Math.log(f/10)/Math.log(curve.maximum/10)*canvas.width;i?context.lineTo(x,p.y):context.moveTo(x,p.y);context.strokeRect(x-4,p.y-6,8,12);}context.stroke();}
             for(const [i,p]of points.entries()){context.fillStyle=i===selected?'#ff0':'#4fd';context.beginPath();context.arc(p.x,p.y,i===selected?6:4,0,Math.PI*2);context.fill();context.fillText(p.label,p.x+7,p.y-7);}
-            const b=bands[selected],v=current().tracks[track].equalizer.values;
+            const b=bands[selected],v=target.state(current())?.values;
+            if(!v)return;
             readout.textContent=`${b[0]}: ${v[b[1]].toFixed(1)} Hz${b[2]?` / ${v[b[2]].toFixed(1)} dB`:''}${selected>=2&&selected<=7?` / Q ${v[`p${selected-1}Q`].toFixed(2)}`:''} · Shift: fine · Alt: gain · Ctrl: frequency`;
         }
-        function render(){
-            const s=current();
+        function update(){
             if(!alive)return;
-            if(!selectionPending&&!drag&&Number.isInteger(s?.midi?.eqTrack)&&s.midi.revision>=selectionFence&&s.midi.eqTrack!==track){track=s.midi.eqTrack;curve=null;curveKey='';++serial;dirty=true;}
-            syncInputTabs(s);
-            applyScope();
-            const settings=s?.tracks[track]?.equalizer;if(!settings)return;
-            module.querySelector('#native-eq-title').textContent=`Loop ${track+1} — EQ (10-Band) (Q)`;
-            enabled.checked=settings.enabled;preset.value=settings.preset;
-            for(const [name,c]of controls){const v=settings.values[name];c.input.min=Math.min(Number(c.input.min),v);c.input.max=Math.max(Number(c.input.max),v);c.edit.update(v,true);c.value.textContent=Number(v).toFixed(name.endsWith('Freq')?0:name.endsWith('Q')?2:1);}
-            for(const t of toggles){t.input.checked=!!s.tracks[t.track].equalizer?.enabled;t.input.disabled=!s.audioReady;}
-            const key=JSON.stringify([s.generation,s.sampleRate,track,settings]);
-            if(!curveBusy&&key!==curveKey&&Date.now()-drawAt>=100){
-                curveBusy=true;drawAt=Date.now();const owner=serial,id=track;
-                rpc({operation:'equalizer',action:'curve',track:id}).then(reply=>{
-                    if(!alive||serial!==owner||id!==track||key!==JSON.stringify([current()?.generation,current()?.sampleRate,track,current()?.tracks[track]?.equalizer]))return;
-                    if(!reply.ok)throw Error(reply.error);curve=reply;curveKey=key;dirty=true;
+            const s=current(),settings=target.state(s);
+            if(!settings)return;
+            const owner=target.identity(s),ownerChanged=owner!==lastOwner;
+            if(ownerChanged){lastOwner=owner;curve=null;curveKey='';dirty=true;presetRejected=null;}
+            const forcePreset=presetRejected===owner;
+            const ready=target.ready(s),disabled=target.kind==='input'&&!ready;
+            titleEl.textContent=target.label(s);
+            enabled.checked=!!settings.enabled;enabled.disabled=disabled;
+            const supportsPresets=target.capabilities?.presets!==false;
+            if(!supportsPresets){
+                preset.value='';preset.disabled=true;preset.title='Presets are unavailable for this input effect';
+            }else{
+                preset.disabled=disabled;
+                if(target.syncField?target.syncField(preset,ownerChanged,forcePreset):true)preset.value=settings.preset??'';
+            }
+            reset.disabled=disabled;
+            for(const [name,c]of controls){
+                const v=settings.values?.[name]??Number(c.input.value);
+                if(target.kind==='input'){
+                    if(ownerChanged)c.input.value=v;
+                    c.edit.update(v,false);
+                    c.value.textContent=Number(c.input.value).toFixed(name.endsWith('Freq')?0:name.endsWith('Q')?2:1);
+                    c.input.disabled=disabled;
+                }else{
+                    c.input.min=Math.min(Number(c.input.min),v);c.input.max=Math.max(Number(c.input.max),v);c.edit.update(v,true);
+                    c.value.textContent=Number(v).toFixed(name.endsWith('Freq')?0:name.endsWith('Q')?2:1);
+                }
+            }
+            bandSelect.disabled=disabled;
+            const key=JSON.stringify([owner,settings.values]);
+            if(target.curve&&!curveBusy&&key!==curveKey&&Date.now()-drawAt>=100){
+                curveBusy=true;drawAt=Date.now();const requestOwner=owner,requestValues=JSON.stringify(settings.values);
+                target.curve(s).then(reply=>{
+                    if(!alive||target.identity(current())!==requestOwner||JSON.stringify(target.state(current())?.values)!==requestValues)return;
+                    if(!reply?.ok)throw Error(reply?.error||'EQ curve unavailable');curve=reply;curveKey=key;dirty=true;
                 }).catch(e=>{if(alive)notify(e.message);}).finally(()=>{curveBusy=false;});
             }
             if(dirty){draw();dirty=false;}
         }
-        const reveal=()=>{const sticky=document.querySelector('.sticky-top');canvas.style.scrollMarginTop=`${Math.ceil(sticky?.getBoundingClientRect().height||0)+16}px`;canvas.scrollIntoView({block:'start',behavior:'instant'});};
+        const reveal=()=>{const sticky=doc.querySelector('.sticky-top');canvas.style.scrollMarginTop=`${Math.ceil(sticky?.getBoundingClientRect().height||0)+16}px`;canvas.scrollIntoView({block:'start',behavior:'instant'});};
+        window.addEventListener('pagehide',()=>{alive=false;++serial;drag=null;});
+        return {module,update,reveal,dragging:()=>!!drag,setSelectedBand:value=>{selected=value;bandSelect.value=String(value);dirty=true;}};
+    };
+    window.AionEqualizerUI=({rpc,enqueue,current,notify})=>{
+        let track=0,inputId=null,alive=true,selectionSequence=0,selectionPending=false,selectionFence=0;
+        const tabs=document.getElementById('fx-tabs-container'),container=document.getElementById('fx-controls-container');
+        const toggles=[],loopTabs=[],inputTabs=new Map();
+        let inputTabKey='';
+        const target={
+            kind:'loop',key:'eq',document:document,id:name=>name,mount:container,capabilities:{presets:true},
+            label:()=>`Loop ${track+1} — EQ (10-Band) (Q)`,
+            identity:s=>`${s?.generation??0}:${track}`,
+            state:s=>s?.tracks?.[track]?.equalizer,
+            ready:s=>!!s?.audioReady,
+            dispatch:(action,data={},key)=>{enqueue(track,{action,...data},key);},
+            curve:()=>rpc({operation:'equalizer',action:'curve',track}),
+            midiBound:()=>true,
+            syncField:()=>true
+        };
+        const panel=window.AionEqualizerPanel({target,rpc,current,notify});
+        const select=id=>{
+            if(panel.dragging())return;inputId=null;const owner=++selectionSequence;selectionPending=true;
+            track=id;update();
+            rpc({operation:'midiConfig',action:'eqTrack',track:id}).then(reply=>{
+                if(!alive||owner!==selectionSequence)return;if(!reply.ok)throw Error(reply.error);
+                selectionFence=reply.revision;selectionPending=false;
+            }).catch(e=>{if(alive&&owner===selectionSequence){selectionPending=false;selectionFence=0;notify(e.message);}});
+        };
+        // FX_SCOPE_UI_BEGIN
+        for(let i=0;i<20;++i){const b=document.createElement('button');b.className='tab-btn';b.textContent=`Loop ${i+1}`;b.addEventListener('click',()=>select(i));tabs.append(b);loopTabs.push(b);}
+        function selectInput(id){
+            if(panel.dragging())return;
+            if(!inputTabs.has(id))return;
+            inputId=id;update();
+        }
+        function syncInputTabs(s){
+            const inputs=Array.isArray(s?.mixer?.inputs)?s.mixer.inputs:[];
+            const ids=inputs.filter(input=>input&&Number.isInteger(input.inputId)).map(input=>input.inputId);
+            const key=ids.join(',');
+            if(key===inputTabKey)return;
+            inputTabKey=key;
+            for(const button of inputTabs.values())button.remove();
+            inputTabs.clear();
+            if(inputId!==null&&!ids.includes(inputId))inputId=null;
+            for(const id of ids){
+                const button=document.createElement('button');
+                button.className='tab-btn fx-input-tab';
+                button.id=`native-fx-tab-input-${id}`;
+                button.type='button';
+                button.dataset.fxScope='input';
+                button.dataset.inputId=String(id);
+                button.textContent=`INPUT ${id}`;
+                button.title=`InputId ${id} input FX controls (not Loop track FX)`;
+                button.setAttribute('aria-label',`InputId ${id} input effects controls`);
+                button.addEventListener('click',()=>{selectInput(id);});
+                tabs.append(button);inputTabs.set(id,button);
+            }
+        }
+        function applyScope(){
+            const panelElement=document.getElementById('native-input-fx-panel');
+            const inputScope=inputId!==null;
+            for(const child of [...container.children]){
+                if(child===panelElement)child.style.display=inputScope?'block':'none';
+                else child.style.display=inputScope?'none':'';
+            }
+            loopTabs.forEach((button,index)=>button.classList.toggle('active',inputId===null&&index===track));
+            for(const [id,button] of inputTabs)button.classList.toggle('active',inputId===id);
+        }
+        // FX_SCOPE_UI_END
         function bindRow(row,id){
             const input=row.querySelector(`input[id$="-${id}-eq"]`);if(!input)return;
             input.disabled=false;input.dataset.nativeControl='true';input.title='Toggle eQ';
             input.addEventListener('change',e=>{e.stopPropagation();enqueue(id,{action:'toggle'});select(id);});
-            const label=input.nextElementSibling;if(label){label.title='EQ controls';label.addEventListener('click',e=>{e.stopPropagation();select(id);reveal();});}
-            const fx=[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='FX');if(fx){fx.disabled=false;fx.dataset.nativeControl='true';fx.addEventListener('click',e=>{e.stopPropagation();select(id);reveal();});}
+            const label=input.nextElementSibling;if(label){label.title='EQ controls';label.addEventListener('click',e=>{e.stopPropagation();select(id);panel.reveal();});}
+            const fx=[...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='FX');if(fx){fx.disabled=false;fx.dataset.nativeControl='true';fx.addEventListener('click',e=>{e.stopPropagation();select(id);panel.reveal();});}
             toggles.push({input,track:id});
         }
-        window.addEventListener('pagehide',()=>{alive=false;++serial;drag=null;});
-        return {bindRow,select,selectedTrack:()=>track,selectedInputId:()=>inputId,selectInput,update(){dirty=true;render();}};
+        function update(){
+            const s=current();if(!alive||!s)return;
+            if(!selectionPending&&!panel.dragging()&&Number.isInteger(s?.midi?.eqTrack)&&s.midi.revision>=selectionFence&&s.midi.eqTrack!==track){
+                track=s.midi.eqTrack;
+            }
+            syncInputTabs(s);applyScope();panel.update();
+            for(const t of toggles){t.input.checked=!!s.tracks?.[t.track]?.equalizer?.enabled;t.input.disabled=!s.audioReady;}
+        }
+        window.addEventListener('pagehide',()=>{alive=false;++selectionSequence;});
+        return {bindRow,select,selectedTrack:()=>track,selectedInputId:()=>inputId,selectInput,update};
     };
 })();
