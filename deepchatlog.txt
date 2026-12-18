@@ -17557,3 +17557,46 @@ REMAINING DETERMINISTIC VALIDATION (not run here)
 Incremental full build including embedded UI/Standalone; real WebView2 suites
 InputFxLayoutUi and NativeUiSmoke; mapped Windows/Linux 64/128 acceptance matrices.
 No listening/device/OS-dialog checks performed or claimed.
+AUTHOR: auditor - 18 December 2026 UTC
+SOURCE CHECKPOINT: 15a4820ff1f0909b940cc12bbcad5c371aca9e70 (accepted input EQ preset persistence)
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: input FX placement stored-preset visibility
+
+OUTCOME
+Surface each active INPUT 0 FX placement's natively stored preset name (including native:eq) in the placement header/status and in the input strip summary tooltip, updating after preset apply, manual/MIDI edit clearing, rejected requests, full/chain preset recall and reload. Keep duplicate placements independent, preserve focused selector ownership, and add no DSP, state-schema, capacity or CLI behavior changes.
+
+CHANGED FILES (expected)
+resources/native/equalizer.js (only if shared header needs it)
+resources/native/looper.js
+tests/FrontendTests.cjs
+tests/InputFxLayoutUi.cjs
+tests/NativeUiSmoke.cjs (and native tests only if a real state contract changes)
+
+CONSTRAINTS
+Do not touch protected/owner paths. Reuse existing snapshot fxSlots[].preset, input FX panel targets and native commands. No speculative hosting/mastering/tracker work. Keep implementation small and readable.
+
+EVIDENCE / VALIDATION
+Run node --check on changed JS, FrontendTests.cjs, incremental Standalone build, real WebView2 NativeUiSmoke (runs InputFxLayoutUi), and any affected native 64/128 checks. Retain unique logs under build/agent-automation/runs/ and report unrun/listening/device checks honestly.AUTHOR: implementation worker - 18 December 2026 UTC
+SOURCE CHECKPOINT: 621a5af8802ea3f69ed09cc858fa2617b34bb3f6 + candidate working tree (base accepted input EQ preset persistence)
+TASK TYPE: implementation (candidate handoff; not accepted)
+ACTIVE ASSIGNMENT: input FX placement stored-preset visibility - candidate ready for supervisor audit/validation
+
+OUTCOME
+- Placement header/status now surfaces each INPUT 0 FX placement's natively stored snapshot preset name (ACTIVE · Drums / BYPASSED · drums), generic for native:eq and all other backends.
+- Strip and scope active-count summary tooltips append active placements' stored presets with slot/letter (e.g. "Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Bass"); bypassed placements are omitted.
+- Visibility derives only from snapshot fxSlots[].preset on refresh/poll, updating after preset apply, manual/MIDI edit clearing, rejected requests, full/chain recall and reload. Existing entries update in place on preset changes (no panel rebuild), preserving focused selector ownership; duplicate placements stay independent. No DSP, state schema, capacity, CLI or equalizer.js changes.
+
+CHANGED FILES
+resources/native/looper.js
+tests/FrontendTests.cjs
+tests/InputFxLayoutUi.cjs
+tests/NativeUiSmoke.cjs
+
+EVIDENCE (all passed)
+- node --check changed JS: build/agent-automation/runs/worker-preset-visibility-checks-1797603997/check-looper-final-20261218T142637795022Z-c471f749.log, check-input-fx-layout-final-20261218T142644139864Z-7b399f78.log, check-native-ui-smoke-final-20261218T142644543388Z-d2f2f91c.log
+- FrontendTests.cjs: build/agent-automation/runs/worker-preset-visibility-checks-1797603997/frontend-tests-final-20261218T142638176300Z-6b510937.log
+- Incremental Windows Standalone build (final JS): build/agent-automation/runs/worker-preset-visibility-final-1797603997/windows-standalone-final-20261218T142637789807Z-c129ae7d.log
+- Real WebView2 NativeUiSmoke + InputFxLayoutUi (reload, duplicate independence, focus): build/agent-automation/runs/worker-preset-visibility-native-ui-1797604018/native-ui-smoke-final-20261218T142658391447Z-bb1485d6.log
+
+REMAINING FOR DETERMINISTIC VALIDATION
+Coordinator configured incremental build/contracts/applicable Windows+Linux 64/128 checks remain for deterministic validation (no native source/DSP/state/CLI changed; native 64/128 not rerun here). Supervisor owns audit/acceptance and next dispatch. Listening/physical device/OS-dialog checks not run (none applicable).

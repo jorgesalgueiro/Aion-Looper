@@ -995,6 +995,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         function inputFxEntry(slot,backend){
             return (snapshot?.mixer?.inputs?.[0]?.fxSlots??[]).find(fx=>fx.slot===slot&&fx.backend===backend)||null;
         }
+        function inputFxStoredPreset(fx){
+            const value=String(fx?.preset??'');
+            return value.trim()?value:'';
+        }
         function clearInputFxPresetSelection(){
             inputFxPresetSelection='';showInputFxPresetSelection();
         }
@@ -1103,9 +1107,14 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         }
         function updateInputFxActiveCount(){
             const list=inputFxSlots();
-            let active=0;
-            for(const fx of list)if(inputFxEffectiveEnabled(fx.slot,fx.backend,!!fx.enabled))++active;
-            const text=`${active}/${list.length} ACTIVE`,enabled=String(active>0),title=`Input 0 FX chain: ${active} of ${list.length} placements active`;
+            const activeList=list.filter(fx=>inputFxEffectiveEnabled(fx.slot,fx.backend,!!fx.enabled));
+            const named=activeList.map(fx=>({fx,preset:inputFxStoredPreset(fx)})).filter(item=>item.preset);
+            const text=`${activeList.length}/${list.length} ACTIVE`,enabled=String(activeList.length>0);
+            const details=named.length?' · '+named.map(({fx,preset})=>{
+                const meta=inputFxMetaByBackend[fx.backend];
+                return `FX ${fx.slot+1} ${meta?.letter??fx.backend}: ${preset}`;
+            }).join('; '):'';
+            const title=`Input 0 FX chain: ${activeList.length} of ${list.length} placements active${details}`;
             for(const count of [inputFxActiveCount,inputFxScopeActiveCount]){
                 if(!count)continue;
                 count.textContent=text;
@@ -1138,8 +1147,11 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 entry.panel.update();
                 const fx=inputFxEntry(entry.slot,entry.backend);
                 const enabledState=inputFxEffectiveEnabled(entry.slot,entry.backend,!!fx?.enabled);
-                entry.status.textContent=enabledState?'ACTIVE':'BYPASSED';
+                const preset=inputFxStoredPreset(fx);
+                const state=enabledState?'ACTIVE':'BYPASSED';
+                entry.status.textContent=preset?`${state} · ${preset}`:state;
                 entry.status.dataset.enabled=String(enabledState);
+                entry.status.title=preset?`${state} · stored preset: ${preset}`:'';
                 entry.clear.disabled=!active;
             }
             updateInputFxActiveCount();

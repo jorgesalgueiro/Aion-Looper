@@ -1993,7 +1993,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
      querySelector:selector=>selector==='.sticky-top'?sticky:null,
      getElementById:id=>id==='native-fx-tab-input-0'?tab:null},
     window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}}),
-     AionEqPresetValues:name=>name==='Drums'?{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000}:null},
+     AionEqPresetValues:name=>['Drums','Bass','Guitar','Vocal Presence','Telephone'].includes(name)?{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000}:null},
     inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,
     scheduler:{reset(){},cancel(){},pump(){}},stutter:{cancel(){}},keyboard:{cancel(){}},
     midi:{render(){}},mergeNotice:{observe(){}},
@@ -2226,6 +2226,92 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 1 placements active','transport-failed toggle rolls the strip title back to native enabled state');
    assert.equal(h.scopeActiveCount.title,h.activeCount.title,'transport-failed toggle rolls the scope title back to native enabled state');
    assert.deepEqual(h.state.errors,['transport'],'transport-failed toggle surfaces once');
+  }
+  {
+   // Placement headers/status and the active-placement summary tooltip surface
+   // each active placement's natively stored preset name. Duplicate placements
+   // stay independent and preset changes update in place without rebuilding panels.
+   const snapshot=(slots,generation=7)=>({generation,mixer:{inputs:[{fxSlots:slots}]}});
+   const h=await makeHarness();
+   await h.setSnapshot(snapshot([
+    {slot:0,backend:'native:eq',enabled:true,preset:'Drums'},
+    {slot:1,backend:'native:eq',enabled:true,preset:'Bass'},
+    {slot:2,backend:'native:compressor',enabled:false,preset:'drums'}]));
+   const entries=h.api.entries();
+   assert.equal(entries.get(0).status.textContent,'ACTIVE · Drums','active EQ placement header shows its stored preset');
+   assert.equal(entries.get(1).status.textContent,'ACTIVE · Bass','duplicate EQ placement keeps its own stored preset in its header');
+   assert.equal(entries.get(2).status.textContent,'BYPASSED · drums','bypassed placement header still reports its natively stored preset');
+   assert(entries.get(0).status.title.includes('Drums')&&entries.get(1).status.title.includes('Bass'),'placement status tooltip names the stored preset');
+   assert(entries.get(0).wrapper.children[0].children.includes(entries.get(0).status),'placement header owns the preset-bearing status');
+   const expectedTitle='Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Bass';
+   assert.equal(h.activeCount.title,expectedTitle,'strip summary tooltip lists each active placement preset with its slot/letter');
+   assert.equal(h.scopeActiveCount.title,expectedTitle,'scope-panel summary tooltip shares the active preset list');
+   assert.equal(h.activeCount.title,expectedTitle,'duplicate placements remain independently listed');
+   assert(!h.activeCount.title.includes('FX 3')&&!h.activeCount.title.includes('bypassed'),'bypassed placement preset is not listed in the active summary');
+   const slot1=h.api.createTarget({key:'eq',backend:'native:eq'},1);
+   const slot1Entry=entries.get(1);
+   const presetReply=await slot1.dispatch('preset',{preset:'Guitar'});
+   assert.equal(presetReply.ok,true,'input EQ preset apply succeeds');
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'fx',inputId:0,generation:7,slot:1,backend:'native:eq',expectedBackend:'native:eq',preset:'Guitar'},
+    'preset apply targets the duplicate placement slot');
+   await h.setSnapshot(snapshot([
+    {slot:0,backend:'native:eq',enabled:true,preset:'Drums'},
+    {slot:1,backend:'native:eq',enabled:true,preset:'Guitar'},
+    {slot:2,backend:'native:compressor',enabled:false,preset:'drums'}]));
+   assert.equal(h.api.entries().get(1),slot1Entry,'preset apply refreshes the existing placement without rebuilding its focused selector');
+   assert.equal(h.api.entries().get(0).status.textContent,'ACTIVE · Drums','preset apply leaves the other duplicate placement header unchanged');
+   assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · Guitar','preset apply updates only the target placement header');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Guitar','strip tooltip updates after preset apply');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope tooltip updates after preset apply');
+   // Manual/MIDI parameter edit clears the stored preset on one placement only.
+   const edited=await h.eqTarget().dispatch('set',{values:{p1Gain:5}});
+   assert.equal(edited.ok,true,'manual/MIDI input parameter edit succeeds');
+   await h.setSnapshot(snapshot([
+    {slot:0,backend:'native:eq',enabled:true,preset:'',parameters:{p1Gain:5}},
+    {slot:1,backend:'native:eq',enabled:true,preset:'Guitar'},
+    {slot:2,backend:'native:compressor',enabled:false,preset:'drums'}]));
+   assert.equal(h.api.entries().get(0).status.textContent,'ACTIVE','manual edit clearing removes the stored preset from the header');
+   assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · Guitar','manual edit cannot clear the duplicate placement preset header');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 2 of 3 placements active · FX 2 Q: Guitar','manual/MIDI edit clears only its placement preset from the tooltip');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope tooltip follows manual/MIDI edit clearing');
+   // Rejected preset request retains the authoritative stored name and error behavior.
+   h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
+   const rejected=await h.eqTarget().dispatch('preset',{preset:'Drums'});
+   assert.equal(rejected.ok,false,'rejected preset request fails');
+   assert.equal(h.api.entries().get(0).status.textContent,'ACTIVE','rejected preset request leaves the header at native state');
+   assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · Guitar','rejected preset request leaves duplicate placement header at native state');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 2 of 3 placements active · FX 2 Q: Guitar','rejected preset request leaves tooltip at native state');
+   assert.equal(h.state.errors.at(-1),'Input mixer command rejected','rejected preset request surfaces the native error');
+   h.setRpc(async()=>({ok:true}));
+   // Full preset recall replaces the chain and all stored preset names.
+   const applied=await h.api.sendMixer({presetId:9},false,'applyPreset');
+   assert.equal(applied.ok,true,'full preset recall succeeds');
+   await h.setSnapshot(snapshot([
+    {slot:0,backend:'native:eq',enabled:false,preset:'Vocal Presence'},
+    {slot:1,backend:'native:compressor',enabled:true,preset:'drums'}]));
+   assert.equal(h.api.entries().get(0).status.textContent,'BYPASSED · Vocal Presence','full preset recall updates placement header with stored preset');
+   assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · drums','full preset recall updates each recalled placement header');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active · FX 2 C: drums','full preset recall updates the tooltip to active recalled presets');
+   // Chain preset recall keeps stored settings/preset names while order changes.
+   const chainRecall=await h.api.sendMixer({presetId:9},false,'applyChainPreset');
+   assert.equal(chainRecall.ok,true,'chain preset recall succeeds');
+   await h.setSnapshot(snapshot([
+    {slot:0,backend:'native:compressor',enabled:true,preset:'drums'},
+    {slot:1,backend:'native:eq',enabled:false,preset:'Vocal Presence'}]));
+   assert.equal(h.api.entries().get(0).status.textContent,'ACTIVE · drums','chain recall header follows recalled order and stored preset');
+   assert.equal(h.api.entries().get(1).status.textContent,'BYPASSED · Vocal Presence','chain recall keeps matching stored preset in its new slot header');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active · FX 1 C: drums','chain recall tooltip follows recalled order and stored preset names');
+   // Fresh editor/reload builds the same visibility from native snapshot alone.
+   const reloaded=await makeHarness();
+   await reloaded.setSnapshot(snapshot([
+    {slot:0,backend:'native:eq',enabled:true,preset:'Drums'},
+    {slot:1,backend:'native:eq',enabled:true,preset:'Bass'},
+    {slot:2,backend:'native:compressor',enabled:false,preset:'drums'}]));
+   assert.equal(reloaded.api.entries().get(0).status.textContent,'ACTIVE · Drums','reload restores stored preset header without local state');
+   assert.equal(reloaded.api.entries().get(1).status.textContent,'ACTIVE · Bass','reload restores duplicate placement stored presets independently');
+   assert.equal(reloaded.activeCount.title,expectedTitle,'reload restores the active preset tooltip from the native snapshot');
+   console.log('PASS: input FX placement headers/status and active summary tooltip surface natively stored presets through apply, manual/MIDI clearing, rejection, full/chain recall and reload');
   }
   {
    const h=await makeHarness();

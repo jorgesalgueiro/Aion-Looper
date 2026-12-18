@@ -226,9 +226,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    // Regular effect presets/parameters on input placements, isolated from loop track FX.
    await waitFor(`document.querySelector('#native-input-0-fx-1-native-compressor-enabled')?.disabled===false`,'input Compressor ready');
    await editElement('#native-input-0-fx-1-sel_compressor','drums');
-   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return fx?.backend==='native:compressor'&&fx.preset==='drums';})()` ,'input Compressor preset applied');
+   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return fx?.backend==='native:compressor'&&fx.preset==='drums'&&document.getElementById('native-input-0-fx-1-state')?.textContent.includes('drums');})()` ,'input Compressor preset applied');
    await evaluate(`(()=>{const c=document.getElementById('native-input-0-fx-1-compressorThreshold');c.focus();c.value='-23';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return fx?.parameters?.threshold===-23&&fx.preset==='';})()` ,'input Compressor parameter edit');
+   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return fx?.parameters?.threshold===-23&&fx.preset===''&&!document.getElementById('native-input-0-fx-1-state')?.textContent.includes('drums');})()` ,'input Compressor parameter edit');
    await waitFor(`(()=>{const c=document.getElementById('native-input-0-fx-1-compCurveCanvas');if(!c)return false;const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;let n=0;for(let i=0;i<d.length;i+=4)if(d[i+1]>180)n++;return n>40;})()`,'input Compressor curve drawn');
    await waitFor(`document.querySelector('#native-input-0-fx-2-native-delay-enabled')?.disabled===false`,'input Delay ready');
    await editElement('#native-input-0-fx-2-sel_delay','dub');
@@ -255,14 +255,14 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    await waitFor(`document.querySelector('#native-input-0-fx-0-sel_reverb_engine')?.disabled===true&&!document.querySelector('#native-input-0-fx-1-native-reverb-enabled')?.disabled`,'input Reverb panels ready');
    assert.equal(await evaluate(`document.querySelector('#native-input-0-fx-0-sel_reverb_engine').value`),'convolution','input Reverb fixed convolution engine control');
    await editElement('#native-input-0-fx-1-sel_reverb','hall');
-   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return a?.backend==='native:reverb'&&b?.backend==='native:reverb'&&b.preset==='hall'&&!a.preset;})()` ,'duplicate input Reverb independent preset edit');
+   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return a?.backend==='native:reverb'&&b?.backend==='native:reverb'&&b.preset==='hall'&&!a.preset&&document.getElementById('native-input-0-fx-1-state')?.textContent.includes('hall')&&!document.getElementById('native-input-0-fx-0-state')?.textContent.includes('hall');})()` ,'duplicate input Reverb independent preset edit');
    await evaluate(`(()=>{const c=document.getElementById('native-input-0-fx-1-reverbVolume');c.focus();c.value='1.35';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return b?.parameters?.volume===1.35&&a?.parameters?.volume!==1.35;})()` ,'duplicate input Reverb independent volume edit');
+   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===1);return b?.parameters?.volume===1.35&&a?.parameters?.volume!==1.35&&!document.getElementById('native-input-0-fx-1-state')?.textContent.includes('hall');})()` ,'duplicate input Reverb independent volume edit');
    await waitFor(`document.querySelector('#native-input-0-fx-2-native-dusk-enabled')?.disabled===false`,'input Dusk ready');
    await editElement('#native-input-0-fx-3-sel_dusk','ghost-choir');
-   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===3);return a?.backend==='native:dusk'&&b?.backend==='native:dusk'&&b.preset==='ghost-choir'&&!a.preset;})()` ,'duplicate input Dusk independent preset edit');
+   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===3);return a?.backend==='native:dusk'&&b?.backend==='native:dusk'&&b.preset==='ghost-choir'&&!a.preset&&document.getElementById('native-input-0-fx-3-state')?.textContent.includes('ghost-choir')&&!document.getElementById('native-input-0-fx-2-state')?.textContent.includes('ghost-choir');})()` ,'duplicate input Dusk independent preset edit');
    await evaluate(`(()=>{const c=document.getElementById('native-input-0-fx-3-duskGrainMix');c.focus();c.value='0.64';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
-   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===3);return Math.abs(b?.parameters?.grainMix-0.64)<1e-9&&Math.abs(a?.parameters?.grainMix-0.2)<1e-6;})()` ,'duplicate input Dusk independent parameter edit');
+   await waitFor(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const a=s.mixer.inputs[0].fxSlots.find(item=>item.slot===2),b=s.mixer.inputs[0].fxSlots.find(item=>item.slot===3);return Math.abs(b?.parameters?.grainMix-0.64)<1e-9&&Math.abs(a?.parameters?.grainMix-0.2)<1e-6&&!document.getElementById('native-input-0-fx-3-state')?.textContent.includes('ghost-choir');})()` ,'duplicate input Dusk independent parameter edit');
    // Input strip full preset, chain-only preset recall, clear slot and focus/rejection guards.
    await evaluate(`(()=>{const n=document.getElementById('native-input-fx-preset-name');n.focus();n.value=${JSON.stringify(inputPresetPrefix+'Keep')};n.dispatchEvent(new Event('input',{bubbles:true}));document.getElementById('native-input-fx-preset-save').click();})()`);
    let saved=null;
@@ -679,8 +679,10 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  const reloadInputBefore=await evaluate(`AionNative.request({operation:'snapshot'})`);
  const reloadEqOriginalSlot=(reloadInputBefore.mixer?.inputs?.[0]?.fxSlots||[]).find(fx=>fx.slot===0)||null;
  assert((await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return AionNative.request({operation:'mixer',action:'fx',inputId:0,slot:0,generation:s.generation,backend:'native:eq',enabled:true,preset:'Drums'});})()`)).ok,'input EQ preset fixture before reload');
- for(let n=0;n<80;++n){if(await evaluate(`document.querySelector('#native-input-0-fx-0-sel_eq')?.value==='Drums'`))break;await delay(50);}
+ for(let n=0;n<80;++n){if(await evaluate(`document.querySelector('#native-input-0-fx-0-sel_eq')?.value==='Drums'&&document.querySelector('#native-input-0-fx-0-state')?.textContent==='ACTIVE · Drums'&&document.getElementById('native-input-fx-active-count')?.title.includes('FX 1 Q: Drums')`))break;await delay(50);}
  assert.equal(await evaluate(`document.querySelector('#native-input-0-fx-0-sel_eq')?.value`),'Drums','input EQ preset displayed before reload');
+ assert.equal(await evaluate(`document.querySelector('#native-input-0-fx-0-state')?.textContent`),'ACTIVE · Drums','input EQ stored preset shown in placement status before reload');
+ assert(await evaluate(`document.getElementById('native-input-fx-active-count')?.title.includes('FX 1 Q: Drums')&&document.getElementById('native-input-fx-scope-active-count')?.title.includes('FX 1 Q: Drums')`),'input EQ stored preset shown in summary tooltip before reload');
  await call('Page.reload');
  for(let n=0;n<80;++n){if(await evaluate(`typeof window.AionNative?.request==='function'&&document.querySelectorAll('#loopContainer > div').length===20`))break;await delay(100);}
  await delay(200);
@@ -700,8 +702,10 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert(!reloadedScope.restored.panelVisible&&reloadedScope.restored.eqVisible,'loop tab after reload restores track scope visibility');
  await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
  await delay(100);
- const reloadedEqPreset=await evaluate(`(()=>{const s=document.getElementById('native-input-0-fx-0-sel_eq'),p=document.getElementById('native-input-fx-panel');return {value:s?.value,panelVisible:!!p&&p.getBoundingClientRect().height>0};})()`);
+ const reloadedEqPreset=await evaluate(`(()=>{const s=document.getElementById('native-input-0-fx-0-sel_eq'),p=document.getElementById('native-input-fx-panel');return {value:s?.value,panelVisible:!!p&&p.getBoundingClientRect().height>0,status:document.getElementById('native-input-0-fx-0-state')?.textContent,title:document.getElementById('native-input-fx-active-count')?.title,scopeTitle:document.getElementById('native-input-fx-scope-active-count')?.title};})()`);
  assert.equal(reloadedEqPreset.value,'Drums','reloaded input EQ panel restores the stored preset name');
+ assert.equal(reloadedEqPreset.status,'ACTIVE · Drums','reloaded input EQ placement header/status restores the stored preset name');
+ assert(reloadedEqPreset.title.includes('FX 1 Q: Drums')&&reloadedEqPreset.scopeTitle===reloadedEqPreset.title,'reloaded input strip/scope summary tooltip restores the stored preset name');
  assert(reloadedEqPreset.panelVisible,'reloaded input EQ preset selector is visible in the shared panel');
  await evaluate(`document.querySelector('#fx-tabs-container button:nth-child(1)').click()`);
  const reloadEqRestore=reloadEqOriginalSlot?{backend:reloadEqOriginalSlot.backend,enabled:reloadEqOriginalSlot.enabled,...(reloadEqOriginalSlot.preset?{preset:reloadEqOriginalSlot.preset}:reloadEqOriginalSlot.parameters&&reloadEqOriginalSlot.backend!=='empty'?{parameters:reloadEqOriginalSlot.parameters}:{})}:{backend:'empty'};
