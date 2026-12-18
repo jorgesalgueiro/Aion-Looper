@@ -17897,3 +17897,64 @@ REPRODUCER/COVERAGE:
 - Focused FrontendTests (passed, unchanged JS+routing): build/task-tab-keyboard/frontend-tests-after-20261218T165433528601Z-eaafc65d.log
 REMAINING DETERMINISTIC VALIDATION: Coordinator incremental build, syntax/contract checks, mapped native-ui-smoke/FrontendTests and applicable Windows/Linux 64/128 validation, then independent audit. No listening/device/OS-dialog claims.
 NEXT: Supervisor owns audit/acceptance and next dispatch.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+AUTHOR/DATE: Next DeepSeek implementation
+SOURCE CHECKPOINT: accepted commit containing the current main-tab keyboard fix (exact HEAD set by supervisor) + candidate edits
+OUTCOME: Space on focused .main-tab-btn now activates the tab instead of global STOP ALL, but other focused tab controls (.manual-tab-btn, Effects Controls/fx-input-tab and mapping .tab-btn) are still swallowed by the global Space preventDefault. Extend the same minimal keydown isolation to those tab-button classes so Enter/Space activates focused tabs while preserving STOP ALL for non-tab controls and unchanged original generic button routing. Add focused actual WebView2 regressions for manual-tab and Effects Controls tab Space activation and assert no STOP ALL transport command; keep existing keyboard/routing regressions passing. No DSP, saved state, APVTS or command semantics changes.
+CHANGED FILES: resources/native/looper.js, resources/native/equalizer.js (or shared tabbinding helper if cleaner), tests/InputFxLayoutUi.cjs and focused keyboard regression test(s).
+NEXT: Run focused reproducer/tests and incremental Standalone build, then supervisor validation and independent audit.TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+AUTHOR/DATE: Next DeepSeek implementation
+SOURCE CHECKPOINT: working tree on accepted b63b317 + candidate edits
+OUTCOME:
+- Focused tab controls isolate Enter/Space from global STOP ALL while preserving normal native tab activation.
+- looper.js bindTabs now isolates both .main-tab-btn and .manual-tab-btn.
+- equalizer.js delegates keydown isolation on #fx-tabs-container for loop and fx-input-tab buttons.
+- midi.js delegates keydown isolation on #keyMappingUI .tab-btn mapping tabs.
+- No DSP, saved state, APVTS or command semantics changes.
+CHANGED FILES:
+- resources/native/looper.js
+- resources/native/equalizer.js
+- resources/native/midi.js
+- tests/InputFxLayoutUi.cjs
+LOCAL EVIDENCE (dev checks; coordinator acceptance pending):
+- Syntax (node --check, all 4 changed JS files) exit 0: build/task-tab-keyboard/syntax-*.log
+- FrontendTests.cjs exit 0: build/task-tab-keyboard/frontend-tests-20261218T170626901728Z-786e65ef.log
+- Incremental AionLooper_Standalone build exit 0: build/task-tab-keyboard/incremental-build-20261218T170635860827Z-9a8270b0.log
+- Actual WebView2 InputFxLayoutUi.cjs full suite exit 0, including manual/Effects Controls/mapping tab Enter/Space no-transport checks and non-tab Space STOP ALL control: build/task-tab-keyboard/input-fx-layout-tabs-20261218T170656803711Z-fe669b64.log
+REMAINING FOR DETERMINISTIC VALIDATION:
+- Coordinator mapped build/syntax/FrontendTests/native-ui-smoke acceptance matrix (NativeUiSmoke.cjs runs InputFxLayoutUi.cjs), Windows/Linux applicable checks, and independent audit.
+- No listening/device/OS-dialog checks were affected or run.
+NEXT: Supervisor deterministic validation and independent audit.TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+AUTHOR/DATE: Next DeepSeek implementation
+SOURCE CHECKPOINT: working tree on accepted b63b317 + candidate task edits (resources/native/equalizer.js, resources/native/looper.js, resources/native/midi.js, tests/InputFxLayoutUi.cjs)
+OUTCOME:
+- Task diff adds Enter/Space keydown isolation for main/manual tabs, Effects Controls loop/input tabs, and mapping tabs; no DSP/saved-state/APVTS/command changes. source-whitespace, frontend-logic, syntax checks, and incremental native build passed; direct InputFxLayoutUi dev log reported exit 0.
+- Deterministic gate FAILED: native-ui-smoke.
+FAILURE EVIDENCE:
+- Report: build/agent-automation/runs/2713647498824e0895c71fd75cd99460/validation-40e7deba0a6a40ef989c6c318d1cf1df.json (status failed, failingChecks ["native-ui-smoke"], no drift).
+- Log: build/agent-automation/runs/2713647498824e0895c71fd75cd99460/check-39884e2811ef47f58c0ea1c30d165abd.log lines 7-11: tests/NativeUiSmoke.cjs:565 AssertionError 27 !== 28, "Mouse hold sends short stop then immediate panic, with no release duplicate". Trace: pointerdown 28324.2 ms -> press/action state playing; lostpointercapture (buttons:0, button:-1) at 28392.7 ms (~68 ms, before 600 ms hold); no hold event; pointerup 29199 ms; only +1 command instead of +2.
+DIAGNOSIS:
+- Task files add only keydown tab listeners; they do not touch pointer capture, hold timers, refresh/disabled, or audio code. Failure is in existing NativeUiSmoke mouse-hold path/host timing; root cause unconfirmed. Suspect capture loss from window focus/blur or a control being disabled during refresh; verify before changing code.
+- Mapped native-ui-smoke runs NativeUiSmoke.cjs, which only spawns tests/InputFxLayoutUi.cjs at line 786; abort at line 565 means the new InputFxLayoutUi tab regressions did not run in the mapped gate.
+REPAIR REQUIREMENTS:
+- Smallest reproducer: run build/agent-automation/native-ui-smoke-input-fx.ps1 (or a focused mouse-hold fixture) on the current working tree and confirm failure; instrument/inspect the lostpointercapture cause (window focus/blur, r.main.disabled/refresh, pointer capture). Fix the product/test/harness root cause without weakening 600 ms/4 s hold semantics or suppressing assertions.
+- Re-run mapped native-ui-smoke to completion so tests/InputFxLayoutUi.cjs and the new tab regressions execute; retain full logs. Keep protected owner/private paths untouched; stage only focused task/repair files after acceptance.
+NEXT: Focused repair, deterministic validation, and independent audit.TASK TYPE: implementation (candidate handoff)
+AUTHOR/DATE: Next DeepSeek implementation, 2026-12-18
+SOURCE CHECKPOINT: working tree on accepted b63b317 + task edits + mouse-hold repair (resources/native/looper.js, tests/NativeUiSmoke.cjs)
+OUTCOME:
+- Failure mechanism matching native-ui-smoke: failure log shows lostpointercapture ~68ms after pointerdown (next 66ms poll), buttons 0/button -1, then no hold event. refresh() set r.main.disabled=true when enabled() became false (audioReady/frame liveness), implicitly releasing pointer capture and cancelling the active 600ms/4s timer before hold dispatch. Diagnostic passing runs showed continuous frames and no focus/blur or disabled mutations.
+- Repair records `_capturedPointer` on main pointerdown only after successful setPointerCapture, clears it on pointerup/pointercancel/lostpointercapture, and skips liveness-only disabling of the captured main button in refresh(). Structural disables (finalizing/freeFrames) and genuine lost capture still cancel as before; 600ms/4s hold semantics unchanged.
+- Added deterministic NativeUiSmoke regression: transient audioReady=false during pointer hold must keep capture and held timer, dispatch short stop + immediate panic, and not duplicate on release.
+- Existing Enter/Space tab keydown isolation changes in resources/native/equalizer.js, looper.js, midi.js, tests/InputFxLayoutUi.cjs remain intact.
+VERIFICATION RUN:
+- node --check resources/native/looper.js and tests/NativeUiSmoke.cjs: passed.
+- Incremental Standalone build (cmake --build build/windows --config Release --target AionLooper_Standalone --parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2): exit 0; log build/agent-automation/runs/dev-repro/standalone-build-repair2-20261218T172149031162Z-d20ae883.log
+- Focused build/agent-automation/native-ui-smoke-input-fx.ps1 after rebuild: exit 0, including InputFxLayoutUi.cjs and new tab regressions; log build/agent-automation/runs/dev-repro/native-ui-smoke-repair-20261218T172208913077Z-49cdd33c.log
+- Diagnostic logs: build/agent-automation/runs/dev-repro/native-ui-smoke-diag-20261218T171557221147Z-e3104a9e.log and native-ui-smoke-diag3-20261218T171928368496Z-dfee2293.log
+REMAINING FOR DETERMINISTIC VALIDATION:
+- Coordinator configured incremental build, syntax/contract checks, applicable Windows/Linux 64/128 mapped gates, and independent code audit. Listening/device/OS-dialog claims unchanged; none claimed here.
+- Protected owner/private paths and coordinator metadata were not edited.

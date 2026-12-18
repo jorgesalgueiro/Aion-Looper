@@ -464,6 +464,63 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     }
    }
   }
+  // Focused tab buttons activate with Enter/Space instead of global STOP ALL,
+  // while an ordinary focused control still routes Space to STOP ALL.
+  try{
+   const press=async(key,code,vk)=>{
+    await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk,text:key==='Enter'?'\r':' '});
+    await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk});
+   };
+   const beforeTabs=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const assertNoTransport=async label=>{
+    const s=await evaluate(`AionNative.request({operation:'snapshot'})`);
+    assert.equal(s.lastRequestId,beforeTabs.lastRequestId,label+' dispatches no global STOP ALL/transport command');
+   };
+   await evaluate(`document.querySelectorAll('.manual-tab-btn')[0].click()`);
+   await wait(`document.getElementById('manual-en')?.classList.contains('active')`,'manual tab baseline active');
+   assert.equal(await evaluate(`(()=>{const b=document.querySelectorAll('.manual-tab-btn')[1];b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused Spanish manual tab');
+   await press(' ','Space',32);
+   await wait(`document.getElementById('manual-es')?.classList.contains('active')&&document.querySelectorAll('.manual-tab-btn')[1]?.classList.contains('active')`,'manual tab Space activation');
+   await assertNoTransport('manual tab Space activation');
+   assert.equal(await evaluate(`(()=>{const b=document.querySelectorAll('.manual-tab-btn')[2];b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused Portuguese manual tab');
+   await press('Enter','Enter',13);
+   await wait(`document.getElementById('manual-pt')?.classList.contains('active')&&document.querySelectorAll('.manual-tab-btn')[2]?.classList.contains('active')`,'manual tab Enter activation');
+   await assertNoTransport('manual tab Enter activation');
+   await evaluate(`document.querySelectorAll('.manual-tab-btn')[0].click()`);
+   await wait(`document.getElementById('manual-en')?.classList.contains('active')`,'manual tab restored');
+   const loopFxTab=index=>`document.querySelectorAll('#fx-tabs-container > .tab-btn:not(.fx-input-tab)')[${index}]`;
+   await evaluate(`${loopFxTab(0)}?.click()`);
+   await wait(`${loopFxTab(0)}?.classList.contains('active')`,'Effects Controls loop tab baseline active');
+   assert.equal(await evaluate(`(()=>{const b=${loopFxTab(1)};if(!b)return false;b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused Loop 2 FX tab');
+   await press(' ','Space',32);
+   await wait(`${loopFxTab(1)}?.classList.contains('active')`,'Effects Controls loop tab Space activation');
+   await assertNoTransport('Effects Controls loop tab Space activation');
+   assert.equal(await evaluate(`(()=>{const b=document.getElementById('native-fx-tab-input-0');if(!b)return false;b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused INPUT 0 FX tab');
+   await press(' ','Space',32);
+   await wait(`document.getElementById('native-fx-tab-input-0')?.classList.contains('active')&&document.getElementById('native-input-fx-panel')?.getBoundingClientRect().height>0`,'Effects Controls input tab Space activation');
+   await assertNoTransport('Effects Controls input tab Space activation');
+   assert.equal(await evaluate(`(()=>{const b=${loopFxTab(0)};b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused Loop 1 FX tab');
+   await press(' ','Space',32);
+   await wait(`${loopFxTab(0)}?.classList.contains('active')&&document.getElementById('native-input-fx-panel')?.getBoundingClientRect().height===0`,'Effects Controls loop tab restores track scope');
+   await assertNoTransport('Effects Controls loop tab restore');
+   await evaluate(`document.querySelector('#keyMappingUI .tab-btn[data-tab="midi"]')?.click()`);
+   await wait(`document.getElementById('tab-midi')?.classList.contains('active')`,'mapping tab baseline active');
+   assert.equal(await evaluate(`(()=>{const b=document.querySelector('#keyMappingUI .tab-btn[data-tab="kbd"]');if(!b)return false;b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused Keyboard mapping tab');
+   await press(' ','Space',32);
+   await wait(`document.getElementById('tab-kbd')?.classList.contains('active')&&document.querySelector('#keyMappingUI .tab-btn[data-tab="kbd"]')?.classList.contains('active')`,'mapping tab Space activation');
+   await assertNoTransport('mapping tab Space activation');
+   await evaluate(`document.querySelector('#keyMappingUI .tab-btn[data-tab="midi"]')?.click()`);
+   await wait(`document.getElementById('tab-midi')?.classList.contains('active')`,'mapping tab restored');
+   assert.equal(await evaluate(`(()=>{const b=document.createElement('button');b.id='native-nontab-space-probe';b.textContent='Non-tab probe';document.body.append(b);b.focus({preventScroll:true});return document.activeElement===b;})()`),true,'precondition: focused non-tab control');
+   const beforeStop=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   await press(' ','Space',32);
+   let afterStop=null;
+   for(let n=0;n<80;++n){afterStop=await evaluate(`AionNative.request({operation:'snapshot'})`);if(afterStop.lastRequestId>beforeStop.lastRequestId)break;await delay(50);}
+   assert.equal(afterStop.lastRequestId,beforeStop.lastRequestId+1,'non-tab focused control routes Space to exactly one STOP ALL command');
+   assert(!afterStop.rejected,'non-tab Space STOP ALL is accepted by the audio owner');
+  }finally{
+   await evaluate(`document.getElementById('native-nontab-space-probe')?.remove();document.activeElement?.blur?.();`);
+  }
  }catch(error){
   try{console.error('Layout failure state',JSON.stringify(await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {chain:document.getElementById('native-input-fx-chain')?.value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join(''),status:document.getElementById('native-status')?.textContent,mixer:s.mixer};})()`)));}catch{}
   throw error;

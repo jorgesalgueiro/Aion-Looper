@@ -554,7 +554,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const bindTabs=(buttonClass,panelClass,ids)=>{
             const buttons=[...document.querySelectorAll(buttonClass)];
             buttons.forEach((button,i)=>{enable(button);
-                if(buttonClass==='.main-tab-btn')button.addEventListener('keydown',event=>{
+                // Focused tabs activate natively without leaking Enter/Space to global STOP ALL.
+                button.addEventListener('keydown',event=>{
                     if(event.key==='Enter'||event.key===' '||event.code==='Space')event.stopPropagation();
                 });
                 button.addEventListener('click',()=>{
@@ -1538,10 +1539,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const main=bind(row.querySelector(`#loop-action-${i}`),e=>{if(e.detail===0)mainAction(i);});
                 main.addEventListener('pointerdown',e=>{
                     if(e.button!==0||e.isPrimary===false)return;
-                    e.preventDefault();selected=i;main.setPointerCapture(e.pointerId);keyboard.press(i,`pointer:${e.pointerId}`);
+                    e.preventDefault();selected=i;
+                    try{main.setPointerCapture(e.pointerId);main._capturedPointer=e.pointerId;}catch{}
+                    keyboard.press(i,`pointer:${e.pointerId}`);
                 });
-                main.addEventListener('pointerup',e=>keyboard.release(`pointer:${e.pointerId}`));
-                for(const event of ['pointercancel','lostpointercapture'])main.addEventListener(event,e=>keyboard.release(`pointer:${e.pointerId}`,true));
+                main.addEventListener('pointerup',e=>{delete main._capturedPointer;keyboard.release(`pointer:${e.pointerId}`);});
+                for(const event of ['pointercancel','lostpointercapture'])main.addEventListener(event,e=>{delete main._capturedPointer;keyboard.release(`pointer:${e.pointerId}`,true);});
                 const volume=bind(row.querySelector(`#loop-vol-slider-${i}`),e=>queueControl('volume',i,Number(e.target.value)),'input');
                 const feedback=bind(row.querySelector(`#loop-fbk-slider-${i}`),e=>queueControl('feedback',i,Number(e.target.value)),'input');
                 const pan=bind(row.querySelector(`#loop-pan-slider-${i}`),e=>queueControl('pan',i,Number(e.target.value)),'input');
@@ -1780,8 +1783,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 else if(t.wavePeaks){r.waveformId=t.waveformId;r.wavePeaks=t.wavePeaks;}
                 if(document.activeElement!==r.name)r.name.value=t.name??'';
                 r.row.className=`loop ${t.state}`;
-                r.row.querySelectorAll('[data-native-control]').forEach(e=>e.disabled=!active);r.name.disabled=false;
-                r.main.disabled=!active||t.state==='finalizing'||(t.state==='empty'&&snapshot.freeFrames===0);
+                // A transient audio liveness refresh must not disable the captured
+                // main button and implicitly release an active 600 ms/4 s press.
+                const mainCaptured=r.main._capturedPointer!==undefined
+                    &&(!r.main.hasPointerCapture||r.main.hasPointerCapture(r.main._capturedPointer));
+                r.row.querySelectorAll('[data-native-control]').forEach(e=>{if(e!==r.main||!mainCaptured)e.disabled=!active;});r.name.disabled=false;
+                r.main.disabled=(!active&&!mainCaptured)||t.state==='finalizing'||(t.state==='empty'&&snapshot.freeFrames===0);
                 r.main.textContent=t.state==='finalizing'?'SAVING':['armed','queued'].includes(t.state)?'CANCEL':t.state==='stopping'?'STOP NOW':actionFor(t)==='substitute'?'REPLACE':actionFor(t).toUpperCase();r.main.setAttribute('aria-label',`Loop ${i+1}: ${r.main.textContent}`);r.main.title=r.main.getAttribute('aria-label');
                 const status=window.AionLoopStatus(t,snapshot.sampleRate);
                 r.row.querySelector(`#loop-state-symbol-${i}`).textContent=status.symbol;

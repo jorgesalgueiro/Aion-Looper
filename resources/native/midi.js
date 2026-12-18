@@ -132,6 +132,7 @@ window.AionMidiSetup=({rpc,notify,setMode})=>{
             check.addEventListener('change',async()=>{try{const r=await rpc({operation:'setMidiDevice',id:device.id,enabled:check.checked});if(!r.ok)throw Error(r.error);}catch(e){notify(e.message);}await listDevices();});}
     }catch(e){notify(e.message);}};
     refresh.addEventListener('click',listDevices);
+    document.getElementById('keyMappingUI').addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' '||event.code==='Space')&&event.target?.closest?.('.tab-btn'))event.stopPropagation();});
     const tabs=[...document.querySelectorAll('#keyMappingUI .tab-btn')];for(const tab of tabs){tab.disabled=tab.dataset.tab==='gamepad';if(!tab.disabled)tab.addEventListener('click',()=>{for(const t of tabs)t.classList.toggle('active',t===tab);for(const panel of document.querySelectorAll('#keyMappingUI .tab-content'))panel.classList.toggle('active',panel.id==='tab-'+tab.dataset.tab);});}
     tabs.find(t=>t.dataset.tab==='midi').click();
     for(let i=0;i<33;++i){const input=document.getElementById('map-midi-'+i);if(!input)continue;input.disabled=i>=20&&i<30;if(input.disabled)continue;input.title='Learn Note / CC / Program Change; right-click clears';

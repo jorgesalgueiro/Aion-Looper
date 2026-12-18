@@ -232,6 +232,10 @@
     window.AionEqualizerUI=({rpc,enqueue,current,notify})=>{
         let track=0,inputId=null,alive=true,selectionSequence=0,selectionPending=false,selectionFence=0;
         const tabs=document.getElementById('fx-tabs-container'),container=document.getElementById('fx-controls-container');
+        // Focused Effects Controls tabs keep native Enter/Space activation local.
+        tabs.addEventListener('keydown',event=>{
+            if((event.key==='Enter'||event.key===' '||event.code==='Space')&&event.target?.closest?.('button.tab-btn'))event.stopPropagation();
+        });
         const toggles=[],loopTabs=[],inputTabs=new Map();
         let inputTabKey='';
         const target={

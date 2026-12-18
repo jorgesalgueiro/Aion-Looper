@@ -533,7 +533,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  }
  if(snapshot.audioReady){
    // These snapshots verify presentation/routing only; no microphone recording.
-   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;window.transportFixture='armed';__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks){Object.assign(message.result.tracks[0],{state:window.transportFixture,length:window.transportFixture==='armed'?0:512,scheduledFrame:message.result.syncFrame+message.result.sampleRate});}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
+   await evaluate(`window.savedBackendEmit=__JUCE__.backend.emitByBackend;window.transportFixture='armed';__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks){Object.assign(message.result.tracks[0],{state:window.transportFixture,length:window.transportFixture==='armed'?0:512,scheduledFrame:message.result.syncFrame+message.result.sampleRate});if(typeof window.transportAudioReady==='boolean')message.result.audioReady=window.transportAudioReady;}payload=JSON.stringify(message);}return window.savedBackendEmit.call(this,event,payload);}`);
    for(const state of ['armed','queued','stopping']){
      await evaluate(`window.transportFixture='${state}'`);
      const caption=state==='stopping'?'STOP NOW':'CANCEL';
@@ -564,6 +564,19 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:rect.x,y:rect.y,button:'left',clickCount:1});await delay(250);
    let afterHold;for(let n=0;n<120;++n){afterHold=await evaluate(`AionNative.request({operation:'snapshot'})`);if(afterHold.lastRequestId>=beforeHold.lastRequestId+2)break;await delay(50);}assert.equal(afterHold.lastRequestId,beforeHold.lastRequestId+2,'Mouse hold sends short stop then immediate panic, with no release duplicate: '+JSON.stringify(await evaluate(`({events:window.pointerTrace,status:document.getElementById('native-status').textContent,disabled:document.getElementById('loop-action-0').disabled,caption:document.getElementById('loop-action-0').textContent})`)));
    await delay(200);assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).lastRequestId,afterHold.lastRequestId,'Release never duplicates the held action');
+   Object.assign(rect,await evaluate(`(()=>{const r=document.getElementById('loop-action-0').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`));
+   const beforeTransientHold=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   await call('Input.dispatchMouseEvent',{type:'mousePressed',x:rect.x,y:rect.y,button:'left',clickCount:1});
+   await delay(120);
+   await evaluate(`window.transportAudioReady=false`);
+   await delay(250);
+   assert(await evaluate(`!document.getElementById('loop-action-0').disabled&&window.testController.presses.size===1`),'Transient audio-unavailable refresh keeps active pointer capture and held timer');
+   await evaluate(`window.transportAudioReady=true`);
+   await delay(430);
+   await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:rect.x,y:rect.y,button:'left',clickCount:1});await delay(250);
+   let afterTransientHold;for(let n=0;n<120;++n){afterTransientHold=await evaluate(`AionNative.request({operation:'snapshot'})`);if(afterTransientHold.lastRequestId>=beforeTransientHold.lastRequestId+2)break;await delay(50);}assert.equal(afterTransientHold.lastRequestId,beforeTransientHold.lastRequestId+2,'Transient audio-unavailable refresh does not cancel the held short stop: '+JSON.stringify(await evaluate(`({events:window.pointerTrace,disabled:document.getElementById('loop-action-0').disabled,caption:document.getElementById('loop-action-0').textContent})`)));
+   await delay(200);assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).lastRequestId,afterTransientHold.lastRequestId,'Transient refresh release never duplicates the held action');
+   await evaluate(`delete window.transportAudioReady`);
    const beforeKeyHold=await evaluate(`AionNative.request({operation:'snapshot'})`);
    await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{code:'Digit1',key:'1',bubbles:true}));document.dispatchEvent(new KeyboardEvent('keydown',{code:'Digit1',key:'1',repeat:true,bubbles:true}));`);await delay(800);
    await evaluate(`document.dispatchEvent(new KeyboardEvent('keyup',{code:'Digit1',key:'1',bubbles:true}))`);
