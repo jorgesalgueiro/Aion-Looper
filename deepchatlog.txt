@@ -17992,4 +17992,29 @@ Author: DeepSeek implementation worker, 2026-12-18
 Source checkpoint: accepted HEAD plus candidate edits.
 
 ACTIVE ASSIGNMENT
-Clear stale main-button captured-pointer state on window blur in resources/native/looper.js so a backgrounded window cannot leave _capturedPointer set after keyboard.cancel() cancels held input and keep a structurally disabled main button disabled. Preserve the existing window pointerup/pointercancel/lostpointercapture fallback, primary/secondary/mismatched isolation, transient-refresh captured protection and 600 ms/4 s AionPerformance semantics. Add focused deterministic coverage in tests/NativeUiSmoke.cjs for a held primary main-button press followed by window blur: assert held presses are cancelled, _capturedPointer is cleared, a later unrelated pointerup does not release or duplicate a command, and existing mouse/keyboard hold checks stay intact. Keep protected owner/private paths untouched; no DSP, state, schema or packaging changes.
+Clear stale main-button captured-pointer state on window blur in resources/native/looper.js so a backgrounded window cannot leave _capturedPointer set after keyboard.cancel() cancels held input and keep a structurally disabled main button disabled. Preserve the existing window pointerup/pointercancel/lostpointercapture fallback, primary/secondary/mismatched isolation, transient-refresh captured protection and 600 ms/4 s AionPerformance semantics. Add focused deterministic coverage in tests/NativeUiSmoke.cjs for a held primary main-button press followed by window blur: assert held presses are cancelled, _capturedPointer is cleared, a later unrelated pointerup does not release or duplicate a command, and existing mouse/keyboard hold checks stay intact. Keep protected owner/private paths untouched; no DSP, state, schema or packaging changes.TASK TYPE: implementation
+Author: audit follow-up, 2026-12-18
+Source checkpoint: accepted HEAD plus candidate edits.
+
+ACTIVE ASSIGNMENT
+Harden main-button captured-pointer cleanup for non-blur cancellation paths in resources/native/looper.js: when a held gesture is cancelled by audio-generation reset/refresh, STOP ALL or session clear, or pagehide, clear every row's _capturedPointer and release pointer capture inside try/catch without synthesizing a release or changing 600 ms/4 s AionPerformance semantics, pointerup/pointercancel/lostpointercapture fallback, primary/secondary isolation, or transient-refresh captured protection. Add focused deterministic coverage in tests/NativeUiSmoke.cjs for a held primary main-button press followed by a generation-change refresh: assert presses are cancelled, _capturedPointer is cleared, a later unrelated pointerup sends no release or duplicate command, and the structurally disabled main button stays disabled. Keep protected owner/private paths untouched; no DSP, state, schema or packaging changes.CANDIDATE HANDOFF: implementation
+Author: DeepSeek, 2026-12-18
+Source checkpoint: f3fdae5b3f56f8390912e533b3cab1fa2c44f605 + candidate edits
+
+OUTCOME
+Added shared releaseCapturedPointers() cleanup in resources/native/looper.js: clears each row's _capturedPointer and calls releasePointerCapture inside try/catch without synthesizing AionPerformance.release. Used on window blur (existing path preserved), audio-generation change reset in poll, STOP ALL, DEL ALL/session clear after confirmation, and pagehide. Keyboard press cancellation/timers, 600 ms/4 s semantics, pointerup/pointercancel/lostpointercapture fallback, primary/secondary isolation, and transient-refresh captured protection remain unchanged.
+
+CHANGED FILES
+- resources/native/looper.js
+- tests/NativeUiSmoke.cjs
+
+COVERAGE / EVIDENCE
+Focused NativeUiSmoke adds a real CDP held primary main-button press, generation-change refresh with audioReady=false, asserts cancelled press map/epoch increment, _capturedPointer cleared, no synthesized release, structurally disabled main button stays disabled, later unrelated pointerups and 600 ms boundary send no release/duplicate command.
+- Syntax: node --check resources/native/looper.js; node --check tests/NativeUiSmoke.cjs (passed)
+- Incremental standalone build: build\windows\focused-logs\acc522-build-20261218T180259642202Z-116348c7.log (exit 0)
+- Focused WebView2 NativeUiSmoke: build\windows\focused-logs\acc522-native-ui-smoke-20261218T180421709506Z-4292182e.log (exit 0)
+- Earlier failed run (test synchronization delay missing, fixed): build\windows\focused-logs\acc522-native-ui-smoke-20261218T180323552410Z-6440a822.log
+- Initial build launcher PATH failure: build\windows\focused-logs\acc522-build-20261218T180251310727Z-6d3534d2.log
+
+REMAINING VALIDATION
+Coordinator incremental build, syntax/contract checks and mapped Windows/Linux 64/128 regressions pending; no DSP/state/schema/package changes. Pre-existing unrelated worktree changes left untouched.

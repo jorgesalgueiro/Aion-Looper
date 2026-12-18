@@ -663,6 +663,46 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    for(let n=0;n<60;++n){if(await evaluate(`window.testController.presses.size===0&&!window.generationHoldValid()`))break;await delay(50);}
    assert(await evaluate(`window.testController.epoch>${epochBefore}&&window.testController.presses.size===0&&!window.generationHoldValid()`),'Audio-generation notification cancels held timers and invalidates their queued token');
    await evaluate(`__JUCE__.backend.emitByBackend=window.generationEmit;delete window.generationEmit;delete window.generationHoldValid`);
+   await delay(250);
+   // A generation-change refresh also releases captured pointer state and cancels held presses.
+   Object.assign(rect,await evaluate(`(()=>{const r=document.getElementById('loop-action-0').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`));
+   assert(await evaluate(`document.elementFromPoint(${rect.x},${rect.y})?.id==='loop-action-0'&&!document.getElementById('loop-action-0').disabled`),'Generation-change test main button is enabled and visible');
+   const pointerGenerationStart=await evaluate(`window.pointerTrace.length`);
+   const pointerGenerationEpoch=await evaluate(`window.testController.epoch`);
+   const beforePointerGeneration=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const pointerGenerationAt=Date.now();
+   await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:rect.x,y:rect.y});
+   await call('Input.dispatchMouseEvent',{type:'mousePressed',x:rect.x,y:rect.y,button:'left',clickCount:1});
+   for(let n=0;n<40;++n){if(await evaluate(`Number.isInteger(document.getElementById('loop-action-0')._capturedPointer)&&window.testController.presses.size===1`))break;await delay(25);}
+   const pointerGenerationPointer=await evaluate(`document.getElementById('loop-action-0')._capturedPointer`);
+   assert(Number.isInteger(pointerGenerationPointer),'Generation-change test primary main-button press owns the captured pointer ID');
+   let afterPointerGenerationPress;for(let n=0;n<80;++n){afterPointerGenerationPress=await evaluate(`AionNative.request({operation:'snapshot'})`);if(afterPointerGenerationPress.lastRequestId>beforePointerGeneration.lastRequestId)break;await delay(25);}
+   assert(afterPointerGenerationPress.lastRequestId>beforePointerGeneration.lastRequestId,'Generation-change test held press sends its initial main action');
+   await evaluate(`window.transportAudioReady=false;window.pointerGenerationEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result?.tracks)message.result.generation++;payload=JSON.stringify(message);}return window.pointerGenerationEmit.call(this,event,payload);}`);
+   for(let n=0;n<80;++n){if(await evaluate(`window.testController.presses.size===0&&document.getElementById('loop-action-0')._capturedPointer===undefined&&document.getElementById('loop-action-0').disabled`))break;await delay(25);}
+   await evaluate(`__JUCE__.backend.emitByBackend=window.pointerGenerationEmit;delete window.pointerGenerationEmit`);
+   const generationCanceled=await evaluate(`(()=>{const main=document.getElementById('loop-action-0');return {captured:main._capturedPointer??null,presses:[...window.testController.presses.keys()],epoch:window.testController.epoch,disabled:main.disabled,releases:window.pointerTrace.slice(${pointerGenerationStart}).filter(e=>e.type==='release').length};})()`);
+   assert.equal(generationCanceled.captured,null,'Generation-change refresh clears the captured pointer ID during a held press');
+   assert.deepEqual(generationCanceled.presses,[],'Generation-change refresh cancels the held AionPerformance pointer press');
+   assert(generationCanceled.epoch>pointerGenerationEpoch,'Generation-change refresh invalidates held press timers');
+   assert.equal(generationCanceled.releases,0,'Generation-change refresh cancellation does not synthesize a release');
+   assert(generationCanceled.disabled,'Structurally inactive main button stays disabled after generation-change pointer cleanup');
+   const beforePointerGenerationUnrelated=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   await evaluate(`(()=>{const main=document.getElementById('loop-action-0');const init={isPrimary:true,pointerType:'mouse',bubbles:true,cancelable:true,button:0,buttons:0};main.dispatchEvent(new PointerEvent('pointerup',{...init,pointerId:${pointerGenerationPointer}}));window.dispatchEvent(new PointerEvent('pointerup',{...init,pointerId:${pointerGenerationPointer+7}}));})()`);
+   await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:rect.x,y:rect.y,button:'left',clickCount:1});
+   await delay(180);
+   const afterPointerGenerationUnrelated=await evaluate(`(()=>{const main=document.getElementById('loop-action-0');const events=window.pointerTrace.slice(${pointerGenerationStart});return {captured:main._capturedPointer??null,presses:[...window.testController.presses.keys()],disabled:main.disabled,releases:events.filter(e=>e.type==='release').length,pointerups:events.filter(e=>e.type==='pointerup').map(e=>e.id)};})()`);
+   assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).lastRequestId,beforePointerGenerationUnrelated.lastRequestId,'Later unrelated pointerup after generation cancellation sends no release or duplicate command');
+   assert.equal(afterPointerGenerationUnrelated.captured,null,'Later pointerup cannot restore stale captured-pointer state after generation refresh');
+   assert.deepEqual(afterPointerGenerationUnrelated.presses,[],'Later pointerup leaves the canceled press map empty after generation refresh');
+   assert.equal(afterPointerGenerationUnrelated.releases,0,'Later pointerup does not call AionPerformance.release after generation cancellation');
+   assert(afterPointerGenerationUnrelated.pointerups.includes(pointerGenerationPointer)&&afterPointerGenerationUnrelated.pointerups.includes(pointerGenerationPointer+7),'Later unrelated pointerup reaches the main/window listeners after generation refresh');
+   assert(afterPointerGenerationUnrelated.disabled,'Later pointerup keeps the structurally disabled main button disabled after generation refresh');
+   const remainingGenerationHold=Math.max(0,850-(Date.now()-pointerGenerationAt));if(remainingGenerationHold)await delay(remainingGenerationHold);
+   assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).lastRequestId,beforePointerGenerationUnrelated.lastRequestId,'Canceled generation-refresh press does not revive at the 600 ms hold boundary');
+   assert(await evaluate(`window.testController.presses.size===0&&document.getElementById('loop-action-0')._capturedPointer===undefined&&document.getElementById('loop-action-0').disabled`),'Canceled generation-refresh press retains cleared pointer, empty press map and disabled main button');
+   await evaluate(`delete window.transportAudioReady`);
+   for(let n=0;n<40;++n){if(await evaluate(`!document.getElementById('loop-action-0').disabled`))break;await delay(50);}
 
    await evaluate(`for(const type of ['pointerdown','pointerup','pointercancel','lostpointercapture'])window.removeEventListener(type,window.tracePointer,true);AionPerformance.prototype.press=window.oldPress;AionPerformance.prototype.release=window.oldRelease;if(window.testController){window.testController.actions.action=window.oldAction;window.testController.actions.hold=window.oldHold;}window.removeEventListener('error',window.traceError);delete window.oldPress;delete window.oldRelease;delete window.oldAction;delete window.oldHold;delete window.testController;delete window.traceError;delete window.tracePointer;delete window.pointerTrace`);
    await evaluate(`__JUCE__.backend.emitByBackend=window.savedBackendEmit;delete window.savedBackendEmit;delete window.transportFixture`);

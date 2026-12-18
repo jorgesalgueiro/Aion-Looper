@@ -1456,12 +1456,20 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         window.addEventListener('pointerup',e=>stutter.release(`stutter:${e.pointerId}`));
         window.addEventListener('pointercancel',e=>stutter.release(`stutter:${e.pointerId}`));
         window.addEventListener('blur',()=>{stutter.cancel();releaseStutter(20);});
-        const stopSession=()=>{mergeNotice.cancel();stutter.cancel();keyboard.cancel();scheduler.enqueue(()=>({action:'stopAll',track:0,value:0}),{stop:true});};
+        const releaseCapturedPointers=()=>{
+            rows.forEach(r=>{
+                const pointer=r.main._capturedPointer;
+                if(pointer===undefined)return;
+                delete r.main._capturedPointer;
+                try{r.main.releasePointerCapture?.(pointer);}catch{}
+            });
+        };
+        const stopSession=()=>{mergeNotice.cancel();stutter.cancel();keyboard.cancel();releaseCapturedPointers();scheduler.enqueue(()=>({action:'stopAll',track:0,value:0}),{stop:true});};
         stopAll.addEventListener('click', stopSession);
         globalUndo.title='Undo Last Action';globalRedo.title='Redo Last Action';
         globalUndo.addEventListener('click',()=>restoreHistory(false));
         globalRedo.addEventListener('click',()=>restoreHistory(true));
-        const clearSession=()=>{if(enabled()&&window.confirm('Clear ALL loops and master recordings?')){stutter.cancel();keyboard.cancel();scheduler.reset();command('clearAll',0);}};
+        const clearSession=()=>{if(enabled()&&window.confirm('Clear ALL loops and master recordings?')){stutter.cancel();keyboard.cancel();releaseCapturedPointers();scheduler.reset();command('clearAll',0);}};
         clearAll.addEventListener('click',clearSession);
         const mainAction=id=>{
             selected=id;
@@ -1504,12 +1512,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         document.addEventListener('keyup',e=>keyboard.up(e));
         window.addEventListener('blur',()=>{
             keyboard.cancel();
-            rows.forEach(r=>{
-                const pointer=r.main._capturedPointer;
-                if(pointer===undefined)return;
-                delete r.main._capturedPointer;
-                try{r.main.releasePointerCapture?.(pointer);}catch{}
-            });
+            releaseCapturedPointers();
             refresh();
         });
         function createRows(s) {
@@ -1989,7 +1992,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const snapshotFence=inputFxMutationSerial;
                 const reply=await rpc({operation:'snapshot',knownGeneration:snapshot?.generation??0,knownWaveforms:rows.map(r=>r.waveformId??0)});if(!reply.ok)throw Error(reply.error || 'State unavailable');
                 if(!alive)return;
-                if(snapshot && reply.generation!==snapshot.generation){scheduler.reset();stutter.cancel();keyboard.cancel();rows.forEach(r=>{r.waveformId=0;r.wavePeaks=null;});}
+                if(snapshot && reply.generation!==snapshot.generation){scheduler.reset();stutter.cancel();keyboard.cancel();releaseCapturedPointers();rows.forEach(r=>{r.waveformId=0;r.wavePeaks=null;});}
                 if(reply.frame!==lastFrame || reply.generation!==snapshot?.generation){lastFrame=reply.frame;advancedAt=Date.now();}
                 snapshot=reply;inputFxSnapshotSerial=snapshotFence;
                 midi.render(reply.midi);
@@ -2042,7 +2045,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             } catch(e) {if(alive)notify(e.message);}
             finally {if(alive)pollTimer=setTimeout(poll,snapshot?.tracks.some(t=>t.state==='recording'&&t.dynamicRecorded)?16:66);}
         }
-        window.addEventListener('pagehide',()=>{stutter.cancel();releaseStutter(20);alive=false;scheduler.close();keyboard.cancel();stickyObserver.disconnect();clearTimeout(pollTimer);if(pending)pending.reject(Error('Editor closed'));pending=null;});
+        window.addEventListener('pagehide',()=>{stutter.cancel();releaseStutter(20);alive=false;scheduler.close();keyboard.cancel();releaseCapturedPointers();stickyObserver.disconnect();clearTimeout(pollTimer);if(pending)pending.reject(Error('Editor closed'));pending=null;});
         document.title='Aion-Looper';
         poll();
     });
