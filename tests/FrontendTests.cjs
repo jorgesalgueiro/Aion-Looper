@@ -1803,7 +1803,13 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const panelSource=looper.slice(panelStart,panelEnd);
  assert(panelSource.includes('id="native-input-fx-panels"')&&panelSource.includes('class="input-fx-panels"'),'input scope panel hosts shared regular effect panels');
  assert(panelSource.includes('INPUT FX SCOPE · NOT LOOP TRACK FX'),'input scope panel is clearly distinguished from loop track FX');
-  assert(panelSource.includes('id="native-input-fx-scope-active-count"')&&panelSource.includes('class="input-fx-active-count"'),'input scope panel header carries the shared compact active-placement summary');
+  assert(panelSource.includes('<button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button>'),'input scope panel header active-placement summary is a keyboard-accessible button');
+  assert(stripSource.includes('<button type="button" id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></button>'),'input strip active-placement summary is a keyboard-accessible button');
+  assert(looper.includes("link.addEventListener('click',()=>openInputFxTarget(inputFxPanelsBySlot.get(fx.slot)));"),'letter links share the input FX navigation helper');
+  assert(looper.includes('inputFxOpen.addEventListener(\'click\',()=>openInputFxTarget(null));'),'FX button shares the input FX navigation helper');
+  assert(looper.includes('bindInputFxSummaryControls([inputFxActiveCount,inputFxScopeActiveCount]);'),'both active-placement summaries bind the shared navigation control');
+  assert(looper.includes('button.input-fx-active-count{background:transparent;border:0;padding:0;font-family:inherit;cursor:pointer;text-decoration:underline dotted}'),'summary buttons are visibly actionable');
+  assert(looper.includes('button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outline-offset:2px}'),'summary buttons expose keyboard focus');
  assert(panelSource.includes('id="native-input-fx-preset-name"')&&panelSource.includes('id="native-input-fx-preset-save"'),'input FX-only preset library remains available');
  const provision=read('equalizer.js');
  const provisionScope={window:{}};vm.runInNewContext(provision,provisionScope);
@@ -1888,13 +1894,23 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  }
  {
   const makeHarness=async()=>{
-   const state={snapshot:null,calls:[],errors:[],refreshes:0,snapshotQueue:[]};
+   const state={snapshot:null,calls:[],errors:[],refreshes:0,snapshotQueue:[],tabClicks:0,scrolls:[]};
    let handler=async()=>({ok:true});
-   const makeEl=()=>({className:'',textContent:'',disabled:false,value:'',dataset:{},style:{},children:[],
-    append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
-    addEventListener(){},setAttribute(){},querySelectorAll:()=>[],querySelector:()=>null});
-   const activeCount=makeEl();
-   const scopeActiveCount=makeEl();
+   const makeEl=(id='')=>{
+    const listeners={};
+    const el={id,listeners,className:'',textContent:'',disabled:false,value:'',dataset:{},style:{},children:[],
+     append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
+     addEventListener(type,fn){(listeners[type]??=[]).push(fn);},
+     setAttribute(){},querySelectorAll:()=>[],querySelector:()=>null,
+     scrollIntoView(options){state.scrolls.push({element:el,options});},
+     click(){for(const fn of listeners.click||[])fn({type:'click',target:el,preventDefault(){},stopPropagation(){}});}};
+    return el;
+   };
+   const activeCount=makeEl('native-input-fx-active-count');
+   const scopeActiveCount=makeEl('native-input-fx-scope-active-count');
+   const scopePanel=makeEl('native-input-fx-panel');
+   const sticky=makeEl();sticky.getBoundingClientRect=()=>({height:40});
+   const tab=makeEl('native-fx-tab-input-0');tab.click=()=>{++state.tabClicks;};
    let api=null;
    const context={
     get snapshot(){return state.snapshot;},
@@ -1913,12 +1929,15 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     inputFxPresetSelection:'',
     inputFxActiveCount:activeCount,
     inputFxScopeActiveCount:scopeActiveCount,
+    inputFxPanel:scopePanel,
     inputFxChain:{disabled:false,value:''},
     inputFxChainPreset:{disabled:false,title:'',append(){},replaceChildren(){}},
     inputFxOpen:{disabled:false},
     inputFxLinks:{append(){},replaceChildren(){},querySelectorAll:()=>[]},
     inputFxLayoutGeneration:null,inputFxChainSerial:0,inputFxRejectedChain:false,
-    document:{activeElement:null,createElement:()=>makeEl(),querySelector:()=>null,getElementById:()=>null},
+    document:{activeElement:null,createElement:()=>makeEl(),
+     querySelector:selector=>selector==='.sticky-top'?sticky:null,
+     getElementById:id=>id==='native-fx-tab-input-0'?tab:null},
     window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}})},
     inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,
     scheduler:{reset(){},cancel(){},pump(){}},stutter:{cancel(){}},keyboard:{cancel(){}},
@@ -1933,13 +1952,15 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
      sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,
      effectiveEnabled:inputFxEffectiveEnabled,intents:inputFxEnabledIntents,
      mutationSerial:()=>inputFxMutationSerial,
-     renderInputFxPanels,syncInputFxStrip,poll,entries:()=>inputFxPanelsBySlot,panels:()=>inputFxPanels
+     renderInputFxPanels,syncInputFxStrip,poll,entries:()=>inputFxPanelsBySlot,panels:()=>inputFxPanels,
+     openInputFxTarget,openInputFxSummary,bindInputFxSummaryControls
     };`,context);
    api=context.__fx;
    api.setRpc=fn=>{handler=fn;};
    api.queueSnapshot=value=>{state.snapshotQueue.push(value);};
    api.setSnapshot=async value=>{api.queueSnapshot(value);await api.poll();};
-   const h={state,api,activeCount,scopeActiveCount,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
+   api.bindInputFxSummaryControls([activeCount,scopeActiveCount]);
+   const h={state,api,activeCount,scopeActiveCount,scopePanel,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
     eqTarget:()=>api.createTarget({key:'eq',backend:'native:eq'},0)};
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
@@ -1979,12 +2000,16 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,`${baseline?1:0}/2 ACTIVE`,'active-count summary follows the rapid toggle intent state');
    assert.equal(h.scopeActiveCount.textContent,h.activeCount.textContent,'scope-panel summary matches the strip summary after rapid toggle');
    assert.equal(h.scopeActiveCount.dataset.enabled,h.activeCount.dataset.enabled,'scope-panel summary matches the strip active-state colour flag');
+   assert.equal(h.activeCount.title,`Input 0 FX chain: ${baseline?1:0} of 2 placements active`,'active-count title follows the rapid toggle intent state');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope-panel title matches the strip title after rapid toggle');
   }
   {
    const h=await makeHarness();
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','active-count summary reflects native disabled placements');
    assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','scope-panel summary reflects native disabled placements');
    assert.equal(h.scopeActiveCount.dataset.enabled,'false','scope-panel summary shows the inactive colour state');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 0 of 2 placements active','inactive strip title reflects zero active placements');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'inactive scope title matches the strip title');
    let deliverSnapshot=null;
    const staleSnapshot=new Promise(resolve=>{deliverSnapshot=resolve;});
    h.api.queueSnapshot(staleSnapshot);
@@ -1998,6 +2023,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.dataset.enabled,'true');
    assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','scope-panel summary reflects effective toggle intent');
    assert.equal(h.scopeActiveCount.dataset.enabled,'true','scope-panel summary shows the active colour state');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active','strip title reflects effective toggle intent');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope title matches the strip title after effective toggle');
    const fence=h.api.mutationSerial();
    deliverSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
@@ -2011,6 +2038,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','pre-fence snapshot retains the effective active-count summary');
    assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','pre-fence snapshot retains the effective scope-panel summary');
    assert.equal(h.scopeActiveCount.dataset.enabled,'true');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active','pre-fence snapshot retains the strip title');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'pre-fence snapshot retains the scope title');
    assert.deepEqual(h.state.errors,[]);
   }
   {
@@ -2033,6 +2062,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.dataset.enabled,'false');
    assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','post-fence expiry returns the scope-panel summary to native state');
    assert.equal(h.scopeActiveCount.dataset.enabled,'false');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 0 of 2 placements active','post-fence expiry returns the strip title to native state');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'post-fence expiry keeps the scope title synchronized');
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:true},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
@@ -2040,6 +2071,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary reflects later native enabled state');
    assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','scope-panel summary reflects later native enabled state');
    assert.equal(h.scopeActiveCount.dataset.enabled,'true');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active','strip title reflects later native enabled state');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope title reflects later native enabled state');
    assert.deepEqual(h.state.errors,[]);
   }
   {
@@ -2056,6 +2089,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.effectiveEnabled(1,'native:delay',false),true,'other-slot input FX intent remains');
    assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary drops the cleared slot intent');
    assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE','scope-panel summary drops the cleared slot intent');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active','strip title drops the cleared slot intent');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope title drops the cleared slot intent');
    assert.deepEqual(h.state.errors,[]);
   }
   {
@@ -2066,6 +2101,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(reply.ok,false);
    assert.equal(h.api.intents.size,2,'rejected non-toggle input FX mutation retains slot intents');
    assert.equal(h.scopeActiveCount.textContent,'2/2 ACTIVE','rejected non-toggle input FX mutation retains the scope-panel summary');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 2 of 2 placements active','rejected non-toggle mutation retains the strip title');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'rejected non-toggle mutation retains the scope title');
    assert.deepEqual(h.state.errors,['rejected']);
   }
   for(const [action,fields] of [
@@ -2081,6 +2118,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','accepted '+action+' resets the active-count summary');
    assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','accepted '+action+' resets the scope-panel summary');
    assert.equal(h.scopeActiveCount.dataset.enabled,'false');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 0 of 2 placements active','accepted '+action+' resets the strip title');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'accepted '+action+' resets the scope title');
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
     {operation:'mixer',action,inputId:0,generation:7,...fields},'accepted '+action+' sends exact request');
    assert.deepEqual(h.state.errors,[]);
@@ -2092,6 +2131,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','initial active-count summary reflects native disabled placements');
    assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','initial scope-panel summary reflects native disabled placements');
    assert.equal(h.scopeActiveCount.dataset.enabled,'false');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 0 of 2 placements active','initial strip title reflects native disabled placements');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'initial scope title reflects native disabled placements');
    h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
    const reply=await h.eqTarget().dispatch('toggle');
    assert.deepEqual(JSON.parse(JSON.stringify(reply)),{ok:false,error:'Input mixer command rejected'});
@@ -2102,6 +2143,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,'0/2 ACTIVE','rejected toggle rolls the active-count summary back to native state');
    assert.equal(h.scopeActiveCount.textContent,'0/2 ACTIVE','rejected toggle rolls the scope-panel summary back to native state');
    assert.equal(h.scopeActiveCount.dataset.enabled,'false');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 0 of 2 placements active','rejected toggle rolls the strip title back to native state');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'rejected toggle rolls the scope title back to native state');
    assert.deepEqual(h.state.errors,['Input mixer command rejected'],'rejected toggle surfaces once without spurious errors');
   }
   {
@@ -2110,6 +2153,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,'1/1 ACTIVE','active-count summary reflects native enabled placement');
    assert.equal(h.scopeActiveCount.textContent,'1/1 ACTIVE','scope-panel summary reflects native enabled placement');
    assert.equal(h.scopeActiveCount.dataset.enabled,'true');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 1 placements active','strip title reflects native enabled placement');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope title reflects native enabled placement');
    h.setRpc(async()=>{throw Error('transport');});
    const reply=await h.eqTarget().dispatch('toggle');
    assert.equal(reply,null,'transport-failed toggle returns no reply');
@@ -2118,7 +2163,106 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.activeCount.textContent,'1/1 ACTIVE','transport-failed toggle rolls the active-count summary back to native enabled state');
    assert.equal(h.scopeActiveCount.textContent,'1/1 ACTIVE','transport-failed toggle rolls the scope-panel summary back to native enabled state');
    assert.equal(h.scopeActiveCount.dataset.enabled,'true');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 1 placements active','transport-failed toggle rolls the strip title back to native enabled state');
+   assert.equal(h.scopeActiveCount.title,h.activeCount.title,'transport-failed toggle rolls the scope title back to native enabled state');
    assert.deepEqual(h.state.errors,['transport'],'transport-failed toggle surfaces once');
+  }
+  {
+   const h=await makeHarness();
+   const clickEl=el=>{const event={type:'click',target:el,preventDefault(){},stopPropagation(){}};for(const fn of el.listeners.click||[])fn(event);return event;};
+   const keyEl=(el,key,extra={})=>{const event={type:'keydown',key,code:key===' '?'Space':'',target:el,repeat:false,defaultPrevented:false,propagationStopped:false,preventDefault(){event.defaultPrevented=true;},stopPropagation(){event.propagationStopped=true;},...extra};for(const fn of el.listeners.keydown||[])fn(event);return event;};
+   const assertNoSideEffects=(calls,refreshes,snapshot)=>{
+    assert.equal(h.state.calls.length,calls,'summary navigation sends no mixer or RPC requests');
+    assert.deepEqual(h.state.errors,[]);
+    assert.equal(h.state.refreshes,refreshes,'summary navigation does not refresh state');
+    assert.equal(h.state.snapshot,snapshot,'summary navigation leaves the snapshot untouched');
+   };
+   assert.equal((h.activeCount.listeners.click||[]).length,1,'strip summary binds one click activation');
+   assert.equal((h.scopeActiveCount.listeners.click||[]).length,1,'scope summary binds one click activation');
+   assert.equal((h.activeCount.listeners.keydown||[]).length,1,'strip summary binds keyboard activation');
+   assert.equal((h.scopeActiveCount.listeners.keydown||[]).length,1,'scope summary binds keyboard activation');
+   let snapshot=h.state.snapshot,refreshes=h.state.refreshes,tabClicks=h.state.tabClicks;
+   clickEl(h.scopeActiveCount);
+   assert.equal(h.state.tabClicks,tabClicks+1,'inactive summary opens the INPUT 0 FX scope tab');
+   assert.equal(h.state.scrolls.length,1,'inactive summary scrolls once');
+   assert.equal(h.state.scrolls[0].element,h.scopePanel,'inactive summary falls back to the input FX scope panel');
+   assert.equal(h.scopePanel.style.scrollMarginTop,'56px','summary scroll uses the existing sticky-header offset');
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.scrolls[0].options)),{behavior:'instant',block:'start'},'summary uses the existing letter-link scroll call');
+   assertNoSideEffects(0,refreshes,snapshot);
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:false},
+    {slot:1,backend:'native:delay',enabled:true}]}]}});
+   const entries=h.api.entries();
+   assert(entries.get(1)&&entries.get(1).wrapper,'slot 1 placement wrapper exists for navigation');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','precondition: slot 1 placement is active');
+   assert.equal(h.scopeActiveCount.title,'Input 0 FX chain: 1 of 2 placements active','precondition: synchronized title');
+   const calls=h.state.calls.length;snapshot=h.state.snapshot;refreshes=h.state.refreshes;tabClicks=h.state.tabClicks;
+   let scrolls=h.state.scrolls.length;
+   clickEl(h.activeCount);
+   assert.equal(h.state.scrolls.length,scrolls+1,'strip summary scrolls once');
+   assert.equal(h.state.scrolls.at(-1).element,entries.get(1).wrapper,'strip summary scrolls to the first active placement');
+   assert.notEqual(h.state.scrolls.at(-1).element,entries.get(0).wrapper,'strip summary skips the bypassed placement');
+   assert.equal(entries.get(1).wrapper.style.scrollMarginTop,'56px','active placement scroll uses the existing sticky-header offset');
+   assert.equal(h.state.tabClicks,tabClicks+1,'strip summary opens the INPUT 0 FX scope tab');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','strip summary preserves text synchronization');
+   assert.equal(h.activeCount.dataset.enabled,'true','strip summary preserves active-state flag');
+   assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active','strip summary preserves title synchronization');
+   assert.equal(h.scopeActiveCount.textContent,'1/2 ACTIVE');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true');
+   assert.equal(h.scopeActiveCount.title,'Input 0 FX chain: 1 of 2 placements active');
+   assertNoSideEffects(calls,refreshes,snapshot);
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:true},
+    {slot:1,backend:'native:delay',enabled:true}]}]}});
+   snapshot=h.state.snapshot;refreshes=h.state.refreshes;tabClicks=h.state.tabClicks;scrolls=h.state.scrolls.length;
+   clickEl(h.scopeActiveCount);
+   assert.equal(h.state.scrolls.length,scrolls+1,'scope summary scrolls once');
+   assert.equal(h.state.scrolls.at(-1).element,h.api.entries().get(0).wrapper,'scope summary scrolls to the first active placement in slot order');
+   assert.equal(h.state.tabClicks,tabClicks+1,'scope summary opens the INPUT 0 FX scope tab');
+   assertNoSideEffects(calls,refreshes,snapshot);
+   snapshot=h.state.snapshot;refreshes=h.state.refreshes;tabClicks=h.state.tabClicks;scrolls=h.state.scrolls.length;
+   const enter=keyEl(h.scopeActiveCount,'Enter');
+   assert(enter.defaultPrevented&&enter.propagationStopped,'Enter activation prevents default and stops global shortcut routing');
+   assert.equal(h.state.scrolls.length,scrolls+1,'Enter activates the summary');
+   assert.equal(h.state.tabClicks,tabClicks+1,'Enter opens the INPUT 0 FX scope tab');
+   const space=keyEl(h.activeCount,' ');
+   assert(space.defaultPrevented&&space.propagationStopped,'Space activation prevents default and stops global transport routing');
+   assert.equal(h.state.scrolls.length,scrolls+2,'Space activates the summary');
+   assert.equal(h.state.tabClicks,tabClicks+2,'Space opens the INPUT 0 FX scope tab');
+   const repeat=keyEl(h.scopeActiveCount,'Enter',{repeat:true});
+   assert(repeat.defaultPrevented&&repeat.propagationStopped,'repeated activation keydown stays suppressed locally');
+   assert.equal(h.state.scrolls.length,scrolls+2,'repeated keydown does not scroll again');
+   assert.equal(h.state.tabClicks,tabClicks+2,'repeated keydown does not click the tab again');
+   const other=keyEl(h.activeCount,'a');
+   assert(!other.defaultPrevented&&!other.propagationStopped,'unrelated keys still propagate to global shortcuts');
+   assert.equal(h.state.scrolls.length,scrolls+2,'unrelated key does not activate the summary');
+   assertNoSideEffects(calls,refreshes,snapshot);
+   console.log('PASS: INPUT 0 FX active-placement summaries are keyboard-accessible buttons that open the input scope tab and scroll to the first active placement with no dispatch side effects');
+  }
+  {
+   const h=await makeHarness();
+   let deliverStale=null;
+   h.api.queueSnapshot(new Promise(resolve=>{deliverStale=resolve;}));
+   const polling=h.api.poll();
+   await h.api.setEnabled(1,'native:delay',true);
+   deliverStale({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:false},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
+   await polling;
+   assert.equal(h.api.effectiveEnabled(1,'native:delay',false),true,'settled pre-fence intent remains active');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','pre-fence summary still shows the active intent');
+   assert.equal(h.scopeActiveCount.dataset.enabled,'true','pre-fence scope summary still shows active state');
+   const calls=h.state.calls.length,refreshes=h.state.refreshes,tabClicks=h.state.tabClicks,scrolls=h.state.scrolls.length,snapshot=h.state.snapshot;
+   const click={type:'click',target:h.scopeActiveCount,preventDefault(){},stopPropagation(){}};
+   for(const fn of h.scopeActiveCount.listeners.click||[])fn(click);
+   assert.equal(h.state.scrolls.length,scrolls+1,'pre-fence summary activation scrolls once');
+   assert.equal(h.state.scrolls.at(-1).element,h.api.entries().get(1).wrapper,'pre-fence summary targets the effective active placement');
+   assert.equal(h.state.tabClicks,tabClicks+1,'pre-fence summary opens the input scope tab');
+   assert.equal(h.state.calls.length,calls,'pre-fence summary activation sends no mixer or RPC requests');
+   assert.deepEqual(h.state.errors,[]);
+   assert.equal(h.state.refreshes,refreshes,'pre-fence summary activation does not refresh');
+   assert.equal(h.state.snapshot,snapshot,'pre-fence summary activation leaves snapshot untouched');
+   console.log('PASS: INPUT 0 FX active-placement summary navigation follows effective pre-fence state without mutating or dispatching');
   }
   console.log('PASS: input FX bypass intents cover rapid double toggles from both states, stale pre-fence retention, post-fence expiry, accepted mutation/preset clearing and failed-toggle rollback');
  }

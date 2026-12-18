@@ -40,6 +40,8 @@
 .input-fx-link{white-space:nowrap}
 .input-fx-active-count{font-size:10px;color:#888;white-space:nowrap}
 .input-fx-active-count[data-enabled="true"]{color:#0f0}
+button.input-fx-active-count{background:transparent;border:0;padding:0;font-family:inherit;cursor:pointer;text-decoration:underline dotted}
+button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outline-offset:2px}
 .input-fx-strip .effect-link{padding:0 2px;background:transparent;border:0;text-decoration:underline;color:var(--term-cyan,#0ff);cursor:pointer;font:inherit}
 .input-fx-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px;align-items:start}
 .input-fx-placement{min-width:0;margin:0;border:1px solid var(--term-dim,#333);padding:6px}
@@ -63,7 +65,7 @@
         inputFxPanel.dataset.fxScope='input';
         inputFxPanel.dataset.inputId='0';
         inputFxPanel.style.cssText='grid-column:1 / -1;display:none;border-color:#4fd';
-        inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — EFFECTS CONTROLS (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span><span id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></span></div>
+        inputFxPanel.innerHTML=`<div class="module-header" style="color:#4fd"><span id="native-input-fx-title">INPUT 0 — EFFECTS CONTROLS (InputId 0)</span><span style="font-size:10px">INPUT FX SCOPE · NOT LOOP TRACK FX</span><button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button></div>
             <div class="module-content">
             <div class="mixer-label">INPUT 0 · SHARED REGULAR EFFECT CONTROLS (USE THE INPUT STRIP CHAIN, LINKS AND PRESETS)</div>
             <div id="native-input-fx-panels" class="input-fx-panels"></div>
@@ -84,7 +86,7 @@
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const inputFxStrip=document.createElement('div');
         inputFxStrip.className='input-fx-strip loop-track-fx-group';
-        inputFxStrip.innerHTML=`<button type="button" class="small" id="native-input-fx-open" data-input-fx-open>FX</button><label>CHAIN <input id="native-input-fx-chain" type="text" maxlength="4" aria-label="Input FX chain" placeholder="QCDT" title="Up to four input effects: Q EQ, C Compressor, D Delay, T Distortion, B Reverb, K Dusk"></label><select id="native-input-chain-preset" aria-label="Input chain preset"><option value="">CHAIN PRESET</option></select><label>FULL PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label><span id="native-input-fx-links" class="input-fx-links"></span><span id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></span>`;
+        inputFxStrip.innerHTML=`<button type="button" class="small" id="native-input-fx-open" data-input-fx-open>FX</button><label>CHAIN <input id="native-input-fx-chain" type="text" maxlength="4" aria-label="Input FX chain" placeholder="QCDT" title="Up to four input effects: Q EQ, C Compressor, D Delay, T Distortion, B Reverb, K Dusk"></label><select id="native-input-chain-preset" aria-label="Input chain preset"><option value="">CHAIN PRESET</option></select><label>FULL PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label><span id="native-input-fx-links" class="input-fx-links"></span><button type="button" id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></button>`;
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
         const inputFxActiveCount=document.getElementById('native-input-fx-active-count');
         const output = document.createElement('div'); output.className='mixer-row';
@@ -1056,6 +1058,33 @@
             const panel=window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify});
             return {slot,backend,meta,wrapper,panel,clear,status};
         }
+        function openInputFxTarget(entry){
+            document.getElementById('native-fx-tab-input-0')?.click();
+            const element=entry?.wrapper||inputFxPanel;
+            const sticky=document.querySelector('.sticky-top');
+            element.style.scrollMarginTop=`${Math.ceil(sticky?.getBoundingClientRect().height||0)+16}px`;
+            element.scrollIntoView({behavior:'instant',block:'start'});
+        }
+        function openInputFxSummary(){
+            const fx=inputFxSlots().find(item=>inputFxEffectiveEnabled(item.slot,item.backend,!!item.enabled));
+            openInputFxTarget(fx?inputFxPanelsBySlot.get(fx.slot):null);
+        }
+        function activateInputFxSummary(event){
+            if(event?.type==='keydown'){
+                if(event.key!=='Enter'&&event.key!==' '&&event.code!=='Space')return;
+                event.preventDefault();
+                event.stopPropagation();
+                if(event.repeat)return;
+            }
+            openInputFxSummary();
+        }
+        function bindInputFxSummaryControls(controls){
+            for(const control of controls||[]){
+                if(!control)continue;
+                control.addEventListener('click',activateInputFxSummary);
+                control.addEventListener('keydown',activateInputFxSummary);
+            }
+        }
         function updateInputFxActiveCount(){
             const list=inputFxSlots();
             let active=0;
@@ -1121,13 +1150,7 @@
                     });
                     const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent=meta.letter;
                     link.title=`${meta.name} · placement ${fx.slot+1}`;
-                    link.addEventListener('click',()=>{
-                        document.getElementById('native-fx-tab-input-0')?.click();
-                        const entry=inputFxPanelsBySlot.get(fx.slot),element=entry?.wrapper||inputFxPanel;
-                        const sticky=document.querySelector('.sticky-top');
-                        element.style.scrollMarginTop=`${Math.ceil(sticky?.getBoundingClientRect().height||0)+16}px`;
-                        element.scrollIntoView({behavior:'instant',block:'start'});
-                    });
+                    link.addEventListener('click',()=>openInputFxTarget(inputFxPanelsBySlot.get(fx.slot)));
                     label.append(toggle,link);inputFxLinks.append(label);
                 }
             }
@@ -1168,12 +1191,8 @@
             else if(value)applyInputFxOrder(value);
             inputFxChainPreset.value='';
         });
-        inputFxOpen.addEventListener('click',()=>{
-            document.getElementById('native-fx-tab-input-0')?.click();
-            const sticky=document.querySelector('.sticky-top');
-            inputFxPanel.style.scrollMarginTop=`${Math.ceil(sticky?.getBoundingClientRect().height||0)+16}px`;
-            inputFxPanel.scrollIntoView({behavior:'instant',block:'start'});
-        });
+        inputFxOpen.addEventListener('click',()=>openInputFxTarget(null));
+        bindInputFxSummaryControls([inputFxActiveCount,inputFxScopeActiveCount]);
         monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});
         async function setParameter(id, value) {
             const timing=['syncBpm','syncMode','syncBars','syncNum','syncDen','countInVisual','countInAudio','autoPlayAfterRecord'].includes(id);
