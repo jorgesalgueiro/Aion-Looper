@@ -1,12 +1,3 @@
 TASK TYPE: implementation
 ACTIVE ASSIGNMENT
-Repair the stale isolated sendMixer unit fixture in tests/FrontendTests.cjs and add deterministic unit regression coverage for the input-FX bypass intent lifecycle in resources/native/looper.js.
-
-Outcome:
-- Update the FrontendTests sendMixer extraction context to include the production inputFxMutationAccepted logic (or execute a wider production slice) and assert successful mixer sends emit no spurious notify errors while retaining exact request-shape assertions.
-- Add focused deterministic cases for rapid double toggle from both enabled states, stale pre-fence snapshot retention, settled intent expiry on a post-fence snapshot, clearing affected intents on accepted non-toggle input-FX mutation and all intents on accepted chain/applyChainPreset/applyPreset, and failed-toggle rollback.
-- Keep product behavior unchanged unless a real defect is reproduced with retained evidence; do not change DSP, schema, UI behavior or weaken existing tests.
-
-Expected changed files: tests/FrontendTests.cjs (and only the minimal resources/native/looper.js fix if deterministic reproduction proves a real defect).
-
-Evidence: FrontendTests pass, node --check for any changed JS, git diff --check, and retained logs under build/agent-automation/runs/<run>. No device/listening validation is claimed.
+Extend tests/FrontendTests.cjs so the input-FX enabled-intent coverage runs through the production snapshot/poll load-fence path (resources/native/looper.js around inputFxSnapshotSerial update on accepted snapshot) instead of test-injected setSnapshotSerial/setActive helpers, preserving all existing exact request-shape assertions and rapid-toggle/expiry/rollback cases. If this focused integration exposes a product defect in intent expiry or snapshot application, fix it minimally in resources/native/looper.js with a deterministic regression. Keep docs/state/DSP unchanged unless required by the reproduced defect. Retain FrontendTests passing evidence and report exact logs and any unrun gates.

@@ -1815,21 +1815,27 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
 // production snapshot/update logic, including focused-slider ownership.
 (async()=>{
  const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const sendStart=source.indexOf('        async function sendMixer(');
+ const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
+ const intentStart=source.indexOf('        const inputFxPanelsBySlot=');
+ const intentEnd=source.indexOf('        function buildInputFxPanel(',intentStart);
+ assert(sendStart>=0&&sendEnd>sendStart,'locate production sendMixer');
+ assert(intentStart>=0&&intentEnd>intentStart,'locate production input FX intent lifecycle');
+ const sendBody=source.slice(sendStart,sendEnd);
+ const intentBody=source.slice(intentStart,intentEnd);
  {
-  const sendStart=source.indexOf('        async function sendMixer(');
-  const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
-  assert(sendStart>=0&&sendEnd>sendStart,'locate production sendMixer');
-  const sendBody=source.slice(sendStart,sendEnd);
   let snapshot={generation:7},calls=[],errors=[],refreshes=0;
   let rpcHandler=async request=>{calls.push(request);return {ok:true};};
-  const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),notify:message=>errors.push(message),refresh:()=>{++refreshes;}};
-  const sendMixer=vm.runInNewContext(sendBody+'\nsendMixer',sendContext);
+  const sendContext={get snapshot(){return snapshot;},rpc:request=>rpcHandler(request),notify:message=>errors.push(message),refresh:()=>{++refreshes;},showInputFxPresetSelection:()=>{},inputFxPresetSelection:'',document:{}};
+  vm.createContext(sendContext);
+  const sendMixer=vm.runInContext(sendBody+'\n'+intentBody+'\nsendMixer',sendContext);
   await sendMixer({trim:0.5});
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),{operation:'mixer',action:'set',inputId:0,generation:7,trim:0.5});
   await sendMixer({monitorLevel:0.25},true);
   assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),{operation:'mixer',action:'monitor',generation:7,monitorLevel:0.25});
   await sendMixer({loopCaptureTap:'dry'});
   assert.deepEqual(JSON.parse(JSON.stringify(calls[2])),{operation:'mixer',action:'set',inputId:0,generation:7,loopCaptureTap:'dry'});
+  assert.deepEqual(errors,[],'successful mixer sends emit no spurious notify errors');
   rpcHandler=async()=>({ok:false,error:'Input mixer command rejected'});
   await sendMixer({fader:1.5});
   assert.equal(errors.at(-1),'Input mixer command rejected','native mixer rejection surfaces');
@@ -1861,9 +1867,147 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),
    {operation:'mixer',action:'applyChainPreset',inputId:0,generation:13,presetId:4},
    'chain preset recall sends order-only request');
+  assert.equal(errors.length,2,'successful input FX, chain and preset sends emit no spurious notify errors');
   snapshot=null;const beforeNull=calls.length;await sendMixer({mute:true});
   assert.equal(calls.length,beforeNull,'no snapshot sends no mixer request');
   console.log('PASS: native INPUT strip controls bridge exact generation-bound request shapes, expectedBackend placement guards, chain/full presets and monitor isolation');
+ }
+ {
+  const makeHarness=()=>{
+   const state={snapshot:{generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:false},
+    {slot:1,backend:'native:delay',enabled:false}]}]}},calls:[],errors:[],refreshes:0};
+   let handler=async()=>({ok:true});
+   const context={
+    get snapshot(){return state.snapshot;},
+    rpc:request=>{state.calls.push(request);return handler(request);},
+    notify:message=>state.errors.push(message),
+    refresh:()=>{++state.refreshes;},
+    showInputFxPresetSelection:()=>{},
+    inputFxPresetSelection:'',
+    document:{}
+   };
+   vm.createContext(context);
+   vm.runInContext(sendBody+'\n'+intentBody+`
+    this.__fx={
+     sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,
+     effectiveEnabled:inputFxEffectiveEnabled,intents:inputFxEnabledIntents,
+     setActive:value=>{inputFxActive=value;},
+     setSnapshotSerial:value=>{inputFxSnapshotSerial=value;},
+     mutationSerial:()=>inputFxMutationSerial
+    };`,context);
+   const api=context.__fx;
+   api.setActive(true);
+   return {state,api,setRpc:fn=>{handler=fn;},setSnapshot:value=>{state.snapshot=value;},
+    eqTarget:()=>api.createTarget({key:'eq',backend:'native:eq'},0)};
+  };
+  const seedTwo=async harness=>{
+   await harness.api.setEnabled(0,'native:eq',true);
+   await harness.api.setEnabled(1,'native:delay',true);
+   assert.deepEqual([...harness.api.intents.keys()].sort(),['0:native:eq','1:native:delay'],'seed two input FX enabled intents');
+  };
+  // Rapid double toggle from both native enabled states keeps the immediate
+  // checkbox intent while still dispatching both guarded requests.
+  for(const baseline of [false,true]){
+   const h=makeHarness();
+   h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:baseline},
+    {slot:1,backend:'native:delay',enabled:false}]}]}});
+   const resolvers=[];
+   h.setRpc(()=>new Promise(resolve=>resolvers.push(resolve)));
+   const target=h.eqTarget();
+   const first=target.dispatch('toggle');
+   const second=target.dispatch('toggle');
+   assert.equal(h.state.calls.length,2,'rapid double toggle from '+baseline+' sends both requests');
+   assert.equal(h.state.calls[0].enabled,!baseline,'first rapid toggle targets opposite enabled state');
+   assert.equal(h.state.calls[1].enabled,baseline,'second rapid toggle reverses the first intent');
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls[0])),
+    {operation:'mixer',action:'fx',inputId:0,generation:7,slot:0,backend:'native:eq',expectedBackend:'native:eq',enabled:!baseline},
+    'rapid toggle keeps exact generation and expectedBackend guard');
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',baseline),baseline,'rapid double toggle keeps immediate intent');
+   resolvers[0]({ok:true});resolvers[1]({ok:true});
+   const replies=await Promise.all([first,second]);
+   assert.deepEqual(replies.map(reply=>reply?.ok),[true,true],'both rapid toggle replies resolve');
+   assert.deepEqual(h.state.errors,[],'successful rapid double toggle emits no notify errors');
+   const intent=h.api.intents.get('0:native:eq');
+   assert(intent&&intent.settled&&intent.value===baseline,'final rapid toggle intent settles to the starting state');
+  }
+  {
+   const h=makeHarness();
+   await h.eqTarget().dispatch('toggle');
+   const fence=h.api.mutationSerial();
+   h.api.setSnapshotSerial(fence-1);
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',false),true,'settled intent overrides a stale pre-fence snapshot');
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',false),true,'repeated pre-fence snapshots retain the settled intent');
+   assert(h.api.intents.has('0:native:eq'),'stale pre-fence snapshot does not delete the settled intent');
+   assert.deepEqual(h.state.errors,[]);
+  }
+  {
+   const h=makeHarness();
+   await h.eqTarget().dispatch('toggle');
+   const fence=h.api.mutationSerial();
+   h.api.setSnapshotSerial(fence);
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'post-fence snapshot expires settled intent to native state');
+   assert(!h.api.intents.has('0:native:eq'),'post-fence expiry removes the settled intent');
+   h.api.setSnapshotSerial(fence+1);
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',true),true,'expired intent no longer overrides later native state');
+   assert.deepEqual(h.state.errors,[]);
+  }
+  {
+   const h=makeHarness();
+   await seedTwo(h);
+   const reply=await h.api.sendMixer({slot:0,backend:'native:eq',expectedBackend:'native:eq',parameters:{p1Gain:3}},false,'fx');
+   assert.equal(reply.ok,true);
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'fx',inputId:0,generation:7,slot:0,backend:'native:eq',expectedBackend:'native:eq',parameters:{p1Gain:3}});
+   assert.deepEqual([...h.api.intents.keys()],['1:native:delay'],'accepted non-toggle input FX mutation clears only affected slot intents');
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'cleared slot falls back to native disabled state');
+   assert.equal(h.api.effectiveEnabled(1,'native:delay',false),true,'other-slot input FX intent remains');
+   assert.deepEqual(h.state.errors,[]);
+  }
+  {
+   const h=makeHarness();
+   await seedTwo(h);
+   h.setRpc(async()=>({ok:false,error:'rejected'}));
+   const reply=await h.api.sendMixer({slot:0,backend:'native:eq',expectedBackend:'native:eq',reset:true},false,'fx');
+   assert.equal(reply.ok,false);
+   assert.equal(h.api.intents.size,2,'rejected non-toggle input FX mutation retains slot intents');
+   assert.deepEqual(h.state.errors,['rejected']);
+  }
+  for(const [action,fields] of [
+   ['chain',{order:'QCDT'}],
+   ['applyChainPreset',{presetId:4}],
+   ['applyPreset',{presetId:5}]
+  ]){
+   const h=makeHarness();
+   await seedTwo(h);
+   const reply=await h.api.sendMixer(fields,false,action);
+   assert.equal(reply.ok,true,'accepted '+action+' input mutation succeeds');
+   assert.equal(h.api.intents.size,0,'accepted '+action+' clears all input FX enabled intents');
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action,inputId:0,generation:7,...fields},'accepted '+action+' sends exact request');
+   assert.deepEqual(h.state.errors,[]);
+  }
+  {
+   const h=makeHarness();
+   h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
+   const reply=await h.eqTarget().dispatch('toggle');
+   assert.deepEqual(JSON.parse(JSON.stringify(reply)),{ok:false,error:'Input mixer command rejected'});
+   assert.equal(h.api.intents.size,0,'rejected toggle rolls back its intent');
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'rejected toggle falls back to native disabled state');
+   assert.deepEqual(h.state.errors,['Input mixer command rejected'],'rejected toggle surfaces once without spurious errors');
+  }
+  {
+   const h=makeHarness();
+   h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[{slot:0,backend:'native:eq',enabled:true}]}]}});
+   h.setRpc(async()=>{throw Error('transport');});
+   const reply=await h.eqTarget().dispatch('toggle');
+   assert.equal(reply,null,'transport-failed toggle returns no reply');
+   assert.equal(h.api.intents.size,0,'transport-failed toggle rolls back its intent');
+   assert.equal(h.api.effectiveEnabled(0,'native:eq',true),true,'transport-failed toggle rolls back to native enabled state');
+   assert.deepEqual(h.state.errors,['transport'],'transport-failed toggle surfaces once');
+  }
+  console.log('PASS: input FX bypass intents cover rapid double toggles from both states, stale pre-fence retention, post-fence expiry, accepted mutation/preset clearing and failed-toggle rollback');
  }
  {
   const updateStart=source.indexOf('            {\n                const strip=snapshot.mixer?.inputs?.[0];');

@@ -17335,4 +17335,33 @@ Focused local evidence (all under build/agent-automation/runs/34f95a7ca84841e6b2
 - Focused Standalone rebuild prerequisite: build-standalone-bypass-fence-20261218T112114172108Z-432e14fb.log
 Failed old-binary regression logs retained for diagnosis.
 
-Remaining deterministic validation: coordinator incremental build, native-ui-smoke/FrontendTests/syntax acceptance, independent audit, then push if accepted. No device/listening validation claimed.
+Remaining deterministic validation: coordinator incremental build, native-ui-smoke/FrontendTests/syntax acceptance, independent audit, then push if accepted. No device/listening validation claimed.TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+Repair the stale isolated sendMixer unit fixture in tests/FrontendTests.cjs and add deterministic unit regression coverage for the input-FX bypass intent lifecycle in resources/native/looper.js.
+
+Outcome:
+- Update the FrontendTests sendMixer extraction context to include the production inputFxMutationAccepted logic (or execute a wider production slice) and assert successful mixer sends emit no spurious notify errors while retaining exact request-shape assertions.
+- Add focused deterministic cases for rapid double toggle from both enabled states, stale pre-fence snapshot retention, settled intent expiry on a post-fence snapshot, clearing affected intents on accepted non-toggle input-FX mutation and all intents on accepted chain/applyChainPreset/applyPreset, and failed-toggle rollback.
+- Keep product behavior unchanged unless a real defect is reproduced with retained evidence; do not change DSP, schema, UI behavior or weaken existing tests.
+
+Expected changed files: tests/FrontendTests.cjs (and only the minimal resources/native/looper.js fix if deterministic reproduction proves a real defect).
+
+Evidence: FrontendTests pass, node --check for any changed JS, git diff --check, and retained logs under build/agent-automation/runs/<run>. No device/listening validation is claimed.TASK TYPE: implementation
+CANDIDATE HANDOFF — 18 December 2026 UTC
+Source checkpoint: fcb0941a23a4bda1ee7a30bc90ea3fdc4fca4ad9 + working tree (tests/FrontendTests.cjs only).
+
+Outcome:
+- Repaired the stale isolated sendMixer fixture: it now executes production sendMixer plus the production input-FX intent lifecycle slice (state, inputFxEffectiveEnabled, inputFxMutationAccepted, setInputFxEnabled, createInputFxTarget). Successful mixer sends assert zero spurious notify errors; all existing exact request-shape assertions retained.
+- Added deterministic coverage: rapid double toggle from both enabled baselines, stale pre-fence snapshot retention, settled intent expiry at post-fence snapshot, accepted non-toggle slot intent clearing and rejected-mutation retention, accepted chain/applyChainPreset/applyPreset clearing all intents with exact request shapes, and rejected/transport-failed toggle rollback.
+- resources/native/looper.js unchanged; no product defect reproduced. No DSP/schema/UI changes; no device/listening claims.
+
+Changed files: tests/FrontendTests.cjs
+
+Reproducer/coverage (direct local checks):
+- FrontendTests: exit 0, PASS line for input FX bypass intent lifecycle. Log: build/agent-automation/runs/inputfx-intent-unit/frontend-logic-20261218T113136345649Z-25cc78e9.log
+- node --check tests/FrontendTests.cjs: exit 0. Log: build/agent-automation/runs/inputfx-intent-unit/js-syntax-20261218T113146625189Z-c4532845.log
+- git diff --check (cleaned inherited GIT_CONFIG env): exit 0 (pre-existing unrelated CRLF warning tools/PackageStandalone.ps1). Log: build/agent-automation/runs/inputfx-intent-unit/diff-check-20261218T113153928647Z-2a61ac52.log
+- Earlier development harness scoping failure retained: frontend-logic-20261218T113114398379Z-cff4403c.log.
+
+Remaining for deterministic validation:
+- Coordinator incremental validation on this exact input; frontend-logic is mapped for tests/FrontendTests.cjs. Native-js-syntax maps only resources/native/looper.js (unchanged). No build needed for this JS-test-only change, but coordinator owns final accept/audit/push. Unrelated dirty/untracked files in working tree untouched.
