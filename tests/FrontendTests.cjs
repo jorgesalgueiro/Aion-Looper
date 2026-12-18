@@ -2487,6 +2487,75 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    console.log('PASS: nested INPUT 0 FX placement controls receive idempotent placement-specific accessible names for duplicate and cross-effect panels without altering visible labels, titles, IDs or shared loop-track provisioning');
   }
   {
+   // Chain/preset rebuild focus restoration: capture the focused placement
+   // control before detaching, restore the equivalent control for a surviving
+   // placement/effect, otherwise fall back to the chain field or the placement
+   // summary when the chain field is disabled.
+   const focusStart=source.indexOf('        function inputFxControlKey(');
+   const focusEnd=source.indexOf('        function renderInputFxPanels(',focusStart);
+   assert(focusStart>=0&&focusEnd>focusStart,'locate production input FX focus restoration helpers');
+   assert(source.includes('focusRestore=inputFxFocusDescriptor(document.activeElement);'),'panel rebuild captures placement focus before detaching controls');
+   assert(source.includes('if(focusRestore)restoreInputFxFocus(focusRestore,focusPrevious,list);'),'panel rebuild restores focus after rebuilding controls');
+   const focusScope={inputFxPanels:null,inputFxChain:null,inputFxScopeActiveCount:null,inputFxActiveCount:null,inputFxPanelsBySlot:new Map()};
+   vm.createContext(focusScope);
+   vm.runInContext(source.slice(focusStart,focusEnd)+`
+    this.controlKey=inputFxControlKey;
+    this.descriptor=inputFxFocusDescriptor;
+    this.decision=inputFxFocusDecision;
+    this.fallback=inputFxFocusFallback;
+    this.restore=restoreInputFxFocus;`,focusScope);
+   const placement={dataset:{inputSlot:'1',backend:'native:eq'}};
+   focusScope.inputFxPanels={contains:node=>node===placement};
+   const controlOf=(id,dataset={})=>({id,dataset,closest:selector=>selector==='.input-fx-placement'?placement:null});
+   assert.deepEqual(JSON.parse(JSON.stringify(focusScope.descriptor(controlOf('native-input-0-fx-1-eqP1Gain')))),
+    {slot:1,backend:'native:eq',control:'eqP1Gain'},'focused placement control maps to its slot/effect and control key');
+   assert.deepEqual(JSON.parse(JSON.stringify(focusScope.descriptor(controlOf('',{inputFxClear:'1'})))),
+    {slot:1,backend:'native:eq',control:'clear'},'focused clear-slot button maps to the clear control key');
+   assert.equal(focusScope.descriptor({id:'native-input-0-fx-1-eqP1Gain',closest:()=>null}),null,'focus outside a placement is not restored');
+   const previous=[{slot:0,backend:'native:eq'},{slot:1,backend:'native:eq'},{slot:2,backend:'native:delay'}];
+   const exact=[{slot:0,backend:'native:eq'},{slot:1,backend:'native:delay'},{slot:2,backend:'native:eq'}];
+   assert.deepEqual(JSON.parse(JSON.stringify(focusScope.decision({slot:2,backend:'native:eq',control:'eqP1Gain'},previous,exact))),
+    {slot:2,backend:'native:eq',control:'eqP1Gain'},'surviving slot/effect restores the equivalent control');
+   const reordered=[{slot:0,backend:'native:delay'},{slot:1,backend:'native:eq'},{slot:2,backend:'native:eq'}];
+   assert.deepEqual(JSON.parse(JSON.stringify(focusScope.decision({slot:1,backend:'native:eq',control:'eqP1Gain'},previous,reordered))),
+    {slot:1,backend:'native:eq',control:'eqP1Gain'},'duplicate effect keeps its exact surviving slot identity');
+   const uniquePrevious=[{slot:0,backend:'native:eq'},{slot:1,backend:'native:delay'}];
+   const moved=[{slot:0,backend:'native:delay'},{slot:1,backend:'native:eq'}];
+   assert.deepEqual(JSON.parse(JSON.stringify(focusScope.decision({slot:0,backend:'native:eq',control:'eqP1Gain'},uniquePrevious,moved))),
+    {slot:1,backend:'native:eq',control:'eqP1Gain'},'uniquely moved effect restores its equivalent control in the new slot');
+   const ambiguous=[{slot:0,backend:'native:eq'}];
+   assert.equal(focusScope.decision({slot:1,backend:'native:eq',control:'eqP1Gain'},previous,ambiguous),null,'ambiguous removed duplicate placement falls back instead of guessing');
+   assert.equal(focusScope.decision({slot:2,backend:'native:delay',control:''},previous,exact),null,'unidentified placement control falls back');
+   const chain={disabled:false,focused:0,focus(){++this.focused;}};
+   const scope={disabled:false,focused:0,focus(){++this.focused;}};
+   const strip={disabled:false,focused:0,focus(){++this.focused;}};
+   focusScope.inputFxChain=chain;focusScope.inputFxScopeActiveCount=scope;focusScope.inputFxActiveCount=strip;
+   assert.equal(focusScope.fallback(),chain,'enabled chain field is the primary focus fallback');
+   chain.disabled=true;
+   assert.equal(focusScope.fallback(),scope,'disabled chain field falls back to the placement summary');
+   scope.disabled=true;
+   assert.equal(focusScope.fallback(),strip,'disabled scope summary falls back to the strip summary');
+   strip.disabled=true;
+   assert.equal(focusScope.fallback(),null,'no enabled fallback leaves focus unforced');
+   assert.equal(focusScope.controlKey(controlOf('native-input-0-fx-1-eqP1Gain'),1),'eqP1Gain','prefix control keys ignore the placement slot');
+   chain.disabled=false;scope.disabled=false;strip.disabled=false;
+   // Restore actually focuses the rebuilt equivalent control and never an old
+   // detached node, with preventScroll preserving the rebuild viewport.
+   const restored={disabled:false,focus(options){restored.focusOptions=options;}};
+   focusScope.inputFxPanelsBySlot.set(1,{slot:1,backend:'native:eq',wrapper:{querySelector:selector=>
+    selector==='[id="native-input-0-fx-1-eqP1Gain"]'?restored:null},clear:{disabled:false,focus(){}}});
+   focusScope.restore({slot:0,backend:'native:eq',control:'eqP1Gain'},uniquePrevious,moved);
+   assert.equal(restored.focusOptions?.preventScroll,true,'equivalent rebuilt control receives focus without scroll');
+   chain.focused=0;scope.focused=0;
+   focusScope.restore({slot:0,backend:'native:eq',control:'missingControl'},uniquePrevious,moved);
+   assert.equal(chain.focused,1,'missing equivalent control focuses the enabled chain field');
+   assert.equal(scope.focused,0,'placement summary is not focused while the chain field accepts focus');
+   chain.disabled=true;
+   focusScope.restore({slot:0,backend:'native:eq',control:'missingControl'},uniquePrevious,moved);
+   assert.equal(scope.focused,1,'disabled chain field falls back to the enabled placement summary');
+   console.log('PASS: INPUT 0 FX chain/preset rebuilds capture placement focus, restore surviving equivalent controls and fall back to chain/summary without detached focus');
+  }
+  {
    const h=await makeHarness();
    const clickEl=el=>{const event={type:'click',target:el,preventDefault(){},stopPropagation(){}};for(const fn of el.listeners.click||[])fn(event);return event;};
    const keyEl=(el,key,extra={})=>{const event={type:'keydown',key,code:key===' '?'Space':'',target:el,repeat:false,defaultPrevented:false,propagationStopped:false,preventDefault(){event.defaultPrevented=true;},stopPropagation(){event.propagationStopped=true;},...extra};for(const fn of el.listeners.keydown||[])fn(event);return event;};

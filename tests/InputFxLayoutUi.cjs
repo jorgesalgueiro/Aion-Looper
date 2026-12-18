@@ -262,6 +262,38 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===1&&document.querySelector('#native-input-0-fx-0-state')?.textContent==='ACTIVE · Drums'&&document.querySelector('#native-input-0-fx-0-state')?.getAttribute('aria-label')==='Input 0 FX placement 1 ACTIVE · Drums'&&document.getElementById('native-input-fx-active-count')?.title.includes('FX 1 Q: Drums')&&document.getElementById('native-input-fx-active-count')?.getAttribute('aria-label')===document.getElementById('native-input-fx-active-count')?.title`,'single EQ keeps stored preset header, tooltip and accessible names');
   await edit('#native-input-chain-preset','preset:'+visibilityPreset);
   await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===2&&document.querySelector('#native-input-0-fx-0-state')?.textContent==='ACTIVE · Drums'&&document.querySelector('#native-input-0-fx-0-state')?.getAttribute('aria-label')==='Input 0 FX placement 1 ACTIVE · Drums'&&document.querySelector('#native-input-0-fx-1-state')?.textContent==='BYPASSED'&&document.querySelector('#native-input-0-fx-1-state')?.getAttribute('aria-label')==='Input 0 FX placement 2 BYPASSED'&&document.getElementById('native-input-fx-active-count')?.title.includes('FX 1 Q: Drums')&&!document.getElementById('native-input-fx-active-count')?.title.includes('FX 2')&&document.getElementById('native-input-fx-active-count')?.getAttribute('aria-label')===document.getElementById('native-input-fx-active-count')?.title&&document.getElementById('native-input-fx-scope-active-count')?.getAttribute('aria-label')===document.getElementById('native-input-fx-active-count')?.title`,'chain-only preset recall keeps matched stored preset and updates new placement header, tooltip and accessible names');
+  // Keyboard focus survives chain-order and preset-recall panel rebuilds.
+  const setChain=async order=>{
+   assert((await request({operation:'mixer',action:'chain',inputId:0,order})).ok,'focus focus-chain setup '+order);
+   await wait(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')===${JSON.stringify(order)}&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===${order.length}`,'focus rebuild layout '+order);
+  };
+  await setChain('QCDT');
+  await wait(`document.querySelector('#native-input-0-fx-0-eqP1Gain')?.disabled===false`,'EQ focus target ready');
+  assert.equal(await evaluate(`(()=>{const control=document.querySelector('#native-input-0-fx-0-eqP1Gain');control.focus();return document.activeElement===control;})()`),true,'precondition: focused placement slider');
+  assert((await request({operation:'mixer',action:'chain',inputId:0,order:'TQCD'})).ok,'chain reorder moving EQ placement');
+  await wait(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')==='TQCD'&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===4`,'moved-focus rebuild layout');
+  const movedFocus=await evaluate(`(()=>{const active=document.activeElement,expected=document.querySelector('#native-input-0-fx-1-eqP1Gain');return {focused:active===expected,activeId:active?.id||'',expectedId:expected?.id||'',oldDetached:document.querySelector('#native-input-0-fx-0-eqP1Gain')===null};})()`);
+  assert(movedFocus.focused&&movedFocus.expectedId==='native-input-0-fx-1-eqP1Gain'&&movedFocus.oldDetached,'focus follows the surviving reordered effect to its new slot: '+JSON.stringify(movedFocus));
+  await setChain('QCDT');
+  await wait(`document.querySelector('#native-input-0-fx-0-eqP1Gain')?.disabled===false`,'same-slot EQ focus target ready');
+  await evaluate(`(()=>{window.__oldFocusControl=document.querySelector('#native-input-0-fx-0-eqP1Gain');window.__oldFocusControl.focus();})()`);
+  assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCTD'})).ok,'chain reorder keeping slot 0 EQ');
+  await wait(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')==='QCTD'&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===4`,'same-slot-focus rebuild layout');
+  const sameSlotFocus=await evaluate(`(()=>{const active=document.activeElement,current=document.querySelector('#native-input-0-fx-0-eqP1Gain');return {focused:active===current,replaced:current!==window.__oldFocusControl,oldConnected:!!window.__oldFocusControl?.isConnected,oldActive:active===window.__oldFocusControl};})()`);
+  assert(sameSlotFocus.focused&&sameSlotFocus.replaced&&!sameSlotFocus.oldConnected&&!sameSlotFocus.oldActive,'focus restored to the rebuilt equivalent control and never a detached node: '+JSON.stringify(sameSlotFocus));
+  await evaluate(`(()=>{window.__presetFocusOld=document.querySelector('#native-input-0-fx-0-eqP1Gain');window.__presetFocusOld.focus();})()`);
+  assert((await request({operation:'mixer',action:'applyPreset',inputId:0,presetId:visibilityPreset})).ok,'full preset recall rebuilding placement layout');
+  await wait(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')==='QQ'&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===2`,'preset-focus rebuild layout');
+  const presetFocus=await evaluate(`(()=>{const active=document.activeElement,current=document.querySelector('#native-input-0-fx-0-eqP1Gain');return {focused:active===current,replaced:current!==window.__presetFocusOld,oldConnected:!!window.__presetFocusOld?.isConnected,oldActive:active===window.__presetFocusOld};})()`);
+  assert(presetFocus.focused&&presetFocus.replaced&&!presetFocus.oldConnected&&!presetFocus.oldActive,'preset recall restores focus to the equivalent rebuilt placement control: '+JSON.stringify(presetFocus));
+  await setChain('QCDT');
+  await wait(`document.querySelector('#native-input-0-fx-3-distortionAmount')?.disabled===false`,'removed placement focus target ready');
+  await evaluate(`(()=>{window.__removedFocusControl=document.querySelector('#native-input-0-fx-3-distortionAmount');window.__removedFocusControl.focus();})()`);
+  assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCD'})).ok,'chain removing focused drive placement');
+  await wait(`[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join('')==='QCD'&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===3`,'removed-focus rebuild layout');
+  const removedFocus=await evaluate(`(()=>{const active=document.activeElement,chain=document.getElementById('native-input-fx-chain');return {chainFocused:active===chain,activeId:active?.id||'',oldConnected:!!window.__removedFocusControl?.isConnected,oldActive:active===window.__removedFocusControl};})()`);
+  assert(removedFocus.chainFocused&&!removedFocus.oldConnected&&!removedFocus.oldActive,'removed focused placement falls back to the chain field, never a detached element: '+JSON.stringify(removedFocus));
+  await evaluate(`(()=>{delete window.__oldFocusControl;delete window.__presetFocusOld;delete window.__removedFocusControl;document.activeElement?.blur?.();})()`);
  }catch(error){
   try{console.error('Layout failure state',JSON.stringify(await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {chain:document.getElementById('native-input-fx-chain')?.value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join(''),status:document.getElementById('native-status')?.textContent,mixer:s.mixer};})()`)));}catch{}
   throw error;

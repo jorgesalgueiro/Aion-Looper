@@ -1160,11 +1160,57 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 count.setAttribute('aria-label',title);
             }
         }
+        function inputFxControlKey(active,slot){
+            const id=String(active?.id??''),prefix=`native-input-0-fx-${slot}-`;
+            if(id.startsWith(prefix))return id.slice(prefix.length);
+            if(active?.dataset?.inputFxClear!==undefined)return 'clear';
+            if(typeof active?.getAttribute==='function'&&active.getAttribute('data-input-fx-clear')!==null)return 'clear';
+            return '';
+        }
+        function inputFxFocusDescriptor(active){
+            if(!active||typeof active.closest!=='function')return null;
+            const wrapper=active.closest('.input-fx-placement');
+            if(!wrapper||(typeof inputFxPanels.contains==='function'&&!inputFxPanels.contains(wrapper)))return null;
+            const slot=Number(wrapper.dataset?.inputSlot),backend=String(wrapper.dataset?.backend??'');
+            if(!Number.isInteger(slot)||!backend)return null;
+            return {slot,backend,control:inputFxControlKey(active,slot)};
+        }
+        function inputFxFocusDecision(focus,previous,next){
+            if(!focus||!focus.control)return null;
+            const exact=next.find(fx=>fx.slot===focus.slot&&fx.backend===focus.backend);
+            if(exact)return {slot:exact.slot,backend:exact.backend,control:focus.control};
+            const before=(previous||[]).filter(fx=>fx.backend===focus.backend);
+            const moved=next.filter(fx=>fx.backend===focus.backend);
+            if(before.length===1&&moved.length===1)return {slot:moved[0].slot,backend:moved[0].backend,control:focus.control};
+            return null;
+        }
+        function inputFxFocusFallback(){
+            if(inputFxChain&&!inputFxChain.disabled&&typeof inputFxChain.focus==='function')return inputFxChain;
+            for(const summary of [inputFxScopeActiveCount,inputFxActiveCount])
+                if(summary&&!summary.disabled&&typeof summary.focus==='function')return summary;
+            return null;
+        }
+        function restoreInputFxFocus(focus,previous,next){
+            const destination=inputFxFocusDecision(focus,previous,next);
+            if(destination){
+                const entry=[...inputFxPanelsBySlot.values()].find(item=>item.slot===destination.slot&&item.backend===destination.backend);
+                const control=entry?(destination.control==='clear'?entry.clear:entry.wrapper.querySelector?.(`[id="native-input-0-fx-${destination.slot}-${destination.control}"]`)):null;
+                if(control&&!control.disabled&&typeof control.focus==='function'){
+                    control.focus({preventScroll:true});
+                    return;
+                }
+            }
+            const fallback=inputFxFocusFallback();
+            if(fallback)fallback.focus({preventScroll:true});
+        }
         function renderInputFxPanels(active=inputFxActive){
             inputFxActive=active;
             const list=inputFxSlots();
             const key=list.map(fx=>`${fx.slot}:${fx.backend}`).join('|');
+            let focusRestore=null,focusPrevious=null;
             if(key!==inputFxRenderKey){
+                focusRestore=inputFxFocusDescriptor(document.activeElement);
+                focusPrevious=[...inputFxPanelsBySlot.values()].map(entry=>({slot:entry.slot,backend:entry.backend}));
                 for(const entry of inputFxPanelsBySlot.values())entry.panel.destroy?.();
                 for(const intentKey of [...inputFxEnabledIntents.keys()])if(!list.some(fx=>inputFxIntentKey(fx.slot,fx.backend)===intentKey))inputFxEnabledIntents.delete(intentKey);
                 inputFxRenderKey=key;inputFxPanels.replaceChildren();inputFxPanelsBySlot.clear();
@@ -1201,6 +1247,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 entry.clear.disabled=!active;
             }
             updateInputFxActiveCount();
+            if(focusRestore)restoreInputFxFocus(focusRestore,focusPrevious,list);
         }
         function syncInputFxStrip(active){
             if(!snapshot)return;

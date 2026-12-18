@@ -17761,3 +17761,36 @@ EVIDENCE (reported candidate evidence, not independent acceptance)
 
 REMAINING DETERMINISTIC VALIDATION
 - Coordinator: rerun configured incremental build/syntax and full native-ui-smoke acceptance, then independent code audit. No commit/push. Unrun gates remain unclaimed.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Preserve keyboard focus across INPUT 0 FX placement panel rebuilds/reorders in resources/native/looper.js.
+
+OUTCOME TARGET
+- When the INPUT 0 FX chain order or preset recall rebuilds panels while focus is inside a placement control, restore focus to the equivalent control in the surviving slot/effect, otherwise to #native-input-fx-chain (or the placement summary when appropriate), never to a detached element.
+- Do not alter visible markup, titles, IDs, DSP, saved state, preset behavior, or the placement aria-label pass.
+- Keep shared loop-track panels unchanged.
+
+ACCEPTANCE
+- Add focused assertions in tests/FrontendTests.cjs for the focus-restore decision and in tests/InputFxLayoutUi.cjs or tests/NativeUiSmoke.cjs for actual WebView2 focus retention across chain rebuild/reorder.
+- Run affected syntax/UI checks and retain evidence; coordinator runs mapped acceptance.
+- No protected owner/private paths may change; no commit or push.TASK TYPE: candidate handoff
+ACTIVE ASSIGNMENT: Preserve keyboard focus across INPUT 0 FX placement panel rebuilds/reorders in resources/native/looper.js. Implementation candidate ready; supervisor owns deterministic validation/audit/next dispatch.
+
+OUTCOME
+- resources/native/looper.js: renderInputFxPanels captures the focused placement control descriptor (slot/backend/control key, including CLEAR SLOT) before detaching wrappers. After rebuild it restores the equivalent control for a surviving slot/effect (exact slot+backend, or a uniquely moved effect in its new slot); otherwise it focuses #native-input-fx-chain when enabled, else the placement summary (#native-input-fx-scope-active-count, then strip summary). Never targets detached nodes; focus uses preventScroll. Visible markup, titles, IDs, DSP, saved state, preset behavior, placement aria-label pass and shared loop-track panels are unchanged.
+- tests/FrontendTests.cjs: focused assertions for placement focus capture, exact/moved/ambiguous-placement decisions, chain/summary fallback order and rebuilt-control focus without scroll.
+- tests/InputFxLayoutUi.cjs: actual WebView2 assertions across moved-slot reorder, same-slot chain rebuild, full preset recall, and removed focused placement fallback to the chain field.
+
+CHANGED FILES (only these)
+- resources/native/looper.js
+- tests/FrontendTests.cjs
+- tests/InputFxLayoutUi.cjs
+Other working-tree changes predated this task and were untouched.
+
+EVIDENCE (reported, exit 0)
+- Syntax checks: build/agent-automation/direct-checks/syntax-inputfx-focus-20261218T151558650897Z-fbc209b8.log and syntax-inputfx-focus2-20261218T151610205828Z-7c343663.log
+- FrontendTests: build/agent-automation/direct-checks/frontend-inputfx-focus2-20261218T151604459175Z-c7be0331.log (initial run failed on VM prototype assertion; production behavior unchanged, test fixed)
+- Manual incremental standalone build: build/agent-automation/direct-checks/build-inputfx-focus-20261218T151621035995Z-23787fa5.log
+- Focused WebView2 InputFxLayoutUi: build/agent-automation/direct-checks/inputfx-layout-ui-focus-20261218T151642202029Z-6b433f86.log
+
+REMAINING FOR DETERMINISTIC VALIDATION
+- Coordinator mapped acceptance after this candidate: incremental build, syntax/contract checks, NativeUiSmoke/InputFxLayoutUi and applicable Windows/Linux 64/128 tests; independent audit; no commit or push performed.

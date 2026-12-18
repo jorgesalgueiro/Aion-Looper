@@ -1,12 +1,10 @@
 TASK TYPE: implementation
-ACTIVE ASSIGNMENT: Preserve keyboard focus across INPUT 0 FX placement panel rebuilds/reorders in resources/native/looper.js.
+ACTIVE ASSIGNMENT: Extend the accepted INPUT 0 FX focus-restoration pattern to loop-track effect panel rebuilds/reorders where focused placement controls are currently detached, reusing the existing focus-descriptor/fallback approach without changing DSP, saved state, IDs, visible markup or shared input-panel behavior.
 
-OUTCOME TARGET
-- When the INPUT 0 FX chain order or preset recall rebuilds panels while focus is inside a placement control, restore focus to the equivalent control in the surviving slot/effect, otherwise to #native-input-fx-chain (or the placement summary when appropriate), never to a detached element.
-- Do not alter visible markup, titles, IDs, DSP, saved state, preset behavior, or the placement aria-label pass.
-- Keep shared loop-track panels unchanged.
+OUTCOME
+- Identify the loop-track effect panel rebuild path and preserve keyboard focus across chain reorder and preset recall rebuilds, restoring the surviving equivalent control without scrolling or targeting detached nodes, with safe fallback to the loop effect chain field/summary when the focused placement is removed.
+- Add focused frontend assertions and actual WebView2 assertions reusing existing retained evidence where unchanged.
+- Do not touch protected owner/private paths, deepchat.txt/log, build outputs, or unrelated working-tree changes.
 
-ACCEPTANCE
-- Add focused assertions in tests/FrontendTests.cjs for the focus-restore decision and in tests/InputFxLayoutUi.cjs or tests/NativeUiSmoke.cjs for actual WebView2 focus retention across chain rebuild/reorder.
-- Run affected syntax/UI checks and retain evidence; coordinator runs mapped acceptance.
-- No protected owner/private paths may change; no commit or push.
+REMAINING FOR DETERMINISTIC VALIDATION
+- Coordinator mapped acceptance: syntax/contract checks, FrontendTests, incremental Standalone build, NativeUiSmoke (including actual WebView2 loop FX focus cases), independent audit; no commit/push.
