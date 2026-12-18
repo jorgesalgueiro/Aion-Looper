@@ -2556,6 +2556,117 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    console.log('PASS: INPUT 0 FX chain/preset rebuilds capture placement focus, restore surviving equivalent controls and fall back to chain/summary without detached focus');
   }
   {
+   // Loop-track effect placement reorder/preset rebuilds use the same
+   // focus-descriptor/fallback approach: capture the focused placement before
+   // detaching/moving nodes, restore the surviving connected control without
+   // scrolling, and fall back to the loop chain field or chain preset summary.
+   const chainSource=fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8');
+   const focusStart=chainSource.indexOf('  const nodeKey=');
+   const focusEnd=chainSource.indexOf('  const ensureRegistrySpans=',focusStart);
+   assert(focusStart>=0&&focusEnd>focusStart,'locate production loop FX focus restoration helpers');
+   assert(chainSource.includes('const focusRestore=loopFxFocusDescriptor(document.activeElement,groups);'),'loop effect reorder captures focused placement before detaching controls');
+   assert(chainSource.includes('if(focusRestore)restoreLoopFxFocus(focusRestore,focusPrevious,focusNext,groups);'),'loop effect reorder restores focus after rebuilding placements');
+   assert(chainSource.includes('groups.push({container,track,row,nodes,order:null});'),'loop effect group retains its row for chain-control fallback');
+   const focusScope={};
+   vm.createContext(focusScope);
+   vm.runInContext(chainSource.slice(focusStart,focusEnd)+`
+    this.controlKey=loopFxControlKey;
+    this.descriptor=loopFxFocusDescriptor;
+    this.entry=loopFxFocusEntry;
+    this.decision=loopFxFocusDecision;
+    this.fallback=loopFxFocusFallback;
+    this.restore=restoreLoopFxFocus;`,focusScope);
+   const plain=value=>JSON.parse(JSON.stringify(value));
+   const makeControl=options=>{const control={disabled:false,focused:0,options:null,dataset:options.dataset||{},id:options.id||'',
+    focus(opts){++this.focused;this.options=opts;}};return control;};
+   const mainInput=makeControl({id:'loop-3-compressor'}),mainNode={querySelector:selector=>selector==='input'?mainInput:null};
+   const eqInput=makeControl({id:'loop-3-eq'}),eqNode={querySelector:selector=>selector==='input'?eqInput:null};
+   const mainContainer={id:'loop-fx-container-3',contains:node=>node===mainNode||node===mainInput};
+   const chainField=makeControl({id:'chain-field'}),summary=makeControl({id:'chain-summary'});
+   const makeRow=(field,select)=>({querySelector:selector=>selector==='[aria-label="Loop FX Chain"]'?field:selector==='select[aria-label="Apply FX Preset"]'?select:null});
+   const mainRow=makeRow(chainField,summary);
+   const mainGroup={container:mainContainer,track:3,row:mainRow,nodes:new Map([['compressor',mainNode],['eq',eqNode]])};
+   const liveInput=makeControl({id:'live-loop-3-eq'}),liveNode={querySelector:selector=>selector==='input'?liveInput:null};
+   const liveContainer={id:'live-loop-fx-container-3',contains:node=>node===liveNode||node===liveInput};
+   const liveSummary=makeControl({id:'live-summary'}),liveRow=makeRow(null,liveSummary);
+   const liveGroup={container:liveContainer,track:3,row:liveRow,nodes:new Map([['eq',liveNode]])};
+   assert.deepEqual(plain(focusScope.descriptor(mainInput,[mainGroup,liveGroup])),
+    {scope:'loop',track:3,key:'compressor'},'focused loop placement maps to its row scope, track and effect key');
+   assert.deepEqual(plain(focusScope.descriptor(liveInput,[mainGroup,liveGroup])),
+    {scope:'live-loop',track:3,key:'eq'},'LIVE placement keeps its row scope distinct from the main row');
+   assert.equal(focusScope.descriptor(chainField,[mainGroup,liveGroup]),null,'focus outside a loop effect placement is not restored');
+   assert.equal(focusScope.controlKey(chainField,mainGroup),'','focused loop chain field is not misread as an effect placement');
+   const previous=[{scope:'loop',track:3,key:'eq'},{scope:'loop',track:3,key:'compressor'}];
+   const moved=[{scope:'loop',track:3,key:'compressor'},{scope:'loop',track:3,key:'eq'}];
+   assert.deepEqual(plain(focusScope.decision({scope:'loop',track:3,key:'compressor'},previous,moved)),
+    {scope:'loop',track:3,key:'compressor'},'surviving reordered loop effect restores its focused placement');
+   assert.equal(focusScope.decision({scope:'loop',track:3,key:'compressor'},previous,[{scope:'loop',track:3,key:'eq'}]),null,'removed loop placement falls back instead of restoring');
+   assert.equal(focusScope.decision({scope:'loop',track:3,key:'compressor'},previous,[{scope:'live-loop',track:3,key:'compressor'}]),null,'different row scope cannot satisfy a surviving placement');
+   assert.equal(focusScope.decision({scope:'loop',track:3,key:'missing'},previous,moved),null,'unidentified loop placement key never restores');
+   assert.equal(focusScope.fallback(mainRow),chainField,'enabled loop FX chain field is the primary focus fallback');
+   chainField.disabled=true;
+   assert.equal(focusScope.fallback(mainRow),summary,'disabled chain field falls back to the chain preset summary');
+   summary.disabled=true;
+   assert.equal(focusScope.fallback(mainRow),null,'no enabled loop chain fallback leaves focus unforced');
+   chainField.disabled=false;summary.disabled=false;
+   focusScope.restore({scope:'loop',track:3,key:'compressor'},previous,moved,[mainGroup]);
+   assert.equal(mainInput.focused,1,'surviving reordered loop placement restores focus');
+   assert.equal(mainInput.options?.preventScroll,true,'loop placement focus restoration never scrolls');
+   mainInput.focused=0;eqInput.focused=0;chainField.focused=0;
+   focusScope.restore({scope:'loop',track:3,key:'eq'},previous,moved,[mainGroup]);
+   assert.equal(eqInput.focused,0,'detached loop placement node never receives focus');
+   assert.equal(chainField.focused,1,'disconnected surviving loop node falls back to the chain field');
+   assert.equal(chainField.options?.preventScroll,true,'loop chain fallback focuses without scrolling');
+   chainField.focused=0;summary.focused=0;
+   focusScope.restore({scope:'loop',track:3,key:'compressor'},previous,[{scope:'loop',track:3,key:'eq'}],[mainGroup]);
+   assert.equal(chainField.focused,1,'removed focused loop placement falls back to the chain field');
+   chainField.disabled=true;chainField.focused=0;summary.focused=0;
+   focusScope.restore({scope:'loop',track:3,key:'compressor'},previous,[{scope:'loop',track:3,key:'eq'}],[mainGroup]);
+   assert.equal(summary.focused,1,'disabled chain field falls back to the chain summary');
+   assert.equal(summary.options?.preventScroll,true,'chain summary fallback focuses without scrolling');
+   chainField.disabled=false;chainField.focused=0;
+   focusScope.restore({scope:'loop',track:3,key:'missing'},[...previous,{scope:'loop',track:3,key:'missing'}],
+    [...moved,{scope:'loop',track:3,key:'missing'}],[mainGroup]);
+   assert.equal(chainField.focused,1,'missing equivalent loop control falls back to the chain field');
+   focusScope.restore({scope:'live-loop',track:3,key:'eq'},[{scope:'live-loop',track:3,key:'eq'}],
+    [{scope:'live-loop',track:3,key:'eq'}],[liveGroup]);
+   assert.equal(liveInput.focused,1,'LIVE loop placement restores focus to its surviving control');
+   assert.equal(liveInput.options?.preventScroll,true,'LIVE loop placement focus restoration never scrolls');
+   liveInput.focused=0;liveSummary.focused=0;
+   focusScope.restore({scope:'live-loop',track:3,key:'eq'},[{scope:'live-loop',track:3,key:'eq'}],[],[liveGroup]);
+   assert.equal(liveSummary.focused,1,'LIVE removed placement falls back to its chain preset summary');
+   assert.equal(liveSummary.options?.preventScroll,true,'LIVE chain summary fallback focuses without scrolling');
+   // Dual main+LIVE update for the same track: the reversed group loop visits
+   // LIVE first. That unrelated changed group must not steal focus from the
+   // main placement or fall back to the main chain field; the owning main group
+   // then restores the surviving placement without scrolling.
+   mainInput.focused=0;mainInput.options=null;liveInput.focused=0;liveInput.options=null;
+   chainField.focused=0;summary.focused=0;liveSummary.focused=0;
+   const dualGroups=[mainGroup,liveGroup];
+   const livePrevious=[{scope:'live-loop',track:3,key:'eq'}],liveNext=[{scope:'live-loop',track:3,key:'eq'}];
+   const mainFocus=focusScope.descriptor(mainInput,dualGroups);
+   assert.deepEqual(plain(mainFocus),{scope:'loop',track:3,key:'compressor'},'dual main+LIVE update captures the focused main placement');
+   focusScope.restore(mainFocus,livePrevious,liveNext,dualGroups);
+   assert.equal(liveInput.focused,0,'non-owning LIVE group does not focus its own placement');
+   assert.equal(liveSummary.focused,0,'non-owning LIVE group does not fall back to its summary');
+   assert.equal(chainField.focused,0,'non-owning LIVE group never steals focus to the main chain field');
+   focusScope.restore(mainFocus,previous,moved,dualGroups);
+   assert.equal(mainInput.focused,1,'owning main group restores the surviving control after the non-owning rebuild');
+   assert.equal(mainInput.options?.preventScroll,true,'dual main+LIVE restoration preserves preventScroll');
+   assert.equal(chainField.focused,0,'owning main group restores the placement instead of chain fallback');
+   // The symmetric LIVE-owned focus is likewise protected from the main rebuild.
+   mainInput.focused=0;liveInput.focused=0;chainField.focused=0;summary.focused=0;liveSummary.focused=0;
+   const liveFocus=focusScope.descriptor(liveInput,dualGroups);
+   assert.deepEqual(plain(liveFocus),{scope:'live-loop',track:3,key:'eq'},'dual main+LIVE update captures the focused LIVE placement');
+   focusScope.restore(liveFocus,previous,moved,dualGroups);
+   assert.equal(chainField.focused,0,'non-owning main group never steals focus to its chain field');
+   assert.equal(mainInput.focused,0,'non-owning main group does not focus its placement');
+   focusScope.restore(liveFocus,livePrevious,liveNext,dualGroups);
+   assert.equal(liveInput.focused,1,'owning LIVE group restores the surviving control after the non-owning rebuild');
+   assert.equal(liveInput.options?.preventScroll,true,'LIVE-owned dual restoration preserves preventScroll');
+   console.log('PASS: loop-track FX chain/preset reorders capture focused placement controls, restore connected survivors and fall back to chain field/summary without detached focus');
+  }
+  {
    const h=await makeHarness();
    const clickEl=el=>{const event={type:'click',target:el,preventDefault(){},stopPropagation(){}};for(const fn of el.listeners.click||[])fn(event);return event;};
    const keyEl=(el,key,extra={})=>{const event={type:'keydown',key,code:key===' '?'Space':'',target:el,repeat:false,defaultPrevented:false,propagationStopped:false,preventDefault(){event.defaultPrevented=true;},stopPropagation(){event.propagationStopped=true;},...extra};for(const fn of el.listeners.keydown||[])fn(event);return event;};

@@ -25,6 +25,58 @@
    return keys;
   };
   const nodeKey=input=>input?input.dataset.effectKey||input.id.split('-').at(-1):'';
+  const loopFxScope=container=>container?.id?.startsWith('live-')?'live-loop':'loop';
+  function loopFxControlKey(active,group){
+   if(!active||!group?.container||typeof group.container.contains!=='function'||!group.container.contains(active))return '';
+   return nodeKey(active);
+  }
+  function loopFxFocusDescriptor(active,groups){
+   if(!active)return null;
+   for(const group of groups||[]){
+    const key=loopFxControlKey(active,group);
+    if(!key)continue;
+    return {scope:loopFxScope(group.container),track:group.track,key};
+   }
+   return null;
+  }
+  const loopFxFocusEntry=(scope,track,key)=>({scope,track,key});
+  // A changed group owns focus only when it previously contained an entry in
+  // the focus's scope/track. Main and LIVE groups rebuild independently for the
+  // same track; an unrelated changed group must not treat the focused placement
+  // as removed and steal focus through its fallback.
+  function loopFxFocusOwnsGroup(focus,previous){
+   return !!(focus&&focus.key&&(previous||[]).some(item=>item&&item.scope===focus.scope&&item.track===focus.track));
+  }
+  function loopFxFocusDecision(focus,previous,next){
+   if(!focus||!focus.key)return null;
+   const matches=item=>item&&item.scope===focus.scope&&item.track===focus.track&&item.key===focus.key;
+   if(previous&&!previous.some(matches))return null;
+   return (next||[]).some(matches)?{scope:focus.scope,track:focus.track,key:focus.key}:null;
+  }
+  function loopFxFocusFallback(row){
+   if(!row||typeof row.querySelector!=='function')return null;
+   const field=row.querySelector('[aria-label="Loop FX Chain"]');
+   if(field&&!field.disabled&&typeof field.focus==='function')return field;
+   const summary=row.querySelector('select[aria-label="Apply FX Preset"]');
+   if(summary&&!summary.disabled&&typeof summary.focus==='function')return summary;
+   return null;
+  }
+  function restoreLoopFxFocus(focus,previous,next,groups){
+   if(!loopFxFocusOwnsGroup(focus,previous))return;
+   const destination=loopFxFocusDecision(focus,previous,next);
+   if(destination){
+    const group=(groups||[]).find(item=>item.track===destination.track&&loopFxScope(item.container)===destination.scope);
+    const node=group?.nodes?.get(destination.key),input=node?.querySelector?.('input');
+    const connected=node&&group?.container&&typeof group.container.contains==='function'&&group.container.contains(node);
+    if(connected&&input&&!input.disabled&&typeof input.focus==='function'){
+     input.focus({preventScroll:true});
+     return;
+    }
+   }
+   const group=(groups||[]).find(item=>item.track===focus?.track&&loopFxScope(item.container)===focus?.scope);
+   const fallback=loopFxFocusFallback(group?.row);
+   if(fallback)fallback.focus({preventScroll:true});
+  }
   // One route toggle per accepted registry letter, generated from the snapshot
   // (never a compiled list). The original loop card gets the same checkbox
   // affordance as a built-in effect.
@@ -83,7 +135,7 @@
      }
      ensureRegistrySpans(container,track,prefix,current());
      const nodes=new Map([...container.children].map(span=>[nodeKey(span.querySelector('input')),span]));
-     groups.push({container,track,nodes,order:null});
+     groups.push({container,track,row,nodes,order:null});
     }
     const input=row.querySelector('[aria-label="Loop FX Chain"]');let toolbar=null;
     if(input){input.disabled=false;input.maxLength=256;input.dataset.nativeControl='true';
@@ -109,7 +161,8 @@
      for(const key of Object.values(baseKeys))if(!container.querySelector('[id$="-'+key+'"]')){const input=template.querySelector('[id$="-'+key+'"]');if(input){input.disabled=true;input.title='Unavailable in this preview';container.append(input.parentElement);}}
      ensureRegistrySpans(container,track,prefix,snapshot);
      const nodes=new Map([...container.children].map(span=>[nodeKey(span.querySelector('input')),span]));
-     groups.push({container,track,nodes,order:null});
+     const row=container.closest?.('.loop')||document.getElementById(`${prefix}-${track}`);
+     groups.push({container,track,row,nodes,order:null});
     }
     for(let i=groups.length-1;i>=0;--i){
      const group=groups[i];if(!group.container.isConnected){groups.splice(i,1);continue;}
@@ -126,6 +179,10 @@
      }
      const current=[...group.container.children].map(span=>nodeKey(span.querySelector('input'))).filter(Boolean);
      if(!(order===group.order&&current.length===wanted.length&&current.every((key,i)=>key===wanted[i]))){
+      const scope=loopFxScope(group.container);
+      const focusRestore=loopFxFocusDescriptor(document.activeElement,groups);
+      const focusPrevious=current.map(key=>loopFxFocusEntry(scope,group.track,key));
+      const focusNext=wanted.map(key=>loopFxFocusEntry(scope,group.track,key));
       for(const [key,node] of group.nodes)if(!wanted.includes(key)&&node.parentElement===group.container)node.remove();
       let previous=null;
       for(const key of wanted){
@@ -135,6 +192,7 @@
        previous=node;
       }
       group.order=order;
+      if(focusRestore)restoreLoopFxFocus(focusRestore,focusPrevious,focusNext,groups);
      }
     }
     for(let i=fields.length-1;i>=0;--i){

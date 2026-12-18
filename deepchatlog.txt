@@ -17794,3 +17794,44 @@ EVIDENCE (reported, exit 0)
 
 REMAINING FOR DETERMINISTIC VALIDATION
 - Coordinator mapped acceptance after this candidate: incremental build, syntax/contract checks, NativeUiSmoke/InputFxLayoutUi and applicable Windows/Linux 64/128 tests; independent audit; no commit or push performed.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Extend the accepted INPUT 0 FX focus-restoration pattern to loop-track effect panel rebuilds/reorders where focused placement controls are currently detached, reusing the existing focus-descriptor/fallback approach without changing DSP, saved state, IDs, visible markup or shared input-panel behavior.
+
+OUTCOME
+- Identify the loop-track effect panel rebuild path and preserve keyboard focus across chain reorder and preset recall rebuilds, restoring the surviving equivalent control without scrolling or targeting detached nodes, with safe fallback to the loop effect chain field/summary when the focused placement is removed.
+- Add focused frontend assertions and actual WebView2 assertions reusing existing retained evidence where unchanged.
+- Do not touch protected owner/private paths, deepchat.txt/log, build outputs, or unrelated working-tree changes.
+
+REMAINING FOR DETERMINISTIC VALIDATION
+- Coordinator mapped acceptance: syntax/contract checks, FrontendTests, incremental Standalone build, NativeUiSmoke (including actual WebView2 loop FX focus cases), independent audit; no commit/push.TASK TYPE: implementation handoff (candidate)
+AUTHOR: DeepSeek High
+DATE: 2026-12-18 UTC
+SOURCE CHECKPOINT: 6165817ecb912dbf149238e353bdf3c29233da8f + working-tree changes
+ACTIVE ASSIGNMENT: COMPLETE (candidate handoff)
+
+OUTCOME
+- Identified loop-track effect placement reorder/rebuild path in resources/native/signal-chain.js (AionSignalChainUI.update() removes/reinserts main and LIVE fx-container spans on manual chain edits and preset recall).
+- Added focus descriptor/decision/fallback/restore helpers modeled on INPUT 0 FX pattern. Captures focused loop effect checkbox before detach/move, restores surviving connected control with focus({preventScroll:true}), rejects detached nodes, and falls back to the row's Loop FX Chain field, then its Apply FX Preset summary (LIVE rows). DSP, saved state, IDs, visible markup, and shared input-panel behavior unchanged.
+- Added focused production-helper assertions in tests/FrontendTests.cjs and actual WebView2 real-focus assertions in tests/InputFxLayoutUi.cjs (run by NativeUiSmoke.cjs): reorder CQ->QC, preset recall to Master Glue QCG, removal to Q with chain-field fallback and scroll preservation; restores original chain.
+
+CHANGED FILES
+- resources/native/signal-chain.js
+- tests/FrontendTests.cjs
+- tests/InputFxLayoutUi.cjs
+
+VERIFIED LOCAL EVIDENCE
+- node --check: resources/native/signal-chain.js, tests/FrontendTests.cjs, tests/InputFxLayoutUi.cjs (pass)
+- FrontendTests: D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\direct-checks\frontend-loop-fx-focus-20261218T152635659899Z-b15f0a6a.log (exit 0)
+- git diff --check targeted files: clean
+
+REMAINING DETERMINISTIC VALIDATION
+- Coordinator mapped acceptance: incremental Standalone rebuild embedding updated signal-chain.js, node syntax/contract checks, FrontendTests, NativeUiSmoke including actual WebView2 loop FX focus cases (InputFxLayoutUi), independent audit; no commit/push performed.
+- Actual rebuilt-WebView2 assertion not run in worker session; reported unrun honestly.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Repair loop-track FX focus restoration in resources/native/signal-chain.js (diff vs 6165817ecb912dbf149238e353bdf3c29233da8f). Deterministic gate failed: native-ui-smoke -> tests/InputFxLayoutUi.cjs:321 'loop chain reorder restores keyboard focus to the surviving placement control without scrolling' {focused:false,connected:true,same:true,sameScroll:true,activeId:""}; log D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\9fc087898c444596b29ac58ae23c6639\check-6638a267340f43a98398b5279565fff9.log. Root cause: update() (lines ~173-188) captures focus and builds previous/next per changed group, then calls restoreLoopFxFocus for every changed group. Main loop and LIVE containers for the same track both reorder; the LIVE group is processed first (reverse groups loop), loopFxFocusDecision sees the focused main-scope control absent from LIVE previous entries, returns null, and fallback (lines ~68-70) focuses the main row's [aria-label="Loop FX Chain"] field. The main group then sees the chain field outside containers so loopFxFocusDescriptor returns null and the surviving placement is never refocused. Smallest reproducer: in-memory node run of the production helpers: descriptor(mainInput,[mainGroup,liveGroup]) -> {scope:'loop',track:19,key:'compressor'}; restoreLoopFxFocus(that, [live entry], [live entry], groups) focuses chainField instead of mainInput (mainFocused 0, chainFocused 1). Fix: restore focus only for the group/scope/track that owns the focused placement (ignore unrelated changed groups; distinguish 'focus not in this group' from 'focused placement removed'), or capture one descriptor and defer restoration until after all changed groups rebuild, using the owning group's own previous/next scope and preserving preventScroll:true plus chain/summary fallback only when the owned placement is genuinely removed/unavailable. Extend tests/FrontendTests.cjs helper assertions with a dual main+LIVE update case proving a non-owning changed group never steals focus and the owning group restores the surviving control; keep the existing tests/InputFxLayoutUi.cjs WebView2 expectations. Validate: node --check resources/native/signal-chain.js tests/FrontendTests.cjs tests/InputFxLayoutUi.cjs; node tests/FrontendTests.cjs; incremental Standalone release build; full native-ui-smoke/InputFxLayoutUi on the rebuilt WebView2 through reorder, preset recall, removal fallback and chain restore. Report command results honestly; do not weaken assertions or edit protected files; no commit/push.TASK TYPE: implementation — CANDIDATE HANDOFF
+AUTHOR/DATE: DeepSeek implementation, 2026-12-18 (UTC)
+SOURCE CHECKPOINT: working tree based on head 6165817ecb912dbf149238e353bdf3c29233da8f; changed resources/native/signal-chain.js, tests/FrontendTests.cjs, tests/InputFxLayoutUi.cjs (no commit/push).
+OUTCOME: Repaired loop-track FX focus restoration in resources/native/signal-chain.js. Added loopFxFocusOwnsGroup(focus,previous) guard in restoreLoopFxFocus so a changed group only restores or falls back when its previous entries belong to the focus's own scope/track. Unrelated main/LIVE changed groups are ignored; preventScroll:true and chain/summary fallback remain for genuinely removed or unavailable owned placements.
+TEST COVERAGE: Extended tests/FrontendTests.cjs helper assertions with dual main+LIVE update cases proving non-owning changed groups never steal focus or trigger fallback, and the owning group restores the surviving control in both main and LIVE directions. Existing loop/input placement tests and tests/InputFxLayoutUi.cjs WebView2 expectations are unchanged.
+EVIDENCE (verified locally): node --check syntax log build/agent-automation/runs/dev-syntax/loop-fx-focus-syntax-20261218T153507434537Z-f7a3592f.log (exit 0); node tests/FrontendTests.cjs log build/agent-automation/runs/dev-frontend/loop-fx-focus-frontend-20261218T153508577563Z-5b7a66ea.log (exit 0, PASS loop-track FX chain/preset reorders capture focused placement controls, restore connected survivors and fall back to chain field/summary without detached focus). Reproducer log: build/agent-automation/runs/preflight-29f0dc4cb18f45b19d615f1eac62f9a6/validation-3f0ddf34006b421cbc10b6be588f6e3e.json.
+REMAINING (unrun here; deterministic coordinator validation): incremental Standalone Release build; full native-ui-smoke/InputFxLayoutUi on rebuilt WebView2 through reorder, preset recall, removal fallback and chain restore; source-whitespace; independent audit/acceptance. No protected files, credentials, packages or downloads touched. No OS/device/listening claims.

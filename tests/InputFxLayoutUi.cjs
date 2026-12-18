@@ -294,6 +294,52 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const removedFocus=await evaluate(`(()=>{const active=document.activeElement,chain=document.getElementById('native-input-fx-chain');return {chainFocused:active===chain,activeId:active?.id||'',oldConnected:!!window.__removedFocusControl?.isConnected,oldActive:active===window.__removedFocusControl};})()`);
   assert(removedFocus.chainFocused&&!removedFocus.oldConnected&&!removedFocus.oldActive,'removed focused placement falls back to the chain field, never a detached element: '+JSON.stringify(removedFocus));
   await evaluate(`(()=>{delete window.__oldFocusControl;delete window.__presetFocusOld;delete window.__removedFocusControl;document.activeElement?.blur?.();})()`);
+  // Loop-track effect placement focus: same descriptor/fallback behavior on
+  // actual DOM nodes across chain reorder, preset recall and removal.
+  {
+   const loopTrack=19;
+   const loopOrder=()=>evaluate(`[...document.querySelector('#loop-fx-container-${loopTrack}').children].map(span=>span.querySelector('input').id.split('-').at(-1))`);
+   const waitLoopOrder=async expected=>{
+    let got=[];
+    for(let n=0;n<140;++n){got=await loopOrder();if(JSON.stringify(got)===JSON.stringify(expected))return;await delay(50);}
+    assert.fail('loop FX toggle order '+JSON.stringify({expected,got}));
+   };
+   const setLoopChain=async(order,label)=>{
+    assert((await request({operation:'signalChain',action:'set',track:loopTrack,order,expiresAt:Date.now()+3000})).ok,label);
+   };
+   const beforeLoopFocus=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const originalChain=beforeLoopFocus.tracks[loopTrack].signalChain;
+   const initialOrder=await loopOrder();
+   try{
+    await setLoopChain('CQ','loop chain focus setup CQ');
+    await waitLoopOrder(['reverse','compressor','eq']);
+    await wait(`!document.getElementById('loop-${loopTrack}-compressor')?.disabled`,'loop compressor toggle enabled');
+    assert.equal(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.focus();window.__loopFocusOld=c;window.__loopScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused loop effect placement');
+    await setLoopChain('QC','loop chain reorder QC');
+    await waitLoopOrder(['reverse','eq','compressor']);
+    const reordered=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('loop-${loopTrack}-compressor');return {focused:active===current,connected:!!current?.isConnected,same:current===window.__loopFocusOld,sameScroll:window.scrollY===window.__loopScrollY,activeId:active?.id||''};})()`);
+    assert(reordered.focused&&reordered.connected&&reordered.same&&reordered.sameScroll&&reordered.activeId===`loop-${loopTrack}-compressor`,'loop chain reorder restores keyboard focus to the surviving placement control without scrolling: '+JSON.stringify(reordered));
+    await setLoopChain('CQ','loop chain preset focus setup CQ');
+    await waitLoopOrder(['reverse','compressor','eq']);
+    assert(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.focus();window.__loopPresetOld=c;window.__loopPresetScrollY=window.scrollY;return document.activeElement===c;})()`),'precondition: focused loop placement before preset recall');
+    assert((await request({operation:'signalChain',action:'preset',track:loopTrack,preset:'Master Glue',expiresAt:Date.now()+3000})).ok,'loop preset recall Master Glue');
+    await waitLoopOrder(['reverse','eq','compressor','griz']);
+    const recalled=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('loop-${loopTrack}-compressor');return {focused:active===current,connected:!!current?.isConnected,same:current===window.__loopPresetOld,sameScroll:window.scrollY===window.__loopPresetScrollY,activeId:active?.id||''};})()`);
+    assert(recalled.focused&&recalled.connected&&recalled.same&&recalled.sameScroll&&recalled.activeId===`loop-${loopTrack}-compressor`,'loop preset recall restores keyboard focus to the surviving placement control without scrolling: '+JSON.stringify(recalled));
+    assert(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.focus();window.__loopRemovedOld=c;window.__loopRemovedScrollY=window.scrollY;return document.activeElement===c;})()`),'precondition: focused loop placement before removal');
+    await setLoopChain('Q','loop chain removing focused placement');
+    await waitLoopOrder(['reverse','eq']);
+    const removed=await evaluate(`(()=>{const active=document.activeElement,field=document.querySelector('#loop-${loopTrack} [aria-label="Loop FX Chain"]');return {chainFocused:active===field,sameScroll:window.scrollY===window.__loopRemovedScrollY,activeId:active?.id||'',oldConnected:!!window.__loopRemovedOld?.isConnected,oldActive:active===window.__loopRemovedOld};})()`);
+    assert(removed.chainFocused&&removed.sameScroll&&!removed.oldConnected&&!removed.oldActive,'removed focused loop placement falls back to the loop FX chain field without scrolling, never a detached node: '+JSON.stringify(removed));
+   }finally{
+    try{
+     await setLoopChain(originalChain,'restore original loop chain');
+     await waitLoopOrder(initialOrder);
+    }finally{
+     await evaluate(`(()=>{delete window.__loopFocusOld;delete window.__loopPresetOld;delete window.__loopRemovedOld;delete window.__loopScrollY;delete window.__loopPresetScrollY;delete window.__loopRemovedScrollY;document.activeElement?.blur?.();})()`);
+    }
+   }
+  }
  }catch(error){
   try{console.error('Layout failure state',JSON.stringify(await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {chain:document.getElementById('native-input-fx-chain')?.value,links:[...document.querySelectorAll('#native-input-fx-links button')].map(e=>e.dataset.letter).join(''),status:document.getElementById('native-status')?.textContent,mixer:s.mixer};})()`)));}catch{}
   throw error;

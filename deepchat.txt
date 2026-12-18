@@ -1,10 +1,1 @@
-TASK TYPE: implementation
-ACTIVE ASSIGNMENT: Extend the accepted INPUT 0 FX focus-restoration pattern to loop-track effect panel rebuilds/reorders where focused placement controls are currently detached, reusing the existing focus-descriptor/fallback approach without changing DSP, saved state, IDs, visible markup or shared input-panel behavior.
-
-OUTCOME
-- Identify the loop-track effect panel rebuild path and preserve keyboard focus across chain reorder and preset recall rebuilds, restoring the surviving equivalent control without scrolling or targeting detached nodes, with safe fallback to the loop effect chain field/summary when the focused placement is removed.
-- Add focused frontend assertions and actual WebView2 assertions reusing existing retained evidence where unchanged.
-- Do not touch protected owner/private paths, deepchat.txt/log, build outputs, or unrelated working-tree changes.
-
-REMAINING FOR DETERMINISTIC VALIDATION
-- Coordinator mapped acceptance: syntax/contract checks, FrontendTests, incremental Standalone build, NativeUiSmoke (including actual WebView2 loop FX focus cases), independent audit; no commit/push.
+TASK TYPE: implementation — ACTIVE ASSIGNMENT: Add an actual-WebView2 dual main+LIVE snapshot update regression in tests/InputFxLayoutUi.cjs (and fix resources/native/signal-chain.js only if a real failure is reproduced): while a control inside one loop card FX placement group has focus, mutate both the main and LIVE signal chains for that track in one update so both groups rebuild, then assert focus never lands on the non-owning card chain field/summary and the owning card restores the surviving placement with preventScroll. Keep existing cleanup/restoration and run node tests/InputFxLayoutUi.cjs against the built Standalone plus FrontendTests; no protected files or package changes.
