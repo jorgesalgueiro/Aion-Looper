@@ -314,23 +314,57 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     await setLoopChain('CQ','loop chain focus setup CQ');
     await waitLoopOrder(['reverse','compressor','eq']);
     await wait(`!document.getElementById('loop-${loopTrack}-compressor')?.disabled`,'loop compressor toggle enabled');
-    assert.equal(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.focus();window.__loopFocusOld=c;window.__loopScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused loop effect placement');
+    assert.equal(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__loopFocusOld=c;window.__loopScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused loop effect placement');
     await setLoopChain('QC','loop chain reorder QC');
     await waitLoopOrder(['reverse','eq','compressor']);
     const reordered=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('loop-${loopTrack}-compressor');return {focused:active===current,connected:!!current?.isConnected,same:current===window.__loopFocusOld,sameScroll:window.scrollY===window.__loopScrollY,activeId:active?.id||''};})()`);
     assert(reordered.focused&&reordered.connected&&reordered.same&&reordered.sameScroll&&reordered.activeId===`loop-${loopTrack}-compressor`,'loop chain reorder restores keyboard focus to the surviving placement control without scrolling: '+JSON.stringify(reordered));
     await setLoopChain('CQ','loop chain preset focus setup CQ');
     await waitLoopOrder(['reverse','compressor','eq']);
-    assert(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.focus();window.__loopPresetOld=c;window.__loopPresetScrollY=window.scrollY;return document.activeElement===c;})()`),'precondition: focused loop placement before preset recall');
+    assert(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__loopPresetOld=c;window.__loopPresetScrollY=window.scrollY;return document.activeElement===c;})()`),'precondition: focused loop placement before preset recall');
     assert((await request({operation:'signalChain',action:'preset',track:loopTrack,preset:'Master Glue',expiresAt:Date.now()+3000})).ok,'loop preset recall Master Glue');
     await waitLoopOrder(['reverse','eq','compressor','griz']);
     const recalled=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('loop-${loopTrack}-compressor');return {focused:active===current,connected:!!current?.isConnected,same:current===window.__loopPresetOld,sameScroll:window.scrollY===window.__loopPresetScrollY,activeId:active?.id||''};})()`);
     assert(recalled.focused&&recalled.connected&&recalled.same&&recalled.sameScroll&&recalled.activeId===`loop-${loopTrack}-compressor`,'loop preset recall restores keyboard focus to the surviving placement control without scrolling: '+JSON.stringify(recalled));
-    assert(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.focus();window.__loopRemovedOld=c;window.__loopRemovedScrollY=window.scrollY;return document.activeElement===c;})()`),'precondition: focused loop placement before removal');
+    assert(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__loopRemovedOld=c;window.__loopRemovedScrollY=window.scrollY;return document.activeElement===c;})()`),'precondition: focused loop placement before removal');
     await setLoopChain('Q','loop chain removing focused placement');
     await waitLoopOrder(['reverse','eq']);
     const removed=await evaluate(`(()=>{const active=document.activeElement,field=document.querySelector('#loop-${loopTrack} [aria-label="Loop FX Chain"]');return {chainFocused:active===field,sameScroll:window.scrollY===window.__loopRemovedScrollY,activeId:active?.id||'',oldConnected:!!window.__loopRemovedOld?.isConnected,oldActive:active===window.__loopRemovedOld};})()`);
     assert(removed.chainFocused&&removed.sameScroll&&!removed.oldConnected&&!removed.oldActive,'removed focused loop placement falls back to the loop FX chain field without scrolling, never a detached node: '+JSON.stringify(removed));
+    // Dual main+LIVE snapshot update for the same track: one chain mutation
+    // rebuilds both card placement groups; only the owning card may restore
+    // focus to its surviving placement, without scrolling or chain fallback.
+    const dualOrders=async()=>evaluate(`(()=>{const read=id=>[...document.querySelector('#'+id).children].map(span=>span.querySelector('input').id.split('-').at(-1));return {main:read('loop-fx-container-${loopTrack}'),live:read('live-loop-fx-container-${loopTrack}')};})()`);
+    const waitDualOrders=async expected=>{
+     let got;
+     for(let n=0;n<140;++n){got=await dualOrders();if(JSON.stringify(got.main)===JSON.stringify(expected)&&JSON.stringify(got.live)===JSON.stringify(expected))return got;await delay(50);}
+     assert.fail('dual main+LIVE loop FX order '+JSON.stringify({expected,got}));
+    };
+    const installFocusAudit=async()=>evaluate(`(()=>{if(!window.__dualFocusRestore){const original=HTMLElement.prototype.focus;window.__dualFocusRestore=()=>{HTMLElement.prototype.focus=original;};HTMLElement.prototype.focus=function(options){(window.__dualFocusCalls||(window.__dualFocusCalls=[])).push({id:this.id||'',aria:this.getAttribute?.('aria-label')||'',card:this.closest?.('.loop')?.id||'',preventScroll:!!(options&&options.preventScroll)});return original.call(this,options);};}window.__dualFocusCalls=[];return true;})()`);
+    try{
+     await setLoopChain('CQ','dual main+LIVE focus setup CQ');
+     await waitDualOrders(['reverse','compressor','eq']);
+     await wait(`!document.getElementById('loop-${loopTrack}-compressor')?.disabled&&!document.getElementById('live-loop-${loopTrack}-compressor')?.disabled`,'dual main/LIVE placement controls enabled');
+     await installFocusAudit();
+     assert.equal(await evaluate(`(()=>{const c=document.getElementById('loop-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__dualScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused main card placement before dual rebuild');
+     await setLoopChain('QC','dual main+LIVE reorder QC');
+     await waitDualOrders(['reverse','eq','compressor']);
+     const mainOwned=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('loop-${loopTrack}-compressor'),live=document.getElementById('live-loop-${loopTrack}');return {focused:active===current,connected:!!current?.isConnected,sameScroll:window.scrollY===window.__dualScrollY,activeId:active?.id||'',nonOwningFocused:!!active&&live?.contains(active),calls:window.__dualFocusCalls.slice()};})()`);
+     assert(mainOwned.focused&&mainOwned.connected&&mainOwned.sameScroll&&mainOwned.activeId===`loop-${loopTrack}-compressor`&&!mainOwned.nonOwningFocused,'dual main+LIVE rebuild restores main placement focus without scrolling or landing on LIVE/non-owning chain controls: '+JSON.stringify(mainOwned));
+     assert(mainOwned.calls.some(call=>call.id===`loop-${loopTrack}-compressor`&&call.card===`loop-${loopTrack}`&&call.preventScroll)&&!mainOwned.calls.some(call=>call.card===`live-loop-${loopTrack}`||call.aria==='Apply FX Preset'||call.aria==='Loop FX Chain'),'main card restores its surviving placement with preventScroll and never focuses the non-owning LIVE card chain summary: '+JSON.stringify(mainOwned.calls));
+     // Symmetric LIVE-owned focus while both groups rebuild from one update.
+     await evaluate(`document.querySelectorAll('.main-tab-btn')[3].click()`);
+     await wait(`document.getElementById('ws-live')?.classList.contains('active')&&!!document.getElementById('live-loop-${loopTrack}-compressor')&&!document.getElementById('live-loop-${loopTrack}-compressor')?.disabled`,'LIVE card placement visible and enabled');
+     await installFocusAudit();
+     assert.equal(await evaluate(`(()=>{const c=document.getElementById('live-loop-${loopTrack}-compressor');c.scrollIntoView({behavior:'instant',block:'center'});c.focus();window.__dualScrollY=window.scrollY;return document.activeElement===c;})()`),true,'precondition: focused LIVE card placement before dual rebuild');
+     await setLoopChain('CQ','dual main+LIVE reorder back CQ');
+     await waitDualOrders(['reverse','compressor','eq']);
+     const liveOwned=await evaluate(`(()=>{const active=document.activeElement,current=document.getElementById('live-loop-${loopTrack}-compressor'),live=document.getElementById('live-loop-${loopTrack}'),main=document.getElementById('loop-${loopTrack}');return {focused:active===current,connected:!!current?.isConnected,sameScroll:window.scrollY===window.__dualScrollY,activeId:active?.id||'',nonOwningFocused:!!active&&(main?.contains(active)||active===live?.querySelector('select[aria-label="Apply FX Preset"]')),calls:window.__dualFocusCalls.slice()};})()`);
+     assert(liveOwned.focused&&liveOwned.connected&&liveOwned.sameScroll&&liveOwned.activeId===`live-loop-${loopTrack}-compressor`&&!liveOwned.nonOwningFocused,'dual main+LIVE rebuild restores LIVE placement focus without scrolling or landing on main/non-owning chain controls: '+JSON.stringify(liveOwned));
+     assert(liveOwned.calls.some(call=>call.id===`live-loop-${loopTrack}-compressor`&&call.card===`live-loop-${loopTrack}`&&call.preventScroll)&&!liveOwned.calls.some(call=>call.card===`loop-${loopTrack}`||call.aria==='Apply FX Preset'||call.aria==='Loop FX Chain'),'LIVE card restores its surviving placement with preventScroll and never focuses the non-owning main card chain field/summary: '+JSON.stringify(liveOwned.calls));
+    }finally{
+     await evaluate(`(()=>{window.__dualFocusRestore?.();delete window.__dualFocusRestore;delete window.__dualFocusCalls;delete window.__dualScrollY;document.querySelectorAll('.main-tab-btn')[0]?.click();})()`);
+    }
    }finally{
     try{
      await setLoopChain(originalChain,'restore original loop chain');
