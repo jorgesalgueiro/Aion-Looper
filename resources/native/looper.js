@@ -42,6 +42,8 @@
 .input-fx-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px;align-items:start}
 .input-fx-placement{min-width:0;margin:0;border:1px solid var(--term-dim,#333);padding:6px}
 .input-fx-placement-header{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;color:var(--term-cyan,#0ff);margin-bottom:4px}
+.input-fx-placement-state{font-size:10px;color:#888}
+.input-fx-placement-state[data-enabled="true"]{color:#0f0}
 .input-fx-placement .retro-module{margin:0;border:0;padding:0}
 .input-fx-placement[data-effect="eq"]{grid-column:1 / -1}
 .input-fx-empty{font-size:11px;color:#888;margin:4px 0}
@@ -966,7 +968,7 @@
             const intent=inputFxEnabledIntents.get(key);
             if(intent?.serial===serial){
                 if(reply?.ok)intent.settled=true;
-                else inputFxEnabledIntents.delete(key);
+                else {inputFxEnabledIntents.delete(key);refresh();}
             }
             return reply;
         }
@@ -1034,6 +1036,7 @@
             wrapper.dataset.inputSlot=String(slot);wrapper.dataset.backend=backend;wrapper.dataset.effect=meta.key;
             const header=document.createElement('div');header.className='input-fx-placement-header';
             const label=document.createElement('span');label.textContent=`FX ${slot+1} · ${meta.name} (${meta.letter})`;
+            const status=document.createElement('span');status.className='input-fx-placement-state';status.id=`native-input-0-fx-${slot}-state`;
             const clear=document.createElement('button');clear.type='button';clear.className='small';clear.textContent='CLEAR SLOT';
             clear.setAttribute('aria-label',`Clear input FX slot ${slot+1}`);clear.dataset.inputFxClear=String(slot);
             clear.addEventListener('click',()=>{
@@ -1042,12 +1045,12 @@
                 const current=inputFxEntry(slot,backend);
                 sendMixer({slot,backend:'empty',expectedBackend:current?.backend??backend},false,'fx');
             });
-            header.append(label,clear);
+            header.append(label,status,clear);
             const mount=document.createElement('div');mount.className='input-fx-panel-mount';
             wrapper.append(header,mount);
             const target=createInputFxTarget(meta,slot);target.mount=mount;
             const panel=window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify});
-            return {slot,backend,meta,wrapper,panel,clear};
+            return {slot,backend,meta,wrapper,panel,clear,status};
         }
         function renderInputFxPanels(active=inputFxActive){
             inputFxActive=active;
@@ -1072,6 +1075,10 @@
             }
             for(const entry of inputFxPanelsBySlot.values()){
                 entry.panel.update();
+                const fx=inputFxEntry(entry.slot,entry.backend);
+                const enabledState=inputFxEffectiveEnabled(entry.slot,entry.backend,!!fx?.enabled);
+                entry.status.textContent=enabledState?'ACTIVE':'BYPASSED';
+                entry.status.dataset.enabled=String(enabledState);
                 entry.clear.disabled=!active;
             }
         }

@@ -1921,7 +1921,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
      sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,
      effectiveEnabled:inputFxEffectiveEnabled,intents:inputFxEnabledIntents,
      mutationSerial:()=>inputFxMutationSerial,
-     renderInputFxPanels,poll
+     renderInputFxPanels,poll,entries:()=>inputFxPanelsBySlot,panels:()=>inputFxPanels
     };`,context);
    api=context.__fx;
    api.setRpc=fn=>{handler=fn;};
@@ -1972,6 +1972,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    h.api.queueSnapshot(staleSnapshot);
    const polling=h.api.poll();
    await h.eqTarget().dispatch('toggle');
+   const entry=h.api.entries().get(0);
+   assert(entry&&entry.wrapper.children[0].children.includes(entry.status),'placement header owns the state indicator');
+   assert.equal(entry.status.textContent,'ACTIVE','production renderInputFxPanels shows active state after effective toggle');
+   assert.equal(entry.status.dataset.enabled,'true');
    const fence=h.api.mutationSerial();
    deliverSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
@@ -1981,16 +1985,22 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),true,'settled intent overrides a stale pre-fence snapshot');
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),true,'repeated pre-fence snapshots retain the settled intent');
    assert(h.api.intents.has('0:native:eq'),'stale pre-fence snapshot does not delete the settled intent');
+   assert.equal(entry.status.textContent,'ACTIVE','pre-fence snapshot keeps the active header state');
    assert.deepEqual(h.state.errors,[]);
   }
   {
    const h=await makeHarness();
    await h.eqTarget().dispatch('toggle');
+   const entry=h.api.entries().get(0);
+   assert.equal(entry.status.textContent,'ACTIVE','production renderInputFxPanels shows active state after effective toggle');
+   assert.equal(entry.status.dataset.enabled,'true');
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'post-fence snapshot expires settled intent to native state');
    assert(!h.api.intents.has('0:native:eq'),'post-fence expiry removes the settled intent');
+   assert.equal(entry.status.textContent,'BYPASSED','post-fence expiry returns the placement header to bypassed');
+   assert.equal(entry.status.dataset.enabled,'false');
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:true},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
@@ -2034,11 +2044,15 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   }
   {
    const h=await makeHarness();
+   const entry=h.api.entries().get(0);
+   assert.equal(entry.status.textContent,'BYPASSED','initial disabled placement header shows bypassed');
    h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
    const reply=await h.eqTarget().dispatch('toggle');
    assert.deepEqual(JSON.parse(JSON.stringify(reply)),{ok:false,error:'Input mixer command rejected'});
    assert.equal(h.api.intents.size,0,'rejected toggle rolls back its intent');
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'rejected toggle falls back to native disabled state');
+   assert.equal(entry.status.textContent,'BYPASSED','rejected toggle rolls the placement header back to bypassed');
+   assert.equal(entry.status.dataset.enabled,'false');
    assert.deepEqual(h.state.errors,['Input mixer command rejected'],'rejected toggle surfaces once without spurious errors');
   }
   {
