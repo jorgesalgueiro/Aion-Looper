@@ -1540,11 +1540,17 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 main.addEventListener('pointerdown',e=>{
                     if(e.button!==0||e.isPrimary===false)return;
                     e.preventDefault();selected=i;
-                    try{main.setPointerCapture(e.pointerId);main._capturedPointer=e.pointerId;}catch{}
+                    main._capturedPointer=e.pointerId;
+                    try{main.setPointerCapture(e.pointerId);}catch{}
                     keyboard.press(i,`pointer:${e.pointerId}`);
                 });
-                main.addEventListener('pointerup',e=>{delete main._capturedPointer;keyboard.release(`pointer:${e.pointerId}`);});
-                for(const event of ['pointercancel','lostpointercapture'])main.addEventListener(event,e=>{delete main._capturedPointer;keyboard.release(`pointer:${e.pointerId}`,true);});
+                const releasePointer=(e,cancel=false)=>{
+                    if(e.isPrimary===false||main._capturedPointer!==e.pointerId)return;
+                    delete main._capturedPointer;
+                    keyboard.release(`pointer:${e.pointerId}`,cancel);
+                };
+                main.addEventListener('pointerup',e=>releasePointer(e));
+                for(const event of ['pointercancel','lostpointercapture'])main.addEventListener(event,e=>releasePointer(e,true));
                 const volume=bind(row.querySelector(`#loop-vol-slider-${i}`),e=>queueControl('volume',i,Number(e.target.value)),'input');
                 const feedback=bind(row.querySelector(`#loop-fbk-slider-${i}`),e=>queueControl('feedback',i,Number(e.target.value)),'input');
                 const pan=bind(row.querySelector(`#loop-pan-slider-${i}`),e=>queueControl('pan',i,Number(e.target.value)),'input');

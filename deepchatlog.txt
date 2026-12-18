@@ -17958,3 +17958,27 @@ VERIFICATION RUN:
 REMAINING FOR DETERMINISTIC VALIDATION:
 - Coordinator configured incremental build, syntax/contract checks, applicable Windows/Linux 64/128 mapped gates, and independent code audit. Listening/device/OS-dialog claims unchanged; none claimed here.
 - Protected owner/private paths and coordinator metadata were not edited.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+Harden main-button pointer-hold tracking to be exact per pointerId in resources/native/looper.js: store/clear _capturedPointer and release only for the matching pointerId (ignore non-primary pointerup/pointercancel/lostpointercapture), preserving structural disable and genuine lost-capture cancellation plus 600 ms/4 s semantics. Add a focused deterministic NativeUiSmoke regression where a secondary pointer cancels/releases while a primary press is held through transient audioReady=false and the held action still dispatches once without release duplicate. Verify with node --check, incremental Standalone build and native-ui-smoke-input-fx.ps1. Keep owner/private protected paths untouched; no DSP, state, schema or packaging changes.TASK TYPE: implementation (candidate handoff)
+Author: DeepSeek implementation worker, 2026-12-18
+Source checkpoint: HEAD 14d5a7888bf32e700dbee815431d4e2af9a99248 plus uncommitted candidate edits; preflight passed.
+
+ACTIVE ASSIGNMENT (implemented)
+Harden main-button pointer-hold tracking to be exact per pointerId in resources/native/looper.js: store/clear _capturedPointer and release only for the matching pointerId (ignore non-primary pointerup/pointercancel/lostpointercapture), preserving structural disable and genuine lost-capture cancellation plus 600 ms/4 s semantics. Add a focused deterministic NativeUiSmoke regression where a secondary pointer cancels/releases while a primary press is held through transient audioReady=false and the held action still dispatches once without release duplicate. Keep owner/private protected paths untouched; no DSP, state, schema or packaging changes.
+
+OUTCOME / CHANGED FILES
+- resources/native/looper.js: pointerdown stores _capturedPointer before setPointerCapture and ignores non-primary/button!=0; shared releasePointer clears/releases only when isPrimary!==false and _capturedPointer===e.pointerId; pointerup uses normal release, pointercancel/lostpointercapture use cancel release. Primary genuine lost-capture still cancels; mismatched/secondary events cannot clear capture or disable the active main button during transient audioReady=false. Existing 600 ms/4 s AionPerformance semantics unchanged.
+- tests/NativeUiSmoke.cjs: extended existing transient audio-unavailable hold regression to capture primary pointerId, inject secondary touch pointerdown/up/pointercancel/lostpointercapture while audioReady=false, assert capture/press ownership and enabled main button remain, then verify primary release yields exactly press+held-action requests with no duplicate.
+
+VALIDATION RUN (candidate evidence, not coordinator acceptance)
+- Node syntax checks passed: resources/native/looper.js and tests/NativeUiSmoke.cjs.
+  build/agent-automation/direct-checks/node-check-pointer-hold-20261218T173210510518Z-aa7a4103.log
+  build/agent-automation/direct-checks/node-check-native-ui-smoke-20261218T173210903269Z-d23d8aae.log
+- Incremental Release Standalone build passed (AionLooper_Standalone, parallel 2, TrackFileAccess=false, CL_MPCount=2):
+  build/agent-automation/direct-checks/standalone-pointer-hold-build2-20261218T173223234532Z-95f501f3.log
+- Actual native-ui-smoke-input-fx.ps1 passed against rebuilt Standalone/WebView2, including new assertions and existing mouse/keyboard hold checks:
+  build/agent-automation/direct-checks/native-ui-smoke-pointer-hold-20261218T173243007551Z-e26db719.log
+
+REMAINING FOR DETERMINISTIC VALIDATION
+Coordinator incremental/build contract checks, mapped native/Windows/Linux tests, independent code audit and acceptance. No DSP, state/schema, protected-file or package changes. No listening/device/OS-dialog claims.
