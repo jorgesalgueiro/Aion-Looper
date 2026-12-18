@@ -1551,6 +1551,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 };
                 main.addEventListener('pointerup',e=>releasePointer(e));
                 for(const event of ['pointercancel','lostpointercapture'])main.addEventListener(event,e=>releasePointer(e,true));
+                // Without pointer capture (or when the pointer is released outside
+                // the button) the window still receives the matching primary event.
+                window.addEventListener('pointerup',e=>releasePointer(e));
+                for(const event of ['pointercancel','lostpointercapture'])window.addEventListener(event,e=>releasePointer(e,true));
                 const volume=bind(row.querySelector(`#loop-vol-slider-${i}`),e=>queueControl('volume',i,Number(e.target.value)),'input');
                 const feedback=bind(row.querySelector(`#loop-fbk-slider-${i}`),e=>queueControl('feedback',i,Number(e.target.value)),'input');
                 const pan=bind(row.querySelector(`#loop-pan-slider-${i}`),e=>queueControl('pan',i,Number(e.target.value)),'input');
