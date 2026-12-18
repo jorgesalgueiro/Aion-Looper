@@ -1951,10 +1951,11 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    let handler=async()=>({ok:true});
    const makeEl=(id='')=>{
     const listeners={};
-    const el={id,listeners,className:'',textContent:'',disabled:false,value:'',dataset:{},style:{},children:[],
+    const el={id,listeners,className:'',textContent:'',disabled:false,value:'',dataset:{},style:{},children:[],attrs:{},
      append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
      addEventListener(type,fn){(listeners[type]??=[]).push(fn);},
-     setAttribute(){},querySelectorAll:()=>[],querySelector:()=>null,
+     setAttribute(name,value){this.attrs[name]=String(value);},
+     getAttribute(name){return this.attrs[name]??null;},querySelectorAll:()=>[],querySelector:()=>null,
      scrollIntoView(options){state.scrolls.push({element:el,options});},
      click(){for(const fn of listeners.click||[])fn({type:'click',target:el,preventDefault(){},stopPropagation(){}});}};
     return el;
@@ -2193,6 +2194,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.scopeActiveCount.dataset.enabled,'false');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 0 of 2 placements active','initial strip title reflects native disabled placements');
    assert.equal(h.scopeActiveCount.title,h.activeCount.title,'initial scope title reflects native disabled placements');
+   assert.equal(h.activeCount.getAttribute('aria-label'),'Input 0 FX chain: 0 of 2 placements active','initial strip aria-label reflects zero active placements');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.getAttribute('aria-label'),'initial scope aria-label reflects zero active placements');
+   assert.equal(entry.status.getAttribute('aria-label'),'Input 0 FX placement 1 BYPASSED','initial bypassed placement aria-label carries no preset text');
    h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
    const reply=await h.eqTarget().dispatch('toggle');
    assert.deepEqual(JSON.parse(JSON.stringify(reply)),{ok:false,error:'Input mixer command rejected'});
@@ -2205,6 +2209,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.scopeActiveCount.dataset.enabled,'false');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 0 of 2 placements active','rejected toggle rolls the strip title back to native state');
    assert.equal(h.scopeActiveCount.title,h.activeCount.title,'rejected toggle rolls the scope title back to native state');
+   assert.equal(h.activeCount.getAttribute('aria-label'),'Input 0 FX chain: 0 of 2 placements active','rejected toggle rolls summary aria-labels back to native state');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.getAttribute('aria-label'),'rejected toggle keeps both summary aria-labels synchronized');
    assert.deepEqual(h.state.errors,['Input mixer command rejected'],'rejected toggle surfaces once without spurious errors');
   }
   {
@@ -2215,6 +2221,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.scopeActiveCount.dataset.enabled,'true');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 1 placements active','strip title reflects native enabled placement');
    assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope title reflects native enabled placement');
+   assert.equal(h.activeCount.getAttribute('aria-label'),'Input 0 FX chain: 1 of 1 placements active','strip aria-label reflects native enabled placement');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.getAttribute('aria-label'),'scope aria-label reflects native enabled placement');
    h.setRpc(async()=>{throw Error('transport');});
    const reply=await h.eqTarget().dispatch('toggle');
    assert.equal(reply,null,'transport-failed toggle returns no reply');
@@ -2242,10 +2250,15 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(entries.get(1).status.textContent,'ACTIVE · Bass','duplicate EQ placement keeps its own stored preset in its header');
    assert.equal(entries.get(2).status.textContent,'BYPASSED · drums','bypassed placement header still reports its natively stored preset');
    assert(entries.get(0).status.title.includes('Drums')&&entries.get(1).status.title.includes('Bass'),'placement status tooltip names the stored preset');
+   assert.equal(entries.get(0).status.getAttribute('aria-label'),'Input 0 FX placement 1 ACTIVE · Drums','active placement status aria-label carries state and stored preset');
+   assert.equal(entries.get(1).status.getAttribute('aria-label'),'Input 0 FX placement 2 ACTIVE · Bass','duplicate active placement status aria-label stays independent');
+   assert.equal(entries.get(2).status.getAttribute('aria-label'),'Input 0 FX placement 3 BYPASSED · drums','bypassed placement status aria-label carries state and stored preset');
    assert(entries.get(0).wrapper.children[0].children.includes(entries.get(0).status),'placement header owns the preset-bearing status');
    const expectedTitle='Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Bass';
    assert.equal(h.activeCount.title,expectedTitle,'strip summary tooltip lists each active placement preset with its slot/letter');
    assert.equal(h.scopeActiveCount.title,expectedTitle,'scope-panel summary tooltip shares the active preset list');
+   assert.equal(h.activeCount.getAttribute('aria-label'),expectedTitle,'strip summary aria-label carries the active count and preset list');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),expectedTitle,'scope summary aria-label carries the active count and preset list');
    assert.equal(h.activeCount.title,expectedTitle,'duplicate placements remain independently listed');
    assert(!h.activeCount.title.includes('FX 3')&&!h.activeCount.title.includes('bypassed'),'bypassed placement preset is not listed in the active summary');
    const slot1=h.api.createTarget({key:'eq',backend:'native:eq'},1);
@@ -2264,6 +2277,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · Guitar','preset apply updates only the target placement header');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Guitar','strip tooltip updates after preset apply');
    assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope tooltip updates after preset apply');
+   assert.equal(h.api.entries().get(1).status.getAttribute('aria-label'),'Input 0 FX placement 2 ACTIVE · Guitar','preset apply updates the target placement aria-label in place');
+   assert.equal(h.activeCount.getAttribute('aria-label'),h.activeCount.title,'strip summary aria-label updates after preset apply');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.title,'scope summary aria-label updates after preset apply');
    // Manual/MIDI parameter edit clears the stored preset on one placement only.
    const edited=await h.eqTarget().dispatch('set',{values:{p1Gain:5}});
    assert.equal(edited.ok,true,'manual/MIDI input parameter edit succeeds');
@@ -2275,6 +2291,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · Guitar','manual edit cannot clear the duplicate placement preset header');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 2 of 3 placements active · FX 2 Q: Guitar','manual/MIDI edit clears only its placement preset from the tooltip');
    assert.equal(h.scopeActiveCount.title,h.activeCount.title,'scope tooltip follows manual/MIDI edit clearing');
+   assert.equal(h.api.entries().get(0).status.getAttribute('aria-label'),'Input 0 FX placement 1 ACTIVE','manual edit clearing removes the stored preset from the empty-preset placement aria-label');
+   assert.equal(h.api.entries().get(1).status.getAttribute('aria-label'),'Input 0 FX placement 2 ACTIVE · Guitar','manual edit keeps the duplicate placement aria-label');
+   assert.equal(h.activeCount.getAttribute('aria-label'),'Input 0 FX chain: 2 of 3 placements active · FX 2 Q: Guitar','strip summary aria-label drops the cleared preset');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.getAttribute('aria-label'),'scope summary aria-label follows manual/MIDI edit clearing');
    // Rejected preset request retains the authoritative stored name and error behavior.
    h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
    const rejected=await h.eqTarget().dispatch('preset',{preset:'Drums'});
@@ -2282,6 +2302,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.entries().get(0).status.textContent,'ACTIVE','rejected preset request leaves the header at native state');
    assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · Guitar','rejected preset request leaves duplicate placement header at native state');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 2 of 3 placements active · FX 2 Q: Guitar','rejected preset request leaves tooltip at native state');
+   assert.equal(h.api.entries().get(0).status.getAttribute('aria-label'),'Input 0 FX placement 1 ACTIVE','rejected preset request leaves the placement aria-label at native state');
+   assert.equal(h.activeCount.getAttribute('aria-label'),'Input 0 FX chain: 2 of 3 placements active · FX 2 Q: Guitar','rejected preset request leaves summary aria-labels at native state');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.getAttribute('aria-label'),'rejected preset request keeps both summary aria-labels synchronized');
    assert.equal(h.state.errors.at(-1),'Input mixer command rejected','rejected preset request surfaces the native error');
    h.setRpc(async()=>({ok:true}));
    // Full preset recall replaces the chain and all stored preset names.
@@ -2293,6 +2316,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.entries().get(0).status.textContent,'BYPASSED · Vocal Presence','full preset recall updates placement header with stored preset');
    assert.equal(h.api.entries().get(1).status.textContent,'ACTIVE · drums','full preset recall updates each recalled placement header');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active · FX 2 C: drums','full preset recall updates the tooltip to active recalled presets');
+   assert.equal(h.api.entries().get(0).status.getAttribute('aria-label'),'Input 0 FX placement 1 BYPASSED · Vocal Presence','full preset recall updates the bypassed placement aria-label');
+   assert.equal(h.api.entries().get(1).status.getAttribute('aria-label'),'Input 0 FX placement 2 ACTIVE · drums','full preset recall updates the active placement aria-label');
+   assert.equal(h.activeCount.getAttribute('aria-label'),h.activeCount.title,'full preset recall updates the strip summary aria-label');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.title,'full preset recall updates the scope summary aria-label');
    // Chain preset recall keeps stored settings/preset names while order changes.
    const chainRecall=await h.api.sendMixer({presetId:9},false,'applyChainPreset');
    assert.equal(chainRecall.ok,true,'chain preset recall succeeds');
@@ -2302,6 +2329,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.entries().get(0).status.textContent,'ACTIVE · drums','chain recall header follows recalled order and stored preset');
    assert.equal(h.api.entries().get(1).status.textContent,'BYPASSED · Vocal Presence','chain recall keeps matching stored preset in its new slot header');
    assert.equal(h.activeCount.title,'Input 0 FX chain: 1 of 2 placements active · FX 1 C: drums','chain recall tooltip follows recalled order and stored preset names');
+   assert.equal(h.api.entries().get(0).status.getAttribute('aria-label'),'Input 0 FX placement 1 ACTIVE · drums','chain recall updates placement aria-label with the new slot and preset');
+   assert.equal(h.api.entries().get(1).status.getAttribute('aria-label'),'Input 0 FX placement 2 BYPASSED · Vocal Presence','chain recall keeps the matched preset in the moved placement aria-label');
+   assert.equal(h.activeCount.getAttribute('aria-label'),h.activeCount.title,'chain recall updates the summary aria-label with slot/letter details');
+   assert.equal(h.scopeActiveCount.getAttribute('aria-label'),h.activeCount.title,'chain recall keeps both summary aria-labels synchronized');
    // Fresh editor/reload builds the same visibility from native snapshot alone.
    const reloaded=await makeHarness();
    await reloaded.setSnapshot(snapshot([
@@ -2311,7 +2342,11 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(reloaded.api.entries().get(0).status.textContent,'ACTIVE · Drums','reload restores stored preset header without local state');
    assert.equal(reloaded.api.entries().get(1).status.textContent,'ACTIVE · Bass','reload restores duplicate placement stored presets independently');
    assert.equal(reloaded.activeCount.title,expectedTitle,'reload restores the active preset tooltip from the native snapshot');
-   console.log('PASS: input FX placement headers/status and active summary tooltip surface natively stored presets through apply, manual/MIDI clearing, rejection, full/chain recall and reload');
+   assert.equal(reloaded.api.entries().get(0).status.getAttribute('aria-label'),'Input 0 FX placement 1 ACTIVE · Drums','reload restores the placement aria-label from the native snapshot');
+   assert.equal(reloaded.api.entries().get(1).status.getAttribute('aria-label'),'Input 0 FX placement 2 ACTIVE · Bass','reload restores duplicate placement aria-labels independently');
+   assert.equal(reloaded.activeCount.getAttribute('aria-label'),expectedTitle,'reload restores the strip summary aria-label from the native snapshot');
+   assert.equal(reloaded.scopeActiveCount.getAttribute('aria-label'),expectedTitle,'reload restores the scope summary aria-label from the native snapshot');
+   console.log('PASS: input FX placement headers/status, active summary tooltips and accessible names surface natively stored presets through apply, manual/MIDI clearing, rejection, full/chain recall and reload');
   }
   {
    const h=await makeHarness();

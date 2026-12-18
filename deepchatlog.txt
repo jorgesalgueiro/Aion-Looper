@@ -17600,3 +17600,51 @@ EVIDENCE (all passed)
 
 REMAINING FOR DETERMINISTIC VALIDATION
 Coordinator configured incremental build/contracts/applicable Windows+Linux 64/128 checks remain for deterministic validation (no native source/DSP/state/CLI changed; native 64/128 not rerun here). Supervisor owns audit/acceptance and next dispatch. Listening/physical device/OS-dialog checks not run (none applicable).
+AUTHOR: implementation worker - 18 December 2026 UTC
+SOURCE CHECKPOINT: 621a5af8802ea3f69ed09cc858fa2617b34bb3f6 + accepted input FX stored-preset visibility working tree
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: accessible stored-preset labels for INPUT 0 FX placement status and active-summary controls
+
+OUTCOME
+- Give the INPUT 0 FX strip/scope active-count summary buttons and each placement status an aria-label (or equivalent accessible name) that carries the same active/bypassed state and stored preset text already shown visually and in tooltips, e.g. "Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Bass" and "Input 0 FX placement 1 ACTIVE · Drums".
+- Keep visible text, title tooltips, data-enabled state, focus/navigation, and all existing behavior unchanged. Derive only from snapshot fxSlots[].preset; update in place on refresh/poll. No DSP, state schema, capacity, CLI, equalizer.js or native source changes.
+
+FILES
+- resources/native/looper.js
+- tests/FrontendTests.cjs (or the existing input FX frontend coverage)
+- tests/InputFxLayoutUi.cjs / tests/NativeUiSmoke.cjs as needed for real WebView2 assertions
+
+ACCEPTANCE
+- Frontend tests cover active/bypassed, duplicates, empty preset, apply, manual editing clearing, rejection, full/chain recall and reload; existing preset-visibility assertions remain intact.
+- Real WebView2 InputFxLayoutUi/NativeUiSmoke checks confirm accessible names update after preset apply, manual edit clearing and reload while focus ownership is preserved.
+- Run node --check on changed JS, FrontendTests.cjs, incremental Windows Standalone build and NativeUiSmoke/InputFxLayoutUi; report exact evidence paths and unrun checks honestly.
+- Protected owner/private paths (see audit template) and deepchat files must remain untouched; do not stage protected paths. Supervisor owns audit/acceptance and publish.AUTHOR: implementation worker - 18 December 2026 UTC
+SOURCE CHECKPOINT: 22aa470231896e0f42163cb06d1487773d2fa52e + accepted input FX stored-preset visibility working tree
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: accessible stored-preset labels for INPUT 0 FX placement status and active-summary controls
+
+OUTCOME
+- Added dynamic aria-labels in resources/native/looper.js: both active-count summary buttons now carry the same full summary text as their title (e.g. "Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Bass"); each INPUT 0 FX placement status span carries "Input 0 FX placement N ACTIVE|BYPASSED · <stored preset>" (preset omitted when empty), derived from snapshot fxSlots[].preset and updated in place on poll/refresh.
+- Visible text, title tooltips, data-enabled, focus/navigation, markup, CSS and all existing behavior are unchanged. No DSP, schema, capacity, CLI, equalizer.js or native source changes.
+
+FILES
+- resources/native/looper.js
+- tests/FrontendTests.cjs (harness attrs/getAttribute plus accessible-name assertions for active/bypassed, duplicates, empty preset, apply, manual editing clearing, rejection, full/chain recall, reload and summary enable/zero-active states; existing assertions retained)
+- tests/InputFxLayoutUi.cjs (real WebView2 accessible names after apply, manual clearing, rejection, duplicates, full/chain recall; existing focus ownership assertions retained)
+- tests/NativeUiSmoke.cjs (real WebView2 accessible names before/after reload)
+
+REPRODUCER / COVERAGE
+- node --check passed on all four changed JS files.
+- FrontendTests.cjs passed.
+- Incremental Windows Standalone build (AionLooper_Standalone, Release) passed.
+- NativeUiSmoke.cjs (which runs InputFxLayoutUi.cjs) passed in actual WebView2 against the rebuilt Standalone with original settings bytes restored.
+- Exploratory first NativeUiSmoke launch failed pre-existing assertion at NativeUiSmoke.cjs:135 only because my runner stripped filterState, giving an empty initial input FX chain; the corrected runner preserved filterState and passed. No product change was made for it.
+
+EVIDENCE
+- build/logs-a11y/frontend-20261218T143504212370Z-86d892a2.log
+- build/logs-a11y/build-standalone-20261218T143542554066Z-7dcfc509.log
+- build/logs-a11y/native-ui-20261218T143719334835Z-14adb7e9.log
+- exploratory-only failed launch: build/logs-a11y/native-ui-20261218T143607567584Z-d1c255ab.log
+
+REMAINING
+- Deterministic coordinator validation/audit/acceptance and publish. No unrelated/protected paths staged or altered.

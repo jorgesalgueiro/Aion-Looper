@@ -1120,6 +1120,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 count.textContent=text;
                 count.dataset.enabled=enabled;
                 count.title=title;
+                count.setAttribute('aria-label',title);
             }
         }
         function renderInputFxPanels(active=inputFxActive){
@@ -1152,6 +1153,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 entry.status.textContent=preset?`${state} · ${preset}`:state;
                 entry.status.dataset.enabled=String(enabledState);
                 entry.status.title=preset?`${state} · stored preset: ${preset}`:'';
+                entry.status.setAttribute('aria-label',`Input 0 FX placement ${entry.slot+1} ${entry.status.textContent}`);
                 entry.clear.disabled=!active;
             }
             updateInputFxActiveCount();

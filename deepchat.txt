@@ -1,19 +1,17 @@
-AUTHOR: implementation worker - 18 December 2026 UTC
-SOURCE CHECKPOINT: 621a5af8802ea3f69ed09cc858fa2617b34bb3f6 + accepted input FX stored-preset visibility working tree
+AUTHOR: audit worker - 18 December 2026 UTC
+SOURCE CHECKPOINT: 22aa470231896e0f42163cb06d1487773d2fa52e + accepted accessible stored-preset labels for INPUT 0 FX placement status and active summaries
 TASK TYPE: implementation
-ACTIVE ASSIGNMENT: accessible stored-preset labels for INPUT 0 FX placement status and active-summary controls
+ACTIVE ASSIGNMENT: accessible naming and status announcements for INPUT 0 FX placements
 
 OUTCOME
-- Give the INPUT 0 FX strip/scope active-count summary buttons and each placement status an aria-label (or equivalent accessible name) that carries the same active/bypassed state and stored preset text already shown visually and in tooltips, e.g. "Input 0 FX chain: 2 of 3 placements active · FX 1 Q: Drums; FX 2 Q: Bass" and "Input 0 FX placement 1 ACTIVE · Drums".
-- Keep visible text, title tooltips, data-enabled state, focus/navigation, and all existing behavior unchanged. Derive only from snapshot fxSlots[].preset; update in place on refresh/poll. No DSP, state schema, capacity, CLI, equalizer.js or native source changes.
+- Give each INPUT 0 FX placement section in resources/native/looper.js an accessible name (for example aria-label "Input 0 FX placement N <effect name> (<letter>)") matching the visible placement header, and expose the placement header status span to assistive technology properly (role="status" or equivalent non-intrusive live region only if it does not spam on polls, or an appropriate semantic label) so stored-preset/ACTIVE|BYPASSED state changes are accessible without relying on a bare aria-label on a generic span.
+- Preserve visible text, title tooltips, data-enabled, focus/navigation, existing markup structure, CSS, DSP/schema/state and all current aria-labels/behavior.
 
 FILES
 - resources/native/looper.js
-- tests/FrontendTests.cjs (or the existing input FX frontend coverage)
-- tests/InputFxLayoutUi.cjs / tests/NativeUiSmoke.cjs as needed for real WebView2 assertions
+- tests/FrontendTests.cjs
+- tests/InputFxLayoutUi.cjs
+- tests/NativeUiSmoke.cjs
 
-ACCEPTANCE
-- Frontend tests cover active/bypassed, duplicates, empty preset, apply, manual editing clearing, rejection, full/chain recall and reload; existing preset-visibility assertions remain intact.
-- Real WebView2 InputFxLayoutUi/NativeUiSmoke checks confirm accessible names update after preset apply, manual edit clearing and reload while focus ownership is preserved.
-- Run node --check on changed JS, FrontendTests.cjs, incremental Windows Standalone build and NativeUiSmoke/InputFxLayoutUi; report exact evidence paths and unrun checks honestly.
-- Protected owner/private paths (see audit template) and deepchat files must remain untouched; do not stage protected paths. Supervisor owns audit/acceptance and publish.
+REPRODUCER / COVERAGE
+- Run node --check on changed JS files; FrontendTests.cjs; affected native incremental build and WebView2 smoke as needed per testing cadence. Retain logs and report exact commands/results. Do not alter protected files.
