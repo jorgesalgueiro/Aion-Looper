@@ -38,6 +38,8 @@
 .input-fx-strip input[type=text]{width:72px;font-family:monospace;text-transform:uppercase}
 .input-fx-links{display:flex;flex-wrap:wrap;gap:7px}
 .input-fx-link{white-space:nowrap}
+.input-fx-active-count{font-size:10px;color:#888;white-space:nowrap}
+.input-fx-active-count[data-enabled="true"]{color:#0f0}
 .input-fx-strip .effect-link{padding:0 2px;background:transparent;border:0;text-decoration:underline;color:var(--term-cyan,#0ff);cursor:pointer;font:inherit}
 .input-fx-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px;align-items:start}
 .input-fx-placement{min-width:0;margin:0;border:1px solid var(--term-dim,#333);padding:6px}
@@ -82,8 +84,9 @@
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const inputFxStrip=document.createElement('div');
         inputFxStrip.className='input-fx-strip loop-track-fx-group';
-        inputFxStrip.innerHTML=`<button type="button" class="small" id="native-input-fx-open" data-input-fx-open>FX</button><label>CHAIN <input id="native-input-fx-chain" type="text" maxlength="4" aria-label="Input FX chain" placeholder="QCDT" title="Up to four input effects: Q EQ, C Compressor, D Delay, T Distortion, B Reverb, K Dusk"></label><select id="native-input-chain-preset" aria-label="Input chain preset"><option value="">CHAIN PRESET</option></select><label>FULL PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label><span id="native-input-fx-links" class="input-fx-links"></span>`;
+        inputFxStrip.innerHTML=`<button type="button" class="small" id="native-input-fx-open" data-input-fx-open>FX</button><label>CHAIN <input id="native-input-fx-chain" type="text" maxlength="4" aria-label="Input FX chain" placeholder="QCDT" title="Up to four input effects: Q EQ, C Compressor, D Delay, T Distortion, B Reverb, K Dusk"></label><select id="native-input-chain-preset" aria-label="Input chain preset"><option value="">CHAIN PRESET</option></select><label>FULL PRESET <select id="native-input-fx-preset" aria-label="Input FX preset"><option value="">-- CUSTOM --</option></select></label><span id="native-input-fx-links" class="input-fx-links"></span><span id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></span>`;
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
+        const inputFxActiveCount=document.getElementById('native-input-fx-active-count');
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
@@ -1052,6 +1055,15 @@
             const panel=window.AionCreateEffectPanel({key:meta.key,target,rpc,current:()=>snapshot,notify});
             return {slot,backend,meta,wrapper,panel,clear,status};
         }
+        function updateInputFxActiveCount(){
+            if(!inputFxActiveCount)return;
+            const list=inputFxSlots();
+            let active=0;
+            for(const fx of list)if(inputFxEffectiveEnabled(fx.slot,fx.backend,!!fx.enabled))++active;
+            inputFxActiveCount.textContent=`${active}/${list.length} ACTIVE`;
+            inputFxActiveCount.dataset.enabled=String(active>0);
+            inputFxActiveCount.title=`Input 0 FX chain: ${active} of ${list.length} placements active`;
+        }
         function renderInputFxPanels(active=inputFxActive){
             inputFxActive=active;
             const list=inputFxSlots();
@@ -1081,6 +1093,7 @@
                 entry.status.dataset.enabled=String(enabledState);
                 entry.clear.disabled=!active;
             }
+            updateInputFxActiveCount();
         }
         function syncInputFxStrip(active){
             if(!snapshot)return;
@@ -1128,6 +1141,7 @@
                 for(const preset of presets){const option=document.createElement('option');option.value=preset.order;option.textContent=preset.name;inputFxChainPreset.append(option);}
             }
             inputFxChainPreset.title='Load chain order only; keep current effect settings';
+            updateInputFxActiveCount();
         }
         async function applyInputFxOrder(order,presetId=null){
             const serial=++inputFxChainSerial,generation=snapshot?.generation;

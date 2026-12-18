@@ -1792,9 +1792,11 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const stripEnd=looper.indexOf("input.querySelector('.input-track-row",stripStart);
  assert(stripStart>=0&&stripEnd>stripStart,'locate input strip toolbar');
  const stripSource=looper.slice(stripStart,stripEnd);
- for(const id of ['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'])
+ for(const id of ['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links','native-input-fx-active-count'])
   assert(stripSource.includes(`id="${id}"`),'input strip markup carries '+id);
  assert(stripSource.includes('class="input-fx-links"'),'compact letter links live on the actual input strip');
+ assert(stripSource.includes('class="input-fx-active-count"'),'compact input FX active count lives beside the chain/link area');
+ assert(looper.includes('.input-fx-active-count[data-enabled="true"]{color:#0f0}'),'input FX active count uses the existing active-state colour');
  const panelStart=looper.indexOf('const inputFxPanel=document.createElement');
  const panelEnd=looper.indexOf("document.getElementById('fx-controls-container').append(inputFxPanel)",panelStart);
  assert(panelStart>=0&&panelEnd>panelStart,'locate input scope panel');
@@ -1818,7 +1820,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const sendStart=source.indexOf('        async function sendMixer(');
  const sendEnd=source.indexOf('        inputSource.addEventListener',sendStart);
  const intentStart=source.indexOf('        const inputFxCatalog=window.AionEffectCatalog;');
- const intentEnd=source.indexOf('        function syncInputFxStrip(',intentStart);
+ const intentEnd=source.indexOf('        async function applyInputFxOrder(',intentStart);
  const pollStart=source.indexOf('        async function poll() {');
  const pollEnd=source.indexOf("        window.addEventListener('pagehide'",pollStart);
  assert(sendStart>=0&&sendEnd>sendStart,'locate production sendMixer');
@@ -1890,6 +1892,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const makeEl=()=>({className:'',textContent:'',disabled:false,value:'',dataset:{},style:{},children:[],
     append(...nodes){this.children.push(...nodes);},replaceChildren(...nodes){this.children=nodes;},
     addEventListener(){},setAttribute(){},querySelectorAll:()=>[],querySelector:()=>null});
+   const activeCount=makeEl();
    let api=null;
    const context={
     get snapshot(){return state.snapshot;},
@@ -1903,9 +1906,15 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
      state.calls.push(request);return handler(request);
     },
     notify:message=>state.errors.push(message),
-    refresh:()=>{++state.refreshes;api.renderInputFxPanels(true);},
+    refresh:()=>{++state.refreshes;api.syncInputFxStrip(true);api.renderInputFxPanels(true);},
     showInputFxPresetSelection:()=>{},
     inputFxPresetSelection:'',
+    inputFxActiveCount:activeCount,
+    inputFxChain:{disabled:false,value:''},
+    inputFxChainPreset:{disabled:false,title:'',append(){},replaceChildren(){}},
+    inputFxOpen:{disabled:false},
+    inputFxLinks:{append(){},replaceChildren(){},querySelectorAll:()=>[]},
+    inputFxLayoutGeneration:null,inputFxChainSerial:0,inputFxRejectedChain:false,
     document:{activeElement:null,createElement:()=>makeEl(),querySelector:()=>null,getElementById:()=>null},
     window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}})},
     inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,
@@ -1921,13 +1930,13 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
      sendMixer,createTarget:createInputFxTarget,setEnabled:setInputFxEnabled,
      effectiveEnabled:inputFxEffectiveEnabled,intents:inputFxEnabledIntents,
      mutationSerial:()=>inputFxMutationSerial,
-     renderInputFxPanels,poll,entries:()=>inputFxPanelsBySlot,panels:()=>inputFxPanels
+     renderInputFxPanels,syncInputFxStrip,poll,entries:()=>inputFxPanelsBySlot,panels:()=>inputFxPanels
     };`,context);
    api=context.__fx;
    api.setRpc=fn=>{handler=fn;};
    api.queueSnapshot=value=>{state.snapshotQueue.push(value);};
    api.setSnapshot=async value=>{api.queueSnapshot(value);await api.poll();};
-   const h={state,api,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
+   const h={state,api,activeCount,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
     eqTarget:()=>api.createTarget({key:'eq',backend:'native:eq'},0)};
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
@@ -1964,9 +1973,11 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.deepEqual(h.state.errors,[],'successful rapid double toggle emits no notify errors');
    const intent=h.api.intents.get('0:native:eq');
    assert(intent&&intent.settled&&intent.value===baseline,'final rapid toggle intent settles to the starting state');
+   assert.equal(h.activeCount.textContent,`${baseline?1:0}/2 ACTIVE`,'active-count summary follows the rapid toggle intent state');
   }
   {
    const h=await makeHarness();
+   assert.equal(h.activeCount.textContent,'0/2 ACTIVE','active-count summary reflects native disabled placements');
    let deliverSnapshot=null;
    const staleSnapshot=new Promise(resolve=>{deliverSnapshot=resolve;});
    h.api.queueSnapshot(staleSnapshot);
@@ -1976,6 +1987,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(entry&&entry.wrapper.children[0].children.includes(entry.status),'placement header owns the state indicator');
    assert.equal(entry.status.textContent,'ACTIVE','production renderInputFxPanels shows active state after effective toggle');
    assert.equal(entry.status.dataset.enabled,'true');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary reflects effective toggle intent');
+   assert.equal(h.activeCount.dataset.enabled,'true');
    const fence=h.api.mutationSerial();
    deliverSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
@@ -1986,6 +1999,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),true,'repeated pre-fence snapshots retain the settled intent');
    assert(h.api.intents.has('0:native:eq'),'stale pre-fence snapshot does not delete the settled intent');
    assert.equal(entry.status.textContent,'ACTIVE','pre-fence snapshot keeps the active header state');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','pre-fence snapshot retains the effective active-count summary');
    assert.deepEqual(h.state.errors,[]);
   }
   {
@@ -1994,6 +2008,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const entry=h.api.entries().get(0);
    assert.equal(entry.status.textContent,'ACTIVE','production renderInputFxPanels shows active state after effective toggle');
    assert.equal(entry.status.dataset.enabled,'true');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary reflects the effective toggle intent');
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:false},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
@@ -2001,15 +2016,19 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(!h.api.intents.has('0:native:eq'),'post-fence expiry removes the settled intent');
    assert.equal(entry.status.textContent,'BYPASSED','post-fence expiry returns the placement header to bypassed');
    assert.equal(entry.status.dataset.enabled,'false');
+   assert.equal(h.activeCount.textContent,'0/2 ACTIVE','post-fence expiry returns the active-count summary to native state');
+   assert.equal(h.activeCount.dataset.enabled,'false');
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
     {slot:0,backend:'native:eq',enabled:true},
     {slot:1,backend:'native:delay',enabled:false}]}]}});
    assert.equal(h.api.effectiveEnabled(0,'native:eq',true),true,'expired intent no longer overrides later native state');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary reflects later native enabled state');
    assert.deepEqual(h.state.errors,[]);
   }
   {
    const h=await makeHarness();
    await seedTwo(h);
+   assert.equal(h.activeCount.textContent,'2/2 ACTIVE','active-count summary reflects both seeded placement intents');
    const reply=await h.api.sendMixer({slot:0,backend:'native:eq',expectedBackend:'native:eq',parameters:{p1Gain:3}},false,'fx');
    assert.equal(reply.ok,true);
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
@@ -2017,6 +2036,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.deepEqual([...h.api.intents.keys()],['1:native:delay'],'accepted non-toggle input FX mutation clears only affected slot intents');
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'cleared slot falls back to native disabled state');
    assert.equal(h.api.effectiveEnabled(1,'native:delay',false),true,'other-slot input FX intent remains');
+   assert.equal(h.activeCount.textContent,'1/2 ACTIVE','active-count summary drops the cleared slot intent');
    assert.deepEqual(h.state.errors,[]);
   }
   {
@@ -2038,6 +2058,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const reply=await h.api.sendMixer(fields,false,action);
    assert.equal(reply.ok,true,'accepted '+action+' input mutation succeeds');
    assert.equal(h.api.intents.size,0,'accepted '+action+' clears all input FX enabled intents');
+   assert.equal(h.activeCount.textContent,'0/2 ACTIVE','accepted '+action+' resets the active-count summary');
    assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
     {operation:'mixer',action,inputId:0,generation:7,...fields},'accepted '+action+' sends exact request');
    assert.deepEqual(h.state.errors,[]);
@@ -2046,6 +2067,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    const h=await makeHarness();
    const entry=h.api.entries().get(0);
    assert.equal(entry.status.textContent,'BYPASSED','initial disabled placement header shows bypassed');
+   assert.equal(h.activeCount.textContent,'0/2 ACTIVE','initial active-count summary reflects native disabled placements');
    h.setRpc(async()=>({ok:false,error:'Input mixer command rejected'}));
    const reply=await h.eqTarget().dispatch('toggle');
    assert.deepEqual(JSON.parse(JSON.stringify(reply)),{ok:false,error:'Input mixer command rejected'});
@@ -2053,16 +2075,19 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.effectiveEnabled(0,'native:eq',false),false,'rejected toggle falls back to native disabled state');
    assert.equal(entry.status.textContent,'BYPASSED','rejected toggle rolls the placement header back to bypassed');
    assert.equal(entry.status.dataset.enabled,'false');
+   assert.equal(h.activeCount.textContent,'0/2 ACTIVE','rejected toggle rolls the active-count summary back to native state');
    assert.deepEqual(h.state.errors,['Input mixer command rejected'],'rejected toggle surfaces once without spurious errors');
   }
   {
    const h=await makeHarness();
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[{slot:0,backend:'native:eq',enabled:true}]}]}});
+   assert.equal(h.activeCount.textContent,'1/1 ACTIVE','active-count summary reflects native enabled placement');
    h.setRpc(async()=>{throw Error('transport');});
    const reply=await h.eqTarget().dispatch('toggle');
    assert.equal(reply,null,'transport-failed toggle returns no reply');
    assert.equal(h.api.intents.size,0,'transport-failed toggle rolls back its intent');
    assert.equal(h.api.effectiveEnabled(0,'native:eq',true),true,'transport-failed toggle rolls back to native enabled state');
+   assert.equal(h.activeCount.textContent,'1/1 ACTIVE','transport-failed toggle rolls the active-count summary back to native enabled state');
    assert.deepEqual(h.state.errors,['transport'],'transport-failed toggle surfaces once');
   }
   console.log('PASS: input FX bypass intents cover rapid double toggles from both states, stale pre-fence retention, post-fence expiry, accepted mutation/preset clearing and failed-toggle rollback');
