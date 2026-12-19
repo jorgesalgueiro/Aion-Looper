@@ -46,7 +46,12 @@ let socket;
         await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     };
     const mode=async value=>{await click(`label:has(input[name=syncMode][value=${value}])`);await wait(s=>s.syncMode===['off','static','dynamic'].indexOf(value),'sync mode '+value);};
-    const exactlyOne=async (gesture,label,paired=false)=>{const before=await snapshot();await gesture();const after=await wait(s=>s.lastRequestId>before.lastRequestId,label);assert.equal(after.lastRequestId,before.lastRequestId+1,label);assert(!after.rejected,label+' rejected');if(!paired){await delay(160);assert.equal((await snapshot()).lastRequestId,after.lastRequestId,label+' duplicated');}return after;};
+    // Non-loop settings owners (for example Delay) have their own native request
+    // counter, so callers may select it; every existing caller keeps lastRequestId.
+    // A shared request-id space can make an owner's first allocation jump, so
+    // `changed` defaults to the strict one-step check but may require an increase;
+    // the no-duplicate check below still runs for every caller.
+    const exactlyOne=async (gesture,label,paired=false,counter=s=>s.lastRequestId,changed=(before,after)=>after===before+1)=>{const before=await snapshot();await gesture();const after=await wait(s=>counter(s)>counter(before),label);assert(changed(counter(before),counter(after)),label);assert(!after.rejected,label+' rejected');if(!paired){await delay(160);assert.equal(counter(await snapshot()),counter(after),label+' duplicated');}return after;};
     const timely=async(predicate,label,read=snapshot)=>{const end=Date.now()+7000;let s;while(Date.now()<end){s=await read();if(predicate(s))return s;await delay(5);}assert.fail(label+': '+JSON.stringify({frame:s.frame,state:s.tracks[0].state,deadline:s.tracks[0].scheduledFrame,ready:s.tracks[0].queuedSourceReady}));};
     const pendingStopDisplay=async()=>{
         const before=await timely(s=>s.gridPosition>0.03&&s.gridPosition<0.2,'Early pending-stop display phase');
@@ -1290,6 +1295,27 @@ let socket;
     assert(!compressorOff.tracks[0].compressor.enabled,'Second click restores native compressor state');
     await wait(s=>!s.tracks[0].compressor.enabled&&s.outputPeak>0.02,'Bypassed compressor keeps native PCM');
     assert(!(await evaluate(`document.getElementById('loop-0-compressor').checked||document.getElementById('live-loop-0-compressor').checked`)),'Main-view compressor mirror restores with LIVE');
+    // Delay keeps its own native settings owner, also shared between LIVE and main.
+    // Read the real snapshot field and main-view mirror rather than assuming names.
+    const delayStart=await snapshot();
+    assert.equal(typeof delayStart.tracks[0].delay?.enabled,'boolean','Snapshot exposes tracks[0].delay.enabled');
+    assert.equal(delayStart.tracks[0].delay.enabled,false,'Delay starts bypassed');
+    assert(await evaluate(`!!document.getElementById('loop-0-delay')`),'Main-view delay mirror exists');
+    const delayMirror=()=>evaluate(`document.getElementById('loop-0-delay').checked&&document.getElementById('live-loop-0-delay').checked`);
+    const delayCounter=s=>s.tracks[0].delayRequestId;
+    const delayOn=await exactlyOne(()=>click('#live-loop-0-delay'),'LIVE delay toggle',false,delayCounter,(before,after)=>after>before);
+    assert(delayOn.tracks[0].delay.enabled,'Native snapshot reports LIVE delay enabled');
+    await wait(s=>s.tracks[0].delay.enabled&&s.outputPeak>0.02,'Enabled delay keeps native PCM');
+    assert(await delayMirror(),'Main-view delay mirror follows LIVE toggle');
+    const delayOff=await exactlyOne(()=>click('#live-loop-0-delay'),'LIVE delay restore',false,delayCounter);
+    assert(!delayOff.tracks[0].delay.enabled,'Second click restores native delay state');
+    await wait(s=>!s.tracks[0].delay.enabled&&s.outputPeak>0.02,'Bypassed delay keeps native PCM');
+    assert(!(await evaluate(`document.getElementById('loop-0-delay').checked||document.getElementById('live-loop-0-delay').checked`)),'Main-view delay mirror restores with LIVE');
+    // Delay-owner commands share the processor request-id space but never enter
+    // the loop engine's lastRequestId. Re-align it with one no-op volume command
+    // (the same value) so the unchanged strict one-command checks below remain +1.
+    const alignedVolume=(await snapshot()).tracks[0].volume;
+    await exactlyOne(()=>evaluate(`(()=>{const e=document.getElementById('live_mm_slider_l_0');e.value=${JSON.stringify(String(alignedVolume))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`),'Align shared request id after delay',false,s=>s.lastRequestId,(before,after)=>after>before);
     // Reverse mirror: a main-view drive toggle reaches the rebuilt LIVE card.
     await click('.main-tab-btn:nth-child(1)');
     const mainDriveOn=await exactlyOne(()=>click('#loop-0-distortion'),'Main distortion toggle');
