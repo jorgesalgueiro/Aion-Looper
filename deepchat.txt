@@ -1,9 +1,9 @@
 TASK TYPE: verification
 
-ACTIVE ASSIGNMENT: Complete the Windows FULL PRESET audio matrix by running the remaining default-rate case full_preset_audio_64 against the current Release binary and retaining its exact log.
+ACTIVE ASSIGNMENT: Run the FULL PRESET connected factory audio matrix on Linux at 64/128 in the WSL checkout (/home/jorge/projects/Aion-Looper), starting with the default 8000 Hz profile, and retain exact logs. Windows default-rate 64/128 and 44100/48000 x 64/128 are already accepted; do not rerun them.
 
-OUTCOME REQUIRED: a dated build folder with the exact log, exit code and final PASS line (recipe counts, negative controls, worst early/delayed PCM error, delayed-stage recipes), or a focused failure report with the failing assertion.
+OUTCOME REQUIRED: a dated log folder with exact logs and exit codes plus the final PASS lines for full_preset_audio_64 and full_preset_audio_128 on Linux, or a focused failure report with the failing assertion and the exact platform limitation.
 
-REUSE: full_preset_audio_128 already PASSed today at the default 8000 Hz rate (build\full_preset_audio_128-20261219T031511496132Z-7ec82391.log); do not rerun it. The four rate-profile cases 44100/48000 x 64/128 are accepted and closed.
+REUSE: build only the needed Linux target in the existing WSL checkout via tools/SetupWslWorkspace.sh; never overwrite a dirty Linux checkout or copy Windows CMake caches. Reuse the accepted Windows evidence in build\full-preset-audio-default-20261219 and build\full_preset_audio_128-20261219T031511496132Z-7ec82391.log.
 
-CONSTRAINTS: verification only; no product edits, builds or packaging; do not reopen chain presets or the three Machine entries; keep protected owner paths untouched.
+CONSTRAINTS: verification only; no product edits or packaging; do not reopen chain presets or the three Machine entries; keep protected owner paths untouched; report WebKit, hardware and listening checks honestly.
