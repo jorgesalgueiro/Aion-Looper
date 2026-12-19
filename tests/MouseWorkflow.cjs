@@ -1316,6 +1316,28 @@ let socket;
     // (the same value) so the unchanged strict one-command checks below remain +1.
     const alignedVolume=(await snapshot()).tracks[0].volume;
     await exactlyOne(()=>evaluate(`(()=>{const e=document.getElementById('live_mm_slider_l_0');e.value=${JSON.stringify(String(alignedVolume))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`),'Align shared request id after delay',false,s=>s.lastRequestId,(before,after)=>after>before);
+    // Reverb keeps its own native settings owner, also shared between LIVE and main.
+    // Read the real snapshot fields and main-view mirror rather than assuming names.
+    const reverbStart=await snapshot();
+    assert.equal(typeof reverbStart.tracks[0].reverb?.enabled,'boolean','Snapshot exposes tracks[0].reverb.enabled');
+    assert.equal(reverbStart.tracks[0].reverb.enabled,false,'Reverb starts bypassed');
+    assert.equal(typeof reverbStart.tracks[0].reverbRequestId,'number','Snapshot exposes tracks[0].reverbRequestId');
+    assert(await evaluate(`!!document.getElementById('loop-0-reverb')`),'Main-view reverb mirror exists');
+    const reverbMirror=()=>evaluate(`document.getElementById('loop-0-reverb').checked&&document.getElementById('live-loop-0-reverb').checked`);
+    const reverbCounter=s=>s.tracks[0].reverbRequestId;
+    const reverbOn=await exactlyOne(()=>click('#live-loop-0-reverb'),'LIVE reverb toggle',false,reverbCounter,(before,after)=>after>before);
+    assert(reverbOn.tracks[0].reverb.enabled,'Native snapshot reports LIVE reverb enabled');
+    await wait(s=>s.tracks[0].reverb.enabled&&s.tracks[0].reverbReady&&s.outputPeak>0.02,'Enabled reverb keeps native PCM');
+    assert(await reverbMirror(),'LIVE and main-view reverb mirrors follow LIVE toggle');
+    const reverbOff=await exactlyOne(()=>click('#live-loop-0-reverb'),'LIVE reverb restore',false,reverbCounter);
+    assert(!reverbOff.tracks[0].reverb.enabled,'Second click restores native reverb state');
+    await wait(s=>!s.tracks[0].reverb.enabled&&s.tracks[0].reverbReady&&s.outputPeak>0.02,'Bypassed reverb keeps native PCM');
+    assert(!(await evaluate(`document.getElementById('loop-0-reverb').checked||document.getElementById('live-loop-0-reverb').checked`)),'Main-view reverb mirror restores with LIVE');
+    // Reverb-owner commands share the processor request-id space but never enter
+    // the loop engine's lastRequestId. Re-align it with one no-op volume command
+    // (the same value) so the unchanged strict reverse-mirror checks below stay +1.
+    const reverbAlignedVolume=(await snapshot()).tracks[0].volume;
+    await exactlyOne(()=>evaluate(`(()=>{const e=document.getElementById('live_mm_slider_l_0');e.value=${JSON.stringify(String(reverbAlignedVolume))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`),'Align shared request id after reverb',false,s=>s.lastRequestId,(before,after)=>after>before);
     // Reverse mirror: a main-view drive toggle reaches the rebuilt LIVE card.
     await click('.main-tab-btn:nth-child(1)');
     const mainDriveOn=await exactlyOne(()=>click('#loop-0-distortion'),'Main distortion toggle');
