@@ -1256,6 +1256,29 @@ let socket;
     assert(!driveOff.tracks[0].drives.distortion.enabled,'Second click restores native drive state');
     await wait(s=>!s.tracks[0].drives.distortion.enabled&&s.outputPeak>0.02,'Bypassed distortion keeps native PCM');
     assert(!(await evaluate(`document.getElementById('loop-0-distortion').checked||document.getElementById('live-loop-0-distortion').checked`)),'Main-view mirror restores with LIVE');
+    // The remaining shared drive kinds use that same native T/O/F owner.
+    for(const kind of ['overdrive','fuzz']){
+        assert.equal((await snapshot()).tracks[0].drives[kind].enabled,false,`${kind} starts bypassed`);
+        const on=await exactlyOne(()=>click(`#live-loop-0-${kind}`),`LIVE ${kind} toggle`);
+        assert(on.tracks[0].drives[kind].enabled,`Native snapshot reports LIVE ${kind} enabled`);
+        await wait(s=>s.tracks[0].drives[kind].enabled&&s.outputPeak>0.02,`Enabled ${kind} keeps native PCM`);
+        assert(await evaluate(`document.getElementById('loop-0-${kind}').checked&&document.getElementById('live-loop-0-${kind}').checked`),`Main-view ${kind} mirror follows LIVE toggle`);
+        const off=await exactlyOne(()=>click(`#live-loop-0-${kind}`),`LIVE ${kind} restore`);
+        assert(!off.tracks[0].drives[kind].enabled,`Second click restores native ${kind} state`);
+        await wait(s=>!s.tracks[0].drives[kind].enabled&&s.outputPeak>0.02,`Bypassed ${kind} keeps native PCM`);
+        assert(!(await evaluate(`document.getElementById('loop-0-${kind}').checked||document.getElementById('live-loop-0-${kind}').checked`)),`Main-view ${kind} mirror restores with LIVE`);
+    }
+    // Reverse mirror: a main-view drive toggle reaches the rebuilt LIVE card.
+    await click('.main-tab-btn:nth-child(1)');
+    const mainDriveOn=await exactlyOne(()=>click('#loop-0-distortion'),'Main distortion toggle');
+    assert(mainDriveOn.tracks[0].drives.distortion.enabled,'Native snapshot reports main distortion enabled');
+    await click('.main-tab-btn:nth-child(4)');
+    assert(await evaluate(`document.getElementById('live-loop-0-distortion').checked`),'LIVE distortion mirrors main-view toggle');
+    await click('.main-tab-btn:nth-child(1)');
+    const mainDriveOff=await exactlyOne(()=>click('#loop-0-distortion'),'Main distortion restore');
+    assert(!mainDriveOff.tracks[0].drives.distortion.enabled,'Second main click restores native drive state');
+    await click('.main-tab-btn:nth-child(4)');
+    assert(!(await evaluate(`document.getElementById('live-loop-0-distortion').checked`)),'LIVE distortion mirror restores with main view');
     // The old four-effect whitelist predates the native ports. Keep the
     // disabled-effect guard non-vacuous by explicitly retaining unported H in
     // this chain, then restore its original routing without editing the clip.
