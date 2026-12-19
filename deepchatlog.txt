@@ -18510,4 +18510,55 @@ Reproducer/coverage:
 
 Evidence: a new unique log under build/agent-automation/logs/ naming the test ID and counts.
 
-Remaining for deterministic validation: the supervisor re-runs mapped checks; independent audit/acceptance and next dispatch stay with the supervisor. No listening/device/OS-dialog claims.
+Remaining for deterministic validation: the supervisor re-runs mapped checks; independent audit/acceptance and next dispatch stay with the supervisor. No listening/device/OS-dialog claims.TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: Add one bounded regression in build/agent-automation/test_audit_supervisor.py for the post-receipt report identity guard at coordinator.py:330 (finish_audit), which currently has no test.
+
+Outcome:
+- Call finish_audit directly with a crafted auditing state: run.requiresIndependentReviewer True, audit.receiptValidated True, audit.automated False and audit.independentReview {decision: accept, reportSha256: sha256 of the report bytes, reviewedSourceSha256: any value}.
+- Write audit-report.json in a temporary audit folder, mutate it whitespace-only afterwards, and assert RuntimeError 'Independent review receipt changed after validation'.
+- Keep a matching-bytes control that does not raise that identity error (patch the later source/quiescence steps or assert the next distinct error).
+- No product code, decision rules, prompt identity or protected owner files.
+
+Reproducer/coverage:
+- From build/agent-automation: python -m unittest test_audit_supervisor -k report_changed -> OK.
+- Retain the full run: python -m unittest test_audit_prompt test_audit_supervisor -> 59 tests, OK.
+
+Evidence: a new unique log under build/agent-automation/logs/ naming the test ID and counts.
+
+Remaining for deterministic validation: the supervisor re-runs mapped checks; independent audit/acceptance and next dispatch stay with the supervisor. No listening/device/OS-dialog claims.TASK TYPE: implementation
+STATUS: candidate ready for deterministic validation and independent audit.
+
+ACTIVE ASSIGNMENT (completed): added a bounded regression for the post-receipt
+report identity guard at coordinator.py:330 (finish_audit).
+
+Outcome:
+- Added `_independent_review_state` plus two tests in
+  build/agent-automation/test_audit_supervisor.py:
+  - test_independent_review_report_changed_after_validation_is_rejected:
+    crafted auditing state (run.requiresIndependentReviewer True,
+    audit.receiptValidated True, audit.automated False, independentReview
+    {decision: accept, reportSha256 of the report bytes, reviewedSourceSha256}),
+    then a whitespace-only mutation of audit-report.json; asserts RuntimeError
+    'Independent review receipt changed after validation'.
+  - test_independent_review_matching_report_bytes_proceeds: matching bytes
+    with desktop/validation_snapshot patched reaches the later decision path
+    (phase becomes blocked), so it does not raise that identity error.
+- No product code, decision rules, prompt identity or protected owner files.
+
+Changed files:
+- build/agent-automation/test_audit_supervisor.py
+
+Reproducer/coverage (from build/agent-automation):
+- python -m unittest test_audit_supervisor -k report_changed -> 1 test, OK.
+- python -m unittest test_audit_prompt test_audit_supervisor -> 60 tests, OK
+  (two new tests included; the assignment's 59 was the pre-change baseline).
+  Suite log carries pre-existing subprocess ResourceWarnings; exit 0.
+
+Evidence:
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\report-changed-guard-20261219T122546923034Z-03e4c498.log
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\audit-suite-full-20261219T122553702652Z-f0fad7e0.log
+
+Remaining for deterministic validation: the supervisor re-runs mapped checks;
+independent audit/acceptance and next dispatch stay with the supervisor.
+No listening/device/OS-dialog claims.
