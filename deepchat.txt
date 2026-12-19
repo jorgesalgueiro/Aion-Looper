@@ -1,10 +1,4 @@
+HANDOFF (Aion auditor, 19 December 2026) - cover the shared mouse-host harness in validationGate profiles
+Source checkpoint: Windows HEAD fbd0c4b0; previous config-only full-preset profile task accepted.
 TASK TYPE: implementation
-
-HANDOFF (Aion auditor, 19 December 2026) - make the verified FULL PRESET gates deterministic
-Source checkpoint: Windows HEAD 5411050. FULL PRESET UI 64/128 and Standalone CLI passed on binaries rebuilt after HEAD (aion_mouse_host 04:59:37Z, Aion-Looper 04:59:42Z; logs in build/agent-automation/dev-logs). No product source changed in that verification run.
-ACTIVE ASSIGNMENT: Add a coordinator-owned "full-preset" profile to validationGate.profiles in build/agent-automation/config.json so FULL PRESET changes automatically select its checks. This is a config change only; do not touch product source, tests or protected/owner paths.
-1. Model the profile on existing entries: paths covering resources/native/looper.js, resources/native/controls.js, source/plugin/Processor.*, the FULL PRESET native owners (source/core FullPreset/LoopBank/Engine files) and tests/FullPreset* plus tools/TestFullPreset*.ps1.
-2. Steps: incremental build of AionLooper_Standalone and aion_mouse_host with the same /p:TrackFileAccess=true /p:CL_MPCount=2 flags, then tools/TestFullPresetUi.ps1 -Blocks 64 and -Blocks 128 as SEPARATE invocations, then tools/TestFullPresetStandalone.ps1. Reuse the absolute tool paths already present in config.json.
-3. Confirm the profile is selected for a matching change and that every step passes by running it through the validation runner once (no product edit needed to test selection); retain the resulting validation report under build/agent-automation/runs.
-4. Free ports 9235/9236 afterwards and keep the JSON valid/readable. Report any step that cannot be expressed in the existing schema instead of inventing a new one.
-Do not edit deepchat.txt or deepchatlog.txt; the supervisor archives the handoff.
+ACTIVE ASSIGNMENT: Extend build/agent-automation/config.json so the shared aion_mouse_host harness sources (tests/MouseWorkflowHost.cpp, tests/MouseWorkflow.cjs and tools/TestMouseWorkflow.ps1 as applicable) select the profiles that build or drive aion_mouse_host - the new full-preset profile and native-ui-smoke. Config only: do not touch product source, tests, resources, docs, policy, deepchat files or protected/owner paths. Reuse existing schema fields and absolute tool paths; keep the JSON valid and readable. Confirm selection for an isolated matching change, run the selected steps once through validation_gate, retain the report under build/agent-automation/runs, and free ports 9235/9236 afterwards. Report any path that cannot be expressed in the existing schema instead of inventing a field.
