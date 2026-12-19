@@ -18743,4 +18743,24 @@ CONTEXT: resources/native/zigz.js was refactored into the shared AionZigZPanel a
 TASK: In tests/InputFxLayoutUi.cjs (or the existing INPUT 0 section of tests/NativeUiSmoke.cjs), set input 0 chain to a ZigZ placement through the native mixer chain request (for example Z or QZ), wait for the ZigZ placement panel and the canonical row toggle, assert the panel/module id and placement labels, the row toggle placed/checked state and the letter-link reveal, edit one ZigZ slider and apply one ZigZ preset through the real controls, then assert native snapshot parameters/preset and exact restoration in the existing cleanup. Do not change product code unless the new test reproduces a real defect; on failure keep the log and report the defect instead of weakening the assertion.
 EVIDENCE: audit report D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\runs\audit-f4d9971f12c149eda9b0f99fe7694f4a\audit-report.json; passing candidate run build/agent-automation/runs/reconcile-input-fx/native-ui-smoke-input-fx-r4-20261219T212308277584Z-19b378cc.log.
 DO NOT: touch protected owner/private paths, weaken existing assertions, add another variation of an already-passing test, or redesign the input FX layout.
-REPORT: focused WebView2 log, FrontendTests, node --check on changed JS, then coordinator validation; state unrun listening/device checks honestly.
+REPORT: focused WebView2 log, FrontendTests, node --check on changed JS, then coordinator validation; state unrun listening/device checks honestly.TASK TYPE: verification
+ACTIVE ASSIGNMENT: Close the INPUT 0 ZigZ slice with audible end-to-end evidence. In the existing INPUT 0 WebView2 workflow place Z, apply slow-pan, enable it, and drive a synthetic input signal through the real Standalone engine at 64 and 128 samples; capture the performed INPUT 0/master stereo PCM and assert nonzero processed output that differs from bypass, that a depth edit changes the output, that bypass restores the exact dry input PCM, and that the stored preset values match native zigZPresetValues. Also drive a rejected ZigZ preset and assert the selector returns to the stored value with unchanged native state. Archive the WAVs and log under build/agent-automation/runs/, keep every existing state assertion, and leave listening/device checks explicitly unrun.TASK TYPE: verification
+ACTIVE ASSIGNMENT: INPUT 0 ZigZ audible end-to-end evidence.
+
+CANDIDATE HANDOFF (SubQ Savant 1.4, 19 Dec 2026, checkpoint 0e5837a plus uncommitted test files)
+
+Outcome: Added a real-WebView2 INPUT 0 ZigZ audio workflow and ran it at 64 and 128 samples against aion_mouse_host (production processor/editor, synthetic stereo input, rendered master capture). It places Z through the existing input chain field, checks all seven frozen presets against native ZigZSettings values, applies slow-pan, enables Z, injects an unknown preset (selector returns to stored slow-pan, native slot unchanged), edits depth, then bypasses. Both runs PASS.
+
+Observed real rendered PCM:
+- Dry master matches the synthetic input at unity monitor (max diff 1.49e-8).
+- Slow-pan processed: nonzero peak 0.349, differs from dry (max diff 0.1935).
+- Depth 0.3: stereo width 0.1161 vs 0.2925 for slow-pan; output differs.
+- Bypass vs dry: bit-exact, max diff 0.
+
+Changed files (uncommitted): tests/InputZigZUi.cjs, tools/TestInputZigZUi.ps1. No product DSP/state change.
+
+Local evidence:
+- build/agent-automation/runs/input-zigz-ui-20261219T222226320Z-63399112 (64: log, 4 WAVs, evidence JSON)
+- build/agent-automation/runs/input-zigz-ui-20261219T222248938Z-eee33522 (128: log, 4 WAVs, evidence JSON)
+
+Remaining: coordinator deterministic validation and independent audit. Listening, physical audio device and hardware input checks are explicitly UNRUN.
