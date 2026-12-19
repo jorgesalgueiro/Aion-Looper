@@ -1,17 +1,4 @@
 TASK TYPE: implementation
 STATUS: ready for the next worker.
 
-ACTIVE ASSIGNMENT: extend the independent-review identity regressions in
-build/agent-automation/test_audit_supervisor.py (run tests from
-build/agent-automation). Add a missing-report case: state with
-run.requiresIndependentReviewer True, audit.receiptValidated True, audit.automated
-False and independentReview.decision accept, but no audit-report.json in the
-audit folder; finish_audit must raise RuntimeError 'Independent review receipt
-changed after validation'. Add a source-changed case: matching report bytes and
-a stale reviewedSourceSha256, with desktop idle, so finish_audit passes the
-report-identity check but raises 'Candidate source changed after independent
-review' from coordinator.py:332-334. Keep the existing mismatch and
-matching-bytes tests unchanged. Do not edit product source, coordinator decision
-rules, prompt identity, deepchat.txt, or protected owner files. Evidence: two
-focused unittest runs plus the full test_audit_prompt/test_audit_supervisor suite;
-retain logs under build/agent-automation/logs. No listening/device claims.
+ACTIVE ASSIGNMENT: extend the independent-review regressions in build/agent-automation/test_audit_supervisor.py (run tests from build/agent-automation). Add a rejected-decision case: state with run.requiresIndependentReviewer True, audit.receiptValidated True, audit.automated False, a matching audit-report.json and independentReview.decision 'repair'; finish_audit must raise RuntimeError 'Independent reviewer did not accept the candidate' from coordinator.py:327-328 before the report/source identity checks. Assert the state's phase, audit token and lastSummary are unchanged after the rejection. Keep the existing mismatch, matching-bytes, missing-report and stale-source tests unchanged. Do not edit product source, coordinator decision rules, prompt identity, deepchat.txt or protected owner files. Evidence: one focused unittest run for the new case plus the full test_audit_prompt/test_audit_supervisor suite; retain logs under build/agent-automation/logs. No listening/device claims.

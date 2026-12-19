@@ -18562,3 +18562,20 @@ Evidence:
 Remaining for deterministic validation: the supervisor re-runs mapped checks;
 independent audit/acceptance and next dispatch stay with the supervisor.
 No listening/device/OS-dialog claims.
+TASK TYPE: implementation
+STATUS: ready for the next worker.
+
+ACTIVE ASSIGNMENT: extend the independent-review identity regressions in
+build/agent-automation/test_audit_supervisor.py (run tests from
+build/agent-automation). Add a missing-report case: state with
+run.requiresIndependentReviewer True, audit.receiptValidated True, audit.automated
+False and independentReview.decision accept, but no audit-report.json in the
+audit folder; finish_audit must raise RuntimeError 'Independent review receipt
+changed after validation'. Add a source-changed case: matching report bytes and
+a stale reviewedSourceSha256, with desktop idle, so finish_audit passes the
+report-identity check but raises 'Candidate source changed after independent
+review' from coordinator.py:332-334. Keep the existing mismatch and
+matching-bytes tests unchanged. Do not edit product source, coordinator decision
+rules, prompt identity, deepchat.txt, or protected owner files. Evidence: two
+focused unittest runs plus the full test_audit_prompt/test_audit_supervisor suite;
+retain logs under build/agent-automation/logs. No listening/device claims.
