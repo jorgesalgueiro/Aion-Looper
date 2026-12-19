@@ -1,3 +1,10 @@
-TASK TYPE: verification
+TASK TYPE: implementation
 
-ACTIVE ASSIGNMENT: Establish the remaining FULL PRESET D2 GUI/CLI/WebView2 acceptance status at HEAD 223a892 without product edits, since docs/MIGRATION_CURRENT.md still lists it open. Run the existing mapped FULL PRESET GUI selector and running-Standalone CLI gates on Windows at 64/128 first, then Linux where configured, retaining exact logs under build/. Report each gate as passed, failed or unavailable with the smallest reproducer; do not reimplement accepted chain/FULL PRESET DSP, edit protected files, or claim unrun checks. If a real defect appears, stop at a candidate handoff describing it for a separate implementation assignment.
+HANDOFF (Aion auditor, 19 December 2026) - make the verified FULL PRESET gates deterministic
+Source checkpoint: Windows HEAD 5411050. FULL PRESET UI 64/128 and Standalone CLI passed on binaries rebuilt after HEAD (aion_mouse_host 04:59:37Z, Aion-Looper 04:59:42Z; logs in build/agent-automation/dev-logs). No product source changed in that verification run.
+ACTIVE ASSIGNMENT: Add a coordinator-owned "full-preset" profile to validationGate.profiles in build/agent-automation/config.json so FULL PRESET changes automatically select its checks. This is a config change only; do not touch product source, tests or protected/owner paths.
+1. Model the profile on existing entries: paths covering resources/native/looper.js, resources/native/controls.js, source/plugin/Processor.*, the FULL PRESET native owners (source/core FullPreset/LoopBank/Engine files) and tests/FullPreset* plus tools/TestFullPreset*.ps1.
+2. Steps: incremental build of AionLooper_Standalone and aion_mouse_host with the same /p:TrackFileAccess=true /p:CL_MPCount=2 flags, then tools/TestFullPresetUi.ps1 -Blocks 64 and -Blocks 128 as SEPARATE invocations, then tools/TestFullPresetStandalone.ps1. Reuse the absolute tool paths already present in config.json.
+3. Confirm the profile is selected for a matching change and that every step passes by running it through the validation runner once (no product edit needed to test selection); retain the resulting validation report under build/agent-automation/runs.
+4. Free ports 9235/9236 afterwards and keep the JSON valid/readable. Report any step that cannot be expressed in the existing schema instead of inventing a new one.
+Do not edit deepchat.txt or deepchatlog.txt; the supervisor archives the handoff.

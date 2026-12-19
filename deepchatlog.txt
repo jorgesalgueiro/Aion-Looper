@@ -18215,4 +18215,38 @@ REUSE: Windows default-rate 64/128 and 44100/48000 x 64/128 were already accepte
 LIMITS: no Linux GUI/WebView2, hardware, DAW-host or listening check was run or claimed.
 TASK TYPE: implementation
 
-ACTIVE ASSIGNMENT: Implement factory loop CHAIN PRESET selection (order-only) per docs/DEEPSEEK_CHAIN_PRESETS_PROMPT.txt. Start by writing the concise reference/acceptance contract in docs/CHAIN_PRESETS.md, then own the 27-entry factory catalog natively so GUI and CLI consume the same validated names and canonical order strings. Verify every name, order and duplicate order string against unchanged .reference DEFAULT_FX_PRESETS. Reuse the existing SignalChain owner, normalization, queue, snapshot and saved-state machinery; presets change order only and must not enable/disable effects, load parameters, touch mix/transport/PCM or become FULL PRESET. Keep manual chain editing. Wire the existing original-style loop-row dropdown (main and LIVE where present) and add CLI list/apply through the shared running-Standalone command path. Run affected SignalChain reference/native/processor/CLI/UI tests on Windows/Linux at 64/128. Preserve protected owner assets (voice.wav, output/, Harmony research, .reference, prompt docs); no push, package or version bump.
+ACTIVE ASSIGNMENT: Implement factory loop CHAIN PRESET selection (order-only) per docs/DEEPSEEK_CHAIN_PRESETS_PROMPT.txt. Start by writing the concise reference/acceptance contract in docs/CHAIN_PRESETS.md, then own the 27-entry factory catalog natively so GUI and CLI consume the same validated names and canonical order strings. Verify every name, order and duplicate order string against unchanged .reference DEFAULT_FX_PRESETS. Reuse the existing SignalChain owner, normalization, queue, snapshot and saved-state machinery; presets change order only and must not enable/disable effects, load parameters, touch mix/transport/PCM or become FULL PRESET. Keep manual chain editing. Wire the existing original-style loop-row dropdown (main and LIVE where present) and add CLI list/apply through the shared running-Standalone command path. Run affected SignalChain reference/native/processor/CLI/UI tests on Windows/Linux at 64/128. Preserve protected owner assets (voice.wav, output/, Harmony research, .reference, prompt docs); no push, package or version bump.TASK TYPE: verification
+
+ACTIVE ASSIGNMENT: Establish the remaining FULL PRESET D2 GUI/CLI/WebView2 acceptance status at HEAD 223a892 without product edits, since docs/MIGRATION_CURRENT.md still lists it open. Run the existing mapped FULL PRESET GUI selector and running-Standalone CLI gates on Windows at 64/128 first, then Linux where configured, retaining exact logs under build/. Report each gate as passed, failed or unavailable with the smallest reproducer; do not reimplement accepted chain/FULL PRESET DSP, edit protected files, or claim unrun checks. If a real defect appears, stop at a candidate handoff describing it for a separate implementation assignment.TASK TYPE: verification
+
+HANDOFF (Aion worker, 19 December 2026) - FULL PRESET D2 GUI/CLI/WebView2 status
+Source checkpoint: Windows checkout HEAD 5411050 (assignment cites 223a892; 5411050 is its following audit commit), worktree dirty. No product edits.
+
+Independently verified on Windows with the existing build artifacts:
+- PASS FULL PRESET GUI selector/WebView2 at 64: tools/TestFullPresetUi.ps1 -Blocks 64
+  Log: build/agent-automation/dev-logs/full-preset-ui-64-20261219T044748724625Z-c3d79ee5.log
+- PASS same gate at 128: tools/TestFullPresetUi.ps1 -Blocks 128
+  Log: build/agent-automation/dev-logs/full-preset-ui-128-20261219T044835138617Z-31179037.log
+- PASS running-Standalone CLI smoke: tools/TestFullPresetStandalone.ps1 (device rate 44100; the smoke has no 64/128 block parameter)
+  Log: build/agent-automation/dev-logs/full-preset-standalone-cli-20261219T044919799894Z-582efd9f.log
+
+Covered: original selector/catalog, ordered admission/ready, delayed labels/replies, DEL/STOP priority, historical commit kept truthful across a real DEL, 5000ms lost-reply timeout, fresh recovery, external Python CLI apply/get convergence in the real editor (targets 0/19, selected EQ panel, manual edit, reload, pointer DEL), and Standalone CLI get equal to the WebView snapshot. Ports 9235/9236 were freed afterwards.
+
+Unavailable / not claimed:
+- Linux: these two gates are not configured there. WebView2 GUI is Windows-only (docs/FULL_PRESETS.md lists Linux GUI/WebView2 as remaining) and TestFullPresetStandalone.ps1 targets the Windows .exe. The WSL checkout is at 9dd0d6e with local modifications, so it is not HEAD evidence.
+- Neither gate is mapped in build/agent-automation/config.json validation steps (no preset entry); both were run manually. Unknown coverage is not a pass.
+- aion_mouse_host.exe is dated 13 Dec, older than Processor.cpp (18 Dec); results reflect existing binaries, not a fresh HEAD rebuild. The coordinator's incremental build should refresh them.
+- First combined invocation (-Blocks 64,128) failed on PowerShell argument binding, not on a product check; retained at full-preset-ui-64-128-20261219T044743200162Z-82ee8c51.log. Rerun per block.
+
+No defect observed. Next: deterministic coordinator validation and independent audit.
+TASK TYPE: verification
+
+HANDOFF (Aion auditor, 19 December 2026) - rerun FULL PRESET D2 gates on fresh HEAD binaries
+Source checkpoint: Windows HEAD 5411050. Worktree matches the claimed snapshot (62 changed/untracked entries, 0 hash drift); no product edits were made by the previous worker.
+ACTIVE ASSIGNMENT: The existing PASS logs are stale: aion_mouse_host.exe (build/windows/Release) is from 13 Dec and Aion-Looper.exe (Standalone) from 19 Dec 01:47, both older than HEAD source commits. Rebuild the current targets and rerun, then retain fresh logs.
+1. Rebuild aion_mouse_host (and the Standalone target if its binary predates HEAD) from 5411050.
+2. Run tools/TestFullPresetUi.ps1 -Blocks 64 and -Blocks 128 as separate invocations (a combined -Blocks 64,128 fails PowerShell argument binding, not a product check).
+3. Run tools/TestFullPresetStandalone.ps1 for the Standalone CLI smoke.
+4. Retain each log under build/agent-automation/dev-logs and record binary timestamps, exact commands and PASS/FAIL. Free ports 9235/9236 afterwards.
+5. Neither gate is mapped in build/agent-automation/config.json. If deterministic coverage is wanted, the coordinator must map it as a separate config change; do not edit product source for that.
+Do not edit product source, tests, protected/owner paths, deepchat.txt or deepchatlog.txt. No product defect is claimed; the only issue is evidence currency.
