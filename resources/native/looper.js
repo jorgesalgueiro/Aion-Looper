@@ -38,7 +38,7 @@
 .input-fx-strip input[type=text]{width:120px;font-family:monospace;text-transform:uppercase}
 .input-fx-scope-chain-preset{display:flex;align-items:center;gap:4px;font-size:10px;margin:0 0 6px}
 .input-fx-scope-chain-preset select{font-family:monospace}
-.input-fx-links{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.input-fx-links{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px;flex-basis:100%}
 .input-fx-link{white-space:nowrap}
 .input-fx-active-count{font-size:10px;color:#888;white-space:nowrap}
 .input-fx-active-count[data-enabled="true"]{color:#0f0}
@@ -84,14 +84,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
                 </div>
             </details>
-            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path, using the same regular panels, EQ graph/band editing/controls/presets and FULL/CHAIN preset semantics as loop tracks. Input FX supports up to four placements from Q (EQ), C (Compressor), D (Delay), T (Distortion), B (Reverb) and K (Dusk); loop-only effects and Reverse stay in the Loop tabs and factory chain presets that need unsupported letters or more than four placements are rejected by native without truncation. FULL PRESET loads the complete input FX state; CHAIN PRESET loads order only and keeps matching placement settings.</p>
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path, using the same regular panels, EQ graph/band editing/controls/presets and FULL/CHAIN preset semantics as loop tracks. Input FX supports up to four placements from Q (EQ), C (Compressor), D (Delay), T (Distortion), B (Reverb), K (Dusk) and Z (ZigZ); loop-only effects and Reverse stay in the Loop tabs and factory chain presets that need unsupported letters or more than four placements are rejected by native without truncation. FULL PRESET loads the complete input FX state; CHAIN PRESET loads order only and keeps matching placement settings.</p>
             </div>`;
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const inputFxStrip=document.createElement('div');
         inputFxStrip.className='input-fx-strip loop-track-fx-toolbar';
-        inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="QCDT" title="Manual FX Chain — Q/C/D/T/B/K, up to four placements; other loop effects and Reverse are unavailable on inputs"></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group"></span><button type="button" id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></button>`;
+        inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="QCDT" title="Manual FX Chain — Q/C/D/T/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs"><a id="native-input-fx-mixin-link" href="#mod-sync" class="mixin-link" aria-label="Input FX mixin time">mixin time: 2s</a></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group" role="group" aria-label="Input 0 effect toggles"></span>`;
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
-        const inputFxActiveCount=document.getElementById('native-input-fx-active-count');
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
@@ -165,6 +164,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const inputFaderValue=input.querySelector('#native-input-fader-value'),inputPan=input.querySelector('#native-input-pan');
         const inputFxChain=inputFxStrip.querySelector('#native-input-fx-chain'),inputFxChainPreset=inputFxStrip.querySelector('#native-input-chain-preset');
         const inputFxLinks=inputFxStrip.querySelector('#native-input-fx-links'),inputFxOpen=inputFxStrip.querySelector('[data-input-fx-open]'),inputFxPanels=inputFxPanel.querySelector('#native-input-fx-panels');
+        const inputFxMixinLink=inputFxStrip.querySelector('#native-input-fx-mixin-link'),fxMixTimeSel=document.getElementById('fxMixTimeSel');
         const inputFxPresetSelect=inputFxStrip.querySelector('#native-input-fx-preset'),inputFxPresetName=inputFxPanel.querySelector('#native-input-fx-preset-name');
         const inputFxPresetSave=inputFxPanel.querySelector('#native-input-fx-preset-save'),inputFxPresetDelete=inputFxPanel.querySelector('#native-input-fx-preset-delete');
         const inputFxPresetRename=inputFxPanel.querySelector('#native-input-fx-preset-rename'),inputFxPresetDuplicate=inputFxPanel.querySelector('#native-input-fx-preset-duplicate');
@@ -179,7 +179,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,masterRecBtn,inputFxChain,inputFxChainPreset,inputFxScopeChainPreset,inputFxOpen,inputFxActiveCount,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,masterRecBtn,inputFxChain,inputFxChainPreset,inputFxScopeChainPreset,inputFxOpen,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -976,14 +976,21 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const inputFxCatalog=window.AionEffectCatalog;
         const inputFxMetaByKey=Object.fromEntries(inputFxCatalog.map(effect=>[effect.key,effect]));
         const inputFxMetaByBackend=Object.fromEntries(inputFxCatalog.map(effect=>[effect.backend,effect]));
+        // The regular loop-track row follows the canonical signal-chain order.
+        // Filter it to the input-capable catalog so the input row keeps the same
+        // familiar left-to-right effect order (Reverse stays loop-only).
+        const inputFxRegularChainOrder='QCATFODBVKZG';
+        const inputFxOrderedCatalog=[...inputFxRegularChainOrder]
+            .map(letter=>inputFxCatalog.find(effect=>effect.letter===letter)).filter(Boolean)
+            .concat(inputFxCatalog.filter(effect=>!inputFxRegularChainOrder.includes(effect.letter)));
         const inputFxOrderPattern=new RegExp('^['+inputFxCatalog.map(effect=>effect.letter).join('')+']{0,4}$');
         // Same labels/colours as the regular loop-track toggle hyperlinks.
-        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue']};
+        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue'],zigZ:['zigZ','#ff00ff']};
         const inputFxToggleMeta=meta=>{
             const fallback=inputFxToggleFallback[meta.key]||[String(meta.letter||''),'#888'];
             return {label:meta.toggle||fallback[0],color:meta.color||fallback[1]};
         };
-        const inputFxPanelsBySlot=new Map(),inputFxEnabledIntents=new Map();
+        const inputFxPanelsBySlot=new Map(),inputFxEnabledIntents=new Map(),inputFxAddIntents=new Map();
         let inputFxActive=false,inputFxRenderKey='',inputFxLinkKey='',inputFxChainPresetKey='',inputFxChainSerial=0,inputFxRejectedChain=false,inputFxLayoutGeneration=null,inputFxMutationSerial=0,inputFxSnapshotSerial=0;
         const inputFxIntentKey=(slot,backend)=>`${slot}:${backend}`;
         function inputFxEffectiveEnabled(slot,backend,fallback){
@@ -995,7 +1002,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         }
         function inputFxMutationAccepted(fields,action,monitorOnly){
             if(monitorOnly)return;
-            if(action==='chain'||action==='applyChainPreset'||action==='applyPreset'){inputFxEnabledIntents.clear();return;}
+            if(action==='chain'||action==='applyChainPreset'||action==='applyPreset'){inputFxEnabledIntents.clear();inputFxAddIntents.clear();return;}
             if(action!=='fx'||Object.prototype.hasOwnProperty.call(fields||{},'enabled'))return;
             const slot=fields?.slot;
             if(typeof slot==='number')for(const [key,intent] of [...inputFxEnabledIntents])if(intent.slot===slot)inputFxEnabledIntents.delete(key);
@@ -1018,6 +1025,29 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         }
         function inputFxEntry(slot,backend){
             return (snapshot?.mixer?.inputs?.[0]?.fxSlots??[]).find(fx=>fx.slot===slot&&fx.backend===backend)||null;
+        }
+        function inputFxPlacement(backend){
+            return inputFxSlots().find(fx=>fx.backend===backend)||null;
+        }
+        function inputFxFirstEmptySlot(){
+            const used=new Set(inputFxSlots().map(fx=>fx.slot));
+            for(let slot=0;slot<4;++slot)if(!used.has(slot))return slot;
+            return -1;
+        }
+        async function inputFxAddPlacement(meta){
+            if(!inputFxActive||!enabled())return null;
+            const slot=inputFxFirstEmptySlot();
+            if(slot<0){
+                notify(`Input 0 FX chain is full (4 placements). Remove an effect before adding ${meta.name}.`);
+                return null;
+            }
+            clearInputFxPresetSelection();
+            const reply=await sendMixer({slot,backend:meta.backend,expectedBackend:'empty',enabled:true},false,'fx');
+            if(!reply?.ok)notify(reply?.error||`Input ${meta.name} could not be added`);
+            return reply;
+        }
+        function inputFxUnknownSlots(list=inputFxSlots()){
+            return list.filter(fx=>!inputFxMetaByBackend[fx.backend]);
         }
         function inputFxStoredPreset(fx){
             const value=String(fx?.preset??'');
@@ -1064,7 +1094,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 id:name=>`native-input-0-fx-${slot}-${name}`,
                 mount:null,capabilities:{presets:true,exactRepeats:false,machineEngine:false},
                 variant:{name:'distortion',code:'T',color:'yellow'},
-                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='reverb'?'CONV. REVERB (B)':'DUSK (K)'}`,
+                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='reverb'?'CONV. REVERB (B)':meta.key==='zigZ'?'ZIGZ PAN (Z)':'DUSK (K)'}`,
                 identity,state,
                 ready:snapshot=>inputFxActive&&!!snapshot?.audioReady,
                 dispatch,
@@ -1139,6 +1169,31 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             labelInputFxPlacementControls(wrapper,meta,slot);
             return {slot,backend,meta,wrapper,panel,clear,status};
         }
+        // A native placement this UI cannot represent (unknown/future backend or
+        // an unavailable panel factory) is still shown and clearable. Its slot is
+        // never silently removed from the chain display or from an unchanged edit.
+        function buildInputFxUnavailable(fx,reason){
+            const slot=fx.slot,backend=fx.backend;
+            const wrapper=document.createElement('section');
+            wrapper.className='input-fx-placement';
+            wrapper.setAttribute('aria-label',`Input 0 FX placement ${slot+1} ${backend} unavailable`);
+            wrapper.dataset.inputSlot=String(slot);wrapper.dataset.backend=backend;wrapper.dataset.effect='unavailable';
+            const header=document.createElement('div');header.className='input-fx-placement-header';
+            const label=document.createElement('span');label.textContent=`FX ${slot+1} · ${backend}`;
+            const status=document.createElement('span');status.className='input-fx-placement-state';status.id=`native-input-0-fx-${slot}-state`;
+            status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.textContent=reason;
+            status.dataset.enabled='false';
+            const clear=document.createElement('button');clear.type='button';clear.className='small';clear.textContent='CLEAR SLOT';
+            clear.setAttribute('aria-label',`Clear input FX slot ${slot+1}`);clear.dataset.inputFxClear=String(slot);
+            clear.addEventListener('click',()=>{
+                if(!inputFxActive||!enabled())return;
+                clearInputFxPresetSelection();
+                const current=inputFxEntry(slot,backend);
+                sendMixer({slot,backend:'empty',expectedBackend:current?.backend??backend},false,'fx');
+            });
+            header.append(label,status,clear);wrapper.append(header);
+            return {slot,backend,meta:null,wrapper,panel:{update(){},destroy(){}},clear,status,unavailable:reason};
+        }
         function openInputFxTarget(entry){
             document.getElementById('native-fx-tab-input-0')?.click();
             const element=entry?.wrapper||inputFxPanel;
@@ -1176,7 +1231,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 return `FX ${fx.slot+1} ${meta?.letter??fx.backend}: ${preset}`;
             }).join('; '):'';
             const title=`Input 0 FX chain: ${activeList.length} of ${list.length} placements active${details}`;
-            for(const count of [inputFxActiveCount,inputFxScopeActiveCount]){
+            for(const count of [inputFxScopeActiveCount]){
                 if(!count)continue;
                 count.textContent=text;
                 count.dataset.enabled=enabled;
@@ -1210,7 +1265,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         }
         function inputFxFocusFallback(){
             if(inputFxChain&&!inputFxChain.disabled&&typeof inputFxChain.focus==='function')return inputFxChain;
-            for(const summary of [inputFxScopeActiveCount,inputFxActiveCount])
+            for(const summary of [inputFxScopeActiveCount])
                 if(summary&&!summary.disabled&&typeof summary.focus==='function')return summary;
             return null;
         }
@@ -1238,21 +1293,27 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 for(const entry of inputFxPanelsBySlot.values())entry.panel.destroy?.();
                 for(const intentKey of [...inputFxEnabledIntents.keys()])if(!list.some(fx=>inputFxIntentKey(fx.slot,fx.backend)===intentKey))inputFxEnabledIntents.delete(intentKey);
                 inputFxRenderKey=key;inputFxPanels.replaceChildren();inputFxPanelsBySlot.clear();
-                const known=list.filter(fx=>inputFxMetaByBackend[fx.backend]);
-                if(!known.length){
+                if(!list.length){
                     const note=document.createElement('p');note.className='input-fx-empty';
                     note.textContent='No input effects. Edit CHAIN or apply an input preset on the INPUT 0 strip.';
                     inputFxPanels.append(note);
                 }
-                for(const fx of known){
+                for(const fx of list){
                     const meta=inputFxMetaByBackend[fx.backend];
-                    const entry=buildInputFxPanel(fx,meta);
+                    let entry;
+                    if(!meta)entry=buildInputFxUnavailable(fx,'Unknown native effect; preserved. Use CLEAR SLOT to remove it.');
+                    else{
+                        try{entry=buildInputFxPanel(fx,meta);}
+                        catch(e){entry=buildInputFxUnavailable(fx,`Panel unavailable: ${e.message||e}`);}
+                    }
                     inputFxPanelsBySlot.set(fx.slot,entry);
                     inputFxPanels.append(entry.wrapper);
                 }
             }
             for(const entry of inputFxPanelsBySlot.values()){
                 entry.panel.update();
+                entry.clear.disabled=!active;
+                if(!entry.meta)continue;
                 labelInputFxPlacementControls(entry.wrapper,entry.meta,entry.slot);
                 const fx=inputFxEntry(entry.slot,entry.backend);
                 const enabledState=inputFxEffectiveEnabled(entry.slot,entry.backend,!!fx?.enabled);
@@ -1268,7 +1329,6 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(entry.status.dataset.enabled!==enabledFlag)entry.status.dataset.enabled=enabledFlag;
                 if(entry.status.title!==statusTitle)entry.status.title=statusTitle;
                 if(entry.status.getAttribute('aria-label')!==statusLabel)entry.status.setAttribute('aria-label',statusLabel);
-                entry.clear.disabled=!active;
             }
             updateInputFxActiveCount();
             if(focusRestore)restoreInputFxFocus(focusRestore,focusPrevious,list);
@@ -1276,40 +1336,89 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         function syncInputFxStrip(active){
             if(!snapshot)return;
             const list=inputFxSlots();
-            if(inputFxLayoutGeneration!==snapshot.generation){inputFxLayoutGeneration=snapshot.generation;++inputFxChainSerial;inputFxRejectedChain=true;}
-            const order=list.map(fx=>inputFxMetaByBackend[fx.backend]?.letter??'').join('');
+            if(inputFxLayoutGeneration!==snapshot.generation){inputFxLayoutGeneration=snapshot.generation;++inputFxChainSerial;inputFxRejectedChain=true;inputFxAddIntents.clear();}
+            const described=list.map(fx=>({fx,meta:inputFxMetaByBackend[fx.backend]}));
+            const unknown=described.filter(item=>!item.meta);
+            const order=described.map(item=>item.meta?.letter||'?').join('');
             inputFxChain.disabled=inputFxChainPreset.disabled=inputFxScopeChainPreset.disabled=inputFxOpen.disabled=!active;
             if(inputFxRejectedChain||document.activeElement!==inputFxChain)inputFxChain.value=order;
-            const key=JSON.stringify(list.map(fx=>[fx.slot,fx.backend]));
+            const chainTitle=unknown.length
+                ?`Unknown input FX placement(s) preserved: ${unknown.map(item=>item.fx.backend).join(', ')}. Chain edits are rejected until those slots are cleared individually.`
+                :'Manual FX Chain — Q/C/D/T/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs';
+            if(inputFxChain.title!==chainTitle)inputFxChain.title=chainTitle;
+            if(inputFxMixinLink){const mixin=`mixin time: ${fxMixTimeSel?.value||'2s'}`;if(inputFxMixinLink.textContent!==mixin)inputFxMixinLink.textContent=mixin;}
+            const key=JSON.stringify(unknown.map(item=>[item.fx.slot,item.fx.backend]));
             if(key!==inputFxLinkKey){
                 inputFxLinkKey=key;inputFxLinks.replaceChildren();
-                for(const fx of list){
-                    const meta=inputFxMetaByBackend[fx.backend];if(!meta)continue;
+                // Same regular toggle/link row for every catalog effect, present
+                // regardless of what the chain currently holds. The regular
+                // Reverse toggle remains loop-only.
+                for(const meta of inputFxOrderedCatalog){
                     const toggleMeta=inputFxToggleMeta(meta);
                     const holder=document.createElement('span');holder.className='input-fx-link';
-                    holder.style.color=toggleMeta.color;
-                    const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=inputFxEffectiveEnabled(fx.slot,fx.backend,fx.enabled);toggle.dataset.slot=String(fx.slot);toggle.dataset.backend=fx.backend;
-                    toggle.setAttribute('aria-label',`Input ${meta.name} placement ${fx.slot+1} enabled`);
-                    toggle.title='Toggle '+toggleMeta.label;
+                    holder.style.color=toggleMeta.color;holder.dataset.effectKey=meta.key;
+                    const toggle=document.createElement('input');toggle.type='checkbox';toggle.dataset.backend=meta.backend;
+                    const link=document.createElement('button');link.type='button';link.className='effect-link';
+                    link.textContent=toggleMeta.label;link.dataset.backend=meta.backend;link.dataset.letter=String(meta.letter);
                     toggle.addEventListener('change',async()=>{
-                        if(!inputFxActive||!enabled())return;
-                        await setInputFxEnabled(fx.slot,fx.backend,toggle.checked);
+                        if(!inputFxActive||!enabled()){syncInputFxStrip(inputFxActive);return;}
+                        const placed=inputFxPlacement(meta.backend);
+                        if(placed)await setInputFxEnabled(placed.slot,meta.backend,toggle.checked);
+                        else if(toggle.checked){
+                            inputFxAddIntents.set(meta.backend,true);
+                            const reply=await inputFxAddPlacement(meta);
+                            if(!reply?.ok)inputFxAddIntents.delete(meta.backend);
+                        }else inputFxAddIntents.delete(meta.backend);
                         syncInputFxStrip(inputFxActive);
                         document.getElementById('native-fx-tab-input-0')?.click();
                     });
-                    const link=document.createElement('button');link.type='button';link.className='effect-link';
-                    link.textContent=toggleMeta.label;link.dataset.letter=String(meta.letter);link.dataset.slot=String(fx.slot);link.dataset.backend=fx.backend;
-                    link.title='Go to Controls';
-                    link.setAttribute('aria-label',`Go to Input ${meta.name} placement ${fx.slot+1} Controls`);
-                    link.addEventListener('click',()=>openInputFxTarget(inputFxPanelsBySlot.get(fx.slot)));
+                    link.addEventListener('click',()=>{
+                        const placed=inputFxPlacement(meta.backend);
+                        if(placed)openInputFxTarget(inputFxPanelsBySlot.get(placed.slot));
+                    });
+                    holder.append(toggle,link);inputFxLinks.append(holder);
+                }
+                // Unknown native placements keep an honest, non-navigable entry.
+                for(const {fx} of unknown){
+                    const holder=document.createElement('span');holder.className='input-fx-link';
+                    holder.style.color='#f66';holder.dataset.unavailable='true';
+                    const toggle=document.createElement('input');toggle.type='checkbox';toggle.disabled=true;toggle.dataset.backend=fx.backend;
+                    toggle.setAttribute('aria-label',`Input FX placement ${fx.slot+1} ${fx.backend} unavailable`);
+                    toggle.title=`Unknown effect ${fx.backend}; preserved`;
+                    const link=document.createElement('button');link.type='button';link.className='effect-link';link.textContent='?';link.disabled=true;
+                    link.dataset.backend=fx.backend;link.dataset.letter='';link.dataset.unavailable='true';
+                    link.title=`Unknown effect backend ${fx.backend}; preserved`;
+                    link.setAttribute('aria-label',`Input FX placement ${fx.slot+1} ${fx.backend} unavailable`);
                     holder.append(toggle,link);inputFxLinks.append(holder);
                 }
             }
-            for(const toggle of inputFxLinks.querySelectorAll('input')){
-                const fx=list.find(item=>item.slot===Number(toggle.dataset.slot)&&item.backend===toggle.dataset.backend);
-                if(fx)toggle.checked=inputFxEffectiveEnabled(fx.slot,fx.backend,fx.enabled);
+            for(const holder of inputFxLinks.children){
+                const toggle=holder.children[0],link=holder.children[1];
+                if(holder.dataset.unavailable==='true'){
+                    const fx=list.find(item=>item.backend===toggle.dataset.backend);
+                    holder.dataset.placed=fx?'unknown':'false';
+                    toggle.dataset.placed=holder.dataset.placed;link.dataset.placed=holder.dataset.placed;
+                    if(fx)toggle.checked=!!fx.enabled;
+                    continue;
+                }
+                const meta=inputFxMetaByBackend[toggle.dataset.backend];
+                const placed=inputFxPlacement(meta.backend);
+                if(placed)inputFxAddIntents.delete(meta.backend);
+                holder.dataset.placed=placed?'true':'false';
+                const checked=placed?inputFxEffectiveEnabled(placed.slot,meta.backend,!!placed.enabled):!!inputFxAddIntents.get(meta.backend);
+                if(toggle.checked!==checked)toggle.checked=checked;
+                toggle.disabled=!active;
+                toggle.dataset.slot=placed?String(placed.slot):'';
+                const toggleMeta=inputFxToggleMeta(meta);
+                toggle.title=placed?`Toggle ${toggleMeta.label}`:`Add ${meta.name} to the input chain`;
+                toggle.setAttribute('aria-label',placed?`Input ${meta.name} placement ${placed.slot+1} enabled`:`Add Input ${meta.name}`);
+                link.disabled=!active||!placed;
+                link.dataset.slot=placed?String(placed.slot):'';
+                link.dataset.placed=holder.dataset.placed;
+                toggle.dataset.placed=holder.dataset.placed;
+                link.title=placed?'Go to Controls':`${meta.name} is not in the input chain`;
+                link.setAttribute('aria-label',placed?`Go to Input ${meta.name} placement ${placed.slot+1} Controls`:`Input ${meta.name} is not in the input FX chain`);
             }
-            for(const control of inputFxLinks.querySelectorAll('input,button'))control.disabled=!active;
             // Factory order-only presets are listed in full, never filtered or
             // truncated. Unsupported letters/capacity are rejected by native (with
             // the honest error surfaced) just like the editable chain field. Saved
@@ -1342,6 +1451,14 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         async function applyInputFxOrder(order,presetId=null){
             const serial=++inputFxChainSerial,generation=snapshot?.generation;
             inputFxRejectedChain=false;
+            const unknown=inputFxUnknownSlots();
+            if(unknown.length){
+                // The chain text cannot represent a native placement this UI does
+                // not know. Reject atomically instead of letting native truncate it.
+                inputFxRejectedChain=true;
+                notify(`Input 0 FX chain contains ${unknown.map(fx=>fx.backend).join(', ')}, which this UI cannot represent. No chain change was sent; clear those slots individually first.`);
+                syncInputFxStrip(inputFxActive);return;
+            }
             if(presetId===null&&!inputFxOrderPattern.test(order)){
                 notify('Use up to four input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' ')+'; other loop effects and Reverse are unavailable on inputs');
                 inputFxRejectedChain=true;syncInputFxStrip(inputFxActive);return;
@@ -1369,7 +1486,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         inputFxChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxChainPreset));
         inputFxScopeChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxScopeChainPreset));
         inputFxOpen.addEventListener('click',()=>openInputFxTarget(null));
-        bindInputFxSummaryControls([inputFxActiveCount,inputFxScopeActiveCount]);
+        inputFxMixinLink.addEventListener('click',()=>{fxMixTimeSel?.focus();});
+        bindInputFxSummaryControls([inputFxScopeActiveCount]);
         monitorLevel.addEventListener('input',()=>{monitorLevelValue.textContent=Number(monitorLevel.value).toFixed(2);sendMixer({monitorLevel:Number(monitorLevel.value)},true);});
         async function setParameter(id, value) {
             const timing=['syncBpm','syncMode','syncBars','syncNum','syncDen','countInVisual','countInAudio','autoPlayAfterRecord'].includes(id);

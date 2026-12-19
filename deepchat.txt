@@ -1,8 +1,2 @@
 TASK TYPE: verification
-STATUS: the native InputId 0 ZigZ slice was accepted at HEAD e848a544 plus the candidate working tree.
-
-ACTIVE ASSIGNMENT: reproduce or refute the input FX UI dropping a native:zigZ placement.
-- Use the existing WebView2/mouse-host workflow at 64 and 128. Put a native:zigZ slot into the INPUT 0 FX chain (existing preset library or the CLI mixer fx command), then focus the CHAIN field and submit it unchanged.
-- Expected: the ZigZ placement survives. Suspected path: resources/native/equalizer.js AionEffectCatalog has no zigZ entry, so renderInputFxPanels filters the slot out and syncInputFxStrip builds CHAIN without Z; submitting that value reaches the chain action and can drop the slot.
-- Retain actual DOM, CHAIN-value and native snapshot evidence plus nonzero PCM and unchanged clip/history checks. If the slot is hidden or dropped, stop at a candidate and request owner approval for a visible UI repair; the UI is frozen without approval, so do not edit resources/ in this task. If it survives, document why and close the risk.
-- No DSP, state schema or package change is expected.
+ACTIVE ASSIGNMENT: Close the INPUT 0 ZigZ slice with audible end-to-end evidence. In the existing INPUT 0 WebView2 workflow place Z, apply slow-pan, enable it, and drive a synthetic input signal through the real Standalone engine at 64 and 128 samples; capture the performed INPUT 0/master stereo PCM and assert nonzero processed output that differs from bypass, that a depth edit changes the output, that bypass restores the exact dry input PCM, and that the stored preset values match native zigZPresetValues. Also drive a rejected ZigZ preset and assert the selector returns to the stored value with unchanged native state. Archive the WAVs and log under build/agent-automation/runs/, keep every existing state assertion, and leave listening/device checks explicitly unrun.

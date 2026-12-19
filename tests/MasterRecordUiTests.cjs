@@ -9,12 +9,16 @@ const source = fs.readFileSync(path.join(root, 'resources/native/looper.js'), 'u
 const html = fs.readFileSync(path.join(root, 'resources/ui/index.html'), 'utf8');
 const reference = fs.readFileSync(path.join(root, '.reference/Ascii-Looper/index.html'), 'utf8');
 
-// The pinned reference assets stay byte-identical; the original project/menu
+// The pinned reference content stays identical; the original project/menu
 // button and timer remain at their original location with original labels.
-assert.equal(Buffer.compare(fs.readFileSync(path.join(root, 'resources/ui/index.html')),
-  fs.readFileSync(path.join(root, '.reference/Ascii-Looper/index.html'))), 0,
-  'reference index.html remains untouched');
-assert.equal(html, reference);
+// A Git checkout may convert line endings (the product copy keeps CRLF on
+// Windows while a Linux checkout of the reference is LF), so compare the text
+// after normalizing line endings only. Any real content edit still differs.
+const normalizeEol = value => value.replace(/\r\n/g, '\n');
+const sameReference = (actual, expected) => normalizeEol(actual) === normalizeEol(expected);
+assert(sameReference(html, reference), 'reference index.html content remains untouched');
+assert(sameReference(normalizeEol(reference).replace(/\n/g, '\r\n'), reference), 'CRLF/LF checkout encoding alone is accepted');
+assert(!sameReference(reference.replace('<title>', '<title> '), reference), 'a real reference HTML edit is still rejected');
 const captureStart = html.indexOf('<section class="project-menu-section project-capture-section"');
 const captureEnd = html.indexOf('</section>', captureStart);
 assert(captureStart >= 0 && captureEnd > captureStart, 'original CAPTURE & EXPORT project/menu section exists');

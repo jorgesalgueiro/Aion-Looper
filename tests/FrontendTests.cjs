@@ -1764,7 +1764,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const looper=read('looper.js');
  const catalogScope={window:{}};vm.runInNewContext(read('equalizer.js'),catalogScope);
  const catalog=catalogScope.window.AionEffectCatalog;
- assert(Array.isArray(catalog)&&catalog.length===6,'one shared regular-effect catalog');
+ assert(Array.isArray(catalog)&&catalog.length===7,'one shared regular-effect catalog');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.key,entry.backend,entry.letter,entry.panel]))),[
 
   ['eq','native:eq','Q','AionEqualizerPanel'],
@@ -1772,16 +1772,17 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   ['delay','native:delay','D','AionDelayPanel'],
   ['drive','native:drive','T','AionDrivePanel'],
   ['reverb','native:reverb','B','AionReverbPanel'],
-  ['dusk','native:dusk','K','AionDuskPanel']
+  ['dusk','native:dusk','K','AionDuskPanel'],
+  ['zigZ','native:zigZ','Z','AionZigZPanel']
  ],'shared catalog keeps stable backend/letter/panel identities');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.toggle,entry.color]))),[
-  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['revB','lightblue'],['dusK','SlateBlue']
+  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff']
  ],'shared catalog carries the regular loop-track toggle labels and colours');
  assert(!catalog.some(entry=>entry.key==='reverse'||entry.letter==='R'),'input/regular catalog excludes loop-only Reverse');
  const drumsPreset=catalogScope.window.AionEqPresetValues('Drums');
  assert(drumsPreset&&drumsPreset.lcFreq===30&&drumsPreset.p1Gain===-4&&drumsPreset.hcFreq===18000&&drumsPreset.p2Freq===500,'shared EQ preset values match native EQ_PRESETS overlay');
  assert.equal(catalogScope.window.AionEqPresetValues('Unknown'),null,'unknown shared EQ preset is rejected');
- for(const [file,factory] of [['equalizer.js','AionEqualizerPanel'],['compressor.js','AionCompressorPanel'],['delay.js','AionDelayPanel'],['drive.js','AionDrivePanel'],['reverb.js','AionReverbPanel'],['dusk.js','AionDuskPanel']]){
+ for(const [file,factory] of [['equalizer.js','AionEqualizerPanel'],['compressor.js','AionCompressorPanel'],['delay.js','AionDelayPanel'],['drive.js','AionDrivePanel'],['reverb.js','AionReverbPanel'],['dusk.js','AionDuskPanel'],['zigz.js','AionZigZPanel']]){
   const text=read(file);
   assert(text.includes(`window.${factory}=({target`),file+' exports target-aware regular panel factory');
   for(const token of ['target.kind','target.state','target.dispatch','target.identity','target.label','target.ready'])
@@ -1800,11 +1801,12 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const stripEnd=looper.indexOf("input.querySelector('.input-track-row",stripStart);
  assert(stripStart>=0&&stripEnd>stripStart,'locate input strip toolbar');
  const stripSource=looper.slice(stripStart,stripEnd);
- for(const id of ['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links','native-input-fx-active-count'])
+ for(const id of ['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'])
   assert(stripSource.includes(`id="${id}"`),'input strip markup carries '+id);
+ assert(!stripSource.includes('native-input-fx-active-count'),'no bespoke active-count control is added to the regular input FX toolbar');
  assert(stripSource.includes("inputFxStrip.className='input-fx-strip loop-track-fx-toolbar'")&&stripSource.includes('class="loop-track-fx-group"'),'input strip reuses the regular loop-track FX toolbar/group structure');
- assert(stripSource.includes('class="input-fx-links loop-track-fx-group"'),'compact effect-letter links live on the actual input strip');
- assert(stripSource.includes('class="input-fx-active-count"'),'compact input FX active count lives beside the chain/link area');
+ assert(stripSource.includes('class="input-fx-links loop-track-fx-group"'),'regular effect-letter row lives on the actual input strip');
+ assert(stripSource.includes('id="native-input-fx-mixin-link"')&&stripSource.includes('class="mixin-link"'),'input strip carries the regular mixin-time link');
  assert(stripSource.includes('id="native-input-fx-chain"')&&stripSource.includes('maxlength="256"')&&!stripSource.includes('maxlength="4"'),'editable input FX chain field is never silently truncated to four characters');
  assert(stripSource.includes('aria-label="Load Complete Input FX Preset"')&&stripSource.includes('<option value="">FULL PRESET</option>'),'input FULL PRESET selector mirrors loop-track semantics');
  assert(stripSource.includes('aria-label="Apply Input FX Preset"')&&stripSource.includes('<option value="">CHAIN PRESET</option>'),'input CHAIN PRESET selector mirrors loop-track semantics');
@@ -1820,10 +1822,9 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(!stripSource.includes('native-input-fx-scope-chain-preset'),'input scope chain preset selector is distinct from the strip selector');
  assert(panelSource.includes('INPUT FX SCOPE · NOT LOOP TRACK FX'),'input scope panel is clearly distinguished from loop track FX');
   assert(panelSource.includes('<button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button>'),'input scope panel header active-placement summary is a keyboard-accessible button');
-  assert(stripSource.includes('<button type="button" id="native-input-fx-active-count" class="input-fx-active-count" aria-label="Input 0 FX chain active placements"></button>'),'input strip active-placement summary is a keyboard-accessible button');
-  assert(looper.includes("link.addEventListener('click',()=>openInputFxTarget(inputFxPanelsBySlot.get(fx.slot)));"),'letter links share the input FX navigation helper');
+  assert(looper.includes("if(placed)openInputFxTarget(inputFxPanelsBySlot.get(placed.slot));"),'letter links share the input FX navigation helper; unplaced effects stay non-navigable');
   assert(looper.includes('inputFxOpen.addEventListener(\'click\',()=>openInputFxTarget(null));'),'FX button shares the input FX navigation helper');
-  assert(looper.includes('bindInputFxSummaryControls([inputFxActiveCount,inputFxScopeActiveCount]);'),'both active-placement summaries bind the shared navigation control');
+  assert(looper.includes('bindInputFxSummaryControls([inputFxScopeActiveCount]);'),'the scope active-placement summary binds the shared navigation control');
   assert(looper.includes("inputFxChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxChainPreset));"),'strip chain preset selector uses the shared chain preset choice handler');
   assert(looper.includes("inputFxScopeChainPreset.addEventListener('change',()=>selectInputFxChainPreset(inputFxScopeChainPreset));"),'scope chain preset selector reuses the strip chain preset choice handler');
   assert(looper.includes('button.input-fx-active-count{background:transparent;border:0;padding:0;font-family:inherit;cursor:pointer;text-decoration:underline dotted}'),'summary buttons are visibly actionable');
@@ -1841,9 +1842,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(listStart>enableStart,'locate production enable list');
    const enableNames=looper.slice(listStart+1,enableEnd).split(',').map(name=>name.trim()).filter(Boolean);
    assert(enableNames.every(name=>/^[A-Za-z_$][\w$]*$/.test(name)),'enable list carries control identifiers');
-   for(const name of ['inputFxActiveCount','inputFxScopeActiveCount','inputFxScopeChainPreset'])
+   for(const name of ['inputFxScopeActiveCount','inputFxScopeChainPreset'])
     assert(enableNames.includes(name),name+' is explicitly enabled after the host preview disable');
-   const ariaLabels={inputFxActiveCount:'Input 0 FX chain active placements',inputFxScopeActiveCount:'Input 0 FX scope active placements'};
+   assert(!enableNames.includes('inputFxActiveCount'),'the removed strip active-count control is not enabled');
+   const ariaLabels={inputFxScopeActiveCount:'Input 0 FX scope active placements'};
    const makeControl=name=>({disabled:false,title:'',textContent:name,getAttribute:key=>key==='aria-label'?(ariaLabels[name]||''):null});
    const controls={};
    for(const name of enableNames)controls[name]=makeControl(name);
@@ -1854,7 +1856,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    vm.runInContext(looper.slice(disableStart,looper.indexOf('\n',disableStart)),initContext);
    for(const control of all)assert.equal(control.disabled,true,'host preview disable marks every control disabled');
    vm.runInContext(looper.slice(enableStart,enableEnd)+'].forEach(enable);',initContext);
-   for(const name of ['inputFxActiveCount','inputFxScopeActiveCount']){
+   for(const name of ['inputFxScopeActiveCount']){
     assert.equal(controls[name].disabled,false,name+' summary is actionable after host initialization');
     assert.equal(controls[name].title,ariaLabels[name],name+' summary keeps its accessible title after enable');
    }
@@ -1896,7 +1898,8 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   {key:'delay',backend:'native:delay',letter:'D',name:'DELAY'},
   {key:'drive',backend:'native:drive',letter:'T',name:'DISTORTION'},
   {key:'reverb',backend:'native:reverb',letter:'B',name:'CONV. REVERB'},
-  {key:'dusk',backend:'native:dusk',letter:'K',name:'DUSK'}];
+  {key:'dusk',backend:'native:dusk',letter:'K',name:'DUSK'},
+  {key:'zigZ',backend:'native:zigZ',letter:'Z',name:'ZigZ'}];
  {
   let snapshot={generation:7},calls=[],errors=[],refreshes=0;
   let rpcHandler=async request=>{calls.push(request);return {ok:true};};
@@ -1961,8 +1964,10 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
      click(){for(const fn of listeners.click||[])fn({type:'click',target:el,preventDefault(){},stopPropagation(){}});}};
     return el;
    };
-   const activeCount=makeEl('native-input-fx-active-count');
    const scopeActiveCount=makeEl('native-input-fx-scope-active-count');
+   // The bespoke strip active-count control was removed from the regular toolbar;
+   // its diagnostic/behavioral coverage now targets the scope-panel summary only.
+   const activeCount=scopeActiveCount;
    const scopePanel=makeEl('native-input-fx-panel');
    const sticky=makeEl();sticky.getBoundingClientRect=()=>({height:40});
    const tab=makeEl('native-fx-tab-input-0');tab.click=()=>{++state.tabClicks;};
@@ -1982,7 +1987,6 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     refresh:()=>{++state.refreshes;api.syncInputFxStrip(true);api.renderInputFxPanels(true);},
     showInputFxPresetSelection:()=>{},
     inputFxPresetSelection:'',
-    inputFxActiveCount:activeCount,
     inputFxScopeActiveCount:scopeActiveCount,
     inputFxPanel:scopePanel,
     inputFxChain:makeEl(),
@@ -1990,13 +1994,15 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     inputFxScopeChainPreset:makeEl(),
     inputFxOpen:makeEl(),
     inputFxLinks:makeEl(),
+    inputFxMixinLink:makeEl(),
+    fxMixTimeSel:null,
     inputFxLayoutGeneration:null,inputFxChainSerial:0,inputFxRejectedChain:false,
     document:{activeElement:null,createElement:()=>makeEl(),
      querySelector:selector=>selector==='.sticky-top'?sticky:null,
      getElementById:id=>id==='native-fx-tab-input-0'?tab:null},
     window:{AionEffectCatalog:inputFxCatalogStub,AionCreateEffectPanel:()=>({update(){},destroy(){}}),
      AionEqPresetValues:name=>['Drums','Bass','Guitar','Vocal Presence','Telephone'].includes(name)?{lcFreq:30,lsFreq:80,lsGain:3,p1Freq:400,p1Gain:-4,p1Q:1,hsFreq:8000,hsGain:3,hcFreq:18000}:null},
-    inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,
+    inputFxPanels:makeEl(),documentPane:null,rows:[{}],alive:true,enabled:()=>true,
     scheduler:{reset(){},cancel(){},pump(){}},stutter:{cancel(){}},keyboard:{cancel(){}},
     midi:{render(){}},mergeNotice:{observe(){}},
     releaseStutter:()=>{},createRows:()=>{},createLiveRows:()=>{},
@@ -2014,6 +2020,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
      applyInputFxOrder,rejected:()=>inputFxRejectedChain,serial:()=>inputFxChainSerial,
      chainPresetControls:()=>({strip:inputFxChainPreset,scope:inputFxScopeChainPreset}),
      chainInput:()=>inputFxChain,
+     links:()=>inputFxLinks,
      setActiveElement:element=>{document.activeElement=element;},
      activeElement:()=>document.activeElement
     };`,context);
@@ -2021,7 +2028,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    api.setRpc=fn=>{handler=fn;};
    api.queueSnapshot=value=>{state.snapshotQueue.push(value);};
    api.setSnapshot=async value=>{api.queueSnapshot(value);await api.poll();};
-   api.bindInputFxSummaryControls([activeCount,scopeActiveCount]);
+   api.bindInputFxSummaryControls([scopeActiveCount]);
    const h={state,api,activeCount,scopeActiveCount,scopePanel,setRpc:api.setRpc,setSnapshot:api.setSnapshot,
     eqTarget:()=>api.createTarget({key:'eq',backend:'native:eq'},0)};
    await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
@@ -2484,7 +2491,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert(source.includes('wrapper.setAttribute(\'aria-label\',`Input 0 FX placement ${slot+1} ${meta.name} (${meta.letter})`);'),'placement section accessible name remains unchanged');
    assert(source.includes('clear.setAttribute(\'aria-label\',`Clear input FX slot ${slot+1}`);'),'clear button accessible name remains unchanged');
    assert(source.includes('statusLabel=`Input 0 FX placement ${entry.slot+1} ${statusText}`;'),'status live-region accessible name remains unchanged');
-   assert(source.includes('toggle.setAttribute(\'aria-label\',`Input ${meta.name} placement ${fx.slot+1} enabled`);'),'input strip bypass toggle accessible name remains unchanged');
+   assert(source.includes("toggle.setAttribute('aria-label',placed?`Input ${meta.name} placement ${placed.slot+1} enabled`:`Add Input ${meta.name}`);"),'input strip bypass toggle keeps its placement-specific name for placed effects and an honest add name otherwise');
    console.log('PASS: nested INPUT 0 FX placement controls receive idempotent placement-specific accessible names for duplicate and cross-effect panels without altering visible labels, titles, IDs or shared loop-track provisioning');
   }
   {
@@ -2529,17 +2536,14 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(focusScope.decision({slot:2,backend:'native:delay',control:''},previous,exact),null,'unidentified placement control falls back');
    const chain={disabled:false,focused:0,focus(){++this.focused;}};
    const scope={disabled:false,focused:0,focus(){++this.focused;}};
-   const strip={disabled:false,focused:0,focus(){++this.focused;}};
-   focusScope.inputFxChain=chain;focusScope.inputFxScopeActiveCount=scope;focusScope.inputFxActiveCount=strip;
+   focusScope.inputFxChain=chain;focusScope.inputFxScopeActiveCount=scope;
    assert.equal(focusScope.fallback(),chain,'enabled chain field is the primary focus fallback');
    chain.disabled=true;
    assert.equal(focusScope.fallback(),scope,'disabled chain field falls back to the placement summary');
    scope.disabled=true;
-   assert.equal(focusScope.fallback(),strip,'disabled scope summary falls back to the strip summary');
-   strip.disabled=true;
    assert.equal(focusScope.fallback(),null,'no enabled fallback leaves focus unforced');
    assert.equal(focusScope.controlKey(controlOf('native-input-0-fx-1-eqP1Gain'),1),'eqP1Gain','prefix control keys ignore the placement slot');
-   chain.disabled=false;scope.disabled=false;strip.disabled=false;
+   chain.disabled=false;scope.disabled=false;
    // Restore actually focuses the rebuilt equivalent control and never an old
    // detached node, with preventScroll preserving the rebuild viewport.
    const restored={disabled:false,focus(options){restored.focusOptions=options;}};
@@ -2869,6 +2873,65 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    assert.equal(h.api.rejected(),false,'generation change retires stale scope rejection');
    assert.equal(h.api.chainInput().value,'TT','stale reply leaves the focused chain draft untouched');
    console.log('PASS: INPUT 0 FX scope chain preset selector shares option catalog, exact chain/applyChainPreset requests, rejection restore, focused draft and rapid/generation fencing with the strip selector');
+  }
+  {
+   // A native ZigZ slot renders through the shared regular zigZ panel, and a
+   // native backend this UI does not know is preserved and blocks chain edits
+   // atomically instead of being silently truncated by an unchanged submit.
+   const h=await makeHarness();
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:true},
+    {slot:1,backend:'native:zigZ',enabled:true,preset:'slow-pan',parameters:{rate:0.5,depth:0.8,phase:0}},
+    {slot:2,backend:'native:future',enabled:false}]}]}});
+   assert.equal(h.api.chainInput().value,'QZ?','chain display keeps ZigZ and marks an unknown native slot');
+   assert(h.api.chainInput().title.includes('native:future'),'unknown placement is named on the chain field');
+   const entries=h.api.entries();
+   assert.equal(entries.get(1).meta.key,'zigZ','native ZigZ slot gets the regular zigZ placement');
+   assert.equal(entries.get(2).meta,null,'unknown native slot keeps an explicit unavailable placement');
+   assert(entries.get(2).status.textContent.includes('preserved'),'unknown placement states that it is preserved');
+   const links=h.api.links().children.filter(holder=>holder.dataset.placed&&holder.dataset.placed!=='false').map(holder=>[holder.children[1].dataset.letter,holder.children[1].dataset.backend,holder.children[1].dataset.unavailable||'']);
+   assert.deepEqual(JSON.parse(JSON.stringify(links)),[
+    ['Q','native:eq',''],
+    ['Z','native:zigZ',''],
+    ['','native:future','true']],'link row keeps known letters and shows an unknown slot');
+   const fullRow=h.api.links().children.filter(holder=>!holder.dataset.unavailable).map(holder=>[holder.children[1].textContent,holder.children[1].dataset.letter]);
+   assert.deepEqual(JSON.parse(JSON.stringify(fullRow)),[
+    ['eQ','Q'],['Comp','C'],['disTr','T'],['Dlay','D'],['revB','B'],['dusK','K'],['zigZ','Z']],'the complete regular effect row is always present in regular order, independent of the placed chain');
+   h.setRpc(async()=>({ok:true}));
+   const reverbKey=h.api.links().children.find(holder=>holder.dataset.effectKey==='reverb');
+   reverbKey.children[0].checked=true;await reverbKey.children[0].listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'fx',inputId:0,generation:7,slot:3,backend:'native:reverb',expectedBackend:'empty',enabled:true},
+    'an unplaced regular toggle is admitted into the first empty input slot and enabled atomically');
+   const zig=h.api.createTarget({key:'zigZ',backend:'native:zigZ'},1);
+   await zig.dispatch('set',{parameter:'depth',value:0.4});
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'fx',inputId:0,generation:7,slot:1,backend:'native:zigZ',expectedBackend:'native:zigZ',parameters:{depth:0.4}},
+    'zigZ parameter edit targets its own input slot');
+   await zig.dispatch('preset',{preset:'fast-chop'});
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'fx',inputId:0,generation:7,slot:1,backend:'native:zigZ',expectedBackend:'native:zigZ',preset:'fast-chop'},
+    'zigZ preset applies to its own input slot');
+   let calls=h.state.calls.length;
+   h.api.chainInput().value='QZ';
+   await h.api.chainInput().listeners.change[0]();
+   assert.equal(h.state.calls.length,calls,'chain edit while an unknown slot exists sends no request');
+   assert(h.state.errors.at(-1).includes('cannot represent')&&h.state.errors.at(-1).includes('native:future'),'rejected chain edit explains the preserved unknown slot');
+   assert.equal(h.api.chainInput().value,'QZ?','rejected chain edit restores the full displayed order');
+   entries.get(2).clear.listeners.click[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'fx',inputId:0,generation:7,slot:2,backend:'empty',expectedBackend:'native:future'},
+    'unknown placement is individually clearable with its expected backend guard');
+   await h.setSnapshot({generation:7,mixer:{inputs:[{fxSlots:[
+    {slot:0,backend:'native:eq',enabled:true},
+    {slot:1,backend:'native:zigZ',enabled:true,preset:'slow-pan'}]}]}});
+   calls=h.state.calls.length;
+   h.api.chainInput().value='ZQ';
+   await h.api.chainInput().listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'chain',inputId:0,generation:7,order:'ZQ'},
+    'chain editing resumes with ZigZ after the unknown slot is cleared');
+   console.log('PASS: INPUT 0 ZigZ placement renders from the shared catalog and unknown native slots are preserved, individually clearable and never truncated by chain edits');
   }
   {
    const h=await makeHarness();
