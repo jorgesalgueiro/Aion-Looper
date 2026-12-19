@@ -18213,3 +18213,6 @@ EVIDENCE: build\full-preset-audio-linux-20261219\full_preset_audio_64.log (15190
 REUSE: Windows default-rate 64/128 and 44100/48000 x 64/128 were already accepted and were not rerun.
 
 LIMITS: no Linux GUI/WebView2, hardware, DAW-host or listening check was run or claimed.
+TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: Implement factory loop CHAIN PRESET selection (order-only) per docs/DEEPSEEK_CHAIN_PRESETS_PROMPT.txt. Start by writing the concise reference/acceptance contract in docs/CHAIN_PRESETS.md, then own the 27-entry factory catalog natively so GUI and CLI consume the same validated names and canonical order strings. Verify every name, order and duplicate order string against unchanged .reference DEFAULT_FX_PRESETS. Reuse the existing SignalChain owner, normalization, queue, snapshot and saved-state machinery; presets change order only and must not enable/disable effects, load parameters, touch mix/transport/PCM or become FULL PRESET. Keep manual chain editing. Wire the existing original-style loop-row dropdown (main and LIVE where present) and add CLI list/apply through the shared running-Standalone command path. Run affected SignalChain reference/native/processor/CLI/UI tests on Windows/Linux at 64/128. Preserve protected owner assets (voice.wav, output/, Harmony research, .reference, prompt docs); no push, package or version bump.
