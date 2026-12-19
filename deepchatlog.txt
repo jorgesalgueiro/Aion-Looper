@@ -18578,4 +18578,7 @@ review' from coordinator.py:332-334. Keep the existing mismatch and
 matching-bytes tests unchanged. Do not edit product source, coordinator decision
 rules, prompt identity, deepchat.txt, or protected owner files. Evidence: two
 focused unittest runs plus the full test_audit_prompt/test_audit_supervisor suite;
-retain logs under build/agent-automation/logs. No listening/device claims.
+retain logs under build/agent-automation/logs. No listening/device claims.TASK TYPE: implementation
+STATUS: ready for the next worker.
+
+ACTIVE ASSIGNMENT: extend the independent-review regressions in build/agent-automation/test_audit_supervisor.py (run tests from build/agent-automation). Add a rejected-decision case: state with run.requiresIndependentReviewer True, audit.receiptValidated True, audit.automated False, a matching audit-report.json and independentReview.decision 'repair'; finish_audit must raise RuntimeError 'Independent reviewer did not accept the candidate' from coordinator.py:327-328 before the report/source identity checks. Assert the state's phase, audit token and lastSummary are unchanged after the rejection. Keep the existing mismatch, matching-bytes, missing-report and stale-source tests unchanged. Do not edit product source, coordinator decision rules, prompt identity, deepchat.txt or protected owner files. Evidence: one focused unittest run for the new case plus the full test_audit_prompt/test_audit_supervisor suite; retain logs under build/agent-automation/logs. No listening/device claims.
