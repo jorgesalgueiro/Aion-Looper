@@ -18105,3 +18105,28 @@ EVIDENCE:
 - master-record-ui profile PASS receipt: build/agent-automation/direct-checks/master-record-ui-gate-widened/run/validation-d35e7f192eb547ed9de08534ab7a4cfa.json (status passed, no source/input/runner drift). Node log: build/agent-automation/dev-logs/master-record-ui-20261219T021424667501Z-e316abc3.log
 
 No product source/DSP/parameter/saved-state change; protected owner paths untouched. Deterministic coordinator validation and a fresh independent audit remain.
+TASK TYPE: implementation
+
+CANDIDATE HANDOFF: accepted the master-record-ui validation mapping; no product files changed.
+
+ACTIVE ASSIGNMENT: Map resources/native/controls.js to the frontend-logic validation profile so its unchanged Node suite runs on controls.js-only edits. Edit only build/agent-automation/config.json: add resources/native/controls.js to the existing frontend-logic paths and keep its single tests/FrontendTests.cjs Node argv step unchanged. Rerun validation_gate.select_plan on isolated trees: controls.js alone must select frontend-logic (and still master-record-ui/native-ui-smoke), while no change must select nothing. Run the frontend-logic profile and retain the passing receipt and Node log. Do not change product source, DSP, parameter IDs or saved state; leave protected owner/private paths untouched. No package, commit or push before the gate and a fresh independent audit.
+
+CONTEXT: tests/FrontendTests.cjs loads resources/native/controls.js in several vm contexts (for example lines 289, 339, 369, 708), but frontend-logic currently lists only resources/native/looper.js, so a controls.js-only edit skips that fast suite and relies on the slower WebView2 smoke. This mirrors the just-accepted master-record-ui widening.TASK TYPE: implementation
+
+CANDIDATE HANDOFF: widened frontend-logic to resources/native/controls.js.
+
+ACTIVE ASSIGNMENT: none (candidate ready for deterministic validation and audit).
+
+OUTCOME: build/agent-automation/config.json now maps resources/native/controls.js to frontend-logic. Its single tests/FrontendTests.cjs Node argv step is unchanged. No product source, DSP, parameter IDs or saved state changed; protected owner/private paths untouched.
+
+EVIDENCE:
+- select_plan isolated trees: build/agent-automation/dev-logs/controls-frontend-select-plan-20261219T022451199682Z-bee49878.log
+  no change -> changed [], steps []; controls.js alone -> changed [resources/native/controls.js], steps [source-whitespace, frontend-logic, incremental-native-ui-build, native-ui-smoke, master-record-ui].
+- frontend-logic profile receipt: build/agent-automation/direct-checks/frontend-controls-widened/run/validation-78f5e838ed7140529725624735c5fe7c.json (status passed).
+- Node suite log: build/agent-automation/direct-checks/frontend-controls-widened/run/check-d302804827ea4930b91ac1c0ff2cf796.log
+- Profile runner log: build/agent-automation/dev-logs/frontend-controls-profile-20261219T022543654315Z-2165d339.log
+- Helper scripts in untracked build area: direct-checks/controls-frontend-select-plan.py and direct-checks/run-frontend-controls-profile.py. The profile ran in an isolated git worktree with a comment-only controls.js change, then the worktree was removed.
+
+CHANGED FILES: build/agent-automation/config.json (local automation config, untracked).
+
+REMAINING: coordinator validation and a fresh independent audit. No package, commit or push.
