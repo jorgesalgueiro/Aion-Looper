@@ -18144,4 +18144,26 @@ CANDIDATE CONTEXT: FULL PRESET factory scope (21 exact names, 18 available; Guit
 
 ACTIVE ASSIGNMENT: Refresh FULL PRESET evidence against current HEAD after a coordinator incremental build: run aion_full_preset_catalog_tests, aion_full_preset_owner_tests, aion_full_preset_processor_tests at 64 and 128, aion_full_preset_cli_tests, one focused aion_full_preset_audio_tests recipe and tests/FullPresetControllerTests.cjs. Retain exact logs, state whether the rebuilt binaries change any prior result, and stop at a candidate; make no product edits unless a real failure is reproduced. Do not reopen chain presets or the three Machine entries (they wait on an owner decision). No Harmony, custom preset library, wet SAVE, project import/export or packaging in this slice.TASK TYPE: verification
 
-ACTIVE ASSIGNMENT: With this audit-accepted test-only repair in place, run the remaining focused FULL PRESET audio recipe at 128 blocks (the aion_full_preset_audio_tests 128 case) and retain its exact log under build/; rerun aion_full_preset_processor_tests at 64/128 only if the binary changes. Do not reopen chain presets or the three Machine entries (Guitar (Noise), Ambient Wash, Drone (Deep Space)) - they wait on an owner decision. No Harmony, custom preset library, wet SAVE, project import/export or packaging in this slice. No product edits unless a real failure is reproduced.
+ACTIVE ASSIGNMENT: With this audit-accepted test-only repair in place, run the remaining focused FULL PRESET audio recipe at 128 blocks (the aion_full_preset_audio_tests 128 case) and retain its exact log under build/; rerun aion_full_preset_processor_tests at 64/128 only if the binary changes. Do not reopen chain presets or the three Machine entries (Guitar (Noise), Ambient Wash, Drone (Deep Space)) - they wait on an owner decision. No Harmony, custom preset library, wet SAVE, project import/export or packaging in this slice. No product edits unless a real failure is reproduced.TASK TYPE: verification
+
+ACTIVE ASSIGNMENT: Close the remaining FULL PRESET audio rate-profile evidence gap on Windows: run the four registered cases full_preset_audio_44100_64, full_preset_audio_44100_128, full_preset_audio_48000_64 and full_preset_audio_48000_128 (aion_full_preset_audio_tests <64|128> direct <44100|48000>) against the current binary and retain exact logs under build/. The only retained 44100 logs are from 2026-12-03 (stale binary) and no 48000 log exists, so prior evidence cannot be reused. Do not reopen chain presets or the three Machine entries (Guitar (Noise), Ambient Wash, Drone (Deep Space)) - they wait on an owner decision. No product edits, builds or packaging; if a case fails, retain the failure and stop for repair.TASK TYPE: verification (complete)
+
+ACTIVE ASSIGNMENT: Close the FULL PRESET audio rate-profile evidence gap on Windows for full_preset_audio_44100_64, full_preset_audio_44100_128, full_preset_audio_48000_64 and full_preset_audio_48000_128.
+
+OUTCOME: 4/4 registered cases PASS against the current Release binary. No product edits, builds or packaging. Chain presets and the three Machine entries (Guitar (Noise), Ambient Wash, Drone (Deep Space)) were not reopened.
+
+SOURCE CHECKPOINT: HEAD 6e8b0c157f490d7524da9be04b61e6498ba106f2. Binary build\windows\Release\aion_full_preset_audio_tests.exe, last write 2026-12-19T02:52:48Z. Only tests\FullPresetProcessorTests.cpp is newer (different target), so this binary is current for these cases.
+
+COMMANDS (run from build\windows, mirroring CTest):
+aion_full_preset_audio_tests.exe 64|128 direct 44100|48000
+
+EVIDENCE (exact logs, exit codes in summary.txt):
+build\full-preset-audio-rate-profile-20261219\summary.txt
+build\full-preset-audio-rate-profile-20261219\full_preset_audio_44100_64.log   (exit 0, 76 s)
+build\full-preset-audio-rate-profile-20261219\full_preset_audio_44100_128.log  (exit 0, 83 s)
+build\full-preset-audio-rate-profile-20261219\full_preset_audio_48000_64.log   (exit 0, 76 s)
+build\full-preset-audio-rate-profile-20261219\full_preset_audio_48000_128.log  (exit 0, 85 s)
+
+Each log ends in PASS: 36 recipe-target cases, 3 intended negative controls, 8 delayed-stage recipes observed. Worst early/delayed PCM error: 44100/64 2.98e-08; 44100/128 0; 48000/64 1.19e-07; 48000/128 0. The retained 44100 logs from 2026-12-03 and the absent 48000 log were not reused.
+
+REMAINING: Supervisor independent audit/acceptance and next dispatch. No coordinator-mapped gate was missing for this run.

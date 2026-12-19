@@ -1,3 +1,9 @@
 TASK TYPE: verification
 
-ACTIVE ASSIGNMENT: Close the remaining FULL PRESET audio rate-profile evidence gap on Windows: run the four registered cases full_preset_audio_44100_64, full_preset_audio_44100_128, full_preset_audio_48000_64 and full_preset_audio_48000_128 (aion_full_preset_audio_tests <64|128> direct <44100|48000>) against the current binary and retain exact logs under build/. The only retained 44100 logs are from 2026-12-03 (stale binary) and no 48000 log exists, so prior evidence cannot be reused. Do not reopen chain presets or the three Machine entries (Guitar (Noise), Ambient Wash, Drone (Deep Space)) - they wait on an owner decision. No product edits, builds or packaging; if a case fails, retain the failure and stop for repair.
+ACTIVE ASSIGNMENT: Complete the Windows FULL PRESET audio matrix by running the remaining default-rate case full_preset_audio_64 against the current Release binary and retaining its exact log.
+
+OUTCOME REQUIRED: a dated build folder with the exact log, exit code and final PASS line (recipe counts, negative controls, worst early/delayed PCM error, delayed-stage recipes), or a focused failure report with the failing assertion.
+
+REUSE: full_preset_audio_128 already PASSed today at the default 8000 Hz rate (build\full_preset_audio_128-20261219T031511496132Z-7ec82391.log); do not rerun it. The four rate-profile cases 44100/48000 x 64/128 are accepted and closed.
+
+CONSTRAINTS: verification only; no product edits, builds or packaging; do not reopen chain presets or the three Machine entries; keep protected owner paths untouched.
