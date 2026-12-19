@@ -1,16 +1,16 @@
 TASK TYPE: implementation
 
-ACTIVE ASSIGNMENT: Add one bounded regression for the audit receipt's report identity in build/agent-automation/test_audit_supervisor.py.
+ACTIVE ASSIGNMENT: Add one bounded regression in build/agent-automation/test_audit_supervisor.py for the post-receipt report identity guard at coordinator.py:330 (finish_audit), which currently has no test.
 
 Outcome:
-- read_report returns (parsed report, sha256 of the exact raw bytes); audit_supervisor.py:592 persists that value as audit.reportSha256, but every current test discards it with '_'.
-- Add a test that a valid report returns hashlib.sha256(raw).hexdigest() for the exact file bytes, and that flipping one byte changes the returned hash.
-- Prefer a whitespace-only mutation so the parsed object stays equal: this pins raw-byte identity, not only JSON identity.
-- No product code, decision rules, auto-accept, prompt identity or protected owner files.
+- Call finish_audit directly with a crafted auditing state: run.requiresIndependentReviewer True, audit.receiptValidated True, audit.automated False and audit.independentReview {decision: accept, reportSha256: sha256 of the report bytes, reviewedSourceSha256: any value}.
+- Write audit-report.json in a temporary audit folder, mutate it whitespace-only afterwards, and assert RuntimeError 'Independent review receipt changed after validation'.
+- Keep a matching-bytes control that does not raise that identity error (patch the later source/quiescence steps or assert the next distinct error).
+- No product code, decision rules, prompt identity or protected owner files.
 
 Reproducer/coverage:
-- From build/agent-automation: python -m unittest test_audit_supervisor -k report_sha -> OK.
-- Retain the full run: python -m unittest test_audit_prompt test_audit_supervisor -> 58 tests, OK (57 today plus the new one).
+- From build/agent-automation: python -m unittest test_audit_supervisor -k report_changed -> OK.
+- Retain the full run: python -m unittest test_audit_prompt test_audit_supervisor -> 59 tests, OK.
 
 Evidence: a new unique log under build/agent-automation/logs/ naming the test ID and counts.
 

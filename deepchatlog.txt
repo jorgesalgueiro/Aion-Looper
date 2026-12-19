@@ -18494,3 +18494,20 @@ Evidence:
 - D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\unittest-audit-report-branches-20261219T120818Z.log
 
 Remaining for deterministic validation: the coordinator re-runs the mapped checks; independent audit/acceptance and next dispatch stay with the supervisor. No listening/device/OS-dialog claims.
+TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: Add one bounded regression for the audit receipt's report identity in build/agent-automation/test_audit_supervisor.py.
+
+Outcome:
+- read_report returns (parsed report, sha256 of the exact raw bytes); audit_supervisor.py:592 persists that value as audit.reportSha256, but every current test discards it with '_'.
+- Add a test that a valid report returns hashlib.sha256(raw).hexdigest() for the exact file bytes, and that flipping one byte changes the returned hash.
+- Prefer a whitespace-only mutation so the parsed object stays equal: this pins raw-byte identity, not only JSON identity.
+- No product code, decision rules, auto-accept, prompt identity or protected owner files.
+
+Reproducer/coverage:
+- From build/agent-automation: python -m unittest test_audit_supervisor -k report_sha -> OK.
+- Retain the full run: python -m unittest test_audit_prompt test_audit_supervisor -> 58 tests, OK (57 today plus the new one).
+
+Evidence: a new unique log under build/agent-automation/logs/ naming the test ID and counts.
+
+Remaining for deterministic validation: the supervisor re-runs mapped checks; independent audit/acceptance and next dispatch stay with the supervisor. No listening/device/OS-dialog claims.
