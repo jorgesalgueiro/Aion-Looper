@@ -231,7 +231,7 @@ static void auditUnreadReadySuperseded(int block,unsigned target){
  // newer chain Q must survive serialization/restoration, including original metadata.
  const auto expectedAudio=p->inspectAudioThread(target).track;
  juce::MemoryBlock state; p->getStateInformation(state);
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(state.getData(),static_cast<int>(state.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;
  for(unsigned n=0;n<12000;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();const auto t=restored.inspectAudioThread(target).track;if(t.signalChain.text()=="Q"&&t.delay==expectedAudio.delay&&t.reverb==expectedAudio.reverb)break;}
@@ -318,7 +318,7 @@ static void auditNewerMemberEdit(int block,unsigned target,bool reverbCase,bool 
         &&p->inspectAudioThread(other).track.signalChain.text()==otherBefore.signalChain.text(),"independent nonmember track is untouched");
  // Saved state: the newer member and the unchanged counterpart must round trip.
  juce::MemoryBlock state;p->getStateInformation(state);
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(state.getData(),static_cast<int>(state.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
  for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -535,7 +535,7 @@ static void auditUnreadMidiBurst(int block,unsigned target,bool reverbCase){
  expect(AionJointEffectsProcessorTestAccess::storageOwnersMatchAudio(*p,target),"owners stay coherent after the fresh command");
  // Production saved state keeps the exact replayed member and the counterpart.
  juce::MemoryBlock saved;p->getStateInformation(saved);
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
  for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -684,7 +684,7 @@ static void auditPresetShapeEdit(int block,unsigned target,bool decayCase,bool c
         "repeated service does not replay or detach the adopted shape");
  // Production saved state restores the exact adopted shape and its counterpart.
  juce::MemoryBlock saved;f.p->getStateInformation(saved);
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
  for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -937,7 +937,7 @@ static void auditShapeSavedIntent(int block,unsigned target,bool decayCase,Shape
         "custom name survives the pending save");
  expect(!static_cast<bool>(f.snapshot["fullPresetPending"]),"saved request reached an explicit terminal");
  // Restore the exact saved bytes into a fresh Processor and settle the real path.
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
  for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -1022,7 +1022,7 @@ static void auditShapeSavedAfterClear(int block,unsigned target){
  aion::ReverbSettingsOwner::Bank bank{};
  expect(AionJointEffectsProcessorTestAccess::readSavedReverbs(saved.getData(),static_cast<int>(saved.getSize()),bank),"after-clear save decodes");
  expect(bank[target]==expectedClear,"saved row is the cleared base with the fresh value, never the older preset/shape");
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
  for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -1128,7 +1128,7 @@ static void auditPresetPrepareLifecycle(int block,unsigned target,bool changedRa
   }else{
    expect(bank[target]==committedBase,"committed base is encoded across prepare");
    // Restore the accepted boundary bytes into a fresh Processor and settle.
-   AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+   auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
    restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
    juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
    for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -1242,7 +1242,7 @@ static void auditHostStateLoadAroundPrepare(int block,unsigned target){
  const auto expect=[&](bool ok,const char* why){check(ok,(label+": "+why).toRawUTF8());};
  const unsigned other=target==0?1u:0u;
  // Donor state through the production command handlers, saved with the real path.
- AionProcessor donor;donor.setPlayConfigDetails(2,2,8000,block);donor.prepareToPlay(8000,block);
+ auto donorOwner=std::make_unique<AionProcessor>();auto& donor=*donorOwner;donor.setPlayConfigDetails(2,2,8000,block);donor.prepareToPlay(8000,block);
  juce::AudioBuffer<float> donorAudio(2,block);juce::MidiBuffer donorMidi;
  for(unsigned n=0;n<40;++n){donorAudio.clear();donor.processBlock(donorAudio,donorMidi);donor.serviceOwnersForTest();}
  const int donorGeneration=static_cast<int>(donor.request({juce::JSON::parse(R"({"operation":"snapshot"})")})["generation"]);
@@ -1572,7 +1572,7 @@ static void auditStopAllPreset(int block,unsigned target,StopPresetCase which,bo
          "the saved target row is the accepted post-panic state");
   expect(savedReverbs[other]==otherBefore.reverb&&savedDelays[other]==otherBefore.delay,
          "the saved nonmember row is untouched");
-  AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+  auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
   restored.setStateInformation(state.getData(),static_cast<int>(state.getSize()));
   juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
   for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -1794,7 +1794,7 @@ static void auditUnreadPresetTempoMaintenance(int block,unsigned target,bool cus
        "the settled saved target row is the accepted preset state");
  expect(savedReverbs[other]==otherBefore.reverb&&savedDelays[other]==otherBefore.delay,
        "the settled saved nonmember row is untouched");
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(state.getData(),static_cast<int>(state.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;bool restoredMatch=false;
  for(unsigned n=0;n<20000&&!restoredMatch;++n){restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);restored.serviceOwnersForTest();
@@ -1917,7 +1917,7 @@ static void auditPendingPresetSave(int block,unsigned target,PresetSavePoint poi
  expect(savedReverbs[other]==otherBefore.reverb&&savedDelays[other]==otherBefore.delay,
         "the saved nonmember row is untouched");
  // Restore the exact bytes into a fresh Processor. Loading must not claim adoption.
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
  auto restoredSnapshot=restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
  expect(!static_cast<bool>(restoredSnapshot["fullPresetAccepted"])&&restoredSnapshot["fullPresetStatus"].toString()!="ready",
@@ -2006,7 +2006,7 @@ static void auditRestoredPresetNameIntent(int block,unsigned target,RestoredName
  expect(f.snap()["tracks"].getArray()->getReference(static_cast<int>(target)).getProperty("name",juce::var()).toString()
         ==(which==RestoredNameCase::customNameNewerEdit?customText:juce::String()),
         "saving never renames the original instance");
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
  juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;
  const auto restoredName=[&]{
@@ -2292,7 +2292,7 @@ static void auditPendingPresetNewerChainSave(int block,unsigned target){
  for(unsigned n=0;n<40000&&f.p->fullPresetPending();++n){f.pump();f.p->serviceOwnersForTest();}
  const auto original=f.p->inspectAudioThread(target).track;
  check(original.signalChain.text()=="Q","manual-save audit original honors newer chain");
- AionProcessor restored;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
+ auto restoredOwner=std::make_unique<AionProcessor>();auto& restored=*restoredOwner;restored.setPlayConfigDetails(2,2,8000,block);restored.prepareToPlay(8000,block);
  restored.setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
  juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
  bool matched=false;
@@ -2934,7 +2934,7 @@ static void auditPresetPreStageHandoff(int block,unsigned target,const char* bou
 // projection while the compile input is unchanged, rebuild exactly once on a BPM
 // change, and leave direct admission of the requested preset untouched.
 static void auditCatalogAvailabilityCache(int block){
- AionProcessor p;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);
+ auto pOwner=std::make_unique<AionProcessor>();auto& p=*pOwner;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);
  juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
  p.processBlock(audio,midi);p.serviceOwnersForTest();
  const auto snap=[&]{return p.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
@@ -3005,7 +3005,7 @@ int main(int argc,char** argv){
  if(only=="glide-stop-tail")return 0;
 
 
- AionProcessor p;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+ auto pOwner=std::make_unique<AionProcessor>();auto& p=*pOwner;p.setPlayConfigDetails(2,2,8000,block);p.prepareToPlay(8000,block);juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
  p.processBlock(audio,midi);p.serviceOwnersForTest();
  juce::Array<juce::var> snapReq;auto* snapOp=new juce::DynamicObject;snapOp->setProperty("operation","snapshot");snapReq.add(juce::var(snapOp));auto snapReply=p.request(snapReq);auto* snapshot=snapReply.getDynamicObject();check(snapshot!=nullptr,"snapshot reply");
  const auto call=[&](const char* name,unsigned target=0){juce::Array<juce::var> r;auto* o=new juce::DynamicObject;o->setProperty("operation","fullPreset");o->setProperty("action","apply");o->setProperty("track",static_cast<int>(target));o->setProperty("name",name);o->setProperty("generation",snapshot->getProperty("generation"));r.add(juce::var(o));return p.request(r);};
