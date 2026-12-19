@@ -1,9 +1,3 @@
-TASK TYPE: verification
+TASK TYPE: implementation
 
-ACTIVE ASSIGNMENT: Run the FULL PRESET connected factory audio matrix on Linux at 64/128 in the WSL checkout (/home/jorge/projects/Aion-Looper), starting with the default 8000 Hz profile, and retain exact logs. Windows default-rate 64/128 and 44100/48000 x 64/128 are already accepted; do not rerun them.
-
-OUTCOME REQUIRED: a dated log folder with exact logs and exit codes plus the final PASS lines for full_preset_audio_64 and full_preset_audio_128 on Linux, or a focused failure report with the failing assertion and the exact platform limitation.
-
-REUSE: build only the needed Linux target in the existing WSL checkout via tools/SetupWslWorkspace.sh; never overwrite a dirty Linux checkout or copy Windows CMake caches. Reuse the accepted Windows evidence in build\full-preset-audio-default-20261219 and build\full_preset_audio_128-20261219T031511496132Z-7ec82391.log.
-
-CONSTRAINTS: verification only; no product edits or packaging; do not reopen chain presets or the three Machine entries; keep protected owner paths untouched; report WebKit, hardware and listening checks honestly.
+ACTIVE ASSIGNMENT: Implement factory loop CHAIN PRESET selection (order-only) per docs/DEEPSEEK_CHAIN_PRESETS_PROMPT.txt. Start by writing the concise reference/acceptance contract in docs/CHAIN_PRESETS.md, then own the 27-entry factory catalog natively so GUI and CLI consume the same validated names and canonical order strings. Verify every name, order and duplicate order string against unchanged .reference DEFAULT_FX_PRESETS. Reuse the existing SignalChain owner, normalization, queue, snapshot and saved-state machinery; presets change order only and must not enable/disable effects, load parameters, touch mix/transport/PCM or become FULL PRESET. Keep manual chain editing. Wire the existing original-style loop-row dropdown (main and LIVE where present) and add CLI list/apply through the shared running-Standalone command path. Run affected SignalChain reference/native/processor/CLI/UI tests on Windows/Linux at 64/128. Preserve protected owner assets (voice.wav, output/, Harmony research, .reference, prompt docs); no push, package or version bump.

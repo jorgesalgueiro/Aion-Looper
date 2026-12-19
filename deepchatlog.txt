@@ -18190,3 +18190,26 @@ EVIDENCE:
 - build\full-preset-audio-default-20261219\full_preset_audio_64.exit_code.txt (exit=0)
 
 No product edits, builds or packaging. Chain presets and the three Machine entries were not reopened; protected owner paths untouched.
+TASK TYPE: verification
+
+ACTIVE ASSIGNMENT: Run the FULL PRESET connected factory audio matrix on Linux at 64/128 in the WSL checkout (/home/jorge/projects/Aion-Looper), starting with the default 8000 Hz profile, and retain exact logs. Windows default-rate 64/128 and 44100/48000 x 64/128 are already accepted; do not rerun them.
+
+OUTCOME REQUIRED: a dated log folder with exact logs and exit codes plus the final PASS lines for full_preset_audio_64 and full_preset_audio_128 on Linux, or a focused failure report with the failing assertion and the exact platform limitation.
+
+REUSE: build only the needed Linux target in the existing WSL checkout via tools/SetupWslWorkspace.sh; never overwrite a dirty Linux checkout or copy Windows CMake caches. Reuse the accepted Windows evidence in build\full-preset-audio-default-20261219 and build\full_preset_audio_128-20261219T031511496132Z-7ec82391.log.
+
+CONSTRAINTS: verification only; no product edits or packaging; do not reopen chain presets or the three Machine entries; keep protected owner paths untouched; report WebKit, hardware and listening checks honestly.TASK TYPE: verification
+
+ACTIVE ASSIGNMENT: none. Prior assignment: run the FULL PRESET connected factory audio matrix on Linux at 64/128 (default 8000 Hz profile) in WSL and retain exact logs.
+
+OUTCOME (19 December 2026, default 8000 Hz profile):
+- Used a fresh scratch mirror /home/jorge/projects/Aion-Looper-verify (current working tree; CMakeLists restored to committed main 98459fc because the uncommitted Harmony work fails Linux -Werror at VocalPitchTracker.cpp:69). The existing dirty /home/jorge/projects/Aion-Looper was preserved untouched.
+- Built only aion_full_preset_audio_tests (Release/Ninja, cmake 3.28.3, JUCE 9.0.4, WSL2).
+- full_preset_audio_64: exit 0. PASS connected factory target audio 64 samples, rate=8000 Hz: 18 recipes, 36 reset-aligned + 36 direct-adoption (16 delayed) + 10 transition-counterfactual + 3 negative-control + 7 selector contracts, targets 0/19; worst reset 0, early 1.78814e-07, delayed 1.19209e-07.
+- full_preset_audio_128: exit 0. PASS connected factory target audio 128 samples, rate=8000 Hz: same matrix; worst reset 0, early 0, delayed 0.
+
+EVIDENCE: build\full-preset-audio-linux-20261219\full_preset_audio_64.log (151901 B), full_preset_audio_128.log (151823 B), both .exit_code.txt (0), environment.txt, build.log; retained failed attempts build.attempt1-harmony-failure.log and build.attempt2-bom-failure.log.
+
+REUSE: Windows default-rate 64/128 and 44100/48000 x 64/128 were already accepted and were not rerun.
+
+LIMITS: no Linux GUI/WebView2, hardware, DAW-host or listening check was run or claimed.
