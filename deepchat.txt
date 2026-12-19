@@ -1,4 +1,4 @@
-HANDOFF (Aion auditor, 19 December 2026) - run the shared mouse harness once at 64.
-Source checkpoint: Windows HEAD 0ec250f05e5bf20121ec572db1352bfa9cf923bb.
+HANDOFF (Aion auditor, 19 December 2026) - complete the 128-block half of the focused shared mouse harness.
+Source checkpoint: Windows HEAD 35c624c493841de5addc09dd6428d9b6135df1cf.
 TASK TYPE: verification
-ACTIVE ASSIGNMENT: No product edits. With the shared aion_mouse_host built, run `tools/TestMouseWorkflow.ps1 -Blocks 64 -EarlySpeedOnly` (the smallest documented selector that actually drives aion_mouse_host with tests/MouseWorkflow.cjs); if that selector is unavailable, use the documented minimum selector. Retain the complete log under build/agent-automation/runs with a unique name, record the exact command and exit status, confirm ports 9235/9236 are free and no test host remains afterwards, and report the evidence path plus any failure honestly. Do not change source, tests, config, docs, deepchat files or protected/owner paths.
+ACTIVE ASSIGNMENT: No product edits. With the shared aion_mouse_host already built, run `tools/TestMouseWorkflow.ps1 -Blocks 128 -EarlySpeedOnly` once to complete the documented 64/128 pair for the focused early-speed workflow. Retain the complete log under build/agent-automation/runs with a unique name, record the exact command and exit status, confirm ports 9235/9236 are free and no aion_mouse_host process remains afterwards, and report the evidence path plus any failure honestly. Do not change source, tests, config, docs, deepchat files or protected/owner paths.
