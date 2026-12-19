@@ -1,11 +1,12 @@
-TASK TYPE: verification
-Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint cf4a1f3; INPUT 0 ZigZ cross-process persistence)
-ACTIVE ASSIGNMENT: Prove INPUT 0 ZigZ project state survives a FRESH host process, not only a same-process LOAD.
+TASK TYPE: implementation
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint cbe98b2 plus accepted INPUT 0 ZigZ cross-process persistence evidence)
+ACTIVE ASSIGNMENT: Repair the evidenced Linux CRLF/LF frontend-test portability blocker, the owner-ordered prerequisite before further input UI work.
 Scope:
-- Reuse tests/InputZigZSaveStateUi.cjs and tools/TestInputZigZSaveStateUi.ps1. No product UI, DSP, APVTS or state schema change is expected; if the archive genuinely loses state, stop and report the defect instead of weakening the assertion.
-- Round 1: save chain Z with slow-pan enabled, then close the owned host and start a new aion_mouse_host against the same injected project archive, so no in-memory panel state from the saving process can satisfy the check.
-- After the fresh-process LOAD plus replace confirmation, assert chain Z, slot 0 native:zigZ, slow-pan, rate 0.5, depth 0.8, phase 0, enabled in both the native snapshot and the regular input FX panel (preset, checkbox, sliders). Keep the pre-save capture, nonzero/differs-from-dry post-load capture, stereo-width comparison and exact-dry bypass capture.
-- Keep the existing same-process mutation round and the ZQ second round; add the cross-process round without deleting earlier guards.
-- Run sequentially at 64 and 128 on the owned host (CDP 9235) and retain PASS logs plus receipts with empty lostFields for every round.
-Verification: tools/TestInputZigZSaveStateUi.ps1 -Blocks 64,128; evidence under build/agent-automation/runs/input-zigz-save-state-*.
-Remaining: independent audit and coordinator acceptance. Unrun: listening, physical audio device, hardware input.
+- Work in the Linux checkout /home/jorge/projects/Aion-Looper (never reset a dirty mirror). First reproduce the failing frontend test and retain the exact failing log under build/agent-automation/runs/; if it no longer reproduces, retain that evidence and report it instead of inventing a change.
+- Normalize line endings only where a test compares extracted source text: treat CRLF and LF as equal on both sides. Keep manifest SHA-256 checks, pinned reference bytes, packed product assets and resources/ui exact; never edit .reference in place.
+- Add or retain a negative check proving a non-EOL content change still fails after normalization, so the repair cannot mask a real regression.
+- Do not change DSP, state schema, APVTS IDs, CMake/dependency pins or any protected owner/private path.
+- Re-run the focused frontend test(s) on Linux and the equivalent check on Windows; retain PASS logs.
+Verification: focused frontend test commands on Linux and Windows; evidence under build/agent-automation/runs/.
+Remaining: after this prerequisite, continue the owner-approved INPUT 0 FX-control row UI slice before unrelated features or further test-only work.
+Unrun: physical audio device, listening.

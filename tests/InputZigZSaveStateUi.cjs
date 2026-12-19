@@ -7,6 +7,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const wait=ms=>new Promise(r=>setTimeout(r,ms)),f32=Math.fround;
 const block=Number(process.argv[2]||64);
 assert(block===64||block===128,'Use 64/128 samples.');
+// save: the existing same-process rounds, then a cross-process SAVE. load: a
+// fresh host process proves that archive alone restores INPUT 0 ZigZ state.
+const mode=process.argv[3]||'save';
+assert(mode==='save'||mode==='load','Use save/load mode.');
 const repo=path.resolve(__dirname,'..');
 const runDir=path.join(repo,'build/windows/Release','wav-export-'+block);
 const outDir=process.env.AION_INPUT_ZIGZ_OUT;
@@ -16,6 +20,8 @@ const projectFile=path.join(runDir,'project-ui.aionp');
 const sampleRate=48000;
 const captureFile=path.join(runDir,'output-capture.json'),captureBin=path.join(runDir,'output-capture.bin');
 const captureStarted=path.join(runDir,'output-capture-started'),captureRejected=path.join(runDir,'output-capture-rejected.json');
+const crossReceiptPath=path.join(outDir,`input-zigz-cross-process-${block}-receipt.json`);
+const crossArchiveBackup=path.join(outDir,`cross-process-project-${block}.aionp`);
 // Frozen native source/core/ZigZSettings.h values. The saved state must restore exactly these.
 const slowPan=[.5,.8,0];
 let socket;const errors=[];
@@ -166,6 +172,43 @@ let socket;const errors=[];
   projectArchive:projectFile,restoredFields:null,lostFields:null,audio:null,
   unrun:['listening','physical audio device','hardware input']};
  const writeReceipt=()=>fs.writeFileSync(path.join(outDir,`input-zigz-save-state-${block}-receipt.json`),JSON.stringify(receipt,null,2));
+ if(mode==='load'){
+  // Fresh host process: nothing from the saving process is in memory. The host
+  // cleared its fixture archive at startup, so restore exactly the bytes the
+  // previous process saved, then LOAD them through the production open path.
+  const saved=JSON.parse(fs.readFileSync(crossReceiptPath,'utf8'));
+  assert.equal(saved.block,block,'cross-process receipt block');
+  assert.equal(saved.phase,'save','cross-process receipt is the save half');
+  assert(saved.before,'cross-process pre-save view retained');
+  assert(fs.existsSync(crossArchiveBackup),'cross-process archive backup exists');
+  fs.copyFileSync(crossArchiveBackup,projectFile);
+  const dry=await capture('cross-dry');
+  await loadProject('cross-process');
+  let after=null;
+  for(let n=0;n<400;++n){after=await zigzView();if(after.preset==='slow-pan'&&after.enabled===true&&after.chainUi==='Z'&&after.selectorUi==='slow-pan'&&after.enabledUi===true)break;await wait(50);}
+  const round=compareFields('cross-process round',saved.before,after);
+  assert.deepEqual([after.rate,after.depth,after.phase,after.rateUi,after.depthUi,after.phaseUi],slowPan.concat(slowPan),'cross-process slow-pan values restored in native and panel state: '+JSON.stringify(after));
+  const post=await capture('cross-post-load');const postWidth=width(post);
+  const postVsDry=compare(post,dry,'cross-process processed vs dry');
+  assert(postVsDry.peak>0.01,'cross-process processed INPUT 0/master output is nonzero: '+JSON.stringify(postVsDry));
+  assert(!postVsDry.exact&&postVsDry.maxDiff>1e-3,'cross-process processed output differs audibly from dry: '+JSON.stringify(postVsDry));
+  const widthRatio=postWidth.rms/Math.max(1e-12,saved.preWidth.rms);
+  assert(widthRatio>0.75&&widthRatio<1.33,'cross-process stereo-width RMS is comparable to pre-save slow-pan (LFO phase may differ): '+JSON.stringify({preWidth:saved.preWidth,postWidth,widthRatio}));
+  assert.equal(await clickCheckbox('#native-input-0-fx-0-native-zigz-enabled'),false,'cross-process ZigZ bypassed through its regular control');
+  await until(s=>slot(s)?.enabled===false,'cross-process bypass state stored');
+  await wait(500);
+  const bypass=await capture('cross-bypass');
+  const bypassVsDry=compare(bypass,dry,'cross-process bypass vs dry');
+  assert(bypassVsDry.exact,'cross-process bypass restores exact dry input PCM: '+JSON.stringify(bypassVsDry));
+  const cross={...saved,phase:'load',after,fields:round.fields,lostFields:round.lost,
+   audio:{captures:{dry:summary(dry),postLoad:summary(post),bypass:summary(bypass)},
+    stereoWidth:{preSave:saved.preWidth,postLoad:postWidth,ratio:widthRatio},
+    comparisons:{postLoadVsDry:postVsDry,bypassVsDry}},completed:true};
+  fs.writeFileSync(crossReceiptPath,JSON.stringify(cross,null,2));
+  assert.deepEqual(errors,[],'no browser exceptions');
+  console.log(`PASS INPUT 0 ZigZ cross-process saved-state round trip ${block}: chain Z slow-pan enabled survived a fresh host process, native+panel fields restored exactly, post-load master is nonzero and differs from dry with comparable stereo-width RMS, bypass is exact dry; receipt ${crossReceiptPath}`);
+  return;
+ }
  // Dry reference: no FX placement at all.
  const dry=await capture('dry');
  // Place Z through the real input chain field, select slow-pan and enable it.
@@ -270,6 +313,30 @@ let socket;const errors=[];
  assert.deepEqual(secondSlots.map(fx=>fx.backend),['native:zigZ','native:eq'],'slot 0 stays ZigZ and slot 1 is the saved Q: '+JSON.stringify(secondSlots));
  receipt.firstRound={saveStatus:firstSaveStatus};
  receipt.secondRound={saveStatus:secondSaveStatus,fields:second.fields,lostFields:second.lost};writeReceipt();
+ // Cross-process round, save half: leave chain Z with slow-pan enabled, save,
+ // and preserve the exact archive for the fresh-process LOAD run.
+ await edit('#native-input-fx-chain','Z');
+ await evaluate(`document.getElementById('native-input-fx-chain').blur()`);
+ await until(s=>s.mixer.inputs[0].fxSlots.length===1&&s.mixer.inputs[0].fxSlots[0]?.backend==='native:zigZ','cross-process INPUT 0 chain Z');
+ await waitDom(`!!document.querySelector('#native-input-0-fx-0-sel_zigz')&&!!document.querySelector('#native-input-0-fx-0-native-zigz-enabled')`,'cross-process ZigZ panel rendered');
+ await edit('#native-input-0-fx-0-sel_zigz','slow-pan');
+ await until(s=>slot(s)?.preset==='slow-pan','cross-process slow-pan stored');
+ if(!(await evaluate(`!!document.querySelector('#native-input-0-fx-0-native-zigz-enabled')?.checked`))){
+  assert.equal(await clickCheckbox('#native-input-0-fx-0-native-zigz-enabled'),true,'cross-process ZigZ enabled through its regular control');
+ }
+ await until(s=>slot(s)?.enabled,'cross-process enabled state stored');
+ await wait(250);
+ const crossBefore=await zigzView();
+ assert.deepEqual([crossBefore.rate,crossBefore.depth,crossBefore.phase],slowPan,'cross-process saved slow-pan parameters');
+ const crossPre=await capture('cross-pre-save');const crossWidth=width(crossPre);
+ const crossSaveStatus=await saveProject('cross-process');
+ assert(fs.existsSync(projectFile),'cross-process archive written');
+ fs.copyFileSync(projectFile,crossArchiveBackup);
+ fs.writeFileSync(crossReceiptPath,JSON.stringify({block,phase:'save',before:crossBefore,
+  preSave:summary(crossPre),preWidth:crossWidth,projectArchive:projectFile,
+  backupArchive:crossArchiveBackup,saveStatus:crossSaveStatus,
+  unrun:['listening','physical audio device','hardware input']},null,2));
+ console.log(`SAVED cross-process archive ${block}: ${crossArchiveBackup}`);
  assert.deepEqual(errors,[],'no browser exceptions');
  console.log(`PASS INPUT 0 ZigZ saved-state round trip ${block}: Z placed, slow-pan selected and enabled, project SAVE/LOAD restored chain/slot/preset/rate/depth/phase/enabled exactly after deliberate mutation in both native and panel state, a second placement round restored slot 0 ZigZ plus Q, post-reload master is nonzero and differs from dry with comparable stereo-width RMS, bypass is exact dry; WAVs+receipt in ${outDir}`);
 })().catch(error=>{console.error(error);console.error('browser exceptions',JSON.stringify(errors));process.exitCode=1;}).finally(()=>socket?.close());
