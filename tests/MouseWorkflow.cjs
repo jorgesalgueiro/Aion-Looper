@@ -1245,6 +1245,17 @@ let socket;
     for(const effect of connectedEffects)assert.equal(liveEffects.find(e=>e.id==='live-loop-0-'+effect)?.disabled,false,'Connected LIVE '+effect+' control enabled');
     const unported=liveEffects.filter(e=>!connectedEffects.some(name=>e.id==='live-loop-0-'+name));
     assert(unported.every(e=>e.disabled),'All remaining unported effects stay disabled');
+    // LIVE drive toggles share the native T/O/F settings owner with the main view.
+    assert.equal((await snapshot()).tracks[0].drives.distortion.enabled,false,'Drive starts bypassed');
+    const driveMirror=()=>evaluate(`document.getElementById('loop-0-distortion').checked&&document.getElementById('live-loop-0-distortion').checked`);
+    const driveOn=await exactlyOne(()=>click('#live-loop-0-distortion'),'LIVE distortion toggle');
+    assert(driveOn.tracks[0].drives.distortion.enabled,'Native snapshot reports LIVE distortion enabled');
+    await wait(s=>s.tracks[0].drives.distortion.enabled&&s.outputPeak>0.02,'Enabled distortion keeps native PCM');
+    assert(await driveMirror(),'Main-view drive mirror follows LIVE toggle');
+    const driveOff=await exactlyOne(()=>click('#live-loop-0-distortion'),'LIVE distortion restore');
+    assert(!driveOff.tracks[0].drives.distortion.enabled,'Second click restores native drive state');
+    await wait(s=>!s.tracks[0].drives.distortion.enabled&&s.outputPeak>0.02,'Bypassed distortion keeps native PCM');
+    assert(!(await evaluate(`document.getElementById('loop-0-distortion').checked||document.getElementById('live-loop-0-distortion').checked`)),'Main-view mirror restores with LIVE');
     // The old four-effect whitelist predates the native ports. Keep the
     // disabled-effect guard non-vacuous by explicitly retaining unported H in
     // this chain, then restore its original routing without editing the clip.
