@@ -1,3 +1,10 @@
 TASK TYPE: implementation
-ACTIVE ASSIGNMENT
-Extend captured-pointer cleanup to per-track DEL in resources/native/looper.js: when loop-track-delete cancels a held main-button press via keyboard.cancelTrack(i), clear and release that track's row.main._capturedPointer (same delete-before-release, no synthesized release rule) so stale capture cannot keep a cleared track's button enabled during transient refreshes. Add a focused NativeUiSmoke case (held primary press on track 0, per-track DEL cancel/clear, assert press map/epoch, captured pointer cleared, no AionPerformance.release, later pointerup no duplicate command, disabled refresh state) and retain focused log evidence. Do not alter DSP/state/schema or protected paths.
+ACTIVE ASSIGNMENT: Add reference [M] keyboard parity for master recording in the native Standalone UI, reusing the existing toggleMasterRecord handler.
+
+AUTHOR: fresh OpenCode Go HIGH independent audit, 19 December 2026. Source checkpoint: 7a8c10aa working tree with the accepted Master Rec UI repair.
+
+OUTCOME: audit accepted. Master Rec now reuses masterRecBtn/masterRecTimeDisplay with no duplicate VU recording UI, one native click handler, chooser guard and MM:SS timing; native-ui-smoke passes all sections including per-track DEL held-press coverage.
+
+NEXT FOCUSED WORK: In resources/native/looper.js route the reference KeyM shortcut (only when no loop is selected, matching .reference/Ascii-Looper/main.js:1301) to the existing toggleMasterRecord(), keeping text-entry/modifier guards and the choosing-state guard. Extend tests/MasterRecordUiTests.cjs and the real WebView2 smoke to prove one start and one stop per key press, no dispatch while typing or while a loop is selected, and unchanged button/timer state. Do not alter DSP, parameter IDs or saved state; keep protected owner/private paths untouched; no commit or push before the gate and a fresh independent audit.
+
+CONSTRAINTS: reference UI preserved, master recording stays on masterRecBtn/masterRecTimeDisplay, no duplicate VU recording controls, honest 64/128 native checks.

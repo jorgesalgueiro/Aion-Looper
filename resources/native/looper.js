@@ -97,31 +97,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             <input id="native-master" class="mixer-slider" type="range" min="0" max="2" step="0.01" value="0" aria-label="Master output volume">
             <output id="native-master-value">MUTED</output>`;
         document.querySelector('#mod-master .module-content').append(output);
-        // Explicit performed-master recording. The native processor owns the
+        // Explicit performed-master recording reuses the original project/menu
+        // button and elapsed-time display. The native processor owns the
         // destination dialog, sample-accurate start/stop, the performed-mix tap
-        // and the off-audio WAV writer; this control only orders those commands.
-        const masterRecordButton=document.createElement('button');
-        masterRecordButton.type='button';
-        masterRecordButton.id='native-record-master';
-        masterRecordButton.className='std-btn';
-        masterRecordButton.textContent='RECORD MASTER';
-        masterRecordButton.title='Record the performed input+loop mix plus input 0 and audible loop track DRY/WET stems, excluding metronome/count-in, as unmastered float32 WAVs';
-        masterRecordButton.disabled=true;
-        const masterRecordStatusLine=document.createElement('p');
-        masterRecordStatusLine.id='native-record-master-status';
-        masterRecordStatusLine.setAttribute('role','status');
-        masterRecordStatusLine.setAttribute('aria-live','polite');
-        masterRecordStatusLine.style.cssText='font-size:11px;color:#4fd;margin-top:4px;';
-        masterRecordStatusLine.textContent='RECORD MASTER: idle (unmastered float32 master + input 0 + audible loop track DRY/WET stems)';
-        const recordMeterLine=document.createElement('p');
-        recordMeterLine.id='native-rec-meter';
-        recordMeterLine.setAttribute('role','meter');
-        recordMeterLine.setAttribute('aria-label','Pre-limiter REC meter');
-        recordMeterLine.style.cssText='font-size:11px;color:#ff0;margin:2px 0;';
-        recordMeterLine.textContent='REC METER (pre-limiter) | -inf dBFS';
-        output.insertAdjacentElement('afterend',masterRecordButton);
-        masterRecordButton.insertAdjacentElement('afterend',masterRecordStatusLine);
-        masterRecordStatusLine.insertAdjacentElement('afterend',recordMeterLine);
+        // and the off-audio WAV writer; these original controls only order and
+        // present those commands. Never inject duplicate recording UI into VU.
+        const masterRecBtn=document.getElementById('masterRecBtn');
+        const masterRecTimeDisplay=document.getElementById('masterRecTimeDisplay');
         const masterHeader=document.querySelector('#mod-master .module-header span:first-child');
         const masterLabel=masterHeader?.textContent??'MASTER OUTPUT';
         // Capture original semantic selectors before stripping inline browser audio handlers.
@@ -197,7 +179,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const metroButton=document.getElementById('metronomeBtn'),metroVolume=document.getElementById('metronomeVol'),metroLabel=metroButton.textContent.trim();
         const globalUndo=document.getElementById('btnGlobalUndo'),globalRedo=document.getElementById('btnGlobalRedo');
         const enable = element => {element.disabled=false;element.title=element.getAttribute('aria-label')||element.textContent.trim();};
-        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,inputFxChain,inputFxChainPreset,inputFxScopeChainPreset,inputFxOpen,inputFxActiveCount,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
+        [master,monitor,inputSource,inputLoopTap,inputTrim,inputFader,inputPan,inputMute,inputSolo,monitorLevel,autoPlay,metroButton,metroVolume,masterRecBtn,inputFxChain,inputFxChainPreset,inputFxScopeChainPreset,inputFxOpen,inputFxActiveCount,inputFxScopeActiveCount,inputFxPresetSelect,inputFxPresetName,inputFxPresetSave,inputFxPresetRename,inputFxPresetDuplicate,inputFxPresetMoveUp,inputFxPresetMoveDown,inputFxPresetDelete].forEach(enable);
         // INPUT_FX_PRESET_UI_BEGIN
         let inputFxPresetSelection='',inputFxPresetKey='',inputFxPresetLostFocus=null;
         function optionShown(value){
@@ -1411,9 +1393,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             finally {busy=false;refresh();}
         }
         master.addEventListener('input', () => {output.querySelector('#native-master-value').textContent=Number(master.value).toFixed(2);setParameter('masterGain',Number(master.value));});
-        masterRecordButton.addEventListener('click',async()=>{
+        const toggleMasterRecord=async()=>{
             if(!enabled()||!snapshot)return;
             const state=snapshot.masterRecordState||'idle';
+            if(state==='choosing')return;
             const active=state==='starting'||state==='recording'||state==='stopping';
             error='';
             try{
@@ -1423,7 +1406,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(!reply.ok)throw Error(reply.error||'RECORD MASTER was not accepted');
             }catch(e){notify(e.message);}
             refresh();
-        });
+        };
+        if(masterRecBtn)masterRecBtn.addEventListener('click',toggleMasterRecord);
         monitor.addEventListener('change', () => setParameter('inputMonitor',monitor.checked?1:0));
         autoPlay.addEventListener('change',()=>setParameter('autoPlayAfterRecord',autoPlay.checked?1:0));
         const releaseStutter=track=>{if(snapshot)rpc({operation:'releaseStutter',track,generation:snapshot.generation}).catch(e=>notify(e.message));};
@@ -1456,14 +1440,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         window.addEventListener('pointerup',e=>stutter.release(`stutter:${e.pointerId}`));
         window.addEventListener('pointercancel',e=>stutter.release(`stutter:${e.pointerId}`));
         window.addEventListener('blur',()=>{stutter.cancel();releaseStutter(20);});
-        const releaseCapturedPointers=()=>{
-            rows.forEach(r=>{
-                const pointer=r.main._capturedPointer;
-                if(pointer===undefined)return;
-                delete r.main._capturedPointer;
-                try{r.main.releasePointerCapture?.(pointer);}catch{}
-            });
+        const releaseCapturedPointer=main=>{
+            const pointer=main._capturedPointer;
+            if(pointer===undefined)return;
+            delete main._capturedPointer;
+            try{main.releasePointerCapture?.(pointer);}catch{}
         };
+        const releaseCapturedPointers=()=>rows.forEach(r=>releaseCapturedPointer(r.main));
         const stopSession=()=>{mergeNotice.cancel();stutter.cancel();keyboard.cancel();releaseCapturedPointers();scheduler.enqueue(()=>({action:'stopAll',track:0,value:0}),{stop:true});};
         stopAll.addEventListener('click', stopSession);
         globalUndo.title='Undo Last Action';globalRedo.title='Redo Last Action';
@@ -1584,7 +1567,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const reset=bind([...row.querySelectorAll('button')].find(e=>e.textContent.trim()==='1x'),()=>queueControl('speed',i,1));
                 speed.addEventListener('dblclick',()=>queueControl('speed',i,1));
                 const mute=bind([...row.querySelectorAll('button')].find(e=>['MUTE','UNM'].includes(e.textContent.trim())),()=>scheduler.enqueue(()=>({action:'mute',track:i,value:snapshot.tracks[i].muted?0:1}),{track:i}));
-                bind(row.querySelector('.loop-track-delete'),()=>{stutter.cancelTrack(i);keyboard.cancelTrack(i);command('clear',i);});
+                bind(row.querySelector('.loop-track-delete'),()=>{stutter.cancelTrack(i);keyboard.cancelTrack(i);releaseCapturedPointer(main);command('clear',i);});
                 const solo=bind([...row.querySelectorAll('button')].find(e=>e.textContent.trim()==='SOLO'),()=>command('solo',i));
                 const retrigger=bind([...row.querySelectorAll('button')].find(e=>e.textContent.trim()==='RTRG'),()=>command('retrigger',i));
                 const stut=bind([...row.querySelectorAll('button')].find(e=>e.textContent.trim()==='STUT'),e=>{e.preventDefault();e.stopPropagation();});
@@ -1747,9 +1730,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 }
                 const meterDb=value=>value>0?`${(20*Math.log10(value)).toFixed(1)} dBFS`:'-inf dBFS';
                 const peakOf=m=>Number(m?.peak??Math.max(Number(m?.peakLeft||0),Number(m?.peakRight||0)))||0;
-                const inputMeter=snapshot.inputMeter||{},recordMeter=snapshot.recordMeter||{};
+                const inputMeter=snapshot.inputMeter||{};
                 inputMeterLine.textContent=`INPUT METER | ${meterDb(peakOf(inputMeter))}${inputMeter.clipped?' | CLIP':''}`;
-                recordMeterLine.textContent=`REC METER (pre-limiter) | ${meterDb(peakOf(recordMeter))}${recordMeter.clipped?' | CLIP':''}`;
                 const recordState=snapshot.masterRecordState||'idle';
                 const masterRecording=recordState==='recording'||recordState==='starting'||recordState==='stopping';
                 const inputUnmonitoredButRecorded=!snapshot.inputMonitor&&!strip?.mute;
@@ -1770,17 +1752,20 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 const state=snapshot.masterRecordState||'idle';
                 const recording=state==='recording'||state==='starting'||state==='stopping';
                 const choosing=state==='choosing';
-                masterRecordButton.disabled=!active||choosing;
-                masterRecordButton.textContent=recording?'STOP MASTER':'RECORD MASTER';
-                masterRecordButton.style.color=recording?'#f00':'#0f0';
-                masterRecordButton.setAttribute('aria-pressed',String(recording));
-                masterRecordButton.title=recording
-                    ?'Stop and finalize the current unmastered master take, input 0 and loop stems'
-                    :'Record the performed input+loop mix plus input 0 and audible loop track DRY/WET stems, excluding metronome/count-in, as unmastered float32 WAVs';
-                masterRecordStatusLine.textContent=snapshot.masterRecordStatus
-                    ||(state==='idle'?'RECORD MASTER: idle (unmastered float32 master + input 0 + audible loop track DRY/WET stems)':state);
-                if(snapshot.masterRecordFrames)
-                    masterRecordStatusLine.textContent+=' | '+(snapshot.masterRecordSeconds||0).toFixed(1)+' s';
+                if(masterRecBtn){
+                    masterRecBtn.disabled=!active||choosing;
+                    masterRecBtn.setAttribute('aria-pressed',String(recording));
+                    masterRecBtn.title=choosing
+                        ?'Choose a master recording destination in the native dialog'
+                        :recording
+                        ?'Stop and finalize the current unmastered master take, input 0 and loop stems'
+                        :'Record the performed input+loop mix plus input 0 and audible loop track DRY/WET stems, excluding metronome/count-in, as unmastered float32 WAVs';
+                }
+                if(masterRecTimeDisplay){
+                    const seconds=Math.max(0,Number(snapshot.masterRecordSeconds)||0);
+                    const minutes=Math.floor(seconds/60),remainder=Math.floor(seconds%60);
+                    masterRecTimeDisplay.textContent=`${String(minutes).padStart(2,'0')}:${String(remainder).padStart(2,'0')}`;
+                }
             }
             const metroOn=!!snapshot.metronomeEnabled,metroFlash=metroOn&&!!snapshot.metronomeFlash;
             metroButton.textContent=metroOn?`${metroLabel} [ON]`:metroLabel;metroButton.setAttribute('aria-pressed',String(metroOn));

@@ -124,14 +124,16 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   let temporaryInputPreset=null;
   {
    const strip=await evaluate(`(()=>{const el=id=>document.getElementById(id),input=document.getElementById('inputTracksContainer'),panel=document.getElementById('native-input-fx-panel');return {
-    present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-rec-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),
+    present:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor','native-input-meter','native-input-capture-indicator','native-input-capture-warning'].every(id=>!!el(id)),
     enabled:['native-input-source','native-input-loop-tap','native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo','native-monitor-level','native-monitor'].every(id=>!el(id).disabled),
-    meter:el('native-input-meter').textContent,recMeter:el('native-rec-meter').textContent,
+    duplicateRecordingAbsent:!el('native-rec-meter')&&!el('native-record-master')&&!el('native-record-master-status'),
+    meter:el('native-input-meter').textContent,
     stripFx:['native-input-fx-open','native-input-fx-chain','native-input-chain-preset','native-input-fx-preset','native-input-fx-links'].map(id=>{const e=el(id);return {id,exists:!!e,inStrip:!!e&&!!input.querySelector('#'+id),visible:!!e&&e.getBoundingClientRect().height>0};}),
     inlineFx:['native-input-fx-slot','native-input-eq-enabled','native-input-eq-p1Gain','native-input-eq-reset-flat','native-input-compressor-enabled','native-input-compressor-preset','native-input-compressor-threshold','native-input-delay-enabled','native-input-delay-preset','native-input-delay-time','native-input-delay-sync','native-input-drive-enabled','native-input-drive-preset','native-input-drive-amount','native-input-reverb-enabled','native-input-reverb-preset','native-input-reverb-volume','native-input-dusk-enabled','native-input-dusk-preset','native-input-dusk-time'].filter(id=>!!el(id)).length,
     panelPresent:!!document.querySelector('#fx-controls-container > #native-input-fx-panel')&&!!panel,panelVisible:!!panel&&panel.getBoundingClientRect().height>0};})()`);
    assert(strip.present&&strip.enabled,JSON.stringify(strip));
-   assert(strip.meter.includes('INPUT METER')&&strip.recMeter.includes('REC METER'),JSON.stringify(strip));
+   assert(strip.duplicateRecordingAbsent,'duplicate recording UI is removed from MASTER OUTPUT/VU and paper REC meter is not injected into INPUT: '+JSON.stringify(strip));
+   assert(strip.meter.includes('INPUT METER'),JSON.stringify(strip));
    assert(strip.stripFx.every(control=>control.exists&&control.inStrip&&control.visible),'input strip carries FX, CHAIN, chain preset, full preset and letter links: '+JSON.stringify(strip.stripFx));
    assert.equal(strip.inlineFx,0,'no input-only sliders/cards remain inline or in the document');
    assert(strip.panelPresent&&!strip.panelVisible,'shared input panel lives in Effects Controls and starts hidden under track scope');
@@ -351,7 +353,39 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
     assert.deepEqual(restored.mixer.inputs[0].fxSlots||[],originalSlots,'exact original input FX slots restored after shared panel tests');
    }finally{}
   }
-  console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input/REC meters and persistent unmonitored-input warning/capture indicator');
+  console.log('PASS: actual native INPUT strip controls, loop capture DRY/WET selector, input meter and persistent unmonitored-input warning/capture indicator');
+ }
+ // Master Rec reuses the original project/menu button and timer; no duplicate
+ // recording controls/paragraphs exist in MASTER OUTPUT/VU. Presentation
+ // fixtures drive recording/chooser state and elapsed timing without opening a
+ // native destination dialog or writing audio.
+ {
+  const masterRec=await evaluate(`(()=>{
+   const btn=document.getElementById('masterRecBtn'),timer=document.getElementById('masterRecTimeDisplay'),section=btn?.closest('.project-capture-section'),vu=document.getElementById('mod-master');
+   return {btn:!!btn,timer:!!timer,btnInProject:!!section&&section.id!=='mod-master'&&section.contains(btn)&&section.contains(timer),inMenu:!!document.querySelector('#mod-menu #masterRecBtn')&&!!document.querySelector('#mod-menu #masterRecTimeDisplay'),btnLabel:btn?.textContent.trim(),btnClass:btn?.className,timerLabel:timer?.textContent.trim(),timerClass:timer?.className,
+    vuDuplicate:!!vu&&(!!vu.querySelector('#native-record-master,#native-record-master-status,#native-rec-meter')||[...vu.querySelectorAll('button,p')].some(e=>/RECORD MASTER|STOP MASTER|REC METER/i.test(e.textContent||''))),
+    disabled:btn?.disabled,textSafe:!/<|>/.test(btn?.innerHTML||'')};})()`);
+  assert(masterRec.btn&&masterRec.timer&&masterRec.btnInProject&&masterRec.inMenu,JSON.stringify(masterRec));
+  assert.equal(masterRec.btnLabel,'[M]ASTER REC');assert(masterRec.btnClass.includes('project-master-record'));
+  assert.equal(masterRec.timerLabel,'00:00');assert(masterRec.timerClass.includes('project-record-time'));
+  assert(!masterRec.vuDuplicate,'duplicate recording button/paragraphs are absent from MASTER OUTPUT/VU: '+JSON.stringify(masterRec));
+  if(snapshot.audioReady)assert.equal(masterRec.disabled,false,'original master record button is active with audio');
+  const fixture=async(state,seconds,status)=>{
+   await evaluate(`window.masterRecFixture=${JSON.stringify({state,seconds,status})};if(!window.savedMasterRecEmit){window.savedMasterRecEmit=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitByBackend=function(event,payload){if(event==='__juce__complete'){const message=${nativeFixtureEnvelope};if(message.result){Object.assign(message.result,{masterRecordState:window.masterRecFixture.state,masterRecordSeconds:window.masterRecFixture.seconds,masterRecordStatus:window.masterRecFixture.status,masterRecordFrames:window.masterRecFixture.seconds>0?Math.round(window.masterRecFixture.seconds*message.result.sampleRate):0});payload=JSON.stringify(message);}return window.savedMasterRecEmit.call(this,event,payload);};}}`);
+   const expectedPressed=String(['recording','starting','stopping'].includes(state)),expectedTimer=seconds===125.9?'02:05':'00:00';
+   for(let n=0;n<80;++n){const observed=await evaluate(`({pressed:document.getElementById('masterRecBtn').getAttribute('aria-pressed'),timer:document.getElementById('masterRecTimeDisplay').textContent,disabled:document.getElementById('masterRecBtn').disabled,title:document.getElementById('masterRecBtn').title,status:document.getElementById('native-status').textContent})`);if(observed.pressed===expectedPressed&&observed.timer===expectedTimer)return observed;await delay(50);}assert.fail('master record presentation did not refresh');};
+  const recording=await fixture('recording',125.9,'RECORDING TEST TAKE');
+  assert.equal(recording.pressed,'true');assert(recording.title.includes('Stop and finalize'));assert(recording.status.includes('RECORDING TEST TAKE'));
+  assert(await evaluate(`document.getElementById('masterRecBtn').textContent.trim()==='[M]ASTER REC'`),'recording retains original button label');
+  assert(await evaluate(`document.getElementById('native-input-capture-indicator').textContent.includes('CAPTURE [MASTER TAKE]')&&!document.getElementById('native-input-capture-indicator').hidden`),'retained recording capture indicator follows native master state');
+  const choosing=await fixture('choosing',0,'');
+  assert.equal(choosing.disabled,true,'native chooser disables original button');assert(choosing.title.includes('Choose a master recording destination'));
+  assert.equal(await evaluate(`!document.getElementById('native-input-capture-indicator').hidden`),false,'chooser state hides active capture indicator');
+  await fixture('idle',0,'');
+  await evaluate(`if(window.savedMasterRecEmit){__JUCE__.backend.emitByBackend=window.savedMasterRecEmit;delete window.savedMasterRecEmit;}delete window.masterRecFixture;`);
+  for(let n=0;n<80;++n){if(await evaluate(`document.getElementById('masterRecBtn').getAttribute('aria-pressed')==='false'`))break;await delay(50);}
+  assert.equal(await evaluate(`document.getElementById('masterRecBtn').getAttribute('aria-pressed')`),'false','idle restore clears pressed state');
+  console.log('PASS: Master Rec reuses original project/menu button and timer, removes VU duplicates and exposes recording/chooser state and timing');
  }
  // LIVE master mixer retains original master + InputId 0 strips and routes
  // through existing masterGain and InputMixer owners; unported strips stay out.
@@ -703,6 +737,49 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert(await evaluate(`window.testController.presses.size===0&&document.getElementById('loop-action-0')._capturedPointer===undefined&&document.getElementById('loop-action-0').disabled`),'Canceled generation-refresh press retains cleared pointer, empty press map and disabled main button');
    await evaluate(`delete window.transportAudioReady`);
    for(let n=0;n<40;++n){if(await evaluate(`!document.getElementById('loop-action-0').disabled`))break;await delay(50);}
+   // Per-track DEL cancels a held main press without synthesizing a release and
+   // clears that track's captured pointer so transient refreshes disable it.
+   Object.assign(rect,await evaluate(`(()=>{const r=document.getElementById('loop-action-0').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`));
+   const perTrackDeleteStart=await evaluate(`window.pointerTrace.length`);
+   const perTrackDeleteTrackEpoch=await evaluate(`window.testController.trackEpoch.get(0)||0`);
+   const beforePerTrackDelete=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const perTrackDeleteAt=Date.now();
+   await call('Input.dispatchMouseEvent',{type:'mouseMoved',x:rect.x,y:rect.y});
+   await call('Input.dispatchMouseEvent',{type:'mousePressed',x:rect.x,y:rect.y,button:'left',clickCount:1});
+   for(let n=0;n<40;++n){if(await evaluate(`Number.isInteger(document.getElementById('loop-action-0')._capturedPointer)&&window.testController.presses.size===1`))break;await delay(25);}
+   const deletePointer=await evaluate(`document.getElementById('loop-action-0')._capturedPointer`);
+   assert(Number.isInteger(deletePointer),'Per-track DEL test primary main-button press owns the captured pointer ID');
+   await evaluate(`window.perTrackDeleteValid=window.testController.presses.get('pointer:'+${deletePointer}).valid`);
+   let afterDeletePress;for(let n=0;n<80;++n){afterDeletePress=await evaluate(`AionNative.request({operation:'snapshot'})`);if(afterDeletePress.lastRequestId>beforePerTrackDelete.lastRequestId)break;await delay(25);}
+   assert(afterDeletePress.lastRequestId>beforePerTrackDelete.lastRequestId,'Per-track DEL test held press sends its initial main action');
+   const beforePerTrackDeleteClick=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   await evaluate(`document.querySelector('#loop-0 .loop-track-delete').click()`);
+   const deletedPointerState=await evaluate(`(()=>{const main=document.getElementById('loop-action-0');const events=window.pointerTrace.slice(${perTrackDeleteStart});return {captured:main._capturedPointer??null,presses:[...window.testController.presses.keys()],trackEpoch:window.testController.trackEpoch.get(0)||0,disabled:main.disabled,releases:events.filter(e=>e.type==='release'&&e.key==='pointer:${deletePointer}').map(e=>e.cancel)};})()`);
+   assert.equal(deletedPointerState.captured,null,'Per-track DEL clears the held main-button captured pointer ID');
+   assert.deepEqual(deletedPointerState.presses,[],'Per-track DEL cancels the held AionPerformance pointer press');
+   assert.equal(deletedPointerState.trackEpoch,perTrackDeleteTrackEpoch+1,'Per-track DEL advances the track epoch and invalidates held press timers');
+   assert(!(await evaluate(`window.perTrackDeleteValid()`)),'Per-track DEL invalidates the held press validity token');
+   assert.deepEqual(deletedPointerState.releases,[true],'Per-track DEL cancellation releases the held press once without a synthesized pointer release');
+   await delay(150);
+   let afterPerTrackDelete;for(let n=0;n<80;++n){afterPerTrackDelete=await evaluate(`AionNative.request({operation:'snapshot'})`);if(afterPerTrackDelete.lastRequestId>beforePerTrackDeleteClick.lastRequestId)break;await delay(25);}
+   assert.equal(afterPerTrackDelete.lastRequestId,beforePerTrackDeleteClick.lastRequestId+1,'Per-track DEL sends its clear command once');
+   await evaluate(`window.transportAudioReady=false`);
+   await delay(250);
+   assert(await evaluate(`document.getElementById('loop-action-0').disabled`),'Per-track DEL cleared capture so transient audio-unavailable refresh disables the main button');
+   await evaluate(`delete window.transportAudioReady`);
+   const beforePerTrackDeleteUp=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:rect.x,y:rect.y,button:'left',clickCount:1});
+   await evaluate(`(()=>{const main=document.getElementById('loop-action-0');const init={isPrimary:true,pointerType:'mouse',bubbles:true,cancelable:true,button:0,buttons:0};main.dispatchEvent(new PointerEvent('pointerup',{...init,pointerId:${deletePointer}}));window.dispatchEvent(new PointerEvent('pointerup',{...init,pointerId:${deletePointer+7}}));})()`);
+   await delay(180);
+   const afterPerTrackDeleteUp=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   const perTrackDeleteFinal=await evaluate(`(()=>{const main=document.getElementById('loop-action-0');const events=window.pointerTrace.slice(${perTrackDeleteStart});return {captured:main._capturedPointer??null,presses:[...window.testController.presses.keys()],releases:events.filter(e=>e.type==='release'&&e.key==='pointer:${deletePointer}').map(e=>e.cancel)};})()`);
+   assert.equal(afterPerTrackDeleteUp.lastRequestId,beforePerTrackDeleteUp.lastRequestId,'Later pointerup after per-track DEL sends no duplicate command');
+   assert.equal(perTrackDeleteFinal.captured,null,'Later pointerup cannot restore stale captured-pointer state after per-track DEL');
+   assert.deepEqual(perTrackDeleteFinal.presses,[],'Later pointerup leaves the per-track DEL canceled press map empty');
+   assert.deepEqual(perTrackDeleteFinal.releases,[true],'Later pointerup does not call AionPerformance.release after per-track DEL');
+   const remainingPerTrackDeleteHold=Math.max(0,850-(Date.now()-perTrackDeleteAt));if(remainingPerTrackDeleteHold)await delay(remainingPerTrackDeleteHold);
+   assert.equal((await evaluate(`AionNative.request({operation:'snapshot'})`)).lastRequestId,beforePerTrackDeleteUp.lastRequestId,'Canceled per-track DEL press does not revive at the 600 ms hold boundary');
+   await evaluate(`delete window.perTrackDeleteValid`);
 
    await evaluate(`for(const type of ['pointerdown','pointerup','pointercancel','lostpointercapture'])window.removeEventListener(type,window.tracePointer,true);AionPerformance.prototype.press=window.oldPress;AionPerformance.prototype.release=window.oldRelease;if(window.testController){window.testController.actions.action=window.oldAction;window.testController.actions.hold=window.oldHold;}window.removeEventListener('error',window.traceError);delete window.oldPress;delete window.oldRelease;delete window.oldAction;delete window.oldHold;delete window.testController;delete window.traceError;delete window.tracePointer;delete window.pointerTrace`);
    await evaluate(`__JUCE__.backend.emitByBackend=window.savedBackendEmit;delete window.savedBackendEmit;delete window.transportFixture`);

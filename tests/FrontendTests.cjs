@@ -5,6 +5,7 @@ const path = require('node:path');
 const root=path.resolve(__dirname,'..');
 require('./TapTempoControllerTests.cjs');
 require('./InputDrivePresetRejection.cjs');
+require('./MasterRecordUiTests.cjs');
 // Retain the failing real-WebView2 delayed-preset case at the ownership layer
 // too: old completions, cancelled queues and clear epochs cannot revive choices.
 {const scope={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),scope);
@@ -2907,12 +2908,12 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   const inputSource=makeEl(),inputLoopTap=makeEl(),inputTrim=makeEl(),inputTrimValue=makeEl(),inputFader=makeEl(),
    inputFaderValue=makeEl(),inputPan=makeEl(),inputPanValue=makeEl(),inputMute=makeEl(),
    inputSolo=makeEl(),monitorLevel=makeEl(),monitorLevelValue=makeEl(),inputMeterLine=makeEl(),
-   recordMeterLine=makeEl(),inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
+   inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
   const syncs=[],renders=[];
   const updateContext={document:{activeElement:null},snapshot:{},active:true,
    syncInputFxStrip:active=>syncs.push(active),renderInputFxPanels:active=>renders.push(active),
    inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
-   inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,recordMeterLine,
+   inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,
    inputCaptureIndicator,inputCaptureWarning};
   vm.createContext(updateContext);
   updateContext.snapshot={mixer:{monitorLevel:0.5,inputs:[
@@ -2930,7 +2931,6 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputSolo.attrs['aria-pressed'],'false');assert.equal(inputSolo.style.background,'#222');
   assert.equal(monitorLevel.value,0.5);assert.equal(monitorLevelValue.textContent,'0.50');
   assert.equal(inputMeterLine.textContent,'INPUT METER | -6.0 dBFS');
-  assert.equal(recordMeterLine.textContent,'REC METER (pre-limiter) | -inf dBFS | CLIP');
   assert.equal(inputCaptureWarning.textContent,'','muted unmonitored input has no warning');
   assert.equal(inputCaptureWarning.hidden,true);
   assert.equal(inputCaptureIndicator.textContent,'','idle master has no capture indicator');
@@ -2948,7 +2948,6 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   assert.equal(inputFader.value,0.5);assert.equal(inputPan.value,8);
   assert.equal(inputMute.attrs['aria-pressed'],'false');assert.equal(inputSolo.attrs['aria-pressed'],'true');
   assert.equal(inputMeterLine.textContent,'INPUT METER | -12.0 dBFS');
-  assert.equal(recordMeterLine.textContent,'REC METER (pre-limiter) | -60.0 dBFS');
   assert(inputCaptureWarning.textContent.includes('INPUT UNMONITORED BUT RECORDED')&&inputCaptureWarning.textContent.includes('active master take'),'active take warns about unmonitored recorded input');
   assert.equal(inputCaptureWarning.hidden,false);
   assert(inputCaptureIndicator.textContent.includes('CAPTURE')&&inputCaptureIndicator.textContent.includes('unmonitored input'),'recording shows unmonitored capture indicator');

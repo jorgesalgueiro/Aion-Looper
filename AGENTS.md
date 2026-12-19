@@ -1,3 +1,23 @@
+# Owner temporary OpenCode model policy - 19 December 2026
+
+Use opencode-go/subq-savant-1.4-free for all agent roles, always HIGH, including fresh independent reviews. While this exact free model is selected, continue overnight without the DeepSeek peak-hour deferrals. Preserve owner pause/stop, sequential ownership, independent review, deterministic checks and guarded publishing. Never fall back to a paid model or direct API; quota/auth/unavailable/free-access errors pause work. This temporary policy supersedes earlier Flash and LOW-role preferences. No additional visible UI changes without owner approval.
+
+# Owner UI freeze and reference-control requirement - 18 December 2026
+
+Preserve the Ascii-Looper reference UI. Ask the owner BEFORE adding visible
+controls, relocating controls, changing layout/labels or redesigning panels.
+This supersedes earlier permission to proactively improve UI presentation.
+Already-approved per-input tabs and reuse of regular loop effect controls remain
+required; do not introduce separate input widgets or another UI workflow.
+Functional native integration must reuse existing reference controls wherever
+available. In particular, master recording belongs on the existing masterRecBtn
+([M]ASTER REC) and masterRecTimeDisplay in the project/menu area. The injected
+RECORD MASTER button in the MASTER OUTPUT/VU area is an explicitly requested
+repair: remove the duplicate there and wire the existing reference control to
+native recording, preserving start/stop, timer/state/error feedback and exports.
+Do not remove the recording feature or use this repair to redesign other areas.
+Retain focused recording/UI regressions and independent acceptance before push.
+
 # Owner direction: embedded plugin hosting and DAW export - 12 December 2026
 
 Aion is a Standalone performance/looping application with internal third-party

@@ -18017,4 +18017,47 @@ Focused NativeUiSmoke adds a real CDP held primary main-button press, generation
 - Initial build launcher PATH failure: build\windows\focused-logs\acc522-build-20261218T180251310727Z-6d3534d2.log
 
 REMAINING VALIDATION
-Coordinator incremental build, syntax/contract checks and mapped Windows/Linux 64/128 regressions pending; no DSP/state/schema/package changes. Pre-existing unrelated worktree changes left untouched.
+Coordinator incremental build, syntax/contract checks and mapped Windows/Linux 64/128 regressions pending; no DSP/state/schema/package changes. Pre-existing unrelated worktree changes left untouched.TASK TYPE: implementation
+ACTIVE ASSIGNMENT
+Extend captured-pointer cleanup to per-track DEL in resources/native/looper.js: when loop-track-delete cancels a held main-button press via keyboard.cancelTrack(i), clear and release that track's row.main._capturedPointer (same delete-before-release, no synthesized release rule) so stale capture cannot keep a cleared track's button enabled during transient refreshes. Add a focused NativeUiSmoke case (held primary press on track 0, per-track DEL cancel/clear, assert press map/epoch, captured pointer cleared, no AionPerformance.release, later pointerup no duplicate command, disabled refresh state) and retain focused log evidence. Do not alter DSP/state/schema or protected paths.AUTHOR: Owner-authorized OpenCode Go activation (registered by activate-reviewed-go.py; not accepted or published).
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: State the exact-input local validation and fresh independent Go HIGH audit of the combined unaccepted product candidate before any commit or push. The activation package manifest is 47fb7a56484933d699925ba779610a378db872b6fb476d1de58ccb85585ebc80.
+
+CANDIDATE STATUS
+Unaccepted. Automation remains paused (`enabled=false`); resume only under the owner's existing continue instruction and only when no newer owner pause/stop exists. Do not assume success from this handoff or from previously cached evidence.
+
+INSTALLED / COMBINED CANDIDATE FILES
+- build/agent-automation/README.md (b0d0c23cbc72b97b37e4455e1f19850dea739ac686efb4cc20d3dcf5c0af0e01)
+- build/agent-automation/audit_supervisor.py (0befc7a67463001b5dcbe6dce565484a2d4554527b32c059b179238890a0ebe4)
+- build/agent-automation/coordinator.py (3cdd6fc996c5fd860362c5324d417aad305435f85f035a9caddf6c8c67149516)
+- build/agent-automation/cost_policy.py (36dc037266c85ad2be91539709d4ee4e6dfeff8b52bb6f87ea9bb49a548e4938)
+- build/agent-automation/live_log.py (7af5415cb73b29224ba7941f9ecf8673361412079413db59b2c321d126b6f961)
+- build/agent-automation/opencode_go.py (05e2173f6664a1d826673547dba9c0740b3e04e13469fe9419f17b7c6b558d74)
+- build/agent-automation/test_cost_policy.py (3d1424ac00831cc6f01bb4103972f1a77d6e41d8cc6f2b4141b61a5b9fb87508)
+- build/agent-automation/test_opencode_go.py (567b956029a181ff315b009b632ceb43982d81331cad8eeba7a902e6ce0cf1ef)
+- resources/native/looper.js (84afdad9a92e0f7b228f4d05345dde3606c7ca9df04ad0fa4750ee285668b2a5)
+- tests/FrontendTests.cjs (1c3df7ffeaaa220cf2be0a942b95d22c6c9f63011f2ae3e5b1b54bbd99831ad2)
+- tests/MasterRecordUiTests.cjs (eee20e7d45a0c051410845112e70bbebc01271245257ed42f634dc70aeb9d2ee)
+- tests/NativeUiSmoke.cjs (8c77c0453eced36ac96c7af2cb2ef3a81d2de60468f2a572269848a778c2a807)
+
+REQUIRED GATES BEFORE COMMIT/PUSH
+1. Run the normal deterministic validation gate against the exact current inputs; do not reuse stale evidence or bypass unmapped-code/high-risk audit flags.
+2. Obtain a FRESH independent OpenCode Go HIGH read-only audit (`opencode-go/subq-savant-1.4-free#high`) of the combined product candidate; the auditor must write only its designated audit-report.json receipt. No self-approval.
+3. Preserve existing pending main product changes, the UI-freeze policy, protected owner/private files, raw handoff archiving (deepchatlog.txt), source/index checks, strict audit receipts, commit-message rules and guarded commit/push. Do not accept or publish before those gates pass.
+4. Master Rec repair scope: reuse the original project/menu masterRecBtn ([M]ASTER REC) and masterRecTimeDisplay; duplicate MASTER OUTPUT/VU recording UI removed; native recording/DRY/WET export/audio ownership/pointer-cancellation fixes retained; reference assets unchanged. No other visible UI change is authorized.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Repair the single malformed evaluate() fixture in tests/NativeUiSmoke.cjs that fails native-ui-smoke, then rerun the full gate.
+
+AUTHOR: fresh OpenCode Go HIGH independent audit of run f263343e77364ddba955bcd63ba3e065 (auditToken d4494bf630ba4ab8b43bf20a6a373a82), 19 December 2026.
+
+OUTCOME: validation FAILED; only failing check native-ui-smoke. Drift flags false. Passed: source-whitespace, frontend-logic, native-js-syntax, ui-test-js-syntax, incremental-native-ui-build.
+
+FAILURE: tests/NativeUiSmoke.cjs:374 (fixture at line 373) evaluates window.masterRecFixture=...;if(!window.savedMasterRecEmit){...}. The expression has 7 opening braces and 6 closing braces: the outer if block is never closed. Runtime.evaluate therefore raises SyntaxError (browser text 'Unexpected end of input'), as recorded in build/agent-automation/runs/f263343e77364ddba955bcd63ba3e065/check-d78ae4301de341d883ecb77c439778cc.log.
+
+REPRODUCER: extract the line-374 template literal, substitute the three fixture values and nativeFixtureEnvelope, then parse with new Function in Node: brace counts 7/6 and a SyntaxError. The same scan over all 394 evaluate() templates in the file reports exactly one invalid template (line 374).
+
+REPAIR: append the missing closing brace at the end of the evaluated expression (after the existing final sequence that closes the function and the inner if), so the outer if(!window.savedMasterRecEmit){ is closed. Keep every assertion and the product looper.js unchanged; this failure does not justify touching product DSP or UI.
+
+REQUIRED AFTER FIX: rerun the full native-ui-smoke gate (build/agent-automation/native-ui-smoke-input-fx.ps1) against the exact current inputs. The previous run aborted before the Master Rec assertions and the later per-track DEL held-press coverage, so both remain unverified. Then regenerate the deterministic validation evidence and request a fresh independent audit. Do not accept from the frontend-logic pass alone.
+
+CONSTRAINTS: keep the reference UI, reuse masterRecBtn/masterRecTimeDisplay, no duplicate VU recording UI, protected owner/private paths untouched, no commit or push before the gate and a fresh audit pass.
