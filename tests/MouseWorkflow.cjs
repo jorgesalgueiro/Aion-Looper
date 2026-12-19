@@ -1268,6 +1268,17 @@ let socket;
         await wait(s=>!s.tracks[0].drives[kind].enabled&&s.outputPeak>0.02,`Bypassed ${kind} keeps native PCM`);
         assert(!(await evaluate(`document.getElementById('loop-0-${kind}').checked||document.getElementById('live-loop-0-${kind}').checked`)),`Main-view ${kind} mirror restores with LIVE`);
     }
+    // EQ keeps its own native settings owner, also shared between LIVE and main.
+    assert.equal((await snapshot()).tracks[0].equalizer.enabled,false,'EQ starts bypassed');
+    const eqMirror=()=>evaluate(`document.getElementById('loop-0-eq').checked&&document.getElementById('live-loop-0-eq').checked`);
+    const eqOn=await exactlyOne(()=>click('#live-loop-0-eq'),'LIVE EQ toggle');
+    assert(eqOn.tracks[0].equalizer.enabled,'Native snapshot reports LIVE EQ enabled');
+    await wait(s=>s.tracks[0].equalizer.enabled&&s.outputPeak>0.02,'Enabled EQ keeps native PCM');
+    assert(await eqMirror(),'Main-view EQ mirror follows LIVE toggle');
+    const eqOff=await exactlyOne(()=>click('#live-loop-0-eq'),'LIVE EQ restore');
+    assert(!eqOff.tracks[0].equalizer.enabled,'Second click restores native EQ state');
+    await wait(s=>!s.tracks[0].equalizer.enabled&&s.outputPeak>0.02,'Bypassed EQ keeps native PCM');
+    assert(!(await evaluate(`document.getElementById('loop-0-eq').checked||document.getElementById('live-loop-0-eq').checked`)),'Main-view EQ mirror restores with LIVE');
     // Reverse mirror: a main-view drive toggle reaches the rebuilt LIVE card.
     await click('.main-tab-btn:nth-child(1)');
     const mainDriveOn=await exactlyOne(()=>click('#loop-0-distortion'),'Main distortion toggle');
