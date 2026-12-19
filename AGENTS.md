@@ -1,3 +1,7 @@
+# Owner product-progress direction - 19 December 2026
+
+Stop repetitive test-only assignments. After independently resolving the current candidate, choose small observable app features from the approved roadmap. Tests and independent reviews support a feature or a reproduced defect; adding another variation of already-passing automation/receipt tests is not a standalone next assignment. Reuse unchanged passing evidence. Verification-only work needs a concrete new correctness gap or relevant integration/release gate. Preserve every necessary guard, focused regression and independent audio/state/concurrency audit. Never weaken a failed check to advance. The next product slice is native InputId 0 Z/zigZ processing using the existing loop DSP and shared command/state path; visible UI changes still require owner approval. Continue exact Savant HIGH-only automation, guarded acceptance and push.
+
 # Owner temporary OpenCode model policy - 19 December 2026
 
 Use opencode-go/subq-savant-1.4-free for all agent roles, always HIGH, including fresh independent reviews. While this exact free model is selected, continue overnight without the DeepSeek peak-hour deferrals. Preserve owner pause/stop, sequential ownership, independent review, deterministic checks and guarded publishing. Never fall back to a paid model or direct API; quota/auth/unavailable/free-access errors pause work. This temporary policy supersedes earlier Flash and LOW-role preferences. No additional visible UI changes without owner approval.
