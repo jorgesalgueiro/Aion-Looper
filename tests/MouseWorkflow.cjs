@@ -1279,6 +1279,17 @@ let socket;
     assert(!eqOff.tracks[0].equalizer.enabled,'Second click restores native EQ state');
     await wait(s=>!s.tracks[0].equalizer.enabled&&s.outputPeak>0.02,'Bypassed EQ keeps native PCM');
     assert(!(await evaluate(`document.getElementById('loop-0-eq').checked||document.getElementById('live-loop-0-eq').checked`)),'Main-view EQ mirror restores with LIVE');
+    // The compressor keeps its own native settings owner, also shared between LIVE and main.
+    assert.equal((await snapshot()).tracks[0].compressor.enabled,false,'Compressor starts bypassed');
+    const compressorMirror=()=>evaluate(`document.getElementById('loop-0-compressor').checked&&document.getElementById('live-loop-0-compressor').checked`);
+    const compressorOn=await exactlyOne(()=>click('#live-loop-0-compressor'),'LIVE compressor toggle');
+    assert(compressorOn.tracks[0].compressor.enabled,'Native snapshot reports LIVE compressor enabled');
+    await wait(s=>s.tracks[0].compressor.enabled&&s.outputPeak>0.02,'Enabled compressor keeps native PCM');
+    assert(await compressorMirror(),'Main-view compressor mirror follows LIVE toggle');
+    const compressorOff=await exactlyOne(()=>click('#live-loop-0-compressor'),'LIVE compressor restore');
+    assert(!compressorOff.tracks[0].compressor.enabled,'Second click restores native compressor state');
+    await wait(s=>!s.tracks[0].compressor.enabled&&s.outputPeak>0.02,'Bypassed compressor keeps native PCM');
+    assert(!(await evaluate(`document.getElementById('loop-0-compressor').checked||document.getElementById('live-loop-0-compressor').checked`)),'Main-view compressor mirror restores with LIVE');
     // Reverse mirror: a main-view drive toggle reaches the rebuilt LIVE card.
     await click('.main-tab-btn:nth-child(1)');
     const mainDriveOn=await exactlyOne(()=>click('#loop-0-distortion'),'Main distortion toggle');
@@ -1290,6 +1301,15 @@ let socket;
     assert(!mainDriveOff.tracks[0].drives.distortion.enabled,'Second main click restores native drive state');
     await click('.main-tab-btn:nth-child(4)');
     assert(!(await evaluate(`document.getElementById('live-loop-0-distortion').checked`)),'LIVE distortion mirror restores with main view');
+    // Reverse mirror once for EQ: a main-view toggle reaches the LIVE card.
+    await click('.main-tab-btn:nth-child(1)');
+    const mainEqOn=await exactlyOne(()=>click('#loop-0-eq'),'Main EQ toggle');
+    assert(mainEqOn.tracks[0].equalizer.enabled,'Native snapshot reports main-view EQ enabled');
+    await click('.main-tab-btn:nth-child(4)');
+    assert(await evaluate(`document.getElementById('live-loop-0-eq').checked`),'LIVE EQ mirrors main-view toggle');
+    await exactlyOne(()=>click('#live-loop-0-eq'),'LIVE EQ restore after main-view toggle');
+    await wait(s=>!s.tracks[0].equalizer.enabled&&s.outputPeak>0.02,'Bypassed EQ keeps native PCM after reverse mirror');
+    assert(!(await evaluate(`document.getElementById('loop-0-eq').checked||document.getElementById('live-loop-0-eq').checked`)),'EQ mirrors clear after reverse-direction restore');
     // The old four-effect whitelist predates the native ports. Keep the
     // disabled-effect guard non-vacuous by explicitly retaining unported H in
     // this chain, then restore its original routing without editing the clip.
