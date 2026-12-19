@@ -18764,3 +18764,24 @@ Local evidence:
 - build/agent-automation/runs/input-zigz-ui-20261219T222248938Z-eee33522 (128: log, 4 WAVs, evidence JSON)
 
 Remaining: coordinator deterministic validation and independent audit. Listening, physical audio device and hardware input checks are explicitly UNRUN.
+TASK TYPE: verification
+
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint 0e5837a plus uncommitted tests/InputZigZUi.cjs and tools/TestInputZigZUi.ps1)
+
+Previous outcome (independently accepted): INPUT 0 ZigZ end-to-end WebView2 evidence at 64 and 128 passed: all seven native presets matched ZigZSettings, an unknown preset was rejected and the selector restored to slow-pan, a depth edit narrowed the phase-invariant stereo width, bypass was bit-exact dry, and the dry master matched the synthetic input (max diff 1.49e-8). Evidence: build/agent-automation/runs/input-zigz-ui-20261219T222226320Z-63399112 and build/agent-automation/runs/input-zigz-ui-20261219T222248938Z-eee33522. Listening, physical audio device and hardware input remain UNRUN.
+
+ACTIVE ASSIGNMENT: INPUT 0 ZigZ saved-state round-trip evidence. Using the existing aion_mouse_host/WebView2 workflow (sequential CDP port 9235, owned host, no live user session overwritten), place Z on INPUT 0, select slow-pan, enable it, then save and reload the project through the real project-save path. After reload verify the INPUT 0 chain value, the ZigZ slot preset, rate/depth/phase and enabled state are restored exactly, and capture fresh master audio: processed output must be nonzero and differ from dry, its stereo-width RMS must be comparable to the pre-save slow-pan capture (the ZigZ LFO phase is not expected to match, so do not demand exact processed PCM), and a bypassed capture must again be bit-exact dry. Retain the WAVs, capture metadata and a JSON receipt listing each restored field and comparison; keep the existing passing evidence. If any field is lost or the post-reload output is silent or not dry-exact when bypassed, stop and retain the failure evidence with the exact differing field instead of editing product code in this verification slice. Do not change the UI, DSP, APVTS or state schema.TASK TYPE: verification
+
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint 87071c0 plus new uncommitted tests/InputZigZSaveStateUi.cjs and tools/TestInputZigZSaveStateUi.ps1)
+
+ACTIVE ASSIGNMENT (candidate ready): INPUT 0 ZigZ saved-state round-trip evidence through the real WebView2 project SAVE/LOAD path on the owned aion_mouse_host (CDP 9235, sequential runs).
+
+Outcome: PASS at 64 and 128. Z was placed on INPUT 0, slow-pan selected and enabled, then the project was saved via the real SAVE PROJ path (host-injected .aionp destination) and reopened via LOAD PROJ. Restored exactly, in both the native snapshot and the regular input FX panel: chain value Z, ZigZ slot 0 backend native:zigZ, preset slow-pan, rate 0.5, depth 0.8, phase 0, enabled true. No lost fields.
+
+Post-reload fresh master audio: processed output nonzero (peak ~0.349) and differs from dry (max diff 0.19344 at 64, 0.19376 at 128); phase-invariant stereo-width RMS ratio versus the pre-save slow-pan capture 0.99690 (64) and 0.97753 (128), within the 0.75-1.33 comparability bound (LFO phase intentionally not compared); bypassed capture is bit-exact dry (max diff 0).
+
+Evidence: build/agent-automation/runs/input-zigz-save-state-20261219T223920858Z-9d35ff18 and build/agent-automation/runs/input-zigz-save-state-20261219T223942493Z-58615cf3 (retained WAVs, capture metadata and per-field receipt JSON, logs). Existing INPUT 0 ZigZ UI evidence was left untouched. No product UI, DSP, APVTS or state-schema change.
+
+Unrun: listening, physical audio device, hardware input.
+
+Next: independent audit of this evidence. Supervisor owns acceptance and the next dispatch; the owner input-FX layout and UI-freeze decisions remain unchanged.
