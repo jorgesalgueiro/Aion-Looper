@@ -18384,3 +18384,33 @@ Remaining for deterministic validation:
   build or audio matrix. The ACTIVE ASSIGNMENT: none rejection and actionable-accept
   contract tests remain unchanged and passing.
 - Independent code audit before acceptance.
+TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: In build/agent-automation/audit_contract.py, harden read_report against JSON that json.loads accepts but the supervisor cannot safely consume. (1) Reject strings containing unpaired UTF-16 surrogates (for example the escape \ud800): json.loads returns them, but encoding nextAssignment into deepchat.txt or passing commitMessage to git raises UnicodeEncodeError. After decoding, walk the report and raise AuditRejected naming the field path and the code point. (2) Reject pathological nesting: 100000 nested arrays (200 KB, inside the 256 KiB bound) makes json.loads raise RecursionError; convert that to a named AuditRejected instead of letting it escape. Keep the size bound, BOM rejection, duplicate-key and non-finite rejection, UTF-8/JSONDecodeError path, object check and trailing-text rejection. Add focused cases to build/agent-automation/test_audit_supervisor.py for a lone-surrogate summary and deep nesting, retain the existing 48-test suite, and leave decision rules, auto-accept, prompt identity and protected owner files untouched. Verify with python -m unittest test_audit_prompt test_audit_supervisor and retain the log under build/agent-automation/logs/.TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: none; supervisor owns acceptance and the next dispatch.
+
+Outcome (candidate handoff; source checkpoint = current working tree, uncommitted):
+- Hardened read_report in build/agent-automation/audit_contract.py. After decoding it now
+  walks the report iteratively (_check_report_text/_lone_surrogate) and raises AuditRejected
+  naming the field path and code point for unpaired UTF-16 surrogates, e.g.
+  "audit-report.json field summary contains the unpaired UTF-16 surrogate U+D800".
+  Valid surrogate pairs remain accepted; object keys are checked too.
+- Pathological nesting is converted from RecursionError to AuditRejected
+  "audit-report.json is nested too deeply for the bounded schema".
+- Preserved the size bound, BOM rejection, duplicate-key and non-finite rejection,
+  UTF-8/JSONDecodeError path, object check and trailing-text rejection. Decision rules,
+  auto-accept, prompt identity and protected owner files untouched.
+
+Changed files:
+- build/agent-automation/audit_contract.py
+- build/agent-automation/test_audit_supervisor.py (added
+  test_lone_surrogate_report_text_is_rejected and
+  test_deeply_nested_report_is_rejected_without_recursion_error; prior suite retained)
+
+Coverage (reported, not independently audited):
+- python -m unittest test_audit_prompt test_audit_supervisor -> Ran 50 tests, OK, exit 0
+- Log: build/agent-automation/logs/surrogate-nesting-20261219-20261219T113137344571Z-aaa390b6.log
+
+Remaining for deterministic validation: coordinator rerun of the same command and the
+configured contract checks; independent audit before acceptance. No product build applies.
