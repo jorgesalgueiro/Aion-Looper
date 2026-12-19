@@ -1,12 +1,12 @@
 TASK TYPE: implementation
-Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint cbe98b2 plus accepted INPUT 0 ZigZ cross-process persistence evidence)
-ACTIVE ASSIGNMENT: Repair the evidenced Linux CRLF/LF frontend-test portability blocker, the owner-ordered prerequisite before further input UI work.
+Handoff (SubQ Savant 1.4 audit, 19 Dec 2026, checkpoint e7b12da)
+ACTIVE ASSIGNMENT: Safe Linux compilation reuse in build/agent-automation/linux_gate.py and focused related tooling, per build/agent-automation/queued-linux-compilation-cache.txt.
 Scope:
-- Work in the Linux checkout /home/jorge/projects/Aion-Looper (never reset a dirty mirror). First reproduce the failing frontend test and retain the exact failing log under build/agent-automation/runs/; if it no longer reproduces, retain that evidence and report it instead of inventing a change.
-- Normalize line endings only where a test compares extracted source text: treat CRLF and LF as equal on both sides. Keep manifest SHA-256 checks, pinned reference bytes, packed product assets and resources/ui exact; never edit .reference in place.
-- Add or retain a negative check proving a non-EOL content change still fails after normalization, so the repair cannot mask a real regression.
-- Do not change DSP, state schema, APVTS IDs, CMake/dependency pins or any protected owner/private path.
-- Re-run the focused frontend test(s) on Linux and the equivalent check on Windows; retain PASS logs.
-Verification: focused frontend test commands on Linux and Windows; evidence under build/agent-automation/runs/.
-Remaining: after this prerequisite, continue the owner-approved INPUT 0 FX-control row UI slice before unrelated features or further test-only work.
+- Keep isolated native Linux source/build workspaces and exact input identity: source/header and generated configuration contents, compiler/toolchain identity, all build flags/options, include paths, target platform/architecture and source-snapshot identity.
+- Prefer a content-addressed compiler cache (for example ccache with explicit compiler identity and safe configuration) over a shared mutable build tree. Reuse an existing local installation where available; never silently install or download dependencies and never weaken cache correctness settings or use sloppy modes.
+- An unavailable or unusable cache must fall back to a genuine uncached build with honest diagnostics, never skipping checks or accepting stale outputs. Corrupt or incompatible entries must not yield accepted wrong binaries.
+- Preserve every existing build/test command and acceptance contract: isolated HEAD+patch staging, pinned dependencies, core/project-open and processor project-save at 64/128, mapped changed audio/state/GUI/CLI/platform checks, failure exits, cancellation/stop, immutable full logs and exact reports. Cache compilation only; test execution is never skipped on a cache hit.
+- Keep lock/ownership/concurrency safety, keep the cache outside transient directories so cleanup preserves it, retain failure logs/workspaces and use bounded cache maintenance through supported mechanisms.
+- Add proportional deterministic checks for warm reuse and invalidation on source/header/config/compiler/flag changes, concurrent isolates, disabled/unavailable cache and failure/cancel cleanup. Demonstrate measured cold/warm statistics and elapsed build time on the same target/snapshot, recording exact commands, checkpoint, tool identity and cache location, with build time distinguished from test duration.
+Verification: focused cache hit/miss/invalidation and concurrency checks during development, then the normal full Linux gate at acceptance; retain evidence under build/agent-automation/runs/. Local validation and a fresh independent Savant HIGH orchestration/concurrency/evidence audit remain required before guarded commit/push.
 Unrun: physical audio device, listening.

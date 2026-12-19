@@ -18810,4 +18810,41 @@ Scope:
 - Keep the existing same-process mutation round and the ZQ second round; add the cross-process round without deleting earlier guards.
 - Run sequentially at 64 and 128 on the owned host (CDP 9235) and retain PASS logs plus receipts with empty lostFields for every round.
 Verification: tools/TestInputZigZSaveStateUi.ps1 -Blocks 64,128; evidence under build/agent-automation/runs/input-zigz-save-state-*.
-Remaining: independent audit and coordinator acceptance. Unrun: listening, physical audio device, hardware input.
+Remaining: independent audit and coordinator acceptance. Unrun: listening, physical audio device, hardware input.TASK TYPE: implementation
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint cbe98b2 plus accepted INPUT 0 ZigZ cross-process persistence evidence)
+ACTIVE ASSIGNMENT: Repair the evidenced Linux CRLF/LF frontend-test portability blocker, the owner-ordered prerequisite before further input UI work.
+Scope:
+- Work in the Linux checkout /home/jorge/projects/Aion-Looper (never reset a dirty mirror). First reproduce the failing frontend test and retain the exact failing log under build/agent-automation/runs/; if it no longer reproduces, retain that evidence and report it instead of inventing a change.
+- Normalize line endings only where a test compares extracted source text: treat CRLF and LF as equal on both sides. Keep manifest SHA-256 checks, pinned reference bytes, packed product assets and resources/ui exact; never edit .reference in place.
+- Add or retain a negative check proving a non-EOL content change still fails after normalization, so the repair cannot mask a real regression.
+- Do not change DSP, state schema, APVTS IDs, CMake/dependency pins or any protected owner/private path.
+- Re-run the focused frontend test(s) on Linux and the equivalent check on Windows; retain PASS logs.
+Verification: focused frontend test commands on Linux and Windows; evidence under build/agent-automation/runs/.
+Remaining: after this prerequisite, continue the owner-approved INPUT 0 FX-control row UI slice before unrelated features or further test-only work.
+Unrun: physical audio device, listening.TASK TYPE: implementation
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint e7b12da)
+ACTIVE ASSIGNMENT: Linux CRLF/LF frontend-test portability blocker.
+OUTCOME: No longer reproduces at e7b12da; no product/test change made. The evidenced CI failure (native_frontend_commands, MasterRecordUiTests 'reference index.html remains untouched') was at product commit 4efde98, before 0e5837a normalized the reference comparison in tests/MasterRecordUiTests.cjs (CRLF/LF-only acceptance retained plus a real-edit rejection). tools/verify_reference.py already accepts LF/CRLF hash forms; AssetTests.py and DelayMidiReference.cjs already normalize with non-EOL tamper negatives.
+EVIDENCE (build/agent-automation/runs/69d0818786c246c9b854dfc455857718/):
+- Linux: faithful e7b12da worktree in /home/jorge/tmp/aion-linux-repro (mirror object store fetched; dirty mirror untouched). All 18 node-only CTests pass under a simulated LF reference checkout: linux-node-ctest/commands.txt, failures=0. FrontendTests plus 11 other frontend tests pass with the normal CRLF reference: linux-frontend/*.log.
+- Windows: FrontendTests, MasterRecordUiTests and AssetTests exit 0: windows-frontend/*.log.
+- Negative: with the LF reference, a one-byte '<title>' edit makes MasterRecordUiTests exit 1; restoring passes: linux-negative/*.log. AssetTests keeps its in-memory non-EOL tamper rejection.
+CHANGED FILES: none.
+VERIFICATION: focused frontend commands on Linux (LF and CRLF reference) and Windows; coordinator deterministic validation remains.
+UNRUN: physical audio device, listening.
+NEXT: owner-approved INPUT 0 FX-control row UI slice.
+TASK TYPE: implementation
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint e7b12da)
+ACTIVE ASSIGNMENT: Linux CRLF/LF frontend-test portability blocker.
+OUTCOME: No longer reproduces at e7b12da; no product/test change made. The evidenced CI failure (native_frontend_commands, MasterRecordUiTests 'reference index.html remains untouched') was at product commit 4efde98, before 0e5837a normalized the reference comparison in tests/MasterRecordUiTests.cjs (CRLF/LF-only acceptance retained plus a real-edit rejection). tools/verify_reference.py already accepts LF/CRLF hash forms; AssetTests.py and DelayMidiReference.cjs already normalize with non-EOL tamper negatives.
+EVIDENCE (build/agent-automation/runs/69d0818786c246c9b854dfc455857718/):
+- Linux: faithful e7b12da worktree in /home/jorge/tmp/aion-linux-repro (mirror object store fetched; dirty mirror untouched). All 18 node-only CTests pass under a simulated LF reference checkout: linux-node-ctest/commands.txt, failures=0. FrontendTests plus 11 other frontend tests pass with the normal CRLF reference: linux-frontend/*.log.
+- Windows: FrontendTests, MasterRecordUiTests and AssetTests exit 0: windows-frontend/*.log.
+- Negative: with the LF reference, a one-byte '<title>' edit makes MasterRecordUiTests exit 1; restoring passes: linux-negative/*.log. AssetTests keeps its in-memory non-EOL tamper rejection.
+CHANGED FILES: none.
+VERIFICATION: focused frontend commands on Linux (LF and CRLF reference) and Windows; coordinator deterministic validation remains.
+UNRUN: physical audio device, listening.
+NEXT: owner-approved INPUT 0 FX-control row UI slice.
+
+
+OWNER QUEUED NEXT TASK (Codex, 19 December 2026): after the approved input FX UI row and blocking Linux portability repair are independently accepted, nextAssignment must implement safe Linux compilation reuse per build/agent-automation/queued-linux-compilation-cache.txt. Preserve all isolated exact-input checks and every build/test command; cache compiler work only, never test acceptance. Prefer a correctness-preserving compiler cache over shared mutable build trees, prove invalidation and measured warm reuse, and preserve failed logs/owner stop/independent HIGH acceptance. This does not change or declare complete the current ACTIVE ASSIGNMENT: finish its concrete UI/portability blockers first. After cache delivery, return to small app features.
