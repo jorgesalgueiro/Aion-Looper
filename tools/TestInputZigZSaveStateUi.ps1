@@ -26,6 +26,11 @@ try{
             $env:WEBVIEW2_USER_DATA_FOLDER=$savedProfile
             & 'C:/Program Files/nodejs/node.exe' (Join-Path $repo 'tests/InputZigZSaveStateUi.cjs') $block 2>&1 | Tee-Object -FilePath $logPath -Append
             if($LASTEXITCODE -ne 0){throw "INPUT 0 ZigZ saved-state round trip failed at $block samples."}
+            $receiptPath=Join-Path $runDir "input-zigz-save-state-$block-receipt.json"
+            if(!(Test-Path -LiteralPath $receiptPath)){throw "Missing INPUT 0 ZigZ saved-state receipt for $block samples."}
+            $receipt=Get-Content -Raw -LiteralPath $receiptPath | ConvertFrom-Json
+            if(@($receipt.lostFields).Count -ne 0){throw "First saved-state round lost fields at $block samples: $($receipt.lostFields -join ',')"}
+            if(@($receipt.secondRound.lostFields).Count -ne 0){throw "Second saved-state round lost fields at $block samples: $($receipt.secondRound.lostFields -join ',')"}
         }finally{
             $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=$savedArguments
             $env:WEBVIEW2_USER_DATA_FOLDER=$savedProfile

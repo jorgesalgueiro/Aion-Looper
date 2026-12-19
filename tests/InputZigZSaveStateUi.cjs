@@ -36,7 +36,55 @@ let socket;const errors=[];
  const clickCheckbox=selector=>evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing checkbox');e.focus();e.click();return e.checked;})()`);
  const slot=s=>(s?.mixer?.inputs?.[0]?.fxSlots||[]).find(fx=>fx.backend==='native:zigZ')||null;
  const statusText=()=>evaluate(`document.getElementById('native-status')?.textContent||''`);
- const panelState=()=>evaluate(`(()=>{const sel=document.querySelector('#native-input-0-fx-0-sel_zigz'),en=document.querySelector('#native-input-0-fx-0-native-zigz-enabled'),chain=document.querySelector('#native-input-fx-chain');return {chain:chain?chain.value:null,selector:sel?sel.value:null,enabled:en?en.checked:null};})()`);
+ const panelState=()=>evaluate(`(()=>{const sel=document.querySelector('#native-input-0-fx-0-sel_zigz'),en=document.querySelector('#native-input-0-fx-0-native-zigz-enabled'),chain=document.querySelector('#native-input-fx-chain');const num=id=>{const e=document.querySelector(id);return e?Number(e.value):null;};return {chain:chain?chain.value:null,selector:sel?sel.value:null,enabled:en?en.checked:null,rate:num('#native-input-0-fx-0-zigZRate'),depth:num('#native-input-0-fx-0-zigZDepth'),phase:num('#native-input-0-fx-0-zigZPhase')};})()`);
+ const zigzView=async()=>{
+  const s=await snapshot(),fx=slot(s),ui=await panelState();
+  return {backend:fx?.backend??null,slot:fx?.slot??null,preset:fx?.preset??null,enabled:fx?.enabled??null,
+   rate:fx?.parameters?.rate??null,depth:fx?.parameters?.depth??null,phase:fx?.parameters?.phase??null,
+   chainUi:ui.chain,selectorUi:ui.selector,enabledUi:ui.enabled,rateUi:ui.rate,depthUi:ui.depth,phaseUi:ui.phase};
+ };
+ const near=(a,b)=>typeof a==='number'&&typeof b==='number'&&Math.abs(a-b)<=1e-12;
+ const compareFields=(label,before,after)=>{
+  const fields={};
+  for(const key of ['backend','slot','preset','enabled','chainUi','selectorUi','enabledUi'])
+   fields[key]={before:before[key],after:after[key]??null,restored:before[key]===after[key]};
+  for(const key of ['rate','depth','phase','rateUi','depthUi','phaseUi'])
+   fields[key]={before:before[key],after:after[key]??null,restored:near(before[key],after[key])};
+  const lost=Object.entries(fields).filter(([,v])=>!v.restored).map(([k])=>k);
+  assert.deepEqual(lost,[],label+': every ZigZ field is restored: '+JSON.stringify(fields));
+  return {fields,lost};
+ };
+ const saveProject=async label=>{
+  const previous=fs.existsSync(projectFile)?fs.statSync(projectFile).mtimeMs:null;
+  await evaluate(`document.getElementById('btnSaveProj').click()`);
+  let status='';
+  for(let n=0;n<400;++n){
+   status=await statusText();
+   const current=fs.existsSync(projectFile)?fs.statSync(projectFile).mtimeMs:null;
+   if(current!==null&&current!==previous&&status.includes('Project saved'))return status;
+   await wait(100);
+  }
+  assert.fail(label+' GUI SAVE did not rewrite the injected archive; status='+status);
+ };
+ const loadProject=async label=>{
+  await evaluate(`document.getElementById('btnLoadProj').click()`);
+  let opened=false,confirmAccepted=false,progressed=false;
+  for(let n=0;n<700;++n){
+   const s=await snapshot();
+   if(!confirmAccepted){
+    const visible=await evaluate(`(()=>{const p=document.getElementById('native-project-replace-confirm');return !!p&&getComputedStyle(p).display!=='none';})()`);
+    if(visible){await evaluate(`document.getElementById('native-project-replace-accept').click()`);confirmAccepted=true;progressed=true;}
+   }
+   if(s.projectOpenBusy||s.projectOpenState!=='opened')progressed=true;
+   if(progressed&&s.projectOpenState==='opened'&&!s.projectOpenBusy){opened=true;break;}
+   await wait(100);
+  }
+  assert(opened,label+' confirmed project LOAD completes');
+  for(let n=0;n<200;++n){if((await evaluate(`document.getElementById('btnLoadProj').textContent.trim()`))==='LOAD PROJ')break;await wait(50);}
+  await until(s=>s.audioReady&&s.inputAvailable,label+' audio ready after project load');
+  await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click()`);
+  await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
+ };
  await call('Page.enable');await call('Runtime.enable');
  let ready=false;
  for(let n=0;n<200;++n){ready=await evaluate('!!document.querySelector("#native-input-fx-chain")&&typeof window.AionNative?.request==="function"');if(ready)break;await wait(100);}
@@ -132,54 +180,38 @@ let socket;const errors=[];
  await until(s=>slot(s)?.enabled,'enabled state stored');
  await wait(250);
  // Record every field the reload must restore, then capture the pre-save sound.
- const beforeSlot=slot(await snapshot());
- const beforeUi=await panelState();
- const before={backend:beforeSlot.backend,slot:beforeSlot.slot,preset:beforeSlot.preset,
-  rate:beforeSlot.parameters.rate,depth:beforeSlot.parameters.depth,phase:beforeSlot.parameters.phase,enabled:beforeSlot.enabled};
+ const before=await zigzView();
  const preSave=await capture('slow-pan-pre-save');const preWidth=width(preSave);
  // Save through the real project-save path (host-injected destination only).
  await evaluate(`(()=>{const f=document.getElementById('projectName');if(f){f.value='INPUT 0 ZigZ round-trip';f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}));}return true;})()`);
  await wait(300);
- await evaluate(`document.getElementById('btnSaveProj').click()`);
- let status='';
- for(let n=0;n<300&&!fs.existsSync(projectFile);++n){status=await statusText();await wait(100);}
- assert(fs.existsSync(projectFile),'GUI SAVE created the injected archive; status='+status);
- for(let n=0;n<300;++n){status=await statusText();if(status.includes('Project saved'))break;await wait(100);}
- assert(status.includes('Project saved'),'GUI status reports the terminal save; status='+status);
- // Reload through the real project-open path (same injected destination).
- await evaluate(`document.getElementById('btnLoadProj').click()`);
- let opened=false,confirmAccepted=false;
- for(let n=0;n<600;++n){
-  const s=await snapshot();
-  if(!confirmAccepted){
-   const visible=await evaluate(`(()=>{const p=document.getElementById('native-project-replace-confirm');return !!p&&getComputedStyle(p).display!=='none';})()`);
-   if(visible){await evaluate(`document.getElementById('native-project-replace-accept').click()`);confirmAccepted=true;}
-  }
-  if(s.projectOpenState==='opened'&&!s.projectOpenBusy){opened=true;break;}
-  await wait(100);
+ const firstSaveStatus=await saveProject('first round');
+ // Deliberately mutate INPUT 0 after saving so LOAD must restore, not preserve:
+ // change the regular ZigZ panel controls, then replace the ZigZ placement with
+ // another effect and change that panel's control too.
+ await edit('#native-input-0-fx-0-sel_zigz','fast-chop');
+ await until(s=>slot(s)?.preset==='fast-chop','mutation ZigZ preset stored');
+ await edit('#native-input-0-fx-0-zigZRate','2','input');
+ await edit('#native-input-0-fx-0-zigZDepth','0.2','input');
+ await edit('#native-input-0-fx-0-zigZPhase','0.4','input');
+ await until(s=>{const f=slot(s);return !!f&&Math.abs(f.parameters.rate-2)<1e-9&&Math.abs(f.parameters.depth-0.2)<1e-9&&Math.abs(f.parameters.phase-0.4)<1e-9;},'mutation ZigZ parameters stored');
+ if(await evaluate(`!!document.querySelector('#native-input-0-fx-0-native-zigz-enabled')?.checked`)){
+  await clickCheckbox('#native-input-0-fx-0-native-zigz-enabled');
+  await until(s=>slot(s)?.enabled===false,'mutation ZigZ disabled');
  }
- assert(opened,'confirmed project LOAD completes');
- for(let n=0;n<200;++n){if((await evaluate(`document.getElementById('btnLoadProj').textContent.trim()`))==='LOAD PROJ')break;await wait(50);}
- await until(s=>s.audioReady&&s.inputAvailable,'audio ready after project load');
- await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click()`);
- await evaluate(`document.getElementById('native-fx-tab-input-0').click()`);
- let afterSlot=null;
- for(let n=0;n<300;++n){afterSlot=slot(await snapshot());if(afterSlot&&afterSlot.preset==='slow-pan'&&afterSlot.enabled===true)break;await wait(50);}
- const afterUi=await panelState();
- const after=afterSlot?{backend:afterSlot.backend,slot:afterSlot.slot,preset:afterSlot.preset,
-  rate:afterSlot.parameters.rate,depth:afterSlot.parameters.depth,phase:afterSlot.parameters.phase,enabled:afterSlot.enabled}:{};
- const near=(a,b)=>typeof a==='number'&&typeof b==='number'&&Math.abs(a-b)<=1e-12;
- const fields={};
- for(const key of ['backend','slot','preset','enabled'])
-  fields[key]={before:before[key],after:after[key]??null,restored:before[key]===after[key]};
- for(const key of ['rate','depth','phase'])
-  fields[key]={before:before[key],after:after[key]??null,restored:near(before[key],after[key])};
- fields.chainUi={before:beforeUi.chain,after:afterUi.chain,restored:beforeUi.chain===afterUi.chain};
- fields.selectorUi={before:beforeUi.selector,after:afterUi.selector,restored:beforeUi.selector===afterUi.selector};
- fields.enabledUi={before:beforeUi.enabled,after:afterUi.enabled,restored:beforeUi.enabled===afterUi.enabled};
- const lost=Object.entries(fields).filter(([,v])=>!v.restored).map(([k])=>k);
- receipt.restoredFields=fields;receipt.lostFields=lost;writeReceipt();
- assert.deepEqual(lost,[],'every ZigZ field is restored by the project round trip: '+JSON.stringify(fields));
+ await edit('#native-input-fx-chain','Q');
+ await evaluate(`document.getElementById('native-input-fx-chain').blur()`);
+ await until(s=>s?.mixer?.inputs?.[0]?.fxSlots?.[0]?.backend==='native:eq','mutation replaced ZigZ placement with Q');
+ await waitDom(`!!document.querySelector('#native-input-0-fx-0-native-eq-enabled')`,'mutation Q panel rendered');
+ assert.equal(await clickCheckbox('#native-input-0-fx-0-native-eq-enabled'),true,'mutation Q enabled');
+ await until(s=>s.mixer.inputs[0].fxSlots[0]?.backend==='native:eq'&&s.mixer.inputs[0].fxSlots[0]?.enabled,'mutation Q enabled stored');
+ assert.equal(slot(await snapshot()),null,'the ZigZ slot is gone before LOAD');
+ // Reload through the real project-open path (same injected destination).
+ await loadProject('first round');
+ let after=null;
+ for(let n=0;n<300;++n){after=await zigzView();if(after.preset==='slow-pan'&&after.enabled===true&&after.chainUi==='Z'&&after.selectorUi==='slow-pan'&&after.enabledUi===true)break;await wait(50);}
+ const first=compareFields('first round',before,after);
+ receipt.restoredFields=first.fields;receipt.lostFields=first.lost;writeReceipt();
  // Fresh post-reload audio: nonzero processed output differing from dry, with
  // a phase-invariant stereo-width RMS comparable to the pre-save slow-pan take.
  const post=await capture('slow-pan-after-reload');const postWidth=width(post);
@@ -199,6 +231,45 @@ let socket;const errors=[];
   stereoWidth:{preSave:preWidth,postReload:postWidth,ratio:widthRatio},
   comparisons:{postReloadVsDry:postVsDry,bypassVsDry}};
  writeReceipt();
+ // Second round: a second INPUT 0 placement must not shadow slot 0's ZigZ
+ // restore. Re-enable ZigZ, add Q beside it, save, mutate slot 0, remove Q, then
+ // LOAD once more.
+ assert.equal(await clickCheckbox('#native-input-0-fx-0-native-zigz-enabled'),true,'ZigZ re-enabled before the second save');
+ await until(s=>slot(s)?.enabled===true,'ZigZ enabled before the second save');
+ await edit('#native-input-fx-chain','ZQ');
+ await evaluate(`document.getElementById('native-input-fx-chain').blur()`);
+ await until(s=>{const f=s.mixer.inputs[0].fxSlots;return f.length===2&&f[0]?.slot===0&&f[0]?.backend==='native:zigZ'&&f[1]?.backend==='native:eq';},'second INPUT 0 placement ZQ');
+ await waitDom(`!!document.querySelector('#native-input-0-fx-0-sel_zigz')`,'slot 0 ZigZ panel after the second placement');
+ const secondBefore=await zigzView();
+ assert.equal(secondBefore.preset,'slow-pan','slot 0 keeps slow-pan when the second placement is added');
+ await wait(250);
+ const secondSaveStatus=await saveProject('second round');
+ await edit('#native-input-0-fx-0-sel_zigz','fast-chop');
+ await until(s=>slot(s)?.preset==='fast-chop','second mutation preset stored');
+ await edit('#native-input-0-fx-0-zigZRate','2','input');
+ await edit('#native-input-0-fx-0-zigZDepth','0.2','input');
+ await edit('#native-input-0-fx-0-zigZPhase','0.4','input');
+ await until(s=>{const f=slot(s);return !!f&&Math.abs(f.parameters.rate-2)<1e-9&&Math.abs(f.parameters.depth-0.2)<1e-9&&Math.abs(f.parameters.phase-0.4)<1e-9;},'second mutation parameters stored');
+ if(await evaluate(`!!document.querySelector('#native-input-0-fx-0-native-zigz-enabled')?.checked`)){
+  await clickCheckbox('#native-input-0-fx-0-native-zigz-enabled');
+  await until(s=>slot(s)?.enabled===false,'second mutation ZigZ disabled');
+ }
+ await edit('#native-input-fx-chain','Z');
+ await evaluate(`document.getElementById('native-input-fx-chain').blur()`);
+ await until(s=>s.mixer.inputs[0].fxSlots.length===1,'second placement removed before LOAD');
+ await loadProject('second round');
+ let secondAfter=null,secondSlots=[];
+ for(let n=0;n<400;++n){
+  const s=await snapshot();secondSlots=s.mixer.inputs[0].fxSlots;secondAfter=await zigzView();
+  if(secondAfter.preset==='slow-pan'&&secondAfter.enabled===true&&secondAfter.selectorUi==='slow-pan'&&secondAfter.enabledUi===true
+   &&secondSlots.length===2&&secondSlots[0]?.backend==='native:zigZ'&&secondSlots[1]?.backend==='native:eq')break;
+  await wait(50);
+ }
+ const second=compareFields('second round',secondBefore,secondAfter);
+ assert.equal((await snapshot()).mixer.inputs[0].fxSlots.length,2,'second placement is restored alongside slot 0 ZigZ');
+ assert.deepEqual(secondSlots.map(fx=>fx.backend),['native:zigZ','native:eq'],'slot 0 stays ZigZ and slot 1 is the saved Q: '+JSON.stringify(secondSlots));
+ receipt.firstRound={saveStatus:firstSaveStatus};
+ receipt.secondRound={saveStatus:secondSaveStatus,fields:second.fields,lostFields:second.lost};writeReceipt();
  assert.deepEqual(errors,[],'no browser exceptions');
- console.log(`PASS INPUT 0 ZigZ saved-state round trip ${block}: Z placed, slow-pan selected and enabled, project SAVE/LOAD restored chain/slot/preset/rate/depth/phase/enabled exactly, post-reload master is nonzero and differs from dry with comparable stereo-width RMS, bypass is exact dry; WAVs+receipt in ${outDir}`);
+ console.log(`PASS INPUT 0 ZigZ saved-state round trip ${block}: Z placed, slow-pan selected and enabled, project SAVE/LOAD restored chain/slot/preset/rate/depth/phase/enabled exactly after deliberate mutation in both native and panel state, a second placement round restored slot 0 ZigZ plus Q, post-reload master is nonzero and differs from dry with comparable stereo-width RMS, bypass is exact dry; WAVs+receipt in ${outDir}`);
 })().catch(error=>{console.error(error);console.error('browser exceptions',JSON.stringify(errors));process.exitCode=1;}).finally(()=>socket?.close());

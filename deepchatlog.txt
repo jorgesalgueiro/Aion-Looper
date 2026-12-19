@@ -18785,3 +18785,18 @@ Evidence: build/agent-automation/runs/input-zigz-save-state-20261219T223920858Z-
 Unrun: listening, physical audio device, hardware input.
 
 Next: independent audit of this evidence. Supervisor owns acceptance and the next dispatch; the owner input-FX layout and UI-freeze decisions remain unchanged.
+TASK TYPE: verification
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint 87071c0; INPUT 0 ZigZ project SAVE/LOAD round trip accepted)
+ACTIVE ASSIGNMENT: Strengthen INPUT 0 ZigZ saved-state discrimination on the owned aion_mouse_host (CDP 9235, sequential 64/128).
+After the existing real SAVE PROJ of chain Z with slow-pan enabled on INPUT 0, deliberately mutate INPUT 0 before LOAD: remove or replace the ZigZ slot and change the regular panel controls. Then click LOAD PROJ, accept the replace confirmation, and require the saved state to reappear in both the native snapshot and the regular input FX panel (chain Z, slot 0 native:zigZ, slow-pan, rate 0.5, depth 0.8, phase 0, enabled). Keep the pre-save slow-pan capture, the post-reload nonzero/differs-from-dry stereo-width comparison and the exact-dry bypass capture. Also place a second INPUT 0 slot after reload and re-save/re-load once to confirm slot 0 still restores zigZ parameters when another slot exists. Use only the injected .aionp destination. Extend tests/InputZigZSaveStateUi.cjs and tools/TestInputZigZSaveStateUi.ps1; do not change product UI, DSP, APVTS or state schema. Evidence under build/agent-automation/runs/. Unrun: listening, physical audio device, hardware input.TASK TYPE: verification
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint cf4a1f3; INPUT 0 ZigZ saved-state discrimination)
+ACTIVE ASSIGNMENT: COMPLETE candidate - strengthened INPUT 0 ZigZ saved-state discrimination on the owned aion_mouse_host (CDP 9235, sequential 64/128).
+Outcome:
+- tests/InputZigZSaveStateUi.cjs: after the real SAVE PROJ of chain Z with slow-pan enabled, it deliberately mutates INPUT 0 before LOAD: ZigZ panel becomes fast-chop/rate 2/depth 0.2/phase 0.4/disabled, then the ZigZ placement is replaced by Q and Q is enabled. LOAD plus replace confirmation must restore chain Z, slot 0 native:zigZ, slow-pan, rate 0.5, depth 0.8, phase 0, enabled in BOTH the native snapshot and the regular input FX panel (preset, checkbox, sliders). The pre-save slow-pan capture, post-reload nonzero/differs-from-dry stereo-width comparison and exact-dry bypass capture are retained.
+- Second round: after the first reload it adds Q beside Z (chain ZQ), re-saves, mutates slot 0 controls, removes Q, then LOADs again; slot 0 ZigZ parameters restore while Q returns as slot 1.
+- tools/TestInputZigZSaveStateUi.ps1: after each block it reads the receipt and fails if round 1 or round 2 lostFields is nonempty.
+- No product UI, DSP, APVTS or state schema changed.
+Verification (local, real WebView2 on aion_mouse_host):
+- 64: PASS; evidence build/agent-automation/runs/input-zigz-save-state-20261219T225505266Z-f307e166
+- 128: PASS; evidence build/agent-automation/runs/input-zigz-save-state-20261219T225536774Z-ec5ef036
+Remaining: deterministic coordinator acceptance and independent audit. Unrun: listening, physical audio device, hardware input.

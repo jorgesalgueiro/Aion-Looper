@@ -1,4 +1,11 @@
 TASK TYPE: verification
-Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint 87071c0; INPUT 0 ZigZ project SAVE/LOAD round trip accepted)
-ACTIVE ASSIGNMENT: Strengthen INPUT 0 ZigZ saved-state discrimination on the owned aion_mouse_host (CDP 9235, sequential 64/128).
-After the existing real SAVE PROJ of chain Z with slow-pan enabled on INPUT 0, deliberately mutate INPUT 0 before LOAD: remove or replace the ZigZ slot and change the regular panel controls. Then click LOAD PROJ, accept the replace confirmation, and require the saved state to reappear in both the native snapshot and the regular input FX panel (chain Z, slot 0 native:zigZ, slow-pan, rate 0.5, depth 0.8, phase 0, enabled). Keep the pre-save slow-pan capture, the post-reload nonzero/differs-from-dry stereo-width comparison and the exact-dry bypass capture. Also place a second INPUT 0 slot after reload and re-save/re-load once to confirm slot 0 still restores zigZ parameters when another slot exists. Use only the injected .aionp destination. Extend tests/InputZigZSaveStateUi.cjs and tools/TestInputZigZSaveStateUi.ps1; do not change product UI, DSP, APVTS or state schema. Evidence under build/agent-automation/runs/. Unrun: listening, physical audio device, hardware input.
+Handoff (SubQ Savant 1.4, 19 Dec 2026, checkpoint cf4a1f3; INPUT 0 ZigZ cross-process persistence)
+ACTIVE ASSIGNMENT: Prove INPUT 0 ZigZ project state survives a FRESH host process, not only a same-process LOAD.
+Scope:
+- Reuse tests/InputZigZSaveStateUi.cjs and tools/TestInputZigZSaveStateUi.ps1. No product UI, DSP, APVTS or state schema change is expected; if the archive genuinely loses state, stop and report the defect instead of weakening the assertion.
+- Round 1: save chain Z with slow-pan enabled, then close the owned host and start a new aion_mouse_host against the same injected project archive, so no in-memory panel state from the saving process can satisfy the check.
+- After the fresh-process LOAD plus replace confirmation, assert chain Z, slot 0 native:zigZ, slow-pan, rate 0.5, depth 0.8, phase 0, enabled in both the native snapshot and the regular input FX panel (preset, checkbox, sliders). Keep the pre-save capture, nonzero/differs-from-dry post-load capture, stereo-width comparison and exact-dry bypass capture.
+- Keep the existing same-process mutation round and the ZQ second round; add the cross-process round without deleting earlier guards.
+- Run sequentially at 64 and 128 on the owned host (CDP 9235) and retain PASS logs plus receipts with empty lostFields for every round.
+Verification: tools/TestInputZigZSaveStateUi.ps1 -Blocks 64,128; evidence under build/agent-automation/runs/input-zigz-save-state-*.
+Remaining: independent audit and coordinator acceptance. Unrun: listening, physical audio device, hardware input.
