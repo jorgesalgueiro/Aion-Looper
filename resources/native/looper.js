@@ -1488,6 +1488,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             history:redo=>restoreHistory(redo),
             multiply:()=>multiply(selected),
             metronome:toggleMetronome,
+            masterRecord:toggleMasterRecord,
             clearAll:clearSession,
             stop:stopSession,retrigger:()=>command('retrigger',selected),halfSpeed:()=>halfSpeed(selected)
         });

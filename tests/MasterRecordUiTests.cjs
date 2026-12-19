@@ -130,5 +130,52 @@ const handlerBody = source.slice(handlerStart, handlerEnd) + '\nthis.toggleMaste
   assert(source.includes('inputCaptureIndicator') && source.includes('inputCaptureWarning'), 'retained recording capture indicators stay present');
   assert(source.includes('releasePointer') && source.includes('lostpointercapture'), 'pointer cancellation fixes stay present');
   assert(source.includes("operation:'masterRecord',action:'start',choose:true,generation:snapshot.generation"), 'native chooser/start protocol retained');
-  console.log('PASS: Master Rec reuses original project/menu [M]ASTER REC button and timer, removes VU duplicates, preserves native start/stop/chooser/state/timing/errors and retained indicators');
+
+  // Reference KeyM parity: one global master-record toggle per press, with the
+  // original text-entry/modifier guards and no loop ownership while a loop
+  // gesture is selected/held. Repeats are ignored like the native KeyN port.
+  {
+    const controls = fs.readFileSync(path.join(root, 'resources/native/controls.js'), 'utf8');
+    assert(source.includes('masterRecord:toggleMasterRecord'), 'looper routes KeyM to the existing master-record handler');
+    assert(controls.includes("event.code==='KeyM'&&!this.presses.size"), 'native dispatcher keeps the reference global fallback and loop-gesture guard');
+    const context = { window: {} };
+    vm.runInNewContext(controls, context);
+    const Performance = context.window.AionPerformance;
+    const timers = new Map();
+    let timer = 0, records = 0, loopActions = 0, prevented = 0;
+    const keyboard = new Performance({
+      track: () => ({ state: 'empty' }),
+      action: () => { ++loopActions; },
+      hold: () => { ++loopActions; },
+      masterRecord: () => { ++records; }
+    }, { set: fn => { timers.set(++timer, fn); return timer; }, clear: id => timers.delete(id) });
+    const key = (extra = {}) => ({ code: 'KeyM', key: 'm', target: { tagName: 'BODY' }, preventDefault: () => { ++prevented; }, ...extra });
+    keyboard.down(key());
+    assert.equal(records, 1, 'one M press dispatches one master-record toggle');
+    assert.equal(prevented, 1, 'M consumes its keyboard event');
+    assert.equal(loopActions, 0, 'M never selects or acts on a loop');
+    assert.equal(keyboard.presses.size, 0, 'M creates no held loop press');
+    assert.equal(timers.size, 0, 'M creates no hold/delete timers');
+    keyboard.down(key());
+    assert.equal(records, 2, 'a second press dispatches exactly one more toggle');
+    for (const extra of [{ repeat: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const before = records;
+      keyboard.down(key(extra));
+      assert.equal(records, before, 'M repeat/modifier is ignored: ' + JSON.stringify(extra));
+    }
+    for (const target of [{ tagName: 'INPUT', type: 'text' }, { tagName: 'TEXTAREA' }, { tagName: 'SELECT' }, { tagName: 'DIV', isContentEditable: true }]) {
+      const before = records;
+      keyboard.down(key({ target }));
+      assert.equal(records, before, 'M never dispatches while typing: ' + JSON.stringify(target));
+    }
+    keyboard.press(0, 'Digit1');
+    const held = records;
+    keyboard.down(key());
+    assert.equal(records, held, 'M is ignored while a loop gesture is selected');
+    keyboard.release('Digit1');
+    keyboard.down(key());
+    assert.equal(records, held + 1, 'M resumes after the loop gesture releases');
+    keyboard.cancel();
+  }
+  console.log('PASS: Master Rec reuses original project/menu [M]ASTER REC button and timer, removes VU duplicates, preserves native start/stop/chooser/state/timing/errors, KeyM parity/guards and retained indicators');
 })().catch(error => { console.error(error); process.exitCode = 1; });

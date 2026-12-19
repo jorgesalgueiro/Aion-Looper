@@ -18060,4 +18060,31 @@ REPAIR: append the missing closing brace at the end of the evaluated expression 
 
 REQUIRED AFTER FIX: rerun the full native-ui-smoke gate (build/agent-automation/native-ui-smoke-input-fx.ps1) against the exact current inputs. The previous run aborted before the Master Rec assertions and the later per-track DEL held-press coverage, so both remain unverified. Then regenerate the deterministic validation evidence and request a fresh independent audit. Do not accept from the frontend-logic pass alone.
 
-CONSTRAINTS: keep the reference UI, reuse masterRecBtn/masterRecTimeDisplay, no duplicate VU recording UI, protected owner/private paths untouched, no commit or push before the gate and a fresh audit pass.
+CONSTRAINTS: keep the reference UI, reuse masterRecBtn/masterRecTimeDisplay, no duplicate VU recording UI, protected owner/private paths untouched, no commit or push before the gate and a fresh audit pass.TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Add reference [M] keyboard parity for master recording in the native Standalone UI, reusing the existing toggleMasterRecord handler.
+
+AUTHOR: fresh OpenCode Go HIGH independent audit, 19 December 2026. Source checkpoint: 7a8c10aa working tree with the accepted Master Rec UI repair.
+
+OUTCOME: audit accepted. Master Rec now reuses masterRecBtn/masterRecTimeDisplay with no duplicate VU recording UI, one native click handler, chooser guard and MM:SS timing; native-ui-smoke passes all sections including per-track DEL held-press coverage.
+
+NEXT FOCUSED WORK: In resources/native/looper.js route the reference KeyM shortcut (only when no loop is selected, matching .reference/Ascii-Looper/main.js:1301) to the existing toggleMasterRecord(), keeping text-entry/modifier guards and the choosing-state guard. Extend tests/MasterRecordUiTests.cjs and the real WebView2 smoke to prove one start and one stop per key press, no dispatch while typing or while a loop is selected, and unchanged button/timer state. Do not alter DSP, parameter IDs or saved state; keep protected owner/private paths untouched; no commit or push before the gate and a fresh independent audit.
+
+CONSTRAINTS: reference UI preserved, master recording stays on masterRecBtn/masterRecTimeDisplay, no duplicate VU recording controls, honest 64/128 native checks.TASK TYPE: implementation
+STATUS: CANDIDATE - 19 December 2026 (SubQ Savant 1.4 Free, HIGH); no commit or push.
+
+OUTCOME: added reference [M] keyboard parity for master recording in the native Standalone UI. resources/native/controls.js dispatches KeyM after the repeat/modifier/text-entry guards to the new masterRecord action, matching main.js:1301's unmapped-key fallback; a held loop gesture keeps ownership. resources/native/looper.js wires masterRecord to the existing toggleMasterRecord(), so the choosing-state guard and start/stop/chooser protocol are unchanged.
+
+CHANGED FILES: resources/native/controls.js, resources/native/looper.js, tests/MasterRecordUiTests.cjs, tests/NativeUiSmoke.cjs. Protected owner/private paths untouched; no DSP, parameter or saved-state changes.
+
+REPRODUCER/COVERAGE:
+- MasterRecordUiTests.cjs: one toggle per M press; a second press is exactly one more toggle; repeat/ctrl/meta/alt ignored; text/textarea/select/contentEditable blocked; M creates no loop press or hold/delete timers; M ignored while a loop press is held and resumes after release.
+- NativeUiSmoke.cjs: real WebView2 KeyM start then stop (backend invoke intercepted only to avoid the OS dialog; completion uses the real bridge), exactly one request per press, typing M blocked, held Digit1 loop gesture blocks M, button/timer presentation unchanged.
+
+LOCAL EVIDENCE (this session):
+- node tests/MasterRecordUiTests.cjs: PASS
+- node tests/FrontendTests.cjs: PASS (exit 0)
+- incremental AionLooper_Standalone build: PASS (cmake, TrackFileAccess=false)
+- native-ui-smoke-input-fx.ps1: PASS, including the Master Rec section
+- node --check controls.js/looper.js/MasterRecordUiTests.cjs/NativeUiSmoke.cjs: PASS
+
+REMAINING FOR DETERMINISTIC VALIDATION: coordinator's mapped native-ui-smoke profile (incremental build + smoke) and frontend-logic; MasterRecordUiTests.cjs is not mapped in validationGate and needs explicit mapping or a manual run. Independent audit still required.

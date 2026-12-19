@@ -382,6 +382,41 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(choosing.disabled,true,'native chooser disables original button');assert(choosing.title.includes('Choose a master recording destination'));
   assert.equal(await evaluate(`!document.getElementById('native-input-capture-indicator').hidden`),false,'chooser state hides active capture indicator');
   await fixture('idle',0,'');
+  if(snapshot.audioReady){
+   // Reference KeyM parity through the real WebView2 keyboard path. The backend
+   // invoke is intercepted only to avoid opening an OS destination dialog; its
+   // synthesized completion uses the same bridge reply path as native.
+   await evaluate(`window.masterKeyLog=[];window.masterEmitEvent=__JUCE__.backend.emitEvent;window.masterEmitByBackend=__JUCE__.backend.emitByBackend;__JUCE__.backend.emitEvent=function(name,params){if(name==='__juce__invoke'&&params?.name==='aionRequest'&&params.params?.[0]?.operation==='masterRecord'){const request=params.params[0];window.masterKeyLog.push(request);window.masterEmitByBackend.call(this,'__juce__complete',JSON.stringify({promiseId:params.resultId,result:{_aionSession:request._aionSession,ok:true}}));return;}return window.masterEmitEvent.call(this,name,params);};window.masterDown=AionPerformance.prototype.down;AionPerformance.prototype.down=function(event){window.masterKeyboard=this;return window.masterDown.call(this,event);};document.activeElement?.blur();`);
+   const sendM=async()=>{await call('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyM',key:'m',windowsVirtualKeyCode:77});await call('Input.dispatchKeyEvent',{type:'keyUp',code:'KeyM',key:'m',windowsVirtualKeyCode:77});await delay(100);};
+   // Choosing and idle share pressed=false/00:00, so wait for the idle snapshot
+   // to actually arrive (button re-enabled) before exercising the key.
+   for(let n=0;n<80;++n){if(await evaluate(`!document.getElementById('masterRecBtn').disabled`))break;await delay(50);}
+   assert.equal(await evaluate(`document.getElementById('masterRecBtn').disabled`),false,'idle master record button is enabled before KeyM');
+   await sendM();
+   let masterKeys=await evaluate(`window.masterKeyLog`);
+   assert.equal(masterKeys.length,1,'one M press sends exactly one master-record request: '+JSON.stringify(masterKeys));
+   assert.equal(masterKeys[0].action,'start');assert.equal(masterKeys[0].choose,true);assert.equal(typeof masterKeys[0].generation,'number');
+   assert.deepEqual(await evaluate(`({pressed:document.getElementById('masterRecBtn').getAttribute('aria-pressed'),timer:document.getElementById('masterRecTimeDisplay').textContent})`),{pressed:'false',timer:'00:00'},'M start leaves idle button/timer presentation unchanged');
+   await fixture('recording',125.9,'RECORDING TEST TAKE');
+   await sendM();
+   masterKeys=await evaluate(`window.masterKeyLog`);
+   assert.equal(masterKeys.length,2,'one M press on an active take sends exactly one stop: '+JSON.stringify(masterKeys));
+   assert.equal(masterKeys[1].action,'stop');assert(!('choose' in masterKeys[1]));assert(!('generation' in masterKeys[1]));
+   assert.deepEqual(await evaluate(`({pressed:document.getElementById('masterRecBtn').getAttribute('aria-pressed'),timer:document.getElementById('masterRecTimeDisplay').textContent})`),{pressed:'true',timer:'02:05'},'M stop leaves recording button/timer presentation unchanged');
+   await evaluate(`(()=>{const i=document.createElement('input');i.type='text';i.id='master-key-typing';document.body.append(i);i.focus();})()`);
+   const beforeTyping=masterKeys.length;
+   await sendM();
+   assert.equal((await evaluate(`window.masterKeyLog`)).length,beforeTyping,'typing M never toggles master recording');
+   await evaluate(`document.getElementById('master-key-typing').remove();document.activeElement?.blur()`);
+   await evaluate(`(()=>{const k=window.masterKeyboard;window.masterAction=k.actions.action;k.actions.action=()=>{};k.press(0,'Digit1');})()`);
+   const beforeHeld=beforeTyping;
+   await sendM();
+   assert.equal((await evaluate(`window.masterKeyLog`)).length,beforeHeld,'M is ignored while a loop gesture is selected');
+   await evaluate(`(()=>{const k=window.masterKeyboard;k.release('Digit1');k.actions.action=window.masterAction;delete window.masterAction;})()`);
+   await sendM();
+   assert.equal((await evaluate(`window.masterKeyLog`)).length,beforeHeld+1,'M resumes after the loop gesture releases');
+   await evaluate(`__JUCE__.backend.emitEvent=window.masterEmitEvent;AionPerformance.prototype.down=window.masterDown;delete window.masterEmitEvent;delete window.masterEmitByBackend;delete window.masterDown;delete window.masterKeyboard;delete window.masterKeyLog;`);
+  }
   await evaluate(`if(window.savedMasterRecEmit){__JUCE__.backend.emitByBackend=window.savedMasterRecEmit;delete window.savedMasterRecEmit;}delete window.masterRecFixture;`);
   for(let n=0;n<80;++n){if(await evaluate(`document.getElementById('masterRecBtn').getAttribute('aria-pressed')==='false'`))break;await delay(50);}
   assert.equal(await evaluate(`document.getElementById('masterRecBtn').getAttribute('aria-pressed')`),'false','idle restore clears pressed state');
