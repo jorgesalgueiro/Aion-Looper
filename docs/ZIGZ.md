@@ -27,6 +27,22 @@ triangle is a naive native LFO (not band-limited and not a browser oracle).
 Rate/depth/enable use 20 ms ramps; reset is fixed work; non-finite input is
 sanitized; no callback heap, locks, I/O or unbounded work.
 
+## Input FX backend `native:zigZ` — 19 December 2026
+
+The same prepared ZigZ component is exposed as the InputId 0 input FX backend
+`native:zigZ` in the existing four stable slots. It keeps the three controls,
+ranges and seven frozen presets above, with no new DSP, preset set or widget.
+Each slot owns one ZigZ instance prepared off the audio callback on the stopped
+prepare boundary; live enable/bypass, parameter and preset edits reuse it
+through `ZigZ::set` (20 ms smoothing, replace-at-now Phase) with no callback
+allocation, free or lock. Tempo follows the shared input-mixer BPM. DRY stays
+pre-trim/FX; WET includes trim and input FX before fader/pan/mute. Loop track
+ZigZ ownership/state remains separate. Project save/open uses strict MixerState
+v3 `FxSlot` XML with exact double parameters and preset index; v1/v2/v3
+compatibility is retained. The command/state/preset library path supports
+`Z`/`native:zigZ`; the visible input FX catalog is intentionally unchanged in
+this slice.
+
 ## Connected surface
 
 - `LoopBank`/Engine: prepared per-track `ZigZ`, real user-ordered `Z` stage,

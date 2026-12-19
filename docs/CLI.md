@@ -749,7 +749,7 @@ buttons and CLI use this same processor path; no input flag is required from the
 client. This is implemented in the native preview; see MIGRATION_CURRENT.md for
 executed Windows/Linux coverage and the remaining integration observation.
 
-### Input FX (native EQ, Compressor, Delay, Drive, Reverb and Dusk backends)
+### Input FX (native EQ, Compressor, Delay, Drive, Reverb, Dusk and ZigZ backends)
 
 InputId 0 has four bounded placement slots with stable indices 0..3. Implemented
 backends are `native:eq` (existing stereo native EQ and its parameter names/ranges),
@@ -770,7 +770,11 @@ UI) and `native:dusk` (existing native
 Dusk DSP with its fixed 8 controls `time`/`grainMix`/`grainSize`/`haunt`/
 `shimmer`/`verbMix`/`panSpeed`/`panDepth`, existing ranges, frozen 8 preset
 names/values and existing control/preset transition behavior; there is no new
-DSP, preset set or engine/kind UI).
+DSP, preset set or engine/kind UI) and `native:zigZ` (existing native ZigZ pan
+DSP with its fixed 3 controls `rate`/`depth`/`phase`, existing ranges, frozen 7
+preset names/values and existing 20 ms control/enable smoothing and
+replace-at-now Phase behavior; tempo follows the current BPM and no new DSP,
+preset set or widget is added).
 The input strip uses the same regular loop-track FX workflow: an FX button, FULL
 PRESET (complete input FX settings), CHAIN PRESET (order only), an editable
 effect-letter CHAIN field (bounded text, never truncated to four characters) and
@@ -780,7 +784,7 @@ Links select that input's tab in Effects Controls and reveal that placement's
 panel. No Reverse control or loop-only effect is added to inputs. All factory
 chain presets are listed in full instead of silently filtering out unsupported
 letters or over-capacity orders; selecting one that input capacity/backends
-cannot represent (input supports up to four of Q C D T B K) is rejected with an
+cannot represent (input supports up to four of Q C D T B K Z) is rejected with an
 honest error and no truncated order is sent. Saved input presets also provide
 order-only chain recall through `applyChainPreset`.
 Input placements use the SAME regular effect presentation components as loop
@@ -802,7 +806,7 @@ controls stay in the mixer.
 
 `mixer` action `chain`, `inputId:0`, `order:"QCDT"` edits the whole input chain
 atomically. Letters are Q (EQ), C (Compressor), D (Delay), T (Distortion),
-B (Reverb) and K (Dusk). The current capacity remains four placements. Each
+B (Reverb), K (Dusk) and Z (ZigZ). The current capacity remains four placements. Each
 retained occurrence keeps its complete settings and bypass/preset state;
 new occurrences start with native defaults, bypassed. Empty order clears the
 chain. Unsupported letters (including Reverse), invalid types and over-capacity
@@ -838,6 +842,8 @@ python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"sl
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":3,"backend":"native:reverb","parameters":{"volume":1.1,"mix":0.4,"damp":6500,"predelay":0.03},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:dusk","enabled":true,"preset":"ghost-choir","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:dusk","parameters":{"time":1800,"haunt":120,"shimmer":0.25,"verbMix":0.55},"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:zigZ","enabled":true,"preset":"fast-chop","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:zigZ","parameters":{"rate":2.5,"depth":0.6,"phase":0.25},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","expectedBackend":"native:eq","width":{"band":1,"edge":1800},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","expectedBackend":"native:eq","reset":true,"generation":123}'
 python tools/aion.py request '{"operation":"equalizer","action":"curve","inputId":0,"slot":0}'

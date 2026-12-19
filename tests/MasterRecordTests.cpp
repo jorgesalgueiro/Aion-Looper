@@ -920,6 +920,154 @@ int inputFxCoreTests(int block){
             "input Dusk prepare at changed rate rebuilds native DSP with exact DRY and zero callback allocation/free");
     }
 #endif
+    const auto tickZigZ=[](ZigZ& graph,float left,float right,float& outLeft,float& outRight) noexcept {
+        const float inLeft[1]{left},inRight[1]{right};
+        float resultLeft[1]{left},resultRight[1]{right};
+        const bool ok=graph.process(std::span<const float>(inLeft,1),std::span<const float>(inRight,1),
+            std::span<float>(resultLeft,1),std::span<float>(resultRight,1));
+        outLeft=resultLeft[0];outRight=resultRight[0];
+        return ok;
+    };
+    auto zigZMixerStorage=std::make_unique<InputMixer>();
+    auto& zigZMixer=*zigZMixerStorage;MixerSettings zigZSettings{};
+    auto& zigZFx=zigZSettings.input.fx[0];
+    zigZFx.backend=InputFxBackend::zigZ;zigZFx.enabled=true;
+    zigZFx.zigZPreset=3;zigZFx.zigZ=zigZPresetValues[2];
+    masterCheck(validMixerSettings(zigZSettings),"input ZigZ preset chain valid");
+    auto mismatchedZigZ=zigZSettings;mismatchedZigZ.input.fx[0].zigZPreset=2;
+    masterCheck(!validMixerSettings(mismatchedZigZ),"input ZigZ preset/value mismatch rejected");
+    auto outOfRangeZigZ=zigZSettings;outOfRangeZigZ.input.fx[0].zigZPreset=0;
+    outOfRangeZigZ.input.fx[0].zigZ[0]=32.1;
+    masterCheck(!validMixerSettings(outOfRangeZigZ),"input ZigZ out-of-range rejected");
+    auto nonFiniteZigZ=zigZSettings;nonFiniteZigZ.input.fx[0].zigZPreset=0;
+    nonFiniteZigZ.input.fx[0].zigZ[1]=std::numeric_limits<double>::infinity();
+    masterCheck(!validMixerSettings(nonFiniteZigZ),"input ZigZ non-finite rejected");
+    auto staleZigZ=settings;staleZigZ.input.fx[0].zigZ[0]=2;
+    masterCheck(!validMixerSettings(staleZigZ),"input ZigZ canonical state rejected on other backend");
+    {
+        InputFxChain reorderChain{};
+        reorderChain[0].backend=InputFxBackend::zigZ;reorderChain[0].enabled=true;
+        reorderChain[0].zigZPreset=2;reorderChain[0].zigZ=zigZPresetValues[1];
+        reorderChain[1].backend=InputFxBackend::equalizer;reorderChain[1].enabled=true;
+        reorderChain[1].parameters[4]=7;
+        masterCheck(reorderInputFx(reorderChain,"QZ")&&reorderChain[0].backend==InputFxBackend::equalizer
+            &&reorderChain[1].backend==InputFxBackend::zigZ&&reorderChain[1].zigZPreset==2
+            &&reorderChain[1].zigZ==zigZPresetValues[1],"input chain reorders ZigZ with retained settings");
+        masterCheck(reorderInputFx(reorderChain,"ZQ")&&reorderChain[0].backend==InputFxBackend::zigZ
+            &&reorderChain[0].zigZPreset==2&&reorderChain[1].backend==InputFxBackend::equalizer
+            &&reorderChain[1].parameters[4]==7,"input chain reorders ZigZ back by stable letter");
+        const auto preserved=reorderChain;
+        masterCheck(!reorderInputFx(reorderChain,"ZX")
+            &&reorderChain[0].backend==preserved[0].backend&&reorderChain[0].zigZPreset==preserved[0].zigZPreset
+            &&reorderChain[1].backend==preserved[1].backend&&reorderChain[1].parameters[4]==preserved[1].parameters[4],
+            "invalid input chain order rejects without mutation");
+    }
+    masterCheck(zigZMixer.configure(zigZSettings),"input ZigZ configure");
+    zigZMixer.prepare(48000);
+    ZigZSettings zigZOracleSettings{};
+    zigZOracleSettings.values=zigZFx.zigZ;zigZOracleSettings.enabled=true;zigZOracleSettings.preset=3;
+    ZigZ zigZOracle;
+    masterCheck(zigZOracle.prepare(48000,zigZOracleSettings),"input ZigZ oracle prepare");
+    double zigZChanged=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)zigZMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickZigZ(zigZOracle,left,right,expectedLeft,expectedRight),"input ZigZ oracle tick");
+        const auto taps=zigZMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input ZigZ exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input ZigZ existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,
+            "input ZigZ single processing before fader/pan");
+        zigZChanged=std::max(zigZChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(zigZChanged>0.01,"input ZigZ preset changes audio");
+    auto zigZNext=zigZSettings;zigZNext.input.fx[0].zigZPreset=0;
+    zigZNext.input.fx[0].zigZ=ZigZValues{12.5,.25,.75};
+    masterCheck(validMixerSettings(zigZNext)&&zigZMixer.configure(zigZNext),
+        "input ZigZ live control update accepted");
+    masterCheck(zigZOracle.set(inputZigZSettings(zigZNext.input.fx[0])),
+        "input ZigZ oracle live control update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)zigZMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickZigZ(zigZOracle,left,right,expectedLeft,expectedRight),"input ZigZ oracle edit tick");
+        const auto taps=zigZMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input ZigZ native live control smoothing parity");
+    }
+    auto zigZSwitch=zigZNext;zigZSwitch.input.fx[0].zigZPreset=5;
+    zigZSwitch.input.fx[0].zigZ=zigZPresetValues[4];
+    masterCheck(validMixerSettings(zigZSwitch)&&zigZMixer.configure(zigZSwitch),
+        "input ZigZ live preset update accepted");
+    masterCheck(zigZOracle.set(inputZigZSettings(zigZSwitch.input.fx[0])),
+        "input ZigZ oracle preset update");
+    for(int n=0;n<8192;++n){
+        if(n%block==0)zigZMixer.begin();
+        const float left=0.12f*std::sin(static_cast<float>(n)*0.19f);
+        const float right=0.09f*std::sin(static_cast<float>(n)*0.23f);
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickZigZ(zigZOracle,left,right,expectedLeft,expectedRight),"input ZigZ oracle preset tick");
+        const auto taps=zigZMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input ZigZ preset transition matches existing native DSP");
+    }
+    auto zigZBypass=zigZSwitch;zigZBypass.input.fx[0].enabled=false;
+    masterCheck(validMixerSettings(zigZBypass)&&zigZMixer.configure(zigZBypass),
+        "input ZigZ bypass config");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)zigZMixer.begin();
+        const auto taps=zigZMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),
+            "input ZigZ finite bypass ramp");
+        if(n>=2048)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input ZigZ settled bypass bit identity");
+    }
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    {
+        auto adoptMixerStorage=std::make_unique<InputMixer>();
+        auto& adoptMixer=*adoptMixerStorage;MixerSettings adoptBase{};
+        masterCheck(adoptMixer.configure(adoptBase)&&adoptMixer.canConfigure(),
+            "input ZigZ adopt base setup");
+        adoptMixer.prepare(48000);adoptMixer.begin();
+        MixerSettings adoptTarget{};
+        adoptTarget.input.fx[0].backend=InputFxBackend::zigZ;adoptTarget.input.fx[0].enabled=true;
+        adoptTarget.input.fx[0].zigZPreset=6;adoptTarget.input.fx[0].zigZ=zigZPresetValues[5];
+        masterCheck(validMixerSettings(adoptTarget)&&adoptMixer.prepareAdopt(adoptTarget,48000),
+            "input ZigZ project-open adoption staged off audio");
+        ZigZSettings adoptOracleSettings{};
+        adoptOracleSettings.values=adoptTarget.input.fx[0].zigZ;
+        adoptOracleSettings.enabled=true;adoptOracleSettings.preset=6;
+        ZigZ adoptOracle;
+        masterCheck(adoptOracle.prepare(48000,ZigZSettings{}),
+            "input ZigZ adopt oracle prepare");
+        masterCheck(adoptOracle.set(adoptOracleSettings),
+            "input ZigZ adopt oracle applies target through existing set semantics");
+        const auto adoptBefore=operations;watching=true;
+        adoptMixer.adopt(adoptTarget);adoptMixer.begin();
+        bool adoptMatch=true;
+        for(int n=0;n<4096;++n){
+            const float left=0.13f*std::sin(static_cast<float>(n)*0.11f);
+            const float right=-0.09f*std::sin(static_cast<float>(n)*0.19f);
+            float expectedLeft=0,expectedRight=0;
+            tickZigZ(adoptOracle,left,right,expectedLeft,expectedRight);
+            const auto taps=adoptMixer.process(left,right);
+            if(std::abs(taps.wet.left-expectedLeft)>=1e-6f
+                ||std::abs(taps.wet.right-expectedRight)>=1e-6f)adoptMatch=false;
+        }
+        watching=false;
+        masterCheck(adoptMatch&&operations==adoptBefore,
+            "input ZigZ project-open adoption callback zero allocation/free and native parity");
+    }
+#endif
     masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
         &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
         "input FX preset name accepts bounded text and UTF-8");
@@ -2488,6 +2636,323 @@ int inputFxDuskProcessorTests(int block){
     return 0;
 }
 
+int inputFxZigZProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto command=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action",action);o.setProperty("inputId",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            if(build)build(o);
+        });
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    const auto slotAt=[&](int which){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==which)found=slot;
+        return found;
+    };
+    const auto paramsMatch=[&](const juce::var& stored,const ZigZValues& values,double tolerance=1e-12){
+        const auto params=stored.getProperty("parameters",{});
+        for(std::size_t n=0;n<zigZControls.size();++n){
+            const juce::Identifier name(juce::String(zigZControls[n].name.data(),
+                static_cast<int>(zigZControls[n].name.size())));
+            if(!params.hasProperty(name)
+                ||std::abs(static_cast<double>(params.getProperty(name,{}))-values[n])>tolerance)return false;
+        }
+        return true;
+    };
+    const auto trackZigZ=[&](){
+        return f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("zigZ",{});
+    };
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",1);o.setProperty("backend","native:eq");o.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ fixture other slot");
+    // Distinct Loop track ZigZ fixture must stay independent of input ZigZ.
+    const auto trackZigZReply=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","zigZ");o.setProperty("track",0);o.setProperty("action","set");
+        o.setProperty("parameter","rate");o.setProperty("value",3.5);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis())+3000);
+    });
+    masterCheck(static_cast<bool>(trackZigZReply.getProperty("queued",{})),"track ZigZ fixture accepted");
+    const auto trackZigZFixtureInit=[&](){
+        return static_cast<double>(trackZigZ().getProperty("values",{}).getProperty("rate",{}));
+    };
+    for(int n=0;n<40;++n){
+        f.pump(block);
+        if(std::abs(trackZigZFixtureInit()-3.5)<1e-6)break;
+    }
+    const auto trackZigZFixture=juce::JSON::toString(trackZigZ(),false);
+    masterCheck(trackZigZFixture.contains("3.5"),"track ZigZ fixture committed");
+    const auto staleBefore=slotAt(0);
+    const auto staleReply=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","fx");o.setProperty("inputId",0);
+        o.setProperty("slot",0);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{}))-1);
+        o.setProperty("backend","native:zigZ");o.setProperty("preset","fast-chop");
+    });
+    masterCheck(!static_cast<bool>(staleReply.getProperty("ok",{})),"input ZigZ rejects stale generation");
+    masterCheck(!staleBefore.isObject()&&!slotAt(0).isObject(),"stale input ZigZ request leaves slot untouched");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){o.setProperty("backend","native:unknown");}).getProperty("ok",{})),
+        "input ZigZ rejects unknown backend");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:zigZ");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input ZigZ rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:zigZ");o.setProperty("preset","fast-chop");
+        auto* values=new juce::DynamicObject();values->setProperty("rate",2);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ rejects preset plus parameters");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:zigZ");
+        auto* values=new juce::DynamicObject();values->setProperty("rate",0.049);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ rejects parameter below decimal minimum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:zigZ");
+        auto* values=new juce::DynamicObject();values->setProperty("depth",1.0001);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ rejects parameter above decimal maximum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:zigZ");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ rejects unknown parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:zigZ");
+        auto* values=new juce::DynamicObject();values->setProperty("rate","2");
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ rejects non-numeric parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:zigZ");
+        auto* values=new juce::DynamicObject();
+        values->setProperty("depth",std::numeric_limits<double>::infinity());
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ rejects non-finite parameter");
+    masterCheck(!slotAt(0).isObject(),"rejected input ZigZ requests leave slot0 untouched");
+    const auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:zigZ");o.setProperty("preset","fast-chop");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input ZigZ preset selected");
+    const auto& fastChop=zigZPresetValues[2];
+    auto stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:zigZ"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="fast-chop"
+        &&paramsMatch(stored,fastChop),
+        "input ZigZ preset stores backend, bypass and frozen native values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:zigZ");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input ZigZ enabled through generation-bound fx request");
+    stored=slotAt(0);
+    masterCheck(static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="fast-chop"
+        &&paramsMatch(stored,fastChop),
+        "input ZigZ enable keeps the selected preset values");
+    const auto presetSave=command("savePreset",[](juce::DynamicObject& o){o.setProperty("name","ZigZ Chain");});
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "input FX library captures ZigZ and other slots");
+    const auto capturedZigZ=[&](){
+        const auto slots=presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)found=slot;
+        return found;
+    }();
+    masterCheck(capturedZigZ.getProperty("backend",{}).toString()=="native:zigZ"
+        &&static_cast<bool>(capturedZigZ.getProperty("enabled",{}))
+        &&capturedZigZ.getProperty("preset",{}).toString()=="fast-chop"
+        &&paramsMatch(capturedZigZ,fastChop),
+        "input FX library preset captures ZigZ enabled state, preset and values");
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    const ZigZValues custom{12.3456789012345,.123456789012345,.654321098765432};
+    masterCheck(static_cast<bool>(fxRequest([&](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:zigZ");
+        auto* values=new juce::DynamicObject();
+        for(std::size_t n=0;n<zigZControls.size();++n)
+            values->setProperty(juce::Identifier(juce::String(zigZControls[n].name.data(),
+                static_cast<int>(zigZControls[n].name.size()))),custom[n]);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input ZigZ custom double parameter update accepted");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()
+        &&paramsMatch(stored,custom,0.0),
+        "input ZigZ parameter edit resets preset and preserves exact double state");
+    {
+        juce::MemoryBlock customSaved;f.p->getStateInformation(customSaved);
+        MixerFixture customRestored(block);
+        customRestored.p->setStateInformation(customSaved.getData(),static_cast<int>(customSaved.getSize()));
+        customRestored.pump(block);
+        const auto mixer=customRestored.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var customSlot;
+        if(slots)for(const auto& slot: *slots)
+            if(static_cast<int>(slot.getProperty("slot",{}))==0)customSlot=slot;
+        masterCheck(customSlot.getProperty("backend",{}).toString()=="native:zigZ"
+            &&customSlot.getProperty("preset",{}).toString().isEmpty()
+            &&paramsMatch(customSlot,custom,0.0),
+            "MixerState v3 preserves exact double ZigZ state without a preset");
+    }
+    const auto applied=command("applyPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",presetId);});
+    masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input FX library apply restores ZigZ chain");
+    stored=slotAt(0);
+    const auto appliedMixer=f.snapshot();
+    const auto restoredSlots=appliedMixer.getProperty("mixer",{}).getProperty("inputs",{})
+        .getArray()->getUnchecked(0).getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredSlots&&restoredSlots->size()==2
+        &&stored.getProperty("backend",{}).toString()=="native:zigZ"
+        &&static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="fast-chop"
+        &&paramsMatch(stored,fastChop)
+        &&static_cast<int>((*restoredSlots)[1].getProperty("slot",{}))==1
+        &&std::abs(static_cast<double>((*restoredSlots)[1].getProperty("parameters",{}).getProperty("p1Gain",{}))-5)<1e-6,
+        "input FX library apply restores ZigZ and EQ slots together");
+    masterCheck(juce::JSON::toString(trackZigZ(),false)==trackZigZFixture,
+        "input ZigZ edits preserve Loop track ZigZ settings");
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3,
+        "input ZigZ persists in MixerState v3");
+    auto* zigZSlotXml=savedXml?savedXml->getChildByName("MixerState")->getChildByName("InputStrip")
+        ->getChildByName("FxSlots")->getChildElement(0):nullptr;
+    masterCheck(zigZSlotXml!=nullptr&&zigZSlotXml->getStringAttribute("slot")=="0"
+        &&zigZSlotXml->getStringAttribute("backend")=="native:zigZ"
+        &&zigZSlotXml->getStringAttribute("enabled")=="1"
+        &&zigZSlotXml->getStringAttribute("preset")=="3"
+        &&zigZSlotXml->getChildByName("Parameters")!=nullptr,
+        "MixerState v3 stores strict native:zigZ FxSlot XML");
+    MixerFixture restored(block);restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto restoredStrip=(*restored.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+    const auto restoredFx=restoredStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredFx&&restoredFx->size()==2
+        &&(*restoredFx)[0].getProperty("backend",{}).toString()=="native:zigZ"
+        &&static_cast<bool>((*restoredFx)[0].getProperty("enabled",{}))
+        &&(*restoredFx)[0].getProperty("preset",{}).toString()=="fast-chop"
+        &&paramsMatch((*restoredFx)[0],fastChop,0.0),
+        "MixerState v3 restores ZigZ slot identity/state");
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot().getProperty("mixer",{});
+        const auto strip=(*state.getProperty("inputs",{}).getArray())[0];
+        const auto fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(fx&&fx->size()==2
+            &&(*fx)[0].getProperty("backend",{}).toString()=="native:zigZ"
+            &&(*fx)[0].getProperty("preset",{}).toString()=="fast-chop"
+            &&static_cast<bool>((*fx)[0].getProperty("enabled",{}))
+            &&paramsMatch((*fx)[0],fastChop)
+            &&static_cast<int>((*fx)[1].getProperty("slot",{}))==1,why);
+    };
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    const auto zigZSlotOf=[](juce::XmlElement& xml){
+        return xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0);
+    };
+    rejectVariant("input ZigZ state missing preset rejected",[&](juce::XmlElement& xml){
+        zigZSlotOf(xml)->removeAttribute("preset");
+    });
+    rejectVariant("input ZigZ state bad preset rejected",[&](juce::XmlElement& xml){
+        zigZSlotOf(xml)->setAttribute("preset","8");
+    });
+    rejectVariant("input ZigZ state preset mismatch rejected",[&](juce::XmlElement& xml){
+        zigZSlotOf(xml)->getChildByName("Parameters")->setAttribute("rate","4.5");
+    });
+    rejectVariant("input ZigZ state out-of-range parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=zigZSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("rate","32.1");
+    });
+    rejectVariant("input ZigZ state non-finite parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=zigZSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("depth","nan");
+    });
+    rejectVariant("input ZigZ state missing parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=zigZSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->removeAttribute("phase");
+    });
+    rejectVariant("input ZigZ state extra parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=zigZSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("extra","1");
+    });
+    {
+        auto v2=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v2->getChildByName("MixerState")->setAttribute("version",2);
+        v2->getChildByName("MixerState")->removeChildElement(v2->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*v2,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved("MixerState v2 loads the ZigZ FX chain");
+        auto v1=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v1->getChildByName("MixerState")->setAttribute("version",1);
+        v1->getChildByName("MixerState")->removeChildElement(v1->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock v1Bytes;f.p->copyXmlToBinary(*v1,v1Bytes);
+        restored.p->setStateInformation(v1Bytes.getData(),static_cast<int>(v1Bytes.getSize()));
+        verifyPreserved("MixerState v1 non-empty ZigZ chain rejected");
+    }
+    {
+        MixerFixture rateFixture(block);
+        rateFixture.setParameter("masterGain",1.0);rateFixture.setParameter("inputMonitor",0.0);
+        const auto preset=rateFixture.mixerFx([](juce::DynamicObject& o){
+            o.setProperty("slot",0);o.setProperty("backend","native:zigZ");o.setProperty("preset","fast-chop");
+        });
+        masterCheck(static_cast<bool>(preset.getProperty("ok",{})),"processor ZigZ rate-change preset admitted");
+        const auto enable=rateFixture.mixerFx([](juce::DynamicObject& o){
+            o.setProperty("slot",0);o.setProperty("backend","native:zigZ");o.setProperty("enabled",true);
+        });
+        masterCheck(static_cast<bool>(enable.getProperty("ok",{})),"processor ZigZ rate-change enable admitted");
+        rateFixture.p->setPlayConfigDetails(2,2,96000,block);
+        rateFixture.p->prepareToPlay(96000,block);
+        // Publish the new audio generation without advancing ZigZ DSP.
+        rateFixture.p->processBlock(rateFixture.flush,rateFixture.midi);
+        rateFixture.midi.clear();
+        constexpr int rateFrames=4096;
+        auto run=runProcessorMaster(rateFixture,rateFrames,0.5f,-0.25f,
+            rateFixture.historyRoot.getChildFile("zigz-rate.wav"),96000.0);
+        const auto wetBytes=readMasterFile(rateFixture.historyRoot.getChildFile("zigz-rate.input0-wet.wav"));
+        WavData wet;masterCheck(decodeWavProjectFloat32(wetBytes,96000,rateFrames,wet)==WavDecodeStatus::ok,
+            "processor ZigZ rate-change wet stem decode");
+        const auto dryBytes=readMasterFile(rateFixture.historyRoot.getChildFile("zigz-rate.input0-dry.wav"));
+        WavData dry;masterCheck(decodeWavProjectFloat32(dryBytes,96000,rateFrames,dry)==WavDecodeStatus::ok,
+            "processor ZigZ rate-change dry stem decode");
+        ZigZSettings oracleSettings{};
+        oracleSettings.values=zigZPresetValues[2];oracleSettings.enabled=true;oracleSettings.preset=3;
+        ZigZ oracle;masterCheck(oracle.prepare(96000.0,oracleSettings),
+            "processor ZigZ rate-change oracle prepare");
+        bool wetMatched=true,dryExact=true,changed=false;
+        for(int n=0;n<rateFrames;++n){
+            const float left=0.5f,right=-0.25f;
+            const float inLeft[1]{left},inRight[1]{right};
+            float outLeft[1]{left},outRight[1]{right};
+            masterCheck(oracle.process(std::span<const float>(inLeft,1),std::span<const float>(inRight,1),
+                std::span<float>(outLeft,1),std::span<float>(outRight,1)),
+                "processor ZigZ rate-change oracle tick");
+            if(std::abs(wet.left[static_cast<std::size_t>(n)]-outLeft[0])>=1e-6f
+                ||std::abs(wet.right[static_cast<std::size_t>(n)]-outRight[0])>=1e-6f)wetMatched=false;
+            if(dry.left[static_cast<std::size_t>(n)]!=left||dry.right[static_cast<std::size_t>(n)]!=right)
+                dryExact=false;
+            if(std::abs(outLeft[0]-left)>0.01f)changed=true;
+        }
+        masterCheck(dryExact,"processor ZigZ rate-change dry stem exact");
+        masterCheck(wetMatched,"processor prepareToPlay rate change keeps enabled input ZigZ active with native DSP parity");
+        masterCheck(changed,"processor ZigZ rate-change oracle changes audio");
+    }
+    std::cout<<"PASS input ZigZ processor "<<block
+        <<": generation-bound requests, preset/parameter validation, exact double v3 XML, FX library roundtrip, v1/v2 compatibility, prepareToPlay rate change and Loop ZigZ isolation\n";
+    return 0;
+}
+
 int inputFxPresetProcessorTests(int block){
     using namespace aion;
     auto command=[&](MixerFixture& fixture,const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
@@ -3154,6 +3619,7 @@ int inputMixerProcessorTests(int block){
     if(const auto result=inputFxDriveProcessorTests(block))return result;
     if(const auto result=inputFxReverbProcessorTests(block))return result;
     if(const auto result=inputFxDuskProcessorTests(block))return result;
+    if(const auto result=inputFxZigZProcessorTests(block))return result;
     if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");

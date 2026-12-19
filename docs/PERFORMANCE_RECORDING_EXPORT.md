@@ -573,6 +573,31 @@ and physical-device checks are not established by software regressions.
   checks (not rerun here); no DSP, state schema, CLI protocol or capacity
   expansion is added by this UI slice.
 
+## Input FX ZigZ backend — candidate 19 December 2026
+
+- Extended the InputId 0 input FX slice with the next backend, `native:zigZ`,
+  reusing the existing native ZigZ pan DSP without new DSP, presets or widget.
+  The backend keeps the three controls `rate`/`depth`/`phase` and ranges, the
+  frozen seven preset names/values, 20 ms control/enable ramps and the
+  replace-at-now Phase behavior; tempo follows the shared input-mixer BPM.
+- Four independent stable placement slots remain. Generation-bound `mixer`
+  `fx` requests accept `backend: "native:zigZ"` with `enabled`, exclusive
+  `preset` or `parameters` (finite numeric bounds before exact double storage)
+  and reject unknown slots/backends/presets/parameters atomically. Snapshots
+  expose `backend`, `enabled`, frozen preset name or empty, and exact double
+  `parameters`. MixerState remains v3 with strict `FxSlot` XML storing the ZigZ
+  preset index and exact double parameters; v1/v2/v3 compatibility and
+  malformed/future-state rejection are retained. FX-only preset library
+  capture/apply includes ZigZ slots while strip/routing/monitor fields remain
+  excluded.
+- ZigZ storage is fixed-size and prepared off callback; live edits reuse the
+  prepared instance, so the audio callback allocates, frees and locks nothing.
+  Project-open adoption stages settings off audio before the lock-free install
+  boundary and does not allocate on the audio callback.
+- This first slice is native DSP plus command/state/library integration: the
+  visible input FX catalog/layout is unchanged and becomes a later focused UI
+  slice.
+
 ## Input FX Dusk backend — candidate 17 December 2026
 
 - Extended the InputId 0 input FX slice with the next backend, `native:dusk`,
