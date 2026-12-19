@@ -18442,3 +18442,32 @@ Coverage (reported, not independently audited):
 
 Remaining: supervisor/coordinator rerun of the assigned command and configured
 contract checks, then independent audit before acceptance. No product build applies.
+TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: In build/agent-automation, close the remaining untested read_report input guards in test_audit_supervisor.py. Add focused cases proving: a report larger than MAX_REPORT_BYTES is rejected with the bounded-schema message while a valid report at exactly the bound is accepted; a non-object JSON root is rejected with 'audit report must be a JSON object'; and invalid UTF-8 bytes are rejected as not valid UTF-8 JSON. Keep the existing 51-test suite and the BOM, duplicate-key, non-finite, lone-surrogate value/key and deep-nesting cases unchanged; do not touch decision rules, auto-accept, prompt identity or protected owner files. Verify with python -m unittest test_audit_prompt test_audit_supervisor and retain the log under build/agent-automation/logs/.TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: None. Candidate is ready for supervisor audit/acceptance and next dispatch.
+
+OUTCOME
+Closed the remaining untested read_report input guards in test_audit_supervisor.py with four focused cases:
+- valid report at exactly MAX_REPORT_BYTES is accepted;
+- report one byte over MAX_REPORT_BYTES is rejected with 'audit-report.json is larger than the bounded schema';
+- non-object JSON root (array) is rejected with 'audit report must be a JSON object';
+- invalid UTF-8 bytes are rejected with 'audit-report.json is not valid UTF-8 JSON: UnicodeDecodeError'.
+Existing 51 tests, including BOM, duplicate key, non-finite, lone-surrogate value/key and deep-nesting cases, are unchanged. No product code, decision rules, auto-accept, prompt identity or protected owner files were touched.
+
+SOURCE CHECKPOINT
+HEAD 33239288bafdf8e9f86eeb52b5141bf7cf175ec0 plus this working-tree change (not committed).
+
+CHANGED FILES
+- build/agent-automation/test_audit_supervisor.py (test-only additions)
+
+REPRODUCER / COVERAGE
+python -m unittest test_audit_prompt test_audit_supervisor in build/agent-automation: Ran 55 tests, OK (51 existing + 4 new).
+
+LOCAL EVIDENCE
+- build/agent-automation/logs/audit-report-input-guards-20261219T115731469781Z-6cdaa764.log (exitCode 0)
+- Preflight report: build/agent-automation/runs/6b87b1126ab14e85b01cd3403d6f0c09/validation-70a7760214d84aa6b7c8a386145d79fb.json (passed)
+
+REMAINING FOR DETERMINISTIC VALIDATION
+Coordinator-run configured syntax/contract checks (no gate mapped specifically to these Python tests beyond the explicit unittest command). No other unrun checks claimed.
