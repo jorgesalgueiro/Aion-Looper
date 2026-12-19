@@ -18354,3 +18354,33 @@ OUTCOME: read_report in build/agent-automation/audit_contract.py now rejects a U
 EVIDENCE: python -m unittest test_audit_prompt test_audit_supervisor -> 46 tests OK, exit 0; log build/agent-automation/logs/bom-read-report-fix-20261219T111039952060Z-1483c412.log.
 CHANGED FILES: build/agent-automation/audit_contract.py, build/agent-automation/test_audit_supervisor.py.
 REMAINING: deterministic coordinator validation; no decision rules, auto-accept, prompt identity or protected owner files were touched.
+TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: harden read_report in build/agent-automation/audit_contract.py against ambiguous or non-standard JSON that json.loads accepts silently: reject duplicate object keys and the non-finite constants NaN/Infinity/-Infinity with named AuditRejected messages, preserving the size bound, BOM rejection, UTF-8/JSON error path, object check and trailing-text rejection. Add focused cases to build/agent-automation/test_audit_supervisor.py (a duplicate decision key and a NaN constant), retain the existing 46-test suite, and keep the ACTIVE ASSIGNMENT: none rejection and actionable-accept contract tests unchanged. Evidence: python -m unittest test_audit_prompt test_audit_supervisor exit 0 with the new cases and a retained log under build/agent-automation/logs/. Do not touch decision rules, auto-accept, prompt identity or protected owner files.TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: none; supervisor owns acceptance and the next dispatch.
+
+Outcome (candidate handoff; source checkpoint = current working tree, uncommitted):
+- Hardened read_report in build/agent-automation/audit_contract.py. JSON now parses with
+  object_pairs_hook=_report_object, rejecting a silently overwritten duplicate key via
+  AuditRejected "audit-report.json has a duplicate object key: <key>", and with
+  parse_constant=_report_constant, rejecting NaN/Infinity/-Infinity via AuditRejected
+  "audit-report.json contains the non-finite JSON constant <name>".
+- Preserved the size bound, BOM rejection, UTF-8/JSONDecodeError path, object check and
+  trailing-text rejection. Decision rules, auto-accept, prompt identity and protected
+  owner files are untouched.
+
+Changed files:
+- build/agent-automation/audit_contract.py
+- build/agent-automation/test_audit_supervisor.py (added test_duplicate_report_key_is_rejected
+  and test_non_finite_report_constant_is_rejected; the existing 46-test suite is retained)
+
+Coverage (reported, not independently audited):
+- python -m unittest test_audit_prompt test_audit_supervisor -> Ran 48 tests, OK, exit 0
+- Retained log: build/agent-automation/logs/audit-report-hardening-20261219-112101.log
+
+Remaining for deterministic validation:
+- Rerun the same unittest command. These are build/ Python helper files with no product
+  build or audio matrix. The ACTIVE ASSIGNMENT: none rejection and actionable-accept
+  contract tests remain unchanged and passing.
+- Independent code audit before acceptance.
