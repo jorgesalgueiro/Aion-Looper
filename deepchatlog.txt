@@ -18414,3 +18414,31 @@ Coverage (reported, not independently audited):
 
 Remaining for deterministic validation: coordinator rerun of the same command and the
 configured contract checks; independent audit before acceptance. No product build applies.
+TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: In build/agent-automation, close the last untested surrogate claim in read_report. Add focused cases to test_audit_supervisor.py proving that a lone UTF-16 surrogate in an object key is rejected with the parent field path and code point, and that a valid surrogate pair in a key is accepted. Keep the existing 50-test suite and the BOM, duplicate-key, non-finite, lone-surrogate value and deep-nesting cases unchanged; do not touch decision rules, auto-accept, prompt identity or protected owner files. Verify with python -m unittest test_audit_prompt test_audit_supervisor and retain the log under build/agent-automation/logs/.
+
+CONTEXT: The accepted hardening checks object keys in code, but only an ad-hoc reproducer pinned it. This is a bounded regression increment in the active audit-report contract slice, not a new feature and not a re-acceptance loop.TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: none; supervisor owns acceptance and the next dispatch.
+
+Outcome (candidate handoff; source checkpoint = current working tree, uncommitted):
+- Added test_lone_surrogate_in_report_object_key_is_rejected to
+  build/agent-automation/test_audit_supervisor.py. It proves a lone UTF-16
+  surrogate in an object key is rejected with the parent field path ("object
+  at outer") and code point (U+D800), and that a valid surrogate pair in a key
+  is accepted as its ordinary character. No production change was needed;
+  _check_report_text already validates keys. Decision rules, auto-accept,
+  prompt identity and protected owner files untouched.
+
+Changed files:
+- build/agent-automation/test_audit_supervisor.py (one focused test added;
+  existing 50 tests and the BOM, duplicate-key, non-finite, lone-surrogate-value
+  and deep-nesting cases unchanged)
+
+Coverage (reported, not independently audited):
+- python -m unittest test_audit_prompt test_audit_supervisor -> Ran 51 tests, OK, exit 0.
+- Log: build/agent-automation/logs/surrogate-key-20261219-20261219T114221636560Z-63b38ea9.log
+
+Remaining: supervisor/coordinator rerun of the assigned command and configured
+contract checks, then independent audit before acceptance. No product build applies.
