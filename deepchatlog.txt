@@ -18471,3 +18471,26 @@ LOCAL EVIDENCE
 
 REMAINING FOR DETERMINISTIC VALIDATION
 Coordinator-run configured syntax/contract checks (no gate mapped specifically to these Python tests beyond the explicit unittest command). No other unrun checks claimed.
+TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT: In build/agent-automation, close the two remaining read_report branches in test_audit_supervisor.py with focused cases: a missing audit-report.json is rejected with 'audit-report.json was not written'; and a lone UTF-16 surrogate nested inside a list, for example {"schemaVersion": 1, "items": ["bad \ud800 text"]}, is rejected with the existing field-path message 'audit-report.json field items[0] contains the unpaired UTF-16 surrogate U+D800; it cannot be encoded as UTF-8'. Keep all existing tests and the BOM, duplicate-key, non-finite, lone-surrogate value/key and deep-nesting cases unchanged; do not touch decision rules, auto-accept, prompt identity or protected owner files. Verify with `python -m unittest test_audit_prompt test_audit_supervisor` and retain the log under build/agent-automation/logs/.TASK TYPE: implementation
+
+ACTIVE ASSIGNMENT (candidate complete; awaiting supervisor validation): Closed the two remaining read_report branches in build/agent-automation/test_audit_supervisor.py.
+
+Outcome:
+- Added test_missing_report_is_rejected: an absent audit-report.json raises exactly 'audit-report.json was not written'.
+- Added test_lone_surrogate_nested_in_report_list_is_rejected: {"schemaVersion": 1, "items": ["bad \ud800 text"]} raises exactly 'audit-report.json field items[0] contains the unpaired UTF-16 surrogate U+D800; it cannot be encoded as UTF-8'.
+- Existing BOM, duplicate-key, non-finite, lone-surrogate value/key, size-bound and deep-nesting cases are unchanged. No product code, decision rules, auto-accept, prompt identity or protected owner files were touched.
+
+Source checkpoint: a4f4dee2c1fa4dbbe61cff1fbed89a272905b0da (the working tree also holds unrelated owner changes; this task only edited the test file below).
+
+Changed files:
+- build/agent-automation/test_audit_supervisor.py
+
+Reproducer/coverage:
+- From build/agent-automation: python -m unittest test_audit_prompt test_audit_supervisor -> Ran 57 tests, OK (exit 0).
+
+Evidence:
+- D:\Jorge\Documents\Codex\Aion-Looper\build\agent-automation\logs\unittest-audit-report-branches-20261219T120818Z.log
+
+Remaining for deterministic validation: the coordinator re-runs the mapped checks; independent audit/acceptance and next dispatch stay with the supervisor. No listening/device/OS-dialog claims.

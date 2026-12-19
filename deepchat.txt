@@ -1,3 +1,17 @@
 TASK TYPE: implementation
 
-ACTIVE ASSIGNMENT: In build/agent-automation, close the two remaining read_report branches in test_audit_supervisor.py with focused cases: a missing audit-report.json is rejected with 'audit-report.json was not written'; and a lone UTF-16 surrogate nested inside a list, for example {"schemaVersion": 1, "items": ["bad \ud800 text"]}, is rejected with the existing field-path message 'audit-report.json field items[0] contains the unpaired UTF-16 surrogate U+D800; it cannot be encoded as UTF-8'. Keep all existing tests and the BOM, duplicate-key, non-finite, lone-surrogate value/key and deep-nesting cases unchanged; do not touch decision rules, auto-accept, prompt identity or protected owner files. Verify with `python -m unittest test_audit_prompt test_audit_supervisor` and retain the log under build/agent-automation/logs/.
+ACTIVE ASSIGNMENT: Add one bounded regression for the audit receipt's report identity in build/agent-automation/test_audit_supervisor.py.
+
+Outcome:
+- read_report returns (parsed report, sha256 of the exact raw bytes); audit_supervisor.py:592 persists that value as audit.reportSha256, but every current test discards it with '_'.
+- Add a test that a valid report returns hashlib.sha256(raw).hexdigest() for the exact file bytes, and that flipping one byte changes the returned hash.
+- Prefer a whitespace-only mutation so the parsed object stays equal: this pins raw-byte identity, not only JSON identity.
+- No product code, decision rules, auto-accept, prompt identity or protected owner files.
+
+Reproducer/coverage:
+- From build/agent-automation: python -m unittest test_audit_supervisor -k report_sha -> OK.
+- Retain the full run: python -m unittest test_audit_prompt test_audit_supervisor -> 58 tests, OK (57 today plus the new one).
+
+Evidence: a new unique log under build/agent-automation/logs/ naming the test ID and counts.
+
+Remaining for deterministic validation: the supervisor re-runs mapped checks; independent audit/acceptance and next dispatch stay with the supervisor. No listening/device/OS-dialog claims.
