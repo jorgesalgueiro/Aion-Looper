@@ -1218,8 +1218,11 @@ let socket;
     assert(await evaluate(`document.getElementById('loop-0-reverse').checked`),'Main reverse mirrors LIVE');
     assert.equal(liveAfter.tracks[0].state,'playing');assert.equal(liveAfter.tracks[0].waveformId,liveTake.tracks[0].waveformId);assert.equal(liveAfter.tracks[0].length,liveTake.tracks[0].length);
     // LIVE loop strips control the same native gain/mute/solo, with real PCM.
-    assert.equal(await evaluate(`document.querySelectorAll('#live-mastermix-container input[type=range]').length`),20);
-    assert(await evaluate(`!document.getElementById('live_mm_slider_master_vol')&&!document.querySelector('#live-mastermix-container [oninput],#live-mastermix-container [onclick],#live-mastermix-container [onwheel]')`),'Only ported loop strips and native event handlers');
+    assert.equal(await evaluate(`document.querySelectorAll('#live-mastermix-container input[type=range][id^=live_mm_slider_l_]').length`),20,'Twenty native loop faders');
+    assert(await evaluate(`document.getElementById('live_mm_vu_master')?.getAttribute('aria-label')==='Master pre-limiter performed mix level'`),'Bounded master strip present and native-bound');
+    assert(await evaluate(`document.getElementById('live_mm_slider_in_0')?.getAttribute('aria-label')==='Input 0 volume'&&!!document.getElementById('live_mm_mute_in_0')`),'Bounded Input 0 strip present and native-bound');
+    assert(await evaluate(`!document.querySelector('#live-mastermix-container input[type=range][id^=live_mm_slider_d_],#live-mastermix-container input[type=range][id^=live_mm_slider_s_]')`),'No drone/sampler faders');
+    assert(await evaluate(`!document.querySelector('#live-mastermix-container [oninput],#live-mastermix-container [onclick],#live-mastermix-container [onwheel]')`),'Native event handlers only');
     await click('#live_mm_slider_l_0');
     const liveKey=async(key,code,keyCode)=>{await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:keyCode});await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:keyCode});};
     await liveKey('Home','Home',36);await wait(s=>s.tracks[0].volume===0&&s.outputPeak===0,'LIVE focused fader zero silences native PCM');

@@ -86,7 +86,7 @@
    windowListeners.length=0;
    for(const c of panel.controls)c.edit.destroy?.();
   };
-  return {module,update,reveal,destroy,ready:()=>panel.ready,controls:()=>panel.controls,target};
+  return {name,code,color,module,update,reveal,destroy,ready:()=>panel.ready,controls:()=>panel.controls,target};
  };
  window.AionDriveUI=({rpc,current,enqueue,notify,equalizer})=>{
   let alive=true;const panels=[];
@@ -106,12 +106,12 @@
   window.addEventListener('pagehide',()=>{alive=false;});
   return {
    bindRow(row,track){for(const p of panels){const input=row.querySelector(`input[id$="-${track}-${p.name}"]`);if(!input)continue;
-    input.dataset.nativeControl='true';input.addEventListener('change',e=>{e.stopPropagation();enqueue(track,{effect:p.name,action:'toggle'});equalizer.select(track);});
+    input.dataset.nativeControl='true';input.title=`Toggle ${p.name}`;input.addEventListener('change',e=>{e.stopPropagation();enqueue(track,{effect:p.name,action:'toggle'});equalizer.select(track);});
     const label=input.nextElementSibling;if(label)label.addEventListener('click',e=>{e.stopPropagation();equalizer.select(track);p.reveal();});
     p.toggles.push({input,track});
    }},
    update(){const s=current();if(!alive||!s)return;
-    for(const p of panels){p.update();for(const t of p.toggles){t.input.disabled=!p.ready||!s.audioReady;t.input.checked=!!s.tracks[t.track]?.drives?.[p.name]?.enabled;}}
+    for(const p of panels){p.update();for(const t of p.toggles){t.input.disabled=!p.ready()||!s.audioReady;t.input.checked=!!s.tracks[t.track]?.drives?.[p.name]?.enabled;}}
    }
   };
  };
