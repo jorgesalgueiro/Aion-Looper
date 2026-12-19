@@ -35,6 +35,35 @@ const repo=path.resolve(__dirname,'..');
         return evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)}),r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,disabled:!!e.disabled,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})()`);
     };
     const click=async (selector,button='left',modifiers=0)=>{const r=await rect(selector);assert(!r.disabled&&r.hit,selector+' blocked '+JSON.stringify(r));const down=call('Input.dispatchMouseEvent',{type:'mousePressed',x:r.x,y:r.y,button,modifiers,clickCount:1});await wait(20);const up=call('Input.dispatchMouseEvent',{type:'mouseReleased',x:r.x,y:r.y,button,modifiers,clickCount:1});await Promise.all([down,up]);};
+    // #fx-tabs-container is shared: the original renderer rebuilds it and the
+    // native equalizer appends its own Loop/input tabs, so "first .tab-btn" is
+    // not a stable identity. Wait for the strip to settle, then click Loop 1 by
+    // its label; if a rebuild no longer carries that native tab, the panel's own
+    // Loop 1 EQ control is the remaining stable gesture.
+    const clickLoopOne=async()=>{
+        let previous=null,via='';
+        for(let n=0;n<120&&!via;++n){
+            const tabs=await evaluate(`[...document.querySelectorAll('#fx-tabs-container button')].map(b=>b.textContent+'|'+b.className)`);
+            if(JSON.stringify(tabs)===previous&&tabs.some(t=>t.startsWith('Loop 1|'))){
+                await evaluate(`(()=>{const b=[...document.querySelectorAll('#fx-tabs-container button')].find(b=>b.textContent==='Loop 1');b.dataset.fxLoopOne='';})()`);
+                await click('#fx-tabs-container button[data-fx-loop-one]');
+                await evaluate(`(()=>{const b=document.querySelector('#fx-tabs-container button[data-fx-loop-one]');if(b)delete b.dataset.fxLoopOne;})()`);
+                via='Loop 1 tab';
+            }
+            previous=JSON.stringify(tabs);if(!via)await wait(50);
+        }
+        if(!via){await click('#loop-0-eq + span');via='Loop 1 EQ control';}
+        return via;
+    };
+    const fxDiagnostics=async()=>{
+        const s=await snapshot();
+        const dom=await evaluate(`(()=>{const tabs=document.getElementById('fx-tabs-container'),controls=document.getElementById('fx-controls-container'),first=tabs?.querySelector('button');
+            let hit=null;if(first){const r=first.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);hit={rect:{x:r.x,y:r.y,width:r.width,height:r.height},target:h?{tag:h.tagName,text:h.textContent,className:h.className}:null};}
+            return {title:document.getElementById('native-eq-title')?.textContent??null,
+                tabs:tabs?[...tabs.querySelectorAll('button')].map(b=>b.textContent+'|'+b.className):null,
+                controls:controls?[...controls.children].map(c=>({id:c.id,scope:c.dataset.fxScope??null,effect:c.dataset.effectKey??null})):null,first:hit};})()`);
+        return {...dom,midi:{eqTrack:s.midi?.eqTrack,revision:s.midi?.revision},audioReady:s.audioReady,equalizerExists:!!s.tracks?.[0]?.equalizer};
+    };
     await call('Runtime.enable');await call('Page.enable');await call('Emulation.setFocusEmulationEnabled',{enabled:true});await call('Page.bringToFront');
     const key=async(key,code,vk,modifiers=0)=>{await call('Input.dispatchKeyEvent',{type:'keyDown',key,code,windowsVirtualKeyCode:vk,modifiers});await call('Input.dispatchKeyEvent',{type:'keyUp',key,code,windowsVirtualKeyCode:vk,modifiers});};
     const enter=async(selector,text)=>{await click(selector);await key('a','KeyA',65,2);await call('Input.insertText',{text});await key('Tab','Tab',9);};
@@ -432,15 +461,17 @@ const repo=path.resolve(__dirname,'..');
     for(const id of ['#loop-0-eq','#loop-0-compressor','#loop-0-reverb'])assert(await evaluate(`document.querySelector(${JSON.stringify(id)}).checked`),'CLI apply refreshed the real effect toggle '+id);
     assert.equal(await labelFor(0),'','the editor cannot prove a factory label for a command it did not issue');
     // Selected native FX panel shows the same stored values through a real click.
-    await click('#fx-tabs-container .tab-btn');
-    await untilDom(async()=>((await evaluate(`document.getElementById('native-eq-title')?.textContent||''`)).includes('Loop 1')),
-        'the native FX panel selected Loop 1');
+    const loopOneVia=await clickLoopOne();
+    try{
+        await untilDom(async()=>((await evaluate(`document.getElementById('native-eq-title')?.textContent||''`)).includes('Loop 1')),
+            'the native FX panel selected Loop 1 via '+loopOneVia);
+    }catch(error){throw Error(error.message+' '+JSON.stringify(await fxDiagnostics()));}
     const fxDom=await evaluate(`(()=>{const title=document.getElementById('native-eq-title'),slider=document.getElementById('eqP1Freq'),enabled=document.getElementById('native-eq-enabled');return {title:title?title.textContent:'',slider:slider?Number(slider.value):null,enabled:enabled?!!enabled.checked:null};})()`);
     assert(fxDom.title.includes('Loop 1'),JSON.stringify(fxDom));
     assert(Math.abs(fxDom.slider-1200)<1e-9,'the selected EQ panel shows the stored p1Freq: '+JSON.stringify(fxDom));
     assert.equal(fxDom.enabled,true);
     console.log('AUDIT CLI apply/get and real DOM convergence:',JSON.stringify({block,track:0,request:applied0.requestId,
-        title:fxDom.title,eqP1Freq:fxDom.slider}));
+        title:fxDom.title,eqP1Freq:fxDom.slider,via:loopOneVia}));
     // Real pointer/key manual edit, then CLI get must report it truthfully.
     await enter('#loop-0 [aria-label="Loop FX Chain"]','Q');
     await until(s=>s.tracks[0].signalChain==='Q'&&s.fullPresetTerminal?.settingsMatch===false,'manual edit after the CLI apply');

@@ -1338,6 +1338,32 @@ let socket;
     // (the same value) so the unchanged strict reverse-mirror checks below stay +1.
     const reverbAlignedVolume=(await snapshot()).tracks[0].volume;
     await exactlyOne(()=>evaluate(`(()=>{const e=document.getElementById('live_mm_slider_l_0');e.value=${JSON.stringify(String(reverbAlignedVolume))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`),'Align shared request id after reverb',false,s=>s.lastRequestId,(before,after)=>after>before);
+    // Dusk keeps its own native settings owner, also shared between LIVE and main.
+    // Read the real snapshot fields and main-view mirror rather than assuming names.
+    const duskStart=await snapshot();
+    assert.equal(typeof duskStart.tracks[0].dusk?.enabled,'boolean','Snapshot exposes tracks[0].dusk.enabled');
+    assert.equal(duskStart.tracks[0].dusk.enabled,false,'Dusk starts bypassed');
+    assert.equal(typeof duskStart.tracks[0].duskRequestId,'number','Snapshot exposes tracks[0].duskRequestId');
+    assert(await evaluate(`!!document.getElementById('loop-0-dusk')`),'Main-view dusk mirror exists');
+    assert(!(await evaluate(`document.getElementById('loop-0-dusk').checked||document.getElementById('live-loop-0-dusk').checked`)),'LIVE and main-view dusk mirrors start bypassed');
+    const duskMirror=()=>evaluate(`document.getElementById('loop-0-dusk').checked&&document.getElementById('live-loop-0-dusk').checked`);
+    const duskCounter=s=>s.tracks[0].duskRequestId;
+    const duskOn=await exactlyOne(()=>click('#live-loop-0-dusk'),'LIVE dusk toggle',false,duskCounter,(before,after)=>after>before);
+    const duskDelta=duskOn.tracks[0].duskRequestId-duskStart.tracks[0].duskRequestId;
+    console.log('Dusk first-click native request delta:',duskDelta);
+    assert(duskDelta>=1,'LIVE dusk toggle advanced its native request by '+duskDelta);
+    assert(duskOn.tracks[0].dusk.enabled,'Native snapshot reports LIVE dusk enabled');
+    await wait(s=>s.tracks[0].dusk.enabled&&s.tracks[0].duskReady&&s.outputPeak>0.02,'Enabled dusk keeps native PCM');
+    assert(await duskMirror(),'LIVE and main-view dusk mirrors follow LIVE toggle');
+    const duskOff=await exactlyOne(()=>click('#live-loop-0-dusk'),'LIVE dusk restore',false,duskCounter);
+    assert(!duskOff.tracks[0].dusk.enabled,'Second click restores native dusk state');
+    await wait(s=>!s.tracks[0].dusk.enabled&&s.tracks[0].duskReady&&s.outputPeak>0.02,'Bypassed dusk keeps native PCM');
+    assert(!(await evaluate(`document.getElementById('loop-0-dusk').checked||document.getElementById('live-loop-0-dusk').checked`)),'Main-view dusk mirror restores with LIVE');
+    // Dusk-owner commands share the processor request-id space but never enter
+    // the loop engine's lastRequestId. Re-align it with one no-op volume command
+    // (the same value) so the unchanged strict reverse-mirror checks below stay +1.
+    const duskAlignedVolume=(await snapshot()).tracks[0].volume;
+    await exactlyOne(()=>evaluate(`(()=>{const e=document.getElementById('live_mm_slider_l_0');e.value=${JSON.stringify(String(duskAlignedVolume))};e.dispatchEvent(new Event('input',{bubbles:true}));})()`),'Align shared request id after dusk',false,s=>s.lastRequestId,(before,after)=>after>before);
     // Reverse mirror: a main-view drive toggle reaches the rebuilt LIVE card.
     await click('.main-tab-btn:nth-child(1)');
     const mainDriveOn=await exactlyOne(()=>click('#loop-0-distortion'),'Main distortion toggle');
