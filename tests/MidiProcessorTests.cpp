@@ -527,6 +527,27 @@ int main(int argc,char** argv){
    packets.addEvent(juce::MidiMessage::noteOff(1,36),17);run();
    check(request(R"({"operation":"snapshot"})")["tracks"][0]["state"].toString()!="recording","Owned NoteOff still finishes SUS recording after full-queue cancellation");
   }
+  {
+   // Keyboard '*' and a MIDI NoteOn toggle one shared SUS owner; the queued
+   // intent applies once and never disturbs a held take.
+   auto sus=std::make_unique<AionProcessor>();sus->setPlayConfigDetails(2,2,8000,block);sus->prepareToPlay(8000,block);
+   const auto request=[&](const juce::String& json){auto result=sus->request({juce::JSON::parse(json)});check(result.getProperty("ok",false),json.toRawUTF8());return result;};
+   juce::AudioBuffer<float> buffer(2,block);buffer.clear();juce::MidiBuffer packets;packets.ensureSize(8192);
+   const auto run=[&]{audioWatch=true;sus->processBlock(buffer,packets);audioWatch=false;packets.clear();};
+   const auto sustain=[&]{return static_cast<bool>(request(R"({"operation":"snapshot"})")["midi"]["sustain"]);};
+   const auto track=[&]{return request(R"({"operation":"snapshot"})")["tracks"][0]["state"].toString();};
+   request(R"({"operation":"setParameter","id":"syncMode","value":0})");
+   request(R"({"operation":"midiConfig","action":"enable","enabled":true})");run();check(!sustain(),"SUS starts off");
+   request(R"({"operation":"midiConfig","action":"sus"})");run();check(sustain(),"Keyboard SUS action toggles on");
+   request(R"({"operation":"midiConfig","action":"sus"})");run();check(!sustain(),"Second action toggles off");
+   packets.addEvent(juce::MidiMessage::noteOn(1,48,juce::uint8{100}),0);run();check(sustain(),"MIDI NoteOn toggles the same owner on");
+   request(R"({"operation":"midiConfig","action":"sus"})");run();check(!sustain(),"Keyboard action toggles the MIDI-owned owner off");
+   packets.addEvent(juce::MidiMessage::noteOn(1,48,juce::uint8{100}),0);run();check(sustain(),"MIDI NoteOn re-toggles the shared owner");
+   packets.addEvent(juce::MidiMessage::noteOn(1,36,juce::uint8{100}),0);run();check(track()=="recording","Held SUS take records");
+   request(R"({"operation":"midiConfig","action":"sus"})");run();
+   check(!sustain()&&track()=="recording","Unrelated toggle neither finishes nor deletes the held take");
+   packets.addEvent(juce::MidiMessage::noteOff(1,36),0);run();check(track()!="recording","Owned NoteOff finishes the held take");
+  }
   auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
   const auto rpc=[&](const juce::String& json){auto result=p->request({juce::JSON::parse(json)});check(result.getProperty("ok",false),json.toRawUTF8());return result;};
   for(const auto* operation:{"hello","not-supported"}){

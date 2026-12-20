@@ -1624,6 +1624,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 },{track:id,clearTrack:true});
             },
             mode:next=>{mode=mode===next?'normal':next;midi.mode(['normal','overdub','substitute'].indexOf(mode));refresh();},
+            sus:()=>midi.sus(),
             history:redo=>restoreHistory(redo),
             multiply:()=>multiply(selected),
             metronome:toggleMetronome,

@@ -17,6 +17,9 @@ struct MidiSettings {
     std::array<std::uint16_t,MidiSettings::bindingCount> bindings=[] {std::array<std::uint16_t,MidiSettings::bindingCount> b{};for(unsigned i=0;i<10;++i)b[i]=midiBinding(1,36+i);b[30]=midiBinding(1,46);b[31]=midiBinding(1,47);b[32]=midiBinding(1,48);return b;}();
     std::uint32_t revision=0,learnToken=0,learnGeneration=0;
     int learnTarget=-1,modeOverride=-1;
+    // Transient message-to-audio intent: toggles the one shared sustain state,
+    // exactly like a Global SUS NoteOn. Never persisted.
+    bool susToggle=false;
     unsigned eqTrack=0; // Original effect bindings follow the selected loop tab.
     unsigned learnChannel=0; // Transient Learn filter: 0 = any, 1..16 = exact channel.
 };

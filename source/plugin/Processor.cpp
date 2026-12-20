@@ -1559,7 +1559,7 @@ bool AionProcessor::updateMidi(aion::MidiSettings next,const aion::MixerSettings
     for(unsigned id=aion::MidiSettings::reverbBase;id<aion::MidiSettings::duskBase;++id)
         replacedShapeBinding|=midiSettings.bindings[id]&&midiSettings.bindings[id]!=next.bindings[id];
     if(!next.enabled||replacedShapeBinding||next.eqTrack!=midiSettings.eqTrack)engine.cancelReverbMidiShapes();
-    midiSettings=next;midiSettings.modeOverride=-1;startTimer(25);return true;
+    midiSettings=next;midiSettings.modeOverride=-1;midiSettings.susToggle=false;startTimer(25);return true;
 }
 void AionProcessor::cancelMidiLearn(){
     std::lock_guard guard(midiSettingsMutex);
@@ -5297,6 +5297,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         next.learnGeneration=0;
         next.learnChannel=0;
         next.modeOverride=-1;
+        next.susToggle=false;
         bool replacedShapeBinding=false;
         for(unsigned id=aion::MidiSettings::reverbBase;id<aion::MidiSettings::duskBase;++id)
             replacedShapeBinding|=midiSettings.bindings[id]&&midiSettings.bindings[id]!=next.bindings[id];
@@ -5470,6 +5471,7 @@ void AionProcessor::serviceProjectOpen(){
         // fallible state work remains after PCM/FX become audible.
         projectOpenStaged->midi.learnTarget=-1;
         projectOpenStaged->midi.modeOverride=-1;
+        projectOpenStaged->midi.susToggle=false;
         projectOpenStaged->midi.learnGeneration=0;
         projectOpenStaged->midi.learnChannel=0;
         if(!aion::MidiController::valid(projectOpenStaged->midi)){
@@ -6590,7 +6592,7 @@ bool AionProcessor::projectOpenRevisionEditRequest(const juce::String& operation
     // transient ownership, not saved MIDI mappings. The existing adoption retires
     // them deliberately; treating them as durable edits would break that contract.
     if(operation=="midiConfig")
-        return action!="learn"&&action!="mode"&&action!="cancelLearn"&&action!="save";
+        return action!="learn"&&action!="mode"&&action!="sus"&&action!="cancelLearn"&&action!="save";
     return true;
 }
 juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
@@ -8031,6 +8033,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const auto value=request.getProperty("track",{});if(!value.isInt()||static_cast<int>(value)<0||static_cast<int>(value)>=static_cast<int>(aion::LoopBank::trackCount))return fail("Invalid EQ MIDI track");next.eqTrack=static_cast<unsigned>(static_cast<int>(value));
         }else if(action=="mode"){
             const auto value=request.getProperty("mode",{});if(!value.isInt()||static_cast<int>(value)<0||static_cast<int>(value)>2)return fail("Invalid performance mode");next.modeOverride=static_cast<int>(value);
+        }else if(action=="sus"){
+            // Toggle the existing shared sustain owner; the UI never keeps a
+            // second SUS flag. Audio applies it once in MidiController::begin.
+            next.susToggle=true;
         }else if(action=="save"){
            #if JucePlugin_Build_Standalone
             if(auto* holder=juce::StandalonePluginHolder::getInstance()){holder->savePluginState();holder->saveAudioDeviceState();}

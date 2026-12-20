@@ -253,6 +253,9 @@
             const key=event.code || event.key;
             if(event.key==='+' || event.code==='NumpadAdd') {event.preventDefault();this.actions.mode('overdub');return;}
             if(event.key==='-' || event.code==='NumpadSubtract') {event.preventDefault();this.actions.mode('substitute');return;}
+            // Original '*' is keyMapping index 32 (Global SUS) and runs after the
+            // generic repeat guard, with no preventDefault in the reference handler.
+            if(event.key==='*'&&this.actions.sus) {this.actions.sus();return;}
             if(event.code==='KeyN'){event.preventDefault();this.actions.metronome?.();return;}
             // Original KeyM is the global master-record toggle only for a key
             // that is not mapped to a loop. Native loop keys are digits, so M

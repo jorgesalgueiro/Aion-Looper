@@ -59,6 +59,8 @@ void MidiController::begin(Dispatch& d) noexcept {
             }
         }
         if(next.modeOverride>=0){mode=next.modeOverride;++modeRevision;}
+        // Keyboard '*' shares the MIDI NoteOn sustain state; toggle exactly once.
+        if(next.susToggle){sustain=!sustain;next.susToggle=false;++modeRevision;}
         ccChanged|=next.bindings!=settings.bindings;settings=next;settings.modeOverride=-1;
         if(settings.learnGeneration!=d.generation)settings.learnTarget=-1;
     }
@@ -85,6 +87,7 @@ std::uint32_t MidiController::adoptProjectOpen(const MidiSettings& value,std::ui
     settings=value;
     settings.learnTarget=-1;
     settings.modeOverride=-1;
+    settings.susToggle=false;
     settings.learnGeneration=0;
     settings.learnChannel=0;
     settings.learnToken=nextLearnToken;

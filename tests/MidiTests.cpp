@@ -252,6 +252,23 @@ void midiTests(){
   }
   f.send(144,36,100);f.send(144,36,127);check(f.latest.tracks[0].state==S::recording&&f.latest.midi.actions==1,"Global pulse repair retains loop-note debounce");
  }
+ // Keyboard '*' shares the MIDI sustain owner: one toggle per queued intent.
+ for(const unsigned block:{64u,128u}){
+  Fixture f(block);MidiSettings settings;settings.enabled=true;settings.revision=++f.revision;check(f.engine->configureMidi(settings),"Keyboard SUS setup");f.process(0);
+  f.send(144,48,127);check(f.latest.midi.sustain,"MIDI NoteOn toggles SUS on");
+  settings.susToggle=true;settings.revision=++f.revision;check(f.engine->configureMidi(settings),"Keyboard SUS toggle");f.process(0);check(!f.latest.midi.sustain,"Keyboard '*' toggles the same shared SUS state off");
+  f.process(0);check(!f.latest.midi.sustain,"One queued toggle applies exactly once");
+  settings.susToggle=true;settings.revision=++f.revision;check(f.engine->configureMidi(settings),"Second keyboard SUS toggle");f.process(0);check(f.latest.midi.sustain,"Second toggle turns SUS back on");
+  f.send(144,48,127);check(!f.latest.midi.sustain,"MIDI NoteOn toggles the keyboard-owned shared state off");
+  f.send(144,46,127);check(f.latest.midi.mode==1,"OD note with SUS off");
+  settings.susToggle=true;settings.revision=++f.revision;check(f.engine->configureMidi(settings),"SUS toggle while OD active");f.process(0);check(f.latest.midi.sustain&&f.latest.midi.mode==1,"Keyboard SUS never clears OD");
+  f.send(144,47,127);check(f.latest.midi.mode==2&&f.latest.midi.sustain,"SUB never clears SUS");
+  f.send(144,36,100);check(f.latest.tracks[0].state==S::recording,"Held SUS take records");
+  settings.susToggle=true;settings.revision=++f.revision;check(f.engine->configureMidi(settings),"Unrelated SUS toggle during held take");f.process(0);
+  check(!f.latest.midi.sustain&&f.latest.tracks[0].state==S::recording,"Toggle neither finishes nor deletes the held take");
+  f.advance(4801);check(f.latest.tracks[0].state==S::recording,"Held take survives past the 600 ms cut");
+  f.send(128,36,0);f.wait();check(f.latest.tracks[0].state==S::playing,"Owned NoteOff still commits the held take");
+ }
  // A formerly held loop key may be reassigned to a global mode before release.
  for(const unsigned block:{64u,128u})for(const unsigned target:{30u,31u,32u}){
   Fixture f(block);f.send(144,36,100);f.advance(128);const auto length=f.latest.tracks[0].length;

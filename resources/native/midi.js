@@ -162,7 +162,7 @@ window.AionMidiSetup=({rpc,notify,setMode})=>{
         e.preventDefault();send({action:e.shiftKey?'clear':'learn',target}).then(listDevices).catch(error=>notify(error.message));});
     const kbd=['1','2','3','4','5','6','7','8','9','0'];for(let i=0;i<20;++i){const input=document.getElementById('map-kbd-'+i);if(input)input.value=i<10?kbd[i]:'Shift+'+kbd[i-10];}
     listDevices();
-    return {mode:value=>{const sequence=modeSync.begin();return send({action:'mode',mode:value}).then(reply=>modeSync.ack(sequence,reply.revision)).catch(e=>{modeSync.fail(sequence);notify(e.message);});},render:midi=>{
+    return {mode:value=>{const sequence=modeSync.begin();return send({action:'mode',mode:value}).then(reply=>modeSync.ack(sequence,reply.revision)).catch(e=>{modeSync.fail(sequence);notify(e.message);});},sus:()=>send({action:'sus'}).catch(e=>notify(e.message)),render:midi=>{
         if(!midi)return;current=midi;fieldLearn.render(midi);
         const next=modeSync.observe(midi);if(next!==null)setMode(next);
         button.textContent=midi.enabled?'Disable Midi':'Enable Midi';

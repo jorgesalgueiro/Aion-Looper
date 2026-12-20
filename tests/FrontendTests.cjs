@@ -338,7 +338,7 @@ const callbacks=new Map(),events=[];
 const keyboardContext={window:{},setTimeout,clearTimeout};
 vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/controls.js'),'utf8'),keyboardContext);
 let timerId=0;
-const keyboard=new keyboardContext.window.AionPerformance({track:()=>({}),action:i=>events.push(['action',i]),hold:i=>events.push(['hold',i]),mode:m=>events.push(['mode',m]),stop:()=>events.push(['stop']),retrigger:()=>events.push(['retrigger']),halfSpeed:()=>events.push(['half']),history:redo=>events.push(['history',redo]),multiply:()=>events.push(['multiply']),metronome:()=>events.push(['metronome'])},{set:fn=>{callbacks.set(++timerId,fn);return timerId;},clear:id=>callbacks.delete(id)});
+const keyboard=new keyboardContext.window.AionPerformance({track:()=>({}),action:i=>events.push(['action',i]),hold:i=>events.push(['hold',i]),mode:m=>events.push(['mode',m]),sus:()=>events.push(['sus']),stop:()=>events.push(['stop']),retrigger:()=>events.push(['retrigger']),halfSpeed:()=>events.push(['half']),history:redo=>events.push(['history',redo]),multiply:()=>events.push(['multiply']),metronome:()=>events.push(['metronome'])},{set:fn=>{callbacks.set(++timerId,fn);return timerId;},clear:id=>callbacks.delete(id)});
 const key=(code,key,extra={})=>({code,key,target:{tagName:'BODY'},preventDefault(){},...extra});
 keyboard.down(key('Digit1','1'));assert.deepEqual(events.pop(),['action',0]);
 keyboard.down(key('Digit1','1',{repeat:true}));assert.equal(events.length,0);
@@ -346,8 +346,8 @@ keyboard.up(key('Digit1','!'));assert.equal(callbacks.size,0);
 keyboard.down(key('Digit0',')',{shiftKey:true}));assert.deepEqual(events.pop(),['action',19]);
 [...callbacks.values()][0]();assert.deepEqual(events.pop(),['hold',19]);
 keyboard.up(key('Digit0','0'));assert.equal(callbacks.size,0);
-for(const e of [key('Equal','+'),key('Minus','-'),key('Space',' '),key('Slash','/'),key('KeyH','h')])keyboard.down(e);
-assert.deepEqual(events.splice(0),[['mode','overdub'],['mode','substitute'],['stop'],['retrigger'],['half']]);
+for(const e of [key('Equal','+'),key('Minus','-'),key('NumpadMultiply','*'),key('Space',' '),key('Slash','/'),key('KeyH','h')])keyboard.down(e);
+assert.deepEqual(events.splice(0),[['mode','overdub'],['mode','substitute'],['sus'],['stop'],['retrigger'],['half']]);
 keyboard.down(key('Digit2','2',{target:{tagName:'INPUT'}}));keyboard.down(key('Digit2','2',{ctrlKey:true}));assert.equal(events.length,0);
 keyboard.down(key('Digit3','3'));keyboard.cancel();assert.equal(callbacks.size,0);
 for(const extra of [{ctrlKey:true},{metaKey:true,shiftKey:true},{ctrlKey:true,repeat:true}])keyboard.down(key('KeyZ','z',extra));
@@ -880,6 +880,33 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  keyboard.down({code:'Backslash',key:'\\',repeat:true,target:{tagName:'DIV',isContentEditable:true},preventDefault(){throw Error('Editable text must pass through');}});
  assert.equal(timers.size,0);assert.equal(keyboard.presses.size,0,'MULT repeats never create held cut/delete ownership');
  console.log(`PASS: ${cases} unchanged original MULT shortcut/repeat/Shift/modifier/character/text/control routing cases`);
+}
+
+// Original '*' Global SUS runs after the generic repeat guard, independently of OD/SUB.
+{
+ const original=fs.readFileSync(path.join(root,'resources/ui/main.js'),'utf8');
+ const start=original.indexOf('static handleKeyboardPress('),end=original.indexOf('\n    }',start)+6;assert(start>=0);
+ const method=name=>{const s=original.indexOf('static '+name+'('),e=original.indexOf('\n    }',s)+6;assert(s>=0);return original.slice(s,e);};
+ let expected=[],actual=[],cases=0;
+ const oracle={document:{getElementById:()=>null},SAMPLER_HOTKEYS:[],state:{listeningForInput:{active:false},midiLearn:{active:false},keyMapping:{kbd:new Array(30).fill(null).concat(['+','-','*'])},globalOverdubMode:false,globalSubstituteMode:false,globalSusMode:false}};
+ vm.createContext(oracle);
+ vm.runInContext(`class App{${original.slice(start,end)}};App.toggleGlobalOverdub=()=>calls.push('overdub');App.toggleGlobalSubstitute=()=>calls.push('substitute');App.toggleGlobalSus=()=>calls.push('sus');globalThis.dispatch=e=>App.handleKeyboardPress(e);`,oracle);
+ const native={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/controls.js'),'utf8'),native);
+ const keyboard=new native.window.AionPerformance({track:()=>null,mode:m=>actual.push(m),sus:()=>actual.push('sus')});
+ const targets=[{tagName:'BODY'},{tagName:'INPUT',type:'text'},{tagName:'TEXTAREA'},{tagName:'SELECT'},...['range','checkbox','radio','button','file','submit','reset','number'].map(type=>({tagName:'INPUT',type}))];
+ for(const [od,sub] of [[false,false],[true,false],[false,true],[true,true]])for(const target of targets)for(const repeat of [false,true])for(const flags of [{},{shiftKey:true},{ctrlKey:true},{metaKey:true},{altKey:true}]){
+  let originalPrevented=0,nativePrevented=0;expected=[];actual=[];oracle.calls=expected;oracle.state.globalOverdubMode=od;oracle.state.globalSubstituteMode=sub;oracle.state.globalSusMode=false;
+  const event={code:'NumpadMultiply',key:'*',target,repeat,...flags};
+  oracle.dispatch({...event,preventDefault(){++originalPrevented;}});keyboard.down({...event,preventDefault(){++nativePrevented;}});
+  assert.deepEqual(actual,expected,'Original * routing '+JSON.stringify({od,sub,target,repeat,flags}));assert.equal(nativePrevented,originalPrevented,'Original * preventDefault');++cases;
+ }
+ keyboard.down({code:'NumpadMultiply',key:'*',target:{tagName:'DIV',isContentEditable:true},preventDefault(){}});assert.equal(actual.length,0,'Native editable-content guard');
+ // The original SUS toggle never clears OD or SUB (unlike OD/SUB themselves).
+ const real={document:{getElementById:()=>null},UIManager:{updateStatus(){}},state:{globalOverdubMode:true,globalSubstituteMode:false,globalSusMode:false}};
+ vm.createContext(real);vm.runInContext(`class App{${method('toggleGlobalSus')}${method('updateModeIndicators')}};globalThis.App=App;`,real);
+ real.App.toggleGlobalSus();assert(real.state.globalSusMode&&real.state.globalOverdubMode,'SUS toggles independently of OD');
+ real.App.toggleGlobalSus();assert(!real.state.globalSusMode&&real.state.globalOverdubMode,'SUS toggles back independently');
+ console.log(`PASS: ${cases} unchanged original * Global SUS focus/repeat/Shift/modifier/OD-SUB routing cases`);
 }
 
 // A fresh keyboard press recovers the original lost-release entry only after >10s.

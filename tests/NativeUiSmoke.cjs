@@ -516,6 +516,14 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'-',code:'Minus',bubbles:true}))`);
  assert(await evaluate(`document.body.classList.contains('mode-substitute')&&!document.body.classList.contains('mode-overdub')`));
  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'-',code:'Minus',bubbles:true}))`);
+ await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'+',code:'Equal',bubbles:true}))`);
+ await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'*',code:'NumpadMultiply',bubbles:true}))`);
+ for(let n=0;n<40;++n){if(await evaluate(`document.body.classList.contains('mode-sus')`))break;await delay(50);}
+ assert(await evaluate(`document.body.classList.contains('mode-sus')&&!document.body.classList.contains('mode-overdub')&&document.getElementById('susModeIndicator').style.display!=='none'`),'Original * toggles shared SUS and its indicator over OD');
+ await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'*',code:'NumpadMultiply',bubbles:true}))`);
+ for(let n=0;n<40;++n){if(!(await evaluate(`document.body.classList.contains('mode-sus')`)))break;await delay(50);}
+ assert(await evaluate(`!document.body.classList.contains('mode-sus')&&document.body.classList.contains('mode-overdub')&&document.getElementById('susModeIndicator').style.display==='none'`),'Second * clears only SUS and restores OD');
+ await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'+',code:'Equal',bubbles:true}))`);
  await evaluate(`document.querySelectorAll('.main-tab-btn')[1].click()`);
  assert(await evaluate(`document.getElementById('ws-drone').classList.contains('active')`));
  await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click();document.querySelectorAll('.manual-tab-btn')[2].click()`);
