@@ -19013,3 +19013,18 @@ OUTCOME (HEAD bb651077, 20 December 2026): CONFIRMED for the current native inve
 EVIDENCE (all PASS): build/agent-automation/logs/input-fx-acceptance/EVIDENCE.md, its logs (master-record-64/128 incl. input ZigZ processor, native-ui-smoke, input-zigz-ui-64-128, frontend-tests, reference-line-endings, input-fx-dom-probe) and input-fx-dom-evidence.json.
 
 NOT RUN: Linux frontend portability (Windows host; tracked tests are LF so the CRLF/LF blocker did not reproduce), physical device/DAW/listening. No product source, tests, resources or protected paths edited.
+TASK TYPE: verification
+ACTIVE ASSIGNMENT: Verify the Linux CRLF/LF frontend-test portability blocker at HEAD bb651077 on the WSL native checkout (/home/jorge/projects/Aion-Looper) and retain evidence. Run the checked frontend suite (FrontendTests.cjs plus the InputFxLayoutUi/InputZigZUi harnesses as applicable) with full logs under build/agent-automation/logs/. Compare index versus worktree EOLs with git ls-files --eol at any failing path. If the failure reproduces, capture the exact assertion, file:line and byte-level cause, then stop with a focused implementation handoff; do not change pinned reference bytes, weaken integrity checks or touch protected owner paths. If it does not reproduce, record the exact commands, environment and passing evidence so the coordinator can retire the blocker. Reuse unchanged Windows evidence and make no product edit. This clears the directly blocking repair before the owner-queued Go Linux compilation-cache reuse.TASK TYPE: verification
+ACTIVE ASSIGNMENT: (completed) Verify the Linux CRLF/LF frontend-test portability blocker at bb651077.
+OUTCOME: Does not reproduce. No product edit made.
+SOURCE CHECKPOINT: bb651077 in an isolated clean clone, /home/jorge/projects/aion-verify-bb651077. The named WSL checkout /home/jorge/projects/Aion-Looper is at 9dd0d6e with dirty owner/worker changes and was left untouched (AGENTS.md forbids overwriting it).
+ENVIRONMENT: Ubuntu 24.04.3 WSL2, Node v18.19.1, git 2.43.0, Python 3.12.3; reference Ascii-Looper e187492.
+EVIDENCE:
+- node tests/FrontendTests.cjs with the normal CRLF reference worktree -> exit 0: build/agent-automation/logs/verify-linux-frontend-bb651077-crlf-20261220T092532978650Z-007cdda4.log
+- Same suite with a simulated LF reference worktree (core.autocrlf=false, restored afterwards) -> exit 0: build/agent-automation/logs/verify-linux-frontend-bb651077-lf-reference-20261220T092602278969Z-3a06f0f3.log
+- check-verify-reference-line-endings.py (LF reference verifies; a changed byte is rejected) -> exit 0: build/agent-automation/logs/verify-linux-reference-line-endings-bb651077-20261220T092654339550Z-26771840.log
+- Structured summary: build/agent-automation/logs/verify-linux-frontend-bb651077-evidence.json
+EOL FACTS (git ls-files --eol): product tests/sources LF; pinned resources/ui assets CRLF (-text) in index and worktree; reference index blobs LF, worktree CRLF normally and LF in the simulation. No failing path.
+HISTORY: the old MasterRecordUiTests reference-HTML failure predates 0e5837a, which normalized CRLF/LF with a non-EOL tamper negative; it is an ancestor of bb651077.
+NOT APPLICABLE ON LINUX: InputFxLayoutUi.cjs and InputZigZUi.cjs require real WebView2/CDP. Reused unchanged Windows audit-f397 evidence: INPUT 0 ZigZ PASS at 64/128 and native-ui-smoke/InputFxLayoutUi PASS.
+REMAINING: Coordinator may retire the blocker. No implementation handoff needed.
