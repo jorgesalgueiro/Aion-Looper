@@ -1,14 +1,12 @@
-AUTHOR: SubQ Savant 1.4 Free / coordinator, 20 December 2026.
-SOURCE CHECKPOINT: 41b26e53839453abc44371ecb87c1dc397b62ae7 working tree. Item 1 tooling is under gitignored build/; the AGENTS.md policy paragraph is the tracked change. Coordinator owns publishing.
+From: independent delegated audit, 20 December 2026.
+Source checkpoint: 9c60a8551ab24ea397f61cb3cab52001b3022bc8 working tree.
+
 TASK TYPE: implementation
-ACTIVE ASSIGNMENT: Five-fix batch item 2 (coherent feature-sized assignments) per build/agent-automation/queued-five-workflow-fixes.md. Item 1 is independently accepted (audit c6e62d0e5362451d9da064a355a50e5c: selftest 27/27 rerun, cross-snapshot measurement retained); do not redo or re-accept it.
-
-OUTCOME REQUIRED: Implement a concrete planning/handoff policy in the existing coordinator/audit workflow so one observable feature or reproduced defect assignment carries its directly relevant regressions and independent review. Carry a concise explicit acceptance checklist and current feature identity in the handoff so accepted scopes are not reopened or split into successive single-assertion test-only jobs. Allow verification-only work only for a documented new correctness gap, failed/stale evidence or a relevant integration/release gate. Preserve meaningful regression additions and necessary independent audio/state/concurrency audits; lack of product edits is not failure for a genuine verification task.
-
+FEATURE IDENTITY: five-fix batch item 3 - cheap fail-fast gate ordering
+ACTIVE ASSIGNMENT: implement item 3 of build/agent-automation/queued-five-workflow-fixes.md in the existing coordinator/validation runner: validate the canonical assignment encoding/schema (TASK TYPE, FEATURE IDENTITY, ACTIVE ASSIGNMENT, ACCEPTANCE CHECKLIST, VERIFICATION BASIS) before the preflight path claims or persists a validation lease, order cheap encoding/schema/syntax/focused-reproducer checks before expensive builds and matrices, and defer later steps with honest NOT RUN status plus retained partial results after an earlier blocking failure.
 ACCEPTANCE CHECKLIST:
-- Policy is applied by the actual planning/validation tooling, not only prose, with focused tooling tests: a valid feature-sized assignment with canonical TASK TYPE is accepted; a missing/malformed TASK TYPE or an acceptance-only verification loop is rejected with one precise retained failure; verification-only is accepted for a documented gap/gate.
-- Existing dispatch/validation/audit tests still pass; retain exact evidence paths and do not weaken checks.
-- Record actual status for items 1-5 in the handoff; item 1 remains accepted.
-- Coordinator runs mapped deterministic validation; a fresh independent Savant HIGH audit is required before guarded commit/push.
-
-CONSTRAINTS: exact Savant HIGH-only models, one writer/reviewer at a time, owner pause/stop, protected/private paths untouched, no new UI, package, account/privacy/billing setting or execution-backend migration. Archive deepchat raw bytes before updating it.
+- A malformed TASK TYPE handoff is rejected before vl.claim in the preflight path; state stays blocked with one precise retained lastSummary and no abandoned validating state.
+- Cheap encoding/schema/syntax and the focused reproducer run before expensive build/matrix steps; an earlier blocking failure leaves later steps NOT RUN with retained partial results, never a pass.
+- The existing runner/evidence cache is reused for unchanged checks and only failed or invalidated checks rerun; newly affected critical commands are mapped rather than treated as covered.
+- Focused coordinator/validation tests pass with retained logs under build/agent-automation/direct-checks/, and existing MIDI/GUI/CLI/audio/ownership, 64/128 and protected-file gates stay unchanged.
+- A fresh independent Savant HIGH audit accepts the candidate before the coordinator's guarded commit/push.

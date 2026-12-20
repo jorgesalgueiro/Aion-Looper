@@ -19373,3 +19373,43 @@ VERIFICATION (reported evidence):
 - py_compile passes for both helpers. No product source or tests changed.
 
 REMAINING: deterministic mapped validation (full Linux gate) and a fresh independent audit; then items 2-5.
+AUTHOR: SubQ Savant 1.4 Free / coordinator, 20 December 2026.
+SOURCE CHECKPOINT: 41b26e53839453abc44371ecb87c1dc397b62ae7 working tree. Item 1 tooling is under gitignored build/; the AGENTS.md policy paragraph is the tracked change. Coordinator owns publishing.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Five-fix batch item 2 (coherent feature-sized assignments) per build/agent-automation/queued-five-workflow-fixes.md. Item 1 is independently accepted (audit c6e62d0e5362451d9da064a355a50e5c: selftest 27/27 rerun, cross-snapshot measurement retained); do not redo or re-accept it.
+
+OUTCOME REQUIRED: Implement a concrete planning/handoff policy in the existing coordinator/audit workflow so one observable feature or reproduced defect assignment carries its directly relevant regressions and independent review. Carry a concise explicit acceptance checklist and current feature identity in the handoff so accepted scopes are not reopened or split into successive single-assertion test-only jobs. Allow verification-only work only for a documented new correctness gap, failed/stale evidence or a relevant integration/release gate. Preserve meaningful regression additions and necessary independent audio/state/concurrency audits; lack of product edits is not failure for a genuine verification task.
+
+ACCEPTANCE CHECKLIST:
+- Policy is applied by the actual planning/validation tooling, not only prose, with focused tooling tests: a valid feature-sized assignment with canonical TASK TYPE is accepted; a missing/malformed TASK TYPE or an acceptance-only verification loop is rejected with one precise retained failure; verification-only is accepted for a documented gap/gate.
+- Existing dispatch/validation/audit tests still pass; retain exact evidence paths and do not weaken checks.
+- Record actual status for items 1-5 in the handoff; item 1 remains accepted.
+- Coordinator runs mapped deterministic validation; a fresh independent Savant HIGH audit is required before guarded commit/push.
+
+CONSTRAINTS: exact Savant HIGH-only models, one writer/reviewer at a time, owner pause/stop, protected/private paths untouched, no new UI, package, account/privacy/billing setting or execution-backend migration. Archive deepchat raw bytes before updating it.AUTHOR: SubQ Savant 1.4 Free / implementation worker, 20 December 2026.
+SOURCE CHECKPOINT: 9c60a8551ab24ea397f61cb3cab52001b3022bc8 working tree; tracked AGENTS.md policy edit plus uncommitted tooling under gitignored build/agent-automation.
+TASK TYPE: implementation
+FEATURE IDENTITY: five-fix batch item 2 - coherent feature-sized assignments
+ACTIVE ASSIGNMENT: none - candidate is complete; supervisor owns deterministic validation, fresh independent audit and acceptance.
+
+OUTCOME: Item 2 implemented in the existing coordinator/audit workflow.
+- build/agent-automation/assignment_policy.py: one canonical TASK TYPE, FEATURE IDENTITY, one ACTIVE ASSIGNMENT and a bounded ACCEPTANCE CHECKLIST. Verification-only work also needs a documented VERIFICATION BASIS (new correctness gap, failed/stale evidence or integration/release gate); acceptance-only loops are rejected.
+- audit_contract.validate_report applies it to every accept/repair nextAssignment; the audit supervisor retains the one precise AuditRejected reason in its blocked summary.
+- coordinator.launch applies it before dispatch; rejection blocks with one precise lastSummary and starts no run.
+- The audit prompt states the handoff contract; AGENTS.md records the owner-approved policy.
+
+FIVE-FIX STATUS:
+1. Compilation reuse granularity - ACCEPTED (audit c6e62d0e5362451d9da064a355a50e5c). Do not redo or re-accept.
+2. Coherent feature-sized assignments - candidate implemented; deterministic validation and fresh independent audit pending.
+3. Cheap fail-fast check ordering - pending.
+4. Local bounded interruption/format recovery - pending.
+5. Selective parallel read-only helpers - pending.
+
+CHANGED FILES: AGENTS.md (tracked); build/agent-automation/{assignment_policy,coordinator,audit_contract,audit_supervisor,fake_harness,test_assignment_policy,test_coordinator,test_audit_supervisor}.py (ignored tooling).
+REPRODUCER/COVERAGE (direct checks, not acceptance):
+- direct-checks/assignment-policy-core-rerun-20261220T231322795632Z-05b07752.log: 21 tests OK (policy, verification progress, audit prompt).
+- direct-checks/coordinator-policy-20261220T231332397478Z-8f762987.log: 9 tests OK.
+- direct-checks/audit-supervisor-policy-20261220T231415166278Z-32c928cc.log: 60 tests OK.
+- direct-checks/policy-roles-peak-20261220T231736282314Z-d234eba8.log: 18 tests OK.
+- Retained initial failure: direct-checks/assignment-policy-core-20261220T231255962263Z-27c0fdf2.log (existing prompt assertion; fixed by keeping its exact phrase).
+REMAINING: coordinator mapped deterministic validation, then a fresh Savant HIGH independent audit before guarded commit/push. No push or acceptance claimed.
