@@ -19257,3 +19257,10 @@ VERIFICATION RUN HERE (Windows):
 - Linux was not run in this session; report it honestly.
 REMAINING: coordinator deterministic validation, fresh independent HIGH audit, then guarded commit/push. No package.
 NEXT: independent audit of the Fuzz slice; do not start another feature before acceptance.
+SOURCE CHECKPOINT: 5023044 (workspace HEAD; Fuzz slice accepted). AUTHOR: independent audit, 20 December 2026.
+TASK TYPE: implementation
+OUTCOME: Finish the InputId 0 Fuzz slice's user-facing inventory and guard it against shared-catalog drift.
+ACTIVE ASSIGNMENT: In resources/native/looper.js the INPUT 0 Effects Controls help paragraph (around line 87) still advertises only Q/C/D/T/B/K/Z and omits F (Fuzz), although the approved row and chain-field title now expose eight effects. Update that paragraph to the complete shared catalog and derive the advertised letter list from window.AionEffectCatalog instead of a hard-coded string; check the chain-field title/placeholder for the same drift. Add one focused FrontendTests.cjs assertion that every AionEffectCatalog letter appears in the input FX help/title text and that no loop-only letter (for example R/Reverse) is advertised. Do not change layout, controls, DSP, state schema or backend IDs; preserve the owner-approved row, MixerState v3 compatibility, real-time safety and all existing input FX behavior.
+CHANGED FILES: resources/native/looper.js and tests/FrontendTests.cjs only.
+VALIDATION: node --check resources/native/looper.js and tests/FrontendTests.cjs, then the existing WebView2 input FX layout check if the rebuilt Standalone is available; report unrun checks honestly.
+REMAINING: guarded commit/push after acceptance. No package.

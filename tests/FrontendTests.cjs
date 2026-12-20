@@ -1843,6 +1843,26 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert(!stripSource.includes('native-input-fx-scope-chain-preset'),'input scope chain preset selector is distinct from the strip selector');
  assert(panelSource.includes('INPUT FX SCOPE · NOT LOOP TRACK FX'),'input scope panel is clearly distinguished from loop track FX');
   assert(panelSource.includes('<button type="button" id="native-input-fx-scope-active-count" class="input-fx-active-count" aria-label="Input 0 FX scope active placements"></button>'),'input scope panel header active-placement summary is a keyboard-accessible button');
+  {
+   // Input FX help/title advertise the shared catalog, never a stale list that
+   // omits a supported regular effect or offers loop-only Reverse.
+   const textStart=looper.indexOf('const inputFxSharedCatalog=window.AionEffectCatalog;');
+   const textEnd=looper.indexOf('const inputFxPanel=document.createElement',textStart);
+   assert(textStart>=0&&textEnd>textStart,'locate catalog-derived input FX help/title text');
+   const titleStart=looper.indexOf('function inputFxChainTitle(catalog)');
+   const titleEnd=looper.indexOf('\n',titleStart);
+   assert(titleStart>=0&&titleEnd>titleStart,'locate catalog-derived input FX chain title helper');
+   const advertised=vm.runInNewContext(`(()=>{${looper.slice(textStart,textEnd)}
+${looper.slice(titleStart,titleEnd)}
+    return {letters:inputFxSharedLetters,help:inputFxSharedHelp,example:inputFxSharedChainExample,title:inputFxChainTitle(inputFxSharedCatalog)};})()`,{window:{AionEffectCatalog:catalog}});
+   const titleLetters=advertised.title.match(/Manual FX Chain — ([^,]+),/)?.[1].split('/')??[];
+   for(const entry of catalog)
+    assert(advertised.letters.includes(entry.letter)&&advertised.help.includes(`${entry.letter} (${entry.name})`)&&titleLetters.includes(entry.letter),'input FX help/title advertises shared catalog effect '+entry.letter);
+   assert(!advertised.letters.includes('R')&&!/\bR\s*\(/.test(advertised.help)&&!titleLetters.includes('R'),'input FX help/title never advertises loop-only Reverse');
+   assert(panelSource.includes('${inputFxSharedHelp}'),'input FX help paragraph uses the catalog-derived list');
+   assert(stripSource.includes('placeholder="${inputFxSharedChainExample}"')&&stripSource.includes('title="${inputFxChainTitle(window.AionEffectCatalog)}"'),'input FX chain field placeholder/title use catalog-derived text');
+   assert(looper.includes(':inputFxChainTitle(inputFxCatalog);'),'live chain-field title refresh keeps the catalog-derived text');
+  }
   assert(looper.includes("if(placed)openInputFxTarget(inputFxPanelsBySlot.get(placed.slot));"),'letter links share the input FX navigation helper; unplaced effects stay non-navigable');
   assert(looper.includes('inputFxOpen.addEventListener(\'click\',()=>openInputFxTarget(null));'),'FX button shares the input FX navigation helper');
   assert(looper.includes('bindInputFxSummaryControls([inputFxScopeActiveCount]);'),'the scope active-placement summary binds the shared navigation control');

@@ -61,6 +61,13 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         // with the INPUT mixer/router strip. The panel stays hidden until the
         // matching actual input tab is selected; its effect panels are the same
         // regular effect components reused by loop tracks through target adapters.
+        // Advertised input FX letters/help/title come from the shared regular
+        // catalog so a newly supported effect cannot be silently omitted from
+        // the input tab or chain field. Reverse stays loop-only (not catalogued).
+        const inputFxSharedCatalog=window.AionEffectCatalog;
+        const inputFxSharedLetters=inputFxSharedCatalog.map(effect=>effect.letter);
+        const inputFxSharedHelp=inputFxSharedCatalog.map(effect=>`${effect.letter} (${effect.name})`).join(', ');
+        const inputFxSharedChainExample=inputFxSharedLetters.slice(0,4).join('');
         const inputFxPanel=document.createElement('div');
         inputFxPanel.id='native-input-fx-panel';
         inputFxPanel.className='retro-module';
@@ -84,12 +91,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     <button id="native-input-fx-preset-delete" type="button" class="small">DELETE PRESET</button>
                 </div>
             </details>
-            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path, using the same regular panels, EQ graph/band editing/controls/presets and FULL/CHAIN preset semantics as loop tracks. Input FX supports up to four placements from Q (EQ), C (Compressor), D (Delay), T (Distortion), B (Reverb), K (Dusk) and Z (ZigZ); loop-only effects and Reverse stay in the Loop tabs and factory chain presets that need unsupported letters or more than four placements are rejected by native without truncation. FULL PRESET loads the complete input FX state; CHAIN PRESET loads order only and keeps matching placement settings.</p>
+            <p style="font-size:11px;color:#888;margin-top:6px;">This tab edits INPUT 0 (InputId 0) FX only, after trim on the WET path, using the same regular panels, EQ graph/band editing/controls/presets and FULL/CHAIN preset semantics as loop tracks. Input FX supports up to four placements from ${inputFxSharedHelp}; loop-only effects and Reverse stay in the Loop tabs and factory chain presets that need unsupported letters or more than four placements are rejected by native without truncation. FULL PRESET loads the complete input FX state; CHAIN PRESET loads order only and keeps matching placement settings.</p>
             </div>`;
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const inputFxStrip=document.createElement('div');
         inputFxStrip.className='input-fx-strip loop-track-fx-toolbar';
-        inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="QCDT" title="Manual FX Chain — Q/C/D/T/F/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs"><a id="native-input-fx-mixin-link" href="#mod-sync" class="mixin-link" aria-label="Input FX mixin time">mixin time: 2s</a></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group" role="group" aria-label="Input 0 effect toggles"></span>`;
+        inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="${inputFxSharedChainExample}" title="${inputFxChainTitle(window.AionEffectCatalog)}"><a id="native-input-fx-mixin-link" href="#mod-sync" class="mixin-link" aria-label="Input FX mixin time">mixin time: 2s</a></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group" role="group" aria-label="Input 0 effect toggles"></span>`;
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
@@ -977,6 +984,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         // adapters. The regular effect catalog and panel provisioning live in
         // equalizer.js; no input-only catalog or approximate slider cards exist.
         const inputFxCatalog=window.AionEffectCatalog;
+        function inputFxChainTitle(catalog){return `Manual FX Chain — ${catalog.map(effect=>effect.letter).join('/')}, up to four placements; other loop effects and Reverse are unavailable on inputs`;}
         const inputFxMetaByKey=Object.fromEntries(inputFxCatalog.map(effect=>[effect.key,effect]));
         const inputFxMetaByBackend=Object.fromEntries(inputFxCatalog.map(effect=>[effect.backend,effect]));
         // The regular loop-track row follows the canonical signal-chain order.
@@ -1347,7 +1355,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             if(inputFxRejectedChain||document.activeElement!==inputFxChain)inputFxChain.value=order;
             const chainTitle=unknown.length
                 ?`Unknown input FX placement(s) preserved: ${unknown.map(item=>item.fx.backend).join(', ')}. Chain edits are rejected until those slots are cleared individually.`
-                :'Manual FX Chain — Q/C/D/T/F/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs';
+                :inputFxChainTitle(inputFxCatalog);
             if(inputFxChain.title!==chainTitle)inputFxChain.title=chainTitle;
             if(inputFxMixinLink){const mixin=`mixin time: ${fxMixTimeSel?.value||'2s'}`;if(inputFxMixinLink.textContent!==mixin)inputFxMixinLink.textContent=mixin;}
             const key=JSON.stringify(unknown.map(item=>[item.fx.slot,item.fx.backend]));
