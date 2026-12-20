@@ -18915,3 +18915,14 @@ EVIDENCE:
 - build/agent-automation/dev-logs/linux-cache-input-fix-selftest-20261220.log
 
 REMAINING: metadata-only config change, no product rebuild. Full Linux gate and validation rerun are for the coordinator if required. Physical audio/listening not applicable. .S/.incbin hash limitation unchanged; cache stays enabled only in this gate.
+Handoff (SubQ Savant 1.4, 20 Dec 2026, checkpoint 64957a5, base 64957a53b2064597befb93490afe882a1f4bbd60)
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Make the Linux validation-cache input fix durable in its generator.
+OUTCOME: In build/agent-automation/configure_validation.py, include compiler_cache.py in validationGate.runnerFiles and in the linux-isolated-project-contracts step inputs alongside linux_gate.py, matching the live config.json. Do not change compiler_cache.py or linux_gate.py behaviour and do not touch product source/tests.
+VERIFICATION: Regenerate or recompute the validation key and confirm it stays 878bcfc391bdd15898781544628f60afda9782291ef6463e9d1be444c9ab05a6; confirm runner and step-input identity include helper sha256 d064d5788c998ce08f95eb89575c10b63802ed8efbb054a4d7d0c516fe19d886; run compiler_cache.py --selftest in WSL (expect SELFTEST PASS 23/23) and retain the log.
+REMAINING: Full Linux gate rerun if the coordinator requires it. Physical audio/listening not applicable. Keep exact HIGH-only Savant policy and owner stop.Handoff (SubQ Savant 1.4, 20 Dec 2026, checkpoint d5cd13f)
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: none; supervisor dispatch next.
+OUTCOME: Made the Linux validation-cache input fix durable in its generator. build/agent-automation/configure_validation.py now lists compiler_cache.py in validationGate.runnerFiles and in the linux-isolated-project-contracts step inputs alongside linux_gate.py, matching live config.json. No product source/tests changed; compiler_cache.py and linux_gate.py behaviour untouched.
+VERIFICATION: Recomputed validation key from live config stays 878bcfc391bdd15898781544628f60afda9782291ef6463e9d1be444c9ab05a6. Runner and step-input identity include compiler_cache.py sha256 d064d5788c998ce08f95eb89575c10b63802ed8efbb054a4d7d0c516fe19d886. configure_validation.py passes py_compile. WSL compiler_cache.py --selftest: SELFTEST PASS 23/23, log build/agent-automation/runs/compiler-cache-selftest-20261220-040624.log.
+REMAINING: Full Linux gate rerun if the coordinator requires it. Physical audio/listening not applicable. HIGH-only Savant policy and owner stop unchanged.
