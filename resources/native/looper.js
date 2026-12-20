@@ -89,7 +89,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         document.getElementById('fx-controls-container').append(inputFxPanel);
         const inputFxStrip=document.createElement('div');
         inputFxStrip.className='input-fx-strip loop-track-fx-toolbar';
-        inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="QCDT" title="Manual FX Chain — Q/C/D/T/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs"><a id="native-input-fx-mixin-link" href="#mod-sync" class="mixin-link" aria-label="Input FX mixin time">mixin time: 2s</a></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group" role="group" aria-label="Input 0 effect toggles"></span>`;
+        inputFxStrip.innerHTML=`<div class="loop-track-fx-group"><button type="button" class="small" id="native-input-fx-open" data-input-fx-open title="Go to FX Controls">FX</button><select id="native-input-fx-preset" aria-label="Load Complete Input FX Preset" title="Load Complete Input FX Preset"><option value="">FULL PRESET</option></select><select id="native-input-chain-preset" aria-label="Apply Input FX Preset" title="Load chain order only; keep current effect settings"><option value="">CHAIN PRESET</option></select><input id="native-input-fx-chain" type="text" maxlength="256" aria-label="Input FX Chain" placeholder="QCDT" title="Manual FX Chain — Q/C/D/T/F/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs"><a id="native-input-fx-mixin-link" href="#mod-sync" class="mixin-link" aria-label="Input FX mixin time">mixin time: 2s</a></div><span id="native-input-fx-links" class="input-fx-links loop-track-fx-group" role="group" aria-label="Input 0 effect toggles"></span>`;
         input.querySelector('.input-track-row > div:nth-child(2)')?.insertAdjacentElement('afterend',inputFxStrip);
         const output = document.createElement('div'); output.className='mixer-row';
         output.innerHTML=`<label for="native-master" class="mixer-label">VOLUME</label>
@@ -988,7 +988,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             .concat(inputFxCatalog.filter(effect=>!inputFxRegularChainOrder.includes(effect.letter)));
         const inputFxOrderPattern=new RegExp('^['+inputFxCatalog.map(effect=>effect.letter).join('')+']{0,4}$');
         // Same labels/colours as the regular loop-track toggle hyperlinks.
-        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue'],zigZ:['zigZ','#ff00ff']};
+        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],fuzz:['Fuzz','orange'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue'],zigZ:['zigZ','#ff00ff']};
         const inputFxToggleMeta=meta=>{
             const fallback=inputFxToggleFallback[meta.key]||[String(meta.letter||''),'#888'];
             return {label:meta.toggle||fallback[0],color:meta.color||fallback[1]};
@@ -1085,7 +1085,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 else if(action==='reset')fields={reset:true};
                 else if(action==='width')fields={width:{band:Number(data.band),edge:Number(data.edge)}};
                 else if(action==='set'){
-                    if(meta.key==='eq'||meta.key==='compressor'||meta.key==='drive')fields={parameters:data.values||{}};
+                    if(meta.key==='eq'||meta.key==='compressor'||meta.key==='drive'||meta.key==='fuzz')fields={parameters:data.values||{}};
                     else if(data.parameter!==undefined)fields={parameters:{[data.parameter]:Number(data.value)}};
                     else fields={parameters:data.values||{}};
                 }
@@ -1096,8 +1096,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 inputId:0,slot,backend,
                 id:name=>`native-input-0-fx-${slot}-${name}`,
                 mount:null,capabilities:{presets:true,exactRepeats:false,machineEngine:false},
-                variant:{name:'distortion',code:'T',color:'yellow'},
-                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='reverb'?'CONV. REVERB (B)':meta.key==='zigZ'?'ZIGZ PAN (Z)':'DUSK (K)'}`,
+                variant:meta.key==='fuzz'?{name:'fuzz',code:'F',color:'orange'}:{name:'distortion',code:'T',color:'yellow'},
+                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='fuzz'?'FUZZ (F)':meta.key==='reverb'?'CONV. REVERB (B)':meta.key==='zigZ'?'ZIGZ PAN (Z)':'DUSK (K)'}`,
                 identity,state,
                 ready:snapshot=>inputFxActive&&!!snapshot?.audioReady,
                 dispatch,
@@ -1347,7 +1347,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             if(inputFxRejectedChain||document.activeElement!==inputFxChain)inputFxChain.value=order;
             const chainTitle=unknown.length
                 ?`Unknown input FX placement(s) preserved: ${unknown.map(item=>item.fx.backend).join(', ')}. Chain edits are rejected until those slots are cleared individually.`
-                :'Manual FX Chain — Q/C/D/T/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs';
+                :'Manual FX Chain — Q/C/D/T/F/B/K/Z, up to four placements; other loop effects and Reverse are unavailable on inputs';
             if(inputFxChain.title!==chainTitle)inputFxChain.title=chainTitle;
             if(inputFxMixinLink){const mixin=`mixin time: ${fxMixTimeSel?.value||'2s'}`;if(inputFxMixinLink.textContent!==mixin)inputFxMixinLink.textContent=mixin;}
             const key=JSON.stringify(unknown.map(item=>[item.fx.slot,item.fx.backend]));

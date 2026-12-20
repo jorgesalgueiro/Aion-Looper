@@ -573,6 +573,32 @@ and physical-device checks are not established by software regressions.
   checks (not rerun here); no DSP, state schema, CLI protocol or capacity
   expansion is added by this UI slice.
 
+## Input FX Fuzz backend — candidate 20 December 2026
+
+- Extended the InputId 0 input FX slice with the next backend, `native:fuzz`,
+  reusing the existing native Drive kernel with `DriveKind::fuzz`: frozen Fuzz
+  controls `gain`/`bias`/`tone`/`volume`/`mix` and ranges, five fuzz preset
+  names/values, and the existing 10 ms parameter/bypass smoothing. There is no
+  input-only DSP, kind request field or second widget catalog.
+- `aion::InputFxBackend` appends `fuzz=8` after every existing value, so prior
+  backend IDs are unchanged. Four stable placement slots remain.
+  Generation-bound `mixer` `fx` requests accept `backend: "native:fuzz"` with
+  `enabled`, exclusive `preset` or `parameters` (finite numeric bounds before
+  exact double storage) and reject unknown slots/backends/presets/parameters
+  atomically. Snapshots expose `backend`, `enabled`, frozen preset name or
+  empty, and exact double `parameters`.
+- MixerState remains v3 with strict `FxSlot` XML storing the Fuzz preset index
+  and exact double parameters; v1/v2/v3 compatibility, malformed/future-state
+  rejection and preservation of the accepted chain are retained. The FX-only
+  preset library capture/apply includes Fuzz slots while strip/routing/monitor
+  fields remain excluded.
+- Distortion (T) and Fuzz (F) keep independent fixed-storage Drive instances
+  prepared off callback, so a slot can cross between those backends without
+  re-preparing on the audio callback. Live edits reuse the prepared instances,
+  and the audio callback allocates, frees and locks nothing. The shared regular
+  drive panel is provisioned through the explicit input placement adapter with
+  the Fuzz variant; the visible row gains only the supported F entry.
+
 ## Input FX ZigZ backend — candidate 19 December 2026
 
 - Extended the InputId 0 input FX slice with the next backend, `native:zigZ`,

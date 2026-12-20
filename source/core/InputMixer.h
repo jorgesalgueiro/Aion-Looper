@@ -28,14 +28,17 @@ enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // Stable backend identity, independent of user labels or placement indices.
 // This slice implements native:eq, native:compressor, native:delay,
 // native:drive (fixed owner-approved distortion DriveKind), native:reverb
-// (fixed convolution engine), native:dusk (fixed native Dusk DSP) and
-// native:zigZ (fixed native ZigZ pan DSP); the bounded registry can gain
-// backends later without renumbering existing IDs.
-enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5,dusk=6,zigZ=7};
-// Fixed native:drive kind contract. No kind UI or per-slot kind field exists;
-// the backend always reuses the existing Distortion controls/ranges/presets.
+// (fixed convolution engine), native:dusk (fixed native Dusk DSP),
+// native:zigZ (fixed native ZigZ pan DSP) and native:fuzz (the same native
+// Drive kernel with the fixed owner-approved fuzz DriveKind); the bounded
+// registry can gain backends later without renumbering existing IDs.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5,dusk=6,zigZ=7,fuzz=8};
+// Fixed native:drive/native:fuzz kind contracts. No kind UI or per-slot kind
+// field exists; each backend reuses its existing Drive controls/ranges/presets.
 inline constexpr DriveKind inputDriveKind=DriveKind::distortion;
+inline constexpr DriveKind inputFuzzKind=DriveKind::fuzz;
 inline DriveValues inputDriveDefaults() noexcept {return driveDefaults(inputDriveKind).values;}
+inline DriveValues inputFuzzDefaults() noexcept {return driveDefaults(inputFuzzKind).values;}
 inline constexpr std::size_t inputFxCapacity=4;
 // Fixed native:reverb contract: convolution engine only, existing six controls
 // and frozen convolution preset names/values; no engine selector or kind field.
@@ -65,6 +68,8 @@ struct InputFxSettings {
     std::uint8_t delayPreset=0;
     DriveValues drive=inputDriveDefaults();
     std::uint8_t drivePreset=0;
+    DriveValues fuzz=inputFuzzDefaults();
+    std::uint8_t fuzzPreset=0;
     ReverbValues reverb=reverbDefaults();
     std::uint8_t reverbPreset=0;
     DuskValues dusk=duskDefaults();
@@ -77,6 +82,13 @@ inline ZigZSettings inputZigZSettings(const InputFxSettings& fx) noexcept {
     state.values=fx.zigZ;
     state.enabled=fx.enabled;
     state.preset=fx.zigZPreset;
+    return state;
+}
+inline DriveSettings inputFuzzSettings(const InputFxSettings& fx) noexcept {
+    DriveSettings state{};
+    state.values=fx.fuzz;
+    state.enabled=fx.enabled;
+    state.preset=fx.fuzzPreset;
     return state;
 }
 inline DuskSettings inputDuskSettings(const InputFxSettings& fx) noexcept {
@@ -112,6 +124,7 @@ inline char inputFxLetter(InputFxBackend backend) noexcept {
         case InputFxBackend::reverb:return 'B';
         case InputFxBackend::dusk:return 'K';
         case InputFxBackend::zigZ:return 'Z';
+        case InputFxBackend::fuzz:return 'F';
         default:return '\0';
     }
 }
@@ -121,7 +134,7 @@ inline bool reorderInputFx(InputFxChain& chain,std::string_view order) noexcept 
     std::array<bool,inputFxCapacity> used{};
     for(std::size_t i=0;i<order.size();++i){
         InputFxBackend backend=InputFxBackend::empty;
-        for(unsigned b=1;b<=static_cast<unsigned>(InputFxBackend::zigZ);++b)
+        for(unsigned b=1;b<=static_cast<unsigned>(InputFxBackend::fuzz);++b)
             if(inputFxLetter(static_cast<InputFxBackend>(b))==order[i])backend=static_cast<InputFxBackend>(b);
         if(backend==InputFxBackend::empty)return false;
         next[i].backend=backend;
@@ -136,7 +149,8 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(fx.backend!=InputFxBackend::empty&&fx.backend!=InputFxBackend::equalizer
         &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay
         &&fx.backend!=InputFxBackend::drive&&fx.backend!=InputFxBackend::reverb
-        &&fx.backend!=InputFxBackend::dusk&&fx.backend!=InputFxBackend::zigZ)return false;
+        &&fx.backend!=InputFxBackend::dusk&&fx.backend!=InputFxBackend::zigZ
+        &&fx.backend!=InputFxBackend::fuzz)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
     if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
     if(fx.equalizerPreset>eqPresetNames.size())return false;
@@ -152,6 +166,7 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     DriveSettings driveState{};
     driveState.values=fx.drive;driveState.enabled=fx.enabled;driveState.preset=fx.drivePreset;
     if(!validDriveSettings(inputDriveKind,driveState))return false;
+    if(!validDriveSettings(inputFuzzKind,inputFuzzSettings(fx)))return false;
     if(fx.reverbPreset>reverbPresetNames.size())return false;
     const auto reverbState=inputReverbSettings(fx);
     if(reverbState.engine!=ReverbEngine::convolution||!validReverbSettings(reverbState))return false;
@@ -173,6 +188,8 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&(fx.dusk!=duskDefaults()||fx.duskPreset!=0))return false;
     if(fx.backend!=InputFxBackend::zigZ
         &&(fx.zigZ!=zigZDefaults()||fx.zigZPreset!=0))return false;
+    if(fx.backend!=InputFxBackend::fuzz
+        &&(fx.fuzz!=inputFuzzDefaults()||fx.fuzzPreset!=0))return false;
     return true;
 }
 inline bool validInputFxChain(const InputFxChain& chain) noexcept {
@@ -560,6 +577,10 @@ public:
                 const auto out=(*drives)[i].tick(wetLeft,wetRight);
                 wetLeft=out[0];wetRight=out[1];
             }
+            if(effect.fuzzReady&&!(*fuzzes)[i].isBypassed()){
+                const auto out=(*fuzzes)[i].tick(wetLeft,wetRight);
+                wetLeft=out[0];wetRight=out[1];
+            }
             if(effect.reverbActive||effect.reverbPrevious){
                 const float inputLeft=wetLeft,inputRight=wetRight;
                 float nextLeft=inputLeft,nextRight=inputRight;
@@ -634,8 +655,10 @@ private:
         bool compressorTail=false;
         bool delayEngaged=false;
         bool driveReady=false;
+        bool fuzzReady=false;
         DelaySettings delaySettings{};
         DriveSettings driveSettings{};
+        DriveSettings fuzzSettings{};
         Reverb* reverbActive=nullptr;
         Reverb* reverbPrevious=nullptr;
         int reverbActiveHandle=-1;
@@ -836,6 +859,13 @@ private:
             }
             runtime.driveReady=drive.prepare(rate,inputDriveKind,driveState);
             runtime.driveSettings=driveState;
+            auto& fuzz=(*fuzzes)[i];
+            DriveSettings fuzzState=driveDefaults(inputFuzzKind);
+            if(target.backend==InputFxBackend::fuzz){
+                fuzzState.values=target.fuzz;fuzzState.enabled=target.enabled;fuzzState.preset=target.fuzzPreset;
+            }
+            runtime.fuzzReady=fuzz.prepare(rate,inputFuzzKind,fuzzState);
+            runtime.fuzzSettings=fuzzState;
             auto& delay=(*delays)[i];
             if(delayReady[i]){
                 DelaySettings next{};
@@ -959,6 +989,17 @@ private:
                     if(drive.set(next))runtime.driveSettings=next;
                 }
             }
+            auto& fuzz=(*fuzzes)[i];
+            if(runtime.fuzzReady){
+                if(target.backend==InputFxBackend::fuzz){
+                    DriveSettings next{};
+                    next.values=target.fuzz;next.enabled=target.enabled;next.preset=target.fuzzPreset;
+                    if(runtime.fuzzSettings!=next&&fuzz.set(next))runtime.fuzzSettings=next;
+                }else if(runtime.fuzzSettings.enabled){
+                    auto next=runtime.fuzzSettings;next.enabled=false;
+                    if(fuzz.set(next))runtime.fuzzSettings=next;
+                }
+            }
             if(runtime.reverbActive){
                 if(target.backend==InputFxBackend::reverb){
                     const auto desired=inputReverbSettings(target);
@@ -1046,6 +1087,9 @@ private:
     // Drive storage is fixed-size and prepared only on the stopped prepare/open
     // boundary, so live backend/bypass/parameter transitions stay allocation-free.
     std::unique_ptr<std::array<Drive,inputFxCapacity>> drives=std::make_unique<std::array<Drive,inputFxCapacity>>();
+    // Fuzz reuses the same native Drive kernel with its own fixed DriveKind, so a
+    // slot can cross between T and F without re-preparing on the audio callback.
+    std::unique_ptr<std::array<Drive,inputFxCapacity>> fuzzes=std::make_unique<std::array<Drive,inputFxCapacity>>();
     // ZigZ state is prepared only on the stopped prepare boundary; live
     // enable/bypass/parameter/preset edits reuse the prepared instance.
     std::unique_ptr<std::array<ZigZ,inputFxCapacity>> zigZs=std::make_unique<std::array<ZigZ,inputFxCapacity>>();

@@ -10,6 +10,7 @@
         {key:'compressor',backend:'native:compressor',letter:'C',name:'Compressor',panel:'AionCompressorPanel',toggle:'Comp',color:'lightgreen'},
         {key:'delay',backend:'native:delay',letter:'D',name:'Delay',panel:'AionDelayPanel',toggle:'Dlay',color:'green'},
         {key:'drive',backend:'native:drive',letter:'T',name:'Distortion',panel:'AionDrivePanel',toggle:'disTr',color:'yellow'},
+        {key:'fuzz',backend:'native:fuzz',letter:'F',name:'Fuzz',panel:'AionDrivePanel',toggle:'Fuzz',color:'orange'},
         {key:'reverb',backend:'native:reverb',letter:'B',name:'Reverb',panel:'AionReverbPanel',toggle:'revB',color:'lightblue'},
         {key:'dusk',backend:'native:dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel',toggle:'dusK',color:'SlateBlue'},
         {key:'zigZ',backend:'native:zigZ',letter:'Z',name:'ZigZ',panel:'AionZigZPanel',toggle:'zigZ',color:'#ff00ff'}

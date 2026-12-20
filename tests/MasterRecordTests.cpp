@@ -533,6 +533,132 @@ int inputFxCoreTests(int block){
     driveWatch.begin();for(int n=0;n<block;++n)(void)driveWatch.process(0.1f,-0.1f);
     watching=false;masterCheck(operations==driveEditBefore,"input Drive update callback zero allocation/free");
 #endif
+    auto fuzzMixerStorage=std::make_unique<InputMixer>();
+    auto& fuzzMixer=*fuzzMixerStorage;MixerSettings fuzzSettings{};
+    auto& fuzzFx=fuzzSettings.input.fx[0];
+    fuzzFx.backend=InputFxBackend::fuzz;fuzzFx.enabled=true;
+    fuzzFx.fuzzPreset=2;fuzzFx.fuzz=drivePresets(inputFuzzKind)[1].values;
+    masterCheck(validMixerSettings(fuzzSettings),"input Fuzz preset chain valid");
+    auto mismatchedFuzz=fuzzSettings;mismatchedFuzz.input.fx[0].fuzzPreset=1;
+    masterCheck(!validMixerSettings(mismatchedFuzz),"input Fuzz preset/value mismatch rejected");
+    auto outOfRangeFuzz=fuzzSettings;outOfRangeFuzz.input.fx[0].fuzzPreset=0;
+    outOfRangeFuzz.input.fx[0].fuzz[0]=51;
+    masterCheck(!validMixerSettings(outOfRangeFuzz),"input Fuzz out-of-range rejected");
+    auto nonFiniteFuzz=fuzzSettings;nonFiniteFuzz.input.fx[0].fuzzPreset=0;
+    nonFiniteFuzz.input.fx[0].fuzz[1]=std::numeric_limits<double>::infinity();
+    masterCheck(!validMixerSettings(nonFiniteFuzz),"input Fuzz non-finite rejected");
+    auto staleFuzz=settings;staleFuzz.input.fx[0].fuzz[0]=25;
+    masterCheck(!validMixerSettings(staleFuzz),"input Fuzz canonical state rejected on other backend");
+    {
+        InputFxChain reorderChain{};
+        reorderChain[0].backend=InputFxBackend::fuzz;reorderChain[0].enabled=true;
+        reorderChain[0].fuzzPreset=2;
+        reorderChain[1].backend=InputFxBackend::equalizer;reorderChain[1].parameters[4]=7;
+        masterCheck(reorderInputFx(reorderChain,"QF")&&reorderChain[0].backend==InputFxBackend::equalizer
+            &&reorderChain[1].backend==InputFxBackend::fuzz&&reorderChain[1].fuzzPreset==2,
+            "input chain reorders Fuzz with retained settings");
+        const auto preserved=reorderChain;
+        masterCheck(!reorderInputFx(reorderChain,"FX")
+            &&reorderChain[0].backend==preserved[0].backend
+            &&reorderChain[1].backend==preserved[1].backend,
+            "invalid input chain order rejects without mutation");
+    }
+    masterCheck(fuzzMixer.configure(fuzzSettings),"input Fuzz configure");
+    fuzzMixer.prepare(48000);
+    Drive fuzzOracle;DriveSettings fuzzOracleSettings{};
+    fuzzOracleSettings.values=fuzzFx.fuzz;fuzzOracleSettings.enabled=true;fuzzOracleSettings.preset=2;
+    masterCheck(fuzzOracle.prepare(48000,inputFuzzKind,fuzzOracleSettings),"input Fuzz oracle prepare");
+    double fuzzChanged=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)fuzzMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        const auto expected=fuzzOracle.tick(left,right);
+        const auto taps=fuzzMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input Fuzz exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expected[0])<1e-6f
+            &&std::abs(taps.wet.right-expected[1])<1e-6f,
+            "input Fuzz existing native kernel parity");
+        masterCheck(taps.performed.left==taps.wet.left&&taps.performed.right==taps.wet.right,
+            "input Fuzz single processing before fader/pan");
+        fuzzChanged=std::max(fuzzChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(fuzzChanged>0.01,"input Fuzz preset changes audio");
+    auto fuzzNext=fuzzSettings;fuzzNext.input.fx[0].fuzzPreset=0;
+    fuzzNext.input.fx[0].fuzz=DriveValues{38,.2,4200,.6,.85};
+    masterCheck(validMixerSettings(fuzzNext)&&fuzzMixer.configure(fuzzNext),"input Fuzz smooth parameter update");
+    DriveSettings fuzzOracleNext{};
+    fuzzOracleNext.values=fuzzNext.input.fx[0].fuzz;fuzzOracleNext.enabled=true;
+    masterCheck(fuzzOracle.set(fuzzOracleNext),"input Fuzz oracle update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)fuzzMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        const auto expected=fuzzOracle.tick(left,right);
+        const auto taps=fuzzMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expected[0])<1e-6f
+            &&std::abs(taps.wet.right-expected[1])<1e-6f,
+            "input Fuzz native live edit parity");
+    }
+    auto fuzzBypass=fuzzNext;fuzzBypass.input.fx[0].enabled=false;
+    masterCheck(fuzzMixer.configure(fuzzBypass),"input Fuzz bypass config");
+    for(int n=0;n<32768;++n){
+        if(n%block==0)fuzzMixer.begin();
+        const auto taps=fuzzMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),"input Fuzz finite bypass ramp");
+        if(n>=20000)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input Fuzz settled bypass bit identity");
+    }
+    {
+        // T and F keep independent kernel instances: a slot can cross from one
+        // backend to the other without re-preparing on the audio callback.
+        auto bothMixerStorage=std::make_unique<InputMixer>();
+        auto& bothMixer=*bothMixerStorage;MixerSettings bothSettings{};
+        bothSettings.input.fx[0].backend=InputFxBackend::drive;bothSettings.input.fx[0].enabled=true;
+        bothSettings.input.fx[0].drivePreset=2;bothSettings.input.fx[0].drive=drivePresets(inputDriveKind)[1].values;
+        bothSettings.input.fx[1].backend=InputFxBackend::fuzz;bothSettings.input.fx[1].enabled=true;
+        bothSettings.input.fx[1].fuzzPreset=2;bothSettings.input.fx[1].fuzz=drivePresets(inputFuzzKind)[1].values;
+        masterCheck(validMixerSettings(bothSettings)&&bothMixer.configure(bothSettings),
+            "input Drive and Fuzz coexist in separate slots");
+        bothMixer.prepare(48000);
+        Drive driveCoexist, fuzzCoexist;
+        DriveSettings driveCoexistSettings{};
+        driveCoexistSettings.values=bothSettings.input.fx[0].drive;driveCoexistSettings.enabled=true;driveCoexistSettings.preset=2;
+        DriveSettings fuzzCoexistSettings{};
+        fuzzCoexistSettings.values=bothSettings.input.fx[1].fuzz;fuzzCoexistSettings.enabled=true;fuzzCoexistSettings.preset=2;
+        masterCheck(driveCoexist.prepare(48000,inputDriveKind,driveCoexistSettings)
+            &&fuzzCoexist.prepare(48000,inputFuzzKind,fuzzCoexistSettings),
+            "input Drive/Fuzz coexistence oracles prepare");
+        for(int n=0;n<4096;++n){
+            if(n%block==0)bothMixer.begin();
+            const float left=0.13f*std::sin(static_cast<float>(n)*0.11f);
+            const float right=-0.09f*std::sin(static_cast<float>(n)*0.19f);
+            const auto afterDrive=driveCoexist.tick(left,right);
+            const auto expected=fuzzCoexist.tick(afterDrive[0],afterDrive[1]);
+            const auto taps=bothMixer.process(left,right);
+            masterCheck(std::abs(taps.wet.left-expected[0])<1e-6f
+                &&std::abs(taps.wet.right-expected[1])<1e-6f,
+                "input Drive then Fuzz matches the serial native kernels");
+        }
+    }
+#ifdef AION_MASTER_RECORD_TESTS_EMBEDDED
+    auto fuzzWatchStorage=std::make_unique<InputMixer>();
+    auto& fuzzWatch=*fuzzWatchStorage;MixerSettings fuzzWatchSettings{};
+    fuzzWatchSettings.input.fx[0].backend=InputFxBackend::fuzz;
+    masterCheck(validMixerSettings(fuzzWatchSettings)&&fuzzWatch.configure(fuzzWatchSettings),
+        "input Fuzz watched setup");
+    fuzzWatch.prepare(48000);fuzzWatch.begin();
+    auto fuzzWatchNext=fuzzWatchSettings;fuzzWatchNext.input.fx[0].enabled=true;
+    masterCheck(fuzzWatch.configure(fuzzWatchNext),"input Fuzz watched enable admitted");
+    const auto fuzzBefore=operations;watching=true;
+    fuzzWatch.begin();for(int n=0;n<block;++n)(void)fuzzWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==fuzzBefore,"input Fuzz callback zero allocation/free");
+    auto fuzzWatchEdit=fuzzWatchNext;fuzzWatchEdit.input.fx[0].fuzz[0]=40;
+    masterCheck(fuzzWatch.configure(fuzzWatchEdit),"input Fuzz watched update admitted");
+    const auto fuzzEditBefore=operations;watching=true;
+    fuzzWatch.begin();for(int n=0;n<block;++n)(void)fuzzWatch.process(0.1f,-0.1f);
+    watching=false;masterCheck(operations==fuzzEditBefore,"input Fuzz update callback zero allocation/free");
+#endif
     auto reverbMixerStorage=std::make_unique<InputMixer>();
     auto& reverbMixer=*reverbMixerStorage;MixerSettings reverbSettings{};
     auto& reverbFx=reverbSettings.input.fx[0];
@@ -2066,6 +2192,209 @@ int inputFxDriveProcessorTests(int block){
     }
     std::cout<<"PASS input Drive processor "<<block
         <<": generation-bound requests, preset/parameter validation, exact double v3 XML, FX library roundtrip, v1/v2 compatibility and Loop Drive isolation\n";
+    return 0;
+}
+
+int inputFxFuzzProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto command=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+        return f.call([&](juce::DynamicObject& o){
+            o.setProperty("operation","mixer");o.setProperty("action",action);o.setProperty("inputId",0);
+            o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+            if(build)build(o);
+        });
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    const auto slotAt=[&](int which){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==which)found=slot;
+        return found;
+    };
+    const auto controls=driveControls(inputFuzzKind);
+    const auto presets=drivePresets(inputFuzzKind);
+    const auto paramsMatch=[&](const juce::var& stored,const DriveValues& values,double tolerance=1e-12){
+        const auto params=stored.getProperty("parameters",{});
+        for(std::size_t n=0;n<controls.size();++n){
+            const juce::Identifier name(juce::String(controls[n].name.data(),static_cast<int>(controls[n].name.size())));
+            if(!params.hasProperty(name)
+                ||std::abs(static_cast<double>(params.getProperty(name,{}))-values[n])>tolerance)return false;
+        }
+        return true;
+    };
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",1);o.setProperty("backend","native:eq");o.setProperty("enabled",true);
+        auto* values=new juce::DynamicObject();values->setProperty("p1Gain",5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Fuzz fixture other slot");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){o.setProperty("backend","native:unknown");}).getProperty("ok",{})),
+        "input Fuzz rejects unknown backend");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input Fuzz rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");o.setProperty("preset","Big Muff");
+        auto* values=new juce::DynamicObject();values->setProperty("gain",30);o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Fuzz rejects preset plus parameters");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");
+        auto* values=new juce::DynamicObject();values->setProperty("gain",0.5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Fuzz rejects parameter below decimal minimum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");
+        auto* values=new juce::DynamicObject();values->setProperty("bias",0.6);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Fuzz rejects parameter above decimal maximum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Fuzz rejects unknown parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");
+        auto* values=new juce::DynamicObject();values->setProperty("gain","30");
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Fuzz rejects non-numeric parameter");
+    masterCheck(!slotAt(0).isObject(),"rejected input Fuzz requests leave the empty slot untouched");
+    const auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");o.setProperty("preset","Big Muff");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input Fuzz preset selected");
+    const auto& muff=presets[1].values;
+    auto stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:fuzz"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="Big Muff"
+        &&paramsMatch(stored,muff),
+        "input Fuzz preset stores backend, bypass and frozen native values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input Fuzz enabled through generation-bound fx request");
+    stored=slotAt(0);
+    masterCheck(static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="Big Muff"
+        &&paramsMatch(stored,muff),
+        "input Fuzz enable keeps the selected preset values");
+    const auto presetSave=command("savePreset",[](juce::DynamicObject& o){o.setProperty("name","Fuzz Chain");});
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==2,
+        "input FX library captures Fuzz and other slots");
+    const DriveValues custom{41.1234567890123,.2345678901234567,4234.567890123456,.543210987654321,.8765432109876543};
+    masterCheck(static_cast<bool>(fxRequest([&](juce::DynamicObject& o){
+        o.setProperty("backend","native:fuzz");
+        auto* values=new juce::DynamicObject();
+        for(std::size_t n=0;n<controls.size();++n)
+            values->setProperty(juce::Identifier(juce::String(controls[n].name.data(),static_cast<int>(controls[n].name.size()))),custom[n]);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Fuzz custom double parameter update accepted");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()
+        &&paramsMatch(stored,custom,0.0),
+        "input Fuzz parameter edit resets preset and preserves exact double state");
+    // Exact double XML roundtrip for custom (non-preset) Fuzz state.
+    juce::MemoryBlock customSaved;f.p->getStateInformation(customSaved);
+    MixerFixture customRestored(block);
+    customRestored.p->setStateInformation(customSaved.getData(),static_cast<int>(customSaved.getSize()));
+    customRestored.pump(block);
+    const auto restoredCustomStrip=((*customRestored.snapshot().getProperty("mixer",{})
+        .getProperty("inputs",{}).getArray())[0]);
+    const auto restoredCustomSlots=restoredCustomStrip.getProperty("fxSlots",{}).getArray();
+    juce::var customSlot;
+    if(restoredCustomSlots)for(const auto& slot: *restoredCustomSlots)
+        if(static_cast<int>(slot.getProperty("slot",{}))==0)customSlot=slot;
+    masterCheck(customSlot.getProperty("backend",{}).toString()=="native:fuzz"
+        &&customSlot.getProperty("preset",{}).toString().isEmpty()
+        &&paramsMatch(customSlot,custom,0.0),
+        "MixerState v3 preserves exact double Fuzz state without a preset");
+    // v3 save/restore keeps Fuzz backend/preset/values without a new schema version.
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    const auto applied=command("applyPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",presetId);});
+    masterCheck(static_cast<bool>(applied.getProperty("ok",{})),"input FX library apply restores Fuzz chain");
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    auto savedXml=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    masterCheck(savedXml!=nullptr&&savedXml->getChildByName("MixerState")->getIntAttribute("version")==3,
+        "input Fuzz persists in MixerState v3");
+    auto* fuzzSlotXml=savedXml?savedXml->getChildByName("MixerState")->getChildByName("InputStrip")
+        ->getChildByName("FxSlots")->getChildElement(0):nullptr;
+    masterCheck(fuzzSlotXml!=nullptr&&fuzzSlotXml->getStringAttribute("slot")=="0"
+        &&fuzzSlotXml->getStringAttribute("backend")=="native:fuzz"
+        &&fuzzSlotXml->getStringAttribute("enabled")=="1"
+        &&fuzzSlotXml->getStringAttribute("preset")=="2"
+        &&fuzzSlotXml->getChildByName("Parameters")!=nullptr,
+        "MixerState v3 stores strict native:fuzz FxSlot XML");
+    MixerFixture restored(block);
+    restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto verifyPreserved=[&](const char* why){
+        const auto state=restored.snapshot().getProperty("mixer",{});
+        const auto strip=(*state.getProperty("inputs",{}).getArray())[0];
+        const auto fx=strip.getProperty("fxSlots",{}).getArray();
+        masterCheck(fx&&fx->size()==2
+            &&(*fx)[0].getProperty("backend",{}).toString()=="native:fuzz"
+            &&(*fx)[0].getProperty("preset",{}).toString()=="Big Muff"
+            &&static_cast<bool>((*fx)[0].getProperty("enabled",{}))
+            &&paramsMatch((*fx)[0],muff)
+            &&static_cast<int>((*fx)[1].getProperty("slot",{}))==1,why);
+    };
+    verifyPreserved("MixerState v3 restores Fuzz slot identity/state");
+    const auto rejectVariant=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+        auto bad=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        masterCheck(bad!=nullptr,why);mutate(*bad);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*bad,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved(why);
+    };
+    const auto fuzzSlotOf=[](juce::XmlElement& xml){
+        return xml.getChildByName("MixerState")->getChildByName("InputStrip")->getChildByName("FxSlots")
+            ->getChildElement(0);
+    };
+    rejectVariant("input Fuzz state missing preset rejected",[&](juce::XmlElement& xml){
+        fuzzSlotOf(xml)->removeAttribute("preset");
+    });
+    rejectVariant("input Fuzz state bad preset rejected",[&](juce::XmlElement& xml){
+        fuzzSlotOf(xml)->setAttribute("preset","6");
+    });
+    rejectVariant("input Fuzz state preset mismatch rejected",[&](juce::XmlElement& xml){
+        fuzzSlotOf(xml)->getChildByName("Parameters")->setAttribute("gain","21");
+    });
+    rejectVariant("input Fuzz state out-of-range parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=fuzzSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("gain","51");
+    });
+    rejectVariant("input Fuzz state non-finite parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=fuzzSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("bias","nan");
+    });
+    rejectVariant("input Fuzz state missing parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=fuzzSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->removeAttribute("mix");
+    });
+    rejectVariant("input Fuzz state extra parameter rejected",[&](juce::XmlElement& xml){
+        auto* slot=fuzzSlotOf(xml);slot->setAttribute("preset","0");
+        slot->getChildByName("Parameters")->setAttribute("extra","1");
+    });
+    // v2 keeps the Fuzz chain; v1 remains an empty-chain format.
+    {
+        auto v2=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v2->getChildByName("MixerState")->setAttribute("version",2);
+        v2->getChildByName("MixerState")->removeChildElement(v2->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock bytes;f.p->copyXmlToBinary(*v2,bytes);
+        restored.p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));
+        verifyPreserved("MixerState v2 loads the Fuzz FX chain");
+        auto v1=f.p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+        v1->getChildByName("MixerState")->setAttribute("version",1);
+        v1->getChildByName("MixerState")->removeChildElement(v1->getChildByName("MixerState")->getChildByName("InputFxLibrary"),true);
+        juce::MemoryBlock v1Bytes;f.p->copyXmlToBinary(*v1,v1Bytes);
+        restored.p->setStateInformation(v1Bytes.getData(),static_cast<int>(v1Bytes.getSize()));
+        verifyPreserved("MixerState v1 non-empty Fuzz chain rejected");
+    }
+    std::cout<<"PASS input Fuzz processor "<<block
+        <<": generation-bound requests, preset/parameter validation, exact double v3 XML, FX library roundtrip, v1/v2 compatibility and native Drive-kind parity\n";
     return 0;
 }
 
@@ -3617,6 +3946,7 @@ int inputMixerProcessorTests(int block){
     if(const auto result=inputFxCompressorProcessorTests(block))return result;
     if(const auto result=inputFxDelayProcessorTests(block))return result;
     if(const auto result=inputFxDriveProcessorTests(block))return result;
+    if(const auto result=inputFxFuzzProcessorTests(block))return result;
     if(const auto result=inputFxReverbProcessorTests(block))return result;
     if(const auto result=inputFxDuskProcessorTests(block))return result;
     if(const auto result=inputFxZigZProcessorTests(block))return result;

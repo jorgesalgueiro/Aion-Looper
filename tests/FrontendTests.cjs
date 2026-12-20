@@ -1784,19 +1784,20 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const looper=read('looper.js');
  const catalogScope={window:{}};vm.runInNewContext(read('equalizer.js'),catalogScope);
  const catalog=catalogScope.window.AionEffectCatalog;
- assert(Array.isArray(catalog)&&catalog.length===7,'one shared regular-effect catalog');
+ assert(Array.isArray(catalog)&&catalog.length===8,'one shared regular-effect catalog');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.key,entry.backend,entry.letter,entry.panel]))),[
 
   ['eq','native:eq','Q','AionEqualizerPanel'],
   ['compressor','native:compressor','C','AionCompressorPanel'],
   ['delay','native:delay','D','AionDelayPanel'],
   ['drive','native:drive','T','AionDrivePanel'],
+  ['fuzz','native:fuzz','F','AionDrivePanel'],
   ['reverb','native:reverb','B','AionReverbPanel'],
   ['dusk','native:dusk','K','AionDuskPanel'],
   ['zigZ','native:zigZ','Z','AionZigZPanel']
  ],'shared catalog keeps stable backend/letter/panel identities');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.toggle,entry.color]))),[
-  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff']
+  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['Fuzz','orange'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff']
  ],'shared catalog carries the regular loop-track toggle labels and colours');
  assert(!catalog.some(entry=>entry.key==='reverse'||entry.letter==='R'),'input/regular catalog excludes loop-only Reverse');
  const drumsPreset=catalogScope.window.AionEqPresetValues('Drums');
@@ -1917,6 +1918,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   {key:'compressor',backend:'native:compressor',letter:'C',name:'COMPRESSOR'},
   {key:'delay',backend:'native:delay',letter:'D',name:'DELAY'},
   {key:'drive',backend:'native:drive',letter:'T',name:'DISTORTION'},
+  {key:'fuzz',backend:'native:fuzz',letter:'F',name:'FUZZ'},
   {key:'reverb',backend:'native:reverb',letter:'B',name:'CONV. REVERB'},
   {key:'dusk',backend:'native:dusk',letter:'K',name:'DUSK'},
   {key:'zigZ',backend:'native:zigZ',letter:'Z',name:'ZigZ'}];
@@ -2916,7 +2918,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
     ['','native:future','true']],'link row keeps known letters and shows an unknown slot');
    const fullRow=h.api.links().children.filter(holder=>!holder.dataset.unavailable).map(holder=>[holder.children[1].textContent,holder.children[1].dataset.letter]);
    assert.deepEqual(JSON.parse(JSON.stringify(fullRow)),[
-    ['eQ','Q'],['Comp','C'],['disTr','T'],['Dlay','D'],['revB','B'],['dusK','K'],['zigZ','Z']],'the complete regular effect row is always present in regular order, independent of the placed chain');
+    ['eQ','Q'],['Comp','C'],['disTr','T'],['Fuzz','F'],['Dlay','D'],['revB','B'],['dusK','K'],['zigZ','Z']],'the complete regular effect row is always present in regular order, independent of the placed chain');
    h.setRpc(async()=>({ok:true}));
    const reverbKey=h.api.links().children.find(holder=>holder.dataset.effectKey==='reverb');
    reverbKey.children[0].checked=true;await reverbKey.children[0].listeners.change[0]();

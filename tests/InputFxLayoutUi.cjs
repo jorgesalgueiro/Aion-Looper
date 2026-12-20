@@ -29,7 +29,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
   await wait(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'letter links');
   assert.deepEqual(JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('#native-input-fx-links button')].map(e=>[e.dataset.letter,e.textContent]))`)),
-   [['Q','eQ'],['C','Comp'],['T','disTr'],['D','Dlay'],['B','revB'],['K','dusK'],['Z','zigZ']],'input effect row keeps every regular loop-track label/toggle in regular order, independent of the placed chain');
+   [['Q','eQ'],['C','Comp'],['T','disTr'],['F','Fuzz'],['D','Dlay'],['B','revB'],['K','dusK'],['Z','zigZ']],'input effect row keeps every regular loop-track label/toggle in regular order, independent of the placed chain');
   assert.equal(await evaluate(`document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length`),4,'placed effects mark exactly their own row toggles');
   assert.equal(await evaluate(`document.getElementById('native-input-fx-chain').maxLength`),256,'input chain field matches loop-track bounded text input');
   assert(await evaluate(`[...document.getElementById('native-input-chain-preset').options].some(o=>o.value==='factory:Vocal Air'&&o.textContent==='[CHAIN] Vocal Air')`),'unsupported factory chain presets are shown honestly, not silently filtered');
@@ -137,7 +137,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   // Repeated chain rebuilds destroy detached panels and their global window
   // blur/pagehide/slider listeners instead of accumulating them.
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
-  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===7&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'empty input FX layout keeps the full regular row');
+  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===8&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'empty input FX layout keeps the full regular row');
   await evaluate(`(()=>{const tracked=new Set(['blur','pagehide','pointerup','pointercancel','keyup']);const add=window.addEventListener,remove=window.removeEventListener;const audit=window.__fxListenerAudit={adds:0,removes:0};window.addEventListener=function(type,fn,options){if(tracked.has(type))++audit.adds;return add.call(this,type,fn,options);};window.removeEventListener=function(type,fn,options){if(tracked.has(type))++audit.removes;return remove.call(this,type,fn,options);};window.__fxRestoreListeners=()=>{window.addEventListener=add;window.removeEventListener=remove;};})()`);
   try{
    for(let cycle=0;cycle<4;++cycle){
@@ -153,7 +153,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     const beforeClear=await evaluate(`window.__fxListenerAudit.adds-window.__fxListenerAudit.removes`);
     assert(beforeClear>0,'rebuilt panels register global listeners');
     assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
-    await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===7&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'cleared input FX layout keeps the full regular row');
+    await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===8&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'cleared input FX layout keeps the full regular row');
     const afterClear=await evaluate(`(()=>{const delta=window.__fxListenerAudit.adds-window.__fxListenerAudit.removes;window.dispatchEvent(new Event('blur'));return {delta,detachedBlur:window.__detachedBlur||0};})()`);
     assert.equal(afterClear.delta,0,'destroyed input panels leave no global window listeners behind');
     assert.equal(afterClear.detachedBlur,0,'detached input panel controls receive no blur work');

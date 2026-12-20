@@ -810,6 +810,7 @@ const char* inputFxBackendName(aion::InputFxBackend backend) noexcept {
     case aion::InputFxBackend::reverb:return "native:reverb";
     case aion::InputFxBackend::dusk:return "native:dusk";
     case aion::InputFxBackend::zigZ:return "native:zigZ";
+    case aion::InputFxBackend::fuzz:return "native:fuzz";
     case aion::InputFxBackend::empty:return "empty";
     }
     return "empty";
@@ -829,6 +830,13 @@ juce::String inputFxPresetName(aion::InputFxBackend backend,std::uint8_t preset)
     }
     if(backend==aion::InputFxBackend::drive){
         const auto presets=aion::drivePresets(aion::inputDriveKind);
+        if(preset&&preset<=presets.size()){
+            const auto name=presets[preset-1].name;
+            return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
+        }
+    }
+    if(backend==aion::InputFxBackend::fuzz){
+        const auto presets=aion::drivePresets(aion::inputFuzzKind);
         if(preset&&preset<=presets.size()){
             const auto name=presets[preset-1].name;
             return juce::String::fromUTF8(name.data(),static_cast<int>(name.size()));
@@ -883,6 +891,14 @@ juce::ValueTree makeInputFxSlotsTree(const aion::InputFxChain& chain){
                 values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     mixerExactDouble(effect.drive[n]),nullptr);
             }
+        }else if(effect.backend==aion::InputFxBackend::fuzz){
+            fx.setProperty("preset",juce::String(static_cast<int>(effect.fuzzPreset)),nullptr);
+            const auto controls=aion::driveControls(aion::inputFuzzKind);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];
+                values.setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    mixerExactDouble(effect.fuzz[n]),nullptr);
+            }
         }else if(effect.backend==aion::InputFxBackend::reverb){
             fx.setProperty("preset",juce::String(static_cast<int>(effect.reverbPreset)),nullptr);
             for(std::size_t n=0;n<aion::reverbControls.size();++n){
@@ -927,7 +943,7 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
         const auto backend=fx.getProperty("backend").toString();
         if(backend!="native:eq"&&backend!="native:compressor"&&backend!="native:delay"
             &&backend!="native:drive"&&backend!="native:reverb"&&backend!="native:dusk"
-            &&backend!="native:zigZ"){
+            &&backend!="native:zigZ"&&backend!="native:fuzz"){
             reason="Project input FX slot is invalid or unsupported";return false;
         }
         const auto values=fx.getChild(0);
@@ -1055,7 +1071,7 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                 }
                 nextFx.dusk[n]=number;
             }
-        }else{
+        }else if(backend=="native:zigZ"){
             std::uint64_t preset=0;
             if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
                 ||!mixerUnsigned(fx.getProperty("preset"),aion::zigZPresetNames.size(),preset)
@@ -1074,6 +1090,29 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
                 }
                 nextFx.zigZ[n]=number;
             }
+        }else if(backend=="native:fuzz"){
+            const auto controls=aion::driveControls(aion::inputFuzzKind);
+            const auto presets=aion::drivePresets(aion::inputFuzzKind);
+            std::uint64_t preset=0;
+            if(fx.getNumProperties()!=4||!fx.hasProperty("preset")
+                ||!mixerUnsigned(fx.getProperty("preset"),presets.size(),preset)
+                ||!values.hasType("Parameters")||values.getNumChildren()!=0
+                ||values.getNumProperties()!=static_cast<int>(controls.size())){
+                reason="Project input Fuzz parameters are invalid";return false;
+            }
+            nextFx.backend=aion::InputFxBackend::fuzz;
+            nextFx.fuzzPreset=static_cast<std::uint8_t>(preset);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];double number=0;
+                const juce::Identifier name(juce::String(spec.name.data(),spec.name.size()));
+                if(!values.hasProperty(name)||!mixerNumber(values.getProperty(name),number)
+                    ||number<spec.minimum||number>spec.maximum){
+                    reason="Project input Fuzz parameter outside range";return false;
+                }
+                nextFx.fuzz[n]=number;
+            }
+        }else{
+            reason="Project input FX slot is invalid or unsupported";return false;
         }
     }
     if(!aion::validInputFxChain(chain)){reason="Project mixer FX slot container is invalid";return false;}
@@ -1167,6 +1206,14 @@ juce::Array<juce::var> inputFxSlotsValue(const aion::InputFxChain& chain){
                 const auto& spec=controls[n];
                 values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
                     effect.drive[n]);
+            }
+        }else if(effect.backend==aion::InputFxBackend::fuzz){
+            fx->setProperty("preset",inputFxPresetName(effect.backend,effect.fuzzPreset));
+            const auto controls=aion::driveControls(aion::inputFuzzKind);
+            for(std::size_t n=0;n<controls.size();++n){
+                const auto& spec=controls[n];
+                values->setProperty(juce::Identifier(juce::String(spec.name.data(),spec.name.size())),
+                    effect.fuzz[n]);
             }
         }else if(effect.backend==aion::InputFxBackend::reverb){
             fx->setProperty("preset",inputFxPresetName(effect.backend,effect.reverbPreset));
@@ -7357,7 +7404,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const auto text=order.toString();
             const auto utf8=text.toRawUTF8();
             if(!aion::reorderInputFx(next.input.fx,std::string_view(utf8,static_cast<std::size_t>(text.getNumBytesAsUTF8()))))
-                return fail("Input chain supports up to four effects: Q C D T B K Z");
+                return fail("Input chain supports up to four effects: Q C D T F B K Z");
             if(!aion::validMixerSettings(next))return fail("Invalid input FX chain");
         }else if(action=="fx"){
             const auto inputId=request.getProperty("inputId",{}),slotValue=request.getProperty("slot",{});
@@ -7383,6 +7430,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     else if(effect.backend==aion::InputFxBackend::reverb){effect.reverb=aion::reverbDefaults();effect.reverbPreset=0;}
                     else if(effect.backend==aion::InputFxBackend::dusk){effect.dusk=aion::duskDefaults();effect.duskPreset=0;}
                     else if(effect.backend==aion::InputFxBackend::zigZ){effect.zigZ=aion::zigZDefaults();effect.zigZPreset=0;}
+                    else if(effect.backend==aion::InputFxBackend::fuzz){effect.fuzz=aion::inputFuzzDefaults();effect.fuzzPreset=0;}
                     changed=true;
                 }
             }
@@ -7431,6 +7479,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                     else if(name=="native:reverb")nextBackend=aion::InputFxBackend::reverb;
                     else if(name=="native:dusk")nextBackend=aion::InputFxBackend::dusk;
                     else if(name=="native:zigZ")nextBackend=aion::InputFxBackend::zigZ;
+                    else if(name=="native:fuzz")nextBackend=aion::InputFxBackend::fuzz;
                     else return fail("Unsupported input FX backend");
                     if(effect.backend!=nextBackend){
                         const bool keepEnabled=effect.enabled;
@@ -7580,6 +7629,26 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         effect.zigZ[n]=number;
                     }
                     effect.zigZPreset=0;
+                }else if(effect.backend==aion::InputFxBackend::fuzz){
+                    if(!params)return fail("Expected native Fuzz parameter object");
+                    const auto controls=aion::driveControls(aion::inputFuzzKind);
+                    const auto count=params->getProperties().size();
+                    if(count==0||count>static_cast<int>(controls.size()))
+                        return fail("Expected bounded input Fuzz parameters");
+                    for(const auto& item:params->getProperties()){
+                        const auto name=item.name.toString();std::size_t n=0;
+                        for(;n<controls.size();++n)
+                            if(name==juce::String(controls[n].name.data(),static_cast<int>(controls[n].name.size())))break;
+                        if(n==controls.size())return fail("Unknown input Fuzz parameter");
+                        const auto value=item.value;
+                        if(!(value.isDouble()||value.isInt()||value.isInt64()))
+                            return fail("Expected numeric input Fuzz parameter");
+                        const double number=static_cast<double>(value);const auto& spec=controls[n];
+                        if(!std::isfinite(number)||number<spec.minimum||number>spec.maximum)
+                            return fail("Input Fuzz parameter outside range");
+                        effect.fuzz[n]=number;
+                    }
+                    effect.fuzzPreset=0;
                 }else return fail("Expected native EQ parameter object");
                 changed=true;
             }
@@ -7659,7 +7728,17 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
                         return fail("Unknown input ZigZ preset");
                     effect.zigZPreset=static_cast<std::uint8_t>(which+1);
                     effect.zigZ=presetState.values;
-                }else return fail("Expected native Compressor, Delay, Drive, Reverb, Dusk or ZigZ backend");
+                }else if(effect.backend==aion::InputFxBackend::fuzz){
+                    const auto presets=aion::drivePresets(aion::inputFuzzKind);
+                    unsigned which=0;
+                    for(;which<presets.size();++which){
+                        const auto& spec=presets[which].name;
+                        if(preset.toString()==juce::String::fromUTF8(spec.data(),static_cast<int>(spec.size())))break;
+                    }
+                    if(which==presets.size())return fail("Unknown input Fuzz preset");
+                    effect.fuzzPreset=static_cast<std::uint8_t>(which+1);
+                    effect.fuzz=presets[which].values;
+                }else return fail("Expected native Compressor, Delay, Drive, Fuzz, Reverb, Dusk or ZigZ backend");
                 changed=true;
             }
             if(!changed||!aion::validMixerSettings(next))return fail("Invalid input FX settings");

@@ -749,7 +749,7 @@ buttons and CLI use this same processor path; no input flag is required from the
 client. This is implemented in the native preview; see MIGRATION_CURRENT.md for
 executed Windows/Linux coverage and the remaining integration observation.
 
-### Input FX (native EQ, Compressor, Delay, Drive, Reverb, Dusk and ZigZ backends)
+### Input FX (native EQ, Compressor, Delay, Drive, Fuzz, Reverb, Dusk and ZigZ backends)
 
 InputId 0 has four bounded placement slots with stable indices 0..3. Implemented
 backends are `native:eq` (existing stereo native EQ and its parameter names/ranges),
@@ -761,6 +761,10 @@ transition), `native:drive` (existing native Drive DSP with the fixed
 owner-approved distortion `DriveKind`: existing `amount`/`shape`/`tone`/`volume`/
 `mix` control names/ranges, frozen 6 `distortionPresets` names and existing
 10 ms parameter/bypass smoothing; there is no kind request field or kind UI),
+`native:fuzz` (the same existing native Drive kernel with the fixed
+owner-approved fuzz `DriveKind`: existing `gain`/`bias`/`tone`/`volume`/`mix`
+control names/ranges, frozen 5 fuzz preset names and the same 10 ms
+parameter/bypass smoothing; no input-only DSP or second widget catalog),
 `native:reverb` (existing native Reverb convolution DSP for the fixed
 convolution engine: existing `volume`/`mix`/`duration`/`decay`/`damp`/`predelay`
 control names/ranges, frozen 17 convolution preset names/values and existing
@@ -784,7 +788,7 @@ Links select that input's tab in Effects Controls and reveal that placement's
 panel. No Reverse control or loop-only effect is added to inputs. All factory
 chain presets are listed in full instead of silently filtering out unsupported
 letters or over-capacity orders; selecting one that input capacity/backends
-cannot represent (input supports up to four of Q C D T B K Z) is rejected with an
+cannot represent (input supports up to four of Q C D T F B K Z) is rejected with an
 honest error and no truncated order is sent. Saved input presets also provide
 order-only chain recall through `applyChainPreset`.
 Input placements use the SAME regular effect presentation components as loop
@@ -794,7 +798,7 @@ explicit target adapters carrying `inputId` and `slot`. There is no second
 effect catalog or input-only slider/card approximation. Each occupied placement
 renders its own regular panel with prefixed unique DOM IDs: the interactive EQ
 canvas/band handles/sliders and presets, Compressor curve and controls, Delay
-controls, Distortion controls, fixed-convolution Reverb controls and Dusk
+controls, Distortion/Fuzz controls, fixed-convolution Reverb controls and Dusk
 controls, plus the regular effect preset selectors for the backends that store
 presets. Input EQ has no stored native preset-name/settings field, so its
 regular preset selector applies the same native EQ preset values through the
@@ -806,7 +810,7 @@ controls stay in the mixer.
 
 `mixer` action `chain`, `inputId:0`, `order:"QCDT"` edits the whole input chain
 atomically. Letters are Q (EQ), C (Compressor), D (Delay), T (Distortion),
-B (Reverb), K (Dusk) and Z (ZigZ). The current capacity remains four placements. Each
+F (Fuzz), B (Reverb), K (Dusk) and Z (ZigZ). The current capacity remains four placements. Each
 retained occurrence keeps its complete settings and bypass/preset state;
 new occurrences start with native defaults, bypassed. Empty order clears the
 chain. Unsupported letters (including Reverse), invalid types and over-capacity
@@ -838,6 +842,8 @@ python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"sl
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:delay","parameters":{"time":0.25,"mix":0.6,"sync":1},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:drive","enabled":true,"preset":"tube-warmth","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:drive","parameters":{"amount":55,"shape":0.6,"tone":4500,"volume":0.75,"mix":0.8},"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:fuzz","enabled":true,"preset":"Big Muff","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:fuzz","parameters":{"gain":42,"bias":0.2,"tone":4200,"volume":0.6,"mix":0.85},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":3,"backend":"native:reverb","enabled":true,"preset":"hall","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":3,"backend":"native:reverb","parameters":{"volume":1.1,"mix":0.4,"damp":6500,"predelay":0.03},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:dusk","enabled":true,"preset":"ghost-choir","generation":123}'
@@ -852,7 +858,7 @@ python tools/aion.py request '{"operation":"compressor","action":"curve","inputI
 
 Replies acknowledge admission through the existing mixer owner; snapshots expose
 `mixer.inputs[0].fxSlots` with `backend` plus `enabled` and backend-specific
-`parameters`; Compressor, Delay, Drive, Reverb and Dusk slots also expose their
+`parameters`; Compressor, Delay, Drive, Fuzz, Reverb and Dusk slots also expose their
 frozen preset name or empty for custom values. Invalid slot/backend/preset/parameter/
 range or stale generation is rejected atomically. EQ enable/bypass ramps over
 20 ms with existing native EQ smoothing; Compressor enable/bypass uses the
@@ -865,7 +871,8 @@ callback. Drive reuses the existing native Drive DSP for the fixed distortion
 kind with its existing 10 ms parameter/bypass smoothing and frozen distortion
 presets; its fixed-storage objects are prepared only on the stopped prepare/open
 boundary, so live enable/bypass and parameter/preset changes do not allocate on
-the audio callback. Reverb reuses the existing native convolution DSP and frozen
+the audio callback. Fuzz reuses that same Drive kernel and fixed-storage contract
+with the fixed fuzz kind, its five controls/ranges and frozen fuzz presets. Reverb reuses the existing native convolution DSP and frozen
 convolution presets; its fixed-size prepared-graph pool is initialized on the
 stopped prepare/open boundary, while live shape/preset replacements are prepared
 off the audio callback into the bounded pool and handed across lock-free, so the
@@ -884,8 +891,8 @@ preserve the source. Monitoring does not gate input capture. No latency
 compensation is added.
 
 Mixer state version 3 stores slot/backend/enabled/parameter values (plus the
-Compressor, Delay, Drive, Reverb or Dusk preset index when applicable; Delay,
-Drive, Reverb and Dusk parameter values are stored as exact IEEE double state)
+Compressor, Delay, Drive, Fuzz, Reverb or Dusk preset index when applicable; Delay,
+Drive, Fuzz, Reverb and Dusk parameter values are stored as exact IEEE double state)
 and the FX-only preset library. Existing version-1 empty chains, version-2 FX chains and projects
 without MixerState still load (with an empty preset library). Unknown or
 malformed effect or preset state is refused without replacing the session. The
