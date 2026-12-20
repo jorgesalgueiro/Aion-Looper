@@ -57,8 +57,14 @@ inline handlers are stripped (`resources/native/looper.js:29-34`).
   `inputMonitor`, `autoPlayAfterRecord`, `syncMode`, `syncBpm`, `syncBars`,
   `syncNum`, `syncDen`, `countInVisual`, `countInAudio`, `metronomeEnabled`,
   `metronomeVolume`.
-- `MidiSettings` version 13 with `enabled`, `eqTrack` and 179 bindings
-  (`Processor.cpp:952-955`; count in `source/core/MidiController.h:8`).
+- `MidiSettings` version 14 with `enabled`, `eqTrack` and 184 bindings
+  (`Processor.cpp:6388-6391`; target count/layout in
+  `source/core/MidiController.h:8-12`). Targets 0..178 are the historical v13
+  bank; 179..183 are the native INPUT strip trim/fader/pan/mute/solo. Loading
+  v1..v13 reads exactly that version's historical binding prefix (v13 179,
+  v12 170, v11 167, v10 159, v9 157, v8 153, v7 147, v6 133, v5 124, v4 117,
+  v3 93, v2 73, v1 33) and leaves the newer slots empty
+  (`Processor.cpp:736-758`).
 - Versioned per-track effect banks: `LoopEqualizers` v1,
   `LoopCompressors` v1, `LoopSignalChains` v1, `LoopDrives` v1, `LoopArps` v2,
   `LoopDelays` v1, `LoopReverbs` v3, `LoopDusks` v1, `LoopZigZs` v1,
@@ -90,7 +96,7 @@ PCM and names (`docs/ARCHITECTURE.md:180-182`).
 | Loop simple controls | Volume, mute, pan, feedback, speed, start delay, reverse, original BPM, dynamic flag are audio-owned `LoopView` state (`source/core/LoopBank.h:48-110`) | Not in host state; capture them in the snapshot manifest |
 | Per-loop FX | Q/C/chain/T/O/F/D/B/K/Z/G and Arp, per-track settings, AFX registry | Already in `AionState`; reuse that block, do not duplicate validators |
 | Global sync/transport | APVTS BPM, bars, time signature, count-in, metronome, master, auto-play, monitor | Already in `AionState` |
-| MIDI mappings | Versioned native state, 179 targets | Already in `AionState` |
+| MIDI mappings | Versioned native state (v14), 184 targets | Already in `AionState` |
 | Input tracks/routing, master bus FX/mix, drone, sampler, tracker, key/gamepad map, keyboard SUS, effect preset catalogs | Not ported (`docs/PARITY.md:53`, `:68-69`, `:72`) | Native projects cannot claim these; legacy import must report them, not drop them silently |
 | Undo/redo, meters, stutter/merge/capture tails, pending edits, learn, tap tempo, chooser state | Transient by design | Never saved as project state |
 
@@ -107,7 +113,7 @@ PCM and names (`docs/ARCHITECTURE.md:180-182`).
 | Per-loop controls | Manifest numbers/bools: volume 0–2, pan 0–10 integer, feedback 0–1, playbackRate 0.25–2, startDelay 0–1, muted, reverse, originalBpm (positive or null), dynamicRecorded | Validate with the same ranges as `LoopBank::apply` (`source/core/LoopBank.cpp:882-893`, `:949-999`) |
 | Per-loop FX/chain/drive/Delay/Reverb/Dusk/zigZ/Griz/Arp | The exact `AionState` binary block in `state.bin` | One source of truth; existing `read*` validators and version migrations remain authoritative (`Processor.cpp:977-980`) |
 | Custom `.afx` | `AfxRegistry` v2 in `state.bin` (`ProcessorAfx.cpp:1044-1096`) | Identity/letter/backend/parameters/per-track values suffice to restore the native effect. The original document text is not currently retained; add bounded source entries keyed by identity if exact source round-trip is required |
-| MIDI/global settings | `AionState` binary block | Existing version 1–13 migrations and strict malformed-state rejection remain unchanged |
+| MIDI/global settings | `AionState` binary block | Existing version 1–14 migrations (v1..v13 load their exact historical prefixes) and strict malformed-state rejection remain unchanged |
 | Project metadata | `formatVersion`, `appVersion`, `createdUtc`, snapshot frame/rate, per-track identities | `appVersion` is diagnostic only; `formatVersion` is the gate |
 
 Transient by contract: transport state/position, `solo`, meters, undo/redo and
@@ -249,7 +255,7 @@ comes from the same callback view.
 2. **Validate native state.** Refactor the current pre-mutation portion of
    `setStateInformation()` into a parser that fills a staging object, without
    touching live APVTS/owners. Reuse `readAfx` then the effect-bank readers in
-   the existing order (`Processor.cpp:974-984`), including version 1–13 MIDI
+   the existing order (`Processor.cpp:974-984`), including version 1–14 MIDI
    migration and `AfxRegistry` v2. No state is committed yet.
 3. **Prepare audio and DSP.** A worker decodes every WAV with
    a project-specific strict decoder into the target engine rate, validates exact frame
@@ -700,6 +706,15 @@ allocation at 64/128, and one external CLI run. No broad matrix for S1.
 | S3 | Replace a non-empty session atomically; retire old work; recovery/autosave/last-project/recent; project-name UI polish | Old session remains intact on every pre-commit failure; crash/retry recovery; playback/streaming checks |
 | S4 | Legacy `.alp` importer with explicit mapping/refusal report; PCM16→float; custom-effect boundary | Fixtures for every legacy section; unsupported data never silently lost; no browser JS execution |
 | S5 | Optional bounded `.afx` source retention, project format migrations, broader host/platform integration only if requested | Version migration from v1, exact AFX round-trip, documented limits |
+
+Legacy import MIDI note: the `.alp` importer in `tools/aion.py` intentionally
+rewrites the scaffold's `MidiSettings` to the historical v13 form (179 bindings,
+no INPUT strip) because the produced archive is migrated on load by the native
+v1..v14 reader. `tests/ProjectSaveCliTests.py:441` therefore asserts v13; keep
+it at v13 unless `LEGACY_DEFAULT_STATE_B64` itself is regenerated. Note that
+`ProjectSaveCliTests.py ARCHIVE` takes an archive path: `ARCHIVE` in the usage
+line is a placeholder, not a mode. `--legacy-selftest` remains the separate,
+archive-free self-test mode.
 
 ## 9. Open decisions / honest uncertainty
 
