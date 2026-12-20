@@ -19052,3 +19052,57 @@ REMAINING: deterministic coordinator acceptance at current HEAD (Linux gate plus
 mapped Windows/Linux checks) and a fresh independent HIGH orchestration/
 concurrency/evidence audit before guarded commit/push. Cache is compilation-only;
 tests still run every time. No speedup is claimed beyond the measured logs above.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: InputId 0 strip and input FX-chain CLI access through the existing shared native command path.
+SOURCE CHECKPOINT: 6a14e6f (current HEAD; record HEAD/status before editing).
+CONTEXT: tools/aion.py exposes every loop FX command, but there is no dedicated input-strip command; InputId 0 mixer and input FX preset/chain actions are reachable only through the generic `request` escape hatch. The owner requires every ported feature to extend the shared GUI/CLI command layer.
+SCOPE (small, observable, no visible UI change):
+- Read the existing native `mixer` operation (Processor.cpp mixerRequest) and the input FX chain/preset actions, plus how tools/aion.py builds loop FX requests, before choosing flags.
+- Add a minimal `input` CLI group (or an explicit `--input 0` form on the existing per-effect commands) that reuses exactly those native requests: read the strip/mixer state; set source mapping, trim, fader, pan, mute, solo and monitor level; list/apply the input FX chain and its preset library (save, rename, duplicate, move, delete, apply-chain-preset) only where the native path already supports the action.
+- Reject any InputId other than 0 with the native owner's existing error. Do not add a second admission path or claim success before the native reply.
+- No new DSP, APVTS/MIDI IDs, state version, saved-state format or visible controls. Loop FX commands and the frontend remain unchanged.
+VERIFY:
+- Focused CLI tests beside the existing signal-chain/input FX CLI tests: exact argv-to-native request mapping, accepted roundtrip against a prepared processor, rejection of InputId 1, malformed values, queue-full rollback, and unchanged loop FX command behavior.
+- A real running-app CLI smoke against the Standalone (or the documented harness) at 64/128 showing the strip value changes and nonzero PCM recovery where native PCM tests already exist; reuse existing audio evidence instead of duplicating suites.
+- Update CLI.md for exactly the delivered commands and name any native action that still has no CLI surface.
+HANDOFF: changed files, exact commands/results, retained log paths, remaining gaps and unrun checks. Stop after this slice; do not add another input backend or UI.TASK TYPE: implementation
+ACTIVE ASSIGNMENT: none - candidate handoff awaiting supervisor acceptance
+SOURCE CHECKPOINT: 8ea67a8 (HEAD recorded at session start; unrelated owner changes remain in the worktree)
+OUTCOME: InputId 0 strip and input FX chain/preset library are reachable through the new `input` CLI group in tools/aion.py. Every mutating action reuses the existing native `mixer` request; `get` reads the shared snapshot. No DSP, APVTS/MIDI, saved-state, backend or visible UI change.
+CHANGED FILES:
+- tools/aion.py: `input` group: get, set (source/trim/fader/pan/mute/solo/capture), monitor, chain, fx (backend/enabled/parameters/preset/reset/expected-backend/width), presets, save/apply/apply-chain/rename/duplicate/move/delete-preset.
+- tests/InputCliTests.py: new live CLI coverage.
+- tests/SignalChainProcessorTests.cpp: runs chain+input CLI scripts in one dispatch loop; adds mixer queue-full CLI rollback.
+- docs/CLI.md: input CLI section; names the input curve request still lacking a dedicated CLI surface.
+EVIDENCE:
+- Build: cmake --build .d2b8.2-build --config Debug --target aion_signal_chain_processor_tests --parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2
+- .d2b8.2-build/Debug/aion_signal_chain_processor_tests.exe 64 -> PASS (exit 0)
+- .d2b8.2-build/Debug/aion_signal_chain_processor_tests.exe 128 -> PASS (exit 0)
+- Covered: exact argv-to-native request mapping, accepted strip/FX/preset roundtrip on a prepared processor, InputId 1 native "Unsupported input ID" rejection, malformed values, queue-full rollback, unchanged loop FX.
+REMAINING GAPS:
+- Input `equalizer`/`compressor` action curve has no dedicated CLI group (use request).
+- Nonzero input-FX PCM recovery reuses existing MasterRecordTests/native audio evidence; this CLI harness has no input device and does not duplicate those suites.
+- Coordinator acceptance matrices were not run in this session.
+NEXT: supervisor audit/acceptance.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: none - candidate handoff awaiting supervisor acceptance
+SOURCE CHECKPOINT: 8ea67a8 (HEAD recorded at session start; unrelated owner changes remain in the worktree)
+OUTCOME: InputId 0 strip and input FX chain/preset library are reachable through the new `input` CLI group in tools/aion.py. Every mutating action reuses the existing native `mixer` request; `get` reads the shared snapshot. No DSP, APVTS/MIDI, saved-state, backend or visible UI change.
+CHANGED FILES:
+- tools/aion.py: `input` group: get, set (source/trim/fader/pan/mute/solo/capture), monitor, chain, fx (backend/enabled/parameters/preset/reset/expected-backend/width), presets, save/apply/apply-chain/rename/duplicate/move/delete-preset.
+- tests/InputCliTests.py: new live CLI coverage.
+- tests/SignalChainProcessorTests.cpp: runs chain+input CLI scripts in one dispatch loop; adds mixer queue-full CLI rollback.
+- docs/CLI.md: input CLI section; names the input curve request still lacking a dedicated CLI surface.
+EVIDENCE:
+- Build: cmake --build .d2b8.2-build --config Debug --target aion_signal_chain_processor_tests --parallel 2 -- /p:TrackFileAccess=false /p:CL_MPCount=2
+- .d2b8.2-build/Debug/aion_signal_chain_processor_tests.exe 64 -> PASS (exit 0)
+- .d2b8.2-build/Debug/aion_signal_chain_processor_tests.exe 128 -> PASS (exit 0)
+- Covered: exact argv-to-native request mapping, accepted strip/FX/preset roundtrip on a prepared processor, InputId 1 native "Unsupported input ID" rejection, malformed values, queue-full rollback, unchanged loop FX.
+REMAINING GAPS:
+- Input `equalizer`/`compressor` action curve has no dedicated CLI group (use request).
+- Nonzero input-FX PCM recovery reuses existing MasterRecordTests/native audio evidence; this CLI harness has no input device and does not duplicate those suites.
+- Coordinator acceptance matrices were not run in this session.
+NEXT: supervisor audit/acceptance.
+
+
+OWNER QUEUED NEXT TASK (Codex, 20 December 2026): after accepting the active InputId 0 CLI feature, nextAssignment must implement native OpenCode Go helper delegation per build/agent-automation/queued-opencode-native-helpers.txt. Capability is verified by two actual fresh Savant HIGH children with parent linkage and clean completion (opencode-subagent-probe-evidence/summary.json). Enable one primary writer with bounded read-only exploration and test/risk helpers; preserve exact HIGH-only model/permissions, source/provenance/cancellation/quiescence/logging and final independent top-level audit/publish guards. No account changes or paid fallback. The probe did not touch app source and does not establish production integration. Finish any concrete current CLI blocker first; do not repeat the already-accepted Linux compilation-cache slice. Then return to app features.

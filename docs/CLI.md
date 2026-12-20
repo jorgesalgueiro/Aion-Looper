@@ -938,3 +938,40 @@ Library state lives on the message owner; the audio callback receives only the
 resolved chain and adds no allocations or locks. This slice does not implement
 factory catalog import/export, whole-mixer scenes, hosting or a native CLI pair;
 physical device/listening checks remain separate.
+
+### Input strip and FX CLI
+
+The `input` group reuses the native `mixer` owner. `get` reads the shared
+snapshot; every other action sends exactly one existing native request.
+
+```sh
+python tools/aion.py input get
+python tools/aion.py input set --trim 0.5 --fader 1.25 --pan 7 --mute on --solo on --source mono-left --capture dry
+python tools/aion.py input monitor 0.75
+python tools/aion.py input chain QD
+python tools/aion.py input fx --slot 0 --backend native:eq --enabled on --parameters '{"p1Freq":1200,"p1Gain":6}'
+python tools/aion.py input fx --slot 1 --preset Drums
+python tools/aion.py input fx --slot 1 --parameters '{"threshold":-24,"ratio":6}'
+python tools/aion.py input fx --slot 0 --reset
+python tools/aion.py input fx --slot 0 --expected-backend native:eq --width-band 1 --width-edge 1800
+python tools/aion.py input fx --slot 2 --backend empty
+python tools/aion.py input presets
+python tools/aion.py input save-preset --name "Guitar DI"
+python tools/aion.py input apply-preset --preset-id 1
+python tools/aion.py input apply-chain-preset --preset-id 1
+python tools/aion.py input rename-preset --preset-id 1 --name "Guitar DI Lead"
+python tools/aion.py input duplicate-preset --preset-id 1 --name "Guitar DI Copy"
+python tools/aion.py input move-preset --preset-id 1 --direction up
+python tools/aion.py input delete-preset --preset-id 1
+```
+
+`set` accepts any subset of `--source`, `--trim`, `--fader`, `--pan`, `--mute`,
+`--solo` and `--capture`; `--mute`, `--solo` and `fx --enabled` take `on`/`off`.
+`--capture` selects the loop-capture tap (`dry`/`wet`). Mutating commands accept
+`--input-id` (default 0); only InputId 0 exists, and any other ID is rejected by
+the native owner with its existing `Unsupported input ID` error. `monitor`,
+`get` and `presets` carry no input ID. Ranges, preset names, slots and backends
+are validated by the native owner; a rejected request changes nothing and the
+CLI reports its error unchanged, never success. The read-only input
+`equalizer`/`compressor` `action:"curve"` request still has no dedicated CLI
+surface; use `request` for it. Loop FX commands are unchanged.

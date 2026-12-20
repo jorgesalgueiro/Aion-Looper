@@ -61,12 +61,57 @@ int main(int argc,char** argv){
  for(double rate:{48000.,32000.,96000.}){p->prepareToPlay(rate,block);state=process();generation=static_cast<int>(state["generation"]);check(p->inspectAudioThread(19).track.signalChain.text()=="CQA","rate change retains native order");}
  check(request(R"({"operation":"loop","action":"clear","track":19})")["ok"],"DEL admitted");process();check(p->inspectAudioThread(19).track.signalChain==aion::SignalChain{},"DEL restores default");
  const auto root=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("chain-cli-"+juce::Uuid().toString());
+ const auto chainCli=juce::File(AION_CHAIN_CLI_TEST);
  {aion::LocalCommandServer server([&](const juce::var& r){return p->request({r});},root);check(server.ready(),"CLI mailbox");
-  juce::ChildProcess child;juce::StringArray command{AION_CLI_PYTHON,AION_CHAIN_CLI_TEST,root.getFullPathName(),server.id()};check(child.start(command),"external CLI");
-  const auto deadline=juce::Time::getMillisecondCounterHiRes()+30000;
+  // One dispatch loop owns both CLI children: JUCE does not reset its quit flag.
+  const auto inputCli=chainCli.getSiblingFile("InputCliTests.py");
+  const auto clientFile=chainCli.getParentDirectory().getParentDirectory().getChildFile("tools/aion.py");
+  const auto runner=juce::String("import runpy,sys;chain,input,root,instance=sys.argv[1:5];"
+      "sys.argv=[chain,root,instance];runpy.run_path(chain,run_name='__main__');"
+      "sys.argv=[input,root,instance];runpy.run_path(input,run_name='__main__')");
+  juce::ChildProcess cliChild,queueChild;
+  check(cliChild.start(juce::StringArray{AION_CLI_PYTHON,"-c",runner,chainCli.getFullPathName(),
+      inputCli.getFullPathName(),root.getFullPathName(),server.id()}),"external CLI");
+  const auto deadline=juce::Time::getMillisecondCounterHiRes()+240000;
+  enum class Stage{cli,queue,done} stage=Stage::cli;
+  unsigned queued=0;juce::String acceptedTrim;
   struct Pump final:juce::Timer{std::function<void()> tick;void timerCallback()override{tick();}} pump;
-  pump.tick=[&]{process();if(!child.isRunning()||juce::Time::getMillisecondCounterHiRes()>=deadline)juce::MessageManager::getInstance()->stopDispatchLoop();};pump.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();pump.stopTimer();
-  if(child.isRunning()){child.kill();check(false,"CLI timeout");}std::cout<<child.readAllProcessOutput();check(child.getExitCode()==0,"CLI results");
+  pump.tick=[&]{
+   if(stage==Stage::cli){
+    process();
+    if(!cliChild.isRunning()){
+     const auto output=cliChild.readAllProcessOutput();std::cout<<output;check(cliChild.getExitCode()==0,"CLI results");
+     // A full native mixer queue rejects the edit without changing accepted intent.
+     bool full=false;
+     for(;queued<64;++queued){
+      const auto reply=request(R"({"operation":"mixer","action":"set","inputId":0,"trim":0.25})");
+      if(!static_cast<bool>(reply["ok"])){check(reply["error"].toString().contains("queue is full"),"mixer saturation is the bounded queue");full=true;break;}
+     }
+     check(full&&queued>0,"mixer queue saturated");
+     acceptedTrim=snapshot()["mixer"]["inputs"][0]["trim"].toString();
+     const auto raw=juce::String(R"({"operation":"mixer","action":"set","inputId":0,"trim":1.5,"generation":)")
+         +juce::String(static_cast<int>(snapshot()["generation"]))+"}";
+     check(queueChild.start(juce::StringArray{AION_CLI_PYTHON,clientFile.getFullPathName(),"--root",
+         root.getFullPathName(),"--instance",server.id(),"request",raw}),"queue-full CLI starts");
+     stage=Stage::queue;
+    }
+   }else if(stage==Stage::queue&&!queueChild.isRunning()){
+    const auto output=queueChild.readAllProcessOutput();std::cout<<output;
+    check(queueChild.getExitCode()==1,"queue-full CLI exit");
+    check(output.contains("queue is full"),"queue-full rejection preserved");
+    check(snapshot()["mixer"]["inputs"][0]["trim"].toString()==acceptedTrim,"rejected CLI edit left accepted mixer intent unchanged");
+    for(unsigned n=0;n<queued+2;++n)process();
+    check(snapshot()["mixer"]["inputs"][0]["trim"].toString()==acceptedTrim,"audio owner settled on accepted mixer intent");
+    check(request(R"({"operation":"mixer","action":"set","inputId":0,"trim":1})")["ok"],"mixer recovers after drain");
+    process();stage=Stage::done;
+   }
+   if(stage==Stage::done||juce::Time::getMillisecondCounterHiRes()>=deadline)
+    juce::MessageManager::getInstance()->stopDispatchLoop();
+  };
+  pump.startTimer(3);juce::MessageManager::getInstance()->runDispatchLoop();pump.stopTimer();
+  if(cliChild.isRunning())cliChild.kill();
+  if(queueChild.isRunning())queueChild.kill();
+  check(stage==Stage::done,"CLI stages completed");
  }check(root.deleteFile(),"empty fixture mailbox removed");
  check(operations==0,"zero processor callback allocation/free");std::cout<<"PASS production chain state/validation/legacy/clear/rates/CLI at "<<block<<'\n';
 }

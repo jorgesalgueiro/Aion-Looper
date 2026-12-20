@@ -944,6 +944,55 @@ def main(argv=None):
     full_preset.add_argument('track', type=track)
     full_preset.add_argument('action', choices=('list', 'apply', 'get'))
     full_preset.add_argument('--name', help='Factory full preset name, e.g. "Voice (Lead)"')
+    input_audio = commands.add_parser('input', help='InputId 0 strip, input FX chain and input FX preset library')
+    input_commands = input_audio.add_subparsers(dest='input_action', required=True)
+    def input_parser(name, help_text, input_id=True):
+        entry = input_commands.add_parser(name, help=help_text)
+        if input_id:
+            entry.add_argument('--input-id', type=int, default=0,
+                               help='Native input ID; only 0 exists')
+        return entry
+    input_parser('get', 'Read the InputId 0 strip and FX preset metadata', input_id=False)
+    input_set = input_parser('set', 'Set InputId 0 strip fields')
+    input_set.add_argument('--source', choices=('stereo', 'mono-left', 'mono-right'))
+    input_set.add_argument('--trim', type=float)
+    input_set.add_argument('--fader', type=float)
+    input_set.add_argument('--pan', type=float)
+    input_set.add_argument('--mute', choices=('on', 'off'))
+    input_set.add_argument('--solo', choices=('on', 'off'))
+    input_set.add_argument('--capture', choices=('dry', 'wet'))
+    input_monitor = input_parser('monitor', 'Set the InputId 0 monitor level (0..2)', input_id=False)
+    input_monitor.add_argument('level', type=float)
+    input_chain = input_parser('chain', 'Set the InputId 0 FX chain order atomically')
+    input_chain.add_argument('order')
+    input_fx = input_parser('fx', 'Edit one InputId 0 FX placement')
+    input_fx.add_argument('--slot', type=int, required=True)
+    input_fx.add_argument('--backend')
+    input_fx.add_argument('--enabled', choices=('on', 'off'))
+    input_fx.add_argument('--parameters', type=strict_json)
+    input_fx.add_argument('--preset')
+    input_fx.add_argument('--reset', action='store_true')
+    input_fx.add_argument('--expected-backend')
+    input_fx.add_argument('--width-band', type=int)
+    input_fx.add_argument('--width-edge', type=float)
+    input_parser('presets', 'List the InputId 0 FX-only preset library', input_id=False)
+    input_save = input_parser('save-preset', 'Save the current InputId 0 FX chain as a named preset')
+    input_save.add_argument('--name', required=True)
+    input_apply = input_parser('apply-preset', 'Apply a saved InputId 0 FX preset (complete FX state)')
+    input_apply.add_argument('--preset-id', type=int, required=True)
+    input_apply_chain = input_parser('apply-chain-preset', 'Recall only a saved InputId 0 preset chain order')
+    input_apply_chain.add_argument('--preset-id', type=int, required=True)
+    input_rename = input_parser('rename-preset', 'Rename a saved InputId 0 FX preset')
+    input_rename.add_argument('--preset-id', type=int, required=True)
+    input_rename.add_argument('--name', required=True)
+    input_duplicate = input_parser('duplicate-preset', 'Duplicate a saved InputId 0 FX preset under a new name')
+    input_duplicate.add_argument('--preset-id', type=int, required=True)
+    input_duplicate.add_argument('--name', required=True)
+    input_move = input_parser('move-preset', 'Move a saved InputId 0 FX preset one position')
+    input_move.add_argument('--preset-id', type=int, required=True)
+    input_move.add_argument('--direction', choices=('up', 'down'), required=True)
+    input_delete = input_parser('delete-preset', 'Delete a saved InputId 0 FX preset')
+    input_delete.add_argument('--preset-id', type=int, required=True)
     afx = commands.add_parser('afx', help='File-defined effects (.afx) through the shared native owner')
     afx.add_argument('action', choices=('import', 'status', 'set', 'cancel'))
     afx.add_argument('path', nargs='?', help='Path to the .afx document for import')
@@ -1175,6 +1224,79 @@ def main(argv=None):
                 return status
             request = {'operation': 'fullPreset', 'action': 'apply', 'track': args.track,
                        'name': args.name, 'generation': status['generation']}
+    elif args.command == 'input':
+        if args.input_action == 'get':
+            request = {'operation': 'snapshot'}
+        elif args.input_action == 'presets':
+            request = {'operation': 'mixer', 'action': 'presets'}
+        else:
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            action = {
+                'set': 'set', 'monitor': 'monitor', 'chain': 'chain', 'fx': 'fx',
+                'save-preset': 'savePreset', 'apply-preset': 'applyPreset',
+                'apply-chain-preset': 'applyChainPreset',
+                'rename-preset': 'renamePreset',
+                'duplicate-preset': 'duplicatePreset',
+                'move-preset': 'movePreset', 'delete-preset': 'deletePreset',
+            }[args.input_action]
+            request = {'operation': 'mixer', 'action': action,
+                       'generation': status['generation']}
+            if args.input_action != 'monitor':
+                request['inputId'] = args.input_id
+            if args.input_action == 'set':
+                fields = {}
+                if args.source is not None:
+                    fields['sourceMode'] = args.source
+                for key, value in (('trim', args.trim), ('fader', args.fader),
+                                   ('pan', args.pan)):
+                    if value is not None:
+                        fields[key] = value
+                if args.mute is not None:
+                    fields['mute'] = args.mute == 'on'
+                if args.solo is not None:
+                    fields['solo'] = args.solo == 'on'
+                if args.capture is not None:
+                    fields['loopCaptureTap'] = args.capture
+                if not fields:
+                    raise ValueError('input set requires at least one strip field')
+                request.update(fields)
+            elif args.input_action == 'monitor':
+                request['monitorLevel'] = args.level
+            elif args.input_action == 'chain':
+                request['order'] = args.order
+            elif args.input_action == 'fx':
+                request['slot'] = args.slot
+                if args.backend is not None:
+                    request['backend'] = args.backend
+                if args.enabled is not None:
+                    request['enabled'] = args.enabled == 'on'
+                if args.parameters is not None:
+                    request['parameters'] = args.parameters
+                if args.preset is not None:
+                    request['preset'] = args.preset
+                if args.reset:
+                    request['reset'] = True
+                if args.expected_backend is not None:
+                    request['expectedBackend'] = args.expected_backend
+                if (args.width_band is None) != (args.width_edge is None):
+                    raise ValueError('input fx width requires both --width-band and --width-edge')
+                if args.width_band is not None:
+                    request['width'] = {'band': args.width_band, 'edge': args.width_edge}
+                if not any(key in request for key in
+                           ('backend', 'enabled', 'parameters', 'preset', 'reset', 'width')):
+                    raise ValueError('input fx requires at least one FX field')
+            elif args.input_action == 'save-preset':
+                request['name'] = args.name
+            elif args.input_action in ('apply-preset', 'apply-chain-preset', 'delete-preset'):
+                request['presetId'] = args.preset_id
+            elif args.input_action in ('rename-preset', 'duplicate-preset'):
+                request['presetId'] = args.preset_id
+                request['name'] = args.name
+            elif args.input_action == 'move-preset':
+                request['presetId'] = args.preset_id
+                request['direction'] = args.direction
     elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz', 'distortion', 'overdrive', 'fuzz'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):
@@ -1321,6 +1443,15 @@ def main(argv=None):
     if not isinstance(request, dict):
         raise ValueError('Native request must be a JSON object')
     reply = invoke(endpoint, request)
+    if args.command == 'input' and args.input_action == 'get' and reply.get('ok'):
+        mixer = reply.get('mixer') or {}
+        inputs = mixer.get('inputs') or []
+        return {'ok': True, 'command': 'input get', 'inputId': 0,
+                'generation': reply.get('generation'),
+                'mixerVersion': mixer.get('version'),
+                'input': inputs[0] if inputs else None,
+                'monitorLevel': mixer.get('monitorLevel'),
+                'presets': mixer.get('presets', [])}
     if args.command == 'project' and args.project_action == 'inspect' and reply.get('ok') and reply.get('queued'):
         wanted = reply.get('requestId')
         deadline = time.monotonic() + 30
