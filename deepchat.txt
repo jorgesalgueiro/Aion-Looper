@@ -1,6 +1,7 @@
-Handoff (delegated auditor, 20 Dec 2026, checkpoint f28d6b3)
 TASK TYPE: implementation
-ACTIVE ASSIGNMENT: Extend the existing MIDI mapping system to the INPUT mixer strip (trim, fader, pan, mute, solo) using the same right-click learn, Shift-right-click clear, Escape/10s cancel and continuous-CC rules already accepted for loop controls. Reuse the existing mapping UI and shared native command/state path; do not redesign the interface or add visible controls.
-SCOPE: Append backward-compatible mapping slots with a versioned state that still loads older versions; keep bounded queues, exact channel/key matching, held-gesture protection and zero audio-callback allocation/locks. Input mute/solo independent-MUTE semantics must not steal transport or held SUS ownership.
-EVIDENCE: focused native 64/128 tests for learn/clear/cancel/reload/legacy-state plus actual WebView2 pointer/key checks and nonzero stereo PCM; retain logs; no package or version bump.
-REMAINING: independent review before commit/push. Owner stop and the exact Savant HIGH-only policy unchanged.
+ACTIVE ASSIGNMENT: Close the queued persistence follow-up without touching product DSP/state, UI or protected owner files. Update docs/PROJECT_PERSISTENCE_PLAN.md to the current MidiSettings v14 schema: 184 bindings, INPUT trim/fader/pan/mute/solo at 179..183, and v1..v13 loading their exact historical prefixes. Keep the legacy .alp importer's explicit v13 MidiSettings rewrite in tools/aion.py: the archive is intentionally migrated on load, so tests/ProjectSaveCliTests.py:441 must stay v13 unless the legacy scaffold itself is regenerated. Document that ProjectSaveCliTests.py takes an archive path (ARCHIVE in the usage line is a placeholder, not a mode) and retain --legacy-selftest. Re-run `python tests/ProjectSaveCliTests.py --legacy-selftest` and one real .aionp archive validation.
+OUTCOME: Persistence documentation and legacy-import expectations match v14, with no misleading "v14 test failure" follow-up.
+SOURCE CHECKPOINT: HEAD ee1480e plus retained working-tree feature work.
+CHANGED FILES: docs/PROJECT_PERSISTENCE_PLAN.md only; justify any test/tool edit separately.
+EVIDENCE: this audit's independent --legacy-selftest pass (exit 0) and the native v1..v14 migration test.
+REMAINING: supervisor dispatch; do not stage protected paths or change DSP/UI.

@@ -173,6 +173,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
         const inputFxScopeChainPreset=inputFxPanel.querySelector('#native-input-fx-scope-chain-preset');
         const inputPanValue=input.querySelector('#native-input-pan-value'),inputMute=input.querySelector('#native-input-mute');
         const inputSolo=input.querySelector('#native-input-solo'),monitorLevel=input.querySelector('#native-monitor-level');
+        // Learned INPUT-strip controls keep pointer/key drag ownership while a
+        // MIDI CC arrives, matching the loop volume/pan adapters.
+        const inputTrimMidi=new window.AionMidiSliderEdit(inputTrim),inputFaderMidi=new window.AionMidiSliderEdit(inputFader),inputPanMidi=new window.AionMidiSliderEdit(inputPan);
         const monitorLevelValue=input.querySelector('#native-monitor-level-value'),inputMeterLine=input.querySelector('#native-input-meter');
         const inputCaptureIndicator=input.querySelector('#native-input-capture-indicator'),inputCaptureWarning=input.querySelector('#native-input-capture-warning');
         const autoPlay = document.getElementById('autoPlayAfterRecord');
@@ -1833,9 +1836,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if(strip){
                     if(document.activeElement!==inputSource)inputSource.value=strip.sourceMode;
                     if(document.activeElement!==inputLoopTap)inputLoopTap.value=strip.loopCaptureTap;
-                    if(document.activeElement!==inputTrim){inputTrim.value=strip.trim;inputTrimValue.textContent=Number(strip.trim).toFixed(2);}
-                    if(document.activeElement!==inputFader){inputFader.value=strip.fader;inputFaderValue.textContent=Number(strip.fader).toFixed(2);}
-                    if(document.activeElement!==inputPan){inputPan.value=strip.pan;inputPanValue.textContent=Number(strip.pan).toFixed(1);}
+                    inputTrimMidi.update(strip.trim,!!snapshot.midi?.bindings[179]);inputTrimValue.textContent=Number(inputTrim.value).toFixed(2);
+                    inputFaderMidi.update(strip.fader,!!snapshot.midi?.bindings[180]);inputFaderValue.textContent=Number(inputFader.value).toFixed(2);
+                    inputPanMidi.update(strip.pan,!!snapshot.midi?.bindings[181]);inputPanValue.textContent=Number(inputPan.value).toFixed(1);
                     syncInputFxStrip(active);
                     renderInputFxPanels(active);
                     inputMute.setAttribute('aria-pressed',String(!!strip.mute));

@@ -71,6 +71,57 @@ void tapTempoProcessorTests(int block){
  check(afterPrepare["status"].toString()=="armed","Reconfigure clears stale tap history");
  std::cout<<"PASS: native tap-tempo message routing, first-tap arm, applied BPM ownership and manual/reconfigure reset at "<<block<<"\n";
 }
+// Native INPUT mixer strip Learn/Clear/Cancel/Reload through the same mapping
+// UI and message-owned command/state path as the loop controls.
+void inputStripMidiTests(int block){
+ auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,block);p->prepareToPlay(8000,block);
+ const auto rpc=[&](const char* text){auto v=p->request({juce::JSON::parse(text)});check(v.getProperty("ok",false),text);return v;};
+ const auto snapshot=[&]{return rpc(R"({"operation":"snapshot"})");};
+ const auto input=[&](const juce::var& state){return state["mixer"]["inputs"][0];};
+ rpc(R"({"operation":"midiConfig","action":"enable","enabled":true})");
+ juce::AudioBuffer<float> audio(2,block);juce::MidiBuffer midi;
+ const auto run=[&]{audio.clear();audioWatch=true;p->processBlock(audio,midi);audioWatch=false;midi.clear();return snapshot();};
+ // One empty callback publishes the acknowledged mapping into the audio view.
+ const auto settle=[&]{run();};
+ // Continuous CC learn for INPUT trim.
+ rpc(R"({"operation":"midiConfig","action":"learn","target":179})");
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,64),0);auto state=run();
+ check(std::abs(static_cast<double>(input(state)["trim"])-1.0)<1e-9,"INPUT trim learn packet is consumed without moving the control");
+ settle();state=snapshot();
+ check(static_cast<int>(state["midi"]["bindings"][179])==aion::midiBinding(2,20),"INPUT trim learns one CC");
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,127),0);state=run();
+ check(std::abs(static_cast<double>(input(state)["trim"])-2.0)<1e-6,"INPUT trim follows its learned CC");
+ // Reload keeps the binding and the mixer value; an explicit clear stops it.
+ juce::MemoryBlock saved;p->getStateInformation(saved);
+ rpc(R"({"operation":"midiConfig","action":"clear","target":179})");settle();
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,0),0);state=run();
+ check(static_cast<int>(state["midi"]["bindings"][179])==0&&std::abs(static_cast<double>(input(state)["trim"])-2.0)<1e-6,"cleared INPUT trim ignores later CC");
+ p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,20,10),0);state=run();
+ check(static_cast<int>(state["midi"]["bindings"][179])==aion::midiBinding(2,20)&&std::abs(static_cast<double>(input(state)["trim"])-10.0*2.0/127.0)<1e-6,"INPUT trim binding survives save/reload");
+ // Discrete INPUT mute/solo are latched buttons, never transport or SUS owners.
+ const auto trackState=[&](const juce::var& s){juce::String text;for(int i=0;i<s["tracks"].size();++i)text+=s["tracks"][i]["state"].toString()+",";return text;};
+ const auto beforeTracks=trackState(state);
+ rpc(R"({"operation":"midiConfig","action":"learn","target":182})");
+ midi.addEvent(juce::MidiMessage::noteOn(1,60,juce::uint8{100}),0);run();settle();
+ midi.addEvent(juce::MidiMessage::noteOn(1,60,juce::uint8{100}),0);state=run();
+ check(static_cast<bool>(input(state)["mute"])&&!static_cast<bool>(state["midi"]["sustain"]),"INPUT mute latches without SUS");
+ midi.addEvent(juce::MidiMessage::noteOff(1,60),0);run();
+ midi.addEvent(juce::MidiMessage::noteOn(1,60,juce::uint8{100}),0);state=run();
+ check(!static_cast<bool>(input(state)["mute"]),"INPUT mute release does not restore a momentary action");
+ check(trackState(state)==beforeTracks,"INPUT mute never touches loop transport or clips");
+ rpc(R"({"operation":"midiConfig","action":"learn","target":183})");
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,21,127),0);run();settle();
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,21,0),0);run();
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,21,127),0);state=run();
+ check(static_cast<bool>(input(state)["solo"]),"INPUT solo toggles on a rearmed CC edge");
+ // Explicit learn cancellation leaves the control unassigned and inert.
+ rpc(R"({"operation":"midiConfig","action":"learn","target":180})");
+ rpc(R"({"operation":"midiConfig","action":"cancelLearn"})");
+ midi.addEvent(juce::MidiMessage::controllerEvent(1,22,64),0);state=run();
+ check(static_cast<int>(state["midi"]["bindings"][180])==0&&std::abs(static_cast<double>(input(state)["fader"])-1.0)<1e-9,"cancelled INPUT fader learn is inert");
+ std::cout<<"PASS: INPUT trim/fader/pan/mute/solo share MIDI learn/clear/cancel/reload and never steal transport or SUS at "<<block<<"\n";
+}
 int main(int argc,char** argv){
  juce::ScopedJuceInitialiser_GUI gui;
  const bool cleanupOnly=argc==2&&std::string_view(argv[1])=="--cleanup-only";
@@ -84,6 +135,7 @@ int main(int argc,char** argv){
  if(cliOnly){meterCleanupTimerTests(audioWatch,audioAllocations,2);return 0;}
  if(cleanupOnly||sourcesOnly||timersOnly){meterCleanupTimerTests(audioWatch,audioAllocations,timersOnly?2:sourcesOnly?1:0);check(audioAllocations.load()==0,"Cleanup callbacks must perform zero new/delete");return 0;}
  for(int block:{64,128}){
+  inputStripMidiTests(block);
   AionProcessor* preparing=nullptr;unsigned prepareReads=0;
   const auto snapshot=[](AionProcessor& processor){return processor.request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
   auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},[&]{
@@ -266,17 +318,17 @@ int main(int argc,char** argv){
  }
  std::cout<<"PASS: wrapper routing IDs/APVTS/preset isolation, atomic overflow block rejection/recovery, unchanged raw MIDI and no callback allocations at 64/128\n";
  // Version 3 appends MUTE bindings; old versions retain every existing pedal/CC assignment.
- for(const int version:{1,2,3,4,5,6,7,8,9,10,11,12}){
+ for(const int version:{1,2,3,4,5,6,7,8,9,10,11,12,13,14}){
   auto p=std::make_unique<AionProcessor>();p->setPlayConfigDetails(2,2,8000,64);p->prepareToPlay(8000,64);juce::MemoryBlock original;p->getStateInformation(original);
   auto xml=juce::AudioProcessor::getXmlFromBinary(original.getData(),static_cast<int>(original.getSize()));auto* stored=xml->getChildByName("MidiSettings");stored->setAttribute("version",version);stored->setAttribute("enabled",1);stored->setAttribute("binding19",static_cast<int>(aion::midiBinding(3,0)));
-  const unsigned count=version==1?33u:version==2?73u:version==3?93u:version==4?117u:version==5?124u:version==6?133u:version==7?147u:version==8?153u:version==9?157u:version==10?159u:version==11?167u:version==12?170u:179u;for(unsigned i=count;i<aion::MidiSettings::bindingCount;++i)stored->removeAttribute("binding"+juce::String(i));
+  const unsigned count=version==1?33u:version==2?73u:version==3?93u:version==4?117u:version==5?124u:version==6?133u:version==7?147u:version==8?153u:version==9?157u:version==10?159u:version==11?167u:version==12?170u:version==13?aion::MidiSettings::inputTrimBase:aion::MidiSettings::bindingCount;for(unsigned i=count;i<aion::MidiSettings::bindingCount;++i)stored->removeAttribute("binding"+juce::String(i));
   if(version>=2){stored->setAttribute("binding33",static_cast<int>(aion::midiBinding(2,11)));stored->setAttribute("binding72",static_cast<int>(aion::midiBinding(2,12,16)));}if(version>=3)stored->setAttribute("binding73",static_cast<int>(aion::midiBinding(1,60)));
   juce::MemoryBlock bytes;juce::AudioProcessor::copyXmlToBinary(*xml,bytes);p->setStateInformation(bytes.getData(),static_cast<int>(bytes.getSize()));juce::MemoryBlock saved;p->getStateInformation(saved);auto migrated=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));const auto* midiState=migrated->getChildByName("MidiSettings");
-  check(midiState->getIntAttribute("version")==13&&midiState->getIntAttribute("binding19")==aion::midiBinding(3,0),"Appended shape-MIDI schema preserves legacy PC0 and writes version 13");check(midiState->getIntAttribute("binding33",-1)==(version>=2?aion::midiBinding(2,11):0)&&midiState->getIntAttribute("binding72",-1)==(version>=2?aion::midiBinding(2,12,16):0),"Native MUTE schema preserves both ends of legacy continuous targets");
+  check(midiState->getIntAttribute("version")==14&&midiState->getIntAttribute("binding19")==aion::midiBinding(3,0),"Appended INPUT-strip MIDI schema preserves legacy PC0 and writes version 14");check(midiState->getIntAttribute("binding33",-1)==(version>=2?aion::midiBinding(2,11):0)&&midiState->getIntAttribute("binding72",-1)==(version>=2?aion::midiBinding(2,12,16):0),"Native MUTE schema preserves both ends of legacy continuous targets");
   for(unsigned i=73;i<aion::MidiSettings::bindingCount;++i)check(midiState->getIntAttribute("binding"+juce::String(i),-1)==(version>=3&&i==73?aion::midiBinding(1,60):0),"Old states initialise MUTE mappings unassigned");
   juce::AudioBuffer<float> buffer(2,64);buffer.clear();juce::MidiBuffer midi;midi.ensureSize(4096);midi.addEvent(juce::MidiMessage::noteOn(1,60,juce::uint8{100}),17);midi.addEvent(juce::MidiMessage::noteOn(1,60,juce::uint8{127}),18);midi.addEvent(juce::MidiMessage::noteOff(1,60),19);audioWatch=true;p->processBlock(buffer,midi);audioWatch=false;
   const auto state=p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});check(state["midi"]["bindings"].size()==static_cast<int>(aion::MidiSettings::bindingCount)&&static_cast<bool>(state["tracks"][0]["muted"])==(version>=3)&&state["tracks"][0]["state"].toString()=="empty"&&midi.getNumEvents()==3,"Restored MUTE controls work without an editor, preserve repeats/release and raw MIDI pass-through");
-  auto future=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));future->getChildByName("MidiSettings")->setAttribute("version",11);juce::MemoryBlock invalid;juce::AudioProcessor::copyXmlToBinary(*future,invalid);p->setStateInformation(invalid.getData(),static_cast<int>(invalid.getSize()));juce::MemoryBlock after;p->getStateInformation(after);check(after==saved,"Unknown future MIDI schema rejects the entire preset without clearing mappings");
+  auto future=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));future->getChildByName("MidiSettings")->setAttribute("version",15);juce::MemoryBlock invalid;juce::AudioProcessor::copyXmlToBinary(*future,invalid);p->setStateInformation(invalid.getData(),static_cast<int>(invalid.getSize()));juce::MemoryBlock after;p->getStateInformation(after);check(after==saved,"Unknown future MIDI schema rejects the entire preset without clearing mappings");
  }
  std::cout<<"PASS: MIDI versions 1/2/3/4 preserve all legacy pedal/CC mappings; persisted MUTE works without editor, repeat/NoteOff isolation, future-schema rejection and no callback allocations\n";
  for(const int block:{64,128}){

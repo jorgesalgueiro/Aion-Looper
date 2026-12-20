@@ -560,6 +560,8 @@ public:
         return midiPushed&&mixerPushed;
     }
     bool popMidiLearn(MidiLearnResult& result) noexcept {return midi->popLearn(result);}
+    // Sole message consumer of audio-produced INPUT strip MIDI intents.
+    bool popInputMidi(MidiInputIntent& result) noexcept {return inputMidiIntents->pop(result);}
     bool popArpMidi(ArpMidiReceipt& result) noexcept {return arpMidiResults->pop(result);}
     bool popDelayMidi(DelayMidiReceipt& result) noexcept {return delayMidiResults->pop(result);}
     void delayMidiOwner(std::uint32_t generation) noexcept {delayMidiGeneration.store(generation,std::memory_order_release);}
@@ -629,7 +631,11 @@ private:
     bool midiInputAvailable=true;
     bool applyLoop(LoopAction,std::uint32_t,double) noexcept;
     bool applyMidi(LoopAction,std::uint32_t,double) noexcept;
-    MidiController::Dispatch midiDispatch() noexcept {return {loops,frame,preparedRate,generation(),this,[](void* context,LoopAction action,std::uint32_t track,double value){return static_cast<Engine*>(context)->applyMidi(action,track,value);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyArpMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDelayMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyReverbMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDuskMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyZigZMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyGrizMidi(track,p,cc);}};}
+    bool applyInputMidi(unsigned control,int value) noexcept {return inputMidiIntents->push(MidiInputIntent{control,value,generation()});}
+    // Construction-time heap storage: keeps Engine small for stack-heavy test
+    // fixtures while the callback only performs a lock-free push.
+    std::unique_ptr<SpscQueue<MidiInputIntent,256>> inputMidiIntents=std::make_unique<SpscQueue<MidiInputIntent,256>>();
+    MidiController::Dispatch midiDispatch() noexcept {return {loops,frame,preparedRate,generation(),this,[](void* context,LoopAction action,std::uint32_t track,double value){return static_cast<Engine*>(context)->applyMidi(action,track,value);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyArpMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDelayMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyReverbMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyDuskMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyZigZMidi(track,p,cc);},[](void* context,unsigned track,unsigned p,unsigned cc){return static_cast<Engine*>(context)->applyGrizMidi(track,p,cc);},[](void* context,unsigned control,int value){return static_cast<Engine*>(context)->applyInputMidi(control,value);}};}
     bool applyDuskMidi(unsigned,unsigned,unsigned) noexcept;
     std::atomic<std::uint32_t> duskMidiGeneration{0};
     bool applyZigZMidi(unsigned,unsigned,unsigned) noexcept;

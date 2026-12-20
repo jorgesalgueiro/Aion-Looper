@@ -49,8 +49,8 @@ int main(int argc,char** argv){
  }
  // Current exports retain all historical IDs. Loading v6 preserves its 133
  // bindings exactly and initializes all subsequently appended targets empty.
- p->getStateInformation(saved);xml=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));auto* mappings=xml->getChildByName("MidiSettings");check(mappings->getIntAttribute("version")==13,"Current MIDI schema v13 export");
- check(aion::MidiSettings::driveBase==133&&aion::MidiSettings::delayBase==147&&aion::MidiSettings::bindingCount==179,"Stable v6/v7/current binding boundaries");
+ p->getStateInformation(saved);xml=juce::AudioProcessor::getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));auto* mappings=xml->getChildByName("MidiSettings");check(mappings->getIntAttribute("version")==14,"Current MIDI schema v14 export");
+ check(aion::MidiSettings::driveBase==133&&aion::MidiSettings::delayBase==147&&aion::MidiSettings::inputTrimBase==179&&aion::MidiSettings::bindingCount==184,"Stable v6/v7/v13/current binding boundaries");
  mappings->setAttribute("binding19",static_cast<int>(aion::midiBinding(3,0,2)));
  mappings->setAttribute("binding33",static_cast<int>(aion::midiBinding(2,42,16)));
  mappings->setAttribute("binding132",static_cast<int>(aion::midiBinding(2,43,7)));

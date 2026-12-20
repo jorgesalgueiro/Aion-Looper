@@ -1028,6 +1028,26 @@ Per-property colour updates preserve the MIDI outline during snapshot refresh.
 This extends controller access to the existing mute action; it does not replace
 its DSP envelope or claim new browser-envelope equivalence.
 
+## INPUT strip MIDI mapping (20 December 2026)
+
+The native INPUT mixer strip reuses the existing mapping UI for its five
+existing controls (trim, fader, pan, mute, solo); no visible control is added.
+Targets 179..183 follow Griz. Trim/fader/pan are continuous CC controls; mute
+and solo are discrete latched buttons. MidiSettings version 14 saves 184
+bindings, while versions 1..13 load exactly their historical prefix and leave
+the appended input slots unassigned.
+
+Audio-thread MIDI never edits the message-owned mixer state directly. It pushes
+a fixed-size MidiInputIntent into a construction-time SPSC queue; the existing
+message MIDI service resolves mute/solo toggles against the authoritative
+`mixerSettings` and applies continuous values through the existing
+`configureMixer` path. This keeps saved state, snapshots and project autosave
+coherent without allocating or locking on the callback. Input mute/solo owners
+share the existing latched MUTE press pool, but they never enter loop
+transport, SUS restoration, hold-cut or four-second delete ownership.
+Rebinding retires only the affected owner; a suppressed CC owner still needs
+zero before it rearms.
+
 ## REAPER Program Change compatibility gap (24 October 2026)
 
 Actual 1x MIDI renders now test the production VST3/CLAP wrappers. Channel-16

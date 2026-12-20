@@ -5,8 +5,13 @@ namespace aion {
 // Packed binding: kind (1 note, 2 CC, 3 program), number, optional channel.
 constexpr std::uint16_t midiBinding(unsigned kind,unsigned number,unsigned channel=0) noexcept {return static_cast<std::uint16_t>(kind|(number<<2)|(channel<<9));}
 struct MidiSettings {
-    static constexpr unsigned eqBase=93,compressorBase=eqBase+24,arpBase=compressorBase+7,driveBase=arpBase+9,delayBase=driveBase+14,reverbBase=delayBase+6,duskBase=reverbBase+6,zigZBase=duskBase+8,grizBase=zigZBase+3,bindingCount=grizBase+9,volumeBase=33,panBase=53,muteBase=73;
-    static constexpr bool continuous(int target) noexcept {return (target>=static_cast<int>(volumeBase)&&target<static_cast<int>(muteBase))||(target>=static_cast<int>(eqBase)&&target<static_cast<int>(bindingCount));}
+    static constexpr unsigned eqBase=93,compressorBase=eqBase+24,arpBase=compressorBase+7,driveBase=arpBase+9,delayBase=driveBase+14,reverbBase=delayBase+6,duskBase=reverbBase+6,zigZBase=duskBase+8,grizBase=zigZBase+3,
+        // Native INPUT mixer strip: trim/fader/pan are continuous CC controls;
+        // mute/solo are discrete latched buttons, like the per-loop MUTE bank.
+        inputTrimBase=grizBase+9,inputFaderBase=inputTrimBase+1,inputPanBase=inputFaderBase+1,inputMuteBase=inputPanBase+1,inputSoloBase=inputMuteBase+1,bindingCount=inputSoloBase+1,
+        volumeBase=33,panBase=53,muteBase=73;
+    static constexpr bool inputControl(int target) noexcept {return target>=static_cast<int>(inputTrimBase)&&target<static_cast<int>(bindingCount);}
+    static constexpr bool continuous(int target) noexcept {return (target>=static_cast<int>(volumeBase)&&target<static_cast<int>(muteBase))||(target>=static_cast<int>(eqBase)&&target<static_cast<int>(inputTrimBase))||(target>=static_cast<int>(inputTrimBase)&&target<=static_cast<int>(inputPanBase));}
     static constexpr bool globalMode(int target) noexcept {return target>=30&&target<static_cast<int>(volumeBase);}
     bool enabled=false;
     std::array<std::uint16_t,MidiSettings::bindingCount> bindings=[] {std::array<std::uint16_t,MidiSettings::bindingCount> b{};for(unsigned i=0;i<10;++i)b[i]=midiBinding(1,36+i);b[30]=midiBinding(1,46);b[31]=midiBinding(1,47);b[32]=midiBinding(1,48);return b;}();
@@ -16,6 +21,11 @@ struct MidiSettings {
     unsigned learnChannel=0; // Transient Learn filter: 0 = any, 1..16 = exact channel.
 };
 struct MidiEvent {std::uint32_t offset=0;std::uint8_t status=0,data1=0,data2=0,size=0;};
+// Audio-to-message intent for the native INPUT strip. control is the offset
+// from inputTrimBase (0 trim, 1 fader, 2 pan, 3 mute, 4 solo). Continuous
+// controls carry the raw 0..127 CC value; mute/solo carry -1 as a latched
+// toggle so the message owner resolves it against its authoritative state.
+struct MidiInputIntent {unsigned control=0;int value=0;std::uint32_t generation=0;};
 struct MidiLearnResult {int target=-1;std::uint16_t binding=0;std::uint32_t token=0,generation=0,cancellation=0;};
 struct MidiObservation {std::uint64_t frame=0;MidiEvent event{};};
 struct MidiView {
@@ -31,7 +41,7 @@ struct MidiView {
 };
 class MidiController {
 public:
-    struct Dispatch {LoopBank& bank;std::uint64_t frame;double rate;std::uint32_t generation;void* context;bool(*apply)(void*,LoopAction,std::uint32_t,double);bool(*arp)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*delay)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*reverb)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*dusk)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*zigZ)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*griz)(void*,unsigned,unsigned,unsigned)=nullptr;};
+    struct Dispatch {LoopBank& bank;std::uint64_t frame;double rate;std::uint32_t generation;void* context;bool(*apply)(void*,LoopAction,std::uint32_t,double);bool(*arp)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*delay)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*reverb)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*dusk)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*zigZ)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*griz)(void*,unsigned,unsigned,unsigned)=nullptr;bool(*input)(void*,unsigned,int)=nullptr;};
     static bool valid(const MidiSettings&) noexcept;
     static int targetFor(const MidiSettings&,const MidiEvent&) noexcept;
     bool configure(const MidiSettings& value) noexcept {return valid(value)&&configs.push(value);}
@@ -57,6 +67,9 @@ private:
     struct Press {
         bool active=false,suppressed=false,cut=false,erase=false,canDelete=false,buttonOnly=false;
         unsigned key=0,track=0;
+        // Exact mapping slot owned by a latched button (loop MUTE or INPUT
+        // mute/solo), so rebinding retires only that owner.
+        unsigned bindingTarget=0;
         std::uint64_t start=0,clearEpoch=0;
         LoopState initial=LoopState::empty;
         int sustainAction=0;float oldMute=0;

@@ -29,7 +29,7 @@ int main(int argc,char** argv){
  check(!static_cast<bool>(command(R"({"operation":"griz","track":0,"action":"set","parameter":"slewLimit","value":2})")["ok"]),"panel slew rejects >1");pump();check(p->inspectAudioThread(0).track.griz==before,"rejection atomicity");
  juce::MemoryBlock saved;p->getStateInformation(saved);auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
  check(xml&&xml->getChildByName("LoopGriz")&&xml->getChildByName("LoopGriz")->getIntAttribute("version")==1,"LoopGriz v1");
- check(xml->getChildByName("MidiSettings")->getIntAttribute("version")==13,"MIDI v13");
+ check(xml->getChildByName("MidiSettings")->getIntAttribute("version")==14,"MIDI v14");
  check(command(R"({"operation":"griz","track":0,"action":"reset"})")["queued"],"reset");settle();check(p->inspectAudioThread(0).track.griz.values==aion::grizDefaults()&&p->inspectAudioThread(0).track.griz.enabled,"reset preserves enabled");
  p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));settle();check(p->inspectAudioThread(0).track.griz==before,"joint state restore");
  p->prepareToPlay(96000,block);pump();settle();check(p->inspectAudioThread(0).track.griz==before,"changed-rate prepare retains G");
@@ -48,5 +48,5 @@ int main(int argc,char** argv){
  check(root.deleteRecursively(),"remove CLI fixture");
  grizMidiPcm(block);
  grizMidiGate(block);
- std::cout<<"PASS Griz production commands/presets/state v1/MIDI v13/MidiBuffer learn/prepare retention/CLI at "<<block<<'\n';
+ std::cout<<"PASS Griz production commands/presets/state v1/MIDI v14/MidiBuffer learn/prepare retention/CLI at "<<block<<'\n';
 }

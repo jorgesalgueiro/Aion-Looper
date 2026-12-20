@@ -1326,7 +1326,27 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  assert.equal(typeof native.window.AionMidiLearnTarget,'function','Loop action buttons need direct MIDI Learn routing');
  for(let i=0;i<20;++i){assert.equal(native.window.AionMidiLearnTarget(`loop-action-${i}`),i);assert.equal(native.window.AionMidiLearnTarget(`loop-vol-slider-${i}`),33+i);assert.equal(native.window.AionMidiLearnTarget(`live_mm_slider_l_${i}`),33+i);assert.equal(native.window.AionMidiLearnTarget(`loop-pan-slider-${i}`),53+i);}
  for(const id of ['loop-action-20','loop-action--1','loop-action-0-extra','loop-action-1.5','live-loop-0','loop-0-reverse','native-stop-all','map-midi-0'])assert.equal(native.window.AionMidiLearnTarget(id),-1,'Only migrated primary actions and expression controls may learn');
- console.log('PASS: direct MIDI Learn routing for 20 original main action buttons and retained 60 slider aliases; unsupported targets excluded');
+ for(const [id,target] of [['native-input-trim',179],['native-input-fader',180],['native-input-pan',181],['native-input-mute',182],['native-input-solo',183]]){assert.equal(native.window.AionMidiLearnTarget(id),target,'INPUT strip shares the mapping UI');assert.equal(native.window.AionMidiSliderTarget(id),target);}
+ for(const id of ['native-input-source','native-input-loop-tap','native-monitor-level','native-input-trim-value'])assert.equal(native.window.AionMidiLearnTarget(id),-1,'Unported INPUT controls stay excluded');
+ console.log('PASS: direct MIDI Learn routing for 20 original main action buttons, 60 slider aliases and five INPUT strip controls; unsupported targets excluded');
+}
+// INPUT strip status reuses the shared mapping renderer without new controls.
+{
+ const native={window:{}};vm.runInNewContext(fs.readFileSync(path.join(root,'resources/native/midi.js'),'utf8'),native);
+ const ids=['native-input-trim','native-input-fader','native-input-pan','native-input-mute','native-input-solo'];
+ const nodes=Object.fromEntries(ids.map(id=>[id,{style:{},title:''}]));
+ let cases=0;
+ for(let target=179;target<184;++target)for(const bound of [false,true]){
+  const midi={learnTarget:target,bindings:new Array(184).fill(0)};midi.bindings[target]=bound?82:0;
+  native.window.AionMidiInputStatus(midi,{getElementById:id=>nodes[id]});
+  for(const [offset,id] of ids.entries()){
+   assert.equal(nodes[id].style.outline,target===179+offset?'2px solid #f0f':'','INPUT Learn outline');
+   assert(nodes[id].title.startsWith('Right-click: learn MIDI'));
+   assert.equal(nodes[id].title.includes('CC 20'),bound&&target===179+offset,'INPUT binding detail belongs to its own control');
+  }
+  ++cases;
+ }
+ console.log('PASS: INPUT strip status outline/title across '+cases+' learn/bound cases, no new visible controls');
 }
 
 // Exercise actual context-menu dispatch, including disabled and unsupported IDs.
@@ -2972,11 +2992,14 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
    inputFaderValue=makeEl(),inputPan=makeEl(),inputPanValue=makeEl(),inputMute=makeEl(),
    inputSolo=makeEl(),monitorLevel=makeEl(),monitorLevelValue=makeEl(),inputMeterLine=makeEl(),
    inputCaptureIndicator=makeEl(),inputCaptureWarning=makeEl();
+  const makeEdit=element=>({update(value,bound){if(updateContext.document.activeElement!==element||bound)element.value=value;}});
+  const inputTrimMidi=makeEdit(inputTrim),inputFaderMidi=makeEdit(inputFader),inputPanMidi=makeEdit(inputPan);
   const syncs=[],renders=[];
   const updateContext={document:{activeElement:null},snapshot:{},active:true,
    syncInputFxStrip:active=>syncs.push(active),renderInputFxPanels:active=>renders.push(active),
    inputSource,inputLoopTap,inputTrim,inputTrimValue,inputFader,inputFaderValue,inputPan,inputPanValue,
    inputMute,inputSolo,monitorLevel,monitorLevelValue,inputMeterLine,
+   inputTrimMidi,inputFaderMidi,inputPanMidi,
    inputCaptureIndicator,inputCaptureWarning};
   vm.createContext(updateContext);
   updateContext.snapshot={mixer:{monitorLevel:0.5,inputs:[

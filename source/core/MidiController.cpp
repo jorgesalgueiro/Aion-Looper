@@ -51,8 +51,10 @@ void MidiController::begin(Dispatch& d) noexcept {
         else {
             if(next.bindings!=settings.bindings||next.learnToken!=settings.learnToken||next.learnTarget!=settings.learnTarget||next.learnGeneration!=settings.learnGeneration||next.learnChannel!=settings.learnChannel)cancelLearn();
             for(unsigned i=MidiSettings::muteBase;i<MidiSettings::bindingCount;++i)if(next.bindings[i]!=settings.bindings[i])programPulses[i]={};
-            for(auto& p:presses)if(p.active&&p.buttonOnly&&next.bindings[MidiSettings::muteBase+p.track]!=settings.bindings[MidiSettings::muteBase+p.track]){
-                // Reassignment retires only this MUTE owner. CC still needs zero.
+            for(auto& p:presses)if(p.active&&p.buttonOnly&&p.bindingTarget<next.bindings.size()
+                &&next.bindings[p.bindingTarget]!=settings.bindings[p.bindingTarget]){
+                // Reassignment retires only this latched button owner (loop MUTE
+                // or INPUT mute/solo). CC still needs zero before it rearms.
                 p.suppressed=true;if((p.key>>12)==1)p.active=false;
             }
         }
@@ -116,7 +118,11 @@ void MidiController::main(unsigned id,int requestedMode,Dispatch& d) noexcept {
     else apply(A::finish,id,0,d);
 }
 void MidiController::continuous(int target,std::uint8_t cc,Dispatch& d) noexcept {
-    if(target>=static_cast<int>(MidiSettings::grizBase)&&target<static_cast<int>(MidiSettings::bindingCount)){
+    if(target>=static_cast<int>(MidiSettings::inputTrimBase)&&target<=static_cast<int>(MidiSettings::inputPanBase)){
+        if(d.input&&d.input(d.context,static_cast<unsigned>(target)-MidiSettings::inputTrimBase,static_cast<int>(cc)))++actions;else ++rejections;
+        return;
+    }
+    if(target>=static_cast<int>(MidiSettings::grizBase)&&target<static_cast<int>(MidiSettings::inputTrimBase)){
         if(d.griz&&d.griz(d.context,settings.eqTrack,static_cast<unsigned>(target)-MidiSettings::grizBase,cc))++actions;else ++rejections;
         return;
     }
@@ -245,10 +251,18 @@ void MidiController::event(const MidiEvent& e,Dispatch& d) noexcept {
         *p={};p->active=true;p->key=key;p->track=static_cast<unsigned>(target);p->start=d.frame;
     }
     if(MidiSettings::globalMode(target)){if(target==32)sustain=!sustain;else mode=mode==target-29?0:target-29;++modeRevision;return;}
-    if(target>=static_cast<int>(MidiSettings::muteBase)){
+    if(target>=static_cast<int>(MidiSettings::inputMuteBase)){
+        // INPUT mute/solo are latched buttons sharing the MUTE owner pool. They
+        // never enter a loop press, SUS restore or transport command.
+        if(p){p->track=LoopBank::trackCount;p->buttonOnly=true;p->bindingTarget=static_cast<unsigned>(target);}
+        if(d.input){if(d.input(d.context,static_cast<unsigned>(target)-MidiSettings::inputTrimBase,-1))++actions;else ++rejections;}
+        else ++rejections;
+        return;
+    }
+    if(target>=static_cast<int>(MidiSettings::muteBase)&&target<static_cast<int>(MidiSettings::inputTrimBase)){
         const auto track=static_cast<unsigned>(target)-MidiSettings::muteBase;const auto t=d.bank.trackView(track);
         // MUTE is a latched button in every performance mode, never a hold gesture.
-        if(p){p->track=track;p->buttonOnly=true;p->clearEpoch=t.clearEpoch;}
+        if(p){p->track=track;p->buttonOnly=true;p->clearEpoch=t.clearEpoch;p->bindingTarget=MidiSettings::muteBase+track;}
         apply(LoopAction::mute,track,t.muted?0:1,d);return;
     }
     const auto t=d.bank.trackView(static_cast<unsigned>(target));

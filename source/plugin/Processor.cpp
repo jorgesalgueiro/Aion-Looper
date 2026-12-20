@@ -735,11 +735,11 @@ bool parseMidiSettingsState(const juce::ValueTree& state,aion::MidiSettings& nex
     next.enabled=enabled=="1";
     const auto version=stored.getProperty("version",1).toString();
     const auto knownVersion=[&](const juce::String& text){
-        for(int candidate=1;candidate<=13;++candidate)if(text==juce::String(candidate))return true;
+        for(int candidate=1;candidate<=14;++candidate)if(text==juce::String(candidate))return true;
         return false;
     };
     if(!knownVersion(version)){reason="Project MIDI settings use an unsupported version";return false;}
-    const unsigned count=version=="13"?aion::MidiSettings::bindingCount:version=="12"?aion::MidiSettings::grizBase:version=="11"?aion::MidiSettings::zigZBase:version=="10"?aion::MidiSettings::duskBase:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
+    const unsigned count=version=="14"?aion::MidiSettings::bindingCount:version=="13"?aion::MidiSettings::inputTrimBase:version=="12"?aion::MidiSettings::grizBase:version=="11"?aion::MidiSettings::zigZBase:version=="10"?aion::MidiSettings::duskBase:version=="9"?aion::MidiSettings::reverbBase+4:version=="8"?aion::MidiSettings::reverbBase:version=="7"?aion::MidiSettings::delayBase:version=="6"?aion::MidiSettings::driveBase:version=="5"?aion::MidiSettings::arpBase:version=="4"?aion::MidiSettings::compressorBase:version=="3"?aion::MidiSettings::eqBase:version=="2"?aion::MidiSettings::muteBase:aion::MidiSettings::volumeBase;
     for(unsigned i=0;i<count;++i){
         const auto value=stored.getProperty("binding"+juce::String(i)).toString();
         if(value.isEmpty()||!value.containsOnly("0123456789")||value.getLargeIntValue()>65535){
@@ -748,7 +748,7 @@ bool parseMidiSettingsState(const juce::ValueTree& state,aion::MidiSettings& nex
         next.bindings[i]=static_cast<std::uint16_t>(value.getIntValue());
     }
     if(version=="4"||version=="5"||version=="6"||version=="7"||version=="8"||version=="9"
-        ||version=="10"||version=="11"||version=="12"||version=="13"){
+        ||version=="10"||version=="11"||version=="12"||version=="13"||version=="14"){
         const auto value=stored.getProperty("eqTrack").toString();
         if(value.isEmpty()||value.length()>2||!value.containsOnly("0123456789")
             ||value.getIntValue()>=static_cast<int>(aion::LoopBank::trackCount)){
@@ -1542,6 +1542,29 @@ void AionProcessor::serviceMidi(){
             }
         }
     }
+    // INPUT strip MIDI intents produced on the audio thread. Continuous controls
+    // carry the raw CC value; mute/solo are toggles resolved here against the
+    // message-owned authoritative strip, never a stale audio snapshot.
+    aion::MidiInputIntent intent;
+    auto midiMixer=mixerSettings;
+    bool freshIntent=false;
+    for(unsigned n=0;n<64&&engine.popInputMidi(intent);++n){
+        if(intent.generation!=engine.generation())continue;
+        auto& strip=midiMixer.input;
+        switch(intent.control){
+        case 0: strip.trim=static_cast<float>(intent.value)*(2.0f/127.0f);break;
+        case 1: strip.fader=static_cast<float>(intent.value)*(2.0f/127.0f);break;
+        case 2: strip.pan=static_cast<float>(intent.value)*(10.0f/127.0f);break;
+        case 3: strip.mute=!strip.mute;break;
+        case 4: strip.solo=!strip.solo;break;
+        default: continue;
+        }
+        freshIntent=true;
+    }
+    if(freshIntent&&aion::validMixerSettings(midiMixer)){mixerSettings=midiMixer;midiMixerRetry=true;noteProjectAutosaveDirty();}
+    // A full audio mixer queue keeps the accepted intent and retries on the next
+    // service tick instead of dropping a latched mute/solo edge.
+    if(midiMixerRetry&&engine.configureMixer(mixerSettings))midiMixerRetry=false;
     if(midiSettings.learnTarget>=0&&!pendingMidiLearn&&latest.midi.revision==midiSettings.revision&&latest.midi.learnTarget<0){midiSettings.learnTarget=-1;++midiSettings.learnToken;midiStatus="MIDI learn cancelled";}
     if(midiSettings.learnTarget>=0&&midiSettings.learnGeneration!=engine.generation()){
         auto next=midiSettings;next.learnTarget=-1;++next.learnToken;if(updateMidi(next))midiStatus="MIDI learn cancelled after audio reset";
@@ -6364,7 +6387,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     serviceEqualizer();
     auto state=parameters.copyState();juce::ValueTree stored("MidiSettings");
     {std::lock_guard guard(midiSettingsMutex);stored.setProperty("enabled",midiSettings.enabled,nullptr);
-     stored.setProperty("version",13,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
+     stored.setProperty("version",14,nullptr);stored.setProperty("eqTrack",static_cast<int>(midiSettings.eqTrack),nullptr);
      for(unsigned i=0;i<aion::MidiSettings::bindingCount;++i)stored.setProperty("binding"+juce::String(i),static_cast<int>(midiSettings.bindings[i]),nullptr);}
     state.removeChild(state.getChildWithName("MidiSettings"),nullptr);state.appendChild(stored,nullptr);
     saveEqualizers(state);
@@ -7758,7 +7781,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             if(!aion::validMixerSettings(next))return fail("Invalid input FX settings");
         }else return fail("Unknown mixer action");
         if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
-        mixerSettings=next;
+        mixerSettings=next;midiMixerRetry=false;
         result->setProperty("ok",true);
         result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
     } else if (operation == "setParameter") {
@@ -7889,7 +7912,13 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             result->setProperty("requestId", static_cast<juce::int64>(requestId));
             return reply;
         }
-        if (!engine.enqueueLoop({static_cast<aion::LoopAction>(action), static_cast<std::uint32_t>(static_cast<int>(id)), requestId,
+        if (actionName=="clear"||actionName=="clearAll"){
+            // An ordinary DEL is a priority barrier too: it must invalidate older
+            // per-target effect work exactly like the project-open clear path.
+            if (!dispatchLoopBarrier(static_cast<aion::LoopAction>(action), static_cast<std::uint32_t>(static_cast<int>(id)),
+                                     requestId, static_cast<std::uint32_t>(static_cast<int>(generation)), static_cast<float>(number)))
+                return fail("Audio generation changed or command queue is full");
+        } else if (!engine.enqueueLoop({static_cast<aion::LoopAction>(action), static_cast<std::uint32_t>(static_cast<int>(id)), requestId,
                                 static_cast<std::uint32_t>(static_cast<int>(generation)), 0, actionName=="multiply"?(inputAvailable(*this)?1.0f:0.0f):(actionName=="startDelay"||actionName=="clearMergedSource")?number:static_cast<double>(static_cast<float>(number))}))
             return fail("Audio generation changed or command queue is full");
         lastOrdinaryRequest = nextRequest = requestId;
