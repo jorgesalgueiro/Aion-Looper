@@ -1,12 +1,6 @@
+Handoff (SubQ Savant 1.4, 20 Dec 2026, checkpoint 64957a5, base 64957a53b2064597befb93490afe882a1f4bbd60)
 TASK TYPE: implementation
-Handoff (SubQ Savant 1.4 audit, 20 Dec 2026, checkpoint 66fb3f9)
-ACTIVE ASSIGNMENT: Implement safe Linux compilation reuse in build/agent-automation/linux_gate.py and focused related tooling (owner queue, 19 Dec 2026; full scope in build/agent-automation/queued-linux-compilation-cache.txt).
-Scope:
-- Keep native Linux storage, isolated HEAD+patch source ownership, and every existing build/test command, receipt/evidence/source/runner hash and guard invalidation.
-- Prefer a content-addressed compiler cache with explicit compiler identity and safe configuration; reuse an established local installation. Never silently install/download dependencies, use sloppy modes, suppress rebuilds or skip test execution on a cache hit.
-- Key correctness on source/header/generated-config contents, compiler/toolchain identity, all flags/options, dependencies/include paths, target/platform/architecture and source-snapshot identity; corrupt or incompatible entries must never yield accepted wrong binaries.
-- Cache outside transient directories so successful cleanup preserves it. Keep isolated per-run builds, cache-native locking/concurrency, retained failure logs/workspaces, bounded maintenance, and no unsafe recursive delete or credential/private indexing.
-- Add proportional deterministic checks for warm reuse and invalidation on source/header/config/compiler/flag changes, concurrent isolates, disabled/unavailable-cache honest fallback, and failure/cancel cleanup.
-- Demonstrate actual cold/warm cache statistics and elapsed build time on the same target/snapshot; distinguish build time from test duration and record exact commands, checkpoints, tool identity and cache location.
-Verification: focused deterministic checks during development, then the normal full Linux gate at acceptance; local validation and a fresh independent Savant HIGH orchestration/concurrency/evidence audit before guarded commit/push.
-Unrun: physical audio device, listening.
+ACTIVE ASSIGNMENT: Make the Linux validation-cache input fix durable in its generator.
+OUTCOME: In build/agent-automation/configure_validation.py, include compiler_cache.py in validationGate.runnerFiles and in the linux-isolated-project-contracts step inputs alongside linux_gate.py, matching the live config.json. Do not change compiler_cache.py or linux_gate.py behaviour and do not touch product source/tests.
+VERIFICATION: Regenerate or recompute the validation key and confirm it stays 878bcfc391bdd15898781544628f60afda9782291ef6463e9d1be444c9ab05a6; confirm runner and step-input identity include helper sha256 d064d5788c998ce08f95eb89575c10b63802ed8efbb054a4d7d0c516fe19d886; run compiler_cache.py --selftest in WSL (expect SELFTEST PASS 23/23) and retain the log.
+REMAINING: Full Linux gate rerun if the coordinator requires it. Physical audio/listening not applicable. Keep exact HIGH-only Savant policy and owner stop.

@@ -18869,4 +18869,49 @@ Scope:
 - Add focused native PCM/state/command tests at 64/128 for the closed gap plus affected regressions. Reuse exact-input passing evidence from e7b12da/0e5837a instead of repeating it.
 - If inspection shows the slice already complete and accepted, stop, report the exact evidence, and choose the next small owner-approved feature rather than re-accepting it.
 Verification: focused core/processor/WebView2 checks during development; mapped acceptance checks at the slice boundary; retain evidence under build/agent-automation/runs/. Local validation and a fresh independent audio/state/concurrency audit remain required before guarded commit/push.
-Unrun: physical audio device, listening.
+Unrun: physical audio device, listening.TASK TYPE: implementation
+Handoff (SubQ Savant 1.4 audit, 20 Dec 2026, checkpoint 66fb3f9)
+ACTIVE ASSIGNMENT: Implement safe Linux compilation reuse in build/agent-automation/linux_gate.py and focused related tooling (owner queue, 19 Dec 2026; full scope in build/agent-automation/queued-linux-compilation-cache.txt).
+Scope:
+- Keep native Linux storage, isolated HEAD+patch source ownership, and every existing build/test command, receipt/evidence/source/runner hash and guard invalidation.
+- Prefer a content-addressed compiler cache with explicit compiler identity and safe configuration; reuse an established local installation. Never silently install/download dependencies, use sloppy modes, suppress rebuilds or skip test execution on a cache hit.
+- Key correctness on source/header/generated-config contents, compiler/toolchain identity, all flags/options, dependencies/include paths, target/platform/architecture and source-snapshot identity; corrupt or incompatible entries must never yield accepted wrong binaries.
+- Cache outside transient directories so successful cleanup preserves it. Keep isolated per-run builds, cache-native locking/concurrency, retained failure logs/workspaces, bounded maintenance, and no unsafe recursive delete or credential/private indexing.
+- Add proportional deterministic checks for warm reuse and invalidation on source/header/config/compiler/flag changes, concurrent isolates, disabled/unavailable-cache honest fallback, and failure/cancel cleanup.
+- Demonstrate actual cold/warm cache statistics and elapsed build time on the same target/snapshot; distinguish build time from test duration and record exact commands, checkpoints, tool identity and cache location.
+Verification: focused deterministic checks during development, then the normal full Linux gate at acceptance; local validation and a fresh independent Savant HIGH orchestration/concurrency/evidence audit before guarded commit/push.
+Unrun: physical audio device, listening.TASK TYPE: implementation
+Handoff (SubQ Savant 1.4 worker, 20 Dec 2026, checkpoint 64957a5)
+ACTIVE ASSIGNMENT: none; Linux compilation-reuse candidate complete, awaiting supervisor validation and fresh independent audit.
+OUTCOME: Safe Linux compilation reuse is delivered in build/agent-automation/linux_gate.py and compiler_cache.py (local tooling; no product source change). The content-addressed cache keys on compiler identity (binary hash/version/target), normalized argv, whitelisted environment, the complete preprocessed translation unit and snapshot identity; entries validate format plus object/stderr/dep hashes, use atomic writes, a shared nonblocking prune lock and a 4 GiB bound. Disabled/unavailable/corrupt/interrupted caches fall back to a genuine compile; tests are never skipped. The gate keeps isolated HEAD+patch staging and every existing cmake/build/test command, prints cache dir/max-bytes/snapshot/helper SHA256, and runs the 23-case deterministic selftest before building.
+EVIDENCE (same snapshot da0f386008a0..., helper d064d5788c99..., cache /home/jorge/.cache/aion-compiler-cache):
+- cold: build/agent-automation/dev-logs/linux-cache-final-cold-20261220T005150941825Z-6b405bd7.log BUILD_MS=542504 TEST_MS=157049 (200 misses)
+- warm: build/agent-automation/dev-logs/linux-cache-final-warm-20261220T010343521128Z-b36f3108.log BUILD_MS=150678 TEST_MS=155382 (197 hits/3 misses; -72% build time, test time unchanged)
+- final in-gate selftest: build/agent-automation/dev-logs/linux-cache-final-gate-20261220T010929733510Z-1eae7f0c.log SELFTEST PASS 23/23, BUILD_MS=154880, TEST_MS=150055
+REMAINING: coordinator full Linux gate and fresh independent audit. Known gaps: config's linux-isolated-project-contracts inputs list only linux_gate.py, not compiler_cache.py, so helper edits may not invalidate cached validation; snapshot identity scopes reuse per checkpoint by design. Failure/cancel workspaces are retained intentionally. Physical audio/listening unrun.TASK TYPE: implementation
+Handoff (SubQ Savant 1.4 auditor, 20 Dec 2026, checkpoint 64957a5)
+ACTIVE ASSIGNMENT: Close the Linux validation-cache invalidation gap for the compiler-cache helper. In build/agent-automation/config.json add the absolute path "D:\\Jorge\\Documents\\Codex\\Aion-Looper\\build\\agent-automation\\compiler_cache.py" to the inputs of the linux-isolated-project-contracts step (and to validationGate.runnerFiles if the helper is treated as runner code, matching linux_gate.py's registration). Do not change compiler_cache.py or linux_gate.py behaviour and do not touch product source/tests.
+WHY: validation_gate.py hashes runnerFiles plus configured step inputs into the validation key (validation_gate.py:112,124). compiler_cache.py is executed by linux_gate.py but appears nowhere in config.json, so a helper edit can reuse stale cached validation evidence, violating the owner's requirement that existing receipt/evidence/source/runner hashes and guard invalidation still apply.
+SMALLEST REPRODUCER / VERIFY: after the config edit, compute the step input identity (or validation key) for that step and show compiler_cache.py sha256 d064d5788c998ce08f95eb89575c10b63802ed8efbb054a4d7d0c516fe19d886 is included and the key differs from the pre-edit receipt key 6de23fcb62af322c1e1f033a046fc394c525877fc31e7c49ee494d12bf3301f8. Retain the before/after output in a dev log. Then re-run the in-WSL selftest: python3 compiler_cache.py --selftest -> SELFTEST PASS 23/23. A metadata-only config change needs no product rebuild; run the normal full Linux gate at acceptance if the coordinator requires it.
+CONTEXT: linux_gate.py stages HEAD+patch into /home/jorge/tmp/aion-gate-XXXXXXXX, copies compiler_cache.py into the workspace, exports AION_COMPILER_CACHE_DIR=/home/jorge/.cache/aion-compiler-cache, AION_COMPILER_CACHE_STATS/WORKSPACE/SNAPSHOT, prunes to 4 GiB, runs the 23-case selftest, then the unchanged cmake/build/project-open/project-save 64/128 commands. Retained evidence: build/agent-automation/dev-logs/linux-cache-final-{cold,warm,gate}-*.log. Warm reuse measured BUILD_MS 542504 -> 150678 (197 hits/3 misses); test time unchanged.
+REMAINING: physical audio/listening is not applicable (tooling only). Documented limitation: .S/.incbin dependencies are not represented in the preprocessed hash (no .S sources exist today). Keep the cache enabled only in this gate and never weaken tests or guards.TASK TYPE: implementation
+Handoff (SubQ Savant 1.4, 20 Dec 2026, checkpoint 64957a5)
+ACTIVE ASSIGNMENT: Close the Linux validation-cache invalidation gap for compiler_cache.py.
+
+OUTCOME: Done (candidate). build/agent-automation/config.json only:
+- validationGate.runnerFiles += ...\build\agent-automation\compiler_cache.py
+- linux-isolated-project-contracts step inputs += the same absolute path.
+compiler_cache.py and linux_gate.py unchanged; no product source/tests touched.
+
+VERIFICATION (locally reproduced):
+- compiler_cache.py sha256 d064d5788c998ce08f95eb89575c10b63802ed8efbb054a4d7d0c516fe19d886.
+- Pre-edit validation key 6de23fcb62af322c1e1f033a046fc394c525877fc31e7c49ee494d12bf3301f8 (matches retained receipt).
+- Post-edit validation key 878bcfc391bdd15898781544628f60afda9782291ef6463e9d1be444c9ab05a6 (differs).
+- Step input identity and runner identity both now include the helper sha256.
+- In-WSL selftest: python3 compiler_cache.py --selftest -> SELFTEST PASS 23/23.
+
+EVIDENCE:
+- build/agent-automation/dev-logs/linux-cache-input-fix-20261220.log
+- build/agent-automation/dev-logs/linux-cache-input-fix-selftest-20261220.log
+
+REMAINING: metadata-only config change, no product rebuild. Full Linux gate and validation rerun are for the coordinator if required. Physical audio/listening not applicable. .S/.incbin hash limitation unchanged; cache stays enabled only in this gate.
