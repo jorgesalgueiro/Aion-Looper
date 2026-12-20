@@ -1,3 +1,14 @@
-SOURCE CHECKPOINT: b910787 (workspace HEAD) + owner working-tree changes. AUTHOR: independent audit, 20 December 2026.
+AUTHOR: SubQ Savant 1.4 Free / coordinator, 20 December 2026.
+SOURCE CHECKPOINT: 41b26e53839453abc44371ecb87c1dc397b62ae7 working tree. Item 1 tooling is under gitignored build/; the AGENTS.md policy paragraph is the tracked change. Coordinator owns publishing.
 TASK TYPE: implementation
-ACTIVE ASSIGNMENT: Complete the Global SUS slice for native loop input. Today "*" and a Global SUS NoteOn toggle the shared SUS owner, but only MIDI events consult it; native keyboard/mouse main actions on the 20 loop cards still run the ordinary record/play/stop path. Route those actions through the same sustain semantics as unchanged App.handleInputPress (empty -> record, stopped -> play, playing -> overdub/substitute or mute hold) without adding a second SUS flag and without disturbing held-take release or MIDI ownership. Add focused 64/128 exact-PCM regressions plus an unchanged-original-JS routing oracle, and keep the existing "*" one-shot application, FrontendTests and native_midi_processor cases green. Do not add or move visible controls; request owner approval before restoring the reference Keyboard mapping Global SUS row.
+ACTIVE ASSIGNMENT: Five-fix batch item 2 (coherent feature-sized assignments) per build/agent-automation/queued-five-workflow-fixes.md. Item 1 is independently accepted (audit c6e62d0e5362451d9da064a355a50e5c: selftest 27/27 rerun, cross-snapshot measurement retained); do not redo or re-accept it.
+
+OUTCOME REQUIRED: Implement a concrete planning/handoff policy in the existing coordinator/audit workflow so one observable feature or reproduced defect assignment carries its directly relevant regressions and independent review. Carry a concise explicit acceptance checklist and current feature identity in the handoff so accepted scopes are not reopened or split into successive single-assertion test-only jobs. Allow verification-only work only for a documented new correctness gap, failed/stale evidence or a relevant integration/release gate. Preserve meaningful regression additions and necessary independent audio/state/concurrency audits; lack of product edits is not failure for a genuine verification task.
+
+ACCEPTANCE CHECKLIST:
+- Policy is applied by the actual planning/validation tooling, not only prose, with focused tooling tests: a valid feature-sized assignment with canonical TASK TYPE is accepted; a missing/malformed TASK TYPE or an acceptance-only verification loop is rejected with one precise retained failure; verification-only is accepted for a documented gap/gate.
+- Existing dispatch/validation/audit tests still pass; retain exact evidence paths and do not weaken checks.
+- Record actual status for items 1-5 in the handoff; item 1 remains accepted.
+- Coordinator runs mapped deterministic validation; a fresh independent Savant HIGH audit is required before guarded commit/push.
+
+CONSTRAINTS: exact Savant HIGH-only models, one writer/reviewer at a time, owner pause/stop, protected/private paths untouched, no new UI, package, account/privacy/billing setting or execution-backend migration. Archive deepchat raw bytes before updating it.
