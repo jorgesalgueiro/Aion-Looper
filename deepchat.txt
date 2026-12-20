@@ -1,12 +1,11 @@
 TASK TYPE: implementation
-Handoff (SubQ Savant 1.4 audit, 19 Dec 2026, checkpoint e7b12da)
-ACTIVE ASSIGNMENT: Safe Linux compilation reuse in build/agent-automation/linux_gate.py and focused related tooling, per build/agent-automation/queued-linux-compilation-cache.txt.
+Handoff (SubQ Savant 1.4 audit, 20 Dec 2026, checkpoint 820168e)
+ACTIVE ASSIGNMENT: Resume the owner-approved product roadmap with the next small observable slice: complete native InputId 0 Z/zigZ processing through the existing loop DSP and the shared GUI/CLI command-state path (owner product-progress direction, 19 Dec 2026).
 Scope:
-- Keep isolated native Linux source/build workspaces and exact input identity: source/header and generated configuration contents, compiler/toolchain identity, all build flags/options, include paths, target platform/architecture and source-snapshot identity.
-- Prefer a content-addressed compiler cache (for example ccache with explicit compiler identity and safe configuration) over a shared mutable build tree. Reuse an existing local installation where available; never silently install or download dependencies and never weaken cache correctness settings or use sloppy modes.
-- An unavailable or unusable cache must fall back to a genuine uncached build with honest diagnostics, never skipping checks or accepting stale outputs. Corrupt or incompatible entries must not yield accepted wrong binaries.
-- Preserve every existing build/test command and acceptance contract: isolated HEAD+patch staging, pinned dependencies, core/project-open and processor project-save at 64/128, mapped changed audio/state/GUI/CLI/platform checks, failure exits, cancellation/stop, immutable full logs and exact reports. Cache compilation only; test execution is never skipped on a cache hit.
-- Keep lock/ownership/concurrency safety, keep the cache outside transient directories so cleanup preserves it, retain failure logs/workspaces and use bounded cache maintenance through supported mechanisms.
-- Add proportional deterministic checks for warm reuse and invalidation on source/header/config/compiler/flag changes, concurrent isolates, disabled/unavailable cache and failure/cancel cleanup. Demonstrate measured cold/warm statistics and elapsed build time on the same target/snapshot, recording exact commands, checkpoint, tool identity and cache location, with build time distinguished from test duration.
-Verification: focused cache hit/miss/invalidation and concurrency checks during development, then the normal full Linux gate at acceptance; retain evidence under build/agent-automation/runs/. Local validation and a fresh independent Savant HIGH orchestration/concurrency/evidence audit remain required before guarded commit/push.
+- Reuse the existing InputId 0 FX chain, ZigZ backend, regular loop FX panels and saved-state schema; do not duplicate DSP or add separate input widgets.
+- Honour the approved per-input row layout (FX, FULL PRESET, CHAIN PRESET, chain-letter field, mixin-time link, then effect checkboxes/letter links; omit the MERGE/source/GO cluster) and keep the live-input Reverse exclusion.
+- Close only the missing end-to-end processing/capture or command wiring; no unapproved visible UI change and no unrelated redesign.
+- Add focused native PCM/state/command tests at 64/128 for the closed gap plus affected regressions. Reuse exact-input passing evidence from e7b12da/0e5837a instead of repeating it.
+- If inspection shows the slice already complete and accepted, stop, report the exact evidence, and choose the next small owner-approved feature rather than re-accepting it.
+Verification: focused core/processor/WebView2 checks during development; mapped acceptance checks at the slice boundary; retain evidence under build/agent-automation/runs/. Local validation and a fresh independent audio/state/concurrency audit remain required before guarded commit/push.
 Unrun: physical audio device, listening.
