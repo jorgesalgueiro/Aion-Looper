@@ -3,9 +3,21 @@
   "agents": {
     "build": {
       "permissions": [
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "aion-reader", "effect": "allow" },
-        { "action": "subagent", "resource": "aion-test-plan", "effect": "allow" }
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "aion-reader",
+          "effect": "allow"
+        },
+        {
+          "action": "subagent",
+          "resource": "aion-test-plan",
+          "effect": "allow"
+        }
       ]
     },
     "aion-reader": {
@@ -13,68 +25,276 @@
       "mode": "subagent",
       "model": "opencode-go/subq-savant-1.4-free#high",
       "permissions": [
-        { "action": "*", "resource": "*", "effect": "deny" },
-        { "action": "read", "resource": "*", "effect": "allow" },
-        { "action": "glob", "resource": "*", "effect": "allow" },
-        { "action": "grep", "resource": "*", "effect": "allow" },
-        { "action": "read", "resource": "*.env", "effect": "deny" },
-        { "action": "read", "resource": "*.env.*", "effect": "deny" },
-        { "action": "read", "resource": "*.env*", "effect": "deny" },
-        { "action": "read", "resource": ".git/*", "effect": "deny" },
-        { "action": "read", "resource": "*.pem", "effect": "deny" },
-        { "action": "read", "resource": "*.key", "effect": "deny" },
-        { "action": "read", "resource": "*.p12", "effect": "deny" },
-        { "action": "read", "resource": "*.pfx", "effect": "deny" },
-        { "action": "read", "resource": "id_rsa*", "effect": "deny" },
-        { "action": "read", "resource": "voice.wav", "effect": "deny" },
-        { "action": "read", "resource": "output/*", "effect": "deny" },
-        { "action": "read", "resource": "third_party/signalsmith-stretch/*", "effect": "deny" },
-        { "action": "read", "resource": "source/core/VocalPitch*", "effect": "deny" },
-        { "action": "read", "resource": "tests/Harmony*", "effect": "deny" },
-        { "action": "read", "resource": "tests/VocalPitchTests.cpp", "effect": "deny" },
-        { "action": "read", "resource": "tools/Harmony*", "effect": "deny" },
-        { "action": "read", "resource": "docs/HARMONY.md", "effect": "deny" },
-        { "action": "read", "resource": "docs/DEEPSEEK_*", "effect": "deny" },
-        { "action": "read", "resource": "docs/DUSK_IMPLEMENTATION_PLAN.md", "effect": "deny" },
-        { "action": "read", "resource": "docs/ZIGZ_IMPLEMENTATION_PLAN.md", "effect": "deny" },
-        { "action": "read", "resource": "docs/FULL_PRESETS_HANDOFF.txt", "effect": "deny" },
-        { "action": "external_directory", "resource": "*", "effect": "deny" }
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env.*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": ".git/*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.pem",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.key",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.p12",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.pfx",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "id_rsa*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "voice.wav",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "output/*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "third_party/signalsmith-stretch/*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "source/core/VocalPitch*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "tests/Harmony*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "tests/VocalPitchTests.cpp",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "tools/Harmony*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/HARMONY.md",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/DEEPSEEK_*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/DUSK_IMPLEMENTATION_PLAN.md",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/ZIGZ_IMPLEMENTATION_PLAN.md",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/FULL_PRESETS_HANDOFF.txt",
+          "effect": "deny"
+        },
+        {
+          "action": "external_directory",
+          "resource": "*",
+          "effect": "deny"
+        }
       ],
-      "system": "You are a read-only source and contract explorer. Inspect files only with read, glob and grep inside the authorized repository; never edit, run shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise report with file:line references and flag uncertainty. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/subq-savant-1.4-free#high; do not override it."
+      "system": "You are a read-only source and contract explorer. Inspect only repository paths explicitly supplied by the primary, using direct read; never use grep, glob or another search tool; never edit, run shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise report with file:line references and flag uncertainty. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/subq-savant-1.4-free#high; do not override it."
     },
     "aion-test-plan": {
       "description": "Read-only focused test and risk planner",
       "mode": "subagent",
       "model": "opencode-go/subq-savant-1.4-free#high",
       "permissions": [
-        { "action": "*", "resource": "*", "effect": "deny" },
-        { "action": "read", "resource": "*", "effect": "allow" },
-        { "action": "glob", "resource": "*", "effect": "allow" },
-        { "action": "grep", "resource": "*", "effect": "allow" },
-        { "action": "read", "resource": "*.env", "effect": "deny" },
-        { "action": "read", "resource": "*.env.*", "effect": "deny" },
-        { "action": "read", "resource": "*.env*", "effect": "deny" },
-        { "action": "read", "resource": ".git/*", "effect": "deny" },
-        { "action": "read", "resource": "*.pem", "effect": "deny" },
-        { "action": "read", "resource": "*.key", "effect": "deny" },
-        { "action": "read", "resource": "*.p12", "effect": "deny" },
-        { "action": "read", "resource": "*.pfx", "effect": "deny" },
-        { "action": "read", "resource": "id_rsa*", "effect": "deny" },
-        { "action": "read", "resource": "voice.wav", "effect": "deny" },
-        { "action": "read", "resource": "output/*", "effect": "deny" },
-        { "action": "read", "resource": "third_party/signalsmith-stretch/*", "effect": "deny" },
-        { "action": "read", "resource": "source/core/VocalPitch*", "effect": "deny" },
-        { "action": "read", "resource": "tests/Harmony*", "effect": "deny" },
-        { "action": "read", "resource": "tests/VocalPitchTests.cpp", "effect": "deny" },
-        { "action": "read", "resource": "tools/Harmony*", "effect": "deny" },
-        { "action": "read", "resource": "docs/HARMONY.md", "effect": "deny" },
-        { "action": "read", "resource": "docs/DEEPSEEK_*", "effect": "deny" },
-        { "action": "read", "resource": "docs/DUSK_IMPLEMENTATION_PLAN.md", "effect": "deny" },
-        { "action": "read", "resource": "docs/ZIGZ_IMPLEMENTATION_PLAN.md", "effect": "deny" },
-        { "action": "read", "resource": "docs/FULL_PRESETS_HANDOFF.txt", "effect": "deny" },
-        { "action": "external_directory", "resource": "*", "effect": "deny" }
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*",
+          "effect": "allow"
+        },
+        {
+          "action": "glob",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "grep",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env.*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.env*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": ".git/*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.pem",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.key",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.p12",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "*.pfx",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "id_rsa*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "voice.wav",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "output/*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "third_party/signalsmith-stretch/*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "source/core/VocalPitch*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "tests/Harmony*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "tests/VocalPitchTests.cpp",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "tools/Harmony*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/HARMONY.md",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/DEEPSEEK_*",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/DUSK_IMPLEMENTATION_PLAN.md",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/ZIGZ_IMPLEMENTATION_PLAN.md",
+          "effect": "deny"
+        },
+        {
+          "action": "read",
+          "resource": "docs/FULL_PRESETS_HANDOFF.txt",
+          "effect": "deny"
+        },
+        {
+          "action": "external_directory",
+          "resource": "*",
+          "effect": "deny"
+        }
       ],
-      "system": "You are a read-only focused test and risk planner. Inspect files only with read, glob and grep inside the authorized repository; never edit, build, run suites, execute shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise plan naming exact existing tests and risks with file:line references. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/subq-savant-1.4-free#high; do not override it."
+      "system": "You are a read-only focused test and risk planner. Inspect only repository paths explicitly supplied by the primary, using direct read; never use grep, glob or another search tool; never edit, build, run suites, execute shell commands, browse, use MCP tools, spawn other agents or read credentials/private research. Return a concise plan naming exact existing tests and risks with file:line references. Your output is advice only: never claim acceptance, approval or completed work. Your configured model is opencode-go/subq-savant-1.4-free#high; do not override it."
     }
   }
 }
