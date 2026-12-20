@@ -19028,3 +19028,27 @@ EOL FACTS (git ls-files --eol): product tests/sources LF; pinned resources/ui as
 HISTORY: the old MasterRecordUiTests reference-HTML failure predates 0e5837a, which normalized CRLF/LF with a non-EOL tamper negative; it is an ancestor of bb651077.
 NOT APPLICABLE ON LINUX: InputFxLayoutUi.cjs and InputZigZUi.cjs require real WebView2/CDP. Reused unchanged Windows audit-f397 evidence: INPUT 0 ZigZ PASS at 64/128 and native-ui-smoke/InputFxLayoutUi PASS.
 REMAINING: Coordinator may retire the blocker. No implementation handoff needed.
+TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Implement safe Linux compilation reuse in build/agent-automation/linux_gate.py and focused related tooling, per build/agent-automation/queued-linux-compilation-cache.txt. The approved input FX row UI is confirmed at 8404864 and the blocking Linux CRLF/LF frontend-test portability repair is verified as not reproducing at bb651077 (run 89c174f5), so this queued owner task is unblocked.
+SOURCE CHECKPOINT: 8404864 (main).
+SCOPE: Keep isolated exact HEAD+patch Linux snapshots, native Linux storage and pinned dependencies; never build through /mnt/d, touch a dirty checkout, reuse Windows CMake caches or mutate the active source tree. Prefer a content-addressed compiler cache (e.g. ccache) with explicit compiler identity and safe configuration, stored outside transient directories; reuse an existing local installation instead of silently installing one. Cache compilation only - never skip tests and never accept stale or mismatched outputs. Correctness must cover source/header/generated-config contents, compiler/toolchain identity, all flags/options/include paths, target/platform and snapshot identity. An unavailable or corrupt cache must fail safely to an honest uncached build. Preserve every existing build/test command and acceptance contract (core/project-open and processor project-save at 64/128, mapped changed checks, failure exits, cancellation, immutable logs and exact reports).
+CHECKS: Add proportional deterministic warm-reuse and invalidation cases (source, header, config, compiler, flags), concurrent isolates, disabled/unavailable cache and failure/cancel cleanup. Measure actual cold/warm cache statistics and build time on the same target/snapshot, separating build from test duration; no speedup claim without measurements.
+STOP: At a working focused candidate for local validation and a fresh independent HIGH orchestration/concurrency/evidence audit before guarded commit/push. No paid/direct-API fallback. Return to approved app features after acceptance.TASK TYPE: implementation
+ACTIVE ASSIGNMENT: Linux compilation reuse (owner queued task) - candidate handoff.
+SOURCE CHECKPOINT: 6a14e6f (current HEAD; dispatched against 8404864 evidence).
+STATUS: Implementation present in local build tooling; focused check passes. No
+new source edit was needed this session.
+CHANGED FILES (untracked build tooling, no product source):
+ - build/agent-automation/linux_gate.py sha256 a2a0e1eec1250b62b76d58e1a15bb612634307ea866565422efa9c52a42d7144
+ - build/agent-automation/compiler_cache.py sha256 d064d5788c998ce08f95eb89575c10b63802ed8efbb054a4d7d0c516fe19d886
+EVIDENCE:
+ - Focused selftest this session: dev-logs/linux-cache-selftest-candidate-20261220T094047287216Z-efc10757.log -> SELFTEST PASS 23/23 (source/header/config/compiler/flags/snapshot invalidation, cross-workspace reuse, corrupt/interrupted entry, disabled/unavailable fallback, concurrency, failed compile recovery, bounded prune).
+ - Same-snapshot measurement (snapshot da0f3860...):
+   dev-logs/linux-cache-final-cold-20261220T005150941825Z-6b405bd7.log BUILD_MS=542504 TEST_MS=157049 (200 miss)
+   dev-logs/linux-cache-final-warm-20261220T010343521128Z-b36f3108.log BUILD_MS=150678 TEST_MS=155382 (197 hit, 3 miss)
+ - Current-helper gate: dev-logs/linux-cache-final-gate-20261220T010929733510Z-1eae7f0c.log BUILD_MS=154880 TEST_MS=150055 (197 hit, 3 miss; project-open and project-save 64/128 passed).
+ - Input identity/config wiring: dev-logs/linux-cache-input-fix-20261220.log; selftest dev-logs/linux-cache-input-fix-selftest-20261220.log.
+REMAINING: deterministic coordinator acceptance at current HEAD (Linux gate plus
+mapped Windows/Linux checks) and a fresh independent HIGH orchestration/
+concurrency/evidence audit before guarded commit/push. Cache is compilation-only;
+tests still run every time. No speedup is claimed beyond the measured logs above.
