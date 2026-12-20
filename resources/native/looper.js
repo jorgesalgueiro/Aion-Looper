@@ -1431,9 +1431,10 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 link.setAttribute('aria-label',placed?`Go to Input ${meta.name} placement ${placed.slot+1} Controls`:`Input ${meta.name} is not in the input FX chain`);
             }
             // Factory order-only presets are listed in full, never filtered or
-            // truncated. Unsupported letters/capacity are rejected by native (with
-            // the honest error surfaced) just like the editable chain field. Saved
-            // input presets contribute order-only chain recall via applyChainPreset.
+            // truncated; ones INPUT 0 cannot apply are marked disabled with the
+            // reason in their title. Native still rejects hand-typed orders and
+            // stale saved preset IDs with the honest error surfaced. Saved input
+            // presets contribute order-only chain recall via applyChainPreset.
             const factoryPresets=(snapshot.chainPresets??[]).map(p=>({name:p.name,order:String(p.order??''),kind:'factory'}));
             const savedPresets=(snapshot.mixer?.presets??[]).map(p=>({name:p.name,id:p.id,kind:'saved'}));
             const presets=[...factoryPresets,...savedPresets];
@@ -1446,8 +1447,17 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     for(const preset of presets){
                         const option=document.createElement('option');
                         if(preset.kind==='factory'){
+                            // Applicability mirrors what native can accept for INPUT 0:
+                            // only catalog letters and at most four placements. The
+                            // option stays listed (label/layout unchanged) but is
+                            // marked unavailable instead of offering a doomed choice.
+                            const order=String(preset.order??'').toUpperCase();
+                            const applicable=inputFxOrderPattern.test(order);
+                            const loopOnly=[...new Set([...order].filter(letter=>!inputFxCatalog.some(effect=>effect.letter===letter)))];
+                            const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',order.length>4?'more than four placements':''].filter(Boolean);
                             option.value='factory:'+preset.name;option.textContent='[CHAIN] '+preset.name;
-                            option.title=`Chain order only: ${preset.order}`;
+                            option.disabled=!applicable;
+                            option.title=applicable?`Chain order only: ${preset.order}`:`Unavailable on INPUT 0: ${reasons.join(' and ')} (${order||'empty'})`;
                         }else{
                             option.value='preset:'+preset.id;option.textContent='[CHAIN] '+preset.name;
                             option.title='Order only; keep current input FX settings';

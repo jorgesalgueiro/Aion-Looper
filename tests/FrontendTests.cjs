@@ -2917,6 +2917,37 @@ ${looper.slice(titleStart,titleEnd)}
    console.log('PASS: INPUT 0 FX scope chain preset selector shares option catalog, exact chain/applyChainPreset requests, rejection restore, focused draft and rapid/generation fencing with the strip selector');
   }
   {
+   // Factory chain presets are applicability-checked against the shared catalog
+   // and the four-placement INPUT 0 limit. Inapplicable orders stay listed with
+   // unchanged labels but are marked disabled in BOTH selectors; an applicable
+   // one still dispatches the exact existing chain request.
+   const h=await makeHarness();
+   await h.setSnapshot({generation:7,chainPresets:[
+    {name:'Applicable Four',order:'QCDT'},
+    {name:'Has Reverse',order:'QR'},
+    {name:'Too Long',order:'QCDTB'}],mixer:{inputs:[{fxSlots:[]}]}});
+   const {strip,scope}=h.api.chainPresetControls();
+   for(const [name,select] of [['strip',strip],['scope',scope]]){
+    const option=value=>select.children.find(entry=>entry.value===value);
+    assert.equal(option('factory:Applicable Four').disabled,false,name+' marks a catalog-only <=4 factory preset applicable');
+    assert.equal(option('factory:Has Reverse').disabled,true,name+' marks a factory preset containing a loop-only letter unavailable');
+    assert.equal(option('factory:Too Long').disabled,true,name+' marks a >4-placement factory preset unavailable');
+    assert.equal(option('factory:Applicable Four').textContent,'[CHAIN] Applicable Four',name+' keeps the applicable factory label unchanged');
+    assert.equal(option('factory:Has Reverse').textContent,'[CHAIN] Has Reverse',name+' keeps the inapplicable factory label unchanged');
+    assert(option('factory:Has Reverse').title.includes('loop-only R'),name+' explains the loop-only letter in the title');
+    assert(option('factory:Too Long').title.includes('more than four placements'),name+' explains the placement limit in the title');
+    assert.equal(option('factory:Applicable Four').title,'Chain order only: QCDT',name+' keeps the order-only title for applicable presets');
+   }
+   strip.value='factory:Applicable Four';
+   await strip.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'chain',inputId:0,generation:7,order:'QCDT'},
+    'applying an applicable factory preset still sends the exact existing chain-only request');
+   assert.equal(strip.value,'','applicable factory choice resets the strip selector');
+   assert.equal(scope.value,'','applicable factory choice resets the scope selector');
+   console.log('PASS: INPUT 0 chain preset selectors mark only inapplicable factory orders disabled while applicable ones keep the exact chain request');
+  }
+  {
    // A native ZigZ slot renders through the shared regular zigZ panel, and a
    // native backend this UI does not know is preserved and blocks chain edits
    // atomically instead of being silently truncated by an unchanged submit.
