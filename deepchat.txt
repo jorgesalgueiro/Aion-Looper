@@ -1,11 +1,12 @@
 TASK TYPE: implementation
-Handoff (SubQ Savant 1.4 audit, 20 Dec 2026, checkpoint 820168e)
-ACTIVE ASSIGNMENT: Resume the owner-approved product roadmap with the next small observable slice: complete native InputId 0 Z/zigZ processing through the existing loop DSP and the shared GUI/CLI command-state path (owner product-progress direction, 19 Dec 2026).
+Handoff (SubQ Savant 1.4 audit, 20 Dec 2026, checkpoint 66fb3f9)
+ACTIVE ASSIGNMENT: Implement safe Linux compilation reuse in build/agent-automation/linux_gate.py and focused related tooling (owner queue, 19 Dec 2026; full scope in build/agent-automation/queued-linux-compilation-cache.txt).
 Scope:
-- Reuse the existing InputId 0 FX chain, ZigZ backend, regular loop FX panels and saved-state schema; do not duplicate DSP or add separate input widgets.
-- Honour the approved per-input row layout (FX, FULL PRESET, CHAIN PRESET, chain-letter field, mixin-time link, then effect checkboxes/letter links; omit the MERGE/source/GO cluster) and keep the live-input Reverse exclusion.
-- Close only the missing end-to-end processing/capture or command wiring; no unapproved visible UI change and no unrelated redesign.
-- Add focused native PCM/state/command tests at 64/128 for the closed gap plus affected regressions. Reuse exact-input passing evidence from e7b12da/0e5837a instead of repeating it.
-- If inspection shows the slice already complete and accepted, stop, report the exact evidence, and choose the next small owner-approved feature rather than re-accepting it.
-Verification: focused core/processor/WebView2 checks during development; mapped acceptance checks at the slice boundary; retain evidence under build/agent-automation/runs/. Local validation and a fresh independent audio/state/concurrency audit remain required before guarded commit/push.
+- Keep native Linux storage, isolated HEAD+patch source ownership, and every existing build/test command, receipt/evidence/source/runner hash and guard invalidation.
+- Prefer a content-addressed compiler cache with explicit compiler identity and safe configuration; reuse an established local installation. Never silently install/download dependencies, use sloppy modes, suppress rebuilds or skip test execution on a cache hit.
+- Key correctness on source/header/generated-config contents, compiler/toolchain identity, all flags/options, dependencies/include paths, target/platform/architecture and source-snapshot identity; corrupt or incompatible entries must never yield accepted wrong binaries.
+- Cache outside transient directories so successful cleanup preserves it. Keep isolated per-run builds, cache-native locking/concurrency, retained failure logs/workspaces, bounded maintenance, and no unsafe recursive delete or credential/private indexing.
+- Add proportional deterministic checks for warm reuse and invalidation on source/header/config/compiler/flag changes, concurrent isolates, disabled/unavailable-cache honest fallback, and failure/cancel cleanup.
+- Demonstrate actual cold/warm cache statistics and elapsed build time on the same target/snapshot; distinguish build time from test duration and record exact commands, checkpoints, tool identity and cache location.
+Verification: focused deterministic checks during development, then the normal full Linux gate at acceptance; local validation and a fresh independent Savant HIGH orchestration/concurrency/evidence audit before guarded commit/push.
 Unrun: physical audio device, listening.
