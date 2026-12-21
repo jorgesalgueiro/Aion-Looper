@@ -1145,7 +1145,12 @@ void LoopBank::acceptResult() noexcept {
     if(jobState.load(std::memory_order_acquire)!=3)return;
     auto& track=tracks[job.track];
     for(std::uint32_t i=0;i<job.blockCount;++i)freeBlocks[freeCount++]=job.blocks[i];
-    if(track.revision==job.revision&&track.info.state==LoopState::finalizing){
+    const bool current=track.revision==job.revision&&track.info.state==LoopState::finalizing;
+    // A NORM worker holds an immutable copy of the take it started from. An
+    // accepted history/replacement can install a newer stored generation while
+    // it runs; that late result must never overwrite the newer PCM or receipt.
+    const bool staleNorm=current&&job.normalize&&(track.clip!=job.base||track.storageVersion!=job.baseVersion);
+    if(current&&!staleNorm){
         const bool sourceMultiply=track.multiplySource&&track.finalPlay;
         const bool storedMultiply=job.multiply&&track.queuedStoredEdit;
         if(result&&sourceMultiply){
@@ -1216,7 +1221,18 @@ void LoopBank::acceptResult() noexcept {
             if(resultChanged&&!sourceMultiply&&!storedMultiply&&!((job.normalize||job.merge)&&track.activeReverse))blend(track);}
         else if(sourceMultiply)updateRate(track,true); // A failed replacement leaves the surviving source in charge of accepted tempo controls.
         if(result)publishMeterBuffer(job.track,job.normalize||job.merge||multipliedQueue||storedMultiply); // Keep the immutable pending PLAY receipt.
-    }else retire(result);
+    }else {
+        if(staleNorm){
+            // The newer take and its queued receipt win. Leave the finite
+            // worker/queue flags coherent instead of a stuck finalizing state.
+            const bool queued=waitingQueuedSource(track);
+            track.queuedStoredEdit=track.multiplyQueued=track.multiplySource=false;
+            track.info.state=track.clip?(queued?LoopState::queued
+                :(track.finalPlay?(track.endAt?LoopState::stopping:LoopState::playing):LoopState::stopped)):LoopState::empty;
+            track.finalPlay=track.playWhileFinalizing=false;
+        }
+        retire(result);
+    }
     result=nullptr;jobState.store(0,std::memory_order_release);
     const auto deferred=deferredMultiplyGraph;deferredMultiplyGraph={};
     if(deferred.ticket)submitQueuedMeterGraph(deferred.track,deferred.ticket,deferred.queueId,deferred.bufferId,deferred.generation);
@@ -1353,6 +1369,10 @@ bool LoopBank::restore(Track& track,std::uint32_t id,bool redo) noexcept {
     const bool stopping=track.info.state==LoopState::stopping
         ||(track.info.state==LoopState::queued&&track.info.stopPending&&hasPreparedQueuedSource(track,true));
     const bool running=track.info.state==LoopState::playing||hasPreparedQueuedSource(track);
+    // A NORM worker holds an immutable copy of this take and the queued PLAY
+    // receipt that names it. Replacing the stored PCM under it would invalidate
+    // both, so history waits for the bounded edit instead.
+    if(finalizationPending()&&job.normalize&&job.track==id)return false;
     if(!track.clip||!fromCount||toCount>=to.size()||track.storageVersion==std::numeric_limits<std::uint64_t>::max()||(!running&&track.info.state!=LoopState::stopped&&!prebirth&&!stopping))return false;
     const auto restored=from[fromCount-1];
     if(restored->length>track.clip->length&&restored->length-track.clip->length>growthRoom(track))return false;
@@ -1665,7 +1685,7 @@ bool LoopBank::apply(LoopAction action,std::uint32_t id,float value) noexcept {
         case LoopAction::normalize:
             if(!t.clip||(s!=LoopState::playing&&s!=LoopState::stopped&&s!=LoopState::queued&&s!=LoopState::stopping)||hasCapture())return false;
             job.blockCount=0;job.length=t.clip->length;job.offset=0;job.track=id;job.revision=t.revision;
-            job.base=t.clip;job.baseLength=t.info.length;job.edit=true;job.normalize=true;job.multiply=job.doubling=false;
+            job.base=t.clip;job.baseVersion=t.storageVersion;job.baseLength=t.info.length;job.edit=true;job.normalize=true;job.multiply=job.doubling=false;
             job.merge=false;
             job.base->leases.fetch_add(1,std::memory_order_relaxed);
             t.queuedStoredEdit=s==LoopState::queued||s==LoopState::stopping;

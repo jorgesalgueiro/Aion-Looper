@@ -19504,3 +19504,24 @@ REMAINING / UNRUN
 - No new live two-helper run: opencode.jsonc and helper model/privacy settings are unchanged, so the verified probe evidence was reused.
 - No MIDI/GUI/CLI/audio/64/128 gates: no product source changed.
 - Policy cannot judge advice quality, semantic near-duplicates or unmentioned paths; runtime permissions remain authoritative. Helpers lack shell/test tools, so repeated passing-test supervision is structurally impossible rather than separately detected.
+TASK TYPE: implementation
+FEATURE IDENTITY: Loop NORM applied to a still-queued native playback
+ACTIVE ASSIGNMENT: Extend the accepted playing-source NORM slice so a committed loop that is still queued to play can be normalized with explicit queue, graph and state preservation: keep the queued play receipt and pending source identity, apply the immutable worker NORM result to the correct clip generation without cancelling or reordering the queued graph, and reject stale or mismatched results. Do not generalize this to other buffer replacement operations.
+ACCEPTANCE CHECKLIST:
+- Unchanged original NORM and queued-play JS oracle comparison for the affected path, with the exact source checkpoint named.
+- Exact stereo PCM plus clip identity, length and history preserved when NORM lands before and after queued graph birth at 64 and 128 samples.
+- Queue receipt and graph/state ownership retained; stale result, DEL, panic, clear and OOM rollback plus worker cleanup fail closed.
+- Focused Windows/Linux regressions and the real native GUI/CLI command path exercised on the shared production processor.
+- Fresh independent audio/state/concurrency audit before acceptance; report unrun device/listening gates honestly.TASK TYPE: implementation
+FEATURE IDENTITY: Loop NORM applied to a still-queued native playback
+ACTIVE ASSIGNMENT: Candidate complete. The accepted queued/pre-birth NORM path was retained; this slice closed the remaining stale-result gap for a still-queued playback.
+ACCEPTANCE CHECKLIST:
+- Original NORM/queued-play oracle: reference checkpoint e18749258a504b209b734b41d0dea3db36f1b266; original Loop.normalize is synchronous (Modules/loopTracks.js:2025), so it has no NORM/history interleaving to compare. Existing queued NORM oracle coverage reused unchanged.
+- Exact stereo PCM, clip identity, length and history before/after graph birth: retained by --prebirth-norm (96), --queued-norm (108), --stopping-norm (120) at 64/128, tracks 0/19, reverse.
+- Queue receipt/graph/state ownership: restore() now refuses Undo/Redo while this track's NORM worker owns the take; acceptResult() retires a NORM result whose base clip/storage generation changed and recovers queue/finalizing flags without touching PCM or the receipt. DEL/panic/clear/OOM and worker cleanup retained.
+- Focused Windows regressions: --stale-norm (new, 8 cases), --norm-pending, --queued-history (64), --postbirth-history (124), --meter-stops, --meter-queued; all PASS. Linux, the real GUI/CLI pointer path for this race, and device/listening checks: NOT RUN.
+- Fresh independent audio/state/concurrency audit: required before acceptance.
+SOURCE CHECKPOINT: HEAD fa8f1221221a3761ef8cafda3770e0745303bca9 (preflight); no commit/push.
+CHANGED FILES: source/core/LoopBank.cpp, source/core/LoopBank.h, tests/MeterBufferTests.cpp, tests/CoreTests.cpp.
+REPRODUCER/EVIDENCE: new --stale-norm failed before the fix (history replaced the take and published a buffer fact while NORM was held) and passes after. Logs in build/agent-automation/dev-logs/stale-norm-slice-*.log: queued-norm 013102 0a4f2b09, stopping 013208 971f3473, pending 013208 3e124a0d, prebirth 013329 53b14cbe, queued-history b15e2374, postbirth-history ed4c1003, meter-stops 014804 792cb94e, meter-queued 013552 0263cf5a.
+NEXT: deterministic coordinator Windows/Linux 64/128 gates, then a fresh independent audit.

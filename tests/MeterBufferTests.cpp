@@ -1372,6 +1372,56 @@ void queuedNormTests(){
     std::cout<<"PASS: queued-source NORM "<<cases<<" delayed changed/no-op, Apply/RTRG, stop/clear/same/new-rate prepare and exact OOM rollback cases; tracks 0/19, reverse, 64/128, no callback new/delete\n";
 }
 
+void staleNormTests(){
+    using namespace aion;
+    // A queued PLAY receipt belongs to the original graph, not to the stored
+    // PCM. An accepted history replacement may change the latter while the NORM
+    // worker still owns an immutable copy of the former; the late NORM result
+    // must be discarded instead of overwriting that newer generation.
+    const auto setup=[](Fixture& f,unsigned id,bool reverse){
+        f.engine=std::make_unique<Engine>(MeterEventScope::acceptedPlayback,QueuedStartMode::messageCallback);
+        f.control=std::make_unique<Engine>(MeterEventScope::acceptedPlayback,QueuedStartMode::messageCallback);f.prepare();
+        f.record(id);
+        f.command(LoopAction::overdub,id);f.cycle();f.command(LoopAction::finish,id);f.cycle(true);
+        check(f.view->tracks[id].undoCount==1,"Stale NORM fixture has real history");
+        f.command(LoopAction::stopImmediate,id);for(unsigned n=0;n<8;++n)f.cycle();
+        MeterGraphEvent discarded;while(f.engine->popMeterGraphEvent(discarded)){}
+        for(auto* e:{f.engine.get(),f.control.get()}){
+            e->configureSync({SyncMode::fixed,137.3,1,1,4,false});
+            check(e->enqueueLoop({LoopAction::reverse,id,0,e->generation(),0,reverse?1.:0.}),"Stale NORM source direction");
+        }
+        f.command(LoopAction::play,id);f.cycle();const auto receipt=f.next(MeterGraphEventKind::queuedPlay,id);
+        for(auto* e:{f.engine.get(),f.control.get()}){LoopCommand birth{LoopAction::meterQueuedGraphRequest,id,0,e->generation(),0,0};
+            birth.meterGraphTicket=1;birth.meterQueueId=receipt.queueId;birth.meterBufferId=receipt.bufferId;check(e->enqueueLoop(birth),"Stale NORM graph request");}
+        f.cycle();(void)f.next(MeterGraphEventKind::started,id);(void)f.next(MeterGraphEventKind::queuedGraphAccepted,id);
+        return receipt;
+    };
+    const auto waitHeld=[](){const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(heldWorkerAllocations.load()<2&&std::chrono::steady_clock::now()<end)std::this_thread::yield();
+        check(heldWorkerAllocations.load()>=2,"Stale NORM workers pause outside audio processing");};
+    unsigned cases=0;
+    for(unsigned block:{64u,128u})for(unsigned id:{0u,19u})for(bool reverse:{false,true}){
+        Fixture f(block);const auto receipt=setup(f,id,reverse);
+        const auto grid=f.view->tracks[id].scheduledFrame,original=f.view->tracks[id].waveformId;
+        heldWorkerAllocations.store(0);holdWorkerAllocation.store(true);
+        f.command(LoopAction::normalize,id);f.cycle();waitHeld();
+        check(f.view->tracks[id].state==LoopState::finalizing&&!f.view->rejected,"NORM holds the worker with the original receipt live");
+        f.command(LoopAction::undo,id);f.cycle();
+        check(f.view->rejected&&f.view->tracks[id].waveformId==original&&f.view->tracks[id].undoCount==1&&!f.view->tracks[id].redoCount,
+            "History replacement is refused while the NORM worker owns the take and receipt");
+        MeterGraphEvent extra;check(!f.engine->popMeterGraphEvent(extra),"Rejected history publishes no buffer replacement");
+        holdWorkerAllocation.store(false);f.cycle(true);
+        const auto after=f.view->tracks[id];
+        check(after.waveformId!=original&&after.undoCount==1&&!after.redoCount,
+            "NORM still commits its original take without new history");
+        check(after.state==LoopState::queued&&after.scheduledFrame==grid,
+            "NORM leaves the original queued graph, receipt and grid intact");
+        ++cases;
+    }
+    check(allocations.load()==0,"Stale NORM rejection performs no callback new/delete");
+    std::cout<<"PASS: stale NORM "<<cases<<" queued-source history replacements at tracks 0/19, reverse, 64/128; replacement refused, late result discarded, queue receipt and graph grid retained, no callback new/delete\n";
+}
+
 void queuedHistoryTests(){
     using namespace aion;
     const auto setup=[](Fixture& f,unsigned id,bool reverse,bool global,unsigned capacity=81920){
@@ -2603,7 +2653,7 @@ void meterQueuedTests(){
     queuedOverlapCapacityTests();
     queuedChainCapacityTests();
     queuedTripleCapacityTests();
-    queuedHistoryTests();postbirthHistoryTests();stoppingMergeTests();queuedMergeDestinationTests();queuedMergeSourceTests();postbirthMultiplyTests();queuedMultiplyInputTests();prebirthMultiplyTests();prebirthNormTests();queuedNormTests();stoppingNormTests();stoppingHistoryTests();stoppingMultiplyTests();queuedStopMultiplyTests();pendingRetriggerTests();queuedStopHistoryTests();normPendingTests();
+    queuedHistoryTests();postbirthHistoryTests();stoppingMergeTests();queuedMergeDestinationTests();queuedMergeSourceTests();postbirthMultiplyTests();queuedMultiplyInputTests();prebirthMultiplyTests();prebirthNormTests();queuedNormTests();staleNormTests();stoppingNormTests();stoppingHistoryTests();stoppingMultiplyTests();queuedStopMultiplyTests();pendingRetriggerTests();queuedStopHistoryTests();normPendingTests();
     queuedEarlySpeedTests();
     queuedEarlyRestartTests();
     queuedEarlyControlTests();

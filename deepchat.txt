@@ -1,9 +1,10 @@
-TASK TYPE: implementation
-FEATURE IDENTITY: Loop NORM applied to a still-queued native playback
-ACTIVE ASSIGNMENT: Extend the accepted playing-source NORM slice so a committed loop that is still queued to play can be normalized with explicit queue, graph and state preservation: keep the queued play receipt and pending source identity, apply the immutable worker NORM result to the correct clip generation without cancelling or reordering the queued graph, and reject stale or mismatched results. Do not generalize this to other buffer replacement operations.
+TASK TYPE: verification
+FEATURE IDENTITY: history replacement during a pending queued MERGE or stored MULTIPLY
+VERIFICATION BASIS: new-correctness-gap - restore() refuses Undo/Redo only while job.normalize owns this track; the MERGE (job.edit) and stored MULTIPLY accept paths also replace stored PCM under a held immutable base.
+ACTIVE ASSIGNMENT: Determine whether an accepted Undo/Redo during a pending queued MERGE (destination already has a clip) or a stored MULTIPLY can install its late result over the restored take or invalidate the queued PLAY receipt. Reproduce with exact evidence first and make no product change in this assignment; if the defect is real, hand off the smallest uniform ownership guard/recovery modeled on the accepted NORM slice. If it is not reproducible, record the evidence and close the question.
 ACCEPTANCE CHECKLIST:
-- Unchanged original NORM and queued-play JS oracle comparison for the affected path, with the exact source checkpoint named.
-- Exact stereo PCM plus clip identity, length and history preserved when NORM lands before and after queued graph birth at 64 and 128 samples.
-- Queue receipt and graph/state ownership retained; stale result, DEL, panic, clear and OOM rollback plus worker cleanup fail closed.
-- Focused Windows/Linux regressions and the real native GUI/CLI command path exercised on the shared production processor.
-- Fresh independent audio/state/concurrency audit before acceptance; report unrun device/listening gates honestly.
+- Exact stereo PCM, clip identity/length, undo/redo counts and queued PLAY receipt/grid before and after the late worker result at tracks 0/19, reverse, 64/128.
+- If reproduced: retain the pre-fix failure and the exact reproducer, then the smallest guard repair with no callback new/delete, no stuck finalizing/queued flags and no lost history.
+- Existing --queued-merge-destination, --queued-merge-source, --stopping-merge, --postbirth-multiply and --queued-history regressions stay passing; compare the unchanged original JS oracle where one exists.
+- Focused Windows evidence; report Linux, real GUI pointer and device/listening checks honestly if unrun.
+- Fresh independent audio/state/concurrency audit before acceptance.

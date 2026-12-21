@@ -718,7 +718,7 @@ private:
     struct Job {
         std::array<std::uint16_t,maxBlocks> blocks{};
         std::uint32_t blockCount = 0, length = 0, offset = 0, track = 0, baseLength = 0;
-        std::uint64_t revision = 0;
+        std::uint64_t revision = 0, baseVersion = 0; // Storage generation the immutable base belonged to.
         Clip* base = nullptr;
         double feedback = 0.8;
         SyncMode recordMode=SyncMode::off;
