@@ -19425,3 +19425,36 @@ ACCEPTANCE CHECKLIST:
 - The existing runner/evidence cache is reused for unchanged checks and only failed or invalidated checks rerun; newly affected critical commands are mapped rather than treated as covered.
 - Focused coordinator/validation tests pass with retained logs under build/agent-automation/direct-checks/, and existing MIDI/GUI/CLI/audio/ownership, 64/128 and protected-file gates stay unchanged.
 - A fresh independent Savant HIGH audit accepts the candidate before the coordinator's guarded commit/push.
+From: independent delegated audit, 20 December 2026.
+Source checkpoint: ac1c6cdcba8951e3a87602d9c8d5ff136d97e69e (item 3 accepted).
+
+TASK TYPE: implementation
+FEATURE IDENTITY: five-fix batch item 4 - local bounded interruption/format recovery
+ACTIVE ASSIGNMENT: implement item 4 of build/agent-automation/queued-five-workflow-fixes.md in the existing coordinator/audit supervisor: classify only explicitly recoverable provider transport/temporary-backend failures, retry them with bounded fresh-session backoff while retaining original raw events and reports, re-check source/index/config/protected/runner/command identity plus owner pause/stop, costs and live parent/child/audit/validator ownership before every retry, and reject locally unambiguous handoff/report format problems before dispatch or finalization.
+ACCEPTANCE CHECKLIST:
+- Only explicitly classified recoverable transport/temporary-backend failures retry; quota/auth/model/region/privacy/owner-decision failures and incomplete or error streams never retry as transient.
+- Each retry re-checks source/index/config/protected/runner/command identity, owner pause/stop, costs and live parent/child/audit/validator ownership; unknown identity fails closed and one writer/reviewer is kept.
+- Canonical TASK TYPE, BOM-free UTF-8, strict JSON/schema and an actionable accept nextAssignment are rejected before dispatch/finalization with one precise retained reason; no invented decisions, altered report meaning or fabricated clean completion.
+- Real code/audio/UI failures stay blocking and get focused diagnosis, not tolerance changes or endless retries; finite retries escalate with the actual cause and retained evidence, and caught deterministic exceptions never pose as crashed validators.
+- Focused coordinator/supervisor regression tests pass with retained logs under build/agent-automation/direct-checks/, and existing MIDI/GUI/CLI/audio/ownership, 64/128 and protected-file gates stay unchanged.
+- A fresh independent Savant HIGH audit accepts the candidate before the coordinator's guarded commit/push.From: implementation worker, 21 December 2026.
+Source checkpoint: ac1c6cdcba8951e3a87602d9c8d5ff136d97e69e
+
+TASK TYPE: implementation
+FEATURE IDENTITY: five-fix batch item 4 - local bounded interruption/format recovery
+ACTIVE ASSIGNMENT: Review and accept the item 4 candidate for local bounded interruption/format recovery in build/agent-automation.
+ACCEPTANCE CHECKLIST:
+- Only explicitly classified recoverable transport/temporary-backend failures retry; quota/auth/model/region/privacy/owner-decision failures and incomplete or error streams never retry as transient.
+- Each retry re-checks source/index/config/protected/runner/command identity, owner pause/stop, costs and live parent/child/audit/validator ownership; unknown identity fails closed and one writer/reviewer is kept.
+- Canonical TASK TYPE, BOM-free UTF-8, strict JSON/schema and an actionable accept nextAssignment are rejected before dispatch/finalization with one precise retained reason; no invented decisions, altered report meaning or fabricated clean completion.
+- Real code/audio/UI failures stay blocking and get focused diagnosis, not tolerance changes or endless retries; finite retries escalate with the actual cause and retained evidence, and caught deterministic exceptions never pose as crashed validators.
+- Focused coordinator/supervisor regression tests pass with retained logs under build/agent-automation/direct-checks/, and existing MIDI/GUI/CLI/audio/ownership, 64/128 and protected-file gates stay unchanged.
+- A fresh independent Savant HIGH audit accepts the candidate before the coordinator's guarded commit/push.
+
+OUTCOME: candidate ready. recovery_policy.py classifies failure kinds and bounds attempts; the coordinator worker and audit supervisor run at most three fresh sessions (30s/120s backoff), retain per-attempt raw JSONL plus archived fixed-name reports, and recheck dispatch identity and ownership before every retry. BOM handoff rejection was added; audit nextAssignment remains schema/assignment validated.
+
+CHANGED FILES: build/agent-automation/recovery_policy.py (new), coordinator.py, audit_supervisor.py, audit_contract.py, test_recovery_policy.py (new), test_coordinator.py, test_audit_supervisor.py, README.md.
+
+COVERAGE: no product code touched. direct-checks logs: recovery-policy-20261221T000549672707Z-806ec8ab.log (18 pass), coordinator-tests-20261221T000554659106Z-cb494f65.log (12 pass), audit-supervisor-tests-20261221T000636282572Z-33180a4e.log (62 pass), assignment-policy-20261221T000940941356Z-dfd50819.log (8 pass), audit-prompt-20261221T000946770249Z-6c7e71dd.log (5 pass). validationGate has no profile mapped to build/agent-automation Python tooling: unmapped, not a pass.
+
+REMAINING: deterministic coordinator validation and a fresh independent Savant HIGH audit. Listening/device/OS-dialog checks do not apply.
