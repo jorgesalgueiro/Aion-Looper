@@ -19552,3 +19552,29 @@ ACCEPTANCE CHECKLIST:
 - no callback new/delete, no stuck finalizing/queued flags, no lost history;
 - existing --queued-merge-destination, --queued-merge-source, --stopping-merge, --postbirth-multiply, --queued-history and --stale-norm stay passing;
 - fresh independent audio/state/concurrency audit.
+TASK TYPE: implementation
+FEATURE IDENTITY: late MERGE/MULT worker result replacing a history-restored take
+ACTIVE ASSIGNMENT: apply the smallest uniform ownership guard, modeled on the queued-NORM guard in commit 878ef0b. In restore() (source/core/LoopBank.cpp:1375) reject Undo/Redo while any stored-result edit owns this track (normalize, merge/edit or multiply), not only job.normalize. In acceptResult() (source/core/LoopBank.cpp:1148-1155) treat a replaced base as stale for MERGE/MULT too: when job.edit and (track.clip != job.base or (job.normalize and track.storageVersion != job.baseVersion)), retire the late result, clear the worker flags and leave coherent queued/playing/stopped state instead of committing over the restored take or retiring its Redo entry. Reproduce with the --late-history cases from build/agent-automation/dev-logs/late-history-reproducer.patch.
+ACCEPTANCE CHECKLIST:
+- exact stereo PCM, clip identity/length, undo/redo counts and receipt/grid before and after the late result at tracks 0/19, reverse, 64/128
+- no callback new/delete, no stuck finalizing/queued flags, no lost history
+- existing --queued-merge-destination, --queued-merge-source, --stopping-merge, --postbirth-multiply, --queued-history and --stale-norm stay passing
+- fresh independent audio/state/concurrency auditAUTHOR: SubQ Savant 1.4 Free / implementation worker, 21 December 2026.
+SOURCE CHECKPOINT: 3dcd696 working tree (source/core/LoopBank.cpp, tests/CoreTests.cpp, tests/MeterBufferTests.cpp).
+TASK TYPE: implementation
+FEATURE IDENTITY: late MERGE/MULT worker result replacing a history-restored take
+ACTIVE ASSIGNMENT: none - candidate complete; supervisor owns deterministic validation, fresh independent audit and acceptance.
+
+OUTCOME: restore() now refuses Undo/Redo while any stored-result edit worker (normalize, merge/edit or multiply) owns that track, not only NORM. acceptResult() now treats a replaced base as stale for MERGE/MULT too: job.edit and (clip != base or (normalize and storageVersion != baseVersion)). The late result is retired and queued/playing/stopped flags stay coherent instead of committing over the restored take or dropping its Redo entry.
+
+CHANGED FILES: source/core/LoopBank.cpp; tests/CoreTests.cpp (--late-history dispatch); tests/MeterBufferTests.cpp (asserting lateHistoryTests).
+EVIDENCE (run here, build/agent-automation/logs/):
+- late-history-before-20261221T090419500733Z-bf60c83b.log: pre-fix reproducer, mergeOverwrites=8 multOverwrites=8.
+- late-history-after-20261221T090612779855Z-a68c9a89.log: post-fix, 0 overwrites; Undo refused, late result committed.
+- late-history-regression-20261221T090950764803Z-1e93fd9a.log: PASS asserting Undo refusal, unchanged take/length/counts/grid/receipt, one new history entry, coherent state, one accepted buffer receipt, exact paired stereo PCM and zero callback new/delete at tracks 0/19, reverse, 64/128.
+- Related suites pass (same directory, prefix late-history-related-): --queued-merge-destination, --queued-merge-source, --stopping-merge, --postbirth-multiply, --queued-history, --stale-norm.
+- source-whitespace: git diff --check 3dcd696 clean for source/tests/resources/tools/aion.py.
+
+MAPPING GAP: --late-history is not in any validationGate profile. LoopBank.cpp maps to project-persistence, which runs --project-open only, so the new regression needs an explicit mapped step or a supervisor focus run.
+
+REMAINING: coordinator deterministic validation, then a fresh independent audio/state/concurrency audit. No push or acceptance claimed.

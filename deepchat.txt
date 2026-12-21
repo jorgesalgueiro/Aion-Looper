@@ -1,8 +1,14 @@
+AUTHOR: Independent audit (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 3dcd696 working tree; late MERGE/MULT history slice independently accepted.
 TASK TYPE: implementation
-FEATURE IDENTITY: late MERGE/MULT worker result replacing a history-restored take
-ACTIVE ASSIGNMENT: apply the smallest uniform ownership guard, modeled on the queued-NORM guard in commit 878ef0b. In restore() (source/core/LoopBank.cpp:1375) reject Undo/Redo while any stored-result edit owns this track (normalize, merge/edit or multiply), not only job.normalize. In acceptResult() (source/core/LoopBank.cpp:1148-1155) treat a replaced base as stale for MERGE/MULT too: when job.edit and (track.clip != job.base or (job.normalize and track.storageVersion != job.baseVersion)), retire the late result, clear the worker flags and leave coherent queued/playing/stopped state instead of committing over the restored take or retiring its Redo entry. Reproduce with the --late-history cases from build/agent-automation/dev-logs/late-history-reproducer.patch.
+FEATURE IDENTITY: Linux compiler-cache object granularity (owner-approved workflow fix 1 of 5)
+ACTIVE ASSIGNMENT: In build/agent-automation/compiler_cache.py (and linux_gate.py only as needed), separate whole-checkout snapshot PROVENANCE from semantic per-object COMPILER CACHE lookup identity, then demonstrate measured warm reuse across different HEAD/patch identities when translation-unit inputs are unchanged. Follow build/agent-automation/queued-five-workflow-fixes.md item 1.
 ACCEPTANCE CHECKLIST:
-- exact stereo PCM, clip identity/length, undo/redo counts and receipt/grid before and after the late result at tracks 0/19, reverse, 64/128
-- no callback new/delete, no stuck finalizing/queued flags, no lost history
-- existing --queued-merge-destination, --queued-merge-source, --stopping-merge, --postbirth-multiply, --queued-history and --stale-norm stay passing
-- fresh independent audio/state/concurrency audit
+- Object keys bind every output-affecting input: complete preprocessed content/dependencies/generated headers, real compiler/toolchain/version/target/architecture identity, all flags/options/response-file contents, relevant environment and path/debug/__FILE__/__DATE__ semantics. Unknown or unsupported cases compile normally.
+- Full HEAD+patch snapshot identity remains mandatory in validation receipts, run manifests and cache-use evidence; never reuse an acceptance report across mismatched inputs.
+- Demonstrate safe hits across different HEAD/patch identities for unrelated file/doc changes, and misses when changed source/header/generated config/compiler/flags/env/path-sensitive code affects output.
+- Preserve hash-verified immutable entries, dependency-file rewriting, atomic publication, cache locking/concurrency, bounded storage/pruning, corruption fallback, cancellation/failed-run evidence and clean isolated native Linux workspaces. No timestamp-only/sloppy cache settings, dirty shared build tree or Windows CMake cache reuse.
+- Retain existing malformed/corruption/concurrent/disabled-cache negatives; every normal gate test still executes on cache hits.
+- Measure actual cold/warm build time and cache hit/miss stats on a representative real Linux gate using isolated snapshots; distinguish build time from test duration and claim no unmeasured speedup.
+- Prefer modifying the accepted existing implementation over creating another cache system. No new UI, package, account/privacy/billing/overage setting or execution-backend migration is authorized.
+- Fresh independent Savant HIGH audit before guarded commit/push; the worker does not self-accept.

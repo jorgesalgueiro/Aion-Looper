@@ -2867,3 +2867,84 @@ void meterBufferTests(){
     check(allocations.load()==0,"Committed buffer notification callbacks have zero tracked new/delete");
     std::cout<<"PASS: accepted capture/OD/SUB/MULT/MERGE/NORM/Undo/Redo buffer receipts, worker failure/cancellation, full-width identity, retained prepare, typed clear without graph, stale/lost rejection and exact paired 64/128 stereo PCM; zero tracked callback new/delete\n";
 }
+
+// A stored-result edit worker (MERGE/MULT) holds an immutable base and the
+// queued PLAY receipt that names it. Undo/Redo waits for that bounded worker,
+// and a replaced base retires its late result instead of committing over the
+// restored take or dropping its Redo entry.
+void lateHistoryTests(){
+    using namespace aion;
+    const auto setup=[](Fixture& f,unsigned id,bool reverse){
+        f.engine=std::make_unique<Engine>(MeterEventScope::acceptedPlayback,QueuedStartMode::messageCallback);
+        f.control=std::make_unique<Engine>(MeterEventScope::acceptedPlayback,QueuedStartMode::messageCallback);f.prepare();
+        f.record(19-id);f.command(LoopAction::stopImmediate,19-id);f.cycle();
+        MeterGraphEvent event;while(f.engine->popMeterGraphEvent(event)){}
+        auto owner=std::make_unique<LoopMeterLifecycle>(*f.engine,id);
+        f.record(id);check(owner->consumeBuffer(f.next(MeterGraphEventKind::bufferInstalled,id)),"Late-history seed buffer");
+        f.command(LoopAction::stopImmediate,id);f.cycle();while(f.engine->popMeterGraphEvent(event)){}
+        f.command(LoopAction::multiply,id);f.cycle(true);
+        check(owner->consumeBuffer(f.next(MeterGraphEventKind::bufferInstalled,id)),"Late-history seeded edit");
+        check(f.view->tracks[id].undoCount==1&&!f.view->tracks[id].redoCount,"Late-history needs one undo entry");
+        for(auto* e:{f.engine.get(),f.control.get()}){e->configureSync({SyncMode::fixed,137.3,1,1,4,false});
+            check(e->enqueueLoop({LoopAction::reverse,id,0,e->generation(),0,reverse?1.:0.}),"Late-history reverse metadata");}
+        f.command(LoopAction::play,id);f.cycle();const auto q=f.next(MeterGraphEventKind::queuedPlay,id);
+        check(owner->consumeQueuedPlay(q),"Late-history queued receipt");
+        MeterGraphEvent g{};g.queueId=owner->queuedIntentId();g.bufferId=owner->queuedCallbackBuffer();
+        check(owner->requestQueuedGraph(g.queueId,g.bufferId),"Late-history graph request");
+        const auto request=owner->queuedWindowTransaction();LoopCommand mirror{LoopAction::meterQueuedGraphRequest,id,0,f.control->generation(),0,0};
+        mirror.meterGraphTicket=request.ticket;mirror.meterQueueId=request.queueId;mirror.meterBufferId=request.bufferId;
+        check(f.control->enqueueLoop(mirror),"Late-history mirrored graph");f.cycle();
+        (void)f.next(MeterGraphEventKind::started,id);check(owner->consumeQueuedWindowResult(f.next(MeterGraphEventKind::queuedGraphAccepted,id)),"Late-history graph accepted");
+        return owner;
+    };
+    const auto waitHeld=[](){const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(heldWorkerAllocations.load()<2&&std::chrono::steady_clock::now()<until)std::this_thread::yield();};
+    struct Drain {unsigned facts=0,accepted=0,rejected=0;std::uint64_t lastQueue=0,lastBuffer=0;};
+    const auto drain=[&](Fixture& f,LoopMeterLifecycle& owner,unsigned id){
+        Drain d;MeterGraphEvent event;
+        while(f.engine->popMeterGraphEvent(event))if(event.kind==MeterGraphEventKind::bufferInstalled&&event.track==id){
+            ++d.facts;d.lastQueue=event.queueId;d.lastBuffer=event.bufferId;
+            if(owner.consumeBuffer(event))++d.accepted;else ++d.rejected;
+        }return d;
+    };
+    const auto run=[&](bool merging,unsigned block,unsigned id,bool reverse){
+        Fixture f(block);auto owner=setup(f,id,reverse);
+        heldWorkerAllocations.store(0);holdWorkerAllocation.store(true);
+        if(merging){
+            check(f.engine->enqueueLoop({LoopAction::merge,id,++f.request,f.engine->generation(),0,static_cast<double>(19-id)}),"Late MERGE observed");
+            check(f.control->enqueueLoop({LoopAction::merge,id,f.request,f.control->generation(),0,static_cast<double>(19-id)}),"Late MERGE paired");
+            f.cycle();
+        }else{f.command(LoopAction::multiply,id);f.cycle();}
+        waitHeld();
+        const auto before=f.view->tracks[id];
+        check(before.state==LoopState::finalizing,"Late stored edit owns the track");
+        f.command(LoopAction::undo,id);f.cycle();
+        const auto restored=f.view->tracks[id];
+        check(f.view->rejected,"Undo is refused while the stored-result worker owns the take");
+        check(restored.waveformId==before.waveformId&&restored.length==before.length
+            &&restored.undoCount==before.undoCount&&restored.redoCount==before.redoCount
+            &&restored.scheduledFrame==before.scheduledFrame,
+            "Refused history leaves take, counts and grid unchanged");
+        const auto undoDrain=drain(f,*owner,id);
+        check(!undoDrain.facts&&owner->committedBuffer()==before.waveformId,
+            "Refused history publishes no buffer replacement and keeps the receipt");
+        holdWorkerAllocation.store(false);f.cycle(true);
+        const auto lateDrain=drain(f,*owner,id);
+        const auto late=f.view->tracks[id];
+        check(late.waveformId!=before.waveformId&&late.undoCount==before.undoCount+1&&!late.redoCount
+            &&!late.finalizationFailed
+            &&(late.state==LoopState::playing||late.state==LoopState::stopping
+                ||late.state==LoopState::queued||late.state==LoopState::stopped),
+            "Late result commits once as the only new history entry with coherent state");
+        check(lateDrain.facts==1&&lateDrain.accepted==1&&!lateDrain.rejected
+            &&lateDrain.lastBuffer==late.waveformId&&owner->committedBuffer()==late.waveformId,
+            "Late result publishes exactly one accepted buffer receipt for the new take");
+        check(merging?late.mergeSerial!=0:late.mergeSerial==0,"Late result keeps the operation identity");
+        f.command(LoopAction::clear,id);f.cycle();
+    };
+    for(unsigned block:{64u,128u})for(unsigned id:{0u,19u})for(bool reverse:{false,true}){
+        run(true,block,id,reverse);run(false,block,id,reverse);
+    }
+    check(allocations.load()==0,"Late-history ownership checks perform no callback new/delete");
+    std::cout<<"PASS: late MERGE/MULT history ownership at tracks 0/19, reverse, 64/128: Undo refused with take/counts/grid/receipt retained, late result commits one history entry with coherent state and one buffer receipt, exact paired stereo PCM, no callback new/delete\n";
+}

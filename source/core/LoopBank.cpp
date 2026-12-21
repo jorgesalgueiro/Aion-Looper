@@ -1146,11 +1146,13 @@ void LoopBank::acceptResult() noexcept {
     auto& track=tracks[job.track];
     for(std::uint32_t i=0;i<job.blockCount;++i)freeBlocks[freeCount++]=job.blocks[i];
     const bool current=track.revision==job.revision&&track.info.state==LoopState::finalizing;
-    // A NORM worker holds an immutable copy of the take it started from. An
-    // accepted history/replacement can install a newer stored generation while
-    // it runs; that late result must never overwrite the newer PCM or receipt.
-    const bool staleNorm=current&&job.normalize&&(track.clip!=job.base||track.storageVersion!=job.baseVersion);
-    if(current&&!staleNorm){
+    // A stored-result edit worker holds an immutable copy of the take it started
+    // from. An accepted history/replacement can install a newer stored generation
+    // while it runs; that late result must never overwrite the newer PCM, receipt
+    // or restored Redo entry. NORM edits the base in place, so its storage
+    // generation also has to match; MERGE/MULT replace the base itself.
+    const bool staleEdit=current&&job.edit&&(track.clip!=job.base||(job.normalize&&track.storageVersion!=job.baseVersion));
+    if(current&&!staleEdit){
         const bool sourceMultiply=track.multiplySource&&track.finalPlay;
         const bool storedMultiply=job.multiply&&track.queuedStoredEdit;
         if(result&&sourceMultiply){
@@ -1222,7 +1224,7 @@ void LoopBank::acceptResult() noexcept {
         else if(sourceMultiply)updateRate(track,true); // A failed replacement leaves the surviving source in charge of accepted tempo controls.
         if(result)publishMeterBuffer(job.track,job.normalize||job.merge||multipliedQueue||storedMultiply); // Keep the immutable pending PLAY receipt.
     }else {
-        if(staleNorm){
+        if(staleEdit){
             // The newer take and its queued receipt win. Leave the finite
             // worker/queue flags coherent instead of a stuck finalizing state.
             const bool queued=waitingQueuedSource(track);
@@ -1369,10 +1371,11 @@ bool LoopBank::restore(Track& track,std::uint32_t id,bool redo) noexcept {
     const bool stopping=track.info.state==LoopState::stopping
         ||(track.info.state==LoopState::queued&&track.info.stopPending&&hasPreparedQueuedSource(track,true));
     const bool running=track.info.state==LoopState::playing||hasPreparedQueuedSource(track);
-    // A NORM worker holds an immutable copy of this take and the queued PLAY
-    // receipt that names it. Replacing the stored PCM under it would invalidate
-    // both, so history waits for the bounded edit instead.
-    if(finalizationPending()&&job.normalize&&job.track==id)return false;
+    // A stored-result edit worker (NORM, MERGE or MULT) holds an immutable copy
+    // of this take and the queued PLAY receipt that names it. Replacing the
+    // stored PCM under it would invalidate both, so history waits for the
+    // bounded edit instead.
+    if(finalizationPending()&&job.edit&&job.track==id)return false;
     if(!track.clip||!fromCount||toCount>=to.size()||track.storageVersion==std::numeric_limits<std::uint64_t>::max()||(!running&&track.info.state!=LoopState::stopped&&!prebirth&&!stopping))return false;
     const auto restored=from[fromCount-1];
     if(restored->length>track.clip->length&&restored->length-track.clip->length>growthRoom(track))return false;
