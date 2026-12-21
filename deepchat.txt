@@ -1,14 +1,13 @@
-AUTHOR: Independent audit (SubQ Savant 1.4 Free), 21 December 2026.
-SOURCE CHECKPOINT: 3dcd696 working tree; late MERGE/MULT history slice independently accepted.
+AUTHOR: audit session (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: c9d4fed working tree (HEAD); accepted build/agent-automation/compiler_cache.py.
 TASK TYPE: implementation
-FEATURE IDENTITY: Linux compiler-cache object granularity (owner-approved workflow fix 1 of 5)
-ACTIVE ASSIGNMENT: In build/agent-automation/compiler_cache.py (and linux_gate.py only as needed), separate whole-checkout snapshot PROVENANCE from semantic per-object COMPILER CACHE lookup identity, then demonstrate measured warm reuse across different HEAD/patch identities when translation-unit inputs are unchanged. Follow build/agent-automation/queued-five-workflow-fixes.md item 1.
+FEATURE IDENTITY: five-workflow batch items 2-5 (coherent assignments, fail-fast ordering, bounded recovery, selective read-only helpers)
+ACTIVE ASSIGNMENT: Implement the integrated dispatch/planning/recovery slice for items 2-5 of build/agent-automation/queued-five-workflow-fixes.md in the existing coordinator/audit_supervisor/assignment_policy/recovery_policy/helper_policy code, without a broad framework rewrite or any product UI/DSP change.
 ACCEPTANCE CHECKLIST:
-- Object keys bind every output-affecting input: complete preprocessed content/dependencies/generated headers, real compiler/toolchain/version/target/architecture identity, all flags/options/response-file contents, relevant environment and path/debug/__FILE__/__DATE__ semantics. Unknown or unsupported cases compile normally.
-- Full HEAD+patch snapshot identity remains mandatory in validation receipts, run manifests and cache-use evidence; never reuse an acceptance report across mismatched inputs.
-- Demonstrate safe hits across different HEAD/patch identities for unrelated file/doc changes, and misses when changed source/header/generated config/compiler/flags/env/path-sensitive code affects output.
-- Preserve hash-verified immutable entries, dependency-file rewriting, atomic publication, cache locking/concurrency, bounded storage/pruning, corruption fallback, cancellation/failed-run evidence and clean isolated native Linux workspaces. No timestamp-only/sloppy cache settings, dirty shared build tree or Windows CMake cache reuse.
-- Retain existing malformed/corruption/concurrent/disabled-cache negatives; every normal gate test still executes on cache hits.
-- Measure actual cold/warm build time and cache hit/miss stats on a representative real Linux gate using isolated snapshots; distinguish build time from test duration and claim no unmeasured speedup.
-- Prefer modifying the accepted existing implementation over creating another cache system. No new UI, package, account/privacy/billing/overage setting or execution-backend migration is authorized.
-- Fresh independent Savant HIGH audit before guarded commit/push; the worker does not self-accept.
+- Assignment validation before lease: canonical TASK TYPE/FEATURE IDENTITY/ACTIVE ASSIGNMENT/ACCEPTANCE CHECKLIST enforced, VERIFICATION BASIS required only for documented verification cases; a malformed assignment yields one precise retained failure instead of a repeatedly abandoned validating state.
+- Fail-fast ordering: exact kind/assignment/report encoding+schema, syntax and the focused reproducer run before expensive builds/matrices; an earlier blocking failure leaves later work honestly NOT RUN with retained partial results, and no deferred check counts as a pass.
+- Bounded recovery: only explicitly classified transient transport/backend failures retry with bounded fresh-session backoff and retained raw events; source/index/config/protected/runner identity, owner pause/stop, costs and live ownership are rechecked; quota/auth/model/region/privacy/owner-decision failures never retry; malformed handoff/report format is caught locally without fabricating clean completion.
+- Selective helpers: read-only helpers only when independent exploration/planning adds value, normally at most two, exact opencode-go/subq-savant-1.4-free#high with current privacy restrictions, one writer, and a fresh independent top-level reviewer after writer/children quiesce.
+- Evidence: focused tests for the changed policy/coordinator/dispatcher paths with exact fixtures, a retained pre-fix failure for each real reproduced defect, actual status for ALL FIVE items recorded, and existing audit/validation/publish guards, protected files and owner pause/stop preserved.
+- Independent fresh Savant HIGH code audit of the actual diff before any guarded commit.
+REMAINING: coordinator deterministic acceptance and guarded commit/push; the worker does not self-accept.

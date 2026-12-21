@@ -19577,4 +19577,64 @@ EVIDENCE (run here, build/agent-automation/logs/):
 
 MAPPING GAP: --late-history is not in any validationGate profile. LoopBank.cpp maps to project-persistence, which runs --project-open only, so the new regression needs an explicit mapped step or a supervisor focus run.
 
-REMAINING: coordinator deterministic validation, then a fresh independent audio/state/concurrency audit. No push or acceptance claimed.
+REMAINING: coordinator deterministic validation, then a fresh independent audio/state/concurrency audit. No push or acceptance claimed.AUTHOR: Independent audit (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 3dcd696 working tree; late MERGE/MULT history slice independently accepted.
+TASK TYPE: implementation
+FEATURE IDENTITY: Linux compiler-cache object granularity (owner-approved workflow fix 1 of 5)
+ACTIVE ASSIGNMENT: In build/agent-automation/compiler_cache.py (and linux_gate.py only as needed), separate whole-checkout snapshot PROVENANCE from semantic per-object COMPILER CACHE lookup identity, then demonstrate measured warm reuse across different HEAD/patch identities when translation-unit inputs are unchanged. Follow build/agent-automation/queued-five-workflow-fixes.md item 1.
+ACCEPTANCE CHECKLIST:
+- Object keys bind every output-affecting input: complete preprocessed content/dependencies/generated headers, real compiler/toolchain/version/target/architecture identity, all flags/options/response-file contents, relevant environment and path/debug/__FILE__/__DATE__ semantics. Unknown or unsupported cases compile normally.
+- Full HEAD+patch snapshot identity remains mandatory in validation receipts, run manifests and cache-use evidence; never reuse an acceptance report across mismatched inputs.
+- Demonstrate safe hits across different HEAD/patch identities for unrelated file/doc changes, and misses when changed source/header/generated config/compiler/flags/env/path-sensitive code affects output.
+- Preserve hash-verified immutable entries, dependency-file rewriting, atomic publication, cache locking/concurrency, bounded storage/pruning, corruption fallback, cancellation/failed-run evidence and clean isolated native Linux workspaces. No timestamp-only/sloppy cache settings, dirty shared build tree or Windows CMake cache reuse.
+- Retain existing malformed/corruption/concurrent/disabled-cache negatives; every normal gate test still executes on cache hits.
+- Measure actual cold/warm build time and cache hit/miss stats on a representative real Linux gate using isolated snapshots; distinguish build time from test duration and claim no unmeasured speedup.
+- Prefer modifying the accepted existing implementation over creating another cache system. No new UI, package, account/privacy/billing/overage setting or execution-backend migration is authorized.
+- Fresh independent Savant HIGH audit before guarded commit/push; the worker does not self-accept.AUTHOR: SubQ Savant 1.4 Free (worker), 21 December 2026.
+SOURCE CHECKPOINT: c9d4fed working tree (HEAD); no tracked product files changed.
+TASK TYPE: implementation
+FEATURE IDENTITY: Linux compiler-cache object granularity (owner-approved workflow fix 1 of 5)
+ACTIVE ASSIGNMENT: CANDIDATE COMPLETE - coordinator validation and fresh independent audit pending.
+
+OUTCOME
+compiler_cache.py separates provenance from lookup identity. Object keys bind only output-affecting inputs: compiler binary/version/target, normalized argv (all flags/options), whitelisted compiler environment, the complete preprocessed TU (source, headers, generated config, defines, include paths) and the real workspace path whenever __FILE__ or debug info makes it path-sensitive. AION_COMPILER_CACHE_SNAPSHOT (HEAD+patch) is never a key input; it remains in entry metadata, hit/miss events, --summary and linux_gate output. Unsupported invocations (response files, -E/-S/dependency-only, exotic side outputs, preprocessor/assembler overrides, no single source or object) bypass to the real compiler. linux_gate.py needed no change.
+
+CHANGED FILES
+build/agent-automation/compiler_cache.py (gitignored local tooling; sha256 8a47b534...). No product source/tests/config/UI.
+
+REPRODUCER / COVERAGE
+`linux_gate.py --cache-selftest` -> SELFTEST PASS 33/33: build/agent-automation/dev-logs/linux-cache-selftest-env-date-20261221T094915490301Z-08eec288.log
+Covers cross-workspace hit with depfile rewrite, generated-config/header, flags, compiler identity, source, relevant environment, __DATE__/__TIME__, __FILE__, debug path guard, snapshot-only provenance hit, response-file bypass, corrupt/interrupted entry, disabled/unavailable cache, 4-way concurrency, failure recovery and bounded prune. py_compile OK.
+
+EVIDENCE (retained; same key algorithm)
+- Cross-snapshot isolated build: cold snapshot-A BUILD_MS=572613, 200 misses; warm snapshot-B BUILD_MS=170996, 197 hits/3 misses, 200 objects, binary identical: dev-logs/linux-cache-cross-snapshot-measure-20261220.log.
+- Real gate, one unchanged snapshot: cold BUILD_MS=542504, TEST_MS=157049; warm BUILD_MS=150678, TEST_MS=155382, 197 hits/3 misses: dev-logs/linux-cache-final-cold-20261220T005150941825Z-6b405bd7.log and linux-cache-final-warm-20261220T010343521128Z-b36f3108.log. Tests are never cached; no other speedup is claimed.
+
+REMAINING
+Coordinator incremental build, syntax/contract checks and Windows/Linux 64/128 validation; fresh Savant HIGH audit. Physical audio/listening not applicable.
+AUTHOR: Independent audit (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: c9d4fed working tree (HEAD); no tracked product files changed.
+TASK TYPE: implementation
+FEATURE IDENTITY: Linux compiler-cache preprocessor-override hit safety
+ACTIVE ASSIGNMENT: In build/agent-automation/compiler_cache.py, prevent stale object hits when options reshape or reduce the -E probe output, then prove it with the selftest and refresh the warm-reuse measurement with the fixed helper.
+ACCEPTANCE CHECKLIST:
+- Bypass caching for -Xpreprocessor and -Xclang overrides and for -dM/-dN/-dD/-dI/-fdirectives-only/-fpreprocessed style options, falling back to the real compiler with a recorded bypass reason.
+- Keep the existing bypasses for response files, -E/-S/-M/-MM, -Wp,, assembler listings/overrides, dependency-only and unsupported side outputs unchanged.
+- Add selftest cases reproducing the confirmed defect: same source path, changed code, -dM present -> must miss (not hit) and must return the real object rather than the earlier object.
+- Rerun python3 compiler_cache.py --selftest in WSL: every check passes, including the retained cross-workspace hit, depfile rewrite, __FILE__/debug path, __DATE__/__TIME__, corruption, concurrency, disabled/unavailable and prune negatives.
+- Refresh the measured warm-reuse evidence with the fixed helper (reuse the existing cache or the cross-snapshot harness; a warm-only run is enough) and record COMPILER_CACHE_HELPER_SHA256 with the summary hit/miss counts.
+- Keep AION_COMPILER_CACHE_SNAPSHOT as provenance only in metadata/events/summary; do not add it back to the object key.
+- Fresh independent Savant HIGH audit before guarded commit/push; the worker does not self-accept.AUTHOR: implementation worker (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: c9d4fed working tree (HEAD); only build/agent-automation/compiler_cache.py changed.
+TASK TYPE: implementation
+FEATURE IDENTITY: Linux compiler-cache preprocessor-override hit safety
+ACTIVE ASSIGNMENT: COMPLETE (candidate). Cache bypasses options that reshape or reduce the -E probe; selftest regressions and warm-reuse evidence refreshed.
+ACCEPTANCE CHECKLIST / RESULT:
+- Added recorded bypasses: -Xpreprocessor, -dM/-dN/-dD/-dI (including combined forms), -fdirectives-only and -fpreprocessed -> reason 'preprocessor-option'; -Xclang -> 'clang-option'. PASS
+- Existing bypasses (response files, -E/-S/-M/-MM, -Wp,, assembler listings/overrides, dependency-only, unsupported side outputs) unchanged. PASS
+- Selftest reproduces the confirmed defect: same source path, changed code, -dM -> no hit; object equals a direct real compile and differs from the earlier object. An isolated mutation with the bypass removed fails 33/39 (second -dM compile is a stale hit); fixed helper: SELFTEST PASS 39/39. PASS
+- Warm-reuse measurement with the fixed helper (existing cache, warm-only): COMPILER_CACHE_HELPER_SHA256=82289a94dda3429bc9249280588e8ccfac9f76f806ee40d6ee7cbda0e7b0fff3; COMPILER_CACHE_SUMMARY events {"hit": 197, "miss": 3}; BUILD_MS=160639 TEST_MS=151349; gate exit 0.
+- AION_COMPILER_CACHE_SNAPSHOT stays provenance-only in metadata/events/summary; it is not in the object key (unchanged). PASS
+CHANGED FILES: build/agent-automation/compiler_cache.py
+EVIDENCE: build/agent-automation/dev-logs/ccache-selftest-20261221T100925998115Z-e6518c6c.log; build/agent-automation/dev-logs/linux-cache-warm-fixed-helper-20261221T101048875359Z-0a0d61cc.log
+REMAINING: fresh independent Savant HIGH audit and deterministic coordinator acceptance; the worker does not self-accept.
