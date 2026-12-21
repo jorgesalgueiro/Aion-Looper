@@ -25,6 +25,20 @@
 #endif
 #include "ReaperExportTests.cpp"
 namespace {
+#if defined(_MSC_VER)
+#define AION_TEST_SECTION_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define AION_TEST_SECTION_NOINLINE __attribute__((noinline))
+#else
+#define AION_TEST_SECTION_NOINLINE
+#endif
+// The processor test target keeps a fixed 1 MiB stack reserve. A long sequential
+// driver accumulates every temporary of its body in one frame, so self-contained
+// sections run through this non-inlined helper and get their own bounded frame.
+template <typename Section> AION_TEST_SECTION_NOINLINE void runTestSection(Section&& section){
+    section();
+}
+#undef AION_TEST_SECTION_NOINLINE
 std::string projectAfxDocument(std::string_view name,std::string_view code,double gain,double pan){
     const auto number=[](double value){char buffer[32]{};std::snprintf(buffer,sizeof buffer,"%.6g",value);return std::string(buffer);};
     return "{\"name\":\""+std::string(name)+"\",\"code\":\""+std::string(code)
@@ -3754,7 +3768,7 @@ int projectSaveProcessorTests(int block){
     // D2b31 S2c: product open into an entirely empty idle session. The archive
     // above carries mono/stereo PCM, Unicode names, distinct controls, EQ/AFX,
     // MIDI and global APVTS state. Reopen it in fresh production processors.
-    {
+    runTestSection([&]{
         struct OpenHarness {
             juce::File recoveryDirectory=projectRecoveryTestDirectory("open");
             std::unique_ptr<AionProcessor> processor=std::make_unique<AionProcessor>(
@@ -4502,12 +4516,12 @@ int projectSaveProcessorTests(int block){
         loadCheck(state["projectOpenState"].toString()=="opened",
             (juce::String("fresh open after worker failure recovers: ")
                 +state["projectOpenState"].toString()+" "+state["projectOpenStatus"].toString()).toRawUTF8());
-    }
+    });
 
     // D2b33 S3b: confirmed replacement of an entirely idle stopped session through
     // the shared processor path. The archive above carries exact mono/stereo PCM,
     // Unicode names, controls, EQ/AFX, MIDI and global APVTS state.
-    {
+    runTestSection([&]{
         struct ReplaceHarness {
             juce::File recoveryDirectory=projectRecoveryTestDirectory("replace");
             std::unique_ptr<AionProcessor> processor=std::make_unique<AionProcessor>(
@@ -5545,7 +5559,7 @@ int projectSaveProcessorTests(int block){
         loadCheck(static_cast<int>(state["tracks"][0]["waveformId"])
             ==static_cast<int>(crossBaseline["tracks"][0]["waveformId"]),
             "cross-rate replacement preserves the stopped take");
-    }
+    });
 
     projectRecoveryProcessorTests(block);
     projectRecentProcessorTests(block);

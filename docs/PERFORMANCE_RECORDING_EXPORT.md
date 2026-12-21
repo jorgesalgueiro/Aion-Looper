@@ -573,6 +573,33 @@ and physical-device checks are not established by software regressions.
   checks (not rerun here); no DSP, state schema, CLI protocol or capacity
   expansion is added by this UI slice.
 
+## Input FX Griz backend — candidate 21 December 2026
+
+- Extended the InputId 0 input FX slice with the next backend, `native:griz`,
+  reusing the existing native Griz DSP without new DSP, presets or widget. The
+  backend keeps the nine original controls `rate`/`wave`/`depth`/`bias`/`drive`/
+  `vcfMode`/`makeup`/`slewLimit`/`mix` and ranges, the six frozen preset
+  names/values and the existing internal 20 ms control/enable ramps. There is
+  no input-only DSP, kind request field or second widget catalog.
+- `aion::InputFxBackend` appends `griz=9` after every existing value, so prior
+  backend IDs are unchanged. Four stable placement slots remain.
+  Generation-bound `mixer` `fx` requests accept `backend: "native:griz"` with
+  `enabled`, exclusive `preset` or `parameters` (finite numeric bounds, integral
+  wave/mode, before exact double storage) and reject unknown slots/backends/
+  presets/parameters atomically. Snapshots expose `backend`, `enabled`, frozen
+  preset name or empty, and exact double `parameters`.
+- MixerState remains v3 with strict `FxSlot` XML storing the Griz preset index
+  and exact double parameters; v1/v2/v3 compatibility, malformed/future-state
+  rejection and preservation of the accepted chain are retained. The FX-only
+  preset library capture/apply includes Griz slots while strip/routing/monitor
+  fields remain excluded.
+- Griz storage is fixed-size and prepared only on the stopped prepare boundary
+  (including a rate change); live edits reuse the prepared instance and the
+  audio callback allocates, frees and locks nothing. Loop track Griz owners are
+  separate and remain unchanged. The shared regular Griz panel is provisioned
+  through the explicit input placement adapter; the visible row gains only the
+  supported G entry.
+
 ## Input FX Fuzz backend — candidate 20 December 2026
 
 - Extended the InputId 0 input FX slice with the next backend, `native:fuzz`,

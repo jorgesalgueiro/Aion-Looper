@@ -29,7 +29,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:'QCDT'})).ok);
   await wait(`document.getElementById('native-input-fx-chain').value==='QCDT'`,'letter links');
   assert.deepEqual(JSON.parse(await evaluate(`JSON.stringify([...document.querySelectorAll('#native-input-fx-links button')].map(e=>[e.dataset.letter,e.textContent]))`)),
-   [['Q','eQ'],['C','Comp'],['T','disTr'],['F','Fuzz'],['D','Dlay'],['B','revB'],['K','dusK'],['Z','zigZ']],'input effect row keeps every regular loop-track label/toggle in regular order, independent of the placed chain');
+   [['Q','eQ'],['C','Comp'],['T','disTr'],['F','Fuzz'],['D','Dlay'],['B','revB'],['K','dusK'],['Z','zigZ'],['G','Griz']],'input effect row keeps every regular loop-track label/toggle in regular order, independent of the placed chain');
   assert.equal(await evaluate(`document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length`),4,'placed effects mark exactly their own row toggles');
   assert.equal(await evaluate(`document.getElementById('native-input-fx-chain').maxLength`),256,'input chain field matches loop-track bounded text input');
   assert(await evaluate(`[...document.getElementById('native-input-chain-preset').options].some(o=>o.value==='factory:Vocal Air'&&o.textContent==='[CHAIN] Vocal Air')`),'unsupported factory chain presets are shown honestly, not silently filtered');
@@ -137,7 +137,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   // Repeated chain rebuilds destroy detached panels and their global window
   // blur/pagehide/slider listeners instead of accumulating them.
   assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
-  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===8&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'empty input FX layout keeps the full regular row');
+  await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===9&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'empty input FX layout keeps the full regular row');
   await evaluate(`(()=>{const tracked=new Set(['blur','pagehide','pointerup','pointercancel','keyup']);const add=window.addEventListener,remove=window.removeEventListener;const audit=window.__fxListenerAudit={adds:0,removes:0};window.addEventListener=function(type,fn,options){if(tracked.has(type))++audit.adds;return add.call(this,type,fn,options);};window.removeEventListener=function(type,fn,options){if(tracked.has(type))++audit.removes;return remove.call(this,type,fn,options);};window.__fxRestoreListeners=()=>{window.addEventListener=add;window.removeEventListener=remove;};})()`);
   try{
    for(let cycle=0;cycle<4;++cycle){
@@ -153,7 +153,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     const beforeClear=await evaluate(`window.__fxListenerAudit.adds-window.__fxListenerAudit.removes`);
     assert(beforeClear>0,'rebuilt panels register global listeners');
     assert((await request({operation:'mixer',action:'chain',inputId:0,order:''})).ok);
-    await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===8&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'cleared input FX layout keeps the full regular row');
+    await wait(`document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===0&&document.querySelectorAll('#native-input-fx-links input').length===9&&document.querySelectorAll('#native-input-fx-links input[data-placed="true"]').length===0`,'cleared input FX layout keeps the full regular row');
     const afterClear=await evaluate(`(()=>{const delta=window.__fxListenerAudit.adds-window.__fxListenerAudit.removes;window.dispatchEvent(new Event('blur'));return {delta,detachedBlur:window.__detachedBlur||0};})()`);
     assert.equal(afterClear.delta,0,'destroyed input panels leave no global window listeners behind');
     assert.equal(afterClear.detachedBlur,0,'detached input panel controls receive no blur work');
@@ -584,6 +584,48 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   assert.equal(zigzState.enabled,true,'ZigZ placement keeps its enabled state');
   assert.equal(zigzState.preset,'slow-pan','ZigZ preset selection is stored natively: '+JSON.stringify(zigzState));
   assert(Math.abs(zigzState.parameters.rate-0.5)<1e-9&&Math.abs(zigzState.parameters.depth-0.8)<1e-9&&Math.abs(zigzState.parameters.phase)<1e-9,'ZigZ preset values are stored natively: '+JSON.stringify(zigzState.parameters));
+  // INPUT 0 Griz placement: the shared regular Griz controls drive the same
+  // native placement path as loop tracks; no input-only widget catalog exists.
+  assert((await request({operation:'mixer',action:'chain',inputId:0,order:'G'})).ok,'input Griz chain setup');
+  await wait(`document.getElementById('native-input-fx-chain').value==='G'&&document.querySelectorAll('#native-input-fx-panels .input-fx-placement').length===1`,'input Griz chain layout');
+  await evaluate(`document.querySelectorAll('.main-tab-btn')[0]?.click();document.getElementById('native-fx-tab-input-0')?.click();`);
+  await wait(`document.getElementById('native-fx-tab-input-0')?.classList.contains('active')&&document.getElementById('native-input-fx-panel')?.getBoundingClientRect().height>0`,'input FX scope active for Griz');
+  const grizLayout=await evaluate(`(()=>{
+   const panel=document.querySelector('#native-input-0-fx-0-native-griz-panel');
+   const wrapper=panel?.closest('.input-fx-placement');
+   const toggle=document.querySelector('#native-input-fx-links input[data-backend="native:griz"]');
+   const link=document.querySelector('#native-input-fx-links button[data-backend="native:griz"]');
+   return {
+    panelId:panel?.id??'',effectKey:panel?.dataset.effectKey??'',scope:panel?.dataset.fxScope??'',inputId:panel?.dataset.inputId??'',inputSlot:panel?.dataset.inputSlot??'',
+    header:wrapper?.querySelector('.input-fx-placement-header > span')?.textContent??'',wrapperLabel:wrapper?.getAttribute('aria-label')??'',title:document.getElementById('native-input-0-fx-0-native-griz-title')?.textContent??'',
+    enabledLabel:document.getElementById('native-input-0-fx-0-native-griz-enabled')?.getAttribute('aria-label')??'',presetLabel:document.getElementById('native-input-0-fx-0-sel_griz')?.getAttribute('aria-label')??'',
+    linkText:link?.textContent??'',placed:toggle?.dataset.placed??'',slot:toggle?.dataset.slot??'',checked:!!toggle?.checked,linkPlaced:link?.dataset.placed??'',linkSlot:link?.dataset.slot??'',linkEnabled:!link?.disabled};})()`);
+  assert.equal(grizLayout.panelId,'native-input-0-fx-0-native-griz-panel','Griz placement mounts the shared Griz module with its placement ID');
+  assert.equal(grizLayout.effectKey,'griz','Griz module keeps the shared effect key');
+  assert.equal(grizLayout.scope,'input','Griz module reports the input FX scope');
+  assert.deepEqual([grizLayout.inputId,grizLayout.inputSlot],['0','0'],'Griz module carries the explicit input ID and slot');
+  assert.equal(grizLayout.header,'FX 1 · Griz (G)','Griz placement header keeps the regular effect name/letter');
+  assert.equal(grizLayout.wrapperLabel,'Input 0 FX placement 1 Griz (G)','Griz placement section has its accessible name');
+  assert.equal(grizLayout.title,'Input 0 · FX 1 — GRIZ (G)','Griz panel title names the input placement');
+  assert.equal(grizLayout.enabledLabel,'Input 0 FX placement 1 Griz enabled','Griz enabled checkbox has a placement-specific name');
+  assert.equal(grizLayout.presetLabel,'Input 0 FX placement 1 Griz preset','Griz preset selector has a placement-specific name');
+  assert.equal(grizLayout.linkText,'Griz','canonical row keeps the regular Griz hyperlink label');
+  assert.deepEqual([grizLayout.placed,grizLayout.slot,grizLayout.checked],['true','0',false],'fresh Griz chain placement is bypassed with its row toggle present: '+JSON.stringify(grizLayout));
+  assert.deepEqual([grizLayout.linkPlaced,grizLayout.linkSlot,grizLayout.linkEnabled],['true','0',true],'placed Griz letter link is navigable: '+JSON.stringify(grizLayout));
+  // Enable it through the real panel control; the canonical row toggle follows.
+  await evaluate(`(()=>{const e=document.querySelector('#native-input-0-fx-0-native-griz-enabled');e.checked=true;e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait(`document.querySelector('#native-input-fx-links input[data-backend="native:griz"]')?.checked===true&&(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0);return fx?.backend==='native:griz'&&fx.enabled;})()`,'input Griz placement enabled');
+  // A real slider edit lands on this placement and clears its stored preset.
+  await wait(`document.querySelector('#native-input-0-fx-0-grizDepth')?.disabled===false`,'input Griz slider ready');
+  await evaluate(`(()=>{const c=document.querySelector('#native-input-0-fx-0-grizDepth');c.focus();c.value='0.35';c.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0);return fx?.backend==='native:griz'&&Math.abs((fx.parameters?.depth??-1)-0.35)<1e-9&&fx.preset==='';})()`,'input Griz manual depth edit');
+  // A real preset selection applies the native Griz preset to the same placement.
+  await edit('#native-input-0-fx-0-sel_griz','slow-grind');
+  await wait(`(async()=>{const s=await AionNative.request({operation:'snapshot'});const fx=s.mixer.inputs[0].fxSlots.find(item=>item.slot===0);return fx?.preset==='slow-grind'&&Math.abs((fx.parameters?.rate??-1)-0.5)<1e-9&&Math.abs((fx.parameters?.wave??-1)-3)<1e-9;})()`,'input Griz preset apply');
+  const grizState=(await evaluate(`AionNative.request({operation:'snapshot'})`)).mixer.inputs[0].fxSlots.find(fx=>fx.slot===0);
+  assert.equal(grizState.backend,'native:griz','Griz placement keeps its native backend identity');
+  assert.equal(grizState.enabled,true,'Griz placement keeps its enabled state');
+  assert.equal(grizState.preset,'slow-grind','Griz preset selection is stored natively: '+JSON.stringify(grizState));
  }catch(error){
   try{console.error('Layout failure state',JSON.stringify(await evaluate(`(async()=>{const s=await AionNative.request({operation:'snapshot'});return {chain:document.getElementById('native-input-fx-chain')?.value,links:document.getElementById('native-input-fx-chain').value,status:document.getElementById('native-status')?.textContent,mixer:s.mixer};})()`)));}catch{}
   throw error;

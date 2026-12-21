@@ -749,7 +749,7 @@ buttons and CLI use this same processor path; no input flag is required from the
 client. This is implemented in the native preview; see MIGRATION_CURRENT.md for
 executed Windows/Linux coverage and the remaining integration observation.
 
-### Input FX (native EQ, Compressor, Delay, Drive, Fuzz, Reverb, Dusk and ZigZ backends)
+### Input FX (native EQ, Compressor, Delay, Drive, Fuzz, Reverb, Dusk, ZigZ and Griz backends)
 
 InputId 0 has four bounded placement slots with stable indices 0..3. Implemented
 backends are `native:eq` (existing stereo native EQ and its parameter names/ranges),
@@ -778,7 +778,10 @@ DSP, preset set or engine/kind UI) and `native:zigZ` (existing native ZigZ pan
 DSP with its fixed 3 controls `rate`/`depth`/`phase`, existing ranges, frozen 7
 preset names/values and existing 20 ms control/enable smoothing and
 replace-at-now Phase behavior; tempo follows the current BPM and no new DSP,
-preset set or widget is added).
+preset set or widget is added), `native:griz` (existing native Griz DSP with
+its nine original controls `rate`/`wave`/`depth`/`bias`/`drive`/`vcfMode`/
+`makeup`/`slewLimit`/`mix`, existing ranges, frozen 6 preset names/values and
+existing internal ramps; prepared only on the stopped prepare boundary).
 The input strip uses the same regular loop-track FX workflow: an FX button, FULL
 PRESET (complete input FX settings), CHAIN PRESET (order only), an editable
 effect-letter CHAIN field (bounded text, never truncated to four characters) and
@@ -788,19 +791,19 @@ Links select that input's tab in Effects Controls and reveal that placement's
 panel. No Reverse control or loop-only effect is added to inputs. All factory
 chain presets are listed in full instead of silently filtering out unsupported
 letters or over-capacity orders; selecting one that input capacity/backends
-cannot represent (input supports up to four of Q C D T F B K Z) is rejected with an
+cannot represent (input supports up to four of Q C D T F B K Z G) is rejected with an
 honest error and no truncated order is sent. Saved input presets also provide
 order-only chain recall through `applyChainPreset`.
 Input placements use the SAME regular effect presentation components as loop
 track FX (`equalizer.js`, `compressor.js`, `delay.js`, `drive.js`, `reverb.js`,
-`dusk.js` and the shared catalog/panel provisioning in `equalizer.js`) through
+`dusk.js`, `griz.js` and the shared catalog/panel provisioning in `equalizer.js`) through
 explicit target adapters carrying `inputId` and `slot`. There is no second
 effect catalog or input-only slider/card approximation. Each occupied placement
 renders its own regular panel with prefixed unique DOM IDs: the interactive EQ
 canvas/band handles/sliders and presets, Compressor curve and controls, Delay
-controls, Distortion/Fuzz controls, fixed-convolution Reverb controls and Dusk
-controls, plus the regular effect preset selectors for the backends that store
-presets. Input EQ has no stored native preset-name/settings field, so its
+controls, Distortion/Fuzz controls, fixed-convolution Reverb controls, Dusk
+controls and Griz controls, plus the regular effect preset selectors for the
+backends that store presets. Input EQ has no stored native preset-name/settings field, so its
 regular preset selector applies the same native EQ preset values through the
 existing input placement `parameters` command while the current values match;
 the regular Reset button restores flat native defaults. Repeated placements (for
@@ -810,7 +813,7 @@ controls stay in the mixer.
 
 `mixer` action `chain`, `inputId:0`, `order:"QCDT"` edits the whole input chain
 atomically. Letters are Q (EQ), C (Compressor), D (Delay), T (Distortion),
-F (Fuzz), B (Reverb), K (Dusk) and Z (ZigZ). The current capacity remains four placements. Each
+F (Fuzz), B (Reverb), K (Dusk), Z (ZigZ) and G (Griz). The current capacity remains four placements. Each
 retained occurrence keeps its complete settings and bypass/preset state;
 new occurrences start with native defaults, bypassed. Empty order clears the
 chain. Unsupported letters (including Reverse), invalid types and over-capacity
@@ -850,6 +853,8 @@ python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"sl
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:dusk","parameters":{"time":1800,"haunt":120,"shimmer":0.25,"verbMix":0.55},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:zigZ","enabled":true,"preset":"fast-chop","generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":1,"backend":"native:zigZ","parameters":{"rate":2.5,"depth":0.6,"phase":0.25},"generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:griz","enabled":true,"preset":"slow-grind","generation":123}'
+python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":2,"backend":"native:griz","parameters":{"rate":2.5,"wave":1,"depth":0.6},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","expectedBackend":"native:eq","width":{"band":1,"edge":1800},"generation":123}'
 python tools/aion.py request '{"operation":"mixer","action":"fx","inputId":0,"slot":0,"backend":"native:eq","expectedBackend":"native:eq","reset":true,"generation":123}'
 python tools/aion.py request '{"operation":"equalizer","action":"curve","inputId":0,"slot":0}'
@@ -858,7 +863,7 @@ python tools/aion.py request '{"operation":"compressor","action":"curve","inputI
 
 Replies acknowledge admission through the existing mixer owner; snapshots expose
 `mixer.inputs[0].fxSlots` with `backend` plus `enabled` and backend-specific
-`parameters`; Compressor, Delay, Drive, Fuzz, Reverb and Dusk slots also expose their
+`parameters`; Compressor, Delay, Drive, Fuzz, Reverb, Dusk, ZigZ and Griz slots also expose their
 frozen preset name or empty for custom values. Invalid slot/backend/preset/parameter/
 range or stale generation is rejected atomically. EQ enable/bypass ramps over
 20 ms with existing native EQ smoothing; Compressor enable/bypass uses the
@@ -883,7 +888,12 @@ frozen 8 preset names/values for its fixed per-slot seed and bounded
 prepared-object pool; all Dusk storage is prepared off the audio callback, live
 enable/bypass/parameter/preset edits reuse the existing Dusk instance smoothing,
 and replacement objects are handed off/retired lock-free with a bounded
-saturation refusal that recovers after off-callback collection. Each slot has
+saturation refusal that recovers after off-callback collection. ZigZ and Griz
+reuse their existing native loop kernels, fixed controls/ranges and frozen
+presets; their storage is prepared only on the stopped prepare boundary
+(including rate changes) and live enable/bypass/parameter/preset edits reuse
+the prepared instances, so the audio callback allocates, frees and locks
+nothing. Each slot has
 independent state. DRY remains after channel selection and before trim; WET
 includes trim and input FX before fader/pan/mute. Wet loop capture, wet stems and
 the performed mix consume this same stream once, while dry stems/capture
@@ -891,8 +901,8 @@ preserve the source. Monitoring does not gate input capture. No latency
 compensation is added.
 
 Mixer state version 3 stores slot/backend/enabled/parameter values (plus the
-Compressor, Delay, Drive, Fuzz, Reverb or Dusk preset index when applicable; Delay,
-Drive, Fuzz, Reverb and Dusk parameter values are stored as exact IEEE double state)
+Compressor, Delay, Drive, Fuzz, Reverb, Dusk, ZigZ or Griz preset index when applicable; Delay,
+Drive, Fuzz, Reverb, Dusk, ZigZ and Griz parameter values are stored as exact IEEE double state)
 and the FX-only preset library. Existing version-1 empty chains, version-2 FX chains and projects
 without MixerState still load (with an empty preset library). Unknown or
 malformed effect or preset state is refused without replacing the session. The

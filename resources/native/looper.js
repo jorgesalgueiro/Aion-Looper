@@ -1001,7 +1001,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             .concat(inputFxCatalog.filter(effect=>!inputFxRegularChainOrder.includes(effect.letter)));
         const inputFxOrderPattern=new RegExp('^['+inputFxCatalog.map(effect=>effect.letter).join('')+']{0,4}$');
         // Same labels/colours as the regular loop-track toggle hyperlinks.
-        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],fuzz:['Fuzz','orange'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue'],zigZ:['zigZ','#ff00ff']};
+        const inputFxToggleFallback={eq:['eQ','#4fd'],compressor:['Comp','lightgreen'],delay:['Dlay','green'],drive:['disTr','yellow'],fuzz:['Fuzz','orange'],reverb:['revB','lightblue'],dusk:['dusK','SlateBlue'],zigZ:['zigZ','#ff00ff'],griz:['Griz','gray']};
         const inputFxToggleMeta=meta=>{
             const fallback=inputFxToggleFallback[meta.key]||[String(meta.letter||''),'#888'];
             return {label:meta.toggle||fallback[0],color:meta.color||fallback[1]};
@@ -1110,7 +1110,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 id:name=>`native-input-0-fx-${slot}-${name}`,
                 mount:null,capabilities:{presets:true,exactRepeats:false,machineEngine:false},
                 variant:meta.key==='fuzz'?{name:'fuzz',code:'F',color:'orange'}:{name:'distortion',code:'T',color:'yellow'},
-                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='fuzz'?'FUZZ (F)':meta.key==='reverb'?'CONV. REVERB (B)':meta.key==='zigZ'?'ZIGZ PAN (Z)':'DUSK (K)'}`,
+                label:()=>`Input 0 · FX ${slot+1} — ${meta.key==='eq'?'EQ (10-Band) (Q)':meta.key==='compressor'?'COMPRESSOR (C)':meta.key==='delay'?'DELAY (D)':meta.key==='drive'?'DISTORTION (T)':meta.key==='fuzz'?'FUZZ (F)':meta.key==='reverb'?'CONV. REVERB (B)':meta.key==='zigZ'?'ZIGZ PAN (Z)':meta.key==='griz'?'GRIZ (G)':'DUSK (K)'}`,
                 identity,state,
                 ready:snapshot=>inputFxActive&&!!snapshot?.audioReady,
                 dispatch,

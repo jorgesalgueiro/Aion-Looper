@@ -13,7 +13,8 @@
         {key:'fuzz',backend:'native:fuzz',letter:'F',name:'Fuzz',panel:'AionDrivePanel',toggle:'Fuzz',color:'orange'},
         {key:'reverb',backend:'native:reverb',letter:'B',name:'Reverb',panel:'AionReverbPanel',toggle:'revB',color:'lightblue'},
         {key:'dusk',backend:'native:dusk',letter:'K',name:'Dusk',panel:'AionDuskPanel',toggle:'dusK',color:'SlateBlue'},
-        {key:'zigZ',backend:'native:zigZ',letter:'Z',name:'ZigZ',panel:'AionZigZPanel',toggle:'zigZ',color:'#ff00ff'}
+        {key:'zigZ',backend:'native:zigZ',letter:'Z',name:'ZigZ',panel:'AionZigZPanel',toggle:'zigZ',color:'#ff00ff'},
+        {key:'griz',backend:'native:griz',letter:'G',name:'Griz',panel:'AionGrizPanel',toggle:'Griz',color:'gray'}
     ]);
     window.AionEffectCatalog=catalog;
     // Native EQ preset values, matching source/core/EqSettings.cpp. The input

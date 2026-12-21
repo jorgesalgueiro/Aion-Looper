@@ -9,9 +9,9 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));let socket;
 const block=Number(process.argv[2]||64);
 const repo=path.resolve(__dirname,'..');
 (async()=>{
-    assert(process.env.AION_MOUSE_TEST_RUN,'Use tools/TestFullPresetUi.ps1 with its owned host');let target;
-    for(let n=0;n<100;++n){try{target=(await(await fetch('http://127.0.0.1:9235/json')).json()).find(t=>t.url.includes('juce.backend'));}catch{}if(target)break;await wait(100);}
-    assert(target);socket=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{socket.addEventListener('open',r,{once:true});socket.addEventListener('error',j,{once:true});});
+    assert(process.env.AION_MOUSE_TEST_RUN,'Use tools/TestFullPresetUi.ps1 with its owned host');let target;const startupNotes=[];
+    for(let n=0;n<600&&!target;++n){try{target=(await(await fetch('http://127.0.0.1:9235/json')).json()).find(t=>t.url.includes('juce.backend'));}catch(error){startupNotes.push(String(error?.message??error));}if(!target)await wait(100);}
+    assert(target,'CDP target not found: '+JSON.stringify(startupNotes.slice(-3)));socket=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{socket.addEventListener('open',r,{once:true});socket.addEventListener('error',j,{once:true});});
     let serial=0;const replies=new Map(),errors=[];
     socket.addEventListener('message',e=>{const r=JSON.parse(e.data);if(r.method==='Runtime.exceptionThrown')errors.push(r.params.exceptionDetails);replies.get(r.id)?.(r);});
     const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial,timer=setTimeout(()=>{replies.delete(id);console.log('CDP TIMEOUT',method,(params.expression||'').slice(0,160));reject(Error(method+' timeout'));},15000);replies.set(id,r=>{clearTimeout(timer);replies.delete(id);r.error?reject(Error(JSON.stringify(r.error))):resolve(r.result);});socket.send(JSON.stringify({id,method,params}));});
@@ -175,12 +175,26 @@ const repo=path.resolve(__dirname,'..');
         }
     };
 
-    // The first CDP evaluate can be dropped while WebView2 finishes its initial
-    // navigation (the execution context is replaced and the reply is lost). Retry
-    // the readiness probe within a wall-clock bound instead of failing the whole
-    // run; no product/native state is involved.
-    const probeStart=Date.now();
-    for(let n=0;n<100&&Date.now()-probeStart<20000;++n){let ready=false;try{ready=await evaluate(`typeof window.AionNative?.request==='function'&&!!document.querySelector(${JSON.stringify(select(0))})`);}catch{}if(ready)break;await wait(100);}
+    // The first CDP evaluate/snapshot can be dropped while WebView2 finishes its
+    // initial navigation: the execution context is replaced, the old document's
+    // pagehide rejects its in-flight requests and a reply for the old session is
+    // ignored by the new document. Require a complete document whose execution
+    // context (timeOrigin/href) is still the same across a real snapshot before
+    // running any assertion; retry only this startup probe within a wall bound.
+    const probeStart=Date.now();let stable=null;const probeNotes=[];
+    while(!stable&&Date.now()-probeStart<60000){
+        try{
+            const view=await evaluate(`(()=>{const s=document.querySelector(${JSON.stringify(select(0))});return {native:typeof window.AionNative?.request==='function',select:!!s,ready:document.readyState,href:location.href,origin:performance.timeOrigin};})()`);
+            if(view.native&&view.select&&view.ready==='complete'){
+                const first=await snapshot();
+                const confirm=await evaluate(`({href:location.href,origin:performance.timeOrigin})`);
+                if(confirm.href===view.href&&confirm.origin===view.origin)stable={view,first};
+            }
+        }catch(error){probeNotes.push(String(error?.message??error));}
+        if(!stable)await wait(100);
+    }
+    assert(stable,'startup probe did not reach a stable document: '+JSON.stringify(probeNotes.slice(-5)));
+    console.log('STARTUP stable document:',JSON.stringify({href:stable.view.href,origin:stable.view.origin,audioReady:stable.first.audioReady,inputAvailable:stable.first.inputAvailable}));
     await until(s=>s.audioReady&&s.inputAvailable,'native ready');
     await evaluate(`document.documentElement.style.scrollBehavior='auto'`);
     for(const [id,value]of [['masterGain',0],['inputMonitor',0],['syncMode',0],['autoPlayAfterRecord',0],['metronomeVolume',0]])assert((await rpc({operation:'setParameter',id,value})).ok);

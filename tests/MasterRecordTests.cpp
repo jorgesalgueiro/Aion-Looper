@@ -1194,6 +1194,113 @@ int inputFxCoreTests(int block){
             "input ZigZ project-open adoption callback zero allocation/free and native parity");
     }
 #endif
+    const auto tickGriz=[](Griz& graph,float left,float right,float& outLeft,float& outRight) noexcept {
+        const float inLeft[1]{left},inRight[1]{right};
+        float resultLeft[1]{left},resultRight[1]{right};
+        const bool ok=graph.process(std::span<const float>(inLeft,1),std::span<const float>(inRight,1),
+            std::span<float>(resultLeft,1),std::span<float>(resultRight,1));
+        outLeft=resultLeft[0];outRight=resultRight[0];
+        return ok;
+    };
+    auto grizMixerStorage=std::make_unique<InputMixer>();
+    auto& grizMixer=*grizMixerStorage;
+    // Keep the full MixerSettings copies on the heap: this test target keeps a
+    // fixed 1 MiB stack reserve and the long driver already uses most of it.
+    auto grizSettingsStorage=std::make_unique<MixerSettings>();
+    auto& grizSettings=*grizSettingsStorage;
+    auto& grizFx=grizSettings.input.fx[0];
+    grizFx.backend=InputFxBackend::griz;grizFx.enabled=true;
+    grizFx.grizPreset=2;grizFx.griz=grizPresetValues[1];
+    masterCheck(validMixerSettings(grizSettings),"input Griz preset chain valid");
+    auto grizVariant=std::make_unique<MixerSettings>(grizSettings);
+    grizVariant->input.fx[0].grizPreset=1;
+    masterCheck(!validMixerSettings(*grizVariant),"input Griz preset/value mismatch rejected");
+    *grizVariant=grizSettings;grizVariant->input.fx[0].grizPreset=0;
+    grizVariant->input.fx[0].griz[3]=1.5;
+    masterCheck(!validMixerSettings(*grizVariant),"input Griz out-of-range rejected");
+    *grizVariant=grizSettings;grizVariant->input.fx[0].grizPreset=0;
+    grizVariant->input.fx[0].griz[0]=std::numeric_limits<double>::infinity();
+    masterCheck(!validMixerSettings(*grizVariant),"input Griz non-finite rejected");
+    *grizVariant=settings;grizVariant->input.fx[0].griz[0]=2;
+    masterCheck(!validMixerSettings(*grizVariant),"input Griz canonical state rejected on other backend");
+    {
+        InputFxChain reorderChain{};
+        reorderChain[0].backend=InputFxBackend::griz;reorderChain[0].enabled=true;
+        reorderChain[0].grizPreset=3;reorderChain[0].griz=grizPresetValues[2];
+        reorderChain[1].backend=InputFxBackend::equalizer;reorderChain[1].enabled=true;
+        reorderChain[1].parameters[4]=7;
+        masterCheck(reorderInputFx(reorderChain,"QG")&&reorderChain[0].backend==InputFxBackend::equalizer
+            &&reorderChain[1].backend==InputFxBackend::griz&&reorderChain[1].grizPreset==3
+            &&reorderChain[1].griz==grizPresetValues[2],"input chain reorders Griz with retained settings");
+        masterCheck(!reorderInputFx(reorderChain,"GX")
+            &&reorderChain[0].backend==InputFxBackend::equalizer
+            &&reorderChain[0].parameters[4]==7,"invalid input chain order rejects Griz without mutation");
+    }
+    masterCheck(grizMixer.configure(grizSettings),"input Griz configure");
+    grizMixer.prepare(48000);
+    GrizSettings grizOracleSettings{};
+    grizOracleSettings.values=grizFx.griz;grizOracleSettings.enabled=true;grizOracleSettings.preset=2;
+    Griz grizOracle;
+    masterCheck(grizOracle.prepare(48000,grizOracleSettings),"input Griz oracle prepare");
+    double grizChanged=0;
+    for(int n=0;n<8192;++n){
+        if(n%block==0)grizMixer.begin();
+        const float left=0.2f*std::sin(static_cast<float>(n)*0.13f);
+        const float right=-0.15f*std::sin(static_cast<float>(n)*0.21f);
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickGriz(grizOracle,left,right,expectedLeft,expectedRight),"input Griz oracle tick");
+        const auto taps=grizMixer.process(left,right);
+        masterCheck(taps.dry.left==left&&taps.dry.right==right,"input Griz exact DRY preservation");
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Griz existing native kernel parity");
+        grizChanged=std::max(grizChanged,static_cast<double>(std::abs(taps.wet.left-left)));
+    }
+    masterCheck(grizChanged>0.01,"input Griz preset changes audio");
+    auto grizNext=std::make_unique<MixerSettings>(grizSettings);
+    grizNext->input.fx[0].grizPreset=0;
+    grizNext->input.fx[0].griz=GrizValues{8,1,.6,.4,12,1,1.1,0,.9};
+    masterCheck(validMixerSettings(*grizNext)&&grizMixer.configure(*grizNext),
+        "input Griz live control update accepted");
+    masterCheck(grizOracle.set(inputGrizSettings(grizNext->input.fx[0])),
+        "input Griz oracle live control update");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)grizMixer.begin();
+        const float left=0.15f*std::sin(static_cast<float>(n)*0.17f),right=-left;
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickGriz(grizOracle,left,right,expectedLeft,expectedRight),"input Griz oracle edit tick");
+        const auto taps=grizMixer.process(left,right);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right)
+            &&std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Griz native live control smoothing parity");
+    }
+    auto grizBypass=std::make_unique<MixerSettings>(*grizNext);
+    grizBypass->input.fx[0].enabled=false;
+    masterCheck(validMixerSettings(*grizBypass)&&grizMixer.configure(*grizBypass),
+        "input Griz bypass config");
+    for(int n=0;n<4096;++n){
+        if(n%block==0)grizMixer.begin();
+        const auto taps=grizMixer.process(0.125f,-0.0625f);
+        masterCheck(std::isfinite(taps.wet.left)&&std::isfinite(taps.wet.right),
+            "input Griz finite bypass ramp");
+        if(n>=2048)masterCheck(taps.wet.left==taps.dry.left&&taps.wet.right==taps.dry.right,
+            "input Griz settled bypass bit identity");
+    }
+    masterCheck(grizMixer.configure(grizSettings),"input Griz re-prepare config");
+    grizMixer.prepare(96000);
+    Griz grizRateOracle;
+    masterCheck(grizRateOracle.prepare(96000,grizOracleSettings),"input Griz 96k oracle prepare");
+    for(int n=0;n<2048;++n){
+        if(n%block==0)grizMixer.begin();
+        const float left=0.11f*std::sin(static_cast<float>(n)*0.07f),right=0.09f*std::cos(static_cast<float>(n)*0.05f);
+        float expectedLeft=0,expectedRight=0;
+        masterCheck(tickGriz(grizRateOracle,left,right,expectedLeft,expectedRight),"input Griz 96k oracle tick");
+        const auto taps=grizMixer.process(left,right);
+        masterCheck(std::abs(taps.wet.left-expectedLeft)<1e-6f
+            &&std::abs(taps.wet.right-expectedRight)<1e-6f,
+            "input Griz prepare at a changed rate keeps native DSP parity");
+    }
     masterCheck(validInputFxPresetName("A")&&validInputFxPresetName(std::string(inputFxPresetNameBytes,'x'))
         &&validInputFxPresetName("Guitar DI")&&validInputFxPresetName("\xC3\xA9" "tude"),
         "input FX preset name accepts bounded text and UTF-8");
@@ -3304,6 +3411,136 @@ int inputFxZigZProcessorTests(int block){
     return 0;
 }
 
+int inputFxGrizProcessorTests(int block){
+    using namespace aion;
+    MixerFixture f(block);f.setParameter("masterGain",1.0);f.setParameter("inputMonitor",0.0);
+    const auto slotAt=[&](int which){
+        const auto mixer=f.snapshot().getProperty("mixer",{});
+        const auto strip=(*mixer.getProperty("inputs",{}).getArray())[0];
+        const auto slots=strip.getProperty("fxSlots",{}).getArray();
+        juce::var found;
+        if(slots)for(const auto& slot: *slots)if(static_cast<int>(slot.getProperty("slot",{}))==which)found=slot;
+        return found;
+    };
+    const auto paramsMatch=[&](const juce::var& stored,const GrizValues& values,double tolerance=1e-12){
+        const auto params=stored.getProperty("parameters",{});
+        for(std::size_t n=0;n<grizControls.size();++n){
+            const juce::Identifier name(juce::String(grizControls[n].name.data(),
+                static_cast<int>(grizControls[n].name.size())));
+            if(!params.hasProperty(name)
+                ||std::abs(static_cast<double>(params.getProperty(name,{}))-values[n])>tolerance)return false;
+        }
+        return true;
+    };
+    const auto fxRequest=[&](const std::function<void(juce::DynamicObject&)>& build){
+        return f.mixerFx(build);
+    };
+    // A distinct Loop track Griz fixture must stay independent of input Griz.
+    const auto trackGriz=[&](){
+        return f.snapshot().getProperty("tracks",{}).getArray()->getUnchecked(0).getProperty("griz",{});
+    };
+    const auto trackReply=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","griz");o.setProperty("track",0);o.setProperty("action","set");
+        o.setProperty("parameter","rate");o.setProperty("value",3.5);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis())+3000);
+    });
+    masterCheck(static_cast<bool>(trackReply.getProperty("queued",{})),"track Griz fixture accepted");
+    for(int n=0;n<40;++n){
+        f.pump(block);
+        if(std::abs(static_cast<double>(trackGriz().getProperty("values",{}).getProperty("rate",{}))-3.5)<1e-6)break;
+    }
+    const auto trackGrizFixture=juce::JSON::toString(trackGriz(),false);
+    masterCheck(trackGrizFixture.contains("3.5"),"track Griz fixture committed");
+    // Bounded validation rejects malformed input Griz requests atomically.
+    const auto emptyBefore=juce::JSON::toString(slotAt(0),false);
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:griz");o.setProperty("preset","unknown");
+    }).getProperty("ok",{})),"input Griz rejects unknown preset");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:griz");
+        auto* values=new juce::DynamicObject();values->setProperty("wave",1.5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Griz rejects fractional discrete parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:griz");
+        auto* values=new juce::DynamicObject();values->setProperty("bias",1.5);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Griz rejects parameter above maximum");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:griz");
+        auto* values=new juce::DynamicObject();values->setProperty("unknown",1);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Griz rejects unknown parameter");
+    masterCheck(!static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("backend","native:griz");
+        auto* values=new juce::DynamicObject();
+        values->setProperty("rate",std::numeric_limits<double>::infinity());
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Griz rejects non-finite parameter");
+    masterCheck(juce::JSON::toString(slotAt(0),false)==emptyBefore,"rejected input Griz requests leave slot0 untouched");
+    // Native preset, enable, exact parameter edit and library roundtrip.
+    const auto presetReply=fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:griz");o.setProperty("preset","slow-grind");
+    });
+    masterCheck(static_cast<bool>(presetReply.getProperty("ok",{})),"input Griz preset selected");
+    const auto& slowGrind=grizPresetValues[1];
+    auto stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:griz"
+        &&!static_cast<bool>(stored.getProperty("enabled",{}))
+        &&stored.getProperty("preset",{}).toString()=="slow-grind"
+        &&paramsMatch(stored,slowGrind),
+        "input Griz preset stores backend, bypass and frozen native values");
+    masterCheck(static_cast<bool>(fxRequest([](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:griz");o.setProperty("enabled",true);
+    }).getProperty("ok",{})),"input Griz enabled through generation-bound fx request");
+    const GrizValues custom{7.5,2,.55,.45,18,1,1.3,.25,.85};
+    masterCheck(static_cast<bool>(fxRequest([&](juce::DynamicObject& o){
+        o.setProperty("slot",0);o.setProperty("backend","native:griz");
+        auto* values=new juce::DynamicObject();
+        for(std::size_t n=0;n<grizControls.size();++n)
+            values->setProperty(juce::Identifier(juce::String(grizControls[n].name.data(),
+                static_cast<int>(grizControls[n].name.size()))),custom[n]);
+        o.setProperty("parameters",juce::var(values));
+    }).getProperty("ok",{})),"input Griz custom parameter update accepted");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("preset",{}).toString().isEmpty()&&paramsMatch(stored,custom,0.0),
+        "input Griz parameter edit resets preset and preserves exact double state");
+    const auto presetSave=f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","savePreset");o.setProperty("inputId",0);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+        o.setProperty("name","Griz Chain");
+    });
+    masterCheck(static_cast<bool>(presetSave.getProperty("ok",{}))
+        &&presetSave.getProperty("preset",{}).getProperty("fxSlots",{}).getArray()->size()==1,
+        "input FX library captures the Griz placement");
+    const auto presetId=static_cast<juce::int64>(presetSave.getProperty("preset",{}).getProperty("id",{}));
+    masterCheck(static_cast<bool>(f.call([&](juce::DynamicObject& o){
+        o.setProperty("operation","mixer");o.setProperty("action","applyPreset");o.setProperty("inputId",0);
+        o.setProperty("presetId",presetId);
+        o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+    }).getProperty("ok",{})),"input FX library apply restores the Griz chain");
+    stored=slotAt(0);
+    masterCheck(stored.getProperty("backend",{}).toString()=="native:griz"
+        &&static_cast<bool>(stored.getProperty("enabled",{}))&&paramsMatch(stored,custom,0.0),
+        "input FX library roundtrip keeps exact Griz state");
+    juce::MemoryBlock saved;f.p->getStateInformation(saved);
+    MixerFixture restored(block);
+    restored.p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));restored.pump(block);
+    const auto restoredStrip=(*restored.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+    const auto restoredFx=restoredStrip.getProperty("fxSlots",{}).getArray();
+    masterCheck(restoredFx&&restoredFx->size()==1
+        &&(*restoredFx)[0].getProperty("backend",{}).toString()=="native:griz"
+        &&static_cast<bool>((*restoredFx)[0].getProperty("enabled",{}))
+        &&paramsMatch((*restoredFx)[0],custom,0.0),
+        "MixerState v3 restores Griz slot identity/state");
+    masterCheck(juce::JSON::toString(trackGriz(),false)==trackGrizFixture,
+        "input Griz edits preserve Loop track Griz settings");
+    std::cout<<"PASS input Griz processor "<<block
+        <<": bounded validation, native preset/parameter ownership, exact double v3 roundtrip and Loop Griz isolation\n";
+    return 0;
+}
+
 int inputFxPresetProcessorTests(int block){
     using namespace aion;
     auto command=[&](MixerFixture& fixture,const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
@@ -4201,6 +4438,7 @@ int inputMixerProcessorTests(int block){
     if(const auto result=inputFxReverbProcessorTests(block))return result;
     if(const auto result=inputFxDuskProcessorTests(block))return result;
     if(const auto result=inputFxZigZProcessorTests(block))return result;
+    if(const auto result=inputFxGrizProcessorTests(block))return result;
     if(const auto result=inputFxPresetProcessorTests(block))return result;
     using namespace aion;
     masterCheck(block==64||block==128,"mixer block");

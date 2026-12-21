@@ -1,11 +1,10 @@
-AUTHOR: owner-authorized Codex planning correction, 21 December 2026.
+AUTHOR: independent audit session, 21 December 2026.
 TASK TYPE: implementation
-FEATURE IDENTITY: InputId 0 Griz using the existing regular track DSP and controls
-ACTIVE ASSIGNMENT: Add the missing native G/Griz backend to InputId 0 using the existing loop Griz kernel, shared mixer GUI/CLI commands, preset/state owners and regular Griz panel. The current InputFxBackend catalog has Q/C/D/T/B/K/Z/F but no G. Reuse the owner-approved input FX row and Effects Controls input tab; do not add or redesign visible controls. Preserve built-in IDs, chain ordering and the existing four-placement bound. Stop at one focused candidate for coordinator validation and fresh independent review.
+FEATURE IDENTITY: EXP ALL sample-aligned DRY/WET stems for committed drone and sampler tracks; loop-track EXP ALL is accepted and drones/samplers have no native stem path.
+ACTIVE ASSIGNMENT: Extend the existing MasterRecorder/EXP ALL transaction to committed drone and sampler tracks, reusing the performed-master take, the approved dry-before-FX / wet-after-FX-before-fader-pan-mute contract and the existing stem naming, ownership and rollback. Derive each tap only from an actual existing native drone/sampler output stage; if a tap or destination policy is undefined, stop and ask the owner instead of choosing silently. Keep hosted-instrument tracks out of scope (hosting does not exist) and do not touch mastering, .trk replay or the shared performance timeline.
 ACCEPTANCE CHECKLIST:
-- Input 0 G produces working stereo Griz audio through the existing Griz kernel; parameters, enable/bypass and applicable presets use the shared native owner path. Loop Griz remains isolated and unchanged.
-- Reuse the regular Griz controls for the input target and existing chain-letter/checkbox/hyperlink workflow. Keep live-input Reverse excluded; no new widgets, labels or layout changes.
-- Input settings, full presets and user chain presets roundtrip safely; older saved versions retain their documented defaults and stable IDs. Malformed or unsupported requests reject atomically without changing the prior chain or state.
-- Keep bounded preparation and ownership, off-callback allocation/retirement and zero callback new/delete or locks. Exercise affected audio/state/GUI/CLI behavior at 64/128 on applicable Windows/Linux paths, including bypass, live edits and rate changes.
-- Reuse unchanged passing evidence; add focused regressions for the new G path and real control targeting. Retain all failures and report unavailable hardware/listening checks honestly. A fresh independent audio/state/concurrency review must precede guarded commit/push.
-BOUNDS: Finish or repair the current cache candidate before starting this feature. The five-workflow batch is already independently accepted; do not reassign it or repeat accepted FULL PRESET UI/Input zigZ verification. A new defect in accepted work needs a concrete reproducer and a focused repair, not another batch restart. Mastering targets and tracker replay policy remain owner decisions; this task does not choose them or implement hosting.
+- Admission excludes stopped/empty/armed/uncommitted drone and sampler tracks; muted/solo-excluded tracks still write full-length stems.
+- Exact source-aligned mono/stereo DRY and post-FX WET at 64/128, preserving input/loop stems and the performed master.
+- Overwrite conflict, authorized rollback, header/finalize/publish failure and cancel/device-release cleanup publish no partial set; zero audio-callback allocation, free or lock.
+- Snapshot masterRecordStems, CLI stems, native GUI text and saved status identify each stem; no APVTS/schema change without explicit migration.
+- Focused production-processor regressions and docs updated; fresh independent audio/state/concurrency review before any guarded commit/push; protected owner paths untouched.

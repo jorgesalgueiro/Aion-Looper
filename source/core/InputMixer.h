@@ -9,6 +9,7 @@
 #include "core/Drive.h"
 #include "core/Dusk.h"
 #include "core/ZigZ.h"
+#include "core/Griz.h"
 #include "core/Reverb.h"
 #include "core/ReverbImpulse.h"
 #include <algorithm>
@@ -30,10 +31,11 @@ enum class LoopCaptureTap : std::uint8_t {dry=0,wet=1};
 // This slice implements native:eq, native:compressor, native:delay,
 // native:drive (fixed owner-approved distortion DriveKind), native:reverb
 // (fixed convolution engine), native:dusk (fixed native Dusk DSP),
-// native:zigZ (fixed native ZigZ pan DSP) and native:fuzz (the same native
-// Drive kernel with the fixed owner-approved fuzz DriveKind); the bounded
-// registry can gain backends later without renumbering existing IDs.
-enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5,dusk=6,zigZ=7,fuzz=8};
+// native:zigZ (fixed native ZigZ pan DSP), native:fuzz (the same native
+// Drive kernel with the fixed owner-approved fuzz DriveKind) and native:griz
+// (the existing native Griz DSP); the bounded registry can gain backends later
+// without renumbering existing IDs.
+enum class InputFxBackend : std::uint8_t {empty=0,equalizer=1,compressor=2,delay=3,drive=4,reverb=5,dusk=6,zigZ=7,fuzz=8,griz=9};
 // Fixed native:drive/native:fuzz kind contracts. No kind UI or per-slot kind
 // field exists; each backend reuses its existing Drive controls/ranges/presets.
 inline constexpr DriveKind inputDriveKind=DriveKind::distortion;
@@ -77,6 +79,8 @@ struct InputFxSettings {
     std::uint8_t duskPreset=0;
     ZigZValues zigZ=zigZDefaults();
     std::uint8_t zigZPreset=0;
+    GrizValues griz=grizDefaults();
+    std::uint8_t grizPreset=0;
 };
 inline ZigZSettings inputZigZSettings(const InputFxSettings& fx) noexcept {
     ZigZSettings state{};
@@ -90,6 +94,13 @@ inline DriveSettings inputFuzzSettings(const InputFxSettings& fx) noexcept {
     state.values=fx.fuzz;
     state.enabled=fx.enabled;
     state.preset=fx.fuzzPreset;
+    return state;
+}
+inline GrizSettings inputGrizSettings(const InputFxSettings& fx) noexcept {
+    GrizSettings state{};
+    state.values=fx.griz;
+    state.enabled=fx.enabled;
+    state.preset=fx.grizPreset;
     return state;
 }
 inline DuskSettings inputDuskSettings(const InputFxSettings& fx) noexcept {
@@ -126,6 +137,7 @@ inline char inputFxLetter(InputFxBackend backend) noexcept {
         case InputFxBackend::dusk:return 'K';
         case InputFxBackend::zigZ:return 'Z';
         case InputFxBackend::fuzz:return 'F';
+        case InputFxBackend::griz:return 'G';
         default:return '\0';
     }
 }
@@ -135,7 +147,7 @@ inline bool reorderInputFx(InputFxChain& chain,std::string_view order) noexcept 
     std::array<bool,inputFxCapacity> used{};
     for(std::size_t i=0;i<order.size();++i){
         InputFxBackend backend=InputFxBackend::empty;
-        for(unsigned b=1;b<=static_cast<unsigned>(InputFxBackend::fuzz);++b)
+        for(unsigned b=1;b<=static_cast<unsigned>(InputFxBackend::griz);++b)
             if(inputFxLetter(static_cast<InputFxBackend>(b))==order[i])backend=static_cast<InputFxBackend>(b);
         if(backend==InputFxBackend::empty)return false;
         next[i].backend=backend;
@@ -151,7 +163,7 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&fx.backend!=InputFxBackend::compressor&&fx.backend!=InputFxBackend::delay
         &&fx.backend!=InputFxBackend::drive&&fx.backend!=InputFxBackend::reverb
         &&fx.backend!=InputFxBackend::dusk&&fx.backend!=InputFxBackend::zigZ
-        &&fx.backend!=InputFxBackend::fuzz)return false;
+        &&fx.backend!=InputFxBackend::fuzz&&fx.backend!=InputFxBackend::griz)return false;
     if(fx.backend==InputFxBackend::empty&&fx.enabled)return false;
     if(!validEqValues(fx.parameters)||!validCompressorValues(fx.compressor))return false;
     if(fx.equalizerPreset>eqPresetNames.size())return false;
@@ -173,6 +185,7 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
     if(reverbState.engine!=ReverbEngine::convolution||!validReverbSettings(reverbState))return false;
     if(!validDuskSettings(inputDuskSettings(fx)))return false;
     if(!validZigZSettings(inputZigZSettings(fx)))return false;
+    if(!validGrizSettings(inputGrizSettings(fx)))return false;
     // One canonical parameter block per backend; switching backend replaces the
     // previous backend data so presets/saved slots never carry hidden state.
     if(fx.backend!=InputFxBackend::equalizer
@@ -191,6 +204,8 @@ inline bool validInputFxSettings(const InputFxSettings& fx) noexcept {
         &&(fx.zigZ!=zigZDefaults()||fx.zigZPreset!=0))return false;
     if(fx.backend!=InputFxBackend::fuzz
         &&(fx.fuzz!=inputFuzzDefaults()||fx.fuzzPreset!=0))return false;
+    if(fx.backend!=InputFxBackend::griz
+        &&(fx.griz!=grizDefaults()||fx.grizPreset!=0))return false;
     return true;
 }
 inline bool validInputFxChain(const InputFxChain& chain) noexcept {
@@ -340,6 +355,7 @@ public:
         reverbFadeFrames=static_cast<unsigned>(std::ceil(rate*0.02));
         duskFadeFrames=reverbFadeFrames;
         zigZFadeFrames=reverbFadeFrames;
+        grizFadeFrames=reverbFadeFrames;
         tempo=120.0;
         MixerConfig pending{};
         for(unsigned n=0;n<63&&configs.pop(pending);++n)
@@ -367,6 +383,7 @@ public:
         // Every prepare rebuilds active native effects off audio, including
         // native:dusk slots already prepared by an earlier prepare().
         prepareZigZStorage();
+        prepareGrizStorage();
         fxPrepared=false;prepareFx();
         fxPrepared=true;
         for(std::size_t i=0;i<inputFxCapacity;++i){
@@ -661,6 +678,16 @@ public:
                 if(!effect.zigZSettings.enabled&&effect.zigZFadeRemaining)
                     --effect.zigZFadeRemaining;
             }
+            if(effect.grizActive&&(effect.grizSettings.enabled||effect.grizFadeRemaining)){
+                const float il[1]{wetLeft},ir[1]{wetRight};
+                float ol[1]{wetLeft},orr[1]{wetRight};
+                if(effect.grizActive->process(std::span<const float>(il,1),
+                    std::span<const float>(ir,1),std::span<float>(ol,1),std::span<float>(orr,1))){
+                    wetLeft=ol[0];wetRight=orr[0];
+                }
+                if(!effect.grizSettings.enabled&&effect.grizFadeRemaining)
+                    --effect.grizFadeRemaining;
+            }
         }
         // Input meter: post-FX/fader/pan, before mute and solo.
         const float meteredLeft=wetLeft*faderCurrent*panLeftCurrent;
@@ -710,6 +737,9 @@ private:
         ZigZ* zigZActive=nullptr;
         unsigned zigZFadeRemaining=0;
         ZigZSettings zigZSettings{};
+        Griz* grizActive=nullptr;
+        unsigned grizFadeRemaining=0;
+        GrizSettings grizSettings{};
     };
     struct ReverbPoolReturn {std::uint8_t slot=0,handle=0;};
     struct DuskPoolReturn {std::uint8_t slot=0,handle=0;};
@@ -868,6 +898,18 @@ private:
             effects[i].zigZFadeRemaining=0;
         }
     }
+    void prepareGrizStorage() noexcept {
+        for(std::size_t i=0;i<inputFxCapacity;++i){
+            GrizSettings initial{};
+            const auto& target=settings.input.fx[i];
+            if(target.backend==InputFxBackend::griz)initial=inputGrizSettings(target);
+            auto& graph=(*grizs)[i];
+            (void)graph.prepare(rate,initial);
+            effects[i].grizActive=&graph;
+            effects[i].grizSettings=initial;
+            effects[i].grizFadeRemaining=0;
+        }
+    }
     void prepareDelayStorage() noexcept {
         for(std::size_t i=0;i<inputFxCapacity;++i){
             DelaySettings initial{};
@@ -968,6 +1010,13 @@ private:
             (void)zigZ.set(zigZTarget);
             runtime.zigZSettings=zigZTarget;
             runtime.zigZFadeRemaining=0;
+            auto& griz=(*grizs)[i];
+            runtime.grizActive=&griz;
+            GrizSettings grizTarget{};
+            if(target.backend==InputFxBackend::griz)grizTarget=inputGrizSettings(target);
+            (void)griz.set(grizTarget);
+            runtime.grizSettings=grizTarget;
+            runtime.grizFadeRemaining=0;
         }
     }
     void syncFx() noexcept {
@@ -1090,6 +1139,19 @@ private:
                     }
                 }
             }
+            if(runtime.grizActive){
+                GrizSettings desired{};
+                if(target.backend==InputFxBackend::griz)desired=inputGrizSettings(target);
+                else {desired=runtime.grizSettings;desired.enabled=false;}
+                if(runtime.grizSettings!=desired){
+                    const bool wasEnabled=runtime.grizSettings.enabled;
+                    if(runtime.grizActive->set(desired)){
+                        runtime.grizSettings=desired;
+                        if(desired.enabled)runtime.grizFadeRemaining=0;
+                        else if(wasEnabled)runtime.grizFadeRemaining=grizFadeFrames?grizFadeFrames:1u;
+                    }
+                }
+            }
             runtime.backend=target.backend;
         }
     }
@@ -1131,6 +1193,9 @@ private:
     // ZigZ state is prepared only on the stopped prepare boundary; live
     // enable/bypass/parameter/preset edits reuse the prepared instance.
     std::unique_ptr<std::array<ZigZ,inputFxCapacity>> zigZs=std::make_unique<std::array<ZigZ,inputFxCapacity>>();
+    // Griz is prepared only on the stopped prepare boundary; live
+    // enable/bypass/parameter/preset edits reuse the prepared instance.
+    std::unique_ptr<std::array<Griz,inputFxCapacity>> grizs=std::make_unique<std::array<Griz,inputFxCapacity>>();
     // Reverb graphs are fixed-storage: direct graphs for stopped prepare/open,
     // plus a bounded per-slot pool for live shape/preset replacements prepared
     // off the audio callback and returned lock-free after retirement.
@@ -1156,7 +1221,7 @@ private:
     std::atomic<std::uint32_t> reverbOpenSerial{0};
     std::uint32_t seenReverbOpenSerial=0;
     bool fxPrepared=false;
-    unsigned reverbFadeFrames=0,duskFadeFrames=0,zigZFadeFrames=0;
+    unsigned reverbFadeFrames=0,duskFadeFrames=0,zigZFadeFrames=0,grizFadeFrames=0;
     std::array<bool,inputFxCapacity> delayReady{};
     std::array<EffectRuntime,inputFxCapacity> effects{};
     MixerSettings settings{};

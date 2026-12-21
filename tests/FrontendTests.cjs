@@ -1811,7 +1811,7 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
  const looper=read('looper.js');
  const catalogScope={window:{}};vm.runInNewContext(read('equalizer.js'),catalogScope);
  const catalog=catalogScope.window.AionEffectCatalog;
- assert(Array.isArray(catalog)&&catalog.length===8,'one shared regular-effect catalog');
+ assert(Array.isArray(catalog)&&catalog.length===9,'one shared regular-effect catalog');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.key,entry.backend,entry.letter,entry.panel]))),[
 
   ['eq','native:eq','Q','AionEqualizerPanel'],
@@ -1821,16 +1821,17 @@ assert(/title="Undo Overdub" >UNDO/.test(cards[0])&&/title="Redo Overdub" >REDO/
   ['fuzz','native:fuzz','F','AionDrivePanel'],
   ['reverb','native:reverb','B','AionReverbPanel'],
   ['dusk','native:dusk','K','AionDuskPanel'],
-  ['zigZ','native:zigZ','Z','AionZigZPanel']
+  ['zigZ','native:zigZ','Z','AionZigZPanel'],
+  ['griz','native:griz','G','AionGrizPanel']
  ],'shared catalog keeps stable backend/letter/panel identities');
  assert.deepEqual(JSON.parse(JSON.stringify(catalog.map(entry=>[entry.toggle,entry.color]))),[
-  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['Fuzz','orange'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff']
+  ['eQ','#4fd'],['Comp','lightgreen'],['Dlay','green'],['disTr','yellow'],['Fuzz','orange'],['revB','lightblue'],['dusK','SlateBlue'],['zigZ','#ff00ff'],['Griz','gray']
  ],'shared catalog carries the regular loop-track toggle labels and colours');
  assert(!catalog.some(entry=>entry.key==='reverse'||entry.letter==='R'),'input/regular catalog excludes loop-only Reverse');
  const drumsPreset=catalogScope.window.AionEqPresetValues('Drums');
  assert(drumsPreset&&drumsPreset.lcFreq===30&&drumsPreset.p1Gain===-4&&drumsPreset.hcFreq===18000&&drumsPreset.p2Freq===500,'shared EQ preset values match native EQ_PRESETS overlay');
  assert.equal(catalogScope.window.AionEqPresetValues('Unknown'),null,'unknown shared EQ preset is rejected');
- for(const [file,factory] of [['equalizer.js','AionEqualizerPanel'],['compressor.js','AionCompressorPanel'],['delay.js','AionDelayPanel'],['drive.js','AionDrivePanel'],['reverb.js','AionReverbPanel'],['dusk.js','AionDuskPanel'],['zigz.js','AionZigZPanel']]){
+ for(const [file,factory] of [['equalizer.js','AionEqualizerPanel'],['compressor.js','AionCompressorPanel'],['delay.js','AionDelayPanel'],['drive.js','AionDrivePanel'],['reverb.js','AionReverbPanel'],['dusk.js','AionDuskPanel'],['zigz.js','AionZigZPanel'],['griz.js','AionGrizPanel']]){
   const text=read(file);
   assert(text.includes(`window.${factory}=({target`),file+' exports target-aware regular panel factory');
   for(const token of ['target.kind','target.state','target.dispatch','target.identity','target.label','target.ready'])

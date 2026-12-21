@@ -19830,3 +19830,98 @@ ACCEPTANCE CHECKLIST:
 REMAINING: Items 2-5 of the finite batch follow as one integrated dispatch/planning/recovery change, recording real evidence for all five. After all five are accepted, resume a small approved APP feature. Owner goals REAPER project export, EXP INPUT/MASTER/ALL and VST instruments as inputs stay future. Keep exact Savant HIGH-only policy, owner pause/stop, protected/private paths, one-writer ownership and fresh independent review. Do not reopen accepted FULL PRESET UI, InputId 0 ZigZ verification or earlier accepted cache/helper tasks.
 OWNER PLANNING CORRECTION — 21 December 2026:
 The owner asked Codex to stop the recycled workflow assignments and resume app features. Review/repair this current candidate independently; no existing failure is waived. The five-workflow batch is already accepted, as documented in the closed plan and AGENTS.md. Do not dispatch items 2-5 or repeat old cache/ZigZ/FULL PRESET UI verification. If accepting this candidate, use the following owner-approved missing product slice as nextAssignment, adding only essential current-checkpoint evidence. Review the owner policy edit as part of this candidate. The canonical next-task template is build/agent-automation/owner-next-app-feature.txt; copy it into nextAssignment only after accepting the current candidate. The next task adds missing InputId 0 G/Griz with the existing loop Griz kernel, regular Griz controls and shared GUI/CLI/preset/state path, preserving stable IDs, the four-placement bound, UI layout and Reverse exclusion. Validate affected live audio, bypass/edits, state compatibility, real control targeting and ownership at applicable Windows/Linux 64/128, reuse unchanged evidence, and require a fresh independent audio/state/concurrency review before guarded push.
+AUTHOR: owner-authorized Codex planning correction, 21 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 Griz using the existing regular track DSP and controls
+ACTIVE ASSIGNMENT: Add the missing native G/Griz backend to InputId 0 using the existing loop Griz kernel, shared mixer GUI/CLI commands, preset/state owners and regular Griz panel. The current InputFxBackend catalog has Q/C/D/T/B/K/Z/F but no G. Reuse the owner-approved input FX row and Effects Controls input tab; do not add or redesign visible controls. Preserve built-in IDs, chain ordering and the existing four-placement bound. Stop at one focused candidate for coordinator validation and fresh independent review.
+ACCEPTANCE CHECKLIST:
+- Input 0 G produces working stereo Griz audio through the existing Griz kernel; parameters, enable/bypass and applicable presets use the shared native owner path. Loop Griz remains isolated and unchanged.
+- Reuse the regular Griz controls for the input target and existing chain-letter/checkbox/hyperlink workflow. Keep live-input Reverse excluded; no new widgets, labels or layout changes.
+- Input settings, full presets and user chain presets roundtrip safely; older saved versions retain their documented defaults and stable IDs. Malformed or unsupported requests reject atomically without changing the prior chain or state.
+- Keep bounded preparation and ownership, off-callback allocation/retirement and zero callback new/delete or locks. Exercise affected audio/state/GUI/CLI behavior at 64/128 on applicable Windows/Linux paths, including bypass, live edits and rate changes.
+- Reuse unchanged passing evidence; add focused regressions for the new G path and real control targeting. Retain all failures and report unavailable hardware/listening checks honestly. A fresh independent audio/state/concurrency review must precede guarded commit/push.
+BOUNDS: Finish or repair the current cache candidate before starting this feature. The five-workflow batch is already independently accepted; do not reassign it or repeat accepted FULL PRESET UI/Input zigZ verification. A new defect in accepted work needs a concrete reproducer and a focused repair, not another batch restart. Mastering targets and tracker replay policy remain owner decisions; this task does not choose them or implement hosting.
+AUTHOR: SubQ Savant implementation session, 21 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: InputId 0 Griz using the existing regular track DSP and controls
+ACTIVE ASSIGNMENT: implemented; stopped at a candidate handoff. No further work is authorized without supervisor audit.
+
+OUTCOME: `native:griz` is now an InputId 0 backend (appended `griz=9`; no existing value renumbered) using the existing Griz kernel, the four-placement bound, MixerState v3, FULL/user chain presets, CLI/GUI commands and the shared regular Griz panel. Griz storage is prepared only on the stopped prepare boundary (including rate changes); live edits reuse it; the callback allocates, frees and locks nothing. Loop Griz owners are untouched.
+
+CHANGED FILES: source/core/InputMixer.h; source/plugin/Processor.cpp; resources/native/equalizer.js, griz.js, looper.js; tests/MasterRecordTests.cpp, FrontendTests.cjs, InputFxLayoutUi.cjs, NativeUiSmoke.cjs; docs/CLI.md, docs/PERFORMANCE_RECORDING_EXPORT.md.
+
+LOCAL EVIDENCE:
+- aion_dusk_processor_tests --master-record 64: PASS all sections, including "input Griz processor 64" and the input FX core Griz PCM parity, live edit, preset, bypass identity and changed-rate prepare checks (console output).
+- aion_dusk_processor_tests --master-record 128: PASS; build/input-griz-candidate/master-record-128.log.
+- node tests/FrontendTests.cjs: exit 0; build/input-griz-candidate/frontend-tests.log.
+- Incremental MSBuild Debug with /m:2 /p:TrackFileAccess=false /p:CL_MPCount=2.
+
+REMAINING FOR DETERMINISTIC VALIDATION: coordinator incremental build/syntax/contracts and mapped Windows/Linux 64/128 suites; real WebView2 InputFxLayoutUi (new Griz placement block) and NativeUiSmoke; GrizUi loop regression if mapped. Fresh independent audio/state/concurrency review is required before commit/push.
+
+NEXT ASSIGNMENT: none until supervisor acceptance.
+AUTHOR: independent audit session, 21 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Reproduced stack-overflow defect in the processor-project gate for the InputId 0 Griz candidate (aion_dusk_processor_tests --project-save 64/128 exits 0xC00000FD).
+ACTIVE ASSIGNMENT: Repair the stack exhaustion in the project-save test path so the shipped 1 MiB stack reserve runs the whole gate, then re-run the mapped suites. Failure evidence: build/agent-automation/runs/18729fd328bc4e5ea55719a2d7d38ca8/validation-2ee9ec643c1c42819018afa0fd74b914.json (processor-project-64, exit 3221225725, empty check log). Independent reproducer: build/windows/Release/aion_dusk_processor_tests.exe --project-save 64 (also 128) -> 0xC00000FD; --master-record 64 passes. PE stack reserve is 0x100000; a temp copy patched to 0x108000 passes the full suite, so peak use is barely over 1 MiB. The fault is in __chkstk (RVA 0x7E8417) and the crash is inside projectSaveProcessorTests (its temp root is never deleted; the last fixtures are the CLI-open stage). The exe contains test-driver frames of 739296 B (fn 0x50F60, references project-save and master-record literals) and 800144 B (fn 0x753A0); nested calls exhaust the rest. The new input Griz test adds several full MixerSettings copies on the stack (mismatchedGriz/outOfRangeGriz/nonFiniteGriz/staleGriz/grizNext/grizBypass), a concrete growth to remove. Preferred repair: move large test locals to heap and/or split the mega test drivers into bounded functions; do not raise the Windows stack limit as the only fix and do not remove or loosen assertions.
+ACCEPTANCE CHECKLIST:
+- aion_dusk_processor_tests --project-save 64 and --project-save 128 exit 0 with full PASS output using the shipped 1 MiB stack reserve (no /STACK change).
+- --master-record 64 and 128 still pass, including the input Griz processor section.
+- No test assertion removed, relaxed or skipped; project save/open/load and mixer behavior unchanged.
+- Focused input Griz core/processor and mixer regressions pass; coordinator mapped 64/128 Windows/Linux gates re-run.
+- Fresh independent audio/state/concurrency review precedes any commit/push; protected owner paths stay unstaged.AUTHOR: independent audit session, 21 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: full-preset-ui-64 startup failure ("Uncaught (in promise) Error: Editor closed" at tests/FullPresetUi.cjs:184) with no pass yet on the current resources.
+ACTIVE ASSIGNMENT: Reproduce with the exact gate `powershell -NoProfile -ExecutionPolicy Bypass -File tools/TestFullPresetUi.ps1 -Blocks 64 -PythonPath "C:\Users\jorge\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe"`. Before rerunning, extend only the owned test tooling (tools/TestFullPresetUi.ps1) to capture the started aion_mouse_host exit code and stdout/stderr plus any WebView2/Crashpad/WER dump, and retain them under build/agent-automation/runs. Do not treat the 15:19 pass as current evidence: griz.js/equalizer.js/looper.js changed at 16:49-16:50 after it. Establish whether pagehide is the documented initial-navigation race (old execution context rejects the pending snapshot) or a real editor/host close/crash. If the host exited with 0xC00000FD, repair stack use properly (bounded frames/heap), never by raising /STACK. If it is a test startup race, make readiness wait for a stable document/execution context and retry only that startup probe, without weakening, skipping or reordering any FullPresetUi assertion. If a product defect is reproducible, repair it. Then run full-preset-ui-64 and full-preset-ui-128 to exit 0 with PASS, plus full-preset-standalone; reuse the already-passing stack repair evidence (processor-project 64/128 and master-record 64/128 in validation-514253466cee4fa1b75d933e39704a25.json) instead of repeating those suites. Keep the Griz diff unchanged unless a real defect is found. Stop if the failure is an owner-protected or unrecoverable environment blocker.
+ACCEPTANCE CHECKLIST:
+- full-preset-ui-64 and full-preset-ui-128 exit 0 with the final PASS line; full-preset-standalone exits 0.
+- The reproduced failure and host diagnostics are retained; the outcome (environmental with repeated passes, or repaired cause) is justified by evidence, not by the stale 15:19 pass.
+- No FullPresetUi assertion removed, relaxed, skipped or reordered; no /STACK increase; no protected owner path staged.
+- processor-project 64/128 and master-record 64/128 remain accepted from validation-514253466cee4fa1b75d933e39704a25.json; focused Griz core/processor regressions still pass.
+- Fresh independent audio/state/concurrency review precedes any commit/push.AUTHOR: implementation session, 21 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: full-preset-ui-64 startup failure at tests/FullPresetUi.cjs:184.
+ACTIVE ASSIGNMENT: none. Candidate complete; awaiting deterministic validation and independent audit.
+
+OUTCOME: Reproduced on the current resources (after the 16:49-16:50 griz.js/equalizer.js/looper.js changes) with the exact gate. Run 1 failed at :184 with "Native request timed out" (the old document's snapshot never got a reply); runs 2 and 3 failed "CDP target not found". aion_mouse_host was alive until the harness closed it, then exited 0 (0x00000000) with empty stdout/stderr and no WebView2 Crashpad, WER or aion_mouse_host dump (build/agent-automation/runs/full-preset-ui-*). There was no crash and no 0xC00000FD. This is a WebView2 startup/initial-navigation race: pagehide rejects the old document's pending requests and the replacement document ignores old-session replies. The CDP endpoint can also fail to answer in a session.
+
+CHANGED:
+- tests/FullPresetUi.cjs: the startup probe now requires readyState complete and the same timeOrigin/href across a real snapshot before any assertion, retrying only that probe for 60s. No FullPresetUi assertion was removed, relaxed, skipped or reordered.
+- tools/TestFullPresetUi.ps1: native Process launch captures the real host exit code plus stdout/stderr, copies Crashpad/WER dumps, and bounds host restart to 3 attempts when the CDP endpoint never answers.
+
+EVIDENCE (PASS): full-preset-ui-64-final-20261221T200609089630Z-b49c74fa.log, full-preset-ui-128-retry-20261221T200305808050Z-6f18f095.log, full-preset-standalone-20261221T200415612788Z-c540b132.log. Earlier 64/128 stable-probe passes are retained.
+Processor-project/master-record 64/128 are reused from validation-514253466cee4fa1b75d933e39704a25.json. The Griz source diff is unchanged.
+REMAINING: coordinator rerun of mapped acceptance (native-ui-smoke currently fails "Native WebView2 page not found" in this environment), Griz core/processor regressions, the full-preset gate, then a fresh independent audio/state/concurrency review. Nothing was pushed.
+AUTHOR: independent audit session, 21 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: broken crash diagnostics in tools/TestFullPresetUi.ps1 ([uint32] exit-code cast) plus unexecuted WebView2 Griz placement coverage in tests/InputFxLayoutUi.cjs.
+ACTIVE ASSIGNMENT: In Stop-OwnedHost (tools/TestFullPresetUi.ps1:41), format the exit code without an unchecked [uint32] cast, e.g. $exitHex='0x'+('{0:X8}' -f ($exitCode -band 0xFFFFFFFF)), so negative codes such as 0xC00000FD (-1073741571) and killed-process codes are retained. Keep the stdout/stderr/dump capture and the three-attempt bound. Reproducer: $c=-1073741571; '0x'+([uint32]$c).ToString('X8') throws "Cannot convert value ... to type System.UInt32". Then run the real WebView2 InputFxLayoutUi Griz placement block through build/agent-automation/native-ui-smoke-input-fx.ps1 -SmokeScript tests/InputFxLayoutUi.cjs at 64 and 128 and retain the log; this changed test has never run on the current inputs. Also make the retry own the whole host tree: kill the WebView2 descendants and wait for CDP port 9235 release before the next attempt, as native-ui-smoke-input-fx.ps1 already does, so a stale endpoint cannot be mistaken for readiness.
+ACCEPTANCE CHECKLIST:
+- A negative host exit code (simulated or real) still writes the status file, stdout/stderr and any dump; no cast exception; the three-attempt retry still works.
+- InputFxLayoutUi's INPUT 0 Griz placement block runs to PASS in real WebView2 at 64 and 128, or a concrete failure is repaired without relaxing any assertion.
+- Reuse the passing validation-7561932e88be4eaaa5b6c84fa6eeb9c8.json gates (full preset 64/128/standalone, processor/master-record, core, Linux) instead of repeating them.
+- No FullPresetUi assertion removed, relaxed, skipped or reordered; no /STACK increase; protected owner paths stay untouched.
+- Fresh independent audio/state/concurrency review precedes any commit/push.
+AUTHOR: implementation session, 21 December 2026.
+TASK TYPE: candidate handoff (implementation complete; deterministic validation pending)
+SOURCE CHECKPOINT: working tree on 19b871a5c2098a6d8f42a4ecad81ca1d8c12018f (uncommitted).
+ACTIVE ASSIGNMENT: completed crash diagnostics plus INPUT 0 Griz placement coverage.
+
+OUTCOME:
+- tools/TestFullPresetUi.ps1: exit code now formatted as '0x'+('{0:X8}' -f ($exitCode -band 0xFFFFFFFF)), retaining negative/killed codes. Stop-OwnedHost captures the whole host tree, force-kills it with taskkill /T on hang, and waits for CDP 9235 release before retry/return; still-owned port owners are killed, foreign listeners fail instead of being mistaken for readiness. Status file records cdpPort. stdout/stderr/dump capture and the three-attempt bound are retained.
+- tests/InputFxLayoutUi.cjs unchanged: its INPUT 0 Griz placement block ran in real WebView2 at real 64 and 128 sample blocks through the production aion_mouse_host.
+
+REPRODUCER/COVERAGE:
+- Old cast throws for -1073741571; new formatting gives 0xC00000FD (also 0xC000013A killed, 0x00000000).
+- Stop-OwnedHost against a real process exiting -1073741571 wrote exitCode: -1073741571 (0xC00000FD), cdpPort: released.
+- Wait-CdpPortRelease: owned listener killed and port released; unowned listener retained and reported.
+- TestFullPresetUi -Blocks 64 PASS after the change, with cdpPort released in its status file.
+
+EVIDENCE:
+- build/agent-automation/runs/inputfx-griz-block/griz-inputfx-mouse64d-20261221T210119586944Z-23361905.log (PASS)
+- build/agent-automation/runs/inputfx-griz-block/griz-inputfx-mouse128-20261221T210209052997Z-a214333a.log (PASS)
+- build/agent-automation/runs/inputfx-griz-block/fullpreset64-after-stopfix-20261221T210304090769Z-5ea5fea2.log (PASS); status: build/agent-automation/runs/full-preset-ui-20261221T210305789Z-1fd484ce/aion_mouse_host-64-attempt1.status.txt
+- Limitation evidence retained in the same folder: native-ui-smoke-input-fx.ps1 -SmokeScript tests/InputFxLayoutUi.cjs cannot select 64/128 (WASAPI saved buffer remains 441) and lacks NativeUiSmoke's warm-up (mount timeout). The Griz block was therefore run at 64/128 through the production mouse host.
+
+REUSED EVIDENCE: validation-7561932e88be4eaaa5b6c84fa6eeb9c8.json passed full preset 64/128/standalone, processor/master-record, core and Linux; not repeated.
+
+REMAINING: deterministic coordinator validation, fresh independent audio/state/concurrency review, guarded commit/push. No listening/device/OS-dialog claims.
