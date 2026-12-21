@@ -1,3 +1,22 @@
+# Owner product-progress correction — 21 December 2026
+
+The finite five-workflow batch is COMPLETED, independently accepted in commits
+4673e21, ac1c6cd, 021cf47, fa8f122 and 04be67f; integrated delivery was accepted
+at 626dd47. The retired queued-five-workflow-fixes.md is not a pending roadmap.
+Do not restart that batch, its cache granularity work, FULL PRESET UI verification
+or InputId 0 zigZ verification merely because an old handoff requests it.
+Reopen accepted work only for a concrete new defect/reproducer, changed inputs or
+a relevant integration/release gate. Preserve every necessary check and review.
+
+Finish and independently resolve the currently owned cache candidate first.
+Then deliver a missing approved app feature: InputId 0 G/Griz using the existing
+regular loop kernel, shared native GUI/CLI/state path and existing regular Griz
+controls. See the compact next assignment in the active deepchat handoff.
+Once G is accepted, choose another actual missing owner-approved product slice;
+do not reassign G for another acceptance-only verification. Preserve the UI freeze,
+private/protected files, exact Go Savant HIGH, one writer, fresh independent
+audio/state/concurrency review and guarded publishing.
+
 # Owner approved five workflow improvements - 20 December 2026
 
 After the current task is independently accepted, execute the finite five-part workflow acceleration plan at build/agent-automation/queued-five-workflow-fixes.md: first correct per-object Linux compiler-cache granularity while retaining exact snapshot provenance; then coherent feature-sized assignments, cheap fail-fast gate ordering, bounded local transient/format recovery and selective parallel read-only helpers. Keep every applicable correctness/identity/ownership/privacy/pause/cost check and fresh independent acceptance before guarded commit/push. This is explicit owner-requested tooling work, not permission for repetitive test-only followups or weakened tests. Use coherent audited slices and record real evidence for all five; then resume APP features. Handoffs carry one canonical TASK TYPE, FEATURE IDENTITY, ACTIVE ASSIGNMENT and a concise ACCEPTANCE CHECKLIST; verification-only work also declares a VERIFICATION BASIS for a new correctness gap, failed/stale evidence or an integration/release gate. The coordinator and audit contract reject missing/malformed fields and acceptance-only verification loops deterministically; independent review still judges the evidence. Earlier completed broad Linux-cache/native-helper tasks are not to be repeated. Exact Savant HIGH-only and existing helper privacy restrictions remain.
