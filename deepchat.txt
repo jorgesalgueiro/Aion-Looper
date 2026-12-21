@@ -1,10 +1,8 @@
-TASK TYPE: verification
-FEATURE IDENTITY: history replacement during a pending queued MERGE or stored MULTIPLY
-VERIFICATION BASIS: new-correctness-gap - restore() refuses Undo/Redo only while job.normalize owns this track; the MERGE (job.edit) and stored MULTIPLY accept paths also replace stored PCM under a held immutable base.
-ACTIVE ASSIGNMENT: Determine whether an accepted Undo/Redo during a pending queued MERGE (destination already has a clip) or a stored MULTIPLY can install its late result over the restored take or invalidate the queued PLAY receipt. Reproduce with exact evidence first and make no product change in this assignment; if the defect is real, hand off the smallest uniform ownership guard/recovery modeled on the accepted NORM slice. If it is not reproducible, record the evidence and close the question.
+TASK TYPE: implementation
+FEATURE IDENTITY: late MERGE/MULT worker result replacing a history-restored take
+ACTIVE ASSIGNMENT: apply the smallest uniform ownership guard, modeled on the queued-NORM guard in commit 878ef0b. In restore() (source/core/LoopBank.cpp:1375) reject Undo/Redo while any stored-result edit owns this track (normalize, merge/edit or multiply), not only job.normalize. In acceptResult() (source/core/LoopBank.cpp:1148-1155) treat a replaced base as stale for MERGE/MULT too: when job.edit and (track.clip != job.base or (job.normalize and track.storageVersion != job.baseVersion)), retire the late result, clear the worker flags and leave coherent queued/playing/stopped state instead of committing over the restored take or retiring its Redo entry. Reproduce with the --late-history cases from build/agent-automation/dev-logs/late-history-reproducer.patch.
 ACCEPTANCE CHECKLIST:
-- Exact stereo PCM, clip identity/length, undo/redo counts and queued PLAY receipt/grid before and after the late worker result at tracks 0/19, reverse, 64/128.
-- If reproduced: retain the pre-fix failure and the exact reproducer, then the smallest guard repair with no callback new/delete, no stuck finalizing/queued flags and no lost history.
-- Existing --queued-merge-destination, --queued-merge-source, --stopping-merge, --postbirth-multiply and --queued-history regressions stay passing; compare the unchanged original JS oracle where one exists.
-- Focused Windows evidence; report Linux, real GUI pointer and device/listening checks honestly if unrun.
-- Fresh independent audio/state/concurrency audit before acceptance.
+- exact stereo PCM, clip identity/length, undo/redo counts and receipt/grid before and after the late result at tracks 0/19, reverse, 64/128
+- no callback new/delete, no stuck finalizing/queued flags, no lost history
+- existing --queued-merge-destination, --queued-merge-source, --stopping-merge, --postbirth-multiply, --queued-history and --stale-norm stay passing
+- fresh independent audio/state/concurrency audit
