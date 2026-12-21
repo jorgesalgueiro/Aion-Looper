@@ -982,3 +982,27 @@ are validated by the native owner; a rejected request changes nothing and the
 CLI reports its error unchanged, never success. The read-only input
 `equalizer`/`compressor` `action:"curve"` request still has no dedicated CLI
 surface; use `request` for it. Loop FX commands are unchanged.
+
+### Shared user chain presets
+
+Order-only chain presets are shared by loop chains and InputId 0. Recall keeps
+each matching placement's settings and only changes order; it never enables an
+effect, loads parameters or edits PCM/transport.
+
+```sh
+python tools/aion.py chainpreset list
+python tools/aion.py chainpreset save --name "Verse QD"
+python tools/aion.py chainpreset save --name "Loop CQ" --track 2
+python tools/aion.py chainpreset apply --preset-id 1
+python tools/aion.py chainpreset apply --preset-id 1 --track 2
+python tools/aion.py chainpreset rename --preset-id 1 --name "Verse Renamed"
+python tools/aion.py chainpreset duplicate --preset-id 1 --name "Verse Copy"
+python tools/aion.py chainpreset move --preset-id 1 --direction up
+python tools/aion.py chainpreset delete --preset-id 1
+```
+
+Without `--track`, save/apply use InputId 0 (the input FX owner); with
+`--track 1..20` they use that loop's signal chain. Unsupported letters,
+repeat letters on a loop, more than four input placements and malformed or
+duplicate requests are rejected by the native owner without changing the
+previous library or chain order.

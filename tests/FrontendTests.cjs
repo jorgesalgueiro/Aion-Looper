@@ -2975,6 +2975,86 @@ ${looper.slice(titleStart,titleEnd)}
    console.log('PASS: INPUT 0 chain preset selectors mark only inapplicable factory orders disabled while applicable ones keep the exact chain request');
   }
   {
+   // The native snapshot catalog mixes factory entries (kind "factory") with the
+   // shared user chain library (kind "user", stable id); the mixer library
+   // repeats the same user entries. Each preset must be listed once: factory
+   // keeps its historical name request, user entries use applyUserChainPreset
+   // with the stable id instead of a doomed manual order request.
+   const h=await makeHarness();
+   const user={id:9,name:'Mine',order:'QC'};
+   await h.setSnapshot({generation:7,chainPresets:[
+    {kind:'factory',name:'Vocal Air',order:'QCD'},
+    {kind:'user',id:9,name:'Mine',order:'QC'}],
+    mixer:{chainPresets:[{...user}],inputs:[{fxSlots:[]}]}});
+   const {strip,scope}=h.api.chainPresetControls();
+   for(const [name,select] of [['strip',strip],['scope',scope]]){
+    assert.deepEqual(JSON.parse(JSON.stringify(select.children.map(option=>[option.value,option.textContent]))),
+     [['','CHAIN PRESET'],['factory:Vocal Air','[CHAIN] Vocal Air'],['chain:9','[CHAIN] Mine']],name+' lists each factory/user preset exactly once');
+    assert.equal(select.children.filter(option=>option.value!=='').length,2,name+' has no duplicated user entry');
+   }
+   strip.value='chain:9';
+   await strip.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'applyUserChainPreset',inputId:0,generation:7,presetId:9},
+    'user chain option dispatches the stable-id applyUserChainPreset request');
+   strip.value='factory:Vocal Air';
+   await strip.listeners.change[0]();
+   assert.deepEqual(JSON.parse(JSON.stringify(h.state.calls.at(-1))),
+    {operation:'mixer',action:'chain',inputId:0,generation:7,order:'QCD'},
+    'factory chain option keeps its historical order request');
+   console.log('PASS: INPUT 0 chain preset selectors list shared user presets once with id-based applyUserChainPreset routing and keep factory order requests');
+  }
+  {
+   // Loop chain preset selector: user options keep their id-based value even
+   // when the catalog is renamed, so a stable option count cannot retain a
+   // stale label. The selected value is then parsed by the production sender.
+   const document={activeElement:null,getElementById:()=>null,
+    createElement:tag=>{assert.equal(tag,'option');return {value:'',textContent:'',title:''};}};
+   const scopeContext={document,window:{}};
+   vm.createContext(scopeContext);
+   vm.runInContext(fs.readFileSync(path.join(root,'resources/native/signal-chain.js'),'utf8'),scopeContext);
+   const listeners={};
+   const select={isConnected:true,options:[{value:'',textContent:'CHAIN PRESET'}],dataset:{},disabled:false,value:'',title:'',
+    append(option){this.options.push(option);},remove(index){this.options.splice(index,1);},
+    addEventListener(type,fn){(listeners[type]??=[]).push(fn);}};
+   const row={querySelector:selector=>selector==='select[aria-label="Apply FX Preset"]'?select:null};
+   let snapshot={generation:7,audioReady:true,chainPresets:[{id:9,name:'Mine',order:'QC'}],
+    tracks:[{signalChain:'QC',clearEpoch:1}]};
+   const choices=[];
+   const ui=scopeContext.window.AionSignalChainUI({current:()=>snapshot,enqueue:()=>{},
+    enqueuePreset:(track,preset,intent)=>choices.push({track,preset,intent}),select:()=>{}});
+   ui.bindRow(row,0);
+   ui.update();
+   assert.deepEqual(select.options.map(option=>[option.value,option.textContent]),
+    [['','CHAIN PRESET'],['user:9','[CHAIN] Mine']],'user preset option keeps its id-based value');
+   snapshot={...snapshot,chainPresets:[{id:9,name:'Renamed',order:'QC'}]};
+   ui.update();
+   assert.deepEqual(select.options.map(option=>[option.value,option.textContent]),
+    [['','CHAIN PRESET'],['user:9','[CHAIN] Renamed']],'rename refreshes the label without changing the id-based value');
+   select.value='user:9';
+   for(const fn of listeners.change||[])fn({stopPropagation(){}});
+   assert.equal(choices.length,1,'the loop selector enqueues exactly one preset choice');
+   assert.equal(choices[0].track,0);assert.equal(choices[0].preset,'user:9');
+   const looper=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+   const from=looper.indexOf('        async function sendChainPreset('),to=looper.indexOf('        async function sendFullPreset(',from);
+   assert(from>=0&&to>from,'locate production chain preset send');
+   const calls=[];
+   const sendContext={signalChain:{presetStarted:()=>calls.push('start'),presetSettled:()=>calls.push('settle')},
+    enabled:()=>true,snapshot:{generation:7},error:'',pending:null,
+    rpc:async request=>{calls.push(request);return {ok:true,requestId:101};}};
+   const send=vm.runInNewContext(looper.slice(from,to)+'\nsendChainPreset',sendContext);
+   const sent=send(choices[0].track,choices[0].preset,choices[0].intent);
+   for(let n=0;n<10&&!sendContext.pending;++n)await Promise.resolve();
+   assert(sendContext.pending,'the production sender waits for its native receipt');
+   sendContext.pending.resolve();await sent;
+   const request=calls.find(entry=>entry&&entry.operation);
+   assert.deepEqual(JSON.parse(JSON.stringify({operation:request.operation,action:request.action,track:request.track,presetId:request.presetId,generation:request.generation})),
+    {operation:'signalChain',action:'presetById',track:0,presetId:9,generation:7},'user option dispatches the exact stable-id presetById request');
+   assert.equal(typeof request.expiresAt,'number','presetById keeps its bounded expiry');
+   assert.deepEqual(calls.filter(entry=>typeof entry==='string'),['start','settle'],'the sender settles its GUI intent exactly once');
+   console.log('PASS: loop chain preset selector keeps id-based user options, refreshes renamed labels and dispatches the exact presetById request');
+  }
+  {
    // A native ZigZ slot renders through the shared regular zigZ panel, and a
    // native backend this UI does not know is preserved and blocks chain edits
    // atomically instead of being silently truncated by an unchanged submit.

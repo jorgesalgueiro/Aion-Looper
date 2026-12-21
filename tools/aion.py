@@ -940,6 +940,26 @@ def main(argv=None):
     chain.add_argument('action', choices=('get', 'set', 'reset', 'presets', 'preset'))
     chain.add_argument('order', nargs='?', help='Original effect codes, e.g. CQ or QCATFODBVKZG')
     chain.add_argument('--name', help='Factory chain preset name, e.g. "Master Glue"')
+    chain_preset = commands.add_parser('chainpreset', help='Shared order-only chain preset library for loops and InputId 0')
+    chain_preset_commands = chain_preset.add_subparsers(dest='chain_preset_action', required=True)
+    chain_preset_commands.add_parser('list', help='List user chain presets')
+    chain_preset_save = chain_preset_commands.add_parser('save', help='Save a current chain order under a new name')
+    chain_preset_save.add_argument('--name', required=True)
+    chain_preset_save.add_argument('--track', type=track, help='Save this loop chain instead of InputId 0')
+    chain_preset_apply = chain_preset_commands.add_parser('apply', help='Recall a chain preset order only')
+    chain_preset_apply.add_argument('--preset-id', type=int, required=True)
+    chain_preset_apply.add_argument('--track', type=track, help='Apply to this loop instead of InputId 0')
+    chain_preset_rename = chain_preset_commands.add_parser('rename', help='Rename a chain preset')
+    chain_preset_rename.add_argument('--preset-id', type=int, required=True)
+    chain_preset_rename.add_argument('--name', required=True)
+    chain_preset_duplicate = chain_preset_commands.add_parser('duplicate', help='Duplicate a chain preset under a new name')
+    chain_preset_duplicate.add_argument('--preset-id', type=int, required=True)
+    chain_preset_duplicate.add_argument('--name', required=True)
+    chain_preset_move = chain_preset_commands.add_parser('move', help='Move a chain preset one position')
+    chain_preset_move.add_argument('--preset-id', type=int, required=True)
+    chain_preset_move.add_argument('--direction', choices=('up', 'down'), required=True)
+    chain_preset_delete = chain_preset_commands.add_parser('delete', help='Delete a chain preset')
+    chain_preset_delete.add_argument('--preset-id', type=int, required=True)
     full_preset = commands.add_parser('fullpreset', help='Factory loop FULL PRESET: list, get the current target state, or apply an available entry')
     full_preset.add_argument('track', type=track)
     full_preset.add_argument('action', choices=('list', 'apply', 'get'))
@@ -1297,6 +1317,43 @@ def main(argv=None):
             elif args.input_action == 'move-preset':
                 request['presetId'] = args.preset_id
                 request['direction'] = args.direction
+    elif args.command == 'chainpreset':
+        action = args.chain_preset_action
+        if action == 'list':
+            request = {'operation': 'mixer', 'action': 'chainPresets'}
+        else:
+            status = invoke(endpoint, {'operation': 'snapshot'})
+            if not status.get('ok'):
+                return status
+            generation = status['generation']
+            if action == 'save':
+                request = {'operation': 'mixer', 'action': 'saveChainPreset',
+                           'name': args.name, 'generation': generation}
+                if args.track is None:
+                    request['inputId'] = 0
+                else:
+                    request.update(target='loop', track=args.track)
+            elif action == 'apply':
+                if args.track is None:
+                    request = {'operation': 'mixer', 'action': 'applyUserChainPreset',
+                               'inputId': 0, 'presetId': args.preset_id,
+                               'generation': generation}
+                else:
+                    request = {'operation': 'signalChain', 'action': 'presetById',
+                               'track': args.track, 'presetId': args.preset_id,
+                               'generation': generation,
+                               'expiresAt': int(time.time() * 1000) + 4000}
+            else:
+                request = {'operation': 'mixer',
+                           'action': {'rename': 'renameChainPreset',
+                                      'duplicate': 'duplicateChainPreset',
+                                      'move': 'moveChainPreset',
+                                      'delete': 'deleteChainPreset'}[action],
+                           'presetId': args.preset_id, 'generation': generation}
+                if action in ('rename', 'duplicate'):
+                    request['name'] = args.name
+                if action == 'move':
+                    request['direction'] = args.direction
     elif args.command in ('eq', 'comp', 'chain', 'arp', 'delay', 'reverb', 'dusk', 'zigz', 'griz', 'distortion', 'overdrive', 'fuzz'):
         status = invoke(endpoint, {'operation': 'snapshot'})
         if not status.get('ok'):

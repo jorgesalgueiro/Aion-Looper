@@ -869,7 +869,12 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             try {
             if(!enabled())return;
             error='';const generation=snapshot.generation;
-            const reply=await rpc({operation:'signalChain',action:'preset',track,preset,generation,expiresAt:Date.now()+3000});
+            // A user chain preset carries its stable library ID; factory choices
+            // keep the exact historical name request.
+            const user=typeof preset==='string'&&preset.startsWith('user:');
+            const request=user?{operation:'signalChain',action:'presetById',track,presetId:Number(preset.slice(5)),generation,expiresAt:Date.now()+3000}
+                :{operation:'signalChain',action:'preset',track,preset,generation,expiresAt:Date.now()+3000};
+            const reply=await rpc(request);
             if(!reply.ok)throw Error(reply.error||'Chain preset rejected');
             await new Promise((resolve,reject)=>{pending={id:reply.requestId,generation,resolve,reject,deadline:Date.now()+4000};});
             } finally {signalChain.presetSettled(intent);}
@@ -1435,9 +1440,15 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             // reason in their title. Native still rejects hand-typed orders and
             // stale saved preset IDs with the honest error surfaced. Saved input
             // presets contribute order-only chain recall via applyChainPreset.
-            const factoryPresets=(snapshot.chainPresets??[]).map(p=>({name:p.name,order:String(p.order??''),kind:'factory'}));
+            // The native snapshot catalog now mixes factory entries (kind
+            // "factory", no id) with the shared user chain library (kind "user",
+            // stable id). Only factory entries belong to the historical
+            // name-based path; user entries are sourced once from the mixer
+            // library so each preset has exactly one id-based option.
+            const factoryPresets=(snapshot.chainPresets??[]).filter(p=>p.kind!=='user'&&p.id==null).map(p=>({name:p.name,order:String(p.order??''),kind:'factory'}));
             const savedPresets=(snapshot.mixer?.presets??[]).map(p=>({name:p.name,id:p.id,kind:'saved'}));
-            const presets=[...factoryPresets,...savedPresets];
+            const userChainPresets=(snapshot.mixer?.chainPresets??[]).map(p=>({name:p.name,id:p.id,order:String(p.order??''),kind:'userChain'}));
+            const presets=[...factoryPresets,...savedPresets,...userChainPresets];
             const presetKey=JSON.stringify(presets);
             if(presetKey!==inputFxChainPresetKey){
                 inputFxChainPresetKey=presetKey;
@@ -1446,7 +1457,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     select.replaceChildren(placeholder);
                     for(const preset of presets){
                         const option=document.createElement('option');
-                        if(preset.kind==='factory'){
+                        if(preset.kind==='factory'||preset.kind==='userChain'){
                             // Applicability mirrors what native can accept for INPUT 0:
                             // only catalog letters and at most four placements. The
                             // option stays listed (label/layout unchanged) but is
@@ -1455,7 +1466,9 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                             const applicable=inputFxOrderPattern.test(order);
                             const loopOnly=[...new Set([...order].filter(letter=>!inputFxCatalog.some(effect=>effect.letter===letter)))];
                             const reasons=[loopOnly.length?`loop-only ${loopOnly.join('/')}`:'',order.length>4?'more than four placements':''].filter(Boolean);
-                            option.value='factory:'+preset.name;option.textContent='[CHAIN] '+preset.name;
+                            option.value=(preset.kind==='factory'?'factory:':'chain:')+preset.name;
+                            option.textContent='[CHAIN] '+preset.name;
+                            if(preset.kind==='userChain')option.value='chain:'+preset.id;
                             option.disabled=!applicable;
                             option.title=applicable?`Chain order only: ${preset.order}`:`Unavailable on INPUT 0: ${reasons.join(' and ')} (${order||'empty'})`;
                         }else{
@@ -1469,7 +1482,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             inputFxChainPreset.title=inputFxScopeChainPreset.title='Load chain order only; keep current effect settings';
             updateInputFxActiveCount();
         }
-        async function applyInputFxOrder(order,presetId=null){
+        async function applyInputFxOrder(order,presetId=null,presetKind='saved'){
             const serial=++inputFxChainSerial,generation=snapshot?.generation;
             inputFxRejectedChain=false;
             const unknown=inputFxUnknownSlots();
@@ -1484,7 +1497,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 notify('Use up to four input effect letters: '+inputFxCatalog.map(effect=>effect.letter).join(' ')+'; other loop effects and Reverse are unavailable on inputs');
                 inputFxRejectedChain=true;syncInputFxStrip(inputFxActive);return;
             }
-            const reply=await sendMixer(presetId===null?{order}:{presetId},false,presetId===null?'chain':'applyChainPreset');
+            const action=presetId===null?'chain':(presetKind==='userChain'?'applyUserChainPreset':'applyChainPreset');
+            const reply=await sendMixer(presetId===null?{order}:{presetId},false,action);
             if(serial!==inputFxChainSerial||generation!==snapshot?.generation)return;
             inputFxRejectedChain=!reply?.ok;
             if(reply?.ok)clearInputFxPresetSelection();
@@ -1494,6 +1508,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             const value=select.value;
             let pending=null;
             if(value.startsWith('preset:'))pending=applyInputFxOrder(null,Number(value.slice(7)));
+            else if(value.startsWith('chain:'))pending=applyInputFxOrder(null,Number(value.slice(6)),'userChain');
             else if(value.startsWith('factory:')){
                 const name=value.slice(8),preset=(snapshot?.chainPresets??[]).find(item=>String(item.name)===name);
                 if(preset)pending=applyInputFxOrder(String(preset.order??'').toUpperCase());

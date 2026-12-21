@@ -126,6 +126,33 @@ for args in (
         ('input', 'delete-preset', '--input-id', '1', '--preset-id', '1')):
     assert cli(*args, code=1)['error'] == 'Unsupported input ID', args
 
+# Shared order-only chain preset library: save, list, rename, duplicate, move,
+# recall on input and loop, then delete. Same native command/state layer.
+assert cli('input', 'chain', 'QD')['ok']
+saved_chain = cli('chainpreset', 'save', '--name', 'CLI Chain Fixture')
+chain_id = saved_chain['chainPreset']['id']
+assert chain_id >= 1
+assert 'CLI Chain Fixture' in [entry['name'] for entry in cli('chainpreset', 'list')['chainPresets']]
+renamed_chain = cli('chainpreset', 'rename', '--preset-id', chain_id, '--name', 'CLI Chain Renamed')
+assert renamed_chain['chainPreset']['name'] == 'CLI Chain Renamed'
+copy_chain = cli('chainpreset', 'duplicate', '--preset-id', chain_id, '--name', 'CLI Chain Copy')
+copy_chain_id = copy_chain['chainPreset']['id']
+assert copy_chain_id > chain_id
+assert cli('chainpreset', 'duplicate', '--preset-id', chain_id,
+           '--name', 'CLI Chain Copy', code=1)['error'] == 'Chain preset name already exists'
+assert cli('chainpreset', 'move', '--preset-id', copy_chain_id, '--direction', 'up')['ok']
+assert cli('chainpreset', 'move', '--preset-id', copy_chain_id, '--direction', 'up',
+           code=1)['error'] == 'Chain preset is already first'
+assert cli('input', 'chain', 'D')['ok']
+assert cli('chainpreset', 'apply', '--preset-id', chain_id)['ok']
+recalled = slots()
+assert [recalled[index]['backend'] for index in sorted(recalled)] == ['native:eq', 'native:delay']
+assert cli('chainpreset', 'apply', '--preset-id', chain_id, '--track', '2')['ok']
+assert cli('chain', '2', 'get')['signalChain'] == 'QD'
+assert cli('chainpreset', 'delete', '--preset-id', copy_chain_id)['ok']
+assert cli('chainpreset', 'delete', '--preset-id', chain_id)['ok']
+assert cli('input', 'chain', '')['ok']
+
 # The loop FX command family is untouched by the input group.
 assert cli('chain', '20', 'get')['signalChain'] == loop_before
-print('PASS external input CLI: strip/monitor, FX placements, preset library, native rejection and loop isolation')
+print('PASS external input CLI: strip/monitor, FX placements, preset library, shared chain presets, native rejection and loop isolation')

@@ -120,6 +120,39 @@ The deferred Harmony candidate's known pitch-test failure remains unchanged;
 its research/private recordings were not staged or included in the Linux sync.
 No physical/listening/Linux WebKit/wrapper/release claim or package/push.
 
+## User chain presets (shared order-only library)
+
+The native preset library now also stores named user chain presets. They are
+order-only: recall reorders a loop or InputId 0 FX chain and keeps each matching
+placement's current settings. They never enable/disable effects, load parameters,
+edit PCM/transport/mix, and are not FULL PRESET entries.
+
+- Stored beside the complete input FX presets in the versioned `InputFxLibrary`
+  (`version` 2, `nextChainPresetId`, `ChainPreset` children with stable `id`,
+  UTF-8 `name` and canonical `order`). Version-1 libraries load with the chain
+  slots empty. Capacity is 32 entries; IDs are monotonic and never reused.
+- `saveChainPreset` captures the current order of InputId 0 or a loop track.
+  `renameChainPreset`, `duplicateChainPreset`, `moveChainPreset` and
+  `deleteChainPreset` share the same message-owned library. `chainPresets` is a
+  read-only list; `applyUserChainPreset` recalls on InputId 0 and the
+  `signalChain` action `presetById` recalls on a loop.
+- Recall is exact: a target that cannot represent every letter (unsupported
+  loop-only letter, repeated letter on a loop, more than four input placements)
+  rejects atomically. Existing input `applyChainPreset` order-only semantics and
+  factory normalization are unchanged.
+- The existing loop and input CHAIN PRESET dropdowns list user entries after the
+  factory ones (`user:<id>` / `chain:<id>` option values). No new visible control
+  is added. CLI: `chainpreset list|save|apply|rename|duplicate|move|delete`, with
+  `--track N` selecting a loop instead of InputId 0 for save/apply.
+
+Evidence: `aion_dusk_processor_tests --master-record 64/128` covers shared
+ordering, exact versioned roundtrip, version-1 loading, malformed/duplicate-ID/
+future-anchor/oversized-entry rejection with the previous library preserved,
+CRUD, order-only settings preservation, loop/input isolation, unsupported-order
+rejection and actual PCM equality to the intended order (and difference from the
+opposite order). `aion_signal_chain_processor_tests 64/128` runs the external
+`InputCliTests.py` chain-preset CLI workflow.
+
 Next assignment: the 21 factory loop FULL PRESET entries, through native
 GUI/CLI and coherent effect-state adoption. See `DEEPSEEK_FULL_PRESETS_PROMPT.txt`.
 This is a prepared assignment, not implemented functionality.

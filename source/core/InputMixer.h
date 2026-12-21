@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "core/LoopBank.h"
+#include "core/SignalChain.h"
 #include "core/Equalizer.h"
 #include "core/EqSettings.h"
 #include "core/CompressorSettings.h"
@@ -207,10 +208,23 @@ struct InputFxPreset {
     std::string name;
     InputFxChain chain{};
 };
+// Order-only chain presets are shared by loop chains and the InputId 0 FX chain.
+// They carry no effect settings: recall keeps each matching placement's current
+// settings and only changes order/membership. IDs are a separate monotonic
+// namespace from complete FX presets, so a GUI/CLI request always names its kind.
+inline constexpr std::size_t userChainPresetCapacity=32;
+struct UserChainPreset {
+    std::uint32_t id=0;
+    std::string name;
+    std::string order; // Canonical uppercase effect letters, unique, 1..16.
+};
 struct InputFxLibrary {
     std::uint32_t nextPresetId=1;
     std::array<InputFxPreset,inputFxPresetCapacity> presets{};
     std::size_t count=0;
+    std::uint32_t nextChainPresetId=1;
+    std::array<UserChainPreset,userChainPresetCapacity> chainPresets{};
+    std::size_t chainPresetCount=0;
 };
 inline bool validInputFxPresetName(std::string_view name) noexcept {
     if(name.empty()||name.size()>inputFxPresetNameBytes)return false;
@@ -240,6 +254,17 @@ inline bool validInputFxPresetName(std::string_view name) noexcept {
     }
     return hasText;
 }
+// Stored order is canonical text, not a normalized request: uppercase A..Z
+// letters within the native SignalChain capacity. Repeated letters are legal
+// because an input FX chain may hold duplicate backends; a loop target then
+// rejects them at recall instead of truncating. Whether a target can represent
+// the letters (registered .afx letters, input backends, placement limit) is
+// checked at recall too.
+inline bool validUserChainOrder(std::string_view order) noexcept {
+    if(order.empty()||order.size()>SignalChain::capacity)return false;
+    for(const char code:order)if(code<'A'||code>'Z')return false;
+    return true;
+}
 inline bool validInputFxLibrary(const InputFxLibrary& library) noexcept {
     if(library.nextPresetId<1||library.count>inputFxPresetCapacity)return false;
     for(std::size_t i=0;i<library.count;++i){
@@ -249,11 +274,24 @@ inline bool validInputFxLibrary(const InputFxLibrary& library) noexcept {
         for(std::size_t j=0;j<i;++j)
             if(library.presets[j].id==preset.id||library.presets[j].name==preset.name)return false;
     }
+    if(library.nextChainPresetId<1||library.chainPresetCount>userChainPresetCapacity)return false;
+    for(std::size_t i=0;i<library.chainPresetCount;++i){
+        const auto& preset=library.chainPresets[i];
+        if(preset.id<1||preset.id>=library.nextChainPresetId
+            ||!validInputFxPresetName(preset.name)||!validUserChainOrder(preset.order))return false;
+        for(std::size_t j=0;j<i;++j)
+            if(library.chainPresets[j].id==preset.id||library.chainPresets[j].name==preset.name)return false;
+    }
     return true;
 }
 inline const InputFxPreset* findInputFxPreset(const InputFxLibrary& library,std::uint32_t id) noexcept {
     for(std::size_t i=0;i<library.count;++i)
         if(library.presets[i].id==id)return &library.presets[i];
+    return nullptr;
+}
+inline const UserChainPreset* findUserChainPreset(const InputFxLibrary& library,std::uint32_t id) noexcept {
+    for(std::size_t i=0;i<library.chainPresetCount;++i)
+        if(library.chainPresets[i].id==id)return &library.chainPresets[i];
     return nullptr;
 }
 struct InputStripSettings {

@@ -1120,8 +1120,11 @@ bool parseInputFxSlotsTree(const juce::ValueTree& fxSlots,aion::InputFxChain& ch
 }
 juce::ValueTree makeInputFxLibraryTree(const aion::InputFxLibrary& library){
     juce::ValueTree tree("InputFxLibrary");
-    tree.setProperty("version","1",nullptr);
+    // Version 2 adds the shared order-only chain preset slots. Version 1 sessions
+    // remain readable with those slots empty.
+    tree.setProperty("version","2",nullptr);
     tree.setProperty("nextPresetId",juce::String(static_cast<juce::int64>(library.nextPresetId)),nullptr);
+    tree.setProperty("nextChainPresetId",juce::String(static_cast<juce::int64>(library.nextChainPresetId)),nullptr);
     for(std::size_t i=0;i<library.count;++i){
         const auto& preset=library.presets[i];
         juce::ValueTree node("Preset");
@@ -1130,26 +1133,54 @@ juce::ValueTree makeInputFxLibraryTree(const aion::InputFxLibrary& library){
         node.appendChild(makeInputFxSlotsTree(preset.chain),nullptr);
         tree.appendChild(node,nullptr);
     }
+    for(std::size_t i=0;i<library.chainPresetCount;++i){
+        const auto& preset=library.chainPresets[i];
+        juce::ValueTree node("ChainPreset");
+        node.setProperty("id",juce::String(static_cast<juce::int64>(preset.id)),nullptr);
+        node.setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())),nullptr);
+        node.setProperty("order",juce::String::fromUTF8(preset.order.data(),static_cast<int>(preset.order.size())),nullptr);
+        tree.appendChild(node,nullptr);
+    }
     return tree;
 }
 bool parseInputFxLibraryTree(const juce::ValueTree& stored,aion::InputFxLibrary& library,juce::String& reason){
     library={};
-    if(!stored.hasType("InputFxLibrary")||stored.getNumProperties()!=2
-        ||!stored.hasProperty("version")||!stored.hasProperty("nextPresetId")
-        ||stored.getProperty("version").toString()!="1"){
+    if(!stored.hasType("InputFxLibrary")||!stored.hasProperty("version")||!stored.hasProperty("nextPresetId")){
         reason="Project input FX preset library is invalid";return false;
+    }
+    const auto version=stored.getProperty("version").toString();
+    if(version!="1"&&version!="2"){
+        reason="Project input FX preset library uses an unsupported version";return false;
+    }
+    const bool current=version=="2";
+    if(stored.getNumProperties()!=(current?3:2)||(current&&!stored.hasProperty("nextChainPresetId"))){
+        reason="Project input FX preset library has unsupported properties";return false;
     }
     std::uint64_t nextPresetId=0;
     if(!mixerUnsigned(stored.getProperty("nextPresetId"),0xffffffffull,nextPresetId)||nextPresetId<1){
         reason="Project input FX preset library has an invalid ID anchor";return false;
     }
-    if(stored.getNumChildren()>static_cast<int>(aion::inputFxPresetCapacity)){
+    std::uint64_t nextChainPresetId=1;
+    if(current&&(!mixerUnsigned(stored.getProperty("nextChainPresetId"),0xffffffffull,nextChainPresetId)||nextChainPresetId<1)){
+        reason="Project input FX preset library has an invalid chain ID anchor";return false;
+    }
+    // Canonical order: complete FX presets first, then order-only chain presets.
+    int fullCount=0,chainCount=0;
+    for(int child=0;child<stored.getNumChildren();++child){
+        const auto node=stored.getChild(child);
+        if(node.hasType("Preset")&&chainCount==0)++fullCount;
+        else if(node.hasType("ChainPreset")&&current)++chainCount;
+        else {reason="Project input FX preset library contains an unknown entry";return false;}
+    }
+    if(fullCount>static_cast<int>(aion::inputFxPresetCapacity)
+        ||chainCount>static_cast<int>(aion::userChainPresetCapacity)){
         reason="Project input FX preset library exceeds its capacity";return false;
     }
     library.nextPresetId=static_cast<std::uint32_t>(nextPresetId);
-    for(int child=0;child<stored.getNumChildren();++child){
+    library.nextChainPresetId=static_cast<std::uint32_t>(nextChainPresetId);
+    for(int child=0;child<fullCount;++child){
         const auto node=stored.getChild(child);
-        if(!node.hasType("Preset")||node.getNumProperties()!=2||!node.hasProperty("id")
+        if(node.getNumProperties()!=2||!node.hasProperty("id")
             ||!node.hasProperty("name")||node.getNumChildren()!=1
             ||!node.getChild(0).hasType("FxSlots")){
             reason="Project input FX preset entry is invalid";return false;
@@ -1171,6 +1202,32 @@ bool parseInputFxLibraryTree(const juce::ValueTree& stored,aion::InputFxLibrary&
         preset.name=utf8;
         if(!parseInputFxSlotsTree(node.getChild(0),preset.chain,reason))return false;
         ++library.count;
+    }
+    for(int child=fullCount;child<fullCount+chainCount;++child){
+        const auto node=stored.getChild(child);
+        if(node.getNumProperties()!=3||!node.hasProperty("id")
+            ||!node.hasProperty("name")||!node.hasProperty("order")||node.getNumChildren()!=0){
+            reason="Project chain preset entry is invalid";return false;
+        }
+        std::uint64_t id=0;
+        if(!mixerUnsigned(node.getProperty("id"),0xfffffffeull,id)||id<1||id>=nextChainPresetId){
+            reason="Project chain preset ID is invalid";return false;
+        }
+        const auto nameValue=node.getProperty("name");
+        const auto orderValue=node.getProperty("order");
+        if(!nameValue.isString()||!orderValue.isString()){
+            reason="Project chain preset text is invalid";return false;
+        }
+        const auto name=nameValue.toString().toStdString();
+        const auto order=orderValue.toString().toStdString();
+        if(!aion::validInputFxPresetName(name)||!aion::validUserChainOrder(order)){
+            reason="Project chain preset name or order is invalid";return false;
+        }
+        auto& preset=library.chainPresets[library.chainPresetCount];
+        preset.id=static_cast<std::uint32_t>(id);
+        preset.name=name;
+        preset.order=order;
+        ++library.chainPresetCount;
     }
     if(!aion::validInputFxLibrary(library)){
         reason="Project input FX preset library contains duplicate or invalid entries";return false;
@@ -1250,6 +1307,13 @@ juce::var inputFxPresetValue(const aion::InputFxPreset& preset){
     object->setProperty("id",static_cast<juce::int64>(preset.id));
     object->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
     object->setProperty("fxSlots",inputFxSlotsValue(preset.chain));
+    return juce::var(object);
+}
+juce::var userChainPresetValue(const aion::UserChainPreset& preset){
+    auto* object=new juce::DynamicObject();
+    object->setProperty("id",static_cast<juce::int64>(preset.id));
+    object->setProperty("name",juce::String::fromUTF8(preset.name.data(),static_cast<int>(preset.name.size())));
+    object->setProperty("order",juce::String::fromUTF8(preset.order.data(),static_cast<int>(preset.order.size())));
     return juce::var(object);
 }
 const char* mixerSourceModeName(aion::InputSourceMode mode) noexcept {
@@ -1389,6 +1453,9 @@ juce::var mixerStateValue(const aion::MixerSettings& settings,const aion::InputF
         presets.add(juce::var(entry));
     }
     root->setProperty("presets",presets);
+    juce::Array<juce::var> chainPresets;
+    for(std::size_t i=0;i<library.chainPresetCount;++i)chainPresets.add(userChainPresetValue(library.chainPresets[i]));
+    root->setProperty("chainPresets",chainPresets);
     juce::Array<juce::var> inputs;
     auto* strip=new juce::DynamicObject();
     const auto& s=settings.input;
@@ -6881,7 +6948,10 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             tracks.add(juce::var(object));
         }
         result->setProperty("tracks", juce::var(tracks));
-        {juce::Array<juce::var> presets;for(const auto& p:aion::factoryChainPresets){auto* o=new juce::DynamicObject;o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));presets.add(juce::var(o));}result->setProperty("chainPresets",juce::var(presets));}
+        {juce::Array<juce::var> presets;for(const auto& p:aion::factoryChainPresets){auto* o=new juce::DynamicObject;o->setProperty("kind","factory");o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));presets.add(juce::var(o));}
+         {std::lock_guard guard(midiSettingsMutex);
+          for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i){const auto& p=inputFxLibrary.chainPresets[i];auto* o=new juce::DynamicObject;o->setProperty("kind","user");o->setProperty("id",static_cast<juce::int64>(p.id));o->setProperty("name",juce::String::fromUTF8(p.name.data(),static_cast<int>(p.name.size())));o->setProperty("order",juce::String::fromUTF8(p.order.data(),static_cast<int>(p.order.size())));presets.add(juce::var(o));}}
+         result->setProperty("chainPresets",juce::var(presets));}
         {result->setProperty("fullPresets",fullPresetCatalogArray());const bool presetActive=fullPreset.active;const auto presetRequest=presetActive?fullPreset.request:fullPresetCompletion.request;const unsigned presetTarget=presetActive?fullPreset.track:fullPresetCompletion.track;const auto presetGeneration=presetActive?fullPreset.generation:fullPresetCompletion.generation;const bool presetAccepted=presetActive?false:fullPresetCompletion.accepted;const bool presetAudioReady=presetActive?false:fullPresetCompletion.audioReady;const auto presetCallback=presetActive?std::uint64_t{}:fullPresetCompletion.callbackSerial;const auto& presetStatus=presetActive?fullPresetStatus:fullPresetCompletion.status;result->setProperty("fullPresetStatus",juce::String::fromUTF8(presetStatus.c_str(),static_cast<int>(presetStatus.size())));result->setProperty("fullPresetRequest",static_cast<juce::int64>(presetRequest));result->setProperty("fullPresetAccepted",presetAccepted);result->setProperty("fullPresetPending",presetActive);result->setProperty("fullPresetTarget",static_cast<int>(presetTarget));result->setProperty("fullPresetGeneration",static_cast<juce::int64>(presetGeneration));result->setProperty("fullPresetAudioReady",presetAudioReady);result->setProperty("fullPresetCallbackSerial",static_cast<juce::int64>(presetCallback));auto* presetTerminal=new juce::DynamicObject;presetTerminal->setProperty("present",fullPresetCompletion.present);presetTerminal->setProperty("request",static_cast<juce::int64>(fullPresetCompletion.request));presetTerminal->setProperty("target",static_cast<int>(fullPresetCompletion.track));presetTerminal->setProperty("generation",static_cast<juce::int64>(fullPresetCompletion.generation));presetTerminal->setProperty("status",juce::String::fromUTF8(fullPresetCompletion.status.c_str(),static_cast<int>(fullPresetCompletion.status.size())));presetTerminal->setProperty("accepted",fullPresetCompletion.accepted);presetTerminal->setProperty("audioReady",fullPresetCompletion.audioReady);presetTerminal->setProperty("callbackSerial",static_cast<juce::int64>(fullPresetCompletion.callbackSerial));const bool presetSettingsMatch=fullPresetCompletion.settingsRemembered&&fullPresetSettingsMatchCurrent();presetTerminal->setProperty("settingsMatch",presetSettingsMatch);if(presetSettingsMatch&&fullPresetCompletion.status=="ready"&&fullPresetCompletion.accepted&&fullPresetCompletion.track<static_cast<unsigned>(tracks.size())){if(auto* adopted=tracks.getReference(static_cast<int>(fullPresetCompletion.track)).getDynamicObject()){auto* settings=new juce::DynamicObject;for(const auto* key:{"signalChain","equalizer","compressor","drives","delay","reverb","dusk","zigZ","griz","arp"})settings->setProperty(key,adopted->getProperty(key));presetTerminal->setProperty("settings",juce::var(settings));}}result->setProperty("fullPresetTerminal",juce::var(presetTerminal));}
     } else if(operation=="fullPreset") {
         const auto trackValue=request.getProperty("track",{});
@@ -7323,13 +7393,18 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         result->setProperty("ok",true);result->setProperty("enabled",next);
     } else if (operation == "mixer") {
         const auto action=request.getProperty("action","").toString();
-        if(action=="presets"){
+        if(action=="presets"||action=="chainPresets"){
             std::lock_guard guard(midiSettingsMutex);
             juce::Array<juce::var> presets;
-            for(std::size_t i=0;i<inputFxLibrary.count;++i)
-                presets.add(inputFxPresetValue(inputFxLibrary.presets[i]));
+            if(action=="presets"){
+                for(std::size_t i=0;i<inputFxLibrary.count;++i)
+                    presets.add(inputFxPresetValue(inputFxLibrary.presets[i]));
+            }else{
+                for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i)
+                    presets.add(userChainPresetValue(inputFxLibrary.chainPresets[i]));
+            }
             result->setProperty("ok",true);
-            result->setProperty("presets",presets);
+            result->setProperty(action=="presets"?"presets":"chainPresets",presets);
             return reply;
         }
         const auto generation=request.getProperty("generation",{});
@@ -7750,6 +7825,143 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
             const double level=static_cast<double>(value);
             if(!std::isfinite(level)||level<0.0||level>2.0)return fail("Monitor level outside range");
             next.monitorLevel=static_cast<float>(level);
+        }else if(action=="saveChainPreset"||action=="renameChainPreset"||action=="duplicateChainPreset"||action=="moveChainPreset"||action=="deleteChainPreset"||action=="applyUserChainPreset"){
+            // Shared order-only chain preset library. CRUD is message-only and
+            // mutates the staged library only after every field validates; recall
+            // stages the target chain and never loads effect settings.
+            const auto presetIdValue=request.getProperty("presetId",{});
+            std::uint32_t presetId=0;
+            if(action!="saveChainPreset"){
+                if(!(presetIdValue.isInt()||presetIdValue.isInt64()))return fail("Expected chain preset ID");
+                const auto number=static_cast<juce::int64>(presetIdValue);
+                if(number<1||number>0xfffffffeLL)return fail("Invalid chain preset ID");
+                presetId=static_cast<std::uint32_t>(number);
+            }
+            if(action=="saveChainPreset"){
+                const auto name=request.getProperty("name",{});
+                if(!name.isString())return fail("Expected chain preset name");
+                const auto utf8=name.toString().toStdString();
+                if(!aion::validInputFxPresetName(utf8))return fail("Invalid chain preset name");
+                if(inputFxLibrary.chainPresetCount>=aion::userChainPresetCapacity)return fail("Chain preset library is full");
+                if(inputFxLibrary.nextChainPresetId>=0xffffffffu)return fail("Chain preset IDs are exhausted");
+                for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i)
+                    if(inputFxLibrary.chainPresets[i].name==utf8)return fail("Chain preset name already exists");
+                const auto target=request.getProperty("target","input").toString();
+                std::string order;
+                if(target=="input"){
+                    const auto inputId=request.getProperty("inputId",{});
+                    if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
+                    for(const auto& effect:mixerSettings.input.fx){
+                        if(effect.backend==aion::InputFxBackend::empty)continue;
+                        const char letter=aion::inputFxLetter(effect.backend);
+                        if(!letter)return fail("Input FX chain contains an unrepresentable placement");
+                        order+=letter;
+                    }
+                }else if(target=="loop"){
+                    const auto trackValue=request.getProperty("track",{});
+                    if(!trackValue.isInt()||static_cast<int>(trackValue)<0
+                        ||static_cast<int>(trackValue)>=static_cast<int>(chainSettings.size()))return fail("Invalid chain preset track");
+                    order=std::string(chainSettings[static_cast<unsigned>(static_cast<int>(trackValue))].text());
+                }else return fail("Unsupported chain preset source");
+                if(order.empty())return fail("Current chain is empty");
+                if(!aion::validUserChainOrder(order))return fail("Current chain is not a bounded unique order");
+                auto& preset=inputFxLibrary.chainPresets[inputFxLibrary.chainPresetCount];
+                preset.id=inputFxLibrary.nextChainPresetId++;
+                preset.name=utf8;
+                preset.order=order;
+                ++inputFxLibrary.chainPresetCount;
+                result->setProperty("ok",true);
+                result->setProperty("chainPreset",userChainPresetValue(preset));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                return reply;
+            }
+            if(action=="applyUserChainPreset"){
+                const auto inputId=request.getProperty("inputId",{});
+                if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");
+                const auto* preset=aion::findUserChainPreset(inputFxLibrary,presetId);
+                if(!preset)return fail("Unknown chain preset");
+                if(!aion::reorderInputFx(next.input.fx,preset->order))return fail("Invalid input chain preset");
+                if(!aion::validMixerSettings(next))return fail("Invalid input FX settings");
+                if(!engine.configureMixer(next))return fail("Mixer queue is full or audio is unavailable");
+                mixerSettings=next;midiMixerRetry=false;
+                result->setProperty("ok",true);
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                return reply;
+            }
+            if(action=="renameChainPreset"){
+                if(!aion::findUserChainPreset(inputFxLibrary,presetId))return fail("Unknown chain preset");
+                const auto name=request.getProperty("name",{});
+                if(!name.isString())return fail("Expected chain preset name");
+                const auto utf8=name.toString().toStdString();
+                if(!aion::validInputFxPresetName(utf8))return fail("Invalid chain preset name");
+                for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i)
+                    if(inputFxLibrary.chainPresets[i].id!=presetId&&inputFxLibrary.chainPresets[i].name==utf8)
+                        return fail("Chain preset name already exists");
+                for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i){
+                    if(inputFxLibrary.chainPresets[i].id!=presetId)continue;
+                    inputFxLibrary.chainPresets[i].name=utf8;
+                    result->setProperty("ok",true);
+                    result->setProperty("chainPreset",userChainPresetValue(inputFxLibrary.chainPresets[i]));
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    return reply;
+                }
+                return fail("Unknown chain preset");
+            }
+            if(action=="duplicateChainPreset"){
+                const auto* source=aion::findUserChainPreset(inputFxLibrary,presetId);
+                if(!source)return fail("Unknown chain preset");
+                const auto name=request.getProperty("name",{});
+                if(!name.isString())return fail("Expected chain preset name");
+                const auto utf8=name.toString().toStdString();
+                if(!aion::validInputFxPresetName(utf8))return fail("Invalid chain preset name");
+                if(inputFxLibrary.chainPresetCount>=aion::userChainPresetCapacity)return fail("Chain preset library is full");
+                if(inputFxLibrary.nextChainPresetId>=0xffffffffu)return fail("Chain preset IDs are exhausted");
+                for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i)
+                    if(inputFxLibrary.chainPresets[i].name==utf8)return fail("Chain preset name already exists");
+                auto& preset=inputFxLibrary.chainPresets[inputFxLibrary.chainPresetCount];
+                preset.id=inputFxLibrary.nextChainPresetId++;
+                preset.name=utf8;
+                preset.order=source->order;
+                ++inputFxLibrary.chainPresetCount;
+                result->setProperty("ok",true);
+                result->setProperty("chainPreset",userChainPresetValue(preset));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                return reply;
+            }
+            if(action=="moveChainPreset"){
+                if(!aion::findUserChainPreset(inputFxLibrary,presetId))return fail("Unknown chain preset");
+                const auto directionValue=request.getProperty("direction",{});
+                if(!directionValue.isString())return fail("Expected chain preset direction");
+                const auto direction=directionValue.toString();
+                if(direction!="up"&&direction!="down")return fail("Unsupported chain preset direction");
+                std::size_t index=0;
+                for(;index<inputFxLibrary.chainPresetCount;++index)
+                    if(inputFxLibrary.chainPresets[index].id==presetId)break;
+                if(index>=inputFxLibrary.chainPresetCount)return fail("Unknown chain preset");
+                const bool up=direction=="up";
+                if(up&&index==0)return fail("Chain preset is already first");
+                if(!up&&index+1>=inputFxLibrary.chainPresetCount)return fail("Chain preset is already last");
+                const auto target=up?index-1:index+1;
+                std::swap(inputFxLibrary.chainPresets[index],inputFxLibrary.chainPresets[target]);
+                result->setProperty("ok",true);
+                result->setProperty("chainPreset",userChainPresetValue(inputFxLibrary.chainPresets[target]));
+                result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                return reply;
+            }
+            if(action=="deleteChainPreset"){
+                for(std::size_t i=0;i<inputFxLibrary.chainPresetCount;++i){
+                    if(inputFxLibrary.chainPresets[i].id!=presetId)continue;
+                    for(std::size_t j=i+1;j<inputFxLibrary.chainPresetCount;++j)
+                        inputFxLibrary.chainPresets[j-1]=inputFxLibrary.chainPresets[j];
+                    inputFxLibrary.chainPresets[inputFxLibrary.chainPresetCount-1]=aion::UserChainPreset{};
+                    --inputFxLibrary.chainPresetCount;
+                    result->setProperty("ok",true);
+                    result->setProperty("mixer",mixerStateValue(mixerSettings,inputFxLibrary,inputAvailable(*this)));
+                    return reply;
+                }
+                return fail("Unknown chain preset");
+            }
+            return fail("Unknown chain preset action");
         }else if(action=="savePreset"||action=="deletePreset"||action=="applyPreset"||action=="applyChainPreset"||action=="renamePreset"||action=="duplicatePreset"||action=="movePreset"){
             const auto inputId=request.getProperty("inputId",{});
             if(!inputId.isInt()||static_cast<int>(inputId)!=0)return fail("Unsupported input ID");

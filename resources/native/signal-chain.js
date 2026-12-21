@@ -207,11 +207,17 @@
      input.disabled=!snapshot.audioReady;if(document.activeElement!==input||input.value===field.rendered){input.value=snapshot.tracks[track].signalChain;field.rendered=input.value;}
     }
     const catalog=snapshot.chainPresets||[];
+    // Factory names keep their historical option value. User chain presets use a
+    // distinct id namespace, so a name collision can never recall the wrong kind.
+    const presetValue=p=>p&&p.id?'user:'+p.id:String(p?.name??'');
     for(let i=presetFields.length-1;i>=0;--i){
      const {select,track}=presetFields[i];if(!select.isConnected){presetFields.splice(i,1);continue;}
-     if(select.options.length!==catalog.length+1){while(select.options.length>1)select.remove(1);for(const p of catalog){const option=document.createElement('option');option.value=p.name;option.textContent='[CHAIN] '+p.name;select.append(option);}}
+     // Rebuild on catalog identity/name/order changes, not only on count: a
+     // renamed user preset keeps its id-based value but must refresh its label.
+     const catalogKey=catalog.map(p=>[presetValue(p),String(p?.name??''),String(p?.order??'')].join('\u0000')).join('\u0001');
+     if(select.dataset.catalogKey!==catalogKey){select.dataset.catalogKey=catalogKey;while(select.options.length>1)select.remove(1);for(const p of catalog){const option=document.createElement('option');option.value=presetValue(p);option.textContent='[CHAIN] '+p.name;if(p.id)option.title='User chain preset: order only, keep effect settings';select.append(option);}}
      const order=snapshot.tracks[track].signalChain;const match=catalog.find(p=>p.order===order);
-     const choice=intent.get(track,snapshot);select.value=choice?choice.preset:(match?match.name:'');
+     const choice=intent.get(track,snapshot);select.value=choice?choice.preset:(match?presetValue(match):'');
      select.disabled=!snapshot.audioReady;
     }
    }

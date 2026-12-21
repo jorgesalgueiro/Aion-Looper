@@ -70,10 +70,25 @@ bool AionProcessor::chainRequest(const juce::var& request,juce::DynamicObject& r
         const auto order=request.getProperty("order",{});if(!order.isString()||order.toString().getNumBytesAsUTF8()>256)return fail("Expected bounded chain text");
         // Unicode case conversion stays off audio; built-in codes are ASCII.
         next=aion::normalizedSignalChain(order.toString().toUpperCase().toStdString(),customLetters);
-    }else if(action=="preset"){
-        const auto name=request.getProperty("preset",{});if(!name.isString())return fail("Expected factory chain preset name");
-        const auto text=name.toString().toStdString();const auto* preset=aion::findChainPreset(text);if(!preset)return fail("Unknown factory chain preset");
-        next=aion::normalizedSignalChain(preset->order,customLetters);
+    }else if(action=="preset"||action=="presetById"){
+        std::string_view order;
+        if(action=="preset"){
+            const auto name=request.getProperty("preset",{});if(!name.isString())return fail("Expected factory chain preset name");
+            const auto text=name.toString().toStdString();const auto* preset=aion::findChainPreset(text);if(!preset)return fail("Unknown factory chain preset");
+            order=preset->order;
+        }else{
+            const auto idValue=request.getProperty("presetId",{});
+            if(!(idValue.isInt()||idValue.isInt64()))return fail("Expected chain preset ID");
+            const auto number=static_cast<juce::int64>(idValue);
+            if(number<1||number>0xfffffffeLL)return fail("Invalid chain preset ID");
+            const auto* preset=aion::findUserChainPreset(inputFxLibrary,static_cast<std::uint32_t>(number));
+            if(!preset)return fail("Unknown chain preset");
+            order=preset->order;
+        }
+        next=aion::normalizedSignalChain(order,customLetters);
+        // A user chain preset is recalled exactly: never truncate or drop an
+        // unsupported letter. Factory normalization keeps its historical rule.
+        if(action=="presetById"&&next.text()!=order)return fail("Chain preset needs letters this loop does not support");
     }else return fail("Unknown chain action");
     if(nextRequest==UINT32_MAX)return fail("Request IDs exhausted");
     aion::LoopCommand command{aion::LoopAction::signalChain,track,nextRequest+1,engine.generation()};

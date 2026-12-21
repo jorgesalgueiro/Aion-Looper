@@ -1222,6 +1222,28 @@ int inputFxCoreTests(int block){
     masterCheck(!validInputFxLibrary(badChain),"invalid preset FX chain rejected");
     auto futureId=library;futureId.nextPresetId=1;
     masterCheck(!validInputFxLibrary(futureId),"preset ID anchor must exceed stored IDs");
+    masterCheck(validUserChainOrder("QCD")&&validUserChainOrder("QQ")
+        &&!validUserChainOrder("")&&!validUserChainOrder("qc")
+        &&!validUserChainOrder(std::string(SignalChain::capacity+1,'Q')),
+        "user chain order accepts bounded uppercase letters including repeats");
+    {
+        InputFxLibrary chainLibrary;
+        chainLibrary.chainPresets[0]=aion::UserChainPreset{1,"Order A","QCD"};
+        chainLibrary.chainPresetCount=1;chainLibrary.nextChainPresetId=2;
+        masterCheck(validInputFxLibrary(chainLibrary)&&findUserChainPreset(chainLibrary,1)==&chainLibrary.chainPresets[0]
+            &&findUserChainPreset(chainLibrary,2)==nullptr,"user chain preset library validates stable IDs");
+        auto chainDuplicate=chainLibrary;chainDuplicate.nextChainPresetId=3;chainDuplicate.chainPresetCount=2;
+        chainDuplicate.chainPresets[1]=chainLibrary.chainPresets[0];chainDuplicate.chainPresets[1].id=2;
+        masterCheck(!validInputFxLibrary(chainDuplicate),"user chain preset duplicate names rejected");
+        chainDuplicate.chainPresets[1].name="Order B";
+        masterCheck(validInputFxLibrary(chainDuplicate),"unique user chain preset names accepted");
+        chainDuplicate.chainPresets[1].id=1;
+        masterCheck(!validInputFxLibrary(chainDuplicate),"user chain preset duplicate IDs rejected");
+        auto chainFuture=chainLibrary;chainFuture.nextChainPresetId=1;
+        masterCheck(!validInputFxLibrary(chainFuture),"user chain preset ID anchor must exceed stored IDs");
+        auto chainTooMany=chainLibrary;chainTooMany.chainPresetCount=userChainPresetCapacity+1;
+        masterCheck(!validInputFxLibrary(chainTooMany),"user chain preset library capacity is bounded");
+    }
     {
         InputFxChain presetChain{};
         auto& presetFx=presetChain[0];
@@ -3287,7 +3309,7 @@ int inputFxPresetProcessorTests(int block){
     auto command=[&](MixerFixture& fixture,const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
         return fixture.call([&](juce::DynamicObject& object){
             object.setProperty("operation","mixer");object.setProperty("action",action);
-            if(juce::String(action)!="presets"){
+            if(juce::String(action)!="presets"&&juce::String(action)!="chainPresets"){
                 object.setProperty("inputId",0);
                 object.setProperty("generation",static_cast<int>(fixture.snapshot().getProperty("generation",{})));
             }
@@ -3453,7 +3475,7 @@ int inputFxPresetProcessorTests(int block){
         verifyPreserved(why);
     };
     rejectVariant("unknown preset library version rejected",[](juce::XmlElement& xml){
-        xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version","2");
+        xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version","3");
     });
     rejectVariant("invalid preset ID anchor rejected",[](juce::XmlElement& xml){
         xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("nextPresetId","2");
@@ -3935,8 +3957,237 @@ int inputFxPresetProcessorTests(int block){
             o.setProperty("inputId",1);o.setProperty("name","Wrong Input");
         }).getProperty("ok",{})),"preset save wrong InputId rejected");
     }
+    // Shared order-only chain presets: stable IDs, complete CRUD, versioned
+    // persistence, loop/input isolation and actual PCM order recall.
+    {
+        const auto chainPreset=[&](const char* action,const std::function<void(juce::DynamicObject&)>& build={}){
+            return command(f,action,build);
+        };
+        const auto listChains=[&](MixerFixture& fixture){
+            const auto reply=fixture.call([](juce::DynamicObject& o){o.setProperty("operation","mixer");o.setProperty("action","chainPresets");});
+            const auto value=reply.getProperty("chainPresets",{});
+            if(const auto* array=value.getArray())return *array;
+            return juce::Array<juce::var>{};
+        };
+        const auto setLoopChain=[&](unsigned track,const char* order){
+            return f.call([&](juce::DynamicObject& o){
+                o.setProperty("operation","signalChain");o.setProperty("action","set");
+                o.setProperty("track",static_cast<int>(track));o.setProperty("order",order);
+                o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            });
+        };
+        const auto recallLoopChain=[&](unsigned track,int id){
+            return f.call([&](juce::DynamicObject& o){
+                o.setProperty("operation","signalChain");o.setProperty("action","presetById");
+                o.setProperty("track",static_cast<int>(track));o.setProperty("presetId",id);
+                o.setProperty("generation",static_cast<int>(f.snapshot().getProperty("generation",{})));
+                o.setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+            });
+        };
+        const auto setInputChain=[&](const char* order){
+            return command(f,"chain",[&](juce::DynamicObject& o){o.setProperty("order",order);});
+        };
+        const auto recallInputChain=[&](int id){
+            return command(f,"applyUserChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",id);});
+        };
+        masterCheck(static_cast<bool>(command(f,"fx",[&](juce::DynamicObject& o){o.setProperty("slot",2);o.setProperty("backend","empty");}).getProperty("ok",{})),
+            "chain preset fixture clears slot 2");
+        masterCheck(static_cast<bool>(setSlot(0,1200,12.0,true).getProperty("ok",{})),"chain preset fixture Q");
+        masterCheck(static_cast<bool>(command(f,"fx",[&](juce::DynamicObject& o){
+            o.setProperty("slot",1);o.setProperty("backend","native:delay");o.setProperty("enabled",true);
+        }).getProperty("ok",{})),"chain preset fixture D");
+        masterCheck(static_cast<bool>(setLoopChain(0,"CQ").getProperty("ok",{})),"chain preset loop fixture");
+        const auto savedInput=chainPreset("saveChainPreset",[&](juce::DynamicObject& o){o.setProperty("name","Input QD");});
+        masterCheck(static_cast<bool>(savedInput.getProperty("ok",{}))
+            &&static_cast<juce::int64>(savedInput.getProperty("chainPreset",{}).getProperty("id",{}))==1
+            &&savedInput.getProperty("chainPreset",{}).getProperty("order",{}).toString()=="QD",
+            "chain preset saves the current input order with a stable ID");
+        const auto savedLoop=chainPreset("saveChainPreset",[&](juce::DynamicObject& o){
+            o.setProperty("target","loop");o.setProperty("track",0);o.setProperty("name","Loop CQ");});
+        masterCheck(static_cast<bool>(savedLoop.getProperty("ok",{}))
+            &&static_cast<juce::int64>(savedLoop.getProperty("chainPreset",{}).getProperty("id",{}))==2
+            &&savedLoop.getProperty("chainPreset",{}).getProperty("order",{}).toString()=="CQ",
+            "chain preset saves a loop order in the same shared library");
+        const auto listed=listChains(f);
+        masterCheck(listed.size()==2
+            &&listed[0].getProperty("name",{}).toString()=="Input QD"
+            &&listed[1].getProperty("name",{}).toString()=="Loop CQ","chain preset list is shared and ordered");
+        juce::MemoryBlock chainState;f.p->getStateInformation(chainState);
+        const int fullPresetsBefore=f.snapshot().getProperty("mixer",{}).getProperty("presets",{}).getArray()->size();
+        {
+            auto xml=f.p->getXmlFromBinary(chainState.getData(),static_cast<int>(chainState.getSize()));
+            auto* libraryXml=xml?xml->getChildByName("MixerState")->getChildByName("InputFxLibrary"):nullptr;
+            masterCheck(libraryXml!=nullptr&&libraryXml->getIntAttribute("version")==2
+                &&libraryXml->getStringAttribute("nextChainPresetId")=="3"
+                &&libraryXml->getChildByName("ChainPreset")!=nullptr,
+                "chain preset library persists in versioned state");
+        }
+        {
+            MixerFixture restoredChains(block);
+            restoredChains.p->setStateInformation(chainState.getData(),static_cast<int>(chainState.getSize()));
+            restoredChains.pump(1,0,0);
+            const auto restoredList=listChains(restoredChains);
+            masterCheck(restoredList.size()==2
+                &&restoredList[0].getProperty("order",{}).toString()=="QD"
+                &&restoredList[1].getProperty("order",{}).toString()=="CQ",
+                "chain preset library round-trips exactly");
+        }
+        {
+            auto oldXml=f.p->getXmlFromBinary(chainState.getData(),static_cast<int>(chainState.getSize()));
+            auto* oldLibrary=oldXml->getChildByName("MixerState")->getChildByName("InputFxLibrary");
+            oldLibrary->setAttribute("version",1);
+            oldLibrary->removeAttribute("nextChainPresetId");
+            while(auto* child=oldLibrary->getChildByName("ChainPreset"))oldLibrary->removeChildElement(child,true);
+            juce::MemoryBlock oldBytes;f.p->copyXmlToBinary(*oldXml,oldBytes);
+            MixerFixture oldChains(block);
+            oldChains.p->setStateInformation(oldBytes.getData(),static_cast<int>(oldBytes.getSize()));
+            oldChains.pump(1,0,0);
+            const auto oldList=listChains(oldChains);
+            masterCheck(oldList.isEmpty()
+                &&oldChains.snapshot().getProperty("mixer",{}).getProperty("presets",{}).getArray()->size()==fullPresetsBefore,
+                "version-1 preset library loads chain slots empty and keeps full presets");
+        }
+        const auto rejectChainState=[&](const char* why,const std::function<void(juce::XmlElement&)>& mutate){
+            MixerFixture rejected(block);
+            rejected.p->setStateInformation(chainState.getData(),static_cast<int>(chainState.getSize()));
+            rejected.pump(1,0,0);
+            auto bad=rejected.p->getXmlFromBinary(chainState.getData(),static_cast<int>(chainState.getSize()));
+            mutate(*bad);
+            juce::MemoryBlock badBytes;rejected.p->copyXmlToBinary(*bad,badBytes);
+            rejected.p->setStateInformation(badBytes.getData(),static_cast<int>(badBytes.getSize()));
+            rejected.pump(1,0,0);
+            const auto list=listChains(rejected);
+            masterCheck(list.size()==2
+                &&list[0].getProperty("name",{}).toString()=="Input QD"
+                &&list[1].getProperty("name",{}).toString()=="Loop CQ",why);
+        };
+        rejectChainState("unknown chain preset library version rejected",[](juce::XmlElement& xml){
+            xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("version",3);
+        });
+        rejectChainState("duplicate chain preset IDs rejected",[](juce::XmlElement& xml){
+            auto* library=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary");
+            library->getChildByName("ChainPreset")->getNextElement()->setAttribute("id",library->getChildByName("ChainPreset")->getStringAttribute("id"));
+        });
+        rejectChainState("duplicate chain preset names rejected",[](juce::XmlElement& xml){
+            auto* library=xml.getChildByName("MixerState")->getChildByName("InputFxLibrary");
+            library->getChildByName("ChainPreset")->getNextElement()->setAttribute("name",library->getChildByName("ChainPreset")->getStringAttribute("name"));
+        });
+        rejectChainState("invalid chain preset order rejected",[](juce::XmlElement& xml){
+            xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->getChildByName("ChainPreset")->setAttribute("order","q1");
+        });
+        rejectChainState("chain preset ID anchor must exceed stored IDs",[](juce::XmlElement& xml){
+            xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->setAttribute("nextChainPresetId","2");
+        });
+        rejectChainState("chain preset entry with extra state rejected",[](juce::XmlElement& xml){
+            xml.getChildByName("MixerState")->getChildByName("InputFxLibrary")->getChildByName("ChainPreset")
+                ->addChildElement(new juce::XmlElement("FxSlots"));
+        });
+        const auto renamed=chainPreset("renameChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",1);o.setProperty("name","Input Renamed");});
+        masterCheck(static_cast<bool>(renamed.getProperty("ok",{}))
+            &&renamed.getProperty("chainPreset",{}).getProperty("name",{}).toString()=="Input Renamed"
+            &&renamed.getProperty("chainPreset",{}).getProperty("order",{}).toString()=="QD","chain preset rename keeps ID/order");
+        masterCheck(!static_cast<bool>(chainPreset("renameChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",1);o.setProperty("name","Loop CQ");}).getProperty("ok",{})),
+            "chain preset duplicate name rejected atomically");
+        const auto copied=chainPreset("duplicateChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",1);o.setProperty("name","Input Copy");});
+        masterCheck(static_cast<bool>(copied.getProperty("ok",{}))
+            &&static_cast<juce::int64>(copied.getProperty("chainPreset",{}).getProperty("id",{}))==3
+            &&copied.getProperty("chainPreset",{}).getProperty("order",{}).toString()=="QD","chain preset duplicate gets a fresh stable ID");
+        masterCheck(static_cast<bool>(chainPreset("moveChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",3);o.setProperty("direction","up");}).getProperty("ok",{})),
+            "chain preset move accepted");
+        masterCheck(static_cast<bool>(chainPreset("moveChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",3);o.setProperty("direction","up");}).getProperty("ok",{})),
+            "chain preset move reaches the first position");
+        masterCheck(!static_cast<bool>(chainPreset("moveChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",3);o.setProperty("direction","up");}).getProperty("ok",{})),
+            "chain preset move at the first position rejected");
+        masterCheck(!static_cast<bool>(chainPreset("deleteChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",99);}).getProperty("ok",{})),
+            "unknown chain preset delete rejected");
+        masterCheck(static_cast<bool>(chainPreset("deleteChainPreset",[&](juce::DynamicObject& o){o.setProperty("presetId",1);}).getProperty("ok",{})),
+            "chain preset delete accepted");
+        masterCheck(listChains(f).size()==2,"chain preset delete leaves the library bounded and ordered");
+        // Order-only recall: matching placement settings are kept, unsupported
+        // orders reject without truncation, and loop/input stay isolated.
+        masterCheck(static_cast<bool>(setInputChain("DQ").getProperty("ok",{})),"input chain set for recall");
+        masterCheck(static_cast<bool>(recallInputChain(3).getProperty("ok",{})),"input user chain preset recalled");
+        {
+            const auto strip=(*f.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0];
+            auto* slots=strip.getProperty("fxSlots",{}).getArray();
+            masterCheck(slots->size()==2
+                &&(*slots)[0].getProperty("backend",{}).toString()=="native:eq"
+                &&std::abs(static_cast<double>((*slots)[0].getProperty("parameters",{}).getProperty("p1Gain",{}))-12)<1e-6
+                &&(*slots)[1].getProperty("backend",{}).toString()=="native:delay",
+                "input chain recall is order-only and preserves matching settings");
+        }
+        masterCheck(static_cast<bool>(setLoopChain(1,"QA").getProperty("ok",{})),"loop-only chain fixture");
+        const auto savedLoopOnly=chainPreset("saveChainPreset",[&](juce::DynamicObject& o){
+            o.setProperty("target","loop");o.setProperty("track",1);o.setProperty("name","Loop QA");});
+        masterCheck(static_cast<bool>(savedLoopOnly.getProperty("ok",{})),"loop-only chain preset saved");
+        masterCheck(!static_cast<bool>(recallInputChain(static_cast<int>(savedLoopOnly.getProperty("chainPreset",{}).getProperty("id",{}))).getProperty("ok",{})),
+            "input recall rejects unsupported loop letters");
+        masterCheck((*f.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0]
+            .getProperty("fxSlots",{}).getArray()->size()==2,"rejected input recall preserves chain order");
+        masterCheck(static_cast<bool>(recallLoopChain(19,2).getProperty("ok",{})),"loop user chain preset recalled");
+        f.pump(4,0,0);
+        masterCheck(f.snapshot().getProperty("tracks",{})[19].getProperty("signalChain",{}).toString()=="CQ"
+            &&f.p->inspectAudioThread(19).track.signalChain.text()=="CQ","loop chain recall reaches the audio owner");
+        masterCheck(f.snapshot().getProperty("tracks",{})[0].getProperty("signalChain",{}).toString()=="CQ",
+            "loop chain recall leaves other loops unchanged");
+        masterCheck((*f.snapshot().getProperty("mixer",{}).getProperty("inputs",{}).getArray())[0]
+            .getProperty("fxSlots",{}).getArray()->getUnchecked(0).getProperty("backend",{}).toString()=="native:eq",
+            "loop chain recall leaves the input chain unchanged");
+        masterCheck(static_cast<bool>(command(f,"fx",[&](juce::DynamicObject& o){o.setProperty("slot",1);o.setProperty("backend","native:eq");}).getProperty("ok",{})),
+            "duplicate input backend fixture");
+        const auto duplicatedOrder=chainPreset("saveChainPreset",[&](juce::DynamicObject& o){o.setProperty("name","Input QQ");});
+        masterCheck(static_cast<bool>(duplicatedOrder.getProperty("ok",{})),
+            "repeated input letters can be saved");
+        masterCheck(!static_cast<bool>(recallLoopChain(19,static_cast<int>(duplicatedOrder.getProperty("chainPreset",{}).getProperty("id",{}))).getProperty("ok",{})),
+            "loop recall rejects a repeated-letter chain preset instead of truncating");
+        f.pump(4,0,0);
+        masterCheck(f.p->inspectAudioThread(19).track.signalChain.text()=="CQ","rejected loop recall preserves order");
+        // Actual 64/128 PCM: recalling QT after TQ must reproduce the QT chain
+        // output and differ from the TQ chain output, not merely relabel order.
+        masterCheck(static_cast<bool>(f.mixerSet([](juce::DynamicObject& o){o.setProperty("mute",false);o.setProperty("solo",false);}).getProperty("ok",{})),
+            "chain PCM strip audible");
+        f.setParameter("inputMonitor",1.0);
+        masterCheck(static_cast<bool>(setSlot(0,80,18.0,true).getProperty("ok",{}))
+            &&static_cast<bool>(command(f,"fx",[&](juce::DynamicObject& o){o.setProperty("slot",1);o.setProperty("backend","native:drive");o.setProperty("enabled",true);}).getProperty("ok",{})),
+            "chain PCM Q/T fixture");
+        // One-block-periodic stereo excitation: after settling, every block is
+        // identical, so captures taken at different absolute times remain
+        // directly comparable sample by sample.
+        auto excite=[&](int blocks){
+            for(int n=0;n<blocks;++n)for(int i=0;i<block;++i){
+                const double phase=2.0*3.141592653589793*static_cast<double>(i)/static_cast<double>(block);
+                const float alternating=i%2==0?0.35f:-0.35f;
+                f.process(alternating+static_cast<float>(0.1*std::sin(phase)),
+                          -alternating+static_cast<float>(0.1*std::cos(phase)));
+            }
+        };
+        auto steady=[&](const char* order){
+            masterCheck(static_cast<bool>(setInputChain(order).getProperty("ok",{})),"chain PCM order admitted");
+            excite(240);
+            std::vector<float> out(static_cast<std::size_t>(block));
+            for(int i=0;i<block;++i)out[static_cast<std::size_t>(i)]=f.audio.getSample(0,i);
+            return out;
+        };
+        const auto qt=steady("QT");const auto tq=steady("TQ");
+        masterCheck(static_cast<bool>(setInputChain("QT").getProperty("ok",{})),"chain PCM restore QT for save");
+        const auto savedQt=chainPreset("saveChainPreset",[&](juce::DynamicObject& o){o.setProperty("name","QT order");});
+        masterCheck(static_cast<bool>(savedQt.getProperty("ok",{})),"chain PCM preset saved");
+        const auto tqAgain=steady("TQ");
+        masterCheck(static_cast<bool>(recallInputChain(static_cast<int>(savedQt.getProperty("chainPreset",{}).getProperty("id",{}))).getProperty("ok",{})),
+            "chain PCM preset recalled");
+        excite(240);
+        std::vector<float> recalled(static_cast<std::size_t>(block));
+        for(int i=0;i<block;++i)recalled[static_cast<std::size_t>(i)]=f.audio.getSample(0,i);
+        double toQt=0,toTq=0;
+        for(int i=0;i<block;++i){
+            toQt=std::max(toQt,std::abs(static_cast<double>(recalled[static_cast<std::size_t>(i)]-qt[static_cast<std::size_t>(i)])));
+            toTq=std::max(toTq,std::abs(static_cast<double>(recalled[static_cast<std::size_t>(i)]-tqAgain[static_cast<std::size_t>(i)])));
+        }
+        masterCheck(toQt<=1e-5&&toTq>1e-3,"chain recall changes only the intended order in actual PCM");
+    }
     std::cout<<"PASS input FX preset processor "<<block
-        <<": FX-only capture/apply, stable IDs, bounded library, atomic malformed rejection and v1/v2/v3 state loading\n";
+        <<": FX-only capture/apply, stable IDs, bounded library, shared order-only chain presets with CRUD/persistence/PCM and v1/v2/v3 state loading\n";
     return 0;
 }
 

@@ -1,13 +1,12 @@
-AUTHOR: audit session (SubQ Savant 1.4 Free), 21 December 2026.
-SOURCE CHECKPOINT: 4673e21 working tree; five-workflow tooling candidate independently reviewed.
+AUTHOR: independent audit (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 626dd47 working tree; user chain presets accepted by audit 5074f539fedc4c9e8171436e2f2b6ccb.
 TASK TYPE: implementation
-FEATURE IDENTITY: user-saved chain presets for loop and InputId 0 FX chains
-ACTIVE ASSIGNMENT: Extend the existing native preset library so the current effect order can be saved as a named user chain preset and later recalled order-only on a loop or InputId 0 FX chain, reusing the existing CHAIN PRESET control and the shared GUI/CLI command path without changing DSP or the full-preset transaction.
+FEATURE IDENTITY: factory loop FULL PRESET catalog entries with coherent effect-state adoption.
+ACTIVE ASSIGNMENT: Implement the prepared factory loop FULL PRESET entries (docs/CHAIN_PRESETS.md next assignment; docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt) through the existing native fullPreset GUI/CLI path, adding only entries the current loop FX, settings and chain owners can represent.
 ACCEPTANCE CHECKLIST:
-- Chain recall stays order-only: matching placement settings are kept, factory chain entries that need unsupported letters or too many placements are rejected without truncation, and FULL PRESET behavior is unchanged.
-- User chain presets have stable IDs plus save, rename, duplicate, move and delete, stay bounded, persist in versioned state, and older state versions load with the new chain slots empty.
-- Malformed, oversized, duplicate-ID and unsupported-chain requests are rejected atomically with the previous preset library and chain order preserved.
-- No new visible control is added without owner approval; the existing CHAIN PRESET control and any needed CLI verb use the same native command/state layer.
-- Focused C++/CLI regressions cover exact saved-state roundtrip, loop/input isolation, order-only recall and rejection, with a 64/128 native PCM check that chain recall changes only the intended order.
-- Existing full-preset, input FX, MIDI mapping and project save/load tests still pass, and no protected owner/private path is modified.
-- A fresh independent Savant HIGH audit reviews the actual diff before any guarded commit.
+- One native catalog is the single source; GUI and CLI list the same entries and availability without duplicating DSP.
+- Applying an entry stages order plus every supported effect setting atomically; unported sections stay explicit and stale/expired/wrong-track requests reject without partial state.
+- Exact saved-state roundtrip and 64/128 stereo PCM equality against the intended settings (plus opposite-order difference), with zero callback new/delete.
+- Focused regressions: aion_dusk_processor_tests --master-record and --project-save 64/128, FrontendTests and InputCliTests; retain logs.
+- Fresh independent audio/state/concurrency review before guarded commit/push.
+Do not add visible controls without owner approval; preserve the shared user chain preset library and InputId 0 behavior.

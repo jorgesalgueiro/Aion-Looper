@@ -19670,3 +19670,66 @@ DIRECT EVIDENCE (not acceptance):
 - direct-checks/five-workflow-audit-supervisor-20261221T104405913498Z-4ad50fa6.log: 62 tests OK.
 - Observed limitation: running test_opencode_go and test_audit_supervisor in one interpreter produced one order-dependent failure (publish notification) that passes per module; not claimed as a combined-run pass.
 REMAINING: coordinator deterministic acceptance and guarded commit/push; the worker does not self-accept.
+AUTHOR: audit session (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 4673e21 working tree; five-workflow tooling candidate independently reviewed.
+TASK TYPE: implementation
+FEATURE IDENTITY: user-saved chain presets for loop and InputId 0 FX chains
+ACTIVE ASSIGNMENT: Extend the existing native preset library so the current effect order can be saved as a named user chain preset and later recalled order-only on a loop or InputId 0 FX chain, reusing the existing CHAIN PRESET control and the shared GUI/CLI command path without changing DSP or the full-preset transaction.
+ACCEPTANCE CHECKLIST:
+- Chain recall stays order-only: matching placement settings are kept, factory chain entries that need unsupported letters or too many placements are rejected without truncation, and FULL PRESET behavior is unchanged.
+- User chain presets have stable IDs plus save, rename, duplicate, move and delete, stay bounded, persist in versioned state, and older state versions load with the new chain slots empty.
+- Malformed, oversized, duplicate-ID and unsupported-chain requests are rejected atomically with the previous preset library and chain order preserved.
+- No new visible control is added without owner approval; the existing CHAIN PRESET control and any needed CLI verb use the same native command/state layer.
+- Focused C++/CLI regressions cover exact saved-state roundtrip, loop/input isolation, order-only recall and rejection, with a 64/128 native PCM check that chain recall changes only the intended order.
+- Existing full-preset, input FX, MIDI mapping and project save/load tests still pass, and no protected owner/private path is modified.
+- A fresh independent Savant HIGH audit reviews the actual diff before any guarded commit.AUTHOR: implementation session (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 626dd47 working tree; candidate uncommitted.
+TASK TYPE: implementation
+FEATURE IDENTITY: user-saved chain presets for loop and InputId 0 FX chains
+ACTIVE ASSIGNMENT: Candidate complete; awaiting deterministic validation and fresh independent audit.
+OUTCOME: InputFxLibrary now carries a bounded shared order-only user chain preset list (32 entries, stable monotonic IDs, versioned as InputFxLibrary v2; v1 loads with empty chain slots). Mixer actions saveChainPreset/rename/duplicate/move/deleteChainPreset, applyUserChainPreset (InputId 0) and read-only chainPresets; loop recall uses signalChain action presetById. Recall is order-only and exact: unsupported letters, repeated letters on a loop, or >4 input placements reject without truncation. Existing factory CHAIN PRESET dropdowns list user entries; no new visible control. CLI: chainpreset list|save|apply|rename|duplicate|move|delete with --track for loops.
+CHANGED FILES: source/core/InputMixer.h; source/plugin/Processor.cpp; source/plugin/ProcessorSignalChain.cpp; resources/native/looper.js; resources/native/signal-chain.js; tools/aion.py; tests/MasterRecordTests.cpp; tests/ProjectSaveTests.cpp; tests/InputCliTests.py; docs/CHAIN_PRESETS.md; docs/CLI.md.
+REPRODUCER/COVERAGE: aion_dusk_processor_tests --master-record 64/128 and --project-save 64/128 pass; aion_signal_chain_processor_tests 64/128 pass (external InputCliTests.py); aion_signal_chain_tests passes; FrontendTests.cjs and CliDiscoveryTests.py pass. New tests cover exact v2 roundtrip, v1 empty chain slots, duplicate-ID/name/future-anchor/bad-order/extra-state rejection preserving the old library, CRUD, loop/input isolation, order-only settings preservation, unsupported-order rejection and actual PCM equality to the intended order (difference from the opposite order).
+ACCEPTANCE CHECKLIST: full preset transaction, DSP, MIDI mappings and project save/load paths unchanged; no protected owner path modified; fresh independent audit still required.
+REMAINING: Supervisor deterministic validation, independent Savant HIGH audit, guarded commit/push.
+AUTHOR: implementation session (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 626dd47 working tree; candidate uncommitted.
+TASK TYPE: implementation
+FEATURE IDENTITY: user-saved chain presets for loop and InputId 0 FX chains
+ACTIVE ASSIGNMENT: Candidate complete; awaiting deterministic validation and fresh independent audit.
+OUTCOME: InputFxLibrary now carries a bounded shared order-only user chain preset list (32 entries, stable monotonic IDs, versioned as InputFxLibrary v2; v1 loads with empty chain slots). Mixer actions saveChainPreset/rename/duplicate/move/deleteChainPreset, applyUserChainPreset (InputId 0) and read-only chainPresets; loop recall uses signalChain action presetById. Recall is order-only and exact: unsupported letters, repeated letters on a loop, or >4 input placements reject without truncation. Existing factory CHAIN PRESET dropdowns list user entries; no new visible control. CLI: chainpreset list|save|apply|rename|duplicate|move|delete with --track for loops.
+CHANGED FILES: source/core/InputMixer.h; source/plugin/Processor.cpp; source/plugin/ProcessorSignalChain.cpp; resources/native/looper.js; resources/native/signal-chain.js; tools/aion.py; tests/MasterRecordTests.cpp; tests/ProjectSaveTests.cpp; tests/InputCliTests.py; docs/CHAIN_PRESETS.md; docs/CLI.md.
+REPRODUCER/COVERAGE: aion_dusk_processor_tests --master-record 64/128 and --project-save 64/128 pass; aion_signal_chain_processor_tests 64/128 pass (external InputCliTests.py); aion_signal_chain_tests passes; FrontendTests.cjs and CliDiscoveryTests.py pass. New tests cover exact v2 roundtrip, v1 empty chain slots, duplicate-ID/name/future-anchor/bad-order/extra-state rejection preserving the old library, CRUD, loop/input isolation, order-only settings preservation, unsupported-order rejection and actual PCM equality to the intended order (difference from the opposite order).
+ACCEPTANCE CHECKLIST: full preset transaction, DSP, MIDI mappings and project save/load paths unchanged; no protected owner path modified; fresh independent audit still required.
+REMAINING: Supervisor deterministic validation, independent Savant HIGH audit, guarded commit/push.
+
+AUTHOR: Codex access-policy repair, 21 December 2026.
+RECOVERY: helper_path_outside was a lexical false positive for the unquoted separator in tests/InputMixer* / tests/InputFx*. Reassessed original events and both retained helper exports with unchanged opencode.jsonc privacy rules; both helpers complete/quiescent, exact model/session identities retained. Original rejected reports preserved as *.before-separator-repair.
+INDEPENDENT REVIEW REQUIRED: also inspect build/agent-automation/helper_policy.py and the added privacy regression in test_opencode_go.py. Confirm only an unquoted slash between relative glob alternatives is treated as prose, both globs remain checked, and explicit/quoted root, absolute outside and private paths still reject. Run retained helper privacy regression as needed. Do not accept this tooling repair or product candidate on tests alone.
+AUTHOR: independent audit (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 626dd47 working tree; candidate uncommitted.
+TASK TYPE: implementation
+FEATURE IDENTITY: user-saved chain presets for loop and InputId 0 FX chains - INPUT 0 CHAIN PRESET dropdown integration
+ACTIVE ASSIGNMENT: Repair the INPUT 0 chain preset selectors so each shared user chain preset is listed exactly once with its stable-ID request, and add frontend regression coverage for user-preset routing.
+- resources/native/looper.js: snapshot.chainPresets now carries factory entries (kind "factory") AND user chain entries (kind "user", id, order) from Processor.cpp snapshot, while snapshot.mixer.chainPresets carries the same user entries. Lines 1443-1446 map every snapshot.chainPresets entry as kind "factory" and append snapshot.mixer.chainPresets as kind "userChain", so each user preset appears twice ("factory:<name>" and "chain:<id>"). The factory-shaped duplicate dispatches a manual {order} chain request (or "Unknown factory chain preset"), never applyUserChainPreset. Filter factory entries by their native kind (or absence of id) and source user entries from exactly one property.
+- resources/native/signal-chain.js: the loop preset options rebuild only when select.options.length changes (line 215), so renaming a user chain preset leaves stale labels; rebuild when the catalog identity/name/order changes while keeping option values id-based.
+- tests/FrontendTests.cjs: add a fixture with one factory and one user entry in snapshot.chainPresets plus the same user entry in snapshot.mixer.chainPresets. Assert exactly one option per preset in both INPUT selectors, that "chain:<id>" dispatches the exact {operation:"mixer",action:"applyUserChainPreset",inputId:0,presetId,generation} request, that "factory:<name>" keeps the historical chain request, that the loop selector "user:<id>" dispatches {operation:"signalChain",action:"presetById",track,presetId,generation,expiresAt}, and that a rename refreshes the label.
+ACCEPTANCE CHECKLIST:
+- FrontendTests.cjs passes with the new user-preset fixture; the existing factory/saved-preset option and request-shape assertions are unchanged.
+- No user chain preset is duplicated; the exact applyUserChainPreset and presetById request shapes are asserted; the factory path keeps its historical behavior.
+- Retain the current passing native evidence (aion_dusk_processor_tests --master-record 64/128 and --project-save 64/128) and actually run aion_signal_chain_processor_tests 64/128 so tests/InputCliTests.py's chainpreset workflow is validated; record the log path.
+- No protected owner path modified; fresh independent audit required before guarded commit/push.
+REMAINING: frontend repair and coverage, signal-chain CLI evidence, then independent acceptance.AUTHOR: implementation session (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 626dd47 working tree; candidate uncommitted.
+TASK TYPE: implementation
+FEATURE IDENTITY: user-saved chain presets for loop and InputId 0 FX chains - INPUT 0 CHAIN PRESET dropdown integration
+ACTIVE ASSIGNMENT: Repair the INPUT 0 chain preset selectors so each shared user chain preset is listed exactly once with its stable-ID request, and add frontend regression coverage for user-preset routing.
+OUTCOME (reported; awaiting independent acceptance):
+- resources/native/looper.js: factory entries are filtered by native kind/absence of id; user chain entries are sourced only from snapshot.mixer.chainPresets, so each user preset has one "chain:<id>" option instead of a duplicate factory-shaped one.
+- resources/native/signal-chain.js: loop preset options rebuild on catalog identity/name/order changes (per-select dataset key) instead of option count, so a rename refreshes the label while option values stay id-based.
+- tests/FrontendTests.cjs: added fixtures asserting one option per preset in both INPUT selectors, exact applyUserChainPreset and historical factory chain requests, the loop "user:<id>" presetById request shape, and rename label refresh.
+VERIFICATION (direct local runs):
+- Frontend logic: build/frontend-chainpreset.log (node tests/FrontendTests.cjs exit 0; new PASS lines present, no failures).
+- aion_signal_chain_processor_tests 64/128: build/signal-chain-processor-64.log, build/signal-chain-processor-128.log (exit 0; "PASS production chain state/validation/legacy/clear/rates/CLI at 64/128"). Build log: build/signal-chain-build.log.
+- Retained unchanged native evidence from the preflight report: aion_dusk_processor_tests --master-record 64/128 and --project-save 64/128 passed (check-bd5c0a4..., check-8f21f30..., check-bc6441a..., check-b745c91... under build/agent-automation/runs/cf9607b3715b4f97b1af914309e9874a/).
+REMAINING: deterministic coordinator validation and fresh independent audit; no commit/push was performed.
