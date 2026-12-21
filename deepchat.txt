@@ -1,13 +1,9 @@
-From: independent delegated audit, 21 December 2026.
-Source checkpoint: 021cf47bd0188e030c632564dd7ed750cd78837b (five-fix item 4 accepted).
-
 TASK TYPE: implementation
-FEATURE IDENTITY: five-fix batch item 5 - selective parallel read-only helpers
-ACTIVE ASSIGNMENT: implement item 5 of build/agent-automation/queued-five-workflow-fixes.md in the existing coordinator/opencode_go helper path: use the existing bounded native Go read-only delegation only when independent exploration or focused test/risk planning adds value, keep one primary writer with at most two read-only helpers, enforce the exact HIGH model and current helper privacy denials, retain real parent/child provenance and owner process-tree cancellation, and require a fresh independent top-level reviewer after the writer and children are quiescent.
+FEATURE IDENTITY: Loop NORM applied to a still-queued native playback
+ACTIVE ASSIGNMENT: Extend the accepted playing-source NORM slice so a committed loop that is still queued to play can be normalized with explicit queue, graph and state preservation: keep the queued play receipt and pending source identity, apply the immutable worker NORM result to the correct clip generation without cancelling or reordering the queued graph, and reject stale or mismatched results. Do not generalize this to other buffer replacement operations.
 ACCEPTANCE CHECKLIST:
-- Helpers stay optional and bounded: one primary writer, at most two read-only helpers, no competing writer, repeated passing-test supervision or duplicated investigation; the parent supplies only relevant permitted paths and snippets.
-- Every helper is exact opencode-go/subq-savant-1.4-free#high with the existing grep/glob/shell/edit/MCP/web/nested-agent denials, direct permitted paths only, and all sensitive or outside-directory reads denied.
-- Retain actual parent/child model, ID, completion and error provenance plus owner process-tree cancellation; a helper failure never becomes a writer success or an unverified acceptance.
-- Final acceptance is a NEW independent top-level Savant HIGH review after the writer and children are quiescent; an implementation child never approves its own work.
-- Focused delegation/provenance tests pass with retained logs under build/agent-automation/direct-checks/, and existing MIDI/GUI/CLI/audio/ownership, 64/128 and protected-file gates stay unchanged.
-- Reuse verified unchanged delegation evidence (build/agent-automation/opencode-subagent-probe-evidence/summary.json), add only checks needed by changed behavior, and record honest unrun limits.
+- Unchanged original NORM and queued-play JS oracle comparison for the affected path, with the exact source checkpoint named.
+- Exact stereo PCM plus clip identity, length and history preserved when NORM lands before and after queued graph birth at 64 and 128 samples.
+- Queue receipt and graph/state ownership retained; stale result, DEL, panic, clear and OOM rollback plus worker cleanup fail closed.
+- Focused Windows/Linux regressions and the real native GUI/CLI command path exercised on the shared production processor.
+- Fresh independent audio/state/concurrency audit before acceptance; report unrun device/listening gates honestly.

@@ -19458,3 +19458,49 @@ CHANGED FILES: build/agent-automation/recovery_policy.py (new), coordinator.py, 
 COVERAGE: no product code touched. direct-checks logs: recovery-policy-20261221T000549672707Z-806ec8ab.log (18 pass), coordinator-tests-20261221T000554659106Z-cb494f65.log (12 pass), audit-supervisor-tests-20261221T000636282572Z-33180a4e.log (62 pass), assignment-policy-20261221T000940941356Z-dfd50819.log (8 pass), audit-prompt-20261221T000946770249Z-6c7e71dd.log (5 pass). validationGate has no profile mapped to build/agent-automation Python tooling: unmapped, not a pass.
 
 REMAINING: deterministic coordinator validation and a fresh independent Savant HIGH audit. Listening/device/OS-dialog checks do not apply.
+From: independent delegated audit, 21 December 2026.
+Source checkpoint: 021cf47bd0188e030c632564dd7ed750cd78837b (five-fix item 4 accepted).
+
+TASK TYPE: implementation
+FEATURE IDENTITY: five-fix batch item 5 - selective parallel read-only helpers
+ACTIVE ASSIGNMENT: implement item 5 of build/agent-automation/queued-five-workflow-fixes.md in the existing coordinator/opencode_go helper path: use the existing bounded native Go read-only delegation only when independent exploration or focused test/risk planning adds value, keep one primary writer with at most two read-only helpers, enforce the exact HIGH model and current helper privacy denials, retain real parent/child provenance and owner process-tree cancellation, and require a fresh independent top-level reviewer after the writer and children are quiescent.
+ACCEPTANCE CHECKLIST:
+- Helpers stay optional and bounded: one primary writer, at most two read-only helpers, no competing writer, repeated passing-test supervision or duplicated investigation; the parent supplies only relevant permitted paths and snippets.
+- Every helper is exact opencode-go/subq-savant-1.4-free#high with the existing grep/glob/shell/edit/MCP/web/nested-agent denials, direct permitted paths only, and all sensitive or outside-directory reads denied.
+- Retain actual parent/child model, ID, completion and error provenance plus owner process-tree cancellation; a helper failure never becomes a writer success or an unverified acceptance.
+- Final acceptance is a NEW independent top-level Savant HIGH review after the writer and children are quiescent; an implementation child never approves its own work.
+- Focused delegation/provenance tests pass with retained logs under build/agent-automation/direct-checks/, and existing MIDI/GUI/CLI/audio/ownership, 64/128 and protected-file gates stay unchanged.
+- Reuse verified unchanged delegation evidence (build/agent-automation/opencode-subagent-probe-evidence/summary.json), add only checks needed by changed behavior, and record honest unrun limits.From: implementation candidate, 21 December 2026.
+Source checkpoint: fa8f1221221a3761ef8cafda3770e0745303bca9 (HEAD).
+TASK TYPE: implementation
+FEATURE IDENTITY: five-fix batch item 5 - selective parallel read-only helpers
+ACTIVE ASSIGNMENT: item 5 candidate delivered in the existing OpenCode Go helper path; deterministic validation and a fresh independent audit remain.
+ACCEPTANCE CHECKLIST:
+- Helpers optional and bounded; parent is sole writer; max two; duplicate/repeated investigation rejected; parent paths checked.
+- Exact HIGH helpers and existing privacy denials unchanged; config still validates.
+- Real parent/child provenance and owner process-tree cancellation retained; helper failure fails the run.
+- New top-level independent HIGH review required before accepting a receipt; children cannot approve.
+- Focused logs retained under build/agent-automation/direct-checks/.
+- Probe delegation evidence reused unchanged; unrun limits recorded.
+
+OUTCOME (candidate, not accepted)
+- New helper_policy.py owns item 5: optional zero-helper runs, two-helper bound, one value-adding purpose per read-only profile, exact duplicate-prompt and repeated follow-up rejection, parent-supplied path-token checks against validated read denials and outside-repository paths, plus independent-review validation.
+- opencode_go.inspect_helpers records prompt SHA-256/path tokens (never prompt text), assesses real spawns and fails closed; validate_helper_config returns effective read denies; run_role passes repo/denies.
+- coordinator.verify_independent_review (called by audit_supervisor before receipt handling) requires a fresh top-level HIGH auditor session distinct from writer and helpers, with writer provenance complete/quiescent/returned. helper_policy.py added to RUNNER_FILES.
+- implementation-instructions.txt states the selective policy; README documents it.
+
+CHANGED FILES
+build/agent-automation/: helper_policy.py (new), opencode_go.py, coordinator.py, audit_supervisor.py, test_opencode_go.py, test_coordinator.py, implementation-instructions.txt, README.md. No product or protected owner file changed.
+
+EVIDENCE
+- direct-checks/helper-item5-tests2-20261221T003921897605Z-419179af.log: test_opencode_go + test_coordinator, 35 tests OK (2 skipped).
+- direct-checks/helper-item5-audit-20261221T004104202351Z-f3c0555b.log: test_audit_supervisor, 62 tests OK.
+- Earlier failed helper-item5-tests log retained; the repeated-supervision lookup bug it exposed was fixed.
+- Preflight validation report passed with zero mapped checks: build tooling is unmapped, not covered.
+- Reused opencode-subagent-probe-evidence/summary.json (exact HIGH children, correct parent, completed).
+
+REMAINING / UNRUN
+- Supervisor deterministic validation and new independent audit.
+- No new live two-helper run: opencode.jsonc and helper model/privacy settings are unchanged, so the verified probe evidence was reused.
+- No MIDI/GUI/CLI/audio/64/128 gates: no product source changed.
+- Policy cannot judge advice quality, semantic near-duplicates or unmentioned paths; runtime permissions remain authoritative. Helpers lack shell/test tools, so repeated passing-test supervision is structurally impossible rather than separately detected.
