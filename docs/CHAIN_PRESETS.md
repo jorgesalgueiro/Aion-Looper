@@ -153,6 +153,9 @@ rejection and actual PCM equality to the intended order (and difference from the
 opposite order). `aion_signal_chain_processor_tests 64/128` runs the external
 `InputCliTests.py` chain-preset CLI workflow.
 
-Next assignment: the 21 factory loop FULL PRESET entries, through native
-GUI/CLI and coherent effect-state adoption. See `DEEPSEEK_FULL_PRESETS_PROMPT.txt`.
-This is a prepared assignment, not implemented functionality.
+FULL PRESET: the native 21-entry factory catalog is implemented through the
+shared GUI/CLI path. Eighteen entries are available; `Guitar (Noise)`,
+`Ambient Wash` and `Drone (Deep Space)` stay explicitly unavailable because
+the reference Machine reverb's feedback/warp/highCut controls have no approved
+native plate mapping (see `REVERB.md`). That is an owner DSP decision, not an
+unstarted catalog. Details and evidence are in `FULL_PRESETS.md`.

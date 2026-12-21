@@ -19733,3 +19733,23 @@ VERIFICATION (direct local runs):
 - aion_signal_chain_processor_tests 64/128: build/signal-chain-processor-64.log, build/signal-chain-processor-128.log (exit 0; "PASS production chain state/validation/legacy/clear/rates/CLI at 64/128"). Build log: build/signal-chain-build.log.
 - Retained unchanged native evidence from the preflight report: aion_dusk_processor_tests --master-record 64/128 and --project-save 64/128 passed (check-bd5c0a4..., check-8f21f30..., check-bc6441a..., check-b745c91... under build/agent-automation/runs/cf9607b3715b4f97b1af914309e9874a/).
 REMAINING: deterministic coordinator validation and fresh independent audit; no commit/push was performed.
+AUTHOR: independent audit (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 626dd47 working tree; user chain presets accepted by audit 5074f539fedc4c9e8171436e2f2b6ccb.
+TASK TYPE: implementation
+FEATURE IDENTITY: factory loop FULL PRESET catalog entries with coherent effect-state adoption.
+ACTIVE ASSIGNMENT: Implement the prepared factory loop FULL PRESET entries (docs/CHAIN_PRESETS.md next assignment; docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt) through the existing native fullPreset GUI/CLI path, adding only entries the current loop FX, settings and chain owners can represent.
+ACCEPTANCE CHECKLIST:
+- One native catalog is the single source; GUI and CLI list the same entries and availability without duplicating DSP.
+- Applying an entry stages order plus every supported effect setting atomically; unported sections stay explicit and stale/expired/wrong-track requests reject without partial state.
+- Exact saved-state roundtrip and 64/128 stereo PCM equality against the intended settings (plus opposite-order difference), with zero callback new/delete.
+- Focused regressions: aion_dusk_processor_tests --master-record and --project-save 64/128, FrontendTests and InputCliTests; retain logs.
+- Fresh independent audio/state/concurrency review before guarded commit/push.
+Do not add visible controls without owner approval; preserve the shared user chain preset library and InputId 0 behavior.AUTHOR: implementation session (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 6326252 working tree; no product source changed in this closure.
+TASK TYPE: implementation
+FEATURE IDENTITY: factory loop FULL PRESET catalog entries with coherent effect-state adoption.
+ACTIVE ASSIGNMENT: none - the representable catalog is already delivered; candidate closure awaits supervisor validation and independent audit.
+OUTCOME: The native 21-entry catalog is complete for every entry the current loop FX/settings/chain owners can represent. Eighteen are ready; only Guitar (Noise), Ambient Wash and Drone (Deep Space) stay explicitly unavailable for Machine feedback/warp/highCut, which have no approved native plate mapping (REVERB.md rejects guesswork mapping). GUI and CLI consume the same catalog and availability. No entry was added with invented DSP and no visible control was added.
+CHANGED FILES: docs/CHAIN_PRESETS.md (stale next assignment replaced), docs/FULL_PRESETS.md (catalog closure).
+EVIDENCE (run here): aion_full_preset_catalog_tests.exe PASS; FullPresetCatalogReference.cjs verify PASS (6,624 compiled-field comparisons); aion_full_preset_processor_tests.exe 64 PASS; aion_dusk_processor_tests --master-record 64 and --project-save 64 PASS; FrontendTests.cjs PASS; real WebView2 FullPresetUi 64 INCONCLUSIVE (editor closed during startup readiness, before any product assertion) - build/agent-automation/direct-checks/full-preset-ui-64-20261221T150305752040Z-ea94f77c.log.
+REMAINING DETERMINISTIC VALIDATION: supervisor mapped checks; a desktop-access WebView2 run at 64/128; fresh independent audio/state/concurrency review. The three Machine entries need an owner DSP decision, not a catalog change.

@@ -6766,3 +6766,43 @@ wrappers, desktop WebView2 outside prior evidence, sanitizers and packaging
 remain unperformed. The stale "still fails" text above is retained as historical
 evidence; this section supersedes its conclusion for checkpoint 61aa2e7.
 Codex audit 9 December 2026: accepted ed9b25a/61aa2e7 after source review and independent Windows atomic/coordinated bank audio 8k/48k,64/128 PASS (max 1.49012e-08); exact bounds retained. Reviewed focused worker Windows/Linux results and retained prior live PCM evidence. Listening/device checks unrun. Audit evidence: build/agent-automation/runs/audit-a02f4f0cf07040cc95818aad2414701a/independent-bank-audio.log. Next: reduce repeated preset-catalog polling work.
+
+## Catalog closure - 21 December 2026
+
+Source checkpoint `6326252` (user chain presets accepted; shared library and
+InputId 0 behavior preserved). No product source changed in this closure.
+
+The native catalog in `source/core/FullPresetCatalog.cpp` remains the single
+source for the original 21 entries in reference order. Eighteen compile to
+`ready`; exactly `Guitar (Noise)`, `Ambient Wash` and `Drone (Deep Space)` stay
+`needsDecision` with the Machine reason:
+`legacy Machine feedback/warp/highCut have no approved native plate translation`.
+Their reference Machine values are decay 5/9/10, feedback 0.6/0.7/0.8, warp
+0.75/0.5/0.7, mix 0.55/0.45/0.5, lowCut 100 and highCut 8000. Native plate maps
+decay/mix/lowCut exactly; feedback, warp and highCut are the unported controls.
+`REVERB.md` records the decision against mapping unlike Feedback/Warp ranges by
+guesswork, so these entries are not silently approximated. Every other factory
+entry is representable and available; no entry was added with invented DSP.
+
+Verified here at this checkpoint (focused checks, not a new acceptance matrix):
+
+- `aion_full_preset_catalog_tests.exe`: PASS (21 names/order/raw records,
+  canonical chains, no Harmony/dual reverb, 18 ready/3 Machine decisions).
+- `node tests/FullPresetCatalogReference.cjs verify ...`: PASS, 6,624 compiled
+  field comparisons against unchanged `effects.js`.
+- `aion_full_preset_processor_tests.exe 64`: PASS (admission, busy policy,
+  snapshot/get, needs-decision rejection, member ordering, STOP/panic).
+- `aion_dusk_processor_tests.exe --master-record 64` and `--project-save 64`:
+  PASS, including shared chain preset CRUD/persistence/PCM and InputFxLibrary
+  v1/v2/v3 loading.
+- `node tests/FrontendTests.cjs`: PASS.
+- Real WebView2 `FullPresetUi.cjs` at 64 was INCONCLUSIVE in this session: the
+  editor closed during the startup readiness probe before any product assertion
+  (`build/agent-automation/direct-checks/full-preset-ui-64-20261221T150305752040Z-ea94f77c.log`).
+  It is not counted as a pass or a product regression; it needs a desktop-access
+  run. Earlier accepted UI evidence remains historical for its checkpoint.
+
+Remaining for an owner decision, not implementable through the current owners:
+the three Machine entries (would require new Machine feedback/warp/highCut DSP
+and a state/control design). Linux GUI, physical devices, DAW hosts and
+listening remain separate. No package, push or release claim.

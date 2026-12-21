@@ -1,12 +1,12 @@
-AUTHOR: independent audit (SubQ Savant 1.4 Free), 21 December 2026.
-SOURCE CHECKPOINT: 626dd47 working tree; user chain presets accepted by audit 5074f539fedc4c9e8171436e2f2b6ccb.
-TASK TYPE: implementation
-FEATURE IDENTITY: factory loop FULL PRESET catalog entries with coherent effect-state adoption.
-ACTIVE ASSIGNMENT: Implement the prepared factory loop FULL PRESET entries (docs/CHAIN_PRESETS.md next assignment; docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt) through the existing native fullPreset GUI/CLI path, adding only entries the current loop FX, settings and chain owners can represent.
+AUTHOR: independent audit session (SubQ Savant 1.4 Free HIGH), 21 December 2026.
+SOURCE CHECKPOINT: 6326252 working tree; docs-only closure accepted; no product source changed.
+TASK TYPE: verification
+FEATURE IDENTITY: current-checkpoint FULL PRESET UI evidence for the factory catalog (18 available, 3 Machine entries explicitly unavailable).
+VERIFICATION BASIS: failed-evidence - real WebView2 FullPresetUi 64 was inconclusive (editor closed during startup readiness; build/agent-automation/direct-checks/full-preset-ui-64-20261221T150305752040Z-ea94f77c.log); earlier UI evidence is historical for its checkpoint.
+ACTIVE ASSIGNMENT: on a desktop-access host, run the FullPresetUi workflow at 64 and 128 on this checkpoint and retain the logs; do not change product source unless a real product assertion fails.
 ACCEPTANCE CHECKLIST:
-- One native catalog is the single source; GUI and CLI list the same entries and availability without duplicating DSP.
-- Applying an entry stages order plus every supported effect setting atomically; unported sections stay explicit and stale/expired/wrong-track requests reject without partial state.
-- Exact saved-state roundtrip and 64/128 stereo PCM equality against the intended settings (plus opposite-order difference), with zero callback new/delete.
-- Focused regressions: aion_dusk_processor_tests --master-record and --project-save 64/128, FrontendTests and InputCliTests; retain logs.
-- Fresh independent audio/state/concurrency review before guarded commit/push.
-Do not add visible controls without owner approval; preserve the shared user chain preset library and InputId 0 behavior.
+- desktop WebView2 FullPresetUi 64 and 128 PASS with retained logs
+- on failure keep the exact log and open one focused repair
+- GUI and CLI keep the same catalog/availability
+- no invented DSP or visible control
+- the three Machine entries remain an owner DSP decision. Independent review item: fresh independent UI/state review of the retained PASS logs.
