@@ -19638,3 +19638,35 @@ ACCEPTANCE CHECKLIST / RESULT:
 CHANGED FILES: build/agent-automation/compiler_cache.py
 EVIDENCE: build/agent-automation/dev-logs/ccache-selftest-20261221T100925998115Z-e6518c6c.log; build/agent-automation/dev-logs/linux-cache-warm-fixed-helper-20261221T101048875359Z-0a0d61cc.log
 REMAINING: fresh independent Savant HIGH audit and deterministic coordinator acceptance; the worker does not self-accept.
+AUTHOR: audit session (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: c9d4fed working tree (HEAD); accepted build/agent-automation/compiler_cache.py.
+TASK TYPE: implementation
+FEATURE IDENTITY: five-workflow batch items 2-5 (coherent assignments, fail-fast ordering, bounded recovery, selective read-only helpers)
+ACTIVE ASSIGNMENT: Implement the integrated dispatch/planning/recovery slice for items 2-5 of build/agent-automation/queued-five-workflow-fixes.md in the existing coordinator/audit_supervisor/assignment_policy/recovery_policy/helper_policy code, without a broad framework rewrite or any product UI/DSP change.
+ACCEPTANCE CHECKLIST:
+- Assignment validation before lease: canonical TASK TYPE/FEATURE IDENTITY/ACTIVE ASSIGNMENT/ACCEPTANCE CHECKLIST enforced, VERIFICATION BASIS required only for documented verification cases; a malformed assignment yields one precise retained failure instead of a repeatedly abandoned validating state.
+- Fail-fast ordering: exact kind/assignment/report encoding+schema, syntax and the focused reproducer run before expensive builds/matrices; an earlier blocking failure leaves later work honestly NOT RUN with retained partial results, and no deferred check counts as a pass.
+- Bounded recovery: only explicitly classified transient transport/backend failures retry with bounded fresh-session backoff and retained raw events; source/index/config/protected/runner identity, owner pause/stop, costs and live ownership are rechecked; quota/auth/model/region/privacy/owner-decision failures never retry; malformed handoff/report format is caught locally without fabricating clean completion.
+- Selective helpers: read-only helpers only when independent exploration/planning adds value, normally at most two, exact opencode-go/subq-savant-1.4-free#high with current privacy restrictions, one writer, and a fresh independent top-level reviewer after writer/children quiesce.
+- Evidence: focused tests for the changed policy/coordinator/dispatcher paths with exact fixtures, a retained pre-fix failure for each real reproduced defect, actual status for ALL FIVE items recorded, and existing audit/validation/publish guards, protected files and owner pause/stop preserved.
+- Independent fresh Savant HIGH code audit of the actual diff before any guarded commit.
+REMAINING: coordinator deterministic acceptance and guarded commit/push; the worker does not self-accept.AUTHOR: implementation worker (SubQ Savant 1.4 Free), 21 December 2026.
+SOURCE CHECKPOINT: 4673e21 working tree plus gitignored build/agent-automation tooling.
+TASK TYPE: implementation
+FEATURE IDENTITY: five-workflow batch items 2-5 integrated dispatch slice
+ACTIVE ASSIGNMENT: completed locally; candidate awaiting deterministic validation and independent audit.
+
+OUTCOME: Items 2-5 were already implemented and accepted in prior slices (assignment_policy, validation_gate/coordinator ordering, recovery_policy, helper_policy). This slice did not rewrite working policy code. It adds the missing cross-module coverage and records actual status for all five items.
+- test_dispatch_integration.py (7 tests): one canonical scope is identical at dispatch validation and audit-contract nextAssignment acceptance; a malformed nextAssignment is rejected locally with one reason; a failed preflight is retained with NOT RUN steps, leaves no validation/preflight lease and is handed honestly to the implementation session; coordinator.recovery_identity feeds recovery_policy.recheck_identity so unchanged owned identity retries while owner pause, handoff drift and config drift block a fresh session.
+- five-workflow-status.json: status, implementation locations and focused evidence for items 1-5 (evidence record, not an acceptance receipt).
+- README.md: short batch-status section.
+
+FIVE-FIX STATUS: 1 accepted (4673e21 cache repair); 2 accepted (ac1c6cd); 3 accepted (021cf47); 4 accepted (fa8f122); 5 accepted (04be67f). All five are present in the current tooling.
+
+CHANGED FILES: build/agent-automation/{test_dispatch_integration.py, five-workflow-status.json, README.md}.
+DIRECT EVIDENCE (not acceptance):
+- direct-checks/five-workflow-integration-20261221T104254184422Z-41609a39.log: 65 tests OK.
+- direct-checks/five-workflow-helper-audit-20261221T104327610385Z-a495f6c6.log: 22 tests OK (2 skipped).
+- direct-checks/five-workflow-audit-supervisor-20261221T104405913498Z-4ad50fa6.log: 62 tests OK.
+- Observed limitation: running test_opencode_go and test_audit_supervisor in one interpreter produced one order-dependent failure (publish notification) that passes per module; not claimed as a combined-run pass.
+REMAINING: coordinator deterministic acceptance and guarded commit/push; the worker does not self-accept.

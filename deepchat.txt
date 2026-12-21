@@ -1,13 +1,13 @@
 AUTHOR: audit session (SubQ Savant 1.4 Free), 21 December 2026.
-SOURCE CHECKPOINT: c9d4fed working tree (HEAD); accepted build/agent-automation/compiler_cache.py.
+SOURCE CHECKPOINT: 4673e21 working tree; five-workflow tooling candidate independently reviewed.
 TASK TYPE: implementation
-FEATURE IDENTITY: five-workflow batch items 2-5 (coherent assignments, fail-fast ordering, bounded recovery, selective read-only helpers)
-ACTIVE ASSIGNMENT: Implement the integrated dispatch/planning/recovery slice for items 2-5 of build/agent-automation/queued-five-workflow-fixes.md in the existing coordinator/audit_supervisor/assignment_policy/recovery_policy/helper_policy code, without a broad framework rewrite or any product UI/DSP change.
+FEATURE IDENTITY: user-saved chain presets for loop and InputId 0 FX chains
+ACTIVE ASSIGNMENT: Extend the existing native preset library so the current effect order can be saved as a named user chain preset and later recalled order-only on a loop or InputId 0 FX chain, reusing the existing CHAIN PRESET control and the shared GUI/CLI command path without changing DSP or the full-preset transaction.
 ACCEPTANCE CHECKLIST:
-- Assignment validation before lease: canonical TASK TYPE/FEATURE IDENTITY/ACTIVE ASSIGNMENT/ACCEPTANCE CHECKLIST enforced, VERIFICATION BASIS required only for documented verification cases; a malformed assignment yields one precise retained failure instead of a repeatedly abandoned validating state.
-- Fail-fast ordering: exact kind/assignment/report encoding+schema, syntax and the focused reproducer run before expensive builds/matrices; an earlier blocking failure leaves later work honestly NOT RUN with retained partial results, and no deferred check counts as a pass.
-- Bounded recovery: only explicitly classified transient transport/backend failures retry with bounded fresh-session backoff and retained raw events; source/index/config/protected/runner identity, owner pause/stop, costs and live ownership are rechecked; quota/auth/model/region/privacy/owner-decision failures never retry; malformed handoff/report format is caught locally without fabricating clean completion.
-- Selective helpers: read-only helpers only when independent exploration/planning adds value, normally at most two, exact opencode-go/subq-savant-1.4-free#high with current privacy restrictions, one writer, and a fresh independent top-level reviewer after writer/children quiesce.
-- Evidence: focused tests for the changed policy/coordinator/dispatcher paths with exact fixtures, a retained pre-fix failure for each real reproduced defect, actual status for ALL FIVE items recorded, and existing audit/validation/publish guards, protected files and owner pause/stop preserved.
-- Independent fresh Savant HIGH code audit of the actual diff before any guarded commit.
-REMAINING: coordinator deterministic acceptance and guarded commit/push; the worker does not self-accept.
+- Chain recall stays order-only: matching placement settings are kept, factory chain entries that need unsupported letters or too many placements are rejected without truncation, and FULL PRESET behavior is unchanged.
+- User chain presets have stable IDs plus save, rename, duplicate, move and delete, stay bounded, persist in versioned state, and older state versions load with the new chain slots empty.
+- Malformed, oversized, duplicate-ID and unsupported-chain requests are rejected atomically with the previous preset library and chain order preserved.
+- No new visible control is added without owner approval; the existing CHAIN PRESET control and any needed CLI verb use the same native command/state layer.
+- Focused C++/CLI regressions cover exact saved-state roundtrip, loop/input isolation, order-only recall and rejection, with a 64/128 native PCM check that chain recall changes only the intended order.
+- Existing full-preset, input FX, MIDI mapping and project save/load tests still pass, and no protected owner/private path is modified.
+- A fresh independent Savant HIGH audit reviews the actual diff before any guarded commit.
