@@ -19753,3 +19753,35 @@ OUTCOME: The native 21-entry catalog is complete for every entry the current loo
 CHANGED FILES: docs/CHAIN_PRESETS.md (stale next assignment replaced), docs/FULL_PRESETS.md (catalog closure).
 EVIDENCE (run here): aion_full_preset_catalog_tests.exe PASS; FullPresetCatalogReference.cjs verify PASS (6,624 compiled-field comparisons); aion_full_preset_processor_tests.exe 64 PASS; aion_dusk_processor_tests --master-record 64 and --project-save 64 PASS; FrontendTests.cjs PASS; real WebView2 FullPresetUi 64 INCONCLUSIVE (editor closed during startup readiness, before any product assertion) - build/agent-automation/direct-checks/full-preset-ui-64-20261221T150305752040Z-ea94f77c.log.
 REMAINING DETERMINISTIC VALIDATION: supervisor mapped checks; a desktop-access WebView2 run at 64/128; fresh independent audio/state/concurrency review. The three Machine entries need an owner DSP decision, not a catalog change.
+AUTHOR: independent audit session (SubQ Savant 1.4 Free HIGH), 21 December 2026.
+SOURCE CHECKPOINT: 6326252 working tree; docs-only closure accepted; no product source changed.
+TASK TYPE: verification
+FEATURE IDENTITY: current-checkpoint FULL PRESET UI evidence for the factory catalog (18 available, 3 Machine entries explicitly unavailable).
+VERIFICATION BASIS: failed-evidence - real WebView2 FullPresetUi 64 was inconclusive (editor closed during startup readiness; build/agent-automation/direct-checks/full-preset-ui-64-20261221T150305752040Z-ea94f77c.log); earlier UI evidence is historical for its checkpoint.
+ACTIVE ASSIGNMENT: on a desktop-access host, run the FullPresetUi workflow at 64 and 128 on this checkpoint and retain the logs; do not change product source unless a real product assertion fails.
+ACCEPTANCE CHECKLIST:
+- desktop WebView2 FullPresetUi 64 and 128 PASS with retained logs
+- on failure keep the exact log and open one focused repair
+- GUI and CLI keep the same catalog/availability
+- no invented DSP or visible control
+- the three Machine entries remain an owner DSP decision. Independent review item: fresh independent UI/state review of the retained PASS logs.
+AUTHOR: verification session (SubQ Savant 1.4 Free HIGH), 21 December 2026.
+SOURCE CHECKPOINT: HEAD 764ef97 (docs-only FULL PRESET catalog closure atop 6326252) plus owner working-tree edits; no product source changed by this session.
+TASK TYPE: verification
+FEATURE IDENTITY: current-checkpoint FULL PRESET UI evidence for the factory catalog (18 available, 3 Machine entries explicitly unavailable).
+VERIFICATION BASIS: prior failed-evidence WebView2 FullPresetUi 64 (editor closed during startup readiness) rechecked on this checkpoint.
+ACTIVE ASSIGNMENT: on a desktop-access host, run the FullPresetUi workflow at 64 and 128 and retain the logs; no product source change unless a real product assertion fails.
+
+RESULT (independently run this session via build/agent-automation/run_logged.py against the existing aion_mouse_host):
+- 64 PASS, exit 0: build/agent-automation/direct-checks/full-preset-ui-64-20261221T151945638197Z-7637529c.log
+- 128 PASS, exit 0: build/agent-automation/direct-checks/full-preset-ui-128-20261221T152038728153Z-514d84ad.log
+Both logs report: original selector/catalog, ordered admission/ready, native-settings label proof, delayed snapshot label, delayed reply, held-older-edit ordering, DEL/STOP queue priority, historical commit truthful across a real DEL, lost-reply timeout unconfirmed at the actual 5000ms deadline with a real clear after it (targets 0/19), fresh explicit selection recovery, external Python CLI apply/get convergence with the same editor through an owned LocalCommandServer (targets 0/19, FX panel, manual edit, reload, pointer DEL), custom names and zero exceptions.
+The earlier inconclusive startup failure was not reproduced; no product assertion failed, so no focused repair was opened and no source was edited. No leftover aion_mouse_host process or CDP listener remained.
+
+ACCEPTANCE CHECKLIST:
+- desktop WebView2 FullPresetUi 64 and 128 PASS with retained logs: met
+- on failure keep the exact log and open one focused repair: not applicable (passed); old failure evidence kept
+- GUI and CLI keep the same catalog/availability: exercised by the PASS log's selector/catalog and CLI convergence checks
+- no invented DSP or visible control: no source change
+- the three Machine entries remain an owner DSP decision: untouched
+REMAINING: fresh independent UI/state review of the retained PASS logs. No product work opened.

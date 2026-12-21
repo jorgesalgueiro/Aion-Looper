@@ -1,12 +1,13 @@
 AUTHOR: independent audit session (SubQ Savant 1.4 Free HIGH), 21 December 2026.
-SOURCE CHECKPOINT: 6326252 working tree; docs-only closure accepted; no product source changed.
-TASK TYPE: verification
-FEATURE IDENTITY: current-checkpoint FULL PRESET UI evidence for the factory catalog (18 available, 3 Machine entries explicitly unavailable).
-VERIFICATION BASIS: failed-evidence - real WebView2 FullPresetUi 64 was inconclusive (editor closed during startup readiness; build/agent-automation/direct-checks/full-preset-ui-64-20261221T150305752040Z-ea94f77c.log); earlier UI evidence is historical for its checkpoint.
-ACTIVE ASSIGNMENT: on a desktop-access host, run the FullPresetUi workflow at 64 and 128 on this checkpoint and retain the logs; do not change product source unless a real product assertion fails.
+SOURCE CHECKPOINT: HEAD 764ef97 plus owner working-tree edits; audit d8f0d4ce accepted the FULL PRESET UI 64/128 WebView2 verification (build/agent-automation/direct-checks/full-preset-ui-64-20261221T151945638197Z-7637529c.log and full-preset-ui-128-20261221T152038728153Z-514d84ad.log).
+TASK TYPE: implementation
+FEATURE IDENTITY: native InputId 0 Z/zigZ audio processing on the shared input command/state path, reusing the existing loop ZigZ DSP.
+ACTIVE ASSIGNMENT: Resume app features with the owner-stated next slice: make InputId 0 ZigZ actually process audio through the existing loop ZigZ DSP kernel and the shared GUI/CLI command/state path (source/plugin Processor input FX backend InputFxBackend::zigZ, source/core ZigZ settings). Start by reproducing current input-0 behavior with a focused test (accepted ZigZ settings/preset state vs actual input audio). If the DSP is already applied, prove it with exact PCM evidence and stop; otherwise implement the missing processing by reusing the loop DSP. Do not redesign UI: any visible control/layout change needs prior owner approval.
 ACCEPTANCE CHECKLIST:
-- desktop WebView2 FullPresetUi 64 and 128 PASS with retained logs
-- on failure keep the exact log and open one focused repair
-- GUI and CLI keep the same catalog/availability
-- no invented DSP or visible control
-- the three Machine entries remain an owner DSP decision. Independent review item: fresh independent UI/state review of the retained PASS logs.
+- InputId 0 ZigZ settings/preset edits audibly affect the input signal through the same DSP as a loop ZigZ instance with identical settings; exact stereo PCM equality (or the documented 1e-6 tolerance) against the loop kernel at 64/128.
+- Parameter edits, preset recall, enable/disable, bypass and clear use the existing shared command path (GUI and CLI reach the same native state); no duplicated DSP.
+- Saved project state round-trips input-0 ZigZ settings/preset with versioned compatibility preserved, and reload restores processing.
+- Keep zero audio-callback allocation/locks, existing input ZigZ validation/persistence tests and primary-input ownership unchanged.
+- Retain focused regressions for the affected input FX chain at 64/128; never weaken an existing test.
+- No visible UI/layout change without owner approval; keep original reference HTML/CSS and the user logo untouched.
+REMAINING: Owner goals REAPER project export, EXP INPUT/MASTER/ALL and VST instruments as inputs stay future. Keep exact Savant HIGH-only policy, owner pause/stop, protected/private paths, one-writer ownership and a fresh independent audit before guarded commit/push. Do not reopen accepted FULL PRESET UI work or earlier accepted compiler-cache/helper tasks.
