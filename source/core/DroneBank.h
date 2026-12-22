@@ -553,6 +553,7 @@ public:
             if (settings.editEpoch != track.editEpoch) {
                 track.editEpoch = settings.editEpoch;
                 releaseTrack(d);
+                track.releasePending = false;
                 fxRuntimes[d].forceApply = true;
             }
             // Hard stop (STOP ALL/reset) wins over a synchronized stop.
@@ -561,6 +562,7 @@ public:
                 track.running = false;
                 track.nextStepFrame = 0;
                 releaseTrack(d);
+                track.releasePending = false;
                 setStage(d, track, stageStopped);
                 track.intent = settings.playing;
             }
@@ -568,14 +570,30 @@ public:
             if (want != track.intent) {
                 track.intent = want;
                 if (want) {
+                    const bool inheritsStop = track.stage == stageStopping && !track.released;
                     const double target = syncEnabled ? nextGridFrame(static_cast<double>(frame)) : static_cast<double>(frame);
-                    track.targetFrame = target;
-                    track.released = false;
+                    // A release still owed from an earlier synchronized stop survives a
+                    // stop -> re-arm cycle: only the code below clears it, after it runs.
                     if (target > static_cast<double>(frame) + 0.5) {
+                        // Re-arming during a synchronized stop must not inherit the
+                        // sustained pre-stop voices: keep the retained stop release
+                        // at targetFrame - 15ms even though the track is now armed.
+                        if (inheritsStop) {
+                            track.releasePending = true;
+                            track.releaseAtFrame = track.targetFrame;
+                        }
+                        track.targetFrame = target;
+                        track.released = false;
                         track.running = false;
                         track.nextStepFrame = 0;
                         setStage(d, track, stageArmed);
                     } else {
+                        // An immediate start takes over from any scheduled stop and
+                        // runs a retained release now rather than dropping it.
+                        if (inheritsStop || track.releasePending) releaseTrack(d);
+                        track.releasePending = false;
+                        track.targetFrame = target;
+                        track.released = false;
                         track.running = true;
                         startTrack(d, frame, settings, stepFramesFor(settings));
                         setStage(d, track, stagePlaying);
@@ -598,6 +616,13 @@ public:
                         setStage(d, track, stageStopped);
                     }
                 }
+            }
+            // A re-armed restart still owes the retained stop release so the old
+            // voices end at the original boundary rather than into the new start.
+            if (track.releasePending && !track.released && static_cast<double>(frame) >= track.releaseAtFrame - 0.015 * rate) {
+                releaseTrack(d);
+                track.released = true;
+                track.releasePending = false;
             }
             if (track.stage == stageArmed && static_cast<double>(frame) + 0.5 >= track.targetFrame) {
                 track.running = true;
@@ -819,6 +844,8 @@ private:
         bool intent = false;      // Last observed settings.playing.
         double targetFrame = 0;    // Grid boundary for an armed start or scheduled stop.
         bool released = false;    // Stopping already released the voices.
+        bool releasePending = false; // Armed restart still owes the retained stop release.
+        double releaseAtFrame = 0;    // Retained stop boundary for that release.
         std::uint32_t stopEpoch = 0;
     };
     double stepFramesFor(const DroneRenderSettings& s) const noexcept {

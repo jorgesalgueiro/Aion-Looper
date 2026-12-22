@@ -210,6 +210,71 @@ static void droneTests() {
         drone.playing=true;bank.publish(settings);bank.beginBlock();bank.render(32103);
         check(bank.stage(0)==2,"Unsynced start is immediate");
     }
+    // Re-arming during a synchronized stop keeps the retained stop release: the
+    // pre-stop voices must end at the original boundary instead of bleeding into
+    // the new armed start. A long step keeps the old voice alive without it.
+    {
+        constexpr double rate=8000.0;
+        aion::DroneBank bank;
+        bank.prepare(rate);
+        bank.setClock(120.0,0.0,true,16000.0); // 4/4 at 120 BPM = 2s loop
+        aion::DroneBank::Settings settings{};
+        auto& drone=settings[0];
+        drone.playing=true;drone.stepsCount=4;drone.rate=0.25f;drone.volume=1.0f;
+        drone.attack=0.001f;drone.decay=0.05f;drone.sustain=0.8f;drone.release=0.01f;
+        bank.publish(settings);bank.beginBlock();
+        for(std::uint64_t f=0;f<16000;++f)bank.render(f); // Arm, then wait for the grid
+        bank.render(16000);                               // Start on the grid
+        check(bank.stage(0)==2&&bank.trackRunning(0),"Long-step drone starts on the grid");
+        for(std::uint64_t f=16001;f<16200;++f)bank.render(f);
+        check(bank.activeVoices(0)>0,"Long-step drone sounds before the stop");
+        drone.playing=false;bank.publish(settings);bank.beginBlock();bank.render(16200);
+        check(bank.stage(0)==3,"Stop during playing schedules at the next grid");
+        const unsigned heldStep=bank.activeStep(0);
+        drone.playing=true;bank.publish(settings);bank.beginBlock();bank.render(31800);
+        check(bank.stage(0)==1,"Re-arm before the stop boundary arms the next start");
+        check(!bank.trackRunning(0),"Re-armed track runs no sequencer steps");
+        for(std::uint64_t f=31801;f<31880;++f)bank.render(f);
+        check(bank.activeStep(0)==heldStep,"No new step while the retained release waits");
+        check(bank.activeVoices(0)>0,"Pre-stop voice is retained until the stop boundary");
+        for(std::uint64_t f=31880;f<32200;++f)bank.render(f);
+        check(bank.stage(0)==1,"Still armed after the retained stop boundary");
+        check(bank.activeVoices(0)==0,"Pre-stop voice is released at the retained stop boundary");
+        check(bank.activeStep(0)==heldStep,"Releasing the old voice runs no new step");
+    }
+    // Second stop -> re-arm cycle: the retained release owed by the first re-arm
+    // must survive the second stop and re-arm, or the old sustained voice bleeds
+    // into the next start.
+    {
+        constexpr double rate=8000.0;
+        auto bank=std::make_unique<aion::DroneBank>();
+        bank->prepare(rate);
+        bank->setClock(120.0,0.0,true,16000.0); // 4/4 at 120 BPM = 2s loop
+        auto settings=std::make_unique<aion::DroneBank::Settings>();
+        auto& drone=(*settings)[0];
+        drone.playing=true;drone.stepsCount=4;drone.rate=0.25f;drone.volume=1.0f;
+        drone.attack=0.001f;drone.decay=0.05f;drone.sustain=0.8f;drone.release=0.01f;
+        bank->publish(*settings);bank->beginBlock();
+        for(std::uint64_t f=0;f<16000;++f)bank->render(f); // Arm, then wait for the grid
+        bank->render(16000);                               // Start on the grid
+        check(bank->stage(0)==2&&bank->trackRunning(0),"Double-toggle drone starts on the grid");
+        for(std::uint64_t f=16001;f<16200;++f)bank->render(f);
+        drone.playing=false;bank->publish(*settings);bank->beginBlock();bank->render(16200);
+        const unsigned heldStep=bank->activeStep(0);
+        drone.playing=true;bank->publish(*settings);bank->beginBlock();bank->render(31800);
+        check(bank->stage(0)==1,"First re-arm before the stop boundary arms the next start");
+        drone.playing=false;bank->publish(*settings);bank->beginBlock();bank->render(31810);
+        check(bank->stage(0)==0,"Second stop cancels the armed start");
+        drone.playing=true;bank->publish(*settings);bank->beginBlock();bank->render(31820);
+        check(bank->stage(0)==1,"Second re-arm arms again");
+        for(std::uint64_t f=31821;f<31880;++f)bank->render(f);
+        check(bank->activeStep(0)==heldStep,"No new step while the retained release waits");
+        check(bank->activeVoices(0)>0,"Pre-stop voice is retained until the stop boundary");
+        for(std::uint64_t f=31880;f<32200;++f)bank->render(f);
+        check(bank->stage(0)==1,"Still armed after the retained stop boundary");
+        check(bank->activeVoices(0)==0,"Pre-stop voice is released at the retained boundary after a double toggle");
+        check(bank->activeStep(0)==heldStep,"Releasing the old voice runs no new step");
+    }
     std::cout<<"PASS: drone tuning, audible stereo synthesis, grid-armed transport, clear/copy isolation and callback allocation at 64/128\n";
 }
 int main(int argc,char** argv) {

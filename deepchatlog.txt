@@ -20546,3 +20546,32 @@ OUTCOME (candidate, not independently accepted): The 64/128 drone section now pr
 EVIDENCE: aion_dusk_processor_tests.exe --drone 64 and 128 PASS; --project-save 64 EXIT=0 (111s). --project-save 128 was not rerun here. Prior failure retained at build/agent-automation/runs/3f8af784e997409dba85215b1a911e30/check-ba9e5d924f244ad48f691d43273c5bcd.log. CoreTests and frontend-logic are unchanged and their preflight passes are reused.
 MUTE GAP (filed): reference drone mute lives only in the mixer strip (resources/ui/main.js mm_mute_d_*), which the native LIVE mixer subset does not port; card/header parity is correct and no visible control was added under the UI freeze. Native muted remains reachable via CLI and saved state.
 NEXT ASSIGNMENT: Supervisor deterministic validation (including --project-save 128) and fresh independent UI/audio/state/concurrency review.
+AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Release pre-stop drone voices when a synchronized stop is superseded by a re-arm.
+SOURCE CHECKPOINT: 47c4d438183e0f75ea7e3eae8306c8028569fde7 + accepted drone transport/UI slice.
+ACTIVE ASSIGNMENT: In source/core/DroneBank.h, when settings.playing returns true while track.stage == stageStopping and the retained targetFrame has not released yet, keep the scheduled release at targetFrame - 15ms (or release immediately on re-arm) so an armed restart cannot inherit sustained pre-stop voices. Keep the existing grid-armed start, armed cancellation, synchronized stop and hard-stop epoch behavior unchanged.
+ACCEPTANCE CHECKLIST:
+- New focused CoreTests transport case: playing -> stop (grid target) -> re-arm before targetFrame - 15ms; assert no new steps while armed and that the old voices are released at the retained stop boundary.
+- Existing CoreTests drone transport checks and DuskProcessorTests --project-save 64/128 stay green.
+- 64/128 only; zero callback new/delete; no UI, schema or saved-state change.
+- Fresh independent audio/state review before guarded commit/push.AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
+TASK TYPE: verification
+FEATURE IDENTITY: Release pre-stop drone voices when a synchronized stop is superseded by a re-arm.
+SOURCE CHECKPOINT: HEAD 76952924ffaa380bb6616bc673cbeb5a689e0051 + reviewed working-tree changes (DroneBank.h sha256 57c3e2af51b34b404958fe12fc46fad581bb1415e7a36c5d4c931fa283b4187d, CoreTests.cpp sha256 2f6e0d2aa1f26505e157f69f32553d0d153a3854be46651d04a629d01eee5147).
+VERIFICATION BASIS: stale-evidence - the retained Dusk log build/agent-automation/runs/drone-restart-release-20261222/dusk-project-save-win64-20261222T204524914217Z-d12c5119.log was written 20:55:42, before the final DroneBank.h edit at 20:55:44; missing-gate - only the 64-frame run exists (79 lines, no "128"), and the coordinator validation-f9ffcb83d7564bff9e8ee077747ee27a.json ran only the source-whitespace check with both task files unmapped and DroneBank.h high-risk.
+ACTIVE ASSIGNMENT: Make no product edits. Rebuild aion_dusk_processor_tests (and aion_core_tests if its binary changes) from the exact reviewed source, then run aion_dusk_processor_tests.exe --project-save 64 and --project-save 128. Retain both logs under build/agent-automation/runs/drone-restart-release-20261222/ and report the exact PASS/FAIL lines and exit codes.
+ACCEPTANCE CHECKLIST:
+- --project-save 64 and --project-save 128 both exit 0 and print PASS for project save/inspect/open, the drone shared command/state line and the RECORD MASTER line.
+- Logs are produced from the final source (DroneBank.h 57c3e2af..., CoreTests.cpp 2f6e0d2a...) by a binary built after the final edit; include the build/run timestamps.
+- No change to product source, tests, docs, protected paths, configuration or credentials; only build outputs and the evidence folder are written.
+- Fresh independent audio/state review before guarded commit/push.AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Retained synchronized-stop release survives repeated stop/re-arm toggles of drone voices.
+SOURCE CHECKPOINT: HEAD 76952924ffaa380bb6616bc673cbeb5a689e0051 + working tree (DroneBank.h 57c3e2af..., CoreTests.cpp 2f6e0d2a...).
+ACTIVE ASSIGNMENT: In source/core/DroneBank.h keep the retained stop release owed by an armed restart across a second stop->re-arm cycle. Today the stop-from-armed branch leaves releasePending set, but the next re-arm takes the !inheritsStop path and clears it, so the boundary release never runs and the old sustained voice overlaps the next start. Preserve the pending release (preferred, matching the reference old-source stop) or release the voices explicitly on that stop, but never drop it silently; clear it only after the release runs or a hard stop/edit invalidates it. SMALLEST REPRODUCER: extend the new long-step case in tests/CoreTests.cpp (rate 8000, 120 BPM, 2 s grid): after the first re-arm at 31800, set playing=false at 31810 and playing=true at 31820, render past 32000, then assert activeVoices(0)==0 and activeStep unchanged while stage stays armed.
+ACCEPTANCE CHECKLIST:
+- The existing single stop->re-arm case still passes.
+- New double-toggle regression: no pre-stop voice after the retained boundary, no new step, stage armed until the next grid.
+- Rebuild aion_core_tests from the exact source and run --drone; rebuild aion_dusk_processor_tests if its binary changes and rerun --project-save 64 and 128, retaining logs under build/agent-automation/runs/drone-restart-release-20261222/.
+- No protected path, docs, deepchat or configuration change; zero callback allocation preserved; fresh independent audio/state review before guarded commit/push.

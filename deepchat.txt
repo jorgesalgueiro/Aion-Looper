@@ -1,10 +1,11 @@
 AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
 TASK TYPE: implementation
-FEATURE IDENTITY: Release pre-stop drone voices when a synchronized stop is superseded by a re-arm.
-SOURCE CHECKPOINT: 47c4d438183e0f75ea7e3eae8306c8028569fde7 + accepted drone transport/UI slice.
-ACTIVE ASSIGNMENT: In source/core/DroneBank.h, when settings.playing returns true while track.stage == stageStopping and the retained targetFrame has not released yet, keep the scheduled release at targetFrame - 15ms (or release immediately on re-arm) so an armed restart cannot inherit sustained pre-stop voices. Keep the existing grid-armed start, armed cancellation, synchronized stop and hard-stop epoch behavior unchanged.
+FEATURE IDENTITY: Retained synchronized-stop release is voice-scoped when the sync grid changes between stop and re-arm.
+SOURCE CHECKPOINT: HEAD 76952924ffaa380bb6616bc673cbeb5a689e0051 + working tree (DroneBank.h 74f1c71f..., CoreTests.cpp dd38e558...).
+ACTIVE ASSIGNMENT: In source/core/DroneBank.h the retained release (releasePending/releaseAtFrame, render block near line 622) noteOffs every voice of the track. If setClock changes syncLoopFrames or syncOrigin between the synchronized stop and the re-arm, nextGridFrame can return a start earlier than releaseAtFrame, so the armed start at the new target creates voices that the retained release then cuts. Make the release voice-scoped (record the owned voice/start serial at stop and release only older voices) or run the owed release immediately when the recomputed target precedes releaseAtFrame, never dropping it silently. Preserve the accepted single and double stop->re-arm behavior. SMALLEST REPRODUCER: in tests/CoreTests.cpp (rate 8000, 120 BPM, 16000-frame grid) start the drone, stop at 16200, re-arm at 29000 after setClock(120,0,true,6000), render to 32200 and assert activeVoices(0)==1 with stage playing (currently the retained release cuts the 30000 start, leaving zero).
 ACCEPTANCE CHECKLIST:
-- New focused CoreTests transport case: playing -> stop (grid target) -> re-arm before targetFrame - 15ms; assert no new steps while armed and that the old voices are released at the retained stop boundary.
-- Existing CoreTests drone transport checks and DuskProcessorTests --project-save 64/128 stay green.
-- 64/128 only; zero callback new/delete; no UI, schema or saved-state change.
-- Fresh independent audio/state review before guarded commit/push.
+- Existing single and double stop->re-arm cases still pass.
+- A grid/loop-length change between stop and re-arm never releases a post-re-arm start; the owed pre-stop release still runs exactly once.
+- Hard stop/edit still invalidates a pending release; zero callback allocation preserved.
+- Rebuild aion_core_tests from the exact source and run --drone; retain logs under build/agent-automation/runs/.
+- No protected path, docs, deepchat or configuration change; fresh independent audio/state review before guarded commit/push.
