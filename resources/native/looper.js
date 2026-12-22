@@ -1601,7 +1601,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             try{main.releasePointerCapture?.(pointer);}catch{}
         };
         const releaseCapturedPointers=()=>rows.forEach(r=>releaseCapturedPointer(r.main));
-        const stopSession=()=>{mergeNotice.cancel();stutter.cancel();keyboard.cancel();releaseCapturedPointers();scheduler.enqueue(()=>({action:'stopAll',track:0,value:0}),{stop:true});};
+        const stopDrones=()=>{try{const reply=rpc({operation:'drone',action:'stopAll',id:0});if(reply&&reply.catch)reply.catch(()=>{});}catch{}};
+        const stopSession=()=>{mergeNotice.cancel();stutter.cancel();keyboard.cancel();releaseCapturedPointers();stopDrones();scheduler.enqueue(()=>({action:'stopAll',track:0,value:0}),{stop:true});};
         stopAll.addEventListener('click', stopSession);
         globalUndo.title='Undo Last Action';globalRedo.title='Redo Last Action';
         globalUndo.addEventListener('click',()=>restoreHistory(false));
@@ -2193,9 +2194,16 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                 if (routing) request.order = routing;
                 return request;
             };
+            // The reference updateDroneUI palette/labels, driven by the native
+            // audio-owned transport stage published in the snapshot.
+            const stateInfo = value => {
+                const state = ['stopped', 'armed', 'playing', 'stopping'].includes(value) ? value : 'stopped';
+                const color = state === 'playing' ? '#0f0' : state === 'armed' ? '#ff0' : state === 'stopping' ? '#ffaa00' : '#0ff';
+                return { state, label: state.toUpperCase(), color };
+            };
             // The reference GET selector copies the chosen drone into this one.
             const copyRequest = (source, destination) => ({ action: 'copy', id: source, target: destination });
-            return { waveNames, waveLabels, noiseNames, noiseLabels, filterNames, filterLabels, rhythmNames, scaleNames, clamp, noteName, stepPitch, dragValue, fxTarget, fxEnabled, fxToggle, copyRequest };
+            return { waveNames, waveLabels, noiseNames, noiseLabels, filterNames, filterLabels, rhythmNames, scaleNames, clamp, noteName, stepPitch, dragValue, fxTarget, fxEnabled, fxToggle, copyRequest, stateInfo };
         }
         // DRONE_UI_MODEL_END
         function createDroneUi() {
@@ -2223,27 +2231,48 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             };
             const cardHtml = d => {
                 const p = d.params;
-                const rates = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+                const info = model.stateInfo(d.state);
+                const rateOptions = [[1, '1/1'], [2, '1/2'], [3, '1/3 (T)'], [4, '1/4'], [6, '1/6 (T)'], [8, '1/8'], [12, '1/12 (T)'], [16, '1/16'], [24, '1/24 (T)'], [32, '1/32']];
                 const effectLetters = ['Q', 'C', 'T', 'O', 'F', 'K', 'Z', 'G'];
                 const chain = d.chain || {};
                 const copyOptions = snapshot.drones.filter(o => o.id !== d.id).map(o => `<option value="${o.id}">D${o.id + 1}</option>`).join('');
-                return `<div class="synth-instance-wrapper" id="drone-inst-${d.id}" data-drone="${d.id}" data-playing="${d.playing ? 1 : 0}" style="border:1px solid ${d.playing ? '#0f0' : '#0ff'};margin-bottom:5px;">
-                    <div class="loop-header drone-track-header" style="background:rgba(0,20,20,.6);border-bottom:1px dashed #0ff;">
-                        <strong style="color:#0ff;font-size:12px;">[${d.id + 1}]</strong>
-                        <input type="text" class="track-name" data-drone-name value="${escapeAttr(d.name)}" placeholder="Drone ${d.id + 1}" aria-label="Drone Name" style="border-color:#0ff;color:#0ff;">
-                        <span class="drone-track-state" data-drone-state style="color:#0ff;">${d.playing ? 'PLAYING' : 'STOPPED'}</span>
-                        <button type="button" class="std-btn small ${d.playing ? 'btn-red' : 'btn-green'}" data-drone-play>${d.playing ? 'STOP' : 'PLAY'}</button>
-                        <button type="button" class="std-btn small" data-drone-mute>${d.muted ? 'UNM' : 'MUTE'}</button>
+                const unavailable = (label, what, extra = '') => `<button type="button" class="std-btn small" disabled title="${what} is not available in the native build" ${extra}>${label}</button>`;
+                return `<div class="synth-instance-wrapper" id="drone-inst-${d.id}" data-drone="${d.id}" data-state="${info.state}" style="border:1px solid ${info.color};margin-bottom:5px;">
+                    <div class="loop-header drone-track-header" data-drone-header role="button" tabindex="0" aria-label="Drone ${d.id + 1} start/stop" title="Click to start/stop drone ${d.id + 1}" style="background:rgba(0,20,20,.6);border-bottom:1px dashed ${info.color};cursor:pointer;">
+                        <strong style="color:${info.color};font-size:12px;">[${d.id + 1}]</strong>
+                        <input type="text" class="track-name" data-drone-name value="${escapeAttr(d.name)}" placeholder="Drone ${d.id + 1}" aria-label="Drone Name" style="border-color:${info.color};color:${info.color};">
+                        <div class="track-signal-pair drone-signal">
+                            <canvas data-drone-viz width="180" height="26" style="border-color:${info.color};" aria-label="Drone ${d.id + 1} waveform (not available)"></canvas>
+                            <div data-drone-vu class="ascii-vu-meter" aria-label="Drone ${d.id + 1} output level (not available)"></div>
+                        </div>
+                        <span class="drone-track-state" data-drone-state style="color:${info.color};">${info.label}</span>
                     </div>
-                    <div style="display:flex;flex-wrap:wrap;gap:5px;background:#000500;padding:4px 8px;border-bottom:1px solid #222;align-items:center;">
-                        <label>RATE <select data-drone-select="rate" aria-label="Drone Rate">${rates.map(r => `<option value="${r}" ${Number(p.rate) === r ? 'selected' : ''}>1/${r}</option>`).join('')}</select></label>
-                        <label>LEN <input type="number" min="1" max="64" data-drone-select="stepsCount" value="${d.stepsCount}" style="width:38px;" aria-label="Steps Count"></label>
-                        <label>SCL <select data-drone-select="scale" aria-label="Scale">${model.scaleNames.map((name, i) => `<option value="${i}" ${Number(d.scale) === i ? 'selected' : ''}>${name}</option>`).join('')}</select></label>
-                        <label>GEN <select data-drone-rhythm aria-label="Rhythm Generator">${model.rhythmNames.map(r => `<option value="${r}">${r}</option>`).join('')}</select></label>
-                        <button type="button" class="std-btn btn-purple small" data-drone-generate>GO</button>
-                        <button type="button" class="std-btn btn-blue small" data-drone-evolve>EVL</button>
-                        <button type="button" class="std-btn btn-red small" data-drone-clear>CLR</button>
-                        <select data-drone-copy aria-label="Complete copy from another drone"><option value="">← GET</option>${copyOptions}</select>
+                    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;background:#000500;padding:4px 8px;border-bottom:1px solid #222;">
+                        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                            <span style="font-size:9px;color:#888;font-weight:bold;">PRST:</span>
+                            <select data-drone-unavailable="preset" style="width:85px;height:20px;font-size:9px;background:#000;color:#0f0;border:1px solid #333;" disabled title="Factory presets are not available in the native build" aria-label="Drone Preset"><option>-- PRESET --</option></select>
+                            ${unavailable('WAV', 'Dry/wet export', 'style="width:40px;height:20px;padding:0;"')}
+                            ${unavailable('SAVE', 'Preset save', 'style="width:40px;height:20px;padding:0;"')}
+                            ${unavailable('LOAD', 'Preset load', 'style="width:40px;height:20px;padding:0;"')}
+                            <select data-drone-copy style="width:50px;height:20px;font-size:9px;background:#000;color:#ff0;border:1px solid #333;margin-left:2px;" aria-label="Complete copy from another drone"><option value="">&#8592; GET</option>${copyOptions}</select>
+                            ${unavailable('MIDI', 'MIDI learn', 'style="width:35px;height:20px;margin-left:5px;"')}
+                            ${unavailable('REC', 'Drone recording', 'style="width:35px;height:20px;"')}
+                            ${unavailable('SOLO', 'Drone solo', 'style="width:45px;height:20px;padding:0;line-height:1;"')}
+                            <label class="drone-header-rate" for="droneRate_${d.id}">RATE:
+                                <select id="droneRate_${d.id}" data-drone-select="rate" aria-label="Drone Rate">${rateOptions.map(([r, label]) => `<option value="${r}" ${Number(p.rate) === r ? 'selected' : ''}>${label}</option>`).join('')}</select>
+                            </label>
+                        </div>
+                        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                            <span style="font-size:9px;color:#888;font-weight:bold;">LEN:</span>
+                            <input type="number" min="1" max="64" data-drone-select="stepsCount" value="${d.stepsCount}" style="width:35px;font-size:9px;height:20px;background:#000;border:1px solid #444;color:#0f0;text-align:center;" aria-label="Steps Count">
+                            <span style="font-size:9px;color:#888;font-weight:bold;margin-left:4px;">SCL:</span>
+                            <select data-drone-select="scale" style="width:95px;height:20px;font-size:9px;background:#000;color:#0f0;border:1px solid #333;" aria-label="Scale">${model.scaleNames.map((name, i) => `<option value="${i}" ${Number(d.scale) === i ? 'selected' : ''}>${name}</option>`).join('')}</select>
+                            <span style="font-size:9px;color:#888;font-weight:bold;margin-left:4px;">GEN:</span>
+                            <select data-drone-rhythm style="width:70px;height:20px;font-size:9px;background:#000;color:#d400ff;border:1px solid #5500aa;" aria-label="Rhythm Generator">${model.rhythmNames.map(r => `<option value="${r}">${r}</option>`).join('')}</select>
+                            <button type="button" class="std-btn btn-purple small" style="width:35px;height:20px;padding:0;" data-drone-generate>GO</button>
+                            <button type="button" class="std-btn btn-blue small" style="width:35px;height:20px;padding:0;" data-drone-evolve>EVL</button>
+                            <button type="button" class="std-btn btn-red small" style="width:35px;height:20px;padding:0;" data-drone-clear>CLR</button>
+                        </div>
                     </div>
                     <div class="drone-grid">
                         <div class="knob-group"><h5>OSC MIX</h5>
@@ -2283,7 +2312,8 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     </div>
                     <div class="drone-seq-row" data-drone-steps>${Array.from({ length: d.stepsCount }, (_, i) => stepHtml(d, i)).join('')}</div>
                     <div style="display:flex;align-items:center;gap:5px;margin:4px 0 2px;border-top:1px dashed #333;padding-top:4px;flex-wrap:wrap;">
-                        <span style="font-size:10px;font-weight:bold;color:#0ff;">FX CHAIN:</span>
+                        <span data-drone-fx-link style="font-size:10px;font-weight:bold;color:#0ff;cursor:pointer;text-decoration:underline;" title="Scroll to the FX controls">FX CHAIN:</span>
+                        <select disabled title="FX chain presets are not available in the native build" style="font-size:10px;width:80px;" aria-label="Drone FX Chain Preset"><option>-- CHAIN --</option></select>
                         <input type="text" data-drone-chain value="${escapeAttr(d.signalChain)}" style="width:110px;font-size:10px;font-family:monospace;background:#000;color:#0ff;border:1px solid #044;" aria-label="Manual FX Chain">
                         ${effectLetters.map(letter => `<button type="button" class="std-btn small ${model.fxEnabled(letter, chain) ? 'btn-green' : ''}" data-drone-fx="${letter}" title="Toggle ${letter} for this drone" aria-pressed="${model.fxEnabled(letter, chain) ? 'true' : 'false'}">${letter}</button>`).join('')}
                         <span style="font-size:9px;color:#888;">supported: Q C T O F K Z G</span>
@@ -2292,10 +2322,25 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             };
             const bindCard = (d, root) => {
                 const id = d.id;
-                root.querySelector('[data-drone-play]').addEventListener('click', () => send({ action: 'toggle', id }));
-                root.querySelector('[data-drone-mute]').addEventListener('click', () => send({ action: 'mute', id, value: !current(id)?.muted }));
+                const header = root.querySelector('[data-drone-header]');
+                const activate = () => send({ action: 'toggle', id });
+                // The reference header gesture is the start/stop action. Nested
+                // name/preset/step/FX controls keep their own ownership.
+                header.addEventListener('click', event => {
+                    if (event.target.closest?.('input,select,button,textarea,a,label')) return;
+                    activate();
+                });
+                header.addEventListener('keydown', event => {
+                    if (event.target !== header) return;
+                    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(); }
+                });
                 const name = root.querySelector('[data-drone-name]');
+                name.addEventListener('click', event => event.stopPropagation());
+                name.addEventListener('keydown', event => { if (event.key === 'Enter') name.blur(); event.stopPropagation(); });
                 name.addEventListener('change', () => send({ action: 'name', id, value: name.value }));
+                root.querySelector('[data-drone-fx-link]').addEventListener('click', () => {
+                    root.querySelector('[data-drone-fx]')?.scrollIntoView?.({ block: 'nearest' });
+                });
                 root.querySelectorAll('[data-drone-param]').forEach(input => {
                     input.addEventListener('input', () => {
                         const target = current(id); const key = input.dataset.droneParam;
@@ -2412,7 +2457,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     else if (key === 'ArrowUp' || key === 'ArrowDown') send({ action: 'step', id, index, field: 'pitch', value: model.clamp(Number(target.steps[index]) + (key === 'ArrowUp' ? 1 / 24 : -1 / 24), 0, 1) });
                     else send({ action: 'step', id, index, field: 'velocity', value: model.clamp(Number(target.vels[index]) + (key === 'ArrowRight' ? 0.05 : -0.05), 0, 1) });
                 });
-                return { id, root, name, state: root.querySelector('[data-drone-state]'), play: root.querySelector('[data-drone-play]'), mute: root.querySelector('[data-drone-mute]'), chain: root.querySelector('[data-drone-chain]'), steps, drag, stepCount: d.stepsCount };
+                return { id, root, name, header, state: root.querySelector('[data-drone-state]'), chain: root.querySelector('[data-drone-chain]'), steps, drag, stepCount: d.stepsCount };
             };
             const rebuild = list => {
                 container.innerHTML = ''; entries.length = 0;
@@ -2430,14 +2475,15 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
                     const entry = entries[i]; if (!entry || entry.id !== d.id) return;
                     const p = d.params;
                     if (document.activeElement !== entry.name) entry.name.value = d.name;
-                    entry.state.textContent = d.playing ? 'PLAYING' : 'STOPPED';
-                    entry.state.style.color = d.playing ? '#0f0' : '#0ff';
-                    entry.play.textContent = d.playing ? 'STOP' : 'PLAY';
-                    entry.play.classList.toggle('btn-red', !!d.playing);
-                    entry.play.classList.toggle('btn-green', !d.playing);
-                    entry.root.dataset.playing = d.playing ? '1' : '0';
-                    entry.root.style.borderColor = d.playing ? '#0f0' : '#0ff';
-                    entry.mute.textContent = d.muted ? 'UNM' : 'MUTE';
+                    const info = model.stateInfo(d.state);
+                    entry.state.textContent = info.label;
+                    entry.state.style.color = info.color;
+                    entry.header.style.borderBottomColor = info.color;
+                    const key = entry.header.querySelector('strong'); if (key) key.style.color = info.color;
+                    entry.name.style.borderColor = info.color; entry.name.style.color = info.color;
+                    entry.root.dataset.state = info.state;
+                    entry.root.style.borderColor = info.color;
+                    entry.root.style.boxShadow = info.state === 'playing' ? `0 0 4px ${info.color}` : 'none';
                     entry.root.querySelectorAll('[data-drone-param]').forEach(input => {
                         const key = input.dataset.droneParam;
                         if (document.activeElement !== input) { input.value = p[key]; const out = entry.root.querySelector(`[data-drone-value="${key}"]`); if (out) out.textContent = format(p[key]); }

@@ -529,14 +529,17 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   {
    const droneSnapshot=await evaluate(`AionNative.request({operation:'snapshot'})`);
    assert.equal(await evaluate(`document.querySelectorAll('#drone-instances-container [data-drone]').length`),droneSnapshot.drones.length,'drone rack renders every native drone');
-   const dronePlaying=async()=>(await evaluate(`AionNative.request({operation:'snapshot'})`)).drones[0].playing;
-   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-play]').click()`);
-   let playing=false;
-   for(let n=0;n<60;++n){if(playing=await dronePlaying())break;await delay(50);}
-   assert(playing,'drone PLAY reaches the native bank');
-   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-play]').click()`);
-   for(let n=0;n<60;++n){if(!(await dronePlaying())){playing=false;break;}await delay(50);}
-   assert(!playing,'drone STOP reaches the native bank');
+   assert(await evaluate(`!!document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-header]')`),'drone header is the transport control');
+   assert(!(await evaluate(`!!document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-play], #drone-instances-container [data-drone="0"] [data-drone-mute]')`)),'no replacement header PLAY/MUTE buttons');
+   const droneStage=async()=>(await evaluate(`AionNative.request({operation:'snapshot'})`)).drones[0].state;
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-header]').click()`);
+   let stage='stopped';
+   for(let n=0;n<80;++n){stage=await droneStage();if(stage==='playing'||stage==='armed')break;await delay(50);}
+   assert(stage==='playing'||stage==='armed','drone header starts the native bank');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-header]').click()`);
+   let stopped=false;
+   for(let n=0;n<160;++n){stage=await droneStage();if(stage==='stopped'){stopped=true;break;}await delay(50);}
+   assert(stopped,'drone header stops the native bank');
   }
  await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click();document.querySelectorAll('.manual-tab-btn')[2].click()`);
  assert(await evaluate(`document.getElementById('manual-pt').classList.contains('active')`));

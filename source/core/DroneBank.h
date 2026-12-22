@@ -96,6 +96,9 @@ struct DroneRenderSettings {
     std::uint16_t stepsCount = 16;
     std::uint16_t scale = 0; // Index into the preserved reference scale table.
     bool muted = false, playing = false;
+    // Message-owned hard-stop generation for STOP ALL/panic. A change forces an
+    // immediate stop that bypasses the synchronized stop boundary.
+    std::uint32_t stopEpoch = 0;
     // Bumped by the message owner for clear/copy so the audio owner can release
     // voices that belonged to the old destination content.
     std::uint32_t editEpoch = 0;
@@ -326,8 +329,10 @@ inline void droneClear(DroneRenderSettings& s, std::uint32_t epoch) noexcept {
 // the destination, and a fresh edit epoch releases its old voices.
 inline void droneCopyRender(DroneRenderSettings& destination, const DroneRenderSettings& source, std::uint32_t epoch) noexcept {
     const bool playing = destination.playing;
+    const std::uint32_t stopEpoch = destination.stopEpoch;
     destination = source;
     destination.playing = playing;
+    destination.stopEpoch = stopEpoch;
     destination.editEpoch = epoch;
 }
 
@@ -481,7 +486,9 @@ public:
         bpm = 120;
         syncOrigin = 0;
         syncEnabled = false;
+        syncLoopFrames = 0;
         currentFrame = 0;
+        for (auto& stage : stageAtomics) stage.store(0, std::memory_order_relaxed);
         for (auto& runtime : fxRuntimes) {
             if (!runtime.prepared) continue;
             runtime.equalizer.reset();
@@ -525,10 +532,11 @@ public:
             runtime.forceApply = false;
         }
     }
-    void setClock(double tempo, double origin, bool synced) noexcept {
+    void setClock(double tempo, double origin, bool synced, double loopFrames = 0) noexcept {
         bpm = std::isfinite(tempo) && tempo >= 10.0 && tempo <= 999.0 ? tempo : 120.0;
         syncOrigin = std::isfinite(origin) ? origin : 0.0;
         syncEnabled = synced;
+        syncLoopFrames = std::isfinite(loopFrames) && loopFrames > 0 ? loopFrames : 0.0;
     }
     double sampleRate() const noexcept { return rate; }
     Settings& messageSettings() noexcept { return snapshot.write(); }
@@ -547,21 +555,76 @@ public:
                 releaseTrack(d);
                 fxRuntimes[d].forceApply = true;
             }
-            if (settings.playing) {
-                const double stepFrames = stepFramesFor(settings);
-                if (!track.running) {
-                    track.running = true;
-                    startTrack(d, frame, settings, stepFrames);
+            // Hard stop (STOP ALL/reset) wins over a synchronized stop.
+            if (settings.stopEpoch != track.stopEpoch) {
+                track.stopEpoch = settings.stopEpoch;
+                track.running = false;
+                track.nextStepFrame = 0;
+                releaseTrack(d);
+                setStage(d, track, stageStopped);
+                track.intent = settings.playing;
+            }
+            const bool want = settings.playing;
+            if (want != track.intent) {
+                track.intent = want;
+                if (want) {
+                    const double target = syncEnabled ? nextGridFrame(static_cast<double>(frame)) : static_cast<double>(frame);
+                    track.targetFrame = target;
+                    track.released = false;
+                    if (target > static_cast<double>(frame) + 0.5) {
+                        track.running = false;
+                        track.nextStepFrame = 0;
+                        setStage(d, track, stageArmed);
+                    } else {
+                        track.running = true;
+                        startTrack(d, frame, settings, stepFramesFor(settings));
+                        setStage(d, track, stagePlaying);
+                    }
+                } else if (track.stage == stageArmed) {
+                    // Cancel an armed start immediately, as _stopSynth(id) does.
+                    track.running = false;
+                    track.nextStepFrame = 0;
+                    setStage(d, track, stageStopped);
+                } else if (track.stage == stagePlaying) {
+                    const double target = syncEnabled ? nextGridFrame(static_cast<double>(frame)) : static_cast<double>(frame);
+                    track.targetFrame = target;
+                    if (target > static_cast<double>(frame) + 0.5) {
+                        track.released = false;
+                        setStage(d, track, stageStopping);
+                    } else {
+                        track.running = false;
+                        track.nextStepFrame = 0;
+                        releaseTrack(d);
+                        setStage(d, track, stageStopped);
+                    }
                 }
+            }
+            if (track.stage == stageArmed && static_cast<double>(frame) + 0.5 >= track.targetFrame) {
+                track.running = true;
+                startTrack(d, frame, settings, stepFramesFor(settings));
+                setStage(d, track, stagePlaying);
+            }
+            // Keep sounding through a synchronized stop until the reference's
+            // 15ms-before-grid release; an armed track stays silent.
+            const bool sounding = track.stage == stagePlaying || (track.stage == stageStopping && !track.released);
+            if (track.running && sounding) {
+                const double stepFrames = stepFramesFor(settings);
                 unsigned guard = 0;
                 while (static_cast<double>(frame) + 0.5 >= track.nextStepFrame && guard++ < 4) {
                     triggerStep(d, track, settings, stepFrames);
                     track.nextStepFrame += stepFrames;
                 }
-            } else if (track.running) {
-                track.running = false;
-                track.nextStepFrame = 0;
-                releaseTrack(d);
+            }
+            if (track.stage == stageStopping) {
+                if (!track.released && static_cast<double>(frame) >= track.targetFrame - 0.015 * rate) {
+                    releaseTrack(d);
+                    track.released = true;
+                }
+                if (static_cast<double>(frame) + 0.5 >= track.targetFrame) {
+                    track.running = false;
+                    track.nextStepFrame = 0;
+                    setStage(d, track, stageStopped);
+                }
             }
             // Slow, bounded analog drift: one cheap update every 64 samples.
             if ((frame & 63u) == 0) {
@@ -614,6 +677,11 @@ public:
     }
     unsigned activeStep(unsigned track) const noexcept { return tracks[track].stepIndex; }
     bool trackRunning(unsigned track) const noexcept { return tracks[track].running; }
+    // Audio-published transport stage (0 stopped, 1 armed, 2 playing, 3 stopping)
+    // for the message-owned UI snapshot.
+    unsigned stage(unsigned track) const noexcept {
+        return track < droneCapacity ? stageAtomics[track].load(std::memory_order_acquire) : 0u;
+    }
 
 private:
     // Per-drone FX state. Every owner is prepared off audio in prepareFx(); the
@@ -736,16 +804,39 @@ private:
         }
         return {left, right};
     }
+    // Reference transport stages (droneSynth.js togglePlay/_startSynth/_stopSynth).
+    // The message owner only toggles the desired `playing` flag; the audio owner
+    // derives armed/playing/stopping with sample-accurate grid boundaries and
+    // publishes the stage for the UI snapshot.
+    enum Stage : std::uint8_t { stageStopped = 0, stageArmed = 1, stagePlaying = 2, stageStopping = 3 };
     struct TrackState {
         bool running = false;
         std::uint32_t editEpoch = 0;
         unsigned stepIndex = 0;
         double nextStepFrame = 0;
         double driftPhase = 0;
+        Stage stage = stageStopped;
+        bool intent = false;      // Last observed settings.playing.
+        double targetFrame = 0;    // Grid boundary for an armed start or scheduled stop.
+        bool released = false;    // Stopping already released the voices.
+        std::uint32_t stopEpoch = 0;
     };
     double stepFramesFor(const DroneRenderSettings& s) const noexcept {
         const double rateValue = s.rate > 0 && std::isfinite(s.rate) ? static_cast<double>(s.rate) : 8.0;
         return (60.0 / bpm) * (4.0 / rateValue) * rate;
+    }
+    // Reference SyncManager.getNextGridTime: one shared master-loop boundary at
+    // least 30ms ahead. Falls back to "now" without a usable grid.
+    double nextGridFrame(double frame) const noexcept {
+        if (!syncEnabled || !(syncLoopFrames > 0)) return frame;
+        const double lead = 0.03 * rate;
+        const double steps = std::max(0.0, std::ceil((frame + lead - syncOrigin) / syncLoopFrames));
+        return syncOrigin + steps * syncLoopFrames;
+    }
+    void setStage(unsigned d, TrackState& track, Stage stage) noexcept {
+        if (track.stage == stage) return;
+        track.stage = stage;
+        stageAtomics[d].store(static_cast<unsigned>(stage), std::memory_order_release);
     }
     void startTrack(unsigned d, std::uint64_t frame, const DroneRenderSettings& settings, double framesPerStep) noexcept {
         auto& track = tracks[d];
@@ -911,12 +1002,14 @@ private:
     }
 
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
+    double syncLoopFrames = 0;
     bool syncEnabled = false, blockSettingsValid = false, blockFxActive = false;
     std::uint64_t currentFrame = 0, serialCounter = 0;
     std::uint64_t randomState = 0x2545f4914f6cdd1dull;
     Settings blockSettings{};
     std::array<DroneVoice, droneVoiceCapacity> voices{};
     std::array<TrackState, droneCapacity> tracks{};
+    std::array<std::atomic<unsigned>, droneCapacity> stageAtomics{};
     std::array<double, droneCapacity> lastFrequency{};
     std::array<FxRuntime, droneCapacity> fxRuntimes{};
     DroneTripleBuffer<Settings> snapshot;

@@ -259,7 +259,7 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     }
     const auto metroClock=loops.syncView();
     metronome.configure(static_cast<float>(metroClock.settings.bpm),static_cast<float>(metroClock.origin/preparedRate),metroClock.settings.numerator);
-    drones->setClock(metroClock.settings.bpm,metroClock.origin,metroClock.settings.mode!=SyncMode::off);
+    drones->setClock(metroClock.settings.bpm,metroClock.origin,metroClock.settings.mode!=SyncMode::off,metroClock.loopSeconds*preparedRate);
     drones->beginBlock();
     int loopApplied = 0;
     int applied = 0; // Bound work even when many past-due commands arrive together.

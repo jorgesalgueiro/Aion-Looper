@@ -1,15 +1,10 @@
-AUTHOR: delegated independent audit, 22 December 2026.
-SOURCE CHECKPOINT: af941b9 (verified comparison run 9138437; no product files changed).
-
+AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
 TASK TYPE: implementation
-FEATURE IDENTITY: Native drone voice control correctness (smoothed live edits, clamped filter LFO, symmetric unison detune, reference sync phase).
-
-ACTIVE ASSIGNMENT: Repair the four verified native drone control/state divergences in source/core/DroneBank.h while preserving saved-state schema, IDs, DSP ownership and the owner's tonal design. (1) Smooth continuous per-voice parameters (cutoff, resonance, detune, unison, subMix, noiseMix, drive, FM, LFO rate/depth, vibrato rate/depth, pan) instead of reading the block snapshot unramped every sample (M2; DroneBank.h:866-907). (2) Clamp filter-LFO depth to max(0, cutoff - 30) as the preserved safeFilterLfoDepth does (M3; DroneBank.h:895-898, droneSynth.js:1264-1268). (3) Make the unison oscillator detune -(detune + unisonSpread), symmetric with osc1/osc2 (M4; DroneBank.h:825,882, droneSynth.js:1834). (4) Use the reference sync phase rule max(0, ceil(elapsed/stepDur)) instead of llround (M6; DroneBank.h:750-764, droneSynth.js:2156-2163). Do NOT change the tonal choices H1, H2 or M5 before the owner's listening decision, do not change the FM (M1) character silently, do not add a new synth feature, and do not claim musical parity or superiority. The owner listening gate stays open. Evidence: build/agent-automation/native-drone-preview/comparison-20261222/COMPARISON.md and analysis.json.
-
+FEATURE IDENTITY: Release pre-stop drone voices when a synchronized stop is superseded by a re-arm.
+SOURCE CHECKPOINT: 47c4d438183e0f75ea7e3eae8306c8028569fde7 + accepted drone transport/UI slice.
+ACTIVE ASSIGNMENT: In source/core/DroneBank.h, when settings.playing returns true while track.stage == stageStopping and the retained targetFrame has not released yet, keep the scheduled release at targetFrame - 15ms (or release immediately on re-arm) so an armed restart cannot inherit sustained pre-stop voices. Keep the existing grid-armed start, armed cancellation, synchronized stop and hard-stop epoch behavior unchanged.
 ACCEPTANCE CHECKLIST:
-- Existing aion_core_tests --drone and aion_dusk_processor_tests --drone at 64/128 stay PASS with zero tracked callback new/delete and unchanged saved-state identity.
-- A focused 64/128 regression shows a live cutoff edit no longer produces the measured 11x baseline sample-step discontinuity while reaching the same final cutoff value.
-- Maximum positive and negative LFO depth at small cutoff can never drive instantaneous cutoff below 30 Hz; a regression covers both signs.
-- Unison detune in cents equals -(detune + unisonSpread) for several detune/unison values, symmetric around the osc1/osc2 pair.
-- Sync start index follows the reference ceil rule with negative elapsed clamped to zero, with exact boundary tests; any changed sync test carries replacement evidence.
-- No protected owner/private path is modified and no parity/superiority claim is added.
+- New focused CoreTests transport case: playing -> stop (grid target) -> re-arm before targetFrame - 15ms; assert no new steps while armed and that the old voices are released at the retained stop boundary.
+- Existing CoreTests drone transport checks and DuskProcessorTests --project-save 64/128 stay green.
+- 64/128 only; zero callback new/delete; no UI, schema or saved-state change.
+- Fresh independent audio/state review before guarded commit/push.

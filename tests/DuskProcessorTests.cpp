@@ -291,6 +291,10 @@ static void droneRestoreRevisionCase(int block, int droneId, char code) {
         return p->request({r});
     };
     auto command=[&](const juce::String& json){return req(juce::JSON::parse(json));};
+    // This fixture compares effect stages and saved-state restore, not transport:
+    // run it with sync off so play/stop are immediate instead of waiting for the
+    // dynamic master-grid boundary. Transport stages are covered separately.
+    command(R"({"operation":"setParameter","id":"syncMode","value":0})");
     while (static_cast<int>(snap()["droneCount"]) <= droneId) {
         auto expanded=command(R"({"operation":"drone","action":"add","id":0})");
         check(static_cast<bool>(expanded["ok"]),"Drone inventory expands for the restore target");
@@ -499,21 +503,55 @@ static int droneProcessorTests(int block) {
     check(std::abs(double(droneState(0)["steps"][0])-double(droneState(1)["steps"][0]))>1e-9,"Copied tracks do not alias");
     command(R"({"operation":"drone","action":"chainSet","id":1,"order":"G","effect":"griz","enabled":true})");
     check(chainOrder(0)=="Q"&&chainOrder(1)=="G","Copied chains do not alias");
-    // Audible native playback through the production Engine.
+    // Audible native playback through the production Engine. The reference
+    // transport arms a dynamically synced drone until the next master-grid
+    // boundary, so prove armed silence first and audible playing after it.
     command(R"({"operation":"setParameter","id":"masterGain","value":1})");
     command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Fill","seed":11})");
     reply=command(R"({"operation":"drone","action":"play","id":0})");
     check(static_cast<bool>(reply["ok"]),"Drone play accepted");
+    auto blockEnergy=[&]{double e=0;for(int c=0;c<2;++c)for(int i=0;i<block;++i)e+=std::abs(audio.getSample(c,i));return e;};
+    auto droneStage=[&]{return droneState(0)["state"].toString();};
+    pump();
+    check(droneStage()=="armed","Dynamic-sync drone play arms at the next grid boundary");
+    // The 2-bar grid spans many blocks: stay armed and exactly silent until the
+    // audio-owned stage publishes playing. Bounded so a stuck stage fails fast.
+    constexpr unsigned stageBound=8192;
+    unsigned armedBlocks=0;
+    double armedEnergy=0;
+    for(;armedBlocks<stageBound;++armedBlocks){
+        pump();
+        if(droneStage()!="armed") break;
+        armedEnergy+=blockEnergy();
+    }
+    check(armedBlocks>0&&armedBlocks<stageBound,"Drone leaves the armed stage within one grid");
+    check(armedEnergy==0,"Armed drone stays silent before the grid boundary");
+    check(droneStage()=="playing","Drone plays after the grid boundary");
     double energy=0;
-    for(unsigned n=0;n<40;++n){pump();for(int c=0;c<2;++c)for(int i=0;i<block;++i)energy+=std::abs(audio.getSample(c,i));}
+    for(unsigned n=0;n<16;++n){pump();energy+=blockEnergy();}
     check(energy>1e-6,"Drone produces nonzero stereo audio");
-    // Bypass/mute and stop must release the sound.
+    // Mute must silence the sounding drone and unmute must recover it, so the
+    // later stop checks cannot pass on an already-silent track.
     command(R"({"operation":"drone","action":"mute","id":0,"value":true})");
-    double muted=0;for(unsigned n=0;n<8;++n){pump();for(int c=0;c<2;++c)for(int i=0;i<block;++i)muted+=std::abs(audio.getSample(c,i));}
+    double muted=0;for(unsigned n=0;n<8;++n){pump();muted+=blockEnergy();}
     check(muted==0,"Muted drone is silent");
     command(R"({"operation":"drone","action":"mute","id":0,"value":false})");
+    double unmuted=0;for(unsigned n=0;n<8;++n){pump();unmuted+=blockEnergy();}
+    check(unmuted>1e-6,"Unmuted drone resumes audible output");
+    // The stop is synchronized too; wait for the reference stop boundary.
     command(R"({"operation":"drone","action":"stop","id":0})");
-    for(unsigned n=0;n<80;++n)pump();
+    for(unsigned n=0;n<stageBound&&droneStage()!="stopped";++n)pump();
+    check(droneStage()=="stopped","Drone reaches the stopped stage");
+    unsigned silentBlocks=0;
+    bool stayedStopped=true;
+    // The reference voice release is exponential; require a bounded, complete
+    // decay (well under the 10 s idle window) with no re-trigger.
+    for(unsigned n=0;n<1024&&silentBlocks<4;++n){
+        pump();
+        if(droneStage()!="stopped"){stayedStopped=false;break;}
+        silentBlocks=blockEnergy()==0?silentBlocks+1:0;
+    }
+    check(stayedStopped&&silentBlocks==4,"Stopped drone release decays to silence");
     // Saved-state roundtrip and older-state handling.
     command(R"({"operation":"drone","action":"stopAll","id":0})");
     const auto beforeSave=snap();

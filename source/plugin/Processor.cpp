@@ -8700,6 +8700,10 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         entry->setProperty("id",static_cast<int>(id));
         entry->setProperty("name",model.name);
         entry->setProperty("playing",settings.playing);
+        static const char* const stageNames[]={"stopped","armed","playing","stopping"};
+        const unsigned stage=engine.droneBank().stage(id);
+        entry->setProperty("stage",static_cast<int>(stage));
+        entry->setProperty("state",stageNames[stage<4?stage:0]);
         entry->setProperty("muted",settings.muted);
         entry->setProperty("stepsCount",static_cast<int>(settings.stepsCount));
         entry->setProperty("scale",static_cast<int>(settings.scale));
@@ -8735,7 +8739,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     }
     if(action=="stopAll"||action=="clearAll"){
         for(unsigned i=0;i<droneSession.count;++i){
-            if(action=="stopAll")droneSession.drones[i].render.playing=false;
+            if(action=="stopAll"){droneSession.drones[i].render.playing=false;++droneSession.drones[i].render.stopEpoch;}
             else aion::droneClear(droneSession.drones[i].render,++droneSession.editEpoch);
         }
         publishDroneSettings();return true;

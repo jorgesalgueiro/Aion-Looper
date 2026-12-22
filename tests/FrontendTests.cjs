@@ -3730,5 +3730,10 @@ ${looper.slice(titleStart,titleEnd)}
  assert.equal(routed.order,'QCZ','enabling appends a missing routing letter');
  assert.equal(model.fxToggle('Z',chain,'').order,'QCATFODBVKZG','empty routing falls back to the reference order');
  assert.deepEqual(plain(model.copyRequest(3,1)),{action:'copy',id:3,target:1},'GET copies the chosen source into this drone');
- console.log('PASS: native drone rack keeps reference note math, bounded values, native FX letters and copy direction');
+ assert.deepEqual(plain(model.stateInfo('playing')),{state:'playing',label:'PLAYING',color:'#0f0'});
+ assert.deepEqual(plain(model.stateInfo('armed')),{state:'armed',label:'ARMED',color:'#ff0'});
+ assert.deepEqual(plain(model.stateInfo('stopping')),{state:'stopping',label:'STOPPING',color:'#ffaa00'});
+ assert.deepEqual(plain(model.stateInfo('stopped')),{state:'stopped',label:'STOPPED',color:'#0ff'});
+ assert.deepEqual(plain(model.stateInfo('bogus')),{state:'stopped',label:'STOPPED',color:'#0ff'},'unknown stages fall back to stopped');
+ console.log('PASS: native drone rack keeps reference note math, bounded values, native FX letters, copy direction and transport palette');
 }

@@ -171,7 +171,46 @@ static void droneTests() {
         for(unsigned n=0;n<16;++n){std::fill(left.begin(),left.end(),0.0f);std::fill(right.begin(),right.end(),0.0f);float* channels[]={left.data(),right.data()};engine->process(channels,2,block);}
         check(bank.activeVoices()==0,"Stop releases every drone voice");
     }
-    std::cout<<"PASS: drone tuning, audible stereo synthesis, clear/copy isolation and callback allocation at 64/128\n";
+    // Sample-accurate transport stages mirror togglePlay/_startSynth/_stopSynth:
+    // grid-armed start, armed cancellation, synchronized stop and hard stop.
+    {
+        constexpr double rate=8000.0;
+        aion::DroneBank bank;
+        bank.prepare(rate);
+        bank.setClock(120.0,0.0,true,16000.0); // 4/4 at 120 BPM = 2s loop
+        aion::DroneBank::Settings settings{};
+        auto& drone=settings[0];
+        drone.playing=false;drone.stepsCount=4;drone.rate=8.0f;drone.volume=1.0f;
+        bank.publish(settings);bank.beginBlock();
+        for(std::uint64_t f=0;f<100;++f)bank.render(f);
+        check(bank.stage(0)==0,"Idle drone stage is stopped");
+        drone.playing=true;bank.publish(settings);bank.beginBlock();bank.render(100);
+        check(bank.stage(0)==1,"Synced start arms to the next grid");
+        check(!bank.trackRunning(0),"Armed drone has not started its sequencer");
+        for(std::uint64_t f=101;f<16000;++f)bank.render(f);
+        check(bank.stage(0)==1,"Armed drone waits for the grid boundary");
+        bank.render(16000);
+        check(bank.stage(0)==2,"Armed drone starts exactly on the grid");
+        check(bank.trackRunning(0)&&bank.activeVoices(0)>0,"Grid start runs and sounds");
+        drone.playing=false;bank.publish(settings);bank.beginBlock();bank.render(16001);
+        check(bank.stage(0)==3,"Synced stop schedules at the grid");
+        for(std::uint64_t f=16002;f<32000;++f)bank.render(f);
+        check(bank.stage(0)==3,"Stopping drone holds until the grid boundary");
+        bank.render(32000);
+        check(bank.stage(0)==0&&!bank.trackRunning(0),"Synchronized stop finishes on the grid");
+        drone.playing=true;bank.publish(settings);bank.beginBlock();bank.render(32001);
+        check(bank.stage(0)==1,"Re-armed after a grid stop");
+        drone.playing=false;bank.publish(settings);bank.beginBlock();bank.render(32100);
+        check(bank.stage(0)==0,"Toggling off cancels an armed start immediately");
+        drone.playing=true;bank.publish(settings);bank.beginBlock();bank.render(32101);
+        check(bank.stage(0)==1,"Armed again for the hard stop");
+        drone.playing=false;++drone.stopEpoch;bank.publish(settings);bank.beginBlock();bank.render(32102);
+        check(bank.stage(0)==0,"STOP ALL generation bypasses the grid boundary");
+        bank.setClock(120.0,0.0,false);
+        drone.playing=true;bank.publish(settings);bank.beginBlock();bank.render(32103);
+        check(bank.stage(0)==2,"Unsynced start is immediate");
+    }
+    std::cout<<"PASS: drone tuning, audible stereo synthesis, grid-armed transport, clear/copy isolation and callback allocation at 64/128\n";
 }
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}
