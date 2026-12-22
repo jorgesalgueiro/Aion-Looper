@@ -24,6 +24,10 @@ from pathlib import Path
 SOURCE_OMISSION_PATTERNS = ("docs/DEEPSEEK_*", "deepchat.txt", "deepchatlog.txt")
 BUILD_INPUT_PATHS = ("CMakeLists.txt", "CMakePresets.json", "cmake", "tools",
                      "resources", ".github")
+# This tool names the omitted files in its own policy. That policy text is not a
+# build dependency, so it must not make the next commit unpackageable, which
+# would trap every repackage one commit behind HEAD. Other tools stay scanned.
+PACKAGING_TOOL = "tools/PackagePreview.py"
 FILE_MODES = {"100644": 0o644, "100755": 0o755}
 
 
@@ -65,7 +69,7 @@ def check_omissions(root, omitted):
             raise SystemExit("Refusing to omit unexpected source: " + name)
         result = subprocess.run(
             ["git", "-C", str(root), "grep", "-q", "-F", "--", name, "HEAD", "--",
-             *BUILD_INPUT_PATHS], capture_output=True)
+             *BUILD_INPUT_PATHS, ":(exclude)" + PACKAGING_TOOL], capture_output=True)
         if result.returncode == 0:
             raise SystemExit("Refusing to omit a file referenced by build inputs: " + name)
         if result.returncode != 1:

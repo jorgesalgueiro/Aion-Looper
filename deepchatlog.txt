@@ -20305,3 +20305,29 @@ audible app assignment (native drone D Delay) are in
 build/agent-automation/native-drone-preview/candidate-handoff.txt.
 
 NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.
+AUTHOR: Independent audit 8a7dc301 / SubQ Savant 1.4 Free HIGH, 22 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - audited preview artifacts (release-manifest sha256 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e) awaiting independent approval and guarded publication.
+FEATURE IDENTITY: Guarded publication of the independently audited native drone preview v0.4.3-preview.20261222.
+SOURCE CHECKPOINT: a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8
+ACTIVE ASSIGNMENT: Bind independent approval to the exact manifest digest 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e and publish the audited preview with build/agent-automation/preview_publisher.py (dry run first, then real) from build/release-20261221-source using the coordinator state dir with enabled=true, phase=ready_publish and auditedCommit=a0b0c33. The publisher must re-check owner pause/stop, origin/main at a0b0c33, green CI check-runs, manifest/approval digests, asset sizes/digests, repository identity and the exact v0.4.3-preview.20261222 target; record the published URL.
+ACCEPTANCE CHECKLIST:
+- independent-approval.json cites exactly 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e and its report cites the same digest
+- publisher verify passes for the release checkout and manifest; no privacy/pause/cost/identity guard is bypassed
+- dry run changes nothing remotely; real publish creates v0.4.3-preview.20261222 with the two audited assets and sidecars
+- published URL recorded in candidate-handoff.txt and deepchat.txt
+- after publication, start the next audible feature (native drone D Delay) rather than another acceptance-only verification
+NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.AUTHOR: Echo, owner-authorized exception recovery, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Resolve native drone preview publication lifecycle and source identity
+SOURCE CHECKPOINT: accepted pushed packaging commit 47a95896aadcff0dcefbe9959c9f899475454bfe; old preview source a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8
+ACTIVE ASSIGNMENT: Repair the release lifecycle from retained evidence so the preview is repackaged and freshly independently approved at the actual accepted pushed HEAD, then published through the REAL coordinator ready_publish state. Do not authorize non-head publication, relax a guard, fabricate state or force-push. Identify and resolve the ordering trap: normal independent acceptance commits the next handoff and advances HEAD, so creating the final manifest before that commit repeats this failure. Final artifact creation/review must bind the accepted post-commit checkpoint without a subsequent acceptance-only handoff commit invalidating it.
+ACCEPTANCE CHECKLIST:
+- Read runs/audit-2619ee7d12784588a5e81758c9fa6c58/audit-report.json and runs/09c0b89964224cf7ba3c05a6f019896f/publication-verification.txt. Preserve old reports, artifacts, approvals and failed synthetic-state attempt; never use copied/overridden state as authority or relabel the blocked audit accepted.
+- Keep strict current branch-head, exact source/artifact/approval hashes, real ready_publish, pause/stop, protected files, privacy exclusion policy, remote identity, green CI, independent review and no-overwrite publication checks. Keep all buildable source and tracked/private files intact. No non-head guard exception.
+- Use a focused local post-acceptance release stage if needed: freeze the real accepted pushed commit, package its exact filtered corresponding source, bind binary provenance honestly, invoke a fresh read-only Go HIGH artifact reviewer, then publish only via the real coordinator publish path. Stop dispatch while this stage owns release work. Never self-approve or mutate state to pretend acceptance.
+- Verify included source file set and hashes against that commit minus only the approved non-build exclusions. Reuse unchanged audio/build evidence only with explicit exact dependency/content identity; rebuild if required. New manifest digest needs fresh independent artifact approval. Old a0b0c33 approval cannot approve revised archives.
+- Demonstrate the head-advance trap and fixed ordering with focused regression/refusal tests; preserve failed or stale approval, owner-stop and source-drift refusals. Run actual packaging/publisher checks outside the model where possible. Retain all logs and exact final source/manifest/reviewer identities.
+- End implementation at a candidate for normal fresh independent code review. Give its reviewer concrete post-acceptance release steps, without an acceptance-only worker loop. Only report publication after remote asset verification and a real release URL. Then continue native drone D Delay; sampler/tracker remain reserved to the isolated secondary agent.
+EVIDENCE: old manifest sha256 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e under build/release-20261221-source/build/agent-automation/native-drone-preview. Existing publisher implementation: build/agent-automation/preview_publisher.py; coordinator publish hook already runs after accepted commit/push and before next worker. Do not omit necessary independent review to solve ordering.
+POLICY: exact Go Savant HIGH only; shared RAM/heavy-job guard; UI freeze; raw deepchat archival before every update; no overlapping writers in main checkout. Owner already authorized repackaging, review, publication and both agents; no new product/UI scope is authorized.
