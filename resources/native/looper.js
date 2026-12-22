@@ -1860,6 +1860,7 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             signalChain.update();
             afx.update();
             fullPreset.update();
+            droneUi.refresh();
             const active=enabled();
             syncInputFxPresetOptions(snapshot.mixer?.presets,active);
             if(document.activeElement!==master)master.value=snapshot.masterGain;
@@ -2128,6 +2129,351 @@ button.input-fx-active-count:focus-visible{outline:1px solid currentColor;outlin
             if(snapshot.reaperExportStatus)status.textContent+=` | ${snapshot.reaperExportStatus}`;
             if(snapshot.loadStatus)status.textContent+=` | ${snapshot.loadStatus}`;
         }
+        // DRONE_UI_MODEL_BEGIN
+        // Pure presentation helpers for the native drone rack. Kept free of DOM
+        // and bridge access so the unchanged reference note math stays testable.
+        function createDroneUiModel() {
+            const waveNames = ['sine', 'triangle', 'sawtooth', 'square', 'pulse'];
+            const waveLabels = ['SIN', 'TRI', 'SAW', 'SQR', 'PLS'];
+            const noiseNames = ['white', 'pink', 'brown'];
+            const noiseLabels = ['WHT', 'PNK', 'BRN'];
+            const filterNames = ['lowpass', 'highpass', 'bandpass', 'notch'];
+            const filterLabels = ['LP', 'HP', 'BP', 'NT'];
+            const rhythmNames = ['Harmonic', 'Dissonant', 'Random', 'Euclidean 4', 'Techno', 'Chaos', 'Fill'];
+            const scaleNames = ['Octaves','Major','Minor','PentMaj','PentMin','WholeTone','Diminish','Octatonic','Aeolian','Ionian','Maj7','Min7','4ths/5ths','SuperOct','FifthsUp','Chrom','Micro1','Micro2','Wide','Tritones','Just Maj 432Hz','Sacred Penta 528Hz','Halo Lydian 444Hz','Sacred Drone 111Hz','Overtone Rite 111Hz','Devil Locrian 666Hz','Diabolus Tritone 432Hz','Black Augmented 666Hz','Unholy Dim 666Hz','Wolf Fifth 436Hz','Beat Drive 444Hz','Cluster Storm 440Hz','Detuned Chrom 466Hz','Rast Quarter 440Hz','Hijaz Quarter 432Hz','Quarter Chrom 440Hz','Bohlen-Pierce 121Hz','19-TET Ghost 432Hz'];
+            const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, Number.isFinite(value) ? value : minimum));
+            // Exactly the preserved reference display rule: fractional MIDI
+            // offsets remain microtonal and show the nearest-semitone cents.
+            const noteName = offset => {
+                const noteMap = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+                const midi = 36 + offset, nearest = Math.round(midi), cents = Math.round((midi - nearest) * 100);
+                const noteIndex = ((nearest % 12) + 12) % 12, octave = Math.floor(nearest / 12) - 1;
+                let name = noteMap[noteIndex] + octave;
+                if (cents !== 0) name += (cents > 0 ? '+' : '') + cents + 'c';
+                return name;
+            };
+            const stepPitch = value => (clamp(value, 0, 1) - 0.5) * 24;
+            // Drag axis locks to the dominant direction after a small dead zone.
+            const dragValue = (drag, dx, dy) => {
+                if (!drag.axis) {
+                    if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return null;
+                    drag.axis = Math.abs(dy) >= Math.abs(dx) ? 'pitch' : 'velocity';
+                }
+                if (drag.axis === 'pitch') return { field: 'pitch', value: clamp(drag.startPitch - dy / drag.height, 0, 1) };
+                return { field: 'velocity', value: clamp(drag.startVelocity + dx / drag.width, 0, 1) };
+            };
+            // Chain letters are the native routing codes: Dusk is K, not D.
+            const fxTarget = letter => {
+                const named = { Q: 'equalizer', C: 'compressor', K: 'dusk', Z: 'zigZ', G: 'griz' }[letter];
+                if (named) return { effect: named };
+                const index = { T: 0, O: 1, F: 2 }[letter];
+                return index === undefined ? null : { effect: 'drive', index };
+            };
+            const fxEnabled = (letter, chain) => {
+                const target = fxTarget(letter);
+                if (!target) return false;
+                const entry = target.index === undefined ? chain?.[target.effect] : chain?.drives?.[target.index];
+                return !!entry?.enabled;
+            };
+            const defaultRouting = 'QCATFODBVKZG';
+            // One exact chain-toggle request per supported drone effect letter. The
+            // displayed order travels with the toggle so the effect is actually
+            // routed, and enabling appends a missing letter within the 16-slot bound.
+            const fxToggle = (letter, chain, order) => {
+                const target = fxTarget(letter);
+                if (!target) return null;
+                const enabled = !fxEnabled(letter, chain);
+                const request = { action: 'chainSet', effect: target.effect, enabled };
+                if (target.index !== undefined) request.index = target.index;
+                let routing = String(order || '');
+                if (enabled) {
+                    if (!routing) routing = defaultRouting;
+                    if (!routing.includes(letter) && routing.length < 16) routing += letter;
+                }
+                if (routing) request.order = routing;
+                return request;
+            };
+            // The reference GET selector copies the chosen drone into this one.
+            const copyRequest = (source, destination) => ({ action: 'copy', id: source, target: destination });
+            return { waveNames, waveLabels, noiseNames, noiseLabels, filterNames, filterLabels, rhythmNames, scaleNames, clamp, noteName, stepPitch, dragValue, fxTarget, fxEnabled, fxToggle, copyRequest };
+        }
+        // DRONE_UI_MODEL_END
+        function createDroneUi() {
+            const container = document.getElementById('drone-instances-container');
+            if (!container) return { refresh() {} };
+            const model = createDroneUiModel();
+            const entries = [];
+            let builtCount = -1;
+            const escapeAttr = value => String(value ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const format = value => Number.isFinite(Number(value)) ? String(Math.round(Number(value) * 1000) / 1000) : '0';
+            const current = id => snapshot?.drones?.[id];
+            const send = request => rpc({ operation: 'drone', ...request })
+                .then(reply => { if (!reply.ok) throw Error(reply.error || 'Drone command failed'); return reply; })
+                .catch(e => notify(e.message));
+            const slider = (key, label, minimum, maximum, step, value) =>
+                `<div class="control-group"><label>${label} <span data-drone-value="${key}">${format(value)}</span></label><input type="range" data-drone-param="${key}" min="${minimum}" max="${maximum}" step="${step}" value="${value}" aria-label="${label}"></div>`;
+            const select = (key, label, names, labels, value) =>
+                `<label>${label} <select data-drone-select="${key}" aria-label="${label}">${names.map((name, i) => `<option value="${name}" ${i === Number(value) ? 'selected' : ''}>${labels ? labels[i] : name}</option>`).join('')}</select></label>`;
+            const stepHtml = (d, index) => {
+                const gate = Number(d.gates[index]) > 0.5, value = model.clamp(d.steps[index], 0, 1), velocity = model.clamp(d.vels[index], 0, 1);
+                return `<div class="drone-step ${gate ? '' : 'muted'}" data-drone-step="${index}" tabindex="0" title="Step ${index + 1}: ${model.noteName(model.stepPitch(value))} | Drag ↕ note · Drag ↔ volume · Click gate | Shift+Wheel note · Ctrl+Wheel volume · Dbl-click reset">
+                    <span class="ds-lbl">${model.noteName(model.stepPitch(value))}</span>
+                    <div class="ds-pad"><div class="ds-vel" style="height:${Math.round(velocity * 100)}%;"></div><div class="ds-thumb" style="bottom:${Math.round(value * 100)}%;"></div></div>
+                </div>`;
+            };
+            const cardHtml = d => {
+                const p = d.params;
+                const rates = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+                const effectLetters = ['Q', 'C', 'T', 'O', 'F', 'K', 'Z', 'G'];
+                const chain = d.chain || {};
+                const copyOptions = snapshot.drones.filter(o => o.id !== d.id).map(o => `<option value="${o.id}">D${o.id + 1}</option>`).join('');
+                return `<div class="synth-instance-wrapper" id="drone-inst-${d.id}" data-drone="${d.id}" data-playing="${d.playing ? 1 : 0}" style="border:1px solid ${d.playing ? '#0f0' : '#0ff'};margin-bottom:5px;">
+                    <div class="loop-header drone-track-header" style="background:rgba(0,20,20,.6);border-bottom:1px dashed #0ff;">
+                        <strong style="color:#0ff;font-size:12px;">[${d.id + 1}]</strong>
+                        <input type="text" class="track-name" data-drone-name value="${escapeAttr(d.name)}" placeholder="Drone ${d.id + 1}" aria-label="Drone Name" style="border-color:#0ff;color:#0ff;">
+                        <span class="drone-track-state" data-drone-state style="color:#0ff;">${d.playing ? 'PLAYING' : 'STOPPED'}</span>
+                        <button type="button" class="std-btn small ${d.playing ? 'btn-red' : 'btn-green'}" data-drone-play>${d.playing ? 'STOP' : 'PLAY'}</button>
+                        <button type="button" class="std-btn small" data-drone-mute>${d.muted ? 'UNM' : 'MUTE'}</button>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:5px;background:#000500;padding:4px 8px;border-bottom:1px solid #222;align-items:center;">
+                        <label>RATE <select data-drone-select="rate" aria-label="Drone Rate">${rates.map(r => `<option value="${r}" ${Number(p.rate) === r ? 'selected' : ''}>1/${r}</option>`).join('')}</select></label>
+                        <label>LEN <input type="number" min="1" max="64" data-drone-select="stepsCount" value="${d.stepsCount}" style="width:38px;" aria-label="Steps Count"></label>
+                        <label>SCL <select data-drone-select="scale" aria-label="Scale">${model.scaleNames.map((name, i) => `<option value="${i}" ${Number(d.scale) === i ? 'selected' : ''}>${name}</option>`).join('')}</select></label>
+                        <label>GEN <select data-drone-rhythm aria-label="Rhythm Generator">${model.rhythmNames.map(r => `<option value="${r}">${r}</option>`).join('')}</select></label>
+                        <button type="button" class="std-btn btn-purple small" data-drone-generate>GO</button>
+                        <button type="button" class="std-btn btn-blue small" data-drone-evolve>EVL</button>
+                        <button type="button" class="std-btn btn-red small" data-drone-clear>CLR</button>
+                        <select data-drone-copy aria-label="Complete copy from another drone"><option value="">← GET</option>${copyOptions}</select>
+                    </div>
+                    <div class="drone-grid">
+                        <div class="knob-group"><h5>OSC MIX</h5>
+                            ${select('osc1Type', 'Osc 1', model.waveNames, model.waveLabels, d.params.osc1Type)}
+                            ${select('osc2Type', 'Osc 2', model.waveNames, model.waveLabels, d.params.osc2Type)}
+                            ${select('subType', 'Sub', model.waveNames, model.waveLabels, d.params.subType)}
+                            ${slider('volume', 'Level', 0, 2, 0.01, p.volume)}
+                            ${slider('pan', 'Pan', -1, 1, 0.1, p.pan)}
+                            ${slider('detune', 'Detune', 0, 50, 1, p.detune)}
+                            ${slider('unison', 'Unisn', 0, 1, 0.01, p.unison)}
+                            ${slider('subMix', 'Sub Osc', 0, 1, 0.01, p.subMix)}
+                            ${slider('fmAmt', 'FM', 0, 1000, 10, p.fmAmt)}
+                        </div>
+                        <div class="knob-group"><h5>VCF</h5>
+                            ${select('filterType', 'Type', model.filterNames, model.filterLabels, d.params.filterType)}
+                            ${slider('drive', 'Drive', 0, 100, 1, p.drive)}
+                            ${slider('cutoff', 'Cutoff', 20, 20000, 10, p.cutoff)}
+                            ${slider('res', 'Res', 0, 30, 1, p.res)}
+                            ${slider('envMod', 'Env Mod', 0, 10000, 10, p.envMod)}
+                            ${slider('punch', 'Punch', 0, 1000, 10, p.punch)}
+                        </div>
+                        <div class="knob-group"><h5>LFO / MOD</h5>
+                            ${slider('lfoRate', 'LFO Rate', 0.01, 30, 0.01, p.lfoRate)}
+                            ${slider('lfoDepth', 'LFO Dpth', 0, 5000, 10, p.lfoDepth)}
+                            ${slider('vibratoRate', 'Vib Rate', 0.1, 20, 0.1, p.vibratoRate)}
+                            ${slider('vibratoDepth', 'Vib Dpth', 0, 100, 1, p.vibratoDepth)}
+                            ${slider('glide', 'Glide', 0, 1, 0.01, p.glide)}
+                        </div>
+                        <div class="knob-group"><h5>ADSR</h5>
+                            ${select('noiseType', 'Noise', model.noiseNames, model.noiseLabels, d.params.noiseType)}
+                            ${slider('noiseMix', 'Noise', 0, 1, 0.01, p.noiseMix)}
+                            ${slider('attack', 'Attack', 0.001, 2, 0.001, p.attack)}
+                            ${slider('decay', 'Decay', 0.001, 5, 0.001, p.decay)}
+                            ${slider('sustain', 'Sustain', 0, 1, 0.01, p.sustain)}
+                            ${slider('release', 'Release', 0.001, 5, 0.001, p.release)}
+                        </div>
+                    </div>
+                    <div class="drone-seq-row" data-drone-steps>${Array.from({ length: d.stepsCount }, (_, i) => stepHtml(d, i)).join('')}</div>
+                    <div style="display:flex;align-items:center;gap:5px;margin:4px 0 2px;border-top:1px dashed #333;padding-top:4px;flex-wrap:wrap;">
+                        <span style="font-size:10px;font-weight:bold;color:#0ff;">FX CHAIN:</span>
+                        <input type="text" data-drone-chain value="${escapeAttr(d.signalChain)}" style="width:110px;font-size:10px;font-family:monospace;background:#000;color:#0ff;border:1px solid #044;" aria-label="Manual FX Chain">
+                        ${effectLetters.map(letter => `<button type="button" class="std-btn small ${model.fxEnabled(letter, chain) ? 'btn-green' : ''}" data-drone-fx="${letter}" title="Toggle ${letter} for this drone" aria-pressed="${model.fxEnabled(letter, chain) ? 'true' : 'false'}">${letter}</button>`).join('')}
+                        <span style="font-size:9px;color:#888;">supported: Q C T O F K Z G</span>
+                    </div>
+                </div>`;
+            };
+            const bindCard = (d, root) => {
+                const id = d.id;
+                root.querySelector('[data-drone-play]').addEventListener('click', () => send({ action: 'toggle', id }));
+                root.querySelector('[data-drone-mute]').addEventListener('click', () => send({ action: 'mute', id, value: !current(id)?.muted }));
+                const name = root.querySelector('[data-drone-name]');
+                name.addEventListener('change', () => send({ action: 'name', id, value: name.value }));
+                root.querySelectorAll('[data-drone-param]').forEach(input => {
+                    input.addEventListener('input', () => {
+                        const target = current(id); const key = input.dataset.droneParam;
+                        if (target) target.params[key] = Number(input.value);
+                        const out = root.querySelector(`[data-drone-value="${key}"]`); if (out) out.textContent = format(input.value);
+                        send({ action: 'param', id, key, value: Number(input.value) });
+                    });
+                });
+                root.querySelectorAll('[data-drone-select]').forEach(control => {
+                    control.addEventListener('change', () => {
+                        const key = control.dataset.droneSelect;
+                        const enumKey = ['osc1Type', 'osc2Type', 'subType', 'noiseType', 'filterType'].includes(key);
+                        const value = enumKey ? control.selectedIndex : (['rate', 'scale', 'stepsCount'].includes(key) ? Number(control.value) : control.value);
+                        send({ action: 'param', id, key, value });
+                    });
+                });
+                root.querySelector('[data-drone-generate]').addEventListener('click', () => send({ action: 'generate', id, rhythm: root.querySelector('[data-drone-rhythm]').value }));
+                root.querySelector('[data-drone-evolve]').addEventListener('click', () => send({ action: 'evolve', id }));
+                root.querySelector('[data-drone-clear]').addEventListener('click', () => send({ action: 'clear', id }));
+                root.querySelector('[data-drone-copy]').addEventListener('change', event => {
+                    const source = Number(event.target.value);
+                    if (Number.isInteger(source)) send(model.copyRequest(source, id));
+                    event.target.value = '';
+                });
+                root.querySelector('[data-drone-chain]').addEventListener('change', event => send({ action: 'chainSet', id, order: event.target.value.toUpperCase() }));
+                root.querySelectorAll('[data-drone-fx]').forEach(button => {
+                    button.addEventListener('click', () => {
+                        const target = current(id), request = model.fxToggle(button.dataset.droneFx, target?.chain, target?.signalChain);
+                        if (request) send({ ...request, id });
+                    });
+                });
+                const steps = root.querySelector('[data-drone-steps]');
+                const drag = { active: null };
+                steps.addEventListener('pointerdown', event => {
+                    const pad = event.target.closest?.('[data-drone-step]'); if (!pad) return;
+                    const target = current(id); if (!target) return;
+                    const index = Number(pad.dataset.droneStep); const box = pad.querySelector('.ds-pad')?.getBoundingClientRect();
+                    if (!box) return;
+                    drag.active = { id, index, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startPitch: Number(target.steps[index]), startVelocity: Number(target.vels[index]), width: Math.max(20, box.width), height: Math.max(20, box.height), axis: null, last: '' };
+                    try { pad.setPointerCapture(event.pointerId); } catch (e) {}
+                    try { pad.focus({ preventScroll: true }); } catch (e) {}
+                    event.preventDefault();
+                });
+                steps.addEventListener('pointermove', event => {
+                    const state = drag.active; if (!state || state.pointerId !== event.pointerId) return;
+                    const edit = model.dragValue(state, event.clientX - state.startX, event.clientY - state.startY);
+                    if (!edit) return;
+                    const key = edit.field + Math.round(edit.value * 20);
+                    if (key === state.last) return;
+                    state.last = key;
+                    const target = current(id);
+                    if (target) { if (edit.field === 'pitch') target.steps[state.index] = edit.value; else target.vels[state.index] = edit.value; }
+                    const element = steps.querySelector(`[data-drone-step="${state.index}"]`);
+                    if (element) {
+                        if (edit.field === 'pitch') {
+                            element.querySelector('.ds-thumb').style.bottom = (edit.value * 100) + '%';
+                            element.querySelector('.ds-lbl').textContent = model.noteName(model.stepPitch(edit.value));
+                        } else element.querySelector('.ds-vel').style.height = (edit.value * 100) + '%';
+                    }
+                    send({ action: 'step', id, index: state.index, field: edit.field, value: edit.value });
+                });
+                const endDrag = (event, cancelled) => {
+                    const state = drag.active; if (!state || state.pointerId !== event.pointerId) return;
+                    drag.active = null;
+                    const moved = Math.max(Math.abs(event.clientX - state.startX), Math.abs(event.clientY - state.startY));
+                    if (!cancelled && moved < 6) send({ action: 'step', id, index: state.index, field: 'gate', value: Number(current(id)?.gates[state.index]) > 0.5 ? 0 : 1 });
+                };
+                steps.addEventListener('pointerup', event => endDrag(event, false));
+                steps.addEventListener('pointercancel', event => endDrag(event, true));
+                steps.addEventListener('wheel', event => {
+                    const pad = event.target.closest?.('[data-drone-step]'); if (!pad) return;
+                    const target = current(id); if (!target) return;
+                    const index = Number(pad.dataset.droneStep);
+                    const delta = event.deltaY || event.deltaX;
+                    const element = steps.querySelector(`[data-drone-step="${index}"]`);
+                    if (event.shiftKey) {
+                        event.preventDefault();
+                        const step = event.ctrlKey ? 1 / 96 : 1 / 24;
+                        const value = model.clamp(Number(target.steps[index]) + (delta < 0 ? step : -step), 0, 1);
+                        target.steps[index] = value;
+                        if (element) { element.querySelector('.ds-thumb').style.bottom = (value * 100) + '%'; element.querySelector('.ds-lbl').textContent = model.noteName(model.stepPitch(value)); }
+                        send({ action: 'step', id, index, field: 'pitch', value });
+                    } else if (event.ctrlKey) {
+                        event.preventDefault();
+                        const value = model.clamp(Number(target.vels[index]) + (delta < 0 ? 0.05 : -0.05), 0, 1);
+                        target.vels[index] = value;
+                        if (element) element.querySelector('.ds-vel').style.height = (value * 100) + '%';
+                        send({ action: 'step', id, index, field: 'velocity', value });
+                    }
+                }, { passive: false });
+                steps.addEventListener('dblclick', event => {
+                    const pad = event.target.closest?.('[data-drone-step]'); if (!pad) return;
+                    const index = Number(pad.dataset.droneStep), target = current(id);
+                    if (!target) return;
+                    target.steps[index] = 0.5;
+                    target.vels[index] = 1;
+                    const element = steps.querySelector(`[data-drone-step="${index}"]`);
+                    if (element) {
+                        element.querySelector('.ds-thumb').style.bottom = '50%';
+                        element.querySelector('.ds-vel').style.height = '100%';
+                        element.querySelector('.ds-lbl').textContent = model.noteName(model.stepPitch(0.5));
+                    }
+                    send({ action: 'step', id, index, field: 'pitch', value: 0.5 });
+                    send({ action: 'step', id, index, field: 'velocity', value: 1 });
+                });
+                steps.addEventListener('keydown', event => {
+                    const pad = event.target.closest?.('[data-drone-step]'); if (!pad) return;
+                    const target = current(id); if (!target) return;
+                    const index = Number(pad.dataset.droneStep);
+                    const key = event.key;
+                    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'Enter'].includes(key)) return;
+                    event.preventDefault();
+                    if (key === ' ' || key === 'Enter') send({ action: 'step', id, index, field: 'gate', value: Number(target.gates[index]) > 0.5 ? 0 : 1 });
+                    else if (key === 'ArrowUp' || key === 'ArrowDown') send({ action: 'step', id, index, field: 'pitch', value: model.clamp(Number(target.steps[index]) + (key === 'ArrowUp' ? 1 / 24 : -1 / 24), 0, 1) });
+                    else send({ action: 'step', id, index, field: 'velocity', value: model.clamp(Number(target.vels[index]) + (key === 'ArrowRight' ? 0.05 : -0.05), 0, 1) });
+                });
+                return { id, root, name, state: root.querySelector('[data-drone-state]'), play: root.querySelector('[data-drone-play]'), mute: root.querySelector('[data-drone-mute]'), chain: root.querySelector('[data-drone-chain]'), steps, drag, stepCount: d.stepsCount };
+            };
+            const rebuild = list => {
+                container.innerHTML = ''; entries.length = 0;
+                for (const d of list) {
+                    const holder = document.createElement('div'); holder.innerHTML = cardHtml(d);
+                    const root = holder.firstElementChild; container.appendChild(root);
+                    entries.push(bindCard(d, root));
+                }
+                builtCount = list.length;
+            };
+            const refresh = () => {
+                const list = snapshot?.drones; if (!list) return;
+                if (list.length !== builtCount) rebuild(list);
+                list.forEach((d, i) => {
+                    const entry = entries[i]; if (!entry || entry.id !== d.id) return;
+                    const p = d.params;
+                    if (document.activeElement !== entry.name) entry.name.value = d.name;
+                    entry.state.textContent = d.playing ? 'PLAYING' : 'STOPPED';
+                    entry.state.style.color = d.playing ? '#0f0' : '#0ff';
+                    entry.play.textContent = d.playing ? 'STOP' : 'PLAY';
+                    entry.play.classList.toggle('btn-red', !!d.playing);
+                    entry.play.classList.toggle('btn-green', !d.playing);
+                    entry.root.dataset.playing = d.playing ? '1' : '0';
+                    entry.root.style.borderColor = d.playing ? '#0f0' : '#0ff';
+                    entry.mute.textContent = d.muted ? 'UNM' : 'MUTE';
+                    entry.root.querySelectorAll('[data-drone-param]').forEach(input => {
+                        const key = input.dataset.droneParam;
+                        if (document.activeElement !== input) { input.value = p[key]; const out = entry.root.querySelector(`[data-drone-value="${key}"]`); if (out) out.textContent = format(p[key]); }
+                    });
+                    entry.root.querySelectorAll('[data-drone-select]').forEach(control => {
+                        const key = control.dataset.droneSelect;
+                        if (document.activeElement === control) return;
+                        if (['osc1Type', 'osc2Type', 'subType', 'noiseType', 'filterType'].includes(key)) control.selectedIndex = Number(p[key]);
+                        else if (key === 'scale') control.value = d.scale;
+                        else if (key === 'stepsCount') control.value = d.stepsCount;
+                        else control.value = p[key];
+                    });
+                    if (document.activeElement !== entry.chain) entry.chain.value = d.signalChain || '';
+                    entry.root.querySelectorAll('[data-drone-fx]').forEach(button => {
+                        const on = model.fxEnabled(button.dataset.droneFx, d.chain);
+                        button.classList.toggle('btn-green', on); button.setAttribute('aria-pressed', String(on));
+                    });
+                    if (entry.stepCount !== d.stepsCount) {
+                        entry.steps.innerHTML = Array.from({ length: d.stepsCount }, (_, n) => stepHtml(d, n)).join('');
+                        entry.stepCount = d.stepsCount;
+                    } else {
+                        for (let n = 0; n < d.stepsCount; ++n) {
+                            if (entry.drag?.active && entry.drag.active.index === n) continue;
+                            const element = entry.steps.querySelector(`[data-drone-step="${n}"]`); if (!element) continue;
+                            const value = model.clamp(d.steps[n], 0, 1), velocity = model.clamp(d.vels[n], 0, 1), gate = Number(d.gates[n]) > 0.5;
+                            element.classList.toggle('muted', !gate);
+                            element.querySelector('.ds-thumb').style.bottom = (value * 100) + '%';
+                            element.querySelector('.ds-vel').style.height = (velocity * 100) + '%';
+                            element.querySelector('.ds-lbl').textContent = model.noteName(model.stepPitch(value));
+                        }
+                    }
+                });
+            };
+            return { refresh };
+        }
+        const droneUi = createDroneUi();
         async function poll() {
             try {
                 const snapshotFence=inputFxMutationSerial;

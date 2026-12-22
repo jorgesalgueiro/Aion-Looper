@@ -3692,3 +3692,43 @@ ${looper.slice(titleStart,titleEnd)}
    console.log('PASS: native INPUT FX preset library selector/save/rename/duplicate/move/delete controls share exact request shapes, stable IDs and focused ownership');
   }
 })().catch(error=>{console.error(error);process.exitCode=1;});
+
+// Native drone rack presentation model: the preserved reference note math,
+// bounded values and complete scale list stay testable without a DOM.
+{
+ const source=fs.readFileSync(path.join(root,'resources/native/looper.js'),'utf8');
+ const begin=source.indexOf('// DRONE_UI_MODEL_BEGIN'), end=source.indexOf('// DRONE_UI_MODEL_END',begin);
+ assert(begin>=0&&end>begin,'locate the production drone UI model');
+ const scope={};
+ vm.runInNewContext(source.slice(begin,end)+'\nglobalThis.createDroneUiModel=createDroneUiModel;',scope);
+ const model=scope.createDroneUiModel();
+ assert.equal(model.noteName(0),'C2');
+ assert.equal(model.noteName(12),'C3');
+ assert.equal(model.noteName(0.5),'C#2-50c','fractional offsets stay microtonal with cents');
+ assert.equal(model.stepPitch(0.5),0);
+ assert.equal(model.stepPitch(0.75),6);
+ assert.equal(model.stepPitch(2),12,'pitch clamps to the stored 0..1 range');
+ assert.equal(model.clamp(NaN,0,1),0,'non-finite input falls back to the minimum');
+ assert.equal(model.scaleNames.length,38,'all preserved reference scales remain selectable');
+ const drag={startPitch:0.5,startVelocity:0.5,width:100,height:100,axis:null};
+ assert.equal(model.dragValue(drag,2,3),null,'dead zone keeps a click a gate toggle');
+ const pitch=model.dragValue(drag,0,-20);assert.equal(pitch.field,'pitch');assert(Math.abs(pitch.value-0.7)<1e-9);
+ const locked=model.dragValue(drag,20,0);assert.equal(locked.field,'pitch');assert(Math.abs(locked.value-0.5)<1e-9,'axis locks after the first move');
+ const chain={equalizer:{enabled:true},compressor:{enabled:false},dusk:{enabled:false},zigZ:{enabled:false},griz:{enabled:false},drives:[{enabled:true},{enabled:false},{enabled:false}]};
+ const plain=request=>JSON.parse(JSON.stringify(request));
+ const order='QCATFODBVKZG';
+ assert.deepEqual(plain(model.fxToggle('Q',chain,order)),{action:'chainSet',effect:'equalizer',enabled:false,order});
+ assert.deepEqual(plain(model.fxToggle('C',chain,order)),{action:'chainSet',effect:'compressor',enabled:true,order});
+ assert.deepEqual(plain(model.fxToggle('T',chain,order)),{action:'chainSet',effect:'drive',enabled:false,index:0,order});
+ assert.deepEqual(plain(model.fxToggle('O',chain,order)),{action:'chainSet',effect:'drive',enabled:true,index:1,order});
+ assert.deepEqual(plain(model.fxToggle('F',chain,order)),{action:'chainSet',effect:'drive',enabled:true,index:2,order});
+ assert.equal(model.fxEnabled('K',chain),false,'K is the native Dusk routing letter');
+ assert.equal(model.fxEnabled('D',chain),false,'D is Delay metadata, not Dusk');
+ assert.equal(model.fxToggle('K',chain,order).effect,'dusk');
+ assert.equal(model.fxToggle('D',chain,order),null,'unsupported letters never produce a request');
+ const routed=model.fxToggle('Z',chain,'QC');
+ assert.equal(routed.order,'QCZ','enabling appends a missing routing letter');
+ assert.equal(model.fxToggle('Z',chain,'').order,'QCATFODBVKZG','empty routing falls back to the reference order');
+ assert.deepEqual(plain(model.copyRequest(3,1)),{action:'copy',id:3,target:1},'GET copies the chosen source into this drone');
+ console.log('PASS: native drone rack keeps reference note math, bounded values, native FX letters and copy direction');
+}

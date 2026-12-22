@@ -526,6 +526,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'+',code:'Equal',bubbles:true}))`);
  await evaluate(`document.querySelectorAll('.main-tab-btn')[1].click()`);
  assert(await evaluate(`document.getElementById('ws-drone').classList.contains('active')`));
+  {
+   const droneSnapshot=await evaluate(`AionNative.request({operation:'snapshot'})`);
+   assert.equal(await evaluate(`document.querySelectorAll('#drone-instances-container [data-drone]').length`),droneSnapshot.drones.length,'drone rack renders every native drone');
+   const dronePlaying=async()=>(await evaluate(`AionNative.request({operation:'snapshot'})`)).drones[0].playing;
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-play]').click()`);
+   let playing=false;
+   for(let n=0;n<60;++n){if(playing=await dronePlaying())break;await delay(50);}
+   assert(playing,'drone PLAY reaches the native bank');
+   await evaluate(`document.querySelector('#drone-instances-container [data-drone="0"] [data-drone-play]').click()`);
+   for(let n=0;n<60;++n){if(!(await dronePlaying())){playing=false;break;}await delay(50);}
+   assert(!playing,'drone STOP reaches the native bank');
+  }
  await evaluate(`document.querySelectorAll('.main-tab-btn')[0].click();document.querySelectorAll('.manual-tab-btn')[2].click()`);
  assert(await evaluate(`document.getElementById('manual-pt').classList.contains('active')`));
  await evaluate(`document.querySelectorAll('.manual-tab-btn')[0].click();document.getElementById('autoPlayAfterRecord').click()`);
