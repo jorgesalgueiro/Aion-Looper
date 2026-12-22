@@ -20574,4 +20574,25 @@ ACCEPTANCE CHECKLIST:
 - The existing single stop->re-arm case still passes.
 - New double-toggle regression: no pre-stop voice after the retained boundary, no new step, stage armed until the next grid.
 - Rebuild aion_core_tests from the exact source and run --drone; rebuild aion_dusk_processor_tests if its binary changes and rerun --project-save 64 and 128, retaining logs under build/agent-automation/runs/drone-restart-release-20261222/.
-- No protected path, docs, deepchat or configuration change; zero callback allocation preserved; fresh independent audio/state review before guarded commit/push.
+- No protected path, docs, deepchat or configuration change; zero callback allocation preserved; fresh independent audio/state review before guarded commit/push.AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Retained synchronized-stop release is voice-scoped when the sync grid changes between stop and re-arm.
+SOURCE CHECKPOINT: HEAD 76952924ffaa380bb6616bc673cbeb5a689e0051 + working tree (DroneBank.h 74f1c71f..., CoreTests.cpp dd38e558...).
+ACTIVE ASSIGNMENT: In source/core/DroneBank.h the retained release (releasePending/releaseAtFrame, render block near line 622) noteOffs every voice of the track. If setClock changes syncLoopFrames or syncOrigin between the synchronized stop and the re-arm, nextGridFrame can return a start earlier than releaseAtFrame, so the armed start at the new target creates voices that the retained release then cuts. Make the release voice-scoped (record the owned voice/start serial at stop and release only older voices) or run the owed release immediately when the recomputed target precedes releaseAtFrame, never dropping it silently. Preserve the accepted single and double stop->re-arm behavior. SMALLEST REPRODUCER: in tests/CoreTests.cpp (rate 8000, 120 BPM, 16000-frame grid) start the drone, stop at 16200, re-arm at 29000 after setClock(120,0,true,6000), render to 32200 and assert activeVoices(0)==1 with stage playing (currently the retained release cuts the 30000 start, leaving zero).
+ACCEPTANCE CHECKLIST:
+- Existing single and double stop->re-arm cases still pass.
+- A grid/loop-length change between stop and re-arm never releases a post-re-arm start; the owed pre-stop release still runs exactly once.
+- Hard stop/edit still invalidates a pending release; zero callback allocation preserved.
+- Rebuild aion_core_tests from the exact source and run --drone; retain logs under build/agent-automation/runs/.
+- No protected path, docs, deepchat or configuration change; fresh independent audio/state review before guarded commit/push.AUTHOR: SubQ Savant 1.4 Free, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: A synchronized stop after a grid-change re-arm must still release the post-re-arm drone voice.
+SOURCE CHECKPOINT: HEAD 77fdb3218852c0f62d4aa7c2247238d50edd0052 + working tree (DroneBank.h 8efb7407..., CoreTests.cpp 9f357151...).
+ACTIVE ASSIGNMENT: In source/core/DroneBank.h the retained stop release (render block lines 624-630) sets track.released=true and clears releasePending. After a grid-change re-arm and a new start, a second synchronized stop (lines 610-615) sets released=false and targetFrame=T3, but the retained release later runs at T1-15ms and sets released=true, so the stage-stopping block (lines 647-656) skips releaseTrack at T3 and the post-re-arm voice keeps sounding after the stage reaches stopped. Keep the retained release scoped to its owed voices without suppressing the newer scheduled stop release (separate completion flags or an equivalent serial-scoped stop release). SMALLEST REPRODUCER: extend the new grid-change case in tests/CoreTests.cpp: after the 30000 start, at 30500 set drone.playing=false, publish/beginBlock/render; assert stage==3; render through 36100; assert activeVoices(0)==0 (currently 1, the voice is still active at stage stopped).
+ACCEPTANCE CHECKLIST:
+- New regression fails before the fix and passes after; existing single/double stop->re-arm and grid-change cases still pass.
+- The owed pre-stop release still runs exactly once and never releases a post-re-arm start.
+- A second stop after the re-arm releases all voices at its own boundary; no voice remains active once the stage is stopped.
+- Hard stop/edit still invalidates a pending release; zero callback allocation preserved.
+- Rebuild aion_core_tests from the exact source and run --drone; retain logs under build/agent-automation/runs/.
+- No protected path, docs, deepchat or configuration change; fresh independent audio/state review before guarded commit/push.

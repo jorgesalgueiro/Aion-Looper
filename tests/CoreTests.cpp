@@ -275,6 +275,46 @@ static void droneTests() {
         check(bank->activeVoices(0)==0,"Pre-stop voice is released at the retained boundary after a double toggle");
         check(bank->activeStep(0)==heldStep,"Releasing the old voice runs no new step");
     }
+    // Grid change between a synchronized stop and the re-arm: the retained stop
+    // release stays scoped to the voices it owed and must not cut a start made at
+    // the new (shorter) loop boundary.
+    {
+        constexpr double rate=8000.0;
+        aion::DroneBank bank;
+        bank.prepare(rate);
+        bank.setClock(120.0,0.0,true,16000.0); // 4/4 at 120 BPM = 2s loop
+        aion::DroneBank::Settings settings{};
+        auto& drone=settings[0];
+        drone.playing=true;drone.stepsCount=4;drone.rate=0.25f;drone.volume=1.0f;
+        drone.attack=0.001f;drone.decay=0.05f;drone.sustain=0.8f;drone.release=0.01f;
+        bank.publish(settings);bank.beginBlock();
+        for(std::uint64_t f=0;f<16000;++f)bank.render(f);
+        bank.render(16000); // Start on the grid
+        check(bank.stage(0)==2&&bank.trackRunning(0),"Grid-change drone starts on the grid");
+        for(std::uint64_t f=16001;f<16200;++f)bank.render(f);
+        drone.playing=false;bank.publish(settings);bank.beginBlock();bank.render(16200);
+        check(bank.stage(0)==3,"Grid-change stop schedules at the old grid");
+        bank.setClock(120.0,0.0,true,6000.0); // Shorten the loop before the re-arm
+        drone.playing=true;bank.publish(settings);bank.beginBlock();bank.render(29000);
+        check(bank.stage(0)==1,"Re-arm after the grid change arms the new boundary");
+        for(std::uint64_t f=29001;f<=30000;++f)bank.render(f);
+        check(bank.stage(0)==2,"New grid boundary starts the re-armed drone");
+        check(bank.activeVoices(0)>0,"Re-armed drone sounds after the new grid start");
+        for(std::uint64_t f=30001;f<30500;++f)bank.render(f);
+        // A second synchronized stop after the re-arm must own its own release:
+        // the retained release owed by the first stop runs earlier and must not
+        // mark this newer stop as already released.
+        drone.playing=false;bank.publish(settings);bank.beginBlock();bank.render(30500);
+        check(bank.stage(0)==3,"Second stop after the re-arm schedules at the new grid");
+        for(std::uint64_t f=30501;f<=32200;++f)bank.render(f);
+        check(bank.activeVoices(0)==1,"Retained release does not cut the post-re-arm start");
+        // The second stop releases at 36000 - 15ms = 35880; the 0.01s amp
+        // release at 8kHz needs ~316 frames to reach idle, so 36100 would still
+        // count the tail. 36200 observes the released voice actually gone.
+        for(std::uint64_t f=32201;f<=36200;++f)bank.render(f);
+        check(bank.stage(0)==0,"Second synchronized stop finishes stopped");
+        check(bank.activeVoices(0)==0,"Second stop releases the post-re-arm voice at its own boundary");
+    }
     std::cout<<"PASS: drone tuning, audible stereo synthesis, grid-armed transport, clear/copy isolation and callback allocation at 64/128\n";
 }
 int main(int argc,char** argv) {

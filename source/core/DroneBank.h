@@ -581,6 +581,10 @@ public:
                         if (inheritsStop) {
                             track.releasePending = true;
                             track.releaseAtFrame = track.targetFrame;
+                            // Scope the owed release to the voices sounding now:
+                            // setClock may have moved the grid, so the next start
+                            // can precede releaseAtFrame and create newer voices.
+                            track.releaseSerial = serialCounter;
                         }
                         track.targetFrame = target;
                         track.released = false;
@@ -619,9 +623,12 @@ public:
             }
             // A re-armed restart still owes the retained stop release so the old
             // voices end at the original boundary rather than into the new start.
+            // Clearing releasePending is this release's own completion: a newer
+            // synchronized stop keeps its separate `released` flag and still
+            // releases every voice (including the post-re-arm start) at its own
+            // target below.
             if (track.releasePending && !track.released && static_cast<double>(frame) >= track.releaseAtFrame - 0.015 * rate) {
-                releaseTrack(d);
-                track.released = true;
+                releaseTrackUpTo(d, track.releaseSerial);
                 track.releasePending = false;
             }
             if (track.stage == stageArmed && static_cast<double>(frame) + 0.5 >= track.targetFrame) {
@@ -846,6 +853,7 @@ private:
         bool released = false;    // Stopping already released the voices.
         bool releasePending = false; // Armed restart still owes the retained stop release.
         double releaseAtFrame = 0;    // Retained stop boundary for that release.
+        std::uint64_t releaseSerial = 0; // Newest voice serial that release may cut.
         std::uint32_t stopEpoch = 0;
     };
     double stepFramesFor(const DroneRenderSettings& s) const noexcept {
@@ -1026,6 +1034,13 @@ private:
     }
     void releaseTrack(unsigned track) noexcept {
         for (auto& voice : voices) if (voice.active && voice.track == track) voice.amp.noteOff();
+    }
+    // Retained stop release: only the voices that existed when it was armed. A
+    // start at a recomputed grid target (loop length/origin changed between the
+    // stop and the re-arm) has a newer serial and must survive it.
+    void releaseTrackUpTo(unsigned track, std::uint64_t serial) noexcept {
+        for (auto& voice : voices)
+            if (voice.active && voice.track == track && voice.serial <= serial) voice.amp.noteOff();
     }
 
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
