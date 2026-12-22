@@ -20331,3 +20331,153 @@ ACCEPTANCE CHECKLIST:
 - End implementation at a candidate for normal fresh independent code review. Give its reviewer concrete post-acceptance release steps, without an acceptance-only worker loop. Only report publication after remote asset verification and a real release URL. Then continue native drone D Delay; sampler/tracker remain reserved to the isolated secondary agent.
 EVIDENCE: old manifest sha256 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e under build/release-20261221-source/build/agent-automation/native-drone-preview. Existing publisher implementation: build/agent-automation/preview_publisher.py; coordinator publish hook already runs after accepted commit/push and before next worker. Do not omit necessary independent review to solve ordering.
 POLICY: exact Go Savant HIGH only; shared RAM/heavy-job guard; UI freeze; raw deepchat archival before every update; no overlapping writers in main checkout. Owner already authorized repackaging, review, publication and both agents; no new product/UI scope is authorized.
+TASK TYPE: implementation
+FEATURE IDENTITY: Publish the native drone preview at the accepted pushed checkpoint
+SOURCE CHECKPOINT: commit H created by the accepted audit of tools/PackagePreview.py (origin/main after the guarded push)
+ACTIVE ASSIGNMENT: Complete the post-acceptance release stage at H. Do not create a handoff-only commit after H; the manifest and approval must bind to H. First confirm state phase ready_publish with auditedCommit == H == origin/main. If the acceptance push already advanced the phase to ready_worker, STOP and obtain a supported coordinator ready_publish retry (or enable previewPublisher before the next accepted publish); never edit state.json, fabricate ready_publish or bypass accepted_release_checkpoint. In a clean worktree at H (never the dirty main checkout), repackage win64 and linux-x64 Standalone previews with tools/PackagePreview.py from exact H blobs and the existing built binaries; record binary provenance honestly (binaries built at a0b0c33; a0b0c33..H contains only tools/PackagePreview.py and handoff docs, no compiled input) and rebuild if any compiled input changed. Verify each archive source file set and hashes equal H tracked tree minus only the approved non-build omissions, and that the embedded MANIFEST commit is H. Copy dist/ and the new manifest into the main checkout ignored build/ and dist/. Obtain a fresh read-only Go HIGH artifact review of the archives, nested source, sidecars, embedded MANIFEST, evidence and the exact new manifest sha256; it writes independent-approval.json citing that digest. The old a0b0c33 approval and manifest 513eedfd...674e are stale and cannot be reused. With that approval, enable previewPublisher and run the REAL coordinator publish path (coordinator.py publish; push is a no-op) so the hook publishes. Verify every remote asset and record the real release URL. Refuse on owner pause/stop, head advance, CI not green, remote identity mismatch or source drift. Then resume native drone D Delay; sampler/tracker stay with the isolated secondary agent.
+ACCEPTANCE CHECKLIST:
+- Manifest and approval bind to H, not a later handoff commit; a moved head is refused with the stale-manifest message.
+- Source set/hashes and embedded MANIFEST verified against exact H blobs; package logs and .sha256 sidecars retained.
+- Fresh independent artifact approval names the exact new manifest digest; old approval, owner-stop and source-drift refusals demonstrated.
+- Publication only through the real ready_publish coordinator path; remote assets verified and the real release URL reported. No state edit, force-push or non-head publication.
+- Actual packaging/publisher checks run outside the model; full logs and final source/manifest/reviewer identities retained.
+EVIDENCE: build/agent-automation/native-drone-preview/candidate-handoff-ordering-repair-20261222.txt; build/agent-automation/direct-checks/package-preview-omission-20261222T142702027411Z-ff4629a3.log (6 tests OK); build/agent-automation/direct-checks/preview-publisher-ordering-20261222T142702027902Z-6952fe9c.log (22 tests OK); old manifest sha256 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e.
+POLICY: exact Go Savant HIGH only; shared RAM/heavy-job guard; UI freeze; raw deepchat archival before every update; no overlapping writers in the main checkout; no new product/UI scope.AUTHOR: SubQ Savant 1.4 Free / implementation worker, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Publish the native drone preview at the accepted pushed checkpoint
+SOURCE CHECKPOINT: H = af941b9300e4f5db1cfad47b0d35e94c87c4a512 (origin/main). Shipped binaries were built at a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8.
+ACTIVE ASSIGNMENT: CANDIDATE HANDOFF, NOT PUBLISHED. I prepared and verified the H-bound preview artifacts and manifest, but the post-acceptance release stage cannot complete in this harness: the 14:42 acceptance push already consumed ready_publish (state phase is now implementing), and preview_publisher.verify_manifest refuses the main checkout because it holds tracked owner/protected modifications. I did not edit state.json, enable previewPublisher or publish anything.
+
+WHAT WAS DONE
+- Clean detached worktree at H (build/release-H-af941b9, .deps junction only for notice reads).
+- Repackaged both platforms with tools/PackagePreview.py from exact H blobs and the existing binaries: win64 zip 10253447 bytes sha256 2a430f18c4d96ba45135fc28e23a5e39a295e952a6dc39bb5131e563525407d6; linux-x64 tar.gz 12589691 bytes sha256 3a640d612e11138099f673f95b6010cfe068765cc652c037a4a03cc26d64f045.
+- Binary provenance: a0b0c33..H changes only deepchat.txt, deepchatlog.txt and tools/PackagePreview.py (no compiled input), so the built binaries are reused: Windows 9c841da7b02c3545a5321f09d377a9c9ef2fa787c6427f3f4bfacf2c444a00ba, Linux d05ddd8380bb9a0c4d1600ebeaa3900e89a97c27f3e1a5028479e63cb0b60cf1.
+- Verified source set/hashes = H tree minus the five approved omissions (690 entries) and embedded MANIFEST commit = H for both archives.
+- Prepared manifest sha256 7189a33939d220de4b699e052244c327f137d3f5361cc23318fe9daaa93ddc92 (tag v0.4.3-preview.20261222); it verifies in the clean H worktree. Copied dist/, evidence, notes and the manifest into the main checkout's ignored paths.
+- The old a0b0c33 manifest 513eedfd...674e and approval 44e39e18...86a are stale and were not reused.
+
+ACCEPTANCE CHECKLIST:
+- Archives and manifest bind to H, not a later handoff commit; source set/hashes and embedded MANIFEST were verified against exact H blobs.
+- Binary reuse is honest and rebuild is required if any compiled input changed.
+- Publication is refused until a supported ready_publish retry exists and the publisher's clean-checkout guard can pass; no state edit or guard bypass.
+- No further handoff-only commit was made after H.
+
+EVIDENCE:
+- build/agent-automation/native-drone-preview/release-manifest.json (7189a339...)
+- build/agent-automation/native-drone-preview/release-evidence-H/ (summary.txt, source-export verification, repackage logs, reused build/smoke/ldd logs)
+- build/agent-automation/native-drone-preview/source-export-verification-at-H-20261222T145234812Z.log
+- build/agent-automation/native-drone-preview/main-checkout-verify-refusal-20261222T145639272Z.log
+- build/agent-automation/watchdog-ram-recovery.log (publish at 14:42:27Z, then launch)
+POLICY: exact Go Savant HIGH only; shared RAM/heavy-job guard; UI freeze; raw deepchat archival before every update; no overlapping writers; no new product/UI scope; never loosen a guard to pass.
+AUTHOR: SubQ Savant 1.4 Free / implementation worker, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Publish the native drone preview at the accepted pushed checkpoint
+SOURCE CHECKPOINT: H = af941b9300e4f5db1cfad47b0d35e94c87c4a512 (origin/main). Shipped binaries were built at a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8.
+ACTIVE ASSIGNMENT: CANDIDATE HANDOFF, NOT PUBLISHED. I prepared and verified the H-bound preview artifacts and manifest, but the post-acceptance release stage cannot complete in this harness: the 14:42 acceptance push already consumed ready_publish (state phase is now implementing), and preview_publisher.verify_manifest refuses the main checkout because it holds tracked owner/protected modifications. I did not edit state.json, enable previewPublisher or publish anything.
+
+WHAT WAS DONE
+- Clean detached worktree at H (build/release-H-af941b9, .deps junction only for notice reads).
+- Repackaged both platforms with tools/PackagePreview.py from exact H blobs and the existing binaries: win64 zip 10253447 bytes sha256 2a430f18c4d96ba45135fc28e23a5e39a295e952a6dc39bb5131e563525407d6; linux-x64 tar.gz 12589691 bytes sha256 3a640d612e11138099f673f95b6010cfe068765cc652c037a4a03cc26d64f045.
+- Binary provenance: a0b0c33..H changes only deepchat.txt, deepchatlog.txt and tools/PackagePreview.py (no compiled input), so the built binaries are reused: Windows 9c841da7b02c3545a5321f09d377a9c9ef2fa787c6427f3f4bfacf2c444a00ba, Linux d05ddd8380bb9a0c4d1600ebeaa3900e89a97c27f3e1a5028479e63cb0b60cf1.
+- Verified source set/hashes = H tree minus the five approved omissions (690 entries) and embedded MANIFEST commit = H for both archives.
+- Prepared manifest sha256 7189a33939d220de4b699e052244c327f137d3f5361cc23318fe9daaa93ddc92 (tag v0.4.3-preview.20261222); it verifies in the clean H worktree. Copied dist/, evidence, notes and the manifest into the main checkout's ignored paths.
+- Ordering: an accepted audit commits its next assignment (deepchat.txt/
+  deepchatlog.txt) as H', so a manifest prepared before that commit is stale by
+  construction. Final packaging/approval must bind to H' after the commit and
+  before the publish hook; the harness exposes no worker window there.
+- The old a0b0c33 manifest 513eedfd...674e and approval 44e39e18...86a are stale and were not reused.
+
+ACCEPTANCE CHECKLIST:
+- Archives and manifest bind to H, not a later handoff commit; source set/hashes and embedded MANIFEST were verified against exact H blobs.
+- Binary reuse is honest and rebuild is required if any compiled input changed.
+- Publication is refused until a supported ready_publish retry exists and the publisher's clean-checkout guard can pass; no state edit or guard bypass.
+- No further handoff-only commit was made after H.
+
+EVIDENCE:
+- build/agent-automation/native-drone-preview/release-manifest.json (7189a339...)
+- build/agent-automation/native-drone-preview/release-evidence-H/ (summary.txt, source-export verification, repackage logs, reused build/smoke/ldd logs)
+- build/agent-automation/native-drone-preview/source-export-verification-at-H-20261222T145234812Z.log
+- build/agent-automation/native-drone-preview/main-checkout-verify-refusal-20261222T145639272Z.log
+- build/agent-automation/watchdog-ram-recovery.log (publish at 14:42:27Z, then launch)
+POLICY: exact Go Savant HIGH only; shared RAM/heavy-job guard; UI freeze; raw deepchat archival before every update; no overlapping writers; no new product/UI scope; never loosen a guard to pass.
+AUTHOR: Echo, owner-authorized synth quality gate, 22 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - owner explicitly requires the native synth to be at least as good as the Ascii synth before further synth features.
+FEATURE IDENTITY: Native drone synth sound and musical workflow comparison
+SOURCE CHECKPOINT: accepted native drone preview at af941b9300e4f5db1cfad47b0d35e94c87c4a512
+ACTIVE ASSIGNMENT: Compare the completed native analog drone core against Ascii-Looper's synth using the existing controls and approved darkwave/gothic/experimental analog direction. Assess sound and musical workflows, not sample-for-sample fidelity. Produce reproducible paired renders and a concise independent-reviewable comparison, repair-plan findings and explicit listening limitations. Do not advance to new synth features until the assessed native scope is at least as good; never infer subjective quality from passing numerical tests alone. Sampler/tracker implementation is reserved to the isolated secondary agent and needs independent review before integration.
+ACCEPTANCE CHECKLIST:
+- Preserve note generation, scale/microtones, velocities, spiritual tuning semantics, timing, CLR retaining pitches and complete GET copy. Compare existing controls/workflows, stable IDs and saved compatibility against the reference. No new UI or redesign.
+- Compare representative sustained low drones, detuned intervals, high notes, noise/filter/drive/envelope settings, edits and stereo behaviour. Check pitch/timing accuracy, finite output, stable transitions, bounded real-time work and useful analog depth. Exact PCM identity is diagnostic, not a completion requirement.
+- Use existing synthetic reference/native render harnesses and focused audio/state/GUI/CLI checks. Retain paired WAVs, exact settings/source/binary/runner identities and concise results. Reuse unchanged passing checks; run needed 64/128 checks rather than broad build/test loops.
+- Record concrete native regressions and missing approved functions honestly. If musical listening or device comparison cannot be performed, mark it pending and request that quality decision rather than claim parity/superiority or continue more synth features.
+- Stop at the comparison candidate for fresh independent audio/state/concurrency review. Do not self-approve, commit, push or edit protected files. Archive old deepchat raw bytes before updates; keep exact Go Savant HIGH and the shared memory/heavy-job guard.
+REFERENCE: resources/ui/Modules synth implementation and approved docs/DRONE_SYNTH_PROPOSAL.md; inspect exact current definitions through targeted retrieval. Owner comparison direction is retained in build/agent-automation/native-drone-preview/owner-synth-comparison-gate.txt. Private research and owner audio remain excluded.
+AUTHOR: Echo, owner-authorized synth quality gate, 22 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - owner requires the native synth to be at least as good as the Ascii synth before further synth features.
+FEATURE IDENTITY: Native drone synth sound and musical workflow comparison
+SOURCE CHECKPOINT: af941b9 (accepted native drone preview); working tree retained as found.
+STATUS: comparison candidate complete; independent audio/state/concurrency review required; listening decision PENDING.
+
+OUTCOME
+Paired native/reference renders and a workflow comparison are in
+build/agent-automation/native-drone-preview/comparison-20261222/COMPARISON.md.
+- 38/38 scale/tuning entries and 54/54 note frequencies exact; 98/98 generated gate patterns exact under the identical RNG; step pitches exact in 82/98 (the rest are microtonal rounding).
+- Clean pitch within 6 cents at 440/432/111-Hz references (FFT-resolution limited).
+- Biggest gap: native is far darker (high-band energy ~0.00005 vs ~0.06; median spectral cosine 0.76). Main causes: filter envelope decays instead of holding (DroneBank.h:892-898 vs droneSynth.js:1874-1885) and no post-VCA saturation (DroneBank.h:899-904 vs droneSynth.js:1647-1697).
+- Further findings: FM is ring-mod, live edits unsmoothed, LFO depth unclamped, unison spread ignores base detune, resonance mapping differs, sync rounds instead of ceilings, microtonal interval rounding.
+- Missing approved functions: drone MIDI note input, D/B/A/V chain DSP, synth presets/ALD import, solo/meter/master-mix.
+
+EVIDENCE
+COMPARISON.md, identities.json, analysis.json, generation-comparison.json,
+native-*.wav/reference-*.wav, native-render.log, reference-render.log,
+native-core-drone.log, native-processor-drone-64/128.log (all PASS).
+Harness: drone_probe.cpp (native), reference_render.cjs (modeled Web Audio),
+reference_generation.cjs, analyze.cjs, identities.cjs.
+
+REMAINING / GATES
+- Owner listening comparison is pending; no parity or superiority claim.
+- Repair H1/H2 and review M1-M3, then repeat the paired renders.
+- No new synth feature until the owner accepts this gate.
+- Reference audio render is modeled Web Audio, not WebView2; no device/host checks.
+
+NEXT
+Fresh independent review of this candidate; then the prioritized repairs.
+AUTHOR: Echo, owner-authorized synth quality gate, 22 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - owner requires the native synth to be at least as good as the Ascii synth before further synth features.
+FEATURE IDENTITY: Native drone synth sound and musical workflow comparison
+SOURCE CHECKPOINT: af941b9 (accepted native drone preview); working tree retained as found.
+STATUS: comparison candidate complete; independent audio/state/concurrency review required; listening decision PENDING.
+
+OUTCOME
+Paired native/reference renders and a workflow comparison are in
+build/agent-automation/native-drone-preview/comparison-20261222/COMPARISON.md.
+- 38/38 scale/tuning entries and 54/54 note frequencies exact; 98/98 generated gate patterns exact under the identical RNG; step pitches exact in 82/98 (the rest are microtonal rounding).
+- Clean pitch within 6 cents at 440/432/111-Hz references (FFT-resolution limited).
+- Biggest gap: native is far darker (high-band energy ~0.00005 vs ~0.06; median spectral cosine 0.76). Main causes: filter envelope decays instead of holding (DroneBank.h:892-898 vs droneSynth.js:1874-1885) and no post-VCA saturation (DroneBank.h:899-904 vs droneSynth.js:1647-1697).
+- Further findings: FM is ring-mod, live edits unsmoothed, LFO depth unclamped, unison spread ignores base detune, resonance mapping differs, sync rounds instead of ceilings, microtonal interval rounding.
+- Missing approved functions: drone MIDI note input, D/B/A/V chain DSP, synth presets/ALD import, solo/meter/master-mix.
+
+EVIDENCE
+COMPARISON.md, identities.json, analysis.json, generation-comparison.json,
+native-*.wav/reference-*.wav, native-render.log, reference-render.log,
+native-core-drone.log, native-processor-drone-64/128.log (all PASS).
+Harness: drone_probe.cpp (native), reference_render.cjs (modeled Web Audio),
+reference_generation.cjs, analyze.cjs, identities.cjs.
+
+REMAINING / GATES
+- Owner listening comparison is pending; no parity or superiority claim.
+- Repair H1/H2 and review M1-M3, then repeat the paired renders.
+- No new synth feature until the owner accepts this gate.
+- Reference audio render is modeled Web Audio, not WebView2; no device/host checks.
+
+NEXT
+Fresh independent review of this candidate; then the prioritized repairs.
+
+AUTHOR: Codex access-policy repair, 22 December 2026.
+RECOVERY: helper_path_outside was a lexical false positive for the punctuation between two adjacent quoted search identifiers, drone and Drone. Reassessed original events and both retained helper exports with unchanged opencode.jsonc privacy rules; both helpers complete/quiescent, exact model/session identities retained. Original rejected reports preserved as *.before-quoted-alternative-repair.
+INDEPENDENT REVIEW REQUIRED: also inspect build/agent-automation/helper_policy.py and the added privacy regression in test_opencode_go.py. Confirm only a slash tightly joining two complete quoted identifier words is prose; quoted root, path operands, spaced alternatives, absolute outside and private paths still reject. Run retained helper privacy regression as needed. Do not accept this tooling repair or product candidate on tests alone.
+
+RELEASE ALREADY PUBLISHED: v0.4.3-preview.20261222 at af941b9. Do not repeat release packaging/publication. OWNER QUALITY GATE: Review the synth comparison and its modeled-WebAudio limitations independently. Sound quality takes priority over exact Ascii PCM. Darker spectra alone are not a quality failure. Verify actual control/timing/state defects and reference-model correctness before assigning repairs; do not claim musical parity/superiority while listening is pending. No new synth feature before this owner gate is resolved. Sampler candidate remains isolated and awaits its own independent review.
