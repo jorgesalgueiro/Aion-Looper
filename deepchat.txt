@@ -1,10 +1,13 @@
-AUTHOR: independent audit session, 21 December 2026.
+AUTHOR: independent audit, 22 December 2026.
 TASK TYPE: implementation
-FEATURE IDENTITY: EXP ALL sample-aligned DRY/WET stems for committed drone and sampler tracks; loop-track EXP ALL is accepted and drones/samplers have no native stem path.
-ACTIVE ASSIGNMENT: Extend the existing MasterRecorder/EXP ALL transaction to committed drone and sampler tracks, reusing the performed-master take, the approved dry-before-FX / wet-after-FX-before-fader-pan-mute contract and the existing stem naming, ownership and rollback. Derive each tap only from an actual existing native drone/sampler output stage; if a tap or destination policy is undefined, stop and ask the owner instead of choosing silently. Keep hosted-instrument tracks out of scope (hosting does not exist) and do not touch mastering, .trk replay or the shared performance timeline.
+FEATURE IDENTITY: Native drone shared-FX integration, DroneId 0 first
+FEATURE SCOPE: apply a drone's retained chain (signalChain/fxStateMask/fxParams/activePresets) to its bus through the existing loop FX DSP and preset library, with no new visible controls.
+SOURCE CHECKPOINT: 32048502c2cdcc6c4116175dd3155831adce6bab plus the accepted analog drone slice.
+ACTIVE ASSIGNMENT: Extend the drone render snapshot and Processor drone session so DroneId 0's chain is prepared into bounded per-track FX storage and processed on its bus by reusing the existing loop FX kernels and preset library; add chain get/edit actions to the existing "drone" request and DroneState with older-state defaults, exact copy semantics and malformed-state rejection.
 ACCEPTANCE CHECKLIST:
-- Admission excludes stopped/empty/armed/uncommitted drone and sampler tracks; muted/solo-excluded tracks still write full-length stems.
-- Exact source-aligned mono/stereo DRY and post-FX WET at 64/128, preserving input/loop stems and the performed master.
-- Overwrite conflict, authorized rollback, header/finalize/publish failure and cancel/device-release cleanup publish no partial set; zero audio-callback allocation, free or lock.
-- Snapshot masterRecordStems, CLI stems, native GUI text and saved status identify each stem; no APVTS/schema change without explicit migration.
-- Focused production-processor regressions and docs updated; fresh independent audio/state/concurrency review before any guarded commit/push; protected owner paths untouched.
+- Empty chain is exact passthrough; a non-empty DroneId 0 chain audibly processes the drone bus and bypass/clear recovers cleanly.
+- 64/128 Windows/Linux PCM and exact state roundtrip; unknown/malformed chain state rejected without mutation.
+- Zero tracked callback new/delete, FX storage prepared off audio, one message writer.
+- Reuse passing Windows checks; rerun the isolated Linux gate and full-preset UI/Standalone after the change.
+- Fresh independent audio/state/concurrency audit before guarded commit/push.
+REMAINING: DroneId 1-19 chain rollout after DroneId 0 is accepted; dedicated percussion and texture layers stay later slices.

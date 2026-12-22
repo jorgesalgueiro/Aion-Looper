@@ -1,5 +1,6 @@
 #pragma once
 #include "core/SpscQueue.h"
+#include "core/DroneBank.h"
 #include "core/Transport.h"
 #include "core/OutputLatency.h"
 #include "core/LoopBank.h"
@@ -290,6 +291,10 @@ public:
     ~Engine();
     void prepare(double sampleRate, std::uint32_t poolFrames = LoopBank::defaultFrames,DeviceOutputLatency outputLatency = {});
     void configureSync(SyncSettings settings) noexcept {loops.configureSync(settings);inputMixer.setTempo(settings.bpm);}
+    // Message owner only: publish one complete drone settings snapshot to the
+    // audio owner through the wait-free triple buffer. Never touches audio state.
+    void publishDroneSettings(const DroneBank::Settings& settings) noexcept {drones->publish(settings);}
+    DroneBank& droneBank() noexcept {return *drones;}
     void setMonitoring(bool enabled) noexcept { monitoring = enabled; }
     bool configureMixer(const MixerSettings& settings) noexcept {return inputMixer.configure(settings);}
     void setMetronome(bool enabled,float volume) noexcept {metronome.setEnabled(enabled);metronome.setVolume(volume);}
@@ -660,6 +665,9 @@ private:
     bool applyArpMidi(unsigned,unsigned,unsigned) noexcept;
     std::unique_ptr<SpscQueue<ArpMidiReceipt,512>> arpMidiResults=std::make_unique<SpscQueue<ArpMidiReceipt,512>>();
     LoopBank loops;
+    // Audio-owned voice bank; settings arrive via triple buffer. Heap-owned so
+    // Engine stays small enough for the existing stack fixtures.
+    std::unique_ptr<DroneBank> drones = std::make_unique<DroneBank>();
     struct PendingDelayEdit {
         DelayEditRequest request{};bool active=false,preparing=false,finished=false;
         std::uint64_t installation=0;DelayEditResult completion{};

@@ -3429,17 +3429,19 @@ int projectSaveProcessorTests(int block){
     // Native state parser round-trip: the exact state block still restores the
     // global/MIDI/AFX values through the ordinary host-state entry.
     {
-        AionProcessor restored(AionProcessor::ExportDestination{},AionProcessor::OutputLatencyReader{},
+        // Large processor state belongs on the heap; the Windows main-thread
+        // stack cannot hold another complete instance beside this test's locals.
+        auto restored=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},AionProcessor::OutputLatencyReader{},
             nullptr,nullptr,root.getChildFile("recent-restored.json"),root.getChildFile("recovery-restored"));
-        requireIsolatedProjectRecovery(restored,root,"state round-trip recovery path is isolated");
-        restored.setPlayConfigDetails(2,2,48000,block);restored.prepareToPlay(48000,block);
-        restored.setStateInformation(stateBytes.data(),static_cast<int>(stateBytes.size()));
+        requireIsolatedProjectRecovery(*restored,root,"state round-trip recovery path is isolated");
+        restored->setPlayConfigDetails(2,2,48000,block);restored->prepareToPlay(48000,block);
+        restored->setStateInformation(stateBytes.data(),static_cast<int>(stateBytes.size()));
         juce::AudioBuffer<float> restoredAudio(2,block);juce::MidiBuffer restoredMidi;
         auto restoredState=juce::var{};
         for(unsigned n=0;n<4000;++n){
-            restoredState=restored.request({juce::JSON::parse(R"({"operation":"snapshot"})")});
+            restoredState=restored->request({juce::JSON::parse(R"({"operation":"snapshot"})")});
             if(static_cast<int>(restoredState["afxCount"])==1)break;
-            restoredAudio.clear();restored.processBlock(restoredAudio,restoredMidi);
+            restoredAudio.clear();restored->processBlock(restoredAudio,restoredMidi);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         loadCheck(std::abs(static_cast<double>(restoredState["masterGain"])-1.25)<1e-6,"state round-trip master");

@@ -1356,6 +1356,21 @@ public:
     // D2b31-1 detached staging. Filled exclusively by the bounded reader after
     // every section has validated; consumed once by the message commit after the
     // audio boundary accepted the PCM + prepared FX transaction.
+    // Message-owned native drone session. The renderable subset is published to
+    // the audio owner through Engine's wait-free snapshot; legacy FX metadata is
+    // retained verbatim here for complete copy and exact state roundtrip.
+    struct DroneModel {
+        aion::DroneRenderSettings render{};
+        juce::String name, signalChain{"QCATFODBVKZG"};
+        juce::var fxParams, activePresets;
+        int fxStateMask=0;
+        bool midiEnabled=false;
+    };
+    struct DroneSession {
+        std::array<DroneModel,aion::droneCapacity> drones{};
+        unsigned count=aion::droneDefaultCount;
+        std::uint32_t editEpoch=0;
+    };
     struct ProjectOpenStaged {
         EqBank eq{};
         CompressorBank compressors{};
@@ -1371,6 +1386,7 @@ public:
         aion::MidiSettings midi{};
         aion::MixerSettings mixer{};
         aion::InputFxLibrary inputFxLibrary{};
+        DroneSession drone{};
         RestoredFullPreset intent{};
         aion::LoopBank::EffectsBank effects{};
         aion::LoopBank::ArpBank arpRender{};
@@ -1390,5 +1406,13 @@ private:
     bool driveRequest(const juce::var&,juce::DynamicObject&);
     void saveDrives(juce::ValueTree&);
     static bool readDrives(const juce::ValueTree&,DriveBanks&);
+    // Native drone session (message-owned, guarded by midiSettingsMutex).
+    DroneSession droneSession;
+    std::uint64_t droneRandomSeed=0x2545f4914f6cdd1dull;
+    void publishDroneSettings();
+    void droneSnapshot(juce::DynamicObject&);
+    bool droneRequest(const juce::var&,juce::DynamicObject&);
+    void saveDrones(juce::ValueTree&);
+    static bool readDrones(const juce::ValueTree&,DroneSession&);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AionProcessor)
 };

@@ -56,7 +56,7 @@ void Engine::prepare(double sampleRate, std::uint32_t poolFrames,DeviceOutputLat
     if (preparedRate != rate || loops.capacity() != std::clamp(poolFrames / LoopBank::blockFrames, 1u, LoopBank::maxBlocks) * LoopBank::blockFrames)
         loops.prepare(poolFrames, static_cast<std::uint32_t>(rate * 0.005), rate);
     else (void) loops.apply(LoopAction::stopAll, 0);
-    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);inputMixer.prepare(rate);monitorLoopGate=1.0f;monitorLoopGateInitialized=false;preparedRate = rate;
+    loops.resetTimeline();loops.resetMeterGraphEvents(generation());liveInput->cancel();meterTransfer->reset();meterGraphStarts->clear();sentWaveforms.fill(0);waveformCursor=0;metronome.prepare(rate);countIn.prepare(rate);inputMixer.prepare(rate);drones->prepare(rate);monitorLoopGate=1.0f;monitorLoopGateInitialized=false;preparedRate = rate;
     // Prepared bounded recorder storage: several seconds of unread performed mix
     // plus a hard per-take limit. Allocated only here, never in the callback.
     {
@@ -259,6 +259,8 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
     }
     const auto metroClock=loops.syncView();
     metronome.configure(static_cast<float>(metroClock.settings.bpm),static_cast<float>(metroClock.origin/preparedRate),metroClock.settings.numerator);
+    drones->setClock(metroClock.settings.bpm,metroClock.origin,metroClock.settings.mode!=SyncMode::off);
+    drones->beginBlock();
     int loopApplied = 0;
     int applied = 0; // Bound work even when many past-due commands arrive together.
     // Hosts may flush MIDI with no samples. Dispatch at the current frame,
@@ -399,17 +401,24 @@ void Engine::process(float* const* channels, int count, int frames,std::span<con
         }
         float recordLeft=0.0f,recordRight=0.0f;
         const float monitorLevel=inputMixer.monitorLevel();
+        // Native drone bus: one bounded render per sample, mixed into both the
+        // performed-master take and the monitor path. It is not an input, so
+        // input mute/solo/monitoring do not gate it, matching the reference bus.
+        const auto droneSample = drones->render(frame);
         for (int c = 0; c < count; ++c) {
             if (channels[c] == nullptr) continue;
             const float loopValue = c == 0 ? loopOutput.left : (c == 1 ? loopOutput.right : 0.0f);
             const float inputValue = c == 0 ? taps.performed.left : (c == 1 ? taps.performed.right : 0.0f);
+            const float droneValue = c == 0 ? droneSample.left : (c == 1 ? droneSample.right : 0.0f);
             // Performed master tap M: input mute applies, input solo and
             // monitoring do not; existing loop fader/pan/mute/solo still apply.
-            const double recordScaled=(static_cast<double>(inputValue)+loopValue)*gain;
+            const double recordScaled=(static_cast<double>(inputValue)+loopValue+droneValue)*gain;
             // Monitor branch MON: mute applies on the strip; inputMonitor gates
             // only this listening branch; input solo mutes loops monitor-only.
+            // The drone bus is a master source, so monitor level does not gate it.
             const double monitorScaled=(static_cast<double>(monitoring ? inputValue : 0.0f)
-                +static_cast<double>(loopValue)*monitorLoopGate)*gain*monitorLevel;
+                +static_cast<double>(loopValue)*monitorLoopGate)*gain*monitorLevel
+                +static_cast<double>(droneValue)*gain;
             const double combined=monitorScaled+(c<2?click:0.0f);
             preClampPeak=std::max(preClampPeak,static_cast<float>(std::abs(combined)));
             const float mainOutput=hardClampForTest

@@ -117,8 +117,65 @@ static void hostTransportTests() {
     check(allocations==0,"Host snapshot callback allocation/free");
     std::cout<<"PASS: optional host validation, preroll, meter/cycle, loss/reset and coherent bounded snapshots at 64/128\n";
 }
+static void droneTests() {
+    // Tuning meanings: a4 retunes A4, rootHz pins C2, default stays 440.
+    check(std::abs(aion::droneFrequency(21,69.0)-528.0)<1e-9,"A4 reference retunes A4");
+    check(std::abs(aion::droneFrequency(23,36.0)-111.0)<1e-9,"rootHz pins C2");
+    check(std::abs(aion::droneFrequency(0,69.0)-440.0)<1e-9,"default A4=440");
+    check(std::abs(aion::droneFrequency(36,36.0)-121.0)<1e-9,"microtonal rootHz 121 pins C2");
+    for(int block:{64,128}){
+        auto engine=std::make_unique<aion::Engine>();engine->prepare(8000,8192);
+        engine->enqueue({32,1.0f}); // Master gain starts at zero until commanded.
+        auto settings=std::make_unique<aion::DroneBank::Settings>();
+        auto& source=(*settings)[0];
+        source.playing=true;source.volume=1.0f;source.cutoff=6000.0f;source.resonance=4.0f;
+        source.attack=0.001f;source.decay=0.05f;source.sustain=0.8f;source.release=0.02f;
+        source.stepsCount=4;source.rate=8.0f;source.scale=0;source.osc1Type=2;source.osc2Type=3;
+        source.subMix=0.3f;source.noiseMix=0.0f;source.pan=0.6f;
+        for(unsigned i=0;i<4;++i){source.gates[i]=1;source.vels[i]=1;source.steps[i]=i==1?0.7f:(i==2?0.3f:0.5f);}
+        engine->publishDroneSettings(*settings);
+        std::vector<float> left(static_cast<std::size_t>(block)),right(static_cast<std::size_t>(block));
+        double energy=0,stereo=0;
+        watch=true;
+        for(unsigned n=0;n<32;++n){std::fill(left.begin(),left.end(),0.0f);std::fill(right.begin(),right.end(),0.0f);float* channels[]={left.data(),right.data()};engine->process(channels,2,block);
+            for(int i=0;i<block;++i){energy+=double(left[static_cast<std::size_t>(i)])*left[static_cast<std::size_t>(i)]+double(right[static_cast<std::size_t>(i)])*right[static_cast<std::size_t>(i)];stereo+=std::abs(left[static_cast<std::size_t>(i)]-right[static_cast<std::size_t>(i)]);}}
+        watch=false;
+        check(allocations==0,"Drone callback allocation/free");
+        check(energy>0,"Drone produces audible stereo output");
+        check(stereo>0,"Drone pan reaches both channels independently");
+        check(engine->droneBank().activeVoices(0)>0,"Drone 0 owns its voices");
+        check(engine->droneBank().activeVoices(1)==0,"Idle Drone 1 owns no voices");
+        // CLR mutes gates but retains pitches and velocities.
+        auto& bank=engine->droneBank();
+        auto& model0=(*settings)[0];
+        const auto keptSteps=model0.steps,keptVels=model0.vels;
+        aion::droneClear(model0,model0.editEpoch+1);engine->publishDroneSettings(*settings);
+        for(unsigned n=0;n<16;++n){std::fill(left.begin(),left.end(),0.0f);std::fill(right.begin(),right.end(),0.0f);float* channels[]={left.data(),right.data()};engine->process(channels,2,block);}
+        check(bank.activeVoices(0)==0,"Clear releases active drone voices");
+        check(model0.steps==keptSteps&&model0.vels==keptVels,"Clear retains pitches and velocities");
+        for(unsigned i=0;i<4;++i)check(model0.gates[i]==0,"Clear mutes gates");
+        // Complete copy: render state is copied, destination transport kept, no aliasing.
+        aion::droneGenerate(model0,aion::DroneRhythm::fill,5);
+        auto& model1=(*settings)[1];
+        const auto epoch=model0.editEpoch+1;
+        aion::droneCopyRender(model1,model0,epoch);
+        check(model1.scale==model0.scale&&model1.steps==model0.steps&&model1.vels==model0.vels,"Copy transfers notes and synth parameters");
+        check(!model1.playing&&model1.editEpoch==epoch,"Copy keeps destination transport and installs a fresh epoch");
+        model1.steps[0]=0.123f;
+        check(std::abs(model0.steps[0]-0.123f)>1e-6f,"Copy does not alias source note storage");
+        model1.playing=true;model0.playing=false;engine->publishDroneSettings(*settings);
+        for(unsigned n=0;n<32;++n){std::fill(left.begin(),left.end(),0.0f);std::fill(right.begin(),right.end(),0.0f);float* channels[]={left.data(),right.data()};engine->process(channels,2,block);}
+        check(bank.activeVoices(1)>0,"Copied Drone 1 plays independently");
+        check(bank.activeVoices(0)==0,"Stopped Drone 0 is silent");
+        model1.playing=false;engine->publishDroneSettings(*settings);
+        for(unsigned n=0;n<16;++n){std::fill(left.begin(),left.end(),0.0f);std::fill(right.begin(),right.end(),0.0f);float* channels[]={left.data(),right.data()};engine->process(channels,2,block);}
+        check(bank.activeVoices()==0,"Stop releases every drone voice");
+    }
+    std::cout<<"PASS: drone tuning, audible stereo synthesis, clear/copy isolation and callback allocation at 64/128\n";
+}
 int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--midi"){midiTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--drone"){droneTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-buffers"){meterBufferTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-strip"){loopStripMeterTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--meter-playback"){meterPlaybackTests();return 0;}
@@ -154,7 +211,7 @@ int main(int argc,char** argv) {
     if(argc==2&&std::string_view(argv[1])=="--export"){exportTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--load"){wavLoadTests();loadCoreTests();return 0;}
     if(argc==2&&std::string_view(argv[1])=="--project-snapshot"){projectSnapshotTests();return 0;}
-    if(argc==2&&std::string_view(argv[1])=="--project-open"){projectOpenTests();return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--project-open"){projectOpenTests();droneTests();return 0;}
     deviceCallbackScopeTests();
     hostTransportTests();
     callbackAudibleTimeTests();
@@ -214,5 +271,6 @@ int main(int argc,char** argv) {
     midiTests();
     waveformTests();
     liveInputTests();
+    droneTests();
     std::cout<<"PASS: queue bounds/concurrency, sample timing, smoothing, 64/128 invariance, no callback new/delete, finite output\n";
 }

@@ -1,0 +1,150 @@
+# Native drone instrument: sound-design proposal
+
+Status: direction approved by the owner, 21 December 2026. The owner explicitly
+approved the analog core first, preserving note generation, clear and copy and
+using the existing controls, with checks and independent review before push.
+Resume exact Go Savant HIGH automation for that first slice. Dedicated percussion
+and evolving textures follow later. New visible controls or layout changes still
+need separate owner approval; the UI freeze and protected-file rules remain.
+
+## Character
+
+Build an instrument for darkwave, gothic and experimental performance: substantial
+fundamentals, moving harmonics, controlled analog irregularity, ritual-like tones,
+industrial pulses and expressive percussion. It should have depth when heard dry,
+before reverb or distortion. Clean, luminous sounds are as important as threatening
+ones; presets should cover both and the transitions between them.
+
+Use the existing drone tracks, note grid and controls. A track can sustain a drone,
+play a melodic sequence or trigger a percussion patch. This is a proposed shared
+instrument family, delivered in small slices, rather than a new interface.
+
+## Proposed sound engines
+
+1. **Analog foundation, first.** Two main oscillators plus sub and noise, using the
+   existing waveform, detune, unison, sub/noise, ADSR, filter, drive, glide and
+   modulation controls. Improve alias control, slow correlated drift, oscillator
+   interaction, filter saturation and smooth changes. Preserve a clear low end;
+   stereo movement should not destroy mono compatibility. The ARP 2600 is the
+   architectural reference for oscillator/noise mixing, resonant filtering,
+   envelopes, ring modulation, sample-and-hold and audio-rate modulation. Extra
+   routing or controls require separate UI agreement.
+2. **Percussion models.** Dedicated kick, snare/noise and metallic/modal models
+   offer more range than shortening every synth patch's ADSR. Combine strike
+   excitation, pitch/amp/filter envelopes, resonating bodies, velocity-dependent
+   brightness and controlled variation. Aim for both electronic/industrial drums
+   and plausible struck skins, wood and metal. Highly realistic acoustic kits
+   can later use the native sampler's licensed velocity-layered recordings; that
+   is separate work, not a promise that synthesis alone reproduces every drum.
+3. **Evolving textures, later.** Malström's documented graintable approach is a
+   useful conceptual reference for evolving texture independent of pitch. Study
+   wavetable and granular engines for this layer. Clouds is a granular audio
+   processor, not an implementation of Malström. This layer is optional in the
+   first native slice and does not authorize new visible controls or sample use.
+
+## Workflow contracts from the existing reference
+
+Observed in resources/ui/Modules/droneSynth.js and effects.js:
+
+- Preserve the 64-step storage, editable step pitches, gates and velocities;
+  actual supported step-count options and timing must be checked before porting.
+- Preserve Harmonic, Dissonant, Random, Euclidean 4, Techno, Chaos and Fill, plus
+  mutation, scale selection, microtonal offsets and MIDI behaviour. Treat the
+  existing Euclidean 4 label as its actual every-fourth-step behaviour, not proof
+  of a general Euclidean algorithm. Generalisation is a later design choice.
+- CLR currently switches the active step gates off; it retains pitches and
+  velocities. Preserve that useful non-destructive behaviour and avoid stuck
+  or newly dispatched stale notes during live editing.
+- Existing copySynth copies notes/steps and other synth parameters together with
+  FX settings/chain. Preserve this complete-copy operation. A notes-only copy
+  operation would be useful, but its gesture/control requires owner agreement.
+- Generated notes must remain editable and persist as actual note/gate/velocity
+  data. Seeded generation is a useful proposed improvement for reproducibility;
+  no new seed widget is authorised here.
+- Keep existing presets, identifiers and frequency meanings when loading older
+  projects. Review the reference's assumptions rather than copying known defects.
+
+## Tuning and the spiritual character
+
+Preserve the Holy, Devilish, Dissonant and Microtonal collections. Offer luminous
+fifths, octaves and just intervals; tense semitones, tritones, beating and unstable
+textures; bells, gongs and overtone-like resonances. These are artistic palettes.
+
+Save exact frequency definitions. In the current reference, 432/528/666 entries
+retune the **A4 reference**, while 111/121 rootHz entries pin **C2/root** to that
+frequency. Those are different operations. Preserve old meanings; any future
+literal-Hz presets should name the root/reference explicitly. Scala SCL/KBM
+support is a useful later extension, with correct period/keyboard mapping rather
+than assuming all microtonal scales repeat at an octave.
+
+## Open-source study and reuse candidates
+
+| Source | Concrete code inspected / design lesson | Licence observed |
+| --- | --- | --- |
+| [Odin 2](https://github.com/TheWaveWarden/odin2) | AnalogOscillator.cpp explicitly adds drift; Korg35Filter.cpp has stateful filter stages and coefficient updates. Useful analog-voice study. | Inspected source headers: GPL-3.0-or-later |
+| [SST Filters](https://github.com/surge-synthesizer/sst-filters) | K35Filter.h; a focused reusable filter library with several analog-inspired models. Candidate for nonlinear filter colour. | GPLv3; retain exact file/dependency notices |
+| [ChowKick](https://github.com/Chowdhury-DSP/ChowKick) | PulseShaper.cpp and ResonantFilterProcs.h: strike excitation and nonlinear resonant behaviour. Strong kick/percussion candidate. | BSD-3-Clause |
+| [Plaits DSP](https://github.com/pichenettes/eurorack/tree/master/plaits/dsp) | analog_bass_drum.h, analog_snare_drum.h and physical_modelling/resonator.h: specialized drums and modal body resonances. The resonator has a bounded bank of up to 24 modes. | MIT headers in inspected files |
+| [Surge tuning-library](https://github.com/surge-synthesizer/tuning-library) | Tunings.h and documented SCL/KBM parsing/frequency lookup. Useful for preserving and extending tuning. | MIT |
+
+[Geonkick's manual](https://github.com/quamplex/geonkick/blob/main/doc/Geonkick_User_Guide.md)
+also informs percussion architecture: synthesis combined with samples. Only its
+documentation was reviewed here; its generated-buffer playback approach is not a
+drop-in live-modulation engine for Aion.
+
+Sources and exact repository revisions/hashes are retained under
+build/agent-automation/research/drone-20261221/source-manifest.json. Selected code
+and licences were downloaded there for reading, not compiled or incorporated.
+No listening comparison, dependency-closure audit or performance claim is made.
+Before reuse, inspect dependencies, pin revisions and retain attribution; root
+repository licences alone do not license every asset. Keep protected files intact.
+Firmware-derived DSP needs explicit sample-rate/block-size adaptation; hardware
+constants must not silently become desktop frequency/timing errors.
+
+Commercial architecture references:
+[Malström manual](https://docs.reasonstudios.com/reason12/malstrom-synthesizer) and
+[ARP 2600 M manual](https://cdn.korg.com/jp/support/download/files/166d3cdeddaf8fc954d6bce36b0456b8.pdf).
+They inform design, not rights to commercial code, waveforms or presets.
+
+## Proposed implementation order after agreement
+
+First deliver the native analog voice bank, existing sequence/control path and
+state with audible playback in the production Engine, starting validation with
+DroneId 0. Preserve expanded track IDs and capacity; don't invent extra strips.
+Note generation, clear and copy are part of this first accepted slice, not optional
+follow-ups. Keep the existing complete-copy semantics and non-destructive clear.
+Scope any remaining unsupported controls explicitly instead of claiming they work.
+
+Then extend shared FX integration, add dedicated percussion, and assess the texture
+layer. Preserve existing tuning/preset meanings in the first core. Establish real pre/post-FX output stages
+before adding EXP ALL stems; do not introduce unlimited always-on recording.
+
+Use native GUI/CLI commands and sample-clock scheduling, bounded voice/storage
+ownership, preparation outside the audio callback, smooth live edits and zero
+callback allocation/locks. Run affected 64/128 Windows/Linux audio/state/control
+checks, reuse valid evidence, retain failures, and require a fresh independent
+audio/state/concurrency review before guarded push. Listening on the owner's
+system must guide sound choices; software checks protect correctness but do not
+decide whether the instrument has the desired character.
+
+## First native slice: implementation status (candidate, 22 December 2026)
+
+- Implemented in `source/core/DroneBank.h` and the production Engine: bounded
+  analog voice bank (two oscillators, sub, unison, noise, 24 dB filter, ADSR,
+  drive, glide, FM, LFO/vibrato, slow drift, stereo pan), the preserved sequencer
+  and the reference scale/tuning table, plus Harmonic/Dissonant/Random/
+  Euclidean 4/Techno/Chaos/Fill generation and mutation.
+- Implemented in the shared Processor request/state owner: drone inventory and
+  stable IDs, parameter/step/play/stop/mute/name edits, non-destructive clear,
+  complete copy, seeded generation, project save/load with older-state defaults
+  and malformed-state rejection.
+- The legacy FX chain metadata (`signalChain`, `fxStateMask`, `fxParams`,
+  `activePresets`), MIDI enable flag and drone names are retained verbatim for
+  complete copy and exact state, but drone FX processing is NOT ported yet.
+- The reference drone cards/note grid are browser modules that the native shell
+  does not execute, and the protected build file currently has no native drone
+  adapter. This slice therefore exposes the native drone through the shared
+  request/CLI/state path only; the existing drone GUI controls remain unported.
+  No new visible controls or layout were added.
+- Dedicated percussion models and grain/wavetable textures are later slices.
+

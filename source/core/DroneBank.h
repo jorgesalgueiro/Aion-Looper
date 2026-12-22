@@ -1,0 +1,703 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// First functional native analog drone slice. Header-only because the owner's
+// protected build file is not modified: Engine.cpp is the only translation unit
+// that instantiates it in production, and test aggregates include it directly.
+//
+// Ownership:
+//   * The message thread owns the product DroneModel (Processor.cpp) and is the
+//     sole writer of the published render settings.
+//   * The audio thread is the sole reader. It copies one coherent snapshot into
+//     audio-owned storage at the start of each callback, so it never keeps a
+//     reference into a buffer the message thread may recycle.
+//   * The sequencer position, envelopes and voice pool are audio-owned only.
+// No allocation, locking or file work happens on the audio callback.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+
+namespace aion {
+inline constexpr unsigned droneCapacity = 20;
+inline constexpr unsigned droneDefaultCount = 10;
+inline constexpr unsigned droneStepCapacity = 64;
+inline constexpr unsigned droneVoiceCapacity = 64;
+inline constexpr unsigned droneVoicesPerTrack = 8;
+inline constexpr double dronePi = 3.14159265358979323846;
+
+enum class DroneWave : std::uint8_t { sine = 0, triangle = 1, sawtooth = 2, square = 3, pulse = 4 };
+enum class DroneFilterType : std::uint8_t { lowpass = 0, highpass = 1, bandpass = 2, notch = 3 };
+enum class DroneNoiseType : std::uint8_t { white = 0, pink = 1, brown = 2 };
+enum class DroneRhythm : unsigned { harmonic = 0, dissonant = 1, random = 2, euclidean4 = 3, techno = 4, chaos = 5, fill = 6 };
+
+// Stable product parameter names for the shared GUI/CLI command. The numeric
+// order is internal; name mapping lives in Processor.cpp.
+enum class DroneParam : std::uint16_t {
+    volume = 0, detune, subMix, noiseMix, unison, osc1Type, osc2Type, subType, noiseType,
+    cutoff, resonance, envMod, drive, attack, decay, sustain, release, punch, fmAmount,
+    lfoRate, lfoDepth, vibratoRate, vibratoDepth, pan, glide, rate, stepsCount, scale,
+    filterType, muted
+};
+inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::muted) + 1;
+
+struct DroneRenderSettings {
+    float volume = 0.25f, detune = 10.0f, subMix = 0.5f, noiseMix = 0.1f, unison = 0.35f;
+    float cutoff = 800.0f, resonance = 10.0f, envMod = 1000.0f, drive = 0.0f;
+    float attack = 0.1f, decay = 0.2f, sustain = 0.8f, release = 0.5f;
+    float punch = 0.0f, fmAmount = 0.0f;
+    float lfoRate = 2.0f, lfoDepth = 0.0f, vibratoRate = 5.0f, vibratoDepth = 0.0f;
+    float pan = 0.0f, glide = 0.1f, rate = 8.0f;
+    std::uint8_t osc1Type = 1, osc2Type = 2, subType = 1, noiseType = 1, filterType = 0;
+    std::uint16_t stepsCount = 16;
+    std::uint16_t scale = 0; // Index into the preserved reference scale table.
+    bool muted = false, playing = false;
+    // Bumped by the message owner for clear/copy so the audio owner can release
+    // voices that belonged to the old destination content.
+    std::uint32_t editEpoch = 0;
+    std::array<float, droneStepCapacity> steps{};
+    std::array<float, droneStepCapacity> gates{};
+    std::array<float, droneStepCapacity> vels{};
+    DroneRenderSettings() {
+        steps.fill(0.5f);
+        gates.fill(1.0f);
+        vels.fill(1.0f);
+    }
+    bool operator==(const DroneRenderSettings&) const = default;
+};
+
+// ---------------------------------------------------------------------------
+// Preserved reference scale table (resources/ui/Modules/effects.js). Intervals
+// are semitones from C2 (MIDI 36). `a4` retunes the A4 reference while `rootHz`
+// pins the C2 root: these are different operations and keep their old meanings.
+// ---------------------------------------------------------------------------
+struct DroneScaleData { const float* intervals; unsigned count; float a4; float rootHz; };
+inline constexpr float droneScale0[] = {0, 12, 24};
+inline constexpr float droneScale1[] = {0, 4, 7, 12};
+inline constexpr float droneScale2[] = {0, 3, 7, 12};
+inline constexpr float droneScale3[] = {0, 7, 12};
+inline constexpr float droneScale4[] = {0, 2, 4, 7, 9};
+inline constexpr float droneScale5[] = {0, 3, 5, 7, 10};
+inline constexpr float droneScale6[] = {0, 2, 4, 6, 8, 10};
+inline constexpr float droneScale7[] = {0, 3, 6, 9};
+inline constexpr float droneScale8[] = {0, 4, 7, 11};
+inline constexpr float droneScale9[] = {0, 3, 7, 10};
+inline constexpr float droneScale10[] = {0, 1, 5, 7, 8};
+inline constexpr float droneScale11[] = {0, 1, 4, 5, 7, 8, 11};
+inline constexpr float droneScale12[] = {0, 2, 3, 5, 7, 8, 10};
+inline constexpr float droneScale13[] = {0, 2, 4, 5, 7, 9, 11};
+inline constexpr float droneScale14[] = {-12, 0, 12};
+inline constexpr float droneScale15[] = {0, 5, 12};
+inline constexpr float droneScale16[] = {0, 7};
+inline constexpr float droneScale17[] = {0, 4, 7, 10};
+inline constexpr float droneScale18[] = {0, 3, 6, 10};
+inline constexpr float droneScale19[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+inline constexpr float droneScale20[] = {0, 2.04f, 3.86f, 4.98f, 7.02f, 8.84f, 10.88f};
+inline constexpr float droneScale21[] = {0, 2, 4, 7, 9};
+inline constexpr float droneScale22[] = {0, 2, 4, 6, 7, 9, 11};
+inline constexpr float droneScale23[] = {0, 7, 12};
+inline constexpr float droneScale24[] = {0, 2.04f, 3.86f, 5.51f, 7.02f, 8.41f, 9.69f, 10.88f};
+inline constexpr float droneScale25[] = {0, 1, 3, 5, 6, 8, 10};
+inline constexpr float droneScale26[] = {0, 1, 6, 7, 11};
+inline constexpr float droneScale27[] = {0, 3, 4, 7, 8, 11};
+inline constexpr float droneScale28[] = {0, 2, 3, 5, 6, 8, 9, 11};
+inline constexpr float droneScale29[] = {0, 7, 12};
+inline constexpr float droneScale30[] = {0, 7, 12};
+inline constexpr float droneScale31[] = {0, 1, 2, 6, 7, 8};
+inline constexpr float droneScale32[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+inline constexpr float droneScale33[] = {0, 2, 3.5f, 5, 7, 9, 10.5f};
+inline constexpr float droneScale34[] = {0, 1, 3.5f, 5, 7, 8, 11};
+inline constexpr float droneScale35[] = {0, .5f, 1, 1.5f, 2, 2.5f, 3, 3.5f, 4, 4.5f, 5, 5.5f, 6, 6.5f, 7, 7.5f, 8, 8.5f, 9, 9.5f, 10, 10.5f, 11, 11.5f};
+inline constexpr float droneScale36[] = {0, 1.46f, 2.93f, 4.39f, 5.85f, 7.32f, 8.78f, 10.24f, 11.71f};
+inline constexpr float droneScale37[] = {0, 1.26f, 2.53f, 3.79f, 5.05f, 6.32f, 7.58f, 8.84f, 10.11f, 11.37f};
+inline constexpr DroneScaleData droneScaleTable[] = {
+    {droneScale0, 3, 0, 0}, {droneScale1, 4, 0, 0}, {droneScale2, 4, 0, 0}, {droneScale3, 3, 0, 0},
+    {droneScale4, 5, 0, 0}, {droneScale5, 5, 0, 0}, {droneScale6, 6, 0, 0}, {droneScale7, 4, 0, 0},
+    {droneScale8, 4, 0, 0}, {droneScale9, 4, 0, 0}, {droneScale10, 5, 0, 0}, {droneScale11, 7, 0, 0},
+    {droneScale12, 7, 0, 0}, {droneScale13, 7, 0, 0}, {droneScale14, 3, 0, 0}, {droneScale15, 3, 0, 0},
+    {droneScale16, 2, 0, 0}, {droneScale17, 4, 0, 0}, {droneScale18, 4, 0, 0}, {droneScale19, 12, 0, 0},
+    {droneScale20, 7, 432, 0}, {droneScale21, 5, 528, 0}, {droneScale22, 7, 444, 0}, {droneScale23, 3, 0, 111},
+    {droneScale24, 8, 0, 111}, {droneScale25, 7, 666, 0}, {droneScale26, 5, 432, 0}, {droneScale27, 6, 666, 0},
+    {droneScale28, 8, 666, 0}, {droneScale29, 3, 436, 0}, {droneScale30, 3, 444, 0}, {droneScale31, 6, 440, 0},
+    {droneScale32, 12, 466, 0}, {droneScale33, 7, 440, 0}, {droneScale34, 7, 432, 0}, {droneScale35, 24, 440, 0},
+    {droneScale36, 9, 0, 121}, {droneScale37, 10, 432, 0}};
+inline constexpr unsigned droneScaleTableCount = sizeof(droneScaleTable) / sizeof(droneScaleTable[0]);
+inline const DroneScaleData* droneScaleAt(unsigned index) noexcept {
+    return index < droneScaleTableCount ? &droneScaleTable[index] : nullptr;
+}
+inline double dronePitchRatio(double semitones) noexcept { return std::exp2(semitones / 12.0); }
+// Exact reference note->frequency: rootHz pins C2, a4 retunes A4, otherwise 440.
+inline double droneFrequency(unsigned scale, double midiNote) noexcept {
+    if (const auto* entry = droneScaleAt(scale)) {
+        if (entry->rootHz > 0) return static_cast<double>(entry->rootHz) * dronePitchRatio(midiNote - 36.0);
+        if (entry->a4 > 0) return static_cast<double>(entry->a4) * dronePitchRatio(midiNote - 69.0);
+    }
+    return 440.0 * dronePitchRatio(midiNote - 69.0);
+}
+
+struct DroneRng {
+    std::uint64_t state = 0x9e3779b97f4a7c15ull;
+    explicit DroneRng(std::uint64_t seed = 0) : state(seed ? seed : 0x9e3779b97f4a7c15ull) {}
+    double next() noexcept {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        return static_cast<double>(state * 2685821657736338717ull) * (1.0 / 18446744073709551615.0);
+    }
+    float range(float a, float b) noexcept { return a + (b - a) * static_cast<float>(next()); }
+};
+
+// All scale degrees mapped into the playable [-12, +12] window, deduped, as in
+// the unchanged reference. Returns the count (always >= 1).
+inline unsigned droneScaleOffsets(unsigned scale, std::array<float, 64>& out) noexcept {
+    unsigned count = 0;
+    if (const auto* entry = droneScaleAt(scale)) {
+        for (float octave : {-12.0f, 0.0f, 12.0f}) {
+            for (unsigned i = 0; i < entry->count; ++i) {
+                const float offset = entry->intervals[i] + octave;
+                if (offset < -12.0f || offset > 12.0f) continue;
+                bool seen = false;
+                for (unsigned n = 0; n < count; ++n)
+                    if (std::llround(static_cast<double>(out[n]) * 100.0) == std::llround(static_cast<double>(offset) * 100.0)) { seen = true; break; }
+                if (!seen && count < out.size()) out[count++] = offset;
+            }
+        }
+    }
+    if (count == 0) out[count++] = 0.0f;
+    return count;
+}
+inline unsigned droneIntervalClass(float offset) noexcept {
+    const int rounded = static_cast<int>(std::lround(offset));
+    return static_cast<unsigned>(((rounded % 12) + 12) % 12);
+}
+inline float dronePickWeighted(const std::array<float, 64>& offsets, const std::array<float, 64>& weights, unsigned count, DroneRng& rng) noexcept {
+    float sum = 0;
+    for (unsigned i = 0; i < count; ++i) sum += weights[i];
+    if (!(sum > 0)) return offsets[count ? count - 1 : 0];
+    double r = rng.next() * static_cast<double>(sum);
+    for (unsigned i = 0; i < count; ++i) {
+        r -= static_cast<double>(weights[i]);
+        if (r <= 0) return offsets[i];
+    }
+    return offsets[count - 1];
+}
+// mode: 0 neutral, 1 harmonic (stable, stepwise), 2 dissonant (tension, leaps).
+inline float droneHarmonyOffset(unsigned scale, float prevOffset, int mode, DroneRng& rng) noexcept {
+    static constexpr float consonance[12] = {1.0f, 0.12f, 0.35f, 0.72f, 0.80f, 0.82f, 0.10f, 0.95f, 0.60f, 0.66f, 0.42f, 0.18f};
+    std::array<float, 64> offsets{};
+    std::array<float, 64> weights{};
+    const unsigned count = droneScaleOffsets(scale, offsets);
+    const float smooth = mode == 1 ? 0.65f : (mode == 2 ? 0.22f : 0.45f);
+    for (unsigned i = 0; i < count; ++i) {
+        const float cons = consonance[droneIntervalClass(offsets[i]) % 12];
+        float w = mode == 2 ? std::pow(1.0f - cons, 2.2f) : (mode == 1 ? std::pow(cons, 3.0f) : std::pow(cons, 1.1f));
+        w += 0.02f;
+        w *= 1.0f / (1.0f + std::abs(offsets[i] - prevOffset) * smooth);
+        w *= 1.0f - 0.15f * (std::abs(offsets[i]) / 12.0f);
+        weights[i] = w;
+    }
+    return dronePickWeighted(offsets, weights, count, rng);
+}
+inline float droneChordToneOffset(unsigned scale, DroneRng& rng, bool rootBias, bool allowThirds = true) noexcept {
+    std::array<float, 64> offsets{};
+    std::array<float, 64> pool{};
+    const unsigned count = droneScaleOffsets(scale, offsets);
+    unsigned poolCount = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned cls = droneIntervalClass(offsets[i]) % 12;
+        if (cls == 0 || cls == 7) pool[poolCount++] = offsets[i];
+    }
+    if (rootBias) {
+        std::array<float, 64> roots{};
+        unsigned rootCount = 0;
+        for (unsigned i = 0; i < poolCount; ++i) if (droneIntervalClass(pool[i]) % 12 == 0) roots[rootCount++] = pool[i];
+        if (rootCount && rng.next() < 0.6) return roots[static_cast<unsigned>(rng.next() * rootCount) % rootCount];
+    }
+    if (!poolCount && allowThirds) {
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned cls = droneIntervalClass(offsets[i]) % 12;
+            if (cls == 3 || cls == 4) pool[poolCount++] = offsets[i];
+        }
+    }
+    if (!poolCount) for (unsigned i = 0; i < count; ++i) pool[poolCount++] = offsets[i];
+    return pool[static_cast<unsigned>(rng.next() * poolCount) % poolCount];
+}
+// Mirrors the unchanged reference applyRhythm gate/pitch logic. Velocities are
+// intentionally untouched, exactly like the reference.
+inline void droneGenerate(DroneRenderSettings& s, DroneRhythm rhythm, std::uint64_t seed) noexcept {
+    DroneRng rng(seed);
+    const unsigned steps = std::clamp<unsigned>(s.stepsCount, 1, droneStepCapacity);
+    float prevOffset = 0;
+    for (unsigned i = 0; i < steps; ++i) {
+        const bool downbeat = i % 4 == 0;
+        float offset = 0;
+        if (rhythm == DroneRhythm::harmonic) {
+            offset = downbeat ? droneChordToneOffset(s.scale, rng, i % 8 == 0)
+                              : (rng.next() < 0.6 ? droneChordToneOffset(s.scale, rng, false) : droneHarmonyOffset(s.scale, prevOffset, 1, rng));
+        } else if (rhythm == DroneRhythm::dissonant) {
+            offset = (downbeat && rng.next() < 0.3) ? droneChordToneOffset(s.scale, rng, true)
+                                                   : droneHarmonyOffset(s.scale, prevOffset, 2, rng);
+        } else {
+            offset = droneHarmonyOffset(s.scale, prevOffset, 0, rng);
+            if (downbeat && rng.next() < 0.75) offset = droneChordToneOffset(s.scale, rng, i % 8 == 0);
+        }
+        prevOffset = offset;
+        s.steps[i] = std::clamp(0.5f + offset / 24.0f, 0.0f, 1.0f);
+        float gate = 1;
+        switch (rhythm) {
+            case DroneRhythm::random: gate = rng.next() > 0.8 ? 0 : 1; break;
+            case DroneRhythm::euclidean4: gate = i % 4 == 0 ? 1 : 0; break; // Actual every-fourth-step behavior.
+            case DroneRhythm::techno: gate = i % 4 == 0 ? 1 : (i % 4 == 2 ? 0 : (rng.next() > 0.5 ? 1 : 0)); break;
+            case DroneRhythm::chaos: gate = rng.next() > 0.5 ? 1 : 0; break;
+            case DroneRhythm::harmonic: gate = downbeat ? 1 : (i % 4 == 2 ? (rng.next() < 0.7 ? 1 : 0) : (rng.next() < 0.25 ? 1 : 0)); break;
+            case DroneRhythm::dissonant: gate = downbeat ? (rng.next() < 0.9 ? 1 : 0) : (rng.next() < 0.6 ? 1 : 0); break;
+            case DroneRhythm::fill: gate = 1; break;
+        }
+        s.gates[i] = gate;
+    }
+}
+// Mirrors the reference evolveSequence mutation (15% gate toggle, 20% pitch).
+inline void droneEvolve(DroneRenderSettings& s, std::uint64_t seed) noexcept {
+    DroneRng rng(seed);
+    const unsigned steps = std::clamp<unsigned>(s.stepsCount, 1, droneStepCapacity);
+    float prevOffset = (s.steps[0] - 0.5f) * 24.0f;
+    for (unsigned i = 0; i < steps; ++i) {
+        if (rng.next() < 0.15) s.gates[i] = s.gates[i] > 0.5f ? 0.0f : 1.0f;
+        if (rng.next() < 0.20) {
+            const float offset = droneHarmonyOffset(s.scale, prevOffset, 0, rng);
+            s.steps[i] = std::clamp(0.5f + offset / 24.0f, 0.0f, 1.0f);
+        }
+        prevOffset = (s.steps[i] - 0.5f) * 24.0f;
+    }
+}
+// Non-destructive clear: gates off, pitches and velocities retained.
+inline void droneClear(DroneRenderSettings& s, std::uint32_t epoch) noexcept {
+    const unsigned steps = std::clamp<unsigned>(s.stepsCount, 1, droneStepCapacity);
+    for (unsigned i = 0; i < steps; ++i) s.gates[i] = 0;
+    s.editEpoch = epoch;
+}
+// Complete copy of the renderable synth state. Transport (playing) is owned by
+// the destination, and a fresh edit epoch releases its old voices.
+inline void droneCopyRender(DroneRenderSettings& destination, const DroneRenderSettings& source, std::uint32_t epoch) noexcept {
+    const bool playing = destination.playing;
+    destination = source;
+    destination.playing = playing;
+    destination.editEpoch = epoch;
+}
+
+// Classic wait-free triple buffer: the writer alone touches writeIndex, the
+// reader alone touches readIndex, and `middle` transfers ownership. The reader
+// must not retain a reference across a later exchange, which DroneBank honours
+// by copying the snapshot into audio-owned storage at beginBlock().
+template <class T> class DroneTripleBuffer {
+public:
+    DroneTripleBuffer() : storage(std::make_unique<std::array<T, 3>>()) {}
+    T& write() noexcept { return (*storage)[writeIndex]; }
+    void publish() noexcept {
+        const unsigned previous = middle.exchange(writeIndex | dirtyFlag, std::memory_order_acq_rel);
+        writeIndex = previous & indexMask;
+    }
+    const T& read() noexcept {
+        const unsigned observed = middle.load(std::memory_order_acquire);
+        if (observed & dirtyFlag) {
+            const unsigned previous = middle.exchange(readIndex, std::memory_order_acq_rel);
+            readIndex = previous & indexMask;
+        }
+        return (*storage)[readIndex];
+    }
+private:
+    static constexpr unsigned dirtyFlag = 0x80000000u, indexMask = 0x3u;
+    std::unique_ptr<std::array<T, 3>> storage;
+    std::atomic<unsigned> middle{0};
+    unsigned writeIndex = 1, readIndex = 2;
+};
+
+// ---------------------------------------------------------------------------
+// Bounded analog voice.
+// ---------------------------------------------------------------------------
+struct DroneAdsr {
+    enum Stage : std::uint8_t { idle = 0, attack, decay, sustain, release };
+    std::uint8_t stage = idle;
+    float level = 0, attackIncrement = 0.01f, decayCoefficient = 0.999f, sustainLevel = 0.8f, releaseCoefficient = 0.999f;
+    void configure(float a, float d, float s, float r, double sampleRate) noexcept {
+        const double sr = sampleRate > 0 ? sampleRate : 48000.0;
+        attackIncrement = static_cast<float>(1.0 / (std::max(0.002f, a) * sr));
+        decayCoefficient = static_cast<float>(std::exp(-1.0 / (std::max(0.005f, d) * sr * 0.35)));
+        sustainLevel = std::clamp(s, 0.0f, 1.0f);
+        releaseCoefficient = static_cast<float>(std::exp(-1.0 / (std::max(0.005f, r) * sr * 0.35)));
+    }
+    void noteOn() noexcept { stage = attack; }
+    void noteOff() noexcept { if (stage != idle) stage = release; }
+    float tick() noexcept {
+        switch (stage) {
+            case attack:
+                level += attackIncrement;
+                if (level >= 1) { level = 1; stage = decay; }
+                break;
+            case decay:
+                level = sustainLevel + (level - sustainLevel) * decayCoefficient;
+                if (level - sustainLevel < 1e-4f) stage = sustain;
+                break;
+            case sustain: level = sustainLevel; break;
+            case release:
+                level *= releaseCoefficient;
+                if (level < 1e-5f) { level = 0; stage = idle; }
+                break;
+            default: level = 0; break;
+        }
+        return level;
+    }
+    bool active() const noexcept { return stage != idle; }
+};
+
+// Two cascaded TPT state-variable filters (24 dB/oct) with bounded saturation.
+struct DroneFilter {
+    double ic1a = 0, ic2a = 0, ic1b = 0, ic2b = 0;
+    static double saturate(double x) noexcept {
+        const double x2 = x * x;
+        return x * (27.0 + x2) / (27.0 + 9.0 * x2);
+    }
+    static void stage(double input, double g, double k, double& ic1, double& ic2, int type, double& out) noexcept {
+        const double a1 = 1.0 / (1.0 + g * (g + k));
+        const double a2 = g * a1;
+        const double a3 = g * a2;
+        const double v3 = input - ic2;
+        const double v1 = a1 * ic1 + a2 * v3;
+        const double v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0 * v1 - ic1;
+        ic2 = 2.0 * v2 - ic2;
+        if (type == 0) out = v2;
+        else if (type == 1) out = input - k * v1 - v2;
+        else if (type == 2) out = v1;
+        else out = input - k * v1;
+    }
+    double process(double input, double cutoff, double q, int type, double sampleRate) noexcept {
+        const double clamped = std::clamp(cutoff, 20.0, sampleRate * 0.45);
+        const double g = std::min(0.49, dronePi * clamped / sampleRate);
+        const double k = 1.0 / std::max(0.5, q);
+        double first = 0, second = 0;
+        stage(input, g, k, ic1a, ic2a, type, first);
+        stage(saturate(first), g, k, ic1b, ic2b, type, second);
+        return second;
+    }
+};
+
+struct DroneVoice {
+    bool active = false;
+    unsigned track = 0;
+    std::uint64_t serial = 0, releaseFrame = 0;
+    double frequency = 440, targetFrequency = 440, glideCoefficient = 0;
+    double increment1 = 0, increment2 = 0, incrementSub = 0, incrementUni = 0;
+    double phase1 = 0, phase2 = 0, phaseSub = 0, phaseUni = 0;
+    double vibratoPhase = 0, lfoPhase = 0;
+    double pitchEnvelope = 0, pitchEnvelopeCoefficient = 0;
+    double filterEnvelope = 0, filterEnvelopeCoefficient = 0;
+    DroneAdsr amp{};
+    DroneFilter filter{};
+    double leftGain = 0.7, rightGain = 0.7;
+    double amplitude = 0;
+    double detune1 = 0, detune2 = 0, detune3 = 0;
+    std::uint32_t noiseState = 0x1234567u;
+    double pink0 = 0, pink1 = 0, pink2 = 0, brown = 0;
+    double nextNoise(std::uint8_t type) noexcept {
+        noiseState = noiseState * 1664525u + 1013904223u;
+        const double white = static_cast<double>(noiseState >> 9) * (2.0 / 8388608.0) - 1.0;
+        if (type == 1) {
+            pink0 = 0.99765 * pink0 + white * 0.0990460;
+            pink1 = 0.96300 * pink1 + white * 0.2965164;
+            pink2 = 0.57000 * pink2 + white * 1.0526913;
+            return (pink0 + pink1 + pink2 + white * 0.1848) * 0.2;
+        }
+        if (type == 2) {
+            brown = std::clamp(brown + white * 0.02, -1.0, 1.0);
+            return brown * 3.0;
+        }
+        return white;
+    }
+};
+
+class DroneBank {
+public:
+    using Settings = std::array<DroneRenderSettings, droneCapacity>;
+    DroneBank() = default;
+    void prepare(double sampleRate) noexcept {
+        rate = sampleRate > 0 ? sampleRate : 48000.0;
+        reset();
+    }
+    void reset() noexcept {
+        voices.fill({});
+        tracks.fill({});
+        serialCounter = 0;
+        blockSettings.fill({});
+        blockSettingsValid = false;
+        bpm = 120;
+        syncOrigin = 0;
+        syncEnabled = false;
+        currentFrame = 0;
+    }
+    // Message owner only: exactly one writer. Publishes one complete snapshot.
+    void publish(const Settings& settings) noexcept {
+        auto& next = snapshot.write();
+        next = settings;
+        snapshot.publish();
+    }
+    // Audio owner only, once per callback before the first render().
+    void beginBlock() noexcept {
+        const Settings& next = snapshot.read();
+        std::copy(next.begin(), next.end(), blockSettings.begin());
+        blockSettingsValid = true;
+    }
+    void setClock(double tempo, double origin, bool synced) noexcept {
+        bpm = std::isfinite(tempo) && tempo >= 10.0 && tempo <= 999.0 ? tempo : 120.0;
+        syncOrigin = std::isfinite(origin) ? origin : 0.0;
+        syncEnabled = synced;
+    }
+    double sampleRate() const noexcept { return rate; }
+    Settings& messageSettings() noexcept { return snapshot.write(); }
+    void publishMessageSettings() noexcept { snapshot.publish(); }
+
+    struct Sample { float left = 0, right = 0; };
+    Sample render(std::uint64_t frame) noexcept {
+        currentFrame = frame;
+        if (!blockSettingsValid) return {};
+        // Sequencer: one bounded pass per sample over the fixed inventory.
+        for (unsigned d = 0; d < droneCapacity; ++d) {
+            const auto& settings = blockSettings[d];
+            auto& track = tracks[d];
+            if (settings.editEpoch != track.editEpoch) {
+                track.editEpoch = settings.editEpoch;
+                releaseTrack(d);
+            }
+            if (settings.playing) {
+                const double stepFrames = stepFramesFor(settings);
+                if (!track.running) {
+                    track.running = true;
+                    startTrack(d, frame, settings, stepFrames);
+                }
+                unsigned guard = 0;
+                while (static_cast<double>(frame) + 0.5 >= track.nextStepFrame && guard++ < 4) {
+                    triggerStep(d, track, settings, stepFrames);
+                    track.nextStepFrame += stepFrames;
+                }
+            } else if (track.running) {
+                track.running = false;
+                track.nextStepFrame = 0;
+                releaseTrack(d);
+            }
+            // Slow, bounded analog drift: one cheap update every 64 samples.
+            if ((frame & 63u) == 0) {
+                track.driftPhase += 64.0 / rate * 0.07;
+                if (track.driftPhase >= 1) track.driftPhase -= 1;
+            }
+        }
+        double left = 0, right = 0;
+        for (auto& voice : voices) {
+            if (!voice.active) continue;
+            const auto& settings = blockSettings[voice.track];
+            double out = voiceSample(voice, settings, frame);
+            out *= settings.muted ? 0.0 : static_cast<double>(settings.volume);
+            left += out * voice.leftGain;
+            right += out * voice.rightGain;
+            if (!voice.amp.active()) voice.active = false;
+        }
+        // Keep one bounded bus stage: substantial dry tone, gentle saturation.
+        return {static_cast<float>(left), static_cast<float>(right)};
+    }
+    // Audio owner diagnostics for focused tests.
+    unsigned activeVoices(unsigned track = droneCapacity) const noexcept {
+        unsigned count = 0;
+        for (const auto& voice : voices)
+            if (voice.active && (track >= droneCapacity || voice.track == track)) ++count;
+        return count;
+    }
+    unsigned activeStep(unsigned track) const noexcept { return tracks[track].stepIndex; }
+    bool trackRunning(unsigned track) const noexcept { return tracks[track].running; }
+
+private:
+    struct TrackState {
+        bool running = false;
+        std::uint32_t editEpoch = 0;
+        unsigned stepIndex = 0;
+        double nextStepFrame = 0;
+        double driftPhase = 0;
+    };
+    double stepFramesFor(const DroneRenderSettings& s) const noexcept {
+        const double rateValue = s.rate > 0 && std::isfinite(s.rate) ? static_cast<double>(s.rate) : 8.0;
+        return (60.0 / bpm) * (4.0 / rateValue) * rate;
+    }
+    void startTrack(unsigned d, std::uint64_t frame, const DroneRenderSettings& settings, double framesPerStep) noexcept {
+        auto& track = tracks[d];
+        const unsigned steps = std::clamp<unsigned>(settings.stepsCount, 1, droneStepCapacity);
+        if (syncEnabled) {
+            // Reference phase: round the elapsed grid steps, then play the
+            // current step immediately (the source starts at the target time).
+            const double elapsed = static_cast<double>(frame) - syncOrigin;
+            const auto index = static_cast<long long>(std::llround(elapsed / std::max(1.0, framesPerStep)));
+            track.nextStepFrame = static_cast<double>(frame);
+            track.stepIndex = static_cast<unsigned>(((index % static_cast<long long>(steps)) + static_cast<long long>(steps)) % static_cast<long long>(steps));
+        } else {
+            track.nextStepFrame = static_cast<double>(frame);
+            track.stepIndex = 0;
+        }
+    }
+    void triggerStep(unsigned d, TrackState& track, const DroneRenderSettings& settings, double framesPerStep) noexcept {
+        const unsigned steps = std::clamp<unsigned>(settings.stepsCount, 1, droneStepCapacity);
+        const unsigned index = track.stepIndex % steps;
+        const float pitch = std::clamp(settings.steps[index], 0.0f, 1.0f);
+        const float gate = settings.gates[index];
+        const float velocity = std::clamp(settings.vels[index], 0.0f, 1.0f);
+        if (gate > 0.5f && velocity > 0.01f) {
+            const double semitone = (static_cast<double>(pitch) - 0.5) * 24.0;
+            const double frequency = droneFrequency(settings.scale, 36.0 + semitone);
+            const bool downbeat = index % 4 == 0;
+            const double accent = (downbeat ? 1.2 : 0.8) * static_cast<double>(velocity);
+            triggerVoice(d, frequency, framesPerStep / rate, accent);
+        }
+        track.stepIndex = (index + 1) % steps;
+    }
+    DroneVoice* allocateVoice(unsigned track) noexcept {
+        unsigned owned = 0;
+        DroneVoice* oldestOwned = nullptr;
+        for (auto& voice : voices) {
+            if (!voice.active || voice.track != track) continue;
+            ++owned;
+            if (!oldestOwned || voice.serial < oldestOwned->serial) oldestOwned = &voice;
+        }
+        if (owned >= droneVoicesPerTrack && oldestOwned) { oldestOwned->active = false; return oldestOwned; }
+        for (auto& voice : voices) if (!voice.active) return &voice;
+        DroneVoice* oldest = nullptr;
+        for (auto& voice : voices) if (!oldest || voice.serial < oldest->serial) oldest = &voice;
+        if (oldest) oldest->active = false;
+        return oldest;
+    }
+    void triggerVoice(unsigned track, double frequency, double durationSeconds, double accent) noexcept {
+        DroneVoice* voice = allocateVoice(track);
+        if (!voice) return;
+        const auto& settings = blockSettings[track];
+        const double sr = rate;
+        *voice = DroneVoice{};
+        voice->active = true;
+        voice->track = track;
+        voice->serial = ++serialCounter;
+        voice->targetFrequency = std::max(1.0, frequency);
+        voice->frequency = voice->targetFrequency;
+        if (settings.glide > 0.001f && lastFrequency[track] > 0) {
+            voice->frequency = lastFrequency[track];
+            const double glideSeconds = std::max(0.005, static_cast<double>(settings.glide) * std::max(0.01, durationSeconds));
+            voice->glideCoefficient = 1.0 - std::exp(-1.0 / (glideSeconds * sr));
+        } else {
+            voice->glideCoefficient = 1.0;
+        }
+        lastFrequency[track] = voice->targetFrequency;
+        voice->releaseFrame = currentFrame + static_cast<std::uint64_t>(std::max(1.0, durationSeconds * sr));
+        voice->amp.configure(settings.attack, settings.decay, settings.sustain, settings.release, sr);
+        voice->amp.noteOn();
+        voice->pitchEnvelope = settings.punch;
+        voice->pitchEnvelopeCoefficient = std::exp(-1.0 / (0.05 * sr));
+        voice->filterEnvelope = 1.0;
+        voice->filterEnvelopeCoefficient = std::exp(-1.0 / (std::max(0.02f, settings.decay) * sr * 0.5));
+        voice->vibratoPhase = 0;
+        voice->lfoPhase = 0;
+        voice->detune1 = static_cast<double>(settings.detune) + randomDetune();
+        voice->detune2 = randomDetune();
+        voice->detune3 = 8.0 + static_cast<double>(settings.unison) * 14.0;
+        const double pan = std::clamp(static_cast<double>(settings.pan) + randomPan(), -1.0, 1.0);
+        const double angle = (pan + 1.0) * dronePi / 4.0;
+        voice->leftGain = std::cos(angle);
+        voice->rightGain = std::sin(angle);
+        const unsigned overlap = activeVoices(track);
+        voice->amplitude = 0.20 * accent / std::sqrt(static_cast<double>(std::max(1u, overlap)));
+    }
+    double randomDetune() noexcept {
+        randomState ^= randomState >> 12; randomState ^= randomState << 25; randomState ^= randomState >> 27;
+        return (static_cast<double>(randomState * 2685821657736338717ull) / 18446744073709551615.0 - 0.5) * 15.0;
+    }
+    double randomPan() noexcept {
+        randomState ^= randomState >> 12; randomState ^= randomState << 25; randomState ^= randomState >> 27;
+        return (static_cast<double>(randomState * 2685821657736338717ull) / 18446744073709551615.0 - 0.5) * 0.6;
+    }
+    static double wrap01(double x) noexcept { return x - std::floor(x); }
+    static double polyBlep(double t, double dt) noexcept {
+        if (dt <= 0) return 0;
+        if (t < dt) { const double x = t / dt; return x + x - x * x - 1.0; }
+        if (t > 1.0 - dt) { const double x = (t - 1.0) / dt; return x * x + x + x + 1.0; }
+        return 0;
+    }
+    static double oscillator(double& phase, double increment, std::uint8_t type) noexcept {
+        phase += increment;
+        phase -= std::floor(phase);
+        switch (type) {
+            case 0: return std::sin(phase * 2.0 * dronePi);
+            case 1: return 1.0 - 4.0 * std::abs(phase - 0.5);
+            case 2: return 2.0 * phase - 1.0 - polyBlep(phase, increment);
+            case 3: {
+                const double square = phase < 0.5 ? 1.0 : -1.0;
+                return square + polyBlep(phase, increment) - polyBlep(wrap01(phase + 0.5), increment);
+            }
+            default: {
+                constexpr double pulseWidth = 0.35;
+                const double pulse = phase < pulseWidth ? 1.0 : -1.0;
+                return pulse + polyBlep(phase, increment) - polyBlep(wrap01(phase + 1.0 - pulseWidth), increment);
+            }
+        }
+    }
+    double voiceSample(DroneVoice& v, const DroneRenderSettings& s, std::uint64_t frame) noexcept {
+        const double sr = rate;
+        // Glide towards the target note.
+        v.frequency += (v.targetFrequency - v.frequency) * v.glideCoefficient;
+        // Pitch envelope (percussive "punch") decays quickly.
+        v.pitchEnvelope *= v.pitchEnvelopeCoefficient;
+        const double base = std::max(1.0, v.frequency + v.pitchEnvelope);
+        // Vibrato and slow analog drift, both bounded.
+        v.vibratoPhase += static_cast<double>(s.vibratoRate) / sr;
+        if (v.vibratoPhase >= 1) v.vibratoPhase -= 1;
+        const double vibrato = s.vibratoDepth > 0 ? std::sin(v.vibratoPhase * 2.0 * dronePi) * static_cast<double>(s.vibratoDepth) * 0.02 : 0.0;
+        const double drift = std::sin(tracks[v.track].driftPhase * 2.0 * dronePi) * 3.0;
+        const double detuneScale = 1.0 + vibrato + drift / 1200.0;
+        const double inc1 = base * std::exp2((v.detune1 * detuneScale) / 1200.0) / sr;
+        const double inc2 = base * std::exp2((v.detune2 * detuneScale) / 1200.0) / sr;
+        const double incSub = base * 0.5 / sr;
+        const double incUni = base * std::exp2((-v.detune3 * detuneScale) / 1200.0) / sr;
+        const double osc1 = oscillator(v.phase1, inc1, s.osc1Type);
+        const double osc2 = oscillator(v.phase2, inc2, s.osc2Type);
+        const double sub = oscillator(v.phaseSub, incSub, s.subType);
+        const double uni = oscillator(v.phaseUni, incUni, s.osc2Type);
+        const double noise = v.nextNoise(s.noiseType);
+        double mix = osc1 * 0.5 + osc2 * 0.5 + uni * static_cast<double>(s.unison) * 0.4
+                   + sub * static_cast<double>(s.subMix) + noise * static_cast<double>(s.noiseMix);
+        mix += osc2 * osc1 * static_cast<double>(s.fmAmount) * 0.02;
+        // Filter envelope and LFO modulation of cutoff.
+        v.filterEnvelope *= v.filterEnvelopeCoefficient;
+        v.lfoPhase += static_cast<double>(s.lfoRate) / sr;
+        if (v.lfoPhase >= 1) v.lfoPhase -= 1;
+        const double lfo = s.lfoDepth > 0 ? std::sin(v.lfoPhase * 2.0 * dronePi) * static_cast<double>(s.lfoDepth) : 0.0;
+        const double cutoff = static_cast<double>(s.cutoff) + static_cast<double>(s.envMod) * v.filterEnvelope + lfo;
+        const double q = 0.6 + static_cast<double>(s.resonance) * 0.12;
+        double filtered = v.filter.process(mix, cutoff, q, s.filterType, sr);
+        // Bounded drive with makeup compensation.
+        const double drive = static_cast<double>(s.drive);
+        if (drive > 0) {
+            const double gain = 1.0 + drive * 0.08;
+            filtered = DroneFilter::saturate(filtered * gain) / (1.0 + drive * 0.02);
+        }
+        const double envelope = v.amp.tick();
+        if (frame >= v.releaseFrame) v.amp.noteOff();
+        return filtered * envelope * v.amplitude;
+    }
+    void releaseTrack(unsigned track) noexcept {
+        for (auto& voice : voices) if (voice.active && voice.track == track) voice.amp.noteOff();
+    }
+
+    double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
+    bool syncEnabled = false, blockSettingsValid = false;
+    std::uint64_t currentFrame = 0, serialCounter = 0;
+    std::uint64_t randomState = 0x2545f4914f6cdd1dull;
+    Settings blockSettings{};
+    std::array<DroneVoice, droneVoiceCapacity> voices{};
+    std::array<TrackState, droneCapacity> tracks{};
+    std::array<double, droneCapacity> lastFrequency{};
+    DroneTripleBuffer<Settings> snapshot;
+};
+} // namespace aion

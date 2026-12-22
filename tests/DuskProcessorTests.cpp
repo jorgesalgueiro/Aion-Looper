@@ -22,6 +22,111 @@ static void check(bool b, const char *why) {
         std::exit(1);
     }
 }
+// Focused native drone command/state coverage through the same AionProcessor
+// request path the GUI and CLI use. Runs inside the existing processor target.
+static int droneProcessorTests(int block) {
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-recovery-"+juce::Uuid().toString());
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    p->setPlayConfigDetails(2,2,8000,block);
+    p->prepareToPlay(8000,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto s=snap();
+    auto req=[&](juce::var r){
+        r.getDynamicObject()->setProperty("generation",s["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({r});
+    };
+    auto command=[&](const char *json){return req(juce::JSON::parse(json));};
+    auto droneState=[&](int id){return snap()["drones"][id];};
+    auto declared=[&](int id,const char* key){const auto params=droneState(id)["params"];return params[key];};
+
+    auto reply=command(R"({"operation":"drone","action":"get","id":0})");
+    check(static_cast<bool>(reply["ok"]),"Drone get accepted");
+    check(static_cast<int>(reply["droneCount"])==10,"Existing ten-drone inventory");
+    check(reply["drones"].size()==10,"Every drone is reported");
+    const auto initialSteps=droneState(0)["steps"];
+    reply=command(R"({"operation":"drone","action":"param","id":0,"key":"cutoff","value":1234})");
+    check(static_cast<bool>(reply["ok"])&&std::abs(double(declared(0,"cutoff"))-1234.0)<1e-9,"Drone parameter edit");
+    reply=command(R"({"operation":"drone","action":"param","id":0,"key":"cutoff","value":1e9})");
+    check(!static_cast<bool>(reply["ok"])&&std::abs(double(declared(0,"cutoff"))-1234.0)<1e-9,"Out-of-range parameter rejected without mutation");
+    reply=command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"pitch","value":0.8})");
+    check(static_cast<bool>(reply["ok"])&&std::abs(double(droneState(0)["steps"][3])-0.8)<1e-6,"Drone step edit");
+    reply=command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":64})");
+    check(static_cast<bool>(reply["ok"]),"Full 64-step length accepted");
+    reply=command(R"({"operation":"drone","action":"step","id":0,"index":63,"field":"gate","value":1})");
+    check(static_cast<bool>(reply["ok"]),"Last stored step remains editable");
+    // Seeded generation is reproducible and remains ordinary editable note data.
+    command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Harmonic","seed":7})");
+    const auto generatedSteps=droneState(0)["steps"],generatedGates=droneState(0)["gates"];
+    command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Harmonic","seed":7})");
+    check(juce::JSON::toString(generatedSteps,false)==juce::JSON::toString(droneState(0)["steps"],false),"Seeded generation is reproducible");
+    check(juce::JSON::toString(generatedGates,false)==juce::JSON::toString(droneState(0)["gates"],false),"Seeded gates are reproducible");
+    reply=command(R"({"operation":"drone","action":"step","id":0,"index":3,"field":"pitch","value":0.2})");
+    check(static_cast<bool>(reply["ok"]),"Generated notes stay editable");
+    // CLR mutes gates but retains pitches/velocities.
+    const auto beforeClearSteps=droneState(0)["steps"],beforeClearVels=droneState(0)["vels"];
+    reply=command(R"({"operation":"drone","action":"clear","id":0})");
+    check(static_cast<bool>(reply["ok"]),"Drone clear accepted");
+    check(juce::JSON::toString(beforeClearSteps,false)==juce::JSON::toString(droneState(0)["steps"],false),"Clear retains pitches");
+    check(juce::JSON::toString(beforeClearVels,false)==juce::JSON::toString(droneState(0)["vels"],false),"Clear retains velocities");
+    {const auto gates=droneState(0)["gates"];for(int i=0;i<64;++i)check(std::abs(double(gates[i]))<1e-9,"Clear mutes the active step gates");}
+    // Complete copy: destination receives notes/params/FX metadata, source unchanged.
+    command(R"({"operation":"drone","action":"param","id":1,"key":"cutoff","value":4321})");
+    reply=command(R"({"operation":"drone","action":"copy","id":0,"target":1})");
+    check(static_cast<bool>(reply["ok"]),"Drone copy accepted");
+    check(std::abs(double(declared(1,"cutoff"))-1234.0)<1e-9,"Copy transfers synth parameters");
+    check(juce::JSON::toString(droneState(0)["steps"],false)==juce::JSON::toString(droneState(1)["steps"],false),"Copy transfers notes");
+    command(R"({"operation":"drone","action":"step","id":1,"index":0,"field":"pitch","value":0.9})");
+    check(std::abs(double(droneState(0)["steps"][0])-double(droneState(1)["steps"][0]))>1e-9,"Copied tracks do not alias");
+    // Audible native playback through the production Engine.
+    command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+    command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Fill","seed":11})");
+    reply=command(R"({"operation":"drone","action":"play","id":0})");
+    check(static_cast<bool>(reply["ok"]),"Drone play accepted");
+    double energy=0;
+    for(unsigned n=0;n<40;++n){pump();for(int c=0;c<2;++c)for(int i=0;i<block;++i)energy+=std::abs(audio.getSample(c,i));}
+    check(energy>1e-6,"Drone produces nonzero stereo audio");
+    // Bypass/mute and stop must release the sound.
+    command(R"({"operation":"drone","action":"mute","id":0,"value":true})");
+    double muted=0;for(unsigned n=0;n<8;++n){pump();for(int c=0;c<2;++c)for(int i=0;i<block;++i)muted+=std::abs(audio.getSample(c,i));}
+    check(muted==0,"Muted drone is silent");
+    command(R"({"operation":"drone","action":"mute","id":0,"value":false})");
+    command(R"({"operation":"drone","action":"stop","id":0})");
+    for(unsigned n=0;n<80;++n)pump();
+    // Saved-state roundtrip and older-state handling.
+    command(R"({"operation":"drone","action":"stopAll","id":0})");
+    const auto beforeSave=snap();
+    juce::MemoryBlock saved;p->getStateInformation(saved);
+    p->setStateInformation(saved.getData(),static_cast<int>(saved.getSize()));
+    pump();
+    const auto afterLoad=snap();
+    check(juce::JSON::toString(beforeSave["drones"],false)==juce::JSON::toString(afterLoad["drones"],false),"Exact drone state roundtrip");
+    auto xml=p->getXmlFromBinary(saved.getData(),static_cast<int>(saved.getSize()));
+    check(xml!=nullptr,"Drone state is XML");
+    auto tree=juce::ValueTree::fromXml(*xml);
+    check(tree.isValid(),"Drone state tree");
+    auto older=tree.createCopy();
+    older.removeChild(older.getChildWithName("DroneState"),nullptr);
+    juce::MemoryBlock olderState;p->copyXmlToBinary(*older.createXml(),olderState);
+    p->setStateInformation(olderState.getData(),static_cast<int>(olderState.getSize()));
+    pump();
+    check(static_cast<int>(snap()["droneCount"])==10,"Older state without drone bank loads the default inventory");
+    auto malformed=tree.createCopy();
+    malformed.getChildWithName("DroneState").setProperty("version",2,nullptr);
+    juce::MemoryBlock malformedState;p->copyXmlToBinary(*malformed.createXml(),malformedState);
+    const auto beforeReject=snap();
+    p->setStateInformation(malformedState.getData(),static_cast<int>(malformedState.getSize()));
+    pump();
+    check(juce::JSON::toString(beforeReject["drones"],false)==juce::JSON::toString(snap()["drones"],false),"Malformed drone state preserves the previous bank");
+    std::cout<<"PASS: drone shared command/state, reproducible editable generation, clear/copy isolation and audible playback\n";
+    return 0;
+}
 int main(int argc, char **argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc >= 2 && juce::String(argv[1]) == "--load")
@@ -33,6 +138,8 @@ int main(int argc, char **argv) {
         // after the unchanged save suite so the new native slice is mapped.
         const auto result=projectSaveProcessorTests(block);
         if(result)return result;
+        const auto droneResult=droneProcessorTests(block);
+        if(droneResult)return droneResult;
         return masterRecordProcessorTests(block);
     }
     if (argc >= 2 && juce::String(argv[1]) == "--master-record")

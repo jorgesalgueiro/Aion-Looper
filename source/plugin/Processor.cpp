@@ -1616,6 +1616,7 @@ AionProcessor::AionProcessor(ExportDestination destination,OutputLatencyReader l
     syncBars=parameters.getRawParameterValue("syncBars");syncNum=parameters.getRawParameterValue("syncNum");
     syncDen=parameters.getRawParameterValue("syncDen");countIn=parameters.getRawParameterValue("countInVisual");countInAudio=parameters.getRawParameterValue("countInAudio");
     arpTiming=readArpTiming();
+    publishDroneSettings(); // Default ten-drone inventory is immediately coherent.
 }
 AionProcessor::~AionProcessor(){
     // Quiesce message callbacks before touching the chooser or its lifetime
@@ -4568,6 +4569,8 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
     aion::MixerSettings mixer;
     aion::InputFxLibrary inputFxLibrary;
     if(!parseMixerSettingsState(state,mixer,inputFxLibrary,reason))return false;
+    DroneSession restoredDrones;
+    if(!readDrones(state,restoredDrones)){reason="Project state has an invalid drone bank";return false;}
     // APVTS parameter values are real required state, not an XML tag check: every
     // PARAM node must name one existing parameter exactly once and carry a
     // finite denormalized value inside that parameter's immutable range. Check
@@ -4620,7 +4623,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         }else if(type=="MidiSettings"||type=="LoopEqualizers"||type=="LoopCompressors"
             ||type=="LoopDrives"||type=="LoopSignalChains"||type=="AfxRegistry"||type=="LoopArps"
             ||type=="LoopDelays"||type=="LoopReverbs"||type=="LoopDusks"||type=="LoopZigZs"
-            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"){
+            ||type=="LoopGriz"||type=="FullPresetIntent"||type=="MixerState"||type=="DroneState"){
             // Validated above by the shared section readers.
         }else{
             reason="Project state contains unsupported section '"+type+"'";return false;
@@ -4662,6 +4665,7 @@ bool AionProcessor::parseProjectStateBlock(const void* data,int size,ProjectOpen
         staged->midi=midi;
         staged->mixer=mixer;
         staged->inputFxLibrary=inputFxLibrary;
+        staged->drone=restoredDrones;
         staged->intent=restoredIntent;
         // Compile the Arp originals into the exact render bank the prepared
         // storage owner will build. This is detached arithmetic only.
@@ -5430,6 +5434,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         }
         mixerSettings=staged.mixer;
         inputFxLibrary=staged.inputFxLibrary;
+        droneSession=std::move(staged.drone);publishDroneSettings();
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
         chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
@@ -6555,6 +6560,7 @@ void AionProcessor::getStateInformation(juce::MemoryBlock& data) {
     saveDusks(state);
     saveZigZs(state);
     saveGriz(state);
+    saveDrones(state);
     // Never inherit a previously loaded intent through the APVTS tree: only the
     // currently active, still-valid request may publish one.
     state.removeChild(state.getChildWithName("FullPresetIntent"),nullptr);
@@ -6587,6 +6593,8 @@ void AionProcessor::setStateInformation(const void* data, int size) {
         aion::InputFxLibrary restoredLibrary;
         juce::String mixerReason;
         if(!parseMixerSettingsState(state,restoredMixer,restoredLibrary,mixerReason))return;
+        DroneSession restoredDrones;
+        if(!readDrones(state,restoredDrones))return;
         {
             std::lock_guard guard(midiSettingsMutex);
             // Reject before any live mutation when either bounded queue is full
@@ -6604,6 +6612,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             tapTempo.reset(); // A host state load replaces the tempo authority too.
             mixerSettings=restoredMixer;
             inputFxLibrary=restoredLibrary;
+            droneSession=restoredDrones;publishDroneSettings();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -6687,6 +6696,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
         ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
     if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
     if(operation=="signalChain")return action=="get"||action=="presets";
+    if(operation=="drone")return action=="get"||action=="status";
     if(operation=="mixer")return action=="presets";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
@@ -6818,6 +6828,7 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         const float masterValue = master->load();
         result->setProperty("masterGain", std::isfinite(masterValue) ? juce::jlimit(0.0f, 2.0f, masterValue) : 0.0f);
         result->setProperty("inputAvailable",inputAvailable(*this));
+        droneSnapshot(*result);
         const bool metroOn=metroEnabled->load()>=0.5f;
         const float metroLevel=metroVolume->load();
         result->setProperty("metronomeEnabled",metroOn);
@@ -8359,7 +8370,421 @@ juce::var AionProcessor::request(const juce::Array<juce::var>& args) {
         }
        #endif
         return fail("Route MIDI inputs through the plugin host");
+    }else if(operation=="drone"){
+        if(!droneRequest(request,*result)){
+            const auto error=result->getProperty("error").toString();
+            return fail(error.isEmpty()?"Invalid drone request":error.toRawUTF8());
+        }
+        result->setProperty("ok",true);
+        return reply;
     }else return fail("Unknown operation");
     return reply;
 }
+// ---------------------------------------------------------------------------
+// Native drone session. The renderable subset is published to the audio owner;
+// this message side owns the complete reference-derived model (notes, synth
+// parameters, names and unported FX metadata) for copy and exact state.
+// ---------------------------------------------------------------------------
+namespace {
+constexpr const char* droneParamNames[] = {
+    "volume","detune","subMix","noiseMix","unison","osc1Type","osc2Type","subType","noiseType",
+    "cutoff","res","envMod","drive","attack","decay","sustain","release","punch","fmAmt",
+    "lfoRate","lfoDepth","vibratoRate","vibratoDepth","pan","glide","rate","stepsCount","scale",
+    "filterType","muted"};
+static_assert(sizeof(droneParamNames)/sizeof(droneParamNames[0])==aion::droneParamCount,"drone parameter names must cover the enum");
+const char* const droneWaveNames[]={"sine","triangle","sawtooth","square","pulse"};
+const char* const droneNoiseNames[]={"white","pink","brown"};
+const char* const droneFilterNames[]={"lowpass","highpass","bandpass","notch"};
+const char* const droneRhythmNames[]={"Harmonic","Dissonant","Random","Euclidean 4","Techno","Chaos","Fill"};
+
+bool droneSetFloat(float& destination,double value,double minimum,double maximum) {
+    if(!std::isfinite(value)||value<minimum||value>maximum)return false;
+    destination=static_cast<float>(value);return true;
+}
+// Saved host state is XML, where every ValueTree property returns as text.
+// Accept real numbers and their exact textual form without accepting garbage.
+bool droneNumber(const juce::var& value,double& out) {
+    if(value.isInt()||value.isInt64()||value.isDouble()){out=static_cast<double>(value);return std::isfinite(out);}
+    if(!value.isString())return false;
+    const auto text=value.toString().trim();
+    if(text.isEmpty())return false;
+    const char* start=text.toRawUTF8();
+    char* end=nullptr;
+    out=std::strtod(start,&end);
+    return end!=start&&*end=='\0'&&std::isfinite(out);
+}
+bool droneInteger(const juce::var& value,double& out) {
+    return droneNumber(value,out)&&out==std::floor(out)&&std::abs(out)<=9007199254740991.0;
+}
+bool droneBoolean(const juce::var& value,bool& out) {
+    if(value.isBool()){out=static_cast<bool>(value);return true;}
+    double number=0;
+    if(droneNumber(value,number)&&(number==0||number==1)){out=number!=0;return true;}
+    const auto text=value.toString();
+    if(text=="true"){out=true;return true;}
+    if(text=="false"){out=false;return true;}
+    return false;
+}
+bool droneSetUnsigned(std::uint16_t& destination,double value,unsigned maximum) {
+    if(!std::isfinite(value)||value<0||value>maximum||value!=std::floor(value))return false;
+    destination=static_cast<std::uint16_t>(value);return true;
+}
+bool droneSetEnum(std::uint8_t& destination,double value,unsigned maximum) {
+    if(!std::isfinite(value)||value<0||value>maximum||value!=std::floor(value))return false;
+    destination=static_cast<std::uint8_t>(value);return true;
+}
+// Returns false for an unknown key or an out-of-range/non-finite value. A
+// rejected edit never partially mutates the supplied settings.
+bool droneSetParam(aion::DroneRenderSettings& settings,const juce::String& key,const juce::var& value) {
+    int index=-1;
+    for(int i=0;i<static_cast<int>(aion::droneParamCount);++i)if(key==droneParamNames[i]){index=i;break;}
+    if(index<0)return false;
+    const auto parameter=static_cast<aion::DroneParam>(index);
+    if(parameter==aion::DroneParam::muted){bool muted=false;if(!droneBoolean(value,muted))return false;settings.muted=muted;return true;}
+    double number=0;
+    if(!droneNumber(value,number))return false;
+    switch(parameter){
+        case aion::DroneParam::volume:return droneSetFloat(settings.volume,number,0,2);
+        case aion::DroneParam::detune:return droneSetFloat(settings.detune,number,-100,100);
+        case aion::DroneParam::subMix:return droneSetFloat(settings.subMix,number,0,1);
+        case aion::DroneParam::noiseMix:return droneSetFloat(settings.noiseMix,number,0,1);
+        case aion::DroneParam::unison:return droneSetFloat(settings.unison,number,0,1);
+        case aion::DroneParam::cutoff:return droneSetFloat(settings.cutoff,number,20,20000);
+        case aion::DroneParam::resonance:return droneSetFloat(settings.resonance,number,0,30);
+        case aion::DroneParam::envMod:return droneSetFloat(settings.envMod,number,0,10000);
+        case aion::DroneParam::drive:return droneSetFloat(settings.drive,number,0,100);
+        case aion::DroneParam::attack:return droneSetFloat(settings.attack,number,0.001,10);
+        case aion::DroneParam::decay:return droneSetFloat(settings.decay,number,0.001,10);
+        case aion::DroneParam::sustain:return droneSetFloat(settings.sustain,number,0,1);
+        case aion::DroneParam::release:return droneSetFloat(settings.release,number,0.001,10);
+        case aion::DroneParam::punch:return droneSetFloat(settings.punch,number,0,2000);
+        case aion::DroneParam::fmAmount:return droneSetFloat(settings.fmAmount,number,0,1000);
+        case aion::DroneParam::lfoRate:return droneSetFloat(settings.lfoRate,number,0.01f,30);
+        case aion::DroneParam::lfoDepth:return droneSetFloat(settings.lfoDepth,number,0,5000);
+        case aion::DroneParam::vibratoRate:return droneSetFloat(settings.vibratoRate,number,0.1f,20);
+        case aion::DroneParam::vibratoDepth:return droneSetFloat(settings.vibratoDepth,number,0,100);
+        case aion::DroneParam::pan:return droneSetFloat(settings.pan,number,-1,1);
+        case aion::DroneParam::glide:return droneSetFloat(settings.glide,number,0,1);
+        case aion::DroneParam::rate:return droneSetFloat(settings.rate,number,0.25,64);
+        case aion::DroneParam::osc1Type:return droneSetEnum(settings.osc1Type,number,4);
+        case aion::DroneParam::osc2Type:return droneSetEnum(settings.osc2Type,number,4);
+        case aion::DroneParam::subType:return droneSetEnum(settings.subType,number,4);
+        case aion::DroneParam::noiseType:return droneSetEnum(settings.noiseType,number,2);
+        case aion::DroneParam::filterType:return droneSetEnum(settings.filterType,number,3);
+        case aion::DroneParam::stepsCount:return number>=1&&droneSetUnsigned(settings.stepsCount,number,aion::droneStepCapacity);
+        case aion::DroneParam::scale:return droneSetUnsigned(settings.scale,number,aion::droneScaleTableCount-1);
+        default:return false;
+    }
+}
+juce::var droneParamValue(const aion::DroneRenderSettings& settings,unsigned index) {
+    switch(static_cast<aion::DroneParam>(index)){
+        case aion::DroneParam::volume:return settings.volume;
+        case aion::DroneParam::detune:return settings.detune;
+        case aion::DroneParam::subMix:return settings.subMix;
+        case aion::DroneParam::noiseMix:return settings.noiseMix;
+        case aion::DroneParam::unison:return settings.unison;
+        case aion::DroneParam::osc1Type:return static_cast<int>(settings.osc1Type);
+        case aion::DroneParam::osc2Type:return static_cast<int>(settings.osc2Type);
+        case aion::DroneParam::subType:return static_cast<int>(settings.subType);
+        case aion::DroneParam::noiseType:return static_cast<int>(settings.noiseType);
+        case aion::DroneParam::cutoff:return settings.cutoff;
+        case aion::DroneParam::resonance:return settings.resonance;
+        case aion::DroneParam::envMod:return settings.envMod;
+        case aion::DroneParam::drive:return settings.drive;
+        case aion::DroneParam::attack:return settings.attack;
+        case aion::DroneParam::decay:return settings.decay;
+        case aion::DroneParam::sustain:return settings.sustain;
+        case aion::DroneParam::release:return settings.release;
+        case aion::DroneParam::punch:return settings.punch;
+        case aion::DroneParam::fmAmount:return settings.fmAmount;
+        case aion::DroneParam::lfoRate:return settings.lfoRate;
+        case aion::DroneParam::lfoDepth:return settings.lfoDepth;
+        case aion::DroneParam::vibratoRate:return settings.vibratoRate;
+        case aion::DroneParam::vibratoDepth:return settings.vibratoDepth;
+        case aion::DroneParam::pan:return settings.pan;
+        case aion::DroneParam::glide:return settings.glide;
+        case aion::DroneParam::rate:return settings.rate;
+        case aion::DroneParam::stepsCount:return static_cast<int>(settings.stepsCount);
+        case aion::DroneParam::scale:return static_cast<int>(settings.scale);
+        case aion::DroneParam::filterType:return static_cast<int>(settings.filterType);
+        case aion::DroneParam::muted:return settings.muted;
+    }
+    return {};
+}
+juce::String droneFloatText(const float* data,std::size_t count) {
+    juce::String text;
+    for(std::size_t i=0;i<count;++i){if(i)text+=' ';text+=juce::String(static_cast<double>(data[i]),9);}
+    return text;
+}
+bool droneReadFloatText(const juce::String& text,float* data,std::size_t count,double minimum,double maximum) {
+    const auto tokens=juce::StringArray::fromTokens(text," ","");
+    if(tokens.size()!=static_cast<int>(count))return false;
+    for(std::size_t i=0;i<count;++i){
+        // A malformed token must reject, not silently read as 0.
+        const auto token=tokens[static_cast<int>(i)].trim();
+        if(token.isEmpty())return false;
+        const char* start=token.toRawUTF8();
+        char* end=nullptr;
+        const double value=std::strtod(start,&end);
+        if(end==start||*end!='\0'||!std::isfinite(value)||value<minimum||value>maximum)return false;
+        data[i]=static_cast<float>(value);
+    }
+    return true;
+}
+std::uint64_t droneNextSeed(std::uint64_t& state) {
+    state^=state>>12;state^=state<<25;state^=state>>27;
+    return state*2685821657736338717ull;
+}
+} // namespace
+
+void AionProcessor::publishDroneSettings() {
+    aion::DroneBank::Settings settings{};
+    for(unsigned id=0;id<aion::droneCapacity;++id)
+        if(id<droneSession.count)settings[id]=droneSession.drones[id].render;
+    engine.publishDroneSettings(settings);
+}
+
+void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
+    std::lock_guard guard(midiSettingsMutex);
+    result.setProperty("droneCount",static_cast<int>(droneSession.count));
+    juce::Array<juce::var> list;
+    for(unsigned id=0;id<droneSession.count;++id){
+        const auto& model=droneSession.drones[id];
+        const auto& settings=model.render;
+        auto* entry=new juce::DynamicObject();
+        entry->setProperty("id",static_cast<int>(id));
+        entry->setProperty("name",model.name);
+        entry->setProperty("playing",settings.playing);
+        entry->setProperty("muted",settings.muted);
+        entry->setProperty("stepsCount",static_cast<int>(settings.stepsCount));
+        entry->setProperty("scale",static_cast<int>(settings.scale));
+        entry->setProperty("signalChain",model.signalChain);
+        entry->setProperty("fxMask",model.fxStateMask);
+        entry->setProperty("midiEnabled",model.midiEnabled);
+        auto* params=new juce::DynamicObject();
+        for(unsigned p=0;p<aion::droneParamCount;++p)
+            params->setProperty(droneParamNames[p],droneParamValue(settings,p));
+        entry->setProperty("params",juce::var(params));
+        juce::Array<juce::var> steps,gates,vels;
+        for(unsigned i=0;i<aion::droneStepCapacity;++i){
+            steps.add(settings.steps[i]);gates.add(settings.gates[i]);vels.add(settings.vels[i]);
+        }
+        entry->setProperty("steps",steps);entry->setProperty("gates",gates);entry->setProperty("vels",vels);
+        list.add(juce::var(entry));
+    }
+    result.setProperty("drones",list);
+}
+
+bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& result) {
+    const auto action=request.getProperty("action","get").toString();
+    if(action=="get"||action=="status"){droneSnapshot(result);return true;}
+    const auto idValue=request.getProperty("id",0);
+    if(!idValue.isInt()){result.setProperty("error","Expected integer drone id");return false;}
+    const int requestedId=static_cast<int>(idValue);
+    std::lock_guard guard(midiSettingsMutex);
+    if(action=="add"){
+        if(droneSession.count>=aion::droneCapacity){result.setProperty("error","Drone capacity reached");return false;}
+        droneSession.count=std::min<unsigned>(aion::droneCapacity,droneSession.count+5);
+        publishDroneSettings();result.setProperty("droneCount",static_cast<int>(droneSession.count));return true;
+    }
+    if(action=="stopAll"||action=="clearAll"){
+        for(unsigned i=0;i<droneSession.count;++i){
+            if(action=="stopAll")droneSession.drones[i].render.playing=false;
+            else aion::droneClear(droneSession.drones[i].render,++droneSession.editEpoch);
+        }
+        publishDroneSettings();return true;
+    }
+    if(requestedId<0||requestedId>=static_cast<int>(droneSession.count)){
+        result.setProperty("error","Drone id outside the current inventory");return false;
+    }
+    const auto id=static_cast<unsigned>(requestedId);
+    auto& model=droneSession.drones[id];
+    auto& settings=model.render;
+    if(action=="param"){
+        const auto key=request.getProperty("key",{}).toString();
+        if(!droneSetParam(settings,key,request.getProperty("value",{}))){
+            result.setProperty("error","Invalid drone parameter or value");return false;
+        }
+        publishDroneSettings();return true;
+    }
+    if(action=="step"){
+        const auto indexValue=request.getProperty("index",{});
+        const auto field=request.getProperty("field","pitch").toString();
+        const auto value=request.getProperty("value",{});
+        if(!indexValue.isInt()){result.setProperty("error","Expected step index");return false;}
+        const int index=static_cast<int>(indexValue);
+        if(settings.stepsCount<1||index<0||index>=static_cast<int>(settings.stepsCount)||!(value.isInt()||value.isDouble())){
+            result.setProperty("error","Invalid drone step edit");return false;
+        }
+        const double number=static_cast<double>(value);
+        if(field=="pitch"||field=="velocity"){
+            float& target=field=="pitch"?settings.steps[static_cast<unsigned>(index)]:settings.vels[static_cast<unsigned>(index)];
+            if(!droneSetFloat(target,number,0,1)){result.setProperty("error","Invalid drone step value");return false;}
+        }else if(field=="gate"){
+            if(number!=0&&number!=1){result.setProperty("error","Invalid drone gate");return false;}
+            settings.gates[static_cast<unsigned>(index)]=static_cast<float>(number);
+        }else{result.setProperty("error","Unknown drone step field");return false;}
+        publishDroneSettings();return true;
+    }
+    if(action=="play"||action=="stop"||action=="toggle"){
+        settings.playing=action=="play"?true:(action=="stop"?false:!settings.playing);
+        publishDroneSettings();result.setProperty("playing",settings.playing);return true;
+    }
+    if(action=="mute"){
+        const auto value=request.getProperty("value",{});
+        if(!value.isBool()){result.setProperty("error","Expected mute flag");return false;}
+        settings.muted=static_cast<bool>(value);publishDroneSettings();return true;
+    }
+    if(action=="name"){
+        const auto value=request.getProperty("value",{});
+        if(!value.isString()){result.setProperty("error","Expected drone name");return false;}
+        const auto name=value.toString().trim();
+        if(name.getNumBytesAsUTF8()>256){result.setProperty("error","Drone name is too long");return false;}
+        model.name=name;return true;
+    }
+    if(action=="clear"){aion::droneClear(settings,++droneSession.editEpoch);publishDroneSettings();return true;}
+    if(action=="copy"){
+        const auto targetValue=request.getProperty("target",{});
+        if(!targetValue.isInt()){result.setProperty("error","Expected copy target");return false;}
+        const int target=static_cast<int>(targetValue);
+        if(target<0||target>=static_cast<int>(droneSession.count)||target==requestedId){
+            result.setProperty("error","Invalid drone copy target");return false;
+        }
+        const DroneModel source=model;
+        auto& destination=droneSession.drones[static_cast<unsigned>(target)];
+        // Complete copy of notes, synth parameters and FX/chain metadata. The
+        // destination keeps its own name, MIDI enable and transport; a fresh
+        // edit epoch releases voices that belonged to its old content.
+        aion::droneCopyRender(destination.render,source.render,++droneSession.editEpoch);
+        destination.signalChain=source.signalChain;
+        destination.fxParams=source.fxParams;
+        destination.activePresets=source.activePresets;
+        destination.fxStateMask=source.fxStateMask;
+        publishDroneSettings();return true;
+    }
+    if(action=="generate"||action=="evolve"){
+        std::uint64_t seed=droneNextSeed(droneRandomSeed);
+        const auto supplied=request.getProperty("seed",{});
+        if(!supplied.isVoid()){
+            if(!(supplied.isInt()||supplied.isInt64()||supplied.isDouble())){result.setProperty("error","Invalid generation seed");return false;}
+            const double value=static_cast<double>(supplied);
+            if(!std::isfinite(value)||value<0||value>9007199254740991.0){result.setProperty("error","Invalid generation seed");return false;}
+            seed=static_cast<std::uint64_t>(value);
+        }
+        if(action=="evolve")aion::droneEvolve(settings,seed);
+        else{
+            const auto rhythmValue=request.getProperty("rhythm",{});
+            int rhythm=-1;
+            if(rhythmValue.isInt())rhythm=static_cast<int>(rhythmValue);
+            else if(rhythmValue.isString()){
+                for(int i=0;i<7;++i)if(rhythmValue.toString().equalsIgnoreCase(droneRhythmNames[i])){rhythm=i;break;}
+            }
+            if(rhythm<0||rhythm>6){result.setProperty("error","Unknown drone rhythm");return false;}
+            aion::droneGenerate(settings,static_cast<aion::DroneRhythm>(rhythm),seed);
+        }
+        publishDroneSettings();return true;
+    }
+    result.setProperty("error","Unknown drone action");return false;
+}
+
+void AionProcessor::saveDrones(juce::ValueTree& state) {
+    state.removeChild(state.getChildWithName("DroneState"),nullptr);
+    juce::ValueTree root("DroneState");
+    root.setProperty("version",1,nullptr);
+    root.setProperty("count",static_cast<int>(droneSession.count),nullptr);
+    root.setProperty("editEpoch",static_cast<juce::int64>(droneSession.editEpoch),nullptr);
+    for(unsigned id=0;id<droneSession.count;++id){
+        const auto& model=droneSession.drones[id];
+        const auto& settings=model.render;
+        juce::ValueTree drone("Drone");
+        drone.setProperty("id",static_cast<int>(id),nullptr);
+        drone.setProperty("name",model.name,nullptr);
+        drone.setProperty("playing",settings.playing,nullptr);
+        drone.setProperty("muted",settings.muted,nullptr);
+        for(unsigned p=0;p<aion::droneParamCount;++p)
+            drone.setProperty(droneParamNames[p],droneParamValue(settings,p),nullptr);
+        drone.setProperty("steps",droneFloatText(settings.steps.data(),settings.steps.size()),nullptr);
+        drone.setProperty("gates",droneFloatText(settings.gates.data(),settings.gates.size()),nullptr);
+        drone.setProperty("vels",droneFloatText(settings.vels.data(),settings.vels.size()),nullptr);
+        drone.setProperty("signalChain",model.signalChain,nullptr);
+        drone.setProperty("fxStateMask",model.fxStateMask,nullptr);
+        drone.setProperty("midiEnabled",model.midiEnabled,nullptr);
+        drone.setProperty("fxParams",model.fxParams.isVoid()?juce::String():juce::JSON::toString(model.fxParams,false),nullptr);
+        drone.setProperty("activePresets",model.activePresets.isVoid()?juce::String():juce::JSON::toString(model.activePresets,false),nullptr);
+        root.appendChild(drone,nullptr);
+    }
+    state.appendChild(root,nullptr);
+}
+
+bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restored) {
+    unsigned sections=0;
+    for(const auto& child:state)if(child.hasType("DroneState"))++sections;
+    if(sections>1)return false;
+    const auto root=state.getChildWithName("DroneState");
+    restored=DroneSession{};
+    if(!root.isValid())return true; // Older state has no native drone bank.
+    double version=0;
+    if(!droneInteger(root.getProperty("version"),version)||version!=1)return false;
+    double countNumber=0;
+    if(!droneInteger(root.getProperty("count"),countNumber)||countNumber<1||countNumber>static_cast<double>(aion::droneCapacity))return false;
+    const int count=static_cast<int>(countNumber);
+    double epochNumber=0;
+    if(!droneInteger(root.getProperty("editEpoch"),epochNumber)||epochNumber<0||epochNumber>4294967295.0)return false;
+    DroneSession next;
+    next.count=static_cast<unsigned>(count);
+    next.editEpoch=static_cast<std::uint32_t>(epochNumber);
+    std::array<bool,aion::droneCapacity> seen{};
+    for(const auto& drone:root){
+        if(!drone.hasType("Drone"))return false;
+        double idNumber=0;
+        if(!droneInteger(drone.getProperty("id"),idNumber)||idNumber<0||idNumber>=count)return false;
+        const int id=static_cast<int>(idNumber);
+        if(seen[static_cast<unsigned>(id)])return false;
+        seen[static_cast<unsigned>(id)]=true;
+        auto& model=next.drones[static_cast<unsigned>(id)];
+        auto& settings=model.render;
+        const auto nameValue=drone.getProperty("name");
+        if(!nameValue.isVoid()&&(!nameValue.isString()||nameValue.toString().getNumBytesAsUTF8()>256))return false;
+        model.name=nameValue.toString();
+        // Transport is intentionally restored stopped; the reference does the same.
+        settings.playing=false;
+        bool muted=false;
+        const auto mutedValue=drone.getProperty("muted");
+        if(!mutedValue.isVoid()&&!droneBoolean(mutedValue,muted))return false;
+        settings.muted=muted;
+        for(unsigned p=0;p<aion::droneParamCount;++p){
+            const auto key=droneParamNames[p];
+            if(static_cast<aion::DroneParam>(p)==aion::DroneParam::muted)continue;
+            if(!drone.hasProperty(key))continue; // Forward-compatible default for a new parameter.
+            if(!droneSetParam(settings,key,drone.getProperty(key)))return false;
+        }
+        if(!droneReadFloatText(drone.getProperty("steps").toString(),settings.steps.data(),settings.steps.size(),0,1)
+            ||!droneReadFloatText(drone.getProperty("gates").toString(),settings.gates.data(),settings.gates.size(),0,1)
+            ||!droneReadFloatText(drone.getProperty("vels").toString(),settings.vels.data(),settings.vels.size(),0,1))return false;
+        const auto chainValue=drone.getProperty("signalChain","QCATFODBVKZG");
+        if(!chainValue.isString()||chainValue.toString().length()>32)return false;
+        model.signalChain=chainValue.toString();
+        double maskNumber=0;
+        if(!droneInteger(drone.getProperty("fxStateMask",0),maskNumber)||maskNumber<0||maskNumber>0x7fffffff)return false;
+        model.fxStateMask=static_cast<int>(maskNumber);
+        bool midiEnabled=false;
+        const auto midiValue=drone.getProperty("midiEnabled");
+        if(!midiValue.isVoid()&&!droneBoolean(midiValue,midiEnabled))return false;
+        model.midiEnabled=midiEnabled;
+        for(const auto* key : {"fxParams","activePresets"}){
+            const auto value=drone.getProperty(key);
+            if(value.isVoid())continue;
+            if(!value.isString())return false;
+            const auto text=value.toString();
+            if(text.isEmpty())continue;
+            const auto parsed=juce::JSON::parse(text);
+            if(parsed.isVoid())return false;
+            if(juce::String(key)=="fxParams")model.fxParams=parsed;else model.activePresets=parsed;
+        }
+    }
+    for(int id=0;id<count;++id)if(!seen[static_cast<unsigned>(id)])return false;
+    restored=next;
+    return true;
+}
+
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new AionProcessor(); }
