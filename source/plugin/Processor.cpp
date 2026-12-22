@@ -5434,7 +5434,8 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         }
         mixerSettings=staged.mixer;
         inputFxLibrary=staged.inputFxLibrary;
-        droneSession=std::move(staged.drone);publishDroneSettings();
+        const auto droneChainRevision=droneSession.chainRevision;
+        droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
         compressorSettings=staged.compressors;compressorRestorePending=false;compressorPending.fill(0);compressorClearing.fill(false);
         chainSettings=staged.chains;chainRestorePending=false;chainPending.fill(0);chainClearing.fill(false);
@@ -6612,7 +6613,8 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             tapTempo.reset(); // A host state load replaces the tempo authority too.
             mixerSettings=restoredMixer;
             inputFxLibrary=restoredLibrary;
-            droneSession=restoredDrones;publishDroneSettings();
+            const auto droneChainRevision=droneSession.chainRevision;
+            droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
             bool zigZDirty=false;for(unsigned id=0;id<restoredZigZs.size();++id)zigZDirty|=restoredZigZs[id]!=latest.tracks[id].zigZ;
             zigZSettings=restoredZigZs;zigZRestorePending=zigZDirty;zigZRestoreFailed=false;zigZPending.fill({});zigZLastRequest.fill(0);zigZAccepted.fill(!zigZDirty);
@@ -6696,7 +6698,7 @@ bool AionProcessor::projectOpenReadOnlyRequest(const juce::String& operation,con
         ||operation=="dusk"||operation=="zigZ"||operation=="griz")return action=="get";
     if(operation=="equalizer"||operation=="compressor")return action=="get"||action=="curve";
     if(operation=="signalChain")return action=="get"||action=="presets";
-    if(operation=="drone")return action=="get"||action=="status";
+    if(operation=="drone")return action=="get"||action=="status"||action=="chainGet";
     if(operation=="mixer")return action=="presets";
     // Unknown or mutating operations default to guarded/revision-tracked.
     return false;
@@ -8535,6 +8537,149 @@ std::uint64_t droneNextSeed(std::uint64_t& state) {
     state^=state>>12;state^=state<<25;state^=state>>27;
     return state*2685821657736338717ull;
 }
+// Locale-independent, shortest round-trip text for the bounded drone FX state.
+template <class Values>
+juce::String droneValuesText(const Values& values) {
+    juce::String text;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (i) text += ' ';
+        char buffer[64]{};
+        using Element = typename Values::value_type;
+        const auto result = std::to_chars(buffer, buffer + sizeof(buffer), static_cast<Element>(values[i]));
+        if (result.ec != std::errc{}) return {};
+        text += juce::String::fromUTF8(buffer, static_cast<int>(result.ptr - buffer));
+    }
+    return text;
+}
+template <class Values>
+bool droneReadValues(const juce::String& text, Values& values) {
+    const auto utf8 = text.toStdString();
+    std::size_t position = 0, index = 0;
+    using Element = typename Values::value_type;
+    while (position < utf8.size()) {
+        while (position < utf8.size() && utf8[position] == ' ') ++position;
+        if (position >= utf8.size()) break;
+        if (index >= values.size()) return false;
+        const char* begin = utf8.data() + position;
+        Element value{};
+        const auto result = std::from_chars(begin, utf8.data() + utf8.size(), value);
+        if (result.ec != std::errc{} || result.ptr == begin) return false;
+        if (!std::isfinite(static_cast<double>(value))) return false;
+        values[index++] = value;
+        position = static_cast<std::size_t>(result.ptr - utf8.data());
+    }
+    return index == values.size();
+}
+juce::var droneValuesValue(const auto& values) {
+    juce::Array<juce::var> list;
+    for (const auto value : values) list.add(static_cast<double>(value));
+    return juce::var(list);
+}
+juce::var droneChainValue(const aion::DroneFxSettings& fx) {
+    auto* object = new juce::DynamicObject();
+    object->setProperty("order", juce::String::fromUTF8(fx.chain.codes.data(), static_cast<int>(fx.chain.size)));
+    auto effect = [&](const char* name, const auto& settings) {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("enabled", settings.enabled);
+        entry->setProperty("preset", static_cast<int>(settings.preset));
+        entry->setProperty("values", droneValuesValue(settings.values));
+        object->setProperty(name, juce::var(entry));
+    };
+    effect("equalizer", fx.equalizer);
+    effect("compressor", fx.compressor);
+    effect("dusk", fx.dusk);
+    effect("zigZ", fx.zigZ);
+    effect("griz", fx.griz);
+    juce::Array<juce::var> drives;
+    for (const auto& drive : fx.drives) {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("enabled", drive.enabled);
+        entry->setProperty("preset", static_cast<int>(drive.preset));
+        entry->setProperty("values", droneValuesValue(drive.values));
+        drives.add(juce::var(entry));
+    }
+    object->setProperty("drives", juce::var(drives));
+    return juce::var(object);
+}
+// Strict Chain child reader: canonical order text, exact value counts and every
+// existing per-effect validator. A single bad field rejects the whole bank.
+bool droneReadChain(const juce::ValueTree& chain, aion::DroneFxSettings& fx) {
+    if (!chain.hasType("Chain")) return false;
+    const auto order = chain.getProperty("order");
+    if (!order.isString()) return false;
+    const auto text = order.toString().toStdString();
+    if (text.size() > aion::SignalChain::capacity) return false;
+    fx.chain = text.empty() ? aion::SignalChain{{}, 0} : aion::normalizedSignalChain(text);
+    if (fx.chain.size != text.size()) return false;
+    auto boolean = [&](const char* name, bool& target) {
+        const auto value = chain.getProperty(name);
+        if (value.isVoid()) return true;
+        return droneBoolean(value, target);
+    };
+    auto preset = [&](const char* name, std::uint8_t& target) {
+        const auto value = chain.getProperty(name);
+        if (value.isVoid()) return true;
+        double number = 0;
+        if (!droneInteger(value, number) || number < 0 || number > 255) return false;
+        target = static_cast<std::uint8_t>(number);
+        return true;
+    };
+    auto values = [&](const char* name, auto& target) {
+        const auto value = chain.getProperty(name);
+        if (value.isVoid()) return true;
+        return value.isString() && droneReadValues(value.toString(), target);
+    };
+    if (!values("eq", fx.equalizer.values) || !boolean("eqEnabled", fx.equalizer.enabled) || !preset("eqPreset", fx.equalizer.preset)) return false;
+    if (!values("compressor", fx.compressor.values) || !boolean("compressorEnabled", fx.compressor.enabled) || !preset("compressorPreset", fx.compressor.preset)) return false;
+    for (unsigned k = 0; k < 3; ++k) {
+        const auto suffix = juce::String(k);
+        if (!values(("drive" + suffix).toRawUTF8(), fx.drives[k].values)
+            || !boolean(("driveEnabled" + suffix).toRawUTF8(), fx.drives[k].enabled)
+            || !preset(("drivePreset" + suffix).toRawUTF8(), fx.drives[k].preset)) return false;
+    }
+    if (!values("dusk", fx.dusk.values) || !boolean("duskEnabled", fx.dusk.enabled) || !preset("duskPreset", fx.dusk.preset)) return false;
+    if (!values("zigZ", fx.zigZ.values) || !boolean("zigZEnabled", fx.zigZ.enabled) || !preset("zigZPreset", fx.zigZ.preset)) return false;
+    if (!values("griz", fx.griz.values) || !boolean("grizEnabled", fx.griz.enabled) || !preset("grizPreset", fx.griz.preset)) return false;
+    return aion::validDroneFxSettings(fx);
+}
+void droneSaveChain(juce::ValueTree& drone, const aion::DroneFxSettings& fx) {
+    juce::ValueTree chain("Chain");
+    chain.setProperty("order", juce::String::fromUTF8(fx.chain.codes.data(), static_cast<int>(fx.chain.size)), nullptr);
+    chain.setProperty("eq", droneValuesText(fx.equalizer.values), nullptr);
+    chain.setProperty("eqEnabled", fx.equalizer.enabled, nullptr);
+    chain.setProperty("eqPreset", static_cast<int>(fx.equalizer.preset), nullptr);
+    chain.setProperty("compressor", droneValuesText(fx.compressor.values), nullptr);
+    chain.setProperty("compressorEnabled", fx.compressor.enabled, nullptr);
+    chain.setProperty("compressorPreset", static_cast<int>(fx.compressor.preset), nullptr);
+    for (unsigned k = 0; k < 3; ++k) {
+        const auto suffix = juce::String(k);
+        chain.setProperty(("drive" + suffix).toRawUTF8(), droneValuesText(fx.drives[k].values), nullptr);
+        chain.setProperty(("driveEnabled" + suffix).toRawUTF8(), fx.drives[k].enabled, nullptr);
+        chain.setProperty(("drivePreset" + suffix).toRawUTF8(), static_cast<int>(fx.drives[k].preset), nullptr);
+    }
+    chain.setProperty("dusk", droneValuesText(fx.dusk.values), nullptr);
+    chain.setProperty("duskEnabled", fx.dusk.enabled, nullptr);
+    chain.setProperty("duskPreset", static_cast<int>(fx.dusk.preset), nullptr);
+    chain.setProperty("zigZ", droneValuesText(fx.zigZ.values), nullptr);
+    chain.setProperty("zigZEnabled", fx.zigZ.enabled, nullptr);
+    chain.setProperty("zigZPreset", static_cast<int>(fx.zigZ.preset), nullptr);
+    chain.setProperty("griz", droneValuesText(fx.griz.values), nullptr);
+    chain.setProperty("grizEnabled", fx.griz.enabled, nullptr);
+    chain.setProperty("grizPreset", static_cast<int>(fx.griz.preset), nullptr);
+    drone.appendChild(chain, nullptr);
+}
+std::uint32_t droneFxMask(const aion::DroneFxSettings& fx) {
+    std::uint32_t mask = 0;
+    if (fx.equalizer.enabled) mask |= aion::signalChainLetterBit('Q');
+    if (fx.compressor.enabled) mask |= aion::signalChainLetterBit('C');
+    if (fx.drives[0].enabled) mask |= aion::signalChainLetterBit('T');
+    if (fx.drives[1].enabled) mask |= aion::signalChainLetterBit('O');
+    if (fx.drives[2].enabled) mask |= aion::signalChainLetterBit('F');
+    if (fx.dusk.enabled) mask |= aion::signalChainLetterBit('K');
+    if (fx.zigZ.enabled) mask |= aion::signalChainLetterBit('Z');
+    if (fx.griz.enabled) mask |= aion::signalChainLetterBit('G');
+    return mask;
+}
 } // namespace
 
 void AionProcessor::publishDroneSettings() {
@@ -8560,6 +8705,7 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         entry->setProperty("scale",static_cast<int>(settings.scale));
         entry->setProperty("signalChain",model.signalChain);
         entry->setProperty("fxMask",model.fxStateMask);
+        entry->setProperty("chain",droneChainValue(settings.fx));
         entry->setProperty("midiEnabled",model.midiEnabled);
         auto* params=new juce::DynamicObject();
         for(unsigned p=0;p<aion::droneParamCount;++p)
@@ -8600,6 +8746,112 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     const auto id=static_cast<unsigned>(requestedId);
     auto& model=droneSession.drones[id];
     auto& settings=model.render;
+    if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"){
+        if(action=="chainGet"){result.setProperty("chain",droneChainValue(settings.fx));return true;}
+        auto next=settings.fx;
+        if(action=="chainReset"){
+            next=aion::DroneFxSettings{};
+        }else if(action=="chainSet"){
+            const auto order=request.getProperty("order",{});
+            if(!order.isVoid()){
+                if(!order.isString()||order.toString().getNumBytesAsUTF8()>256){result.setProperty("error","Expected bounded chain text");return false;}
+                const auto text=order.toString().toUpperCase().toStdString();
+                next.chain=text.empty()?aion::SignalChain{{},0}:aion::normalizedSignalChain(text);
+                if(next.chain.size!=text.size()){result.setProperty("error","Chain contains an unknown or duplicate letter");return false;}
+            }
+            const auto effectValue=request.getProperty("effect",{});
+            if(!effectValue.isVoid()){
+                if(!effectValue.isString()){result.setProperty("error","Expected effect name");return false;}
+                const auto effect=effectValue.toString();
+                auto enabled=[&](bool& target){
+                    const auto value=request.getProperty("enabled",{});
+                    if(value.isVoid())return true;
+                    if(!value.isBool())return false;
+                    target=static_cast<bool>(value);return true;
+                };
+                auto presetId=[&](int& target){
+                    const auto value=request.getProperty("preset",{});
+                    if(value.isVoid())return true;
+                    if(!value.isInt()||static_cast<int>(value)<0){return false;}
+                    target=static_cast<int>(value);return true;
+                };
+                auto values=[&](auto& target){
+                    const auto value=request.getProperty("values",{});
+                    if(value.isVoid())return true;
+                    if(!value.isArray()||value.size()!=static_cast<int>(target.size()))return false;
+                    for(int i=0;i<value.size();++i){
+                        const auto element=value[i];
+                        if(!(element.isInt()||element.isDouble()))return false;
+                        const double number=static_cast<double>(element);
+                        if(!std::isfinite(number))return false;
+                        target[static_cast<std::size_t>(i)]=static_cast<typename std::decay_t<decltype(target)>::value_type>(number);
+                    }
+                    return true;
+                };
+                int preset=0;
+                if(effect=="equalizer"||effect=="eq"){
+                    if(!enabled(next.equalizer.enabled)||!presetId(preset)||!values(next.equalizer.values)){result.setProperty("error","Invalid equalizer edit");return false;}
+                    if(preset){if(preset>static_cast<int>(aion::eqPresetNames.size())){result.setProperty("error","Unknown equalizer preset");return false;}next.equalizer.values=aion::eqPresetValues(static_cast<unsigned>(preset));next.equalizer.preset=static_cast<std::uint8_t>(preset);}
+                    else if(!request.getProperty("values",{}).isVoid())next.equalizer.preset=0;
+                }else if(effect=="compressor"||effect=="comp"){
+                    if(!enabled(next.compressor.enabled)||!presetId(preset)||!values(next.compressor.values)){result.setProperty("error","Invalid compressor edit");return false;}
+                    if(preset){if(!aion::compressorPreset(static_cast<unsigned>(preset),next.compressor.values)){result.setProperty("error","Unknown compressor preset");return false;}next.compressor.preset=static_cast<std::uint8_t>(preset);}
+                    else if(!request.getProperty("values",{}).isVoid())next.compressor.preset=0;
+                }else if(effect=="drive"||effect=="distortion"||effect=="overdrive"||effect=="fuzz"){
+                    unsigned index=0;
+                    if(effect=="overdrive")index=1;else if(effect=="fuzz")index=2;
+                    else{
+                        const auto indexValue=request.getProperty("index",0);
+                        if(!indexValue.isInt()||static_cast<int>(indexValue)<0||static_cast<int>(indexValue)>2){result.setProperty("error","Invalid drive index");return false;}
+                        index=static_cast<unsigned>(static_cast<int>(indexValue));
+                    }
+                    auto& drive=next.drives[index];
+                    if(!enabled(drive.enabled)||!presetId(preset)||!values(drive.values)){result.setProperty("error","Invalid drive edit");return false;}
+                    if(preset){if(!aion::applyDrivePreset(static_cast<aion::DriveKind>(index),drive,static_cast<unsigned>(preset))){result.setProperty("error","Unknown drive preset");return false;}}
+                    else if(!request.getProperty("values",{}).isVoid())drive.preset=0;
+                }else if(effect=="dusk"){
+                    if(!enabled(next.dusk.enabled)||!presetId(preset)||!values(next.dusk.values)){result.setProperty("error","Invalid dusk edit");return false;}
+                    if(preset){if(!aion::applyDuskPreset(next.dusk,static_cast<unsigned>(preset))){result.setProperty("error","Unknown dusk preset");return false;}}
+                    else if(!request.getProperty("values",{}).isVoid())next.dusk.preset=0;
+                }else if(effect=="zigZ"){
+                    if(!enabled(next.zigZ.enabled)||!presetId(preset)||!values(next.zigZ.values)){result.setProperty("error","Invalid zigZ edit");return false;}
+                    if(preset){if(!aion::applyZigZPreset(next.zigZ,static_cast<unsigned>(preset))){result.setProperty("error","Unknown zigZ preset");return false;}}
+                    else if(!request.getProperty("values",{}).isVoid())next.zigZ.preset=0;
+                }else if(effect=="griz"){
+                    if(!enabled(next.griz.enabled)||!presetId(preset)||!values(next.griz.values)){result.setProperty("error","Invalid griz edit");return false;}
+                    if(preset){if(!aion::applyGrizPreset(next.griz,static_cast<unsigned>(preset))){result.setProperty("error","Unknown griz preset");return false;}}
+                    else if(!request.getProperty("values",{}).isVoid())next.griz.preset=0;
+                }else{result.setProperty("error","Unknown drone effect");return false;}
+            }
+        }else{
+            std::string_view order;
+            if(action=="chainPreset"){
+                const auto name=request.getProperty("preset",{});
+                if(!name.isString()){result.setProperty("error","Expected factory chain preset name");return false;}
+                const auto* preset=aion::findChainPreset(name.toString().toStdString());
+                if(!preset){result.setProperty("error","Unknown factory chain preset");return false;}
+                order=preset->order;
+            }else{
+                const auto presetIdValue=request.getProperty("presetId",{});
+                if(!(presetIdValue.isInt()||presetIdValue.isInt64())){result.setProperty("error","Expected chain preset ID");return false;}
+                const auto number=static_cast<juce::int64>(presetIdValue);
+                if(number<1||number>0xfffffffeLL){result.setProperty("error","Invalid chain preset ID");return false;}
+                const auto* preset=aion::findUserChainPreset(inputFxLibrary,static_cast<std::uint32_t>(number));
+                if(!preset){result.setProperty("error","Unknown chain preset");return false;}
+                order=preset->order;
+            }
+            next.chain=aion::normalizedSignalChain(order);
+            if(action=="chainPresetById"&&next.chain.text()!=order){result.setProperty("error","Chain preset needs letters this drone does not support");return false;}
+        }
+        if(!aion::validDroneFxSettings(next)){result.setProperty("error","Invalid drone chain settings");return false;}
+        next.revision=++droneSession.chainRevision;
+        settings.fx=next;
+        model.signalChain=juce::String::fromUTF8(settings.fx.chain.codes.data(),static_cast<int>(settings.fx.chain.size));
+        model.fxStateMask=static_cast<int>(droneFxMask(settings.fx));
+        publishDroneSettings();
+        result.setProperty("chain",droneChainValue(settings.fx));
+        return true;
+    }
     if(action=="param"){
         const auto key=request.getProperty("key",{}).toString();
         if(!droneSetParam(settings,key,request.getProperty("value",{}))){
@@ -8660,6 +8912,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         destination.fxParams=source.fxParams;
         destination.activePresets=source.activePresets;
         destination.fxStateMask=source.fxStateMask;
+        destination.render.fx.revision=++droneSession.chainRevision;
         publishDroneSettings();return true;
     }
     if(action=="generate"||action=="evolve"){
@@ -8690,7 +8943,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
 void AionProcessor::saveDrones(juce::ValueTree& state) {
     state.removeChild(state.getChildWithName("DroneState"),nullptr);
     juce::ValueTree root("DroneState");
-    root.setProperty("version",1,nullptr);
+    root.setProperty("version",2,nullptr);
     root.setProperty("count",static_cast<int>(droneSession.count),nullptr);
     root.setProperty("editEpoch",static_cast<juce::int64>(droneSession.editEpoch),nullptr);
     for(unsigned id=0;id<droneSession.count;++id){
@@ -8711,6 +8964,7 @@ void AionProcessor::saveDrones(juce::ValueTree& state) {
         drone.setProperty("midiEnabled",model.midiEnabled,nullptr);
         drone.setProperty("fxParams",model.fxParams.isVoid()?juce::String():juce::JSON::toString(model.fxParams,false),nullptr);
         drone.setProperty("activePresets",model.activePresets.isVoid()?juce::String():juce::JSON::toString(model.activePresets,false),nullptr);
+        droneSaveChain(drone,model.render.fx);
         root.appendChild(drone,nullptr);
     }
     state.appendChild(root,nullptr);
@@ -8724,7 +8978,7 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
     restored=DroneSession{};
     if(!root.isValid())return true; // Older state has no native drone bank.
     double version=0;
-    if(!droneInteger(root.getProperty("version"),version)||version!=1)return false;
+    if(!droneInteger(root.getProperty("version"),version)||(version!=1&&version!=2))return false;
     double countNumber=0;
     if(!droneInteger(root.getProperty("count"),countNumber)||countNumber<1||countNumber>static_cast<double>(aion::droneCapacity))return false;
     const int count=static_cast<int>(countNumber);
@@ -8781,10 +9035,27 @@ bool AionProcessor::readDrones(const juce::ValueTree& state,DroneSession& restor
             if(parsed.isVoid())return false;
             if(juce::String(key)=="fxParams")model.fxParams=parsed;else model.activePresets=parsed;
         }
+        // Version 2 adds the native chain. Older version 1 entries simply keep
+        // the default (empty, bypass) chain; any present Chain must be exact.
+        const auto chain=drone.getChildWithName("Chain");
+        if(chain.isValid()){
+            if(drone.getNumChildren()!=1)return false;
+            if(!droneReadChain(chain,settings.fx))return false;
+        }else if(drone.getNumChildren()!=0)return false;
     }
     for(int id=0;id<count;++id)if(!seen[static_cast<unsigned>(id)])return false;
     restored=next;
     return true;
+}
+
+void AionProcessor::assignDroneFxRevisions(DroneSession& session,std::uint32_t baseRevision) {
+    // Derive restored revisions from the live monotonic counter so they can never
+    // collide with a revision the audio owner already applied. readDrones() alone
+    // stages the values; the adopting message path assigns these after replacing
+    // the session, keeping chainSet, copy and every restore strictly increasing.
+    session.chainRevision=baseRevision;
+    for(unsigned id=0;id<session.count;++id)
+        session.drones[id].render.fx.revision=++session.chainRevision;
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new AionProcessor(); }

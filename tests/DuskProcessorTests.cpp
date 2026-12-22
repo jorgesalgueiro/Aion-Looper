@@ -22,6 +22,121 @@ static void check(bool b, const char *why) {
         std::exit(1);
     }
 }
+// Core drone FX bus: exact empty bypass, audible processing and clean recovery.
+// Both banks share identical voice evolution, so any output difference is the
+// chain's own DSP and a cleared chain must return to bit-identical passthrough.
+static void droneFxBusTests() {
+    using namespace aion;
+    DroneRenderSettings drone{};
+    drone.playing = true; drone.stepsCount = 4; drone.rate = 8; drone.volume = 0.25f;
+    for (int i = 0; i < 4; ++i) { drone.steps[i] = 0.5f; drone.gates[i] = 1.0f; drone.vels[i] = 1.0f; }
+    DroneBank::Settings base{};
+    base[0] = drone;
+    DroneBank processed, reference;
+    processed.prepare(8000.0); reference.prepare(8000.0);
+    processed.publish(base); reference.publish(base);
+    auto compare = [&](int from, int to, double& difference, double& energy) {
+        difference = 0; energy = 0;
+        for (int n = from; n < to; ++n) {
+            processed.beginBlock(); reference.beginBlock();
+            const auto a = processed.render(static_cast<std::uint64_t>(n));
+            const auto b = reference.render(static_cast<std::uint64_t>(n));
+            difference += std::abs(static_cast<double>(a.left) - b.left)
+                        + std::abs(static_cast<double>(a.right) - b.right);
+            energy += std::abs(static_cast<double>(b.left)) + std::abs(static_cast<double>(b.right));
+        }
+    };
+    double difference = 0, energy = 0;
+    compare(0, 512, difference, energy);
+    check(difference == 0, "Empty drone chain is exact passthrough");
+    auto chained = base;
+    chained[0].fx.chain = SignalChain{{'Q'}, 1};
+    chained[0].fx.revision = 1;
+    chained[0].fx.equalizer.enabled = true;
+    chained[0].fx.equalizer.values[2] = 24.0f;
+    processed.publish(chained);
+    compare(512, 1024, difference, energy);
+    check(difference > 1e-3 && energy > 1e-6, "Non-empty drone chain processes the bus");
+    auto cleared = chained;
+    cleared[0].fx = DroneFxSettings{};
+    cleared[0].fx.revision = 2;
+    processed.publish(cleared);
+    compare(1024, 1536, difference, energy);
+    check(difference == 0, "Cleared drone chain recovers exact passthrough");
+}
+// Consecutive restores with equal chain order but different values: the second
+// restore's values must reach the audio stage. The FxRuntime keeps the revision
+// it last applied, so a restore that reused a revision would silently keep the
+// previous EQ and only its saved values would appear in the 'drone get' metadata.
+static void droneRestoreRevisionTest(int block) {
+    using namespace aion;
+    const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("aion-drone-revision-"+juce::Uuid().toString());
+    auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
+        AionProcessor::OutputLatencyReader{},nullptr,nullptr,juce::File{},recoveryDirectory);
+    p->setPlayConfigDetails(2,2,8000,block);
+    p->prepareToPlay(8000,block);
+    juce::AudioBuffer<float> audio(2,block);
+    juce::MidiBuffer midi;
+    auto pump=[&]{audio.clear();p->processBlock(audio,midi);midi.clear();};
+    auto snap=[&]{return p->request({juce::JSON::parse(R"({"operation":"snapshot"})")});};
+    pump();
+    auto s=snap();
+    auto req=[&](juce::var r){
+        r.getDynamicObject()->setProperty("generation",s["generation"]);
+        r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
+        return p->request({r});
+    };
+    auto command=[&](const char *json){return req(juce::JSON::parse(json));};
+    auto eqEdit=[&](double gain){
+        juce::Array<juce::var> values;
+        for(const float value:eqDefaults())values.add(value);
+        values.set(2,juce::var(gain)); // Low-shelf gain; the drone fundamental is C2.
+        auto* edit=new juce::DynamicObject;
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");
+        edit->setProperty("id",0);edit->setProperty("order","Q");
+        edit->setProperty("effect","eq");edit->setProperty("enabled",true);
+        edit->setProperty("values",juce::var(values));
+        return req(juce::var(edit));
+    };
+    command(R"({"operation":"setParameter","id":"masterGain","value":1})");
+    command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})");
+    command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})");
+    command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})");
+    command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":0.25})");
+    auto renderEnergy=[&]{
+        command(R"({"operation":"drone","action":"play","id":0})");
+        for(int n=0;n<8;++n)pump(); // Attack and filter settle.
+        double energy=0;
+        for(int n=0;n<48;++n){
+            pump();
+            for(int c=0;c<2;++c)for(int i=0;i<block;++i)energy+=std::abs(audio.getSample(c,i));
+        }
+        command(R"({"operation":"drone","action":"stop","id":0})");
+        for(int n=0;n<8;++n)pump();
+        return energy;
+    };
+    check(static_cast<bool>(eqEdit(24.0)),"Drone EQ +24 accepted");
+    juce::MemoryBlock stateA;p->getStateInformation(stateA);
+    const auto energyA=renderEnergy();
+    check(static_cast<bool>(eqEdit(-24.0)),"Drone EQ -24 accepted");
+    const auto energyBLive=renderEnergy();
+    juce::MemoryBlock stateB;p->getStateInformation(stateB);
+    check(energyA>1e-6&&energyBLive>1e-6,"Drone EQ fixture renders audio");
+    check(energyA>energyBLive*2,"Drone EQ +24 is audibly louder than -24");
+    p->setStateInformation(stateA.getData(),static_cast<int>(stateA.getSize()));
+    pump();
+    const auto energyARestored=renderEnergy();
+    p->setStateInformation(stateB.getData(),static_cast<int>(stateB.getSize()));
+    pump();
+    const auto energyBRestored=renderEnergy();
+    std::cerr<<"AUDIT drone restore energies A="<<energyA<<" B="<<energyBLive
+             <<" restoredA="<<energyARestored<<" restoredB="<<energyBRestored<<'\n';
+    check(std::abs(energyARestored-energyA)<std::abs(energyARestored-energyBLive),"Restored A keeps its EQ");
+    check(std::abs(energyBRestored-energyBLive)<std::abs(energyBRestored-energyA)*0.5,
+          "Consecutive restore applies the second EQ values");
+    recoveryDirectory.deleteRecursively();
+}
 // Focused native drone command/state coverage through the same AionProcessor
 // request path the GUI and CLI use. Runs inside the existing processor target.
 static int droneProcessorTests(int block) {
@@ -76,14 +191,45 @@ static int droneProcessorTests(int block) {
     check(juce::JSON::toString(beforeClearSteps,false)==juce::JSON::toString(droneState(0)["steps"],false),"Clear retains pitches");
     check(juce::JSON::toString(beforeClearVels,false)==juce::JSON::toString(droneState(0)["vels"],false),"Clear retains velocities");
     {const auto gates=droneState(0)["gates"];for(int i=0;i<64;++i)check(std::abs(double(gates[i]))<1e-9,"Clear mutes the active step gates");}
+    // Native drone FX chain: shared command, preset library and retained mask.
+    auto chainOrder=[&](int id){return droneState(id)["chain"]["order"].toString();};
+    reply=command(R"({"operation":"drone","action":"chainGet","id":0})");
+    check(static_cast<bool>(reply["ok"])&&chainOrder(0).isEmpty(),"Drone chain defaults to exact bypass");
+    auto strongEqEdit=[&](int id){
+        juce::Array<juce::var> values;
+        for(const float value:aion::eqDefaults())values.add(value);
+        values.set(2,juce::var(24.0)); // Low-shelf gain.
+        auto* edit=new juce::DynamicObject;
+        edit->setProperty("operation","drone");edit->setProperty("action","chainSet");
+        edit->setProperty("id",id);edit->setProperty("order","Q");
+        edit->setProperty("effect","eq");edit->setProperty("enabled",true);
+        edit->setProperty("values",juce::var(values));
+        return req(juce::var(edit));
+    };
+    reply=strongEqEdit(0);
+    check(static_cast<bool>(reply["ok"])&&chainOrder(0)=="Q","Drone chain order edit accepted");
+    check(static_cast<bool>(droneState(0)["chain"]["equalizer"]["enabled"]),"Drone EQ enabled");
+    check(std::abs(double(droneState(0)["chain"]["equalizer"]["values"][2])-24.0)<1e-6,"Drone EQ values stored");
+    check((static_cast<int>(droneState(0)["fxMask"])&(1<<('Q'-'A')))!=0,"Drone FX mask reflects the enabled effect");
+    reply=command(R"({"operation":"drone","action":"chainPreset","id":0,"preset":"Master Glue"})");
+    check(static_cast<bool>(reply["ok"])&&chainOrder(0)=="QCG","Factory chain preset recalled");
+    reply=command(R"({"operation":"drone","action":"chainPreset","id":0,"preset":"Not A Preset"})");
+    check(!static_cast<bool>(reply["ok"])&&chainOrder(0)=="QCG","Unknown chain preset rejected without mutation");
+    reply=command(R"({"operation":"drone","action":"chainReset","id":0})");
+    check(static_cast<bool>(reply["ok"])&&chainOrder(0).isEmpty(),"Drone chain reset clears to bypass");
+    reply=strongEqEdit(0);
+    check(static_cast<bool>(reply["ok"]),"Drone chain re-applied");
     // Complete copy: destination receives notes/params/FX metadata, source unchanged.
     command(R"({"operation":"drone","action":"param","id":1,"key":"cutoff","value":4321})");
     reply=command(R"({"operation":"drone","action":"copy","id":0,"target":1})");
     check(static_cast<bool>(reply["ok"]),"Drone copy accepted");
     check(std::abs(double(declared(1,"cutoff"))-1234.0)<1e-9,"Copy transfers synth parameters");
     check(juce::JSON::toString(droneState(0)["steps"],false)==juce::JSON::toString(droneState(1)["steps"],false),"Copy transfers notes");
+    check(chainOrder(1)=="Q"&&juce::JSON::toString(droneState(0)["chain"],false)==juce::JSON::toString(droneState(1)["chain"],false),"Copy transfers the complete chain");
     command(R"({"operation":"drone","action":"step","id":1,"index":0,"field":"pitch","value":0.9})");
     check(std::abs(double(droneState(0)["steps"][0])-double(droneState(1)["steps"][0]))>1e-9,"Copied tracks do not alias");
+    command(R"({"operation":"drone","action":"chainSet","id":1,"order":"G","effect":"griz","enabled":true})");
+    check(chainOrder(0)=="Q"&&chainOrder(1)=="G","Copied chains do not alias");
     // Audible native playback through the production Engine.
     command(R"({"operation":"setParameter","id":"masterGain","value":1})");
     command(R"({"operation":"drone","action":"generate","id":0,"rhythm":"Fill","seed":11})");
@@ -117,20 +263,32 @@ static int droneProcessorTests(int block) {
     p->setStateInformation(olderState.getData(),static_cast<int>(olderState.getSize()));
     pump();
     check(static_cast<int>(snap()["droneCount"])==10,"Older state without drone bank loads the default inventory");
+    check(chainOrder(0).isEmpty(),"Older state without a chain loads exact bypass");
     auto malformed=tree.createCopy();
-    malformed.getChildWithName("DroneState").setProperty("version",2,nullptr);
+    malformed.getChildWithName("DroneState").setProperty("version",3,nullptr);
     juce::MemoryBlock malformedState;p->copyXmlToBinary(*malformed.createXml(),malformedState);
     const auto beforeReject=snap();
     p->setStateInformation(malformedState.getData(),static_cast<int>(malformedState.getSize()));
     pump();
     check(juce::JSON::toString(beforeReject["drones"],false)==juce::JSON::toString(snap()["drones"],false),"Malformed drone state preserves the previous bank");
-    std::cout<<"PASS: drone shared command/state, reproducible editable generation, clear/copy isolation and audible playback\n";
+    auto malformedChain=tree.createCopy();
+    malformedChain.getChildWithName("DroneState").getChild(0).getChildWithName("Chain").setProperty("eq","1 2 3",nullptr);
+    juce::MemoryBlock malformedChainState;p->copyXmlToBinary(*malformedChain.createXml(),malformedChainState);
+    const auto beforeChainReject=snap();
+    p->setStateInformation(malformedChainState.getData(),static_cast<int>(malformedChainState.getSize()));
+    pump();
+    check(juce::JSON::toString(beforeChainReject["drones"],false)==juce::JSON::toString(snap()["drones"],false),"Malformed drone chain preserves the previous bank");
+    droneFxBusTests();
+    droneRestoreRevisionTest(block);
+    std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;
 }
 int main(int argc, char **argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     if (argc >= 2 && juce::String(argv[1]) == "--load")
         return loadProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
+    if (argc >= 2 && juce::String(argv[1]) == "--drone")
+        return droneProcessorTests(argc >= 3 ? juce::String(argv[2]).getIntValue() : 64);
     if (argc >= 2 && juce::String(argv[1]) == "--project-save") {
         const auto block=argc >= 3 ? juce::String(argv[2]).getIntValue() : 64;
         // The coordinator's project-persistence profile reuses this existing

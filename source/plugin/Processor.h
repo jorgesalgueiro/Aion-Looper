@@ -1370,6 +1370,9 @@ public:
         std::array<DroneModel,aion::droneCapacity> drones{};
         unsigned count=aion::droneDefaultCount;
         std::uint32_t editEpoch=0;
+        // Monotonic FX revision; every chain edit publishes a fresh value so the
+        // audio owner applies the complete new settings exactly once.
+        std::uint32_t chainRevision=0;
     };
     struct ProjectOpenStaged {
         EqBank eq{};
@@ -1414,5 +1417,6 @@ private:
     bool droneRequest(const juce::var&,juce::DynamicObject&);
     void saveDrones(juce::ValueTree&);
     static bool readDrones(const juce::ValueTree&,DroneSession&);
+    static void assignDroneFxRevisions(DroneSession&,std::uint32_t baseRevision);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AionProcessor)
 };

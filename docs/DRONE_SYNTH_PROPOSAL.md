@@ -140,7 +140,17 @@ decide whether the instrument has the desired character.
   and malformed-state rejection.
 - The legacy FX chain metadata (`signalChain`, `fxStateMask`, `fxParams`,
   `activePresets`), MIDI enable flag and drone names are retained verbatim for
-  complete copy and exact state, but drone FX processing is NOT ported yet.
+  complete copy and exact state. `signalChain`/`fxStateMask` now mirror the
+  accepted native chain; the untyped `fxParams`/`activePresets` payloads stay
+  as stored metadata.
+- DroneId 0's chain is prepared into bounded per-drone FX storage in
+  `DroneBank` (off audio) and processed on its own bus with the shared loop
+  effect kernels for Q/C/T/O/F/K/Z/G. D delay, B reverb, A arp and V AFX keep
+  their chain position as metadata until their worker storage is integrated.
+  Chain get/edit/reset and the shared factory/user chain preset library use the
+  existing `drone` request; `DroneState` v2 adds the exact chain with older-v1
+  bypass defaults and strict malformed rejection. DroneId 1-19 share the same
+  path but remain unverified until the rollout slice.
 - The reference drone cards/note grid are browser modules that the native shell
   does not execute, and the protected build file currently has no native drone
   adapter. This slice therefore exposes the native drone through the shared

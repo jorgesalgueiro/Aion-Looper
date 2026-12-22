@@ -1,13 +1,8 @@
-AUTHOR: independent audit, 22 December 2026.
 TASK TYPE: implementation
-FEATURE IDENTITY: Native drone shared-FX integration, DroneId 0 first
-FEATURE SCOPE: apply a drone's retained chain (signalChain/fxStateMask/fxParams/activePresets) to its bus through the existing loop FX DSP and preset library, with no new visible controls.
-SOURCE CHECKPOINT: 32048502c2cdcc6c4116175dd3155831adce6bab plus the accepted analog drone slice.
-ACTIVE ASSIGNMENT: Extend the drone render snapshot and Processor drone session so DroneId 0's chain is prepared into bounded per-track FX storage and processed on its bus by reusing the existing loop FX kernels and preset library; add chain get/edit actions to the existing "drone" request and DroneState with older-state defaults, exact copy semantics and malformed-state rejection.
+FEATURE IDENTITY: Drone shared-FX rollout to DroneId 1-19 and native non-EQ stages (K/Z/G and T/O/F drives) with audible PCM coverage.
+ACTIVE ASSIGNMENT: Finish the drone shared-FX feature accepted for DroneId 0 by (a) adding focused PCM regressions that drive Dusk, ZigZ, Griz and each Drive stage through the DroneBank bus and assert audible change plus exact bypass recovery, and (b) exercising DroneId 1-19 so the per-drone bus isolation and revision application are proven beyond track 0. Do not change the accepted revision-repair logic; only repair a real defect a new reproducer exposes.
 ACCEPTANCE CHECKLIST:
-- Empty chain is exact passthrough; a non-empty DroneId 0 chain audibly processes the drone bus and bypass/clear recovers cleanly.
-- 64/128 Windows/Linux PCM and exact state roundtrip; unknown/malformed chain state rejected without mutation.
-- Zero tracked callback new/delete, FX storage prepared off audio, one message writer.
-- Reuse passing Windows checks; rerun the isolated Linux gate and full-preset UI/Standalone after the change.
-- Fresh independent audio/state/concurrency audit before guarded commit/push.
-REMAINING: DroneId 1-19 chain rollout after DroneId 0 is accepted; dedicated percussion and texture layers stay later slices.
+- New PCM test renders each of K/Z/G/T/O/F audible vs bypass and restores exact passthrough after reset, at 64 and 128 blocks.
+- DroneId 19 chain edit and restore applies exactly once, with a retained negative run for any fix.
+- Existing droneProcessorTests, droneFxBusTests and droneRestoreRevisionTest stay green; no callback allocation; no protected-file change.
+- Fresh independent audio/state/concurrency review before commit.

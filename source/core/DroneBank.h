@@ -12,6 +12,19 @@
 //   * The sequencer position, envelopes and voice pool are audio-owned only.
 // No allocation, locking or file work happens on the audio callback.
 #pragma once
+#include "Compressor.h"
+#include "CompressorSettings.h"
+#include "Drive.h"
+#include "DriveSettings.h"
+#include "Dusk.h"
+#include "DuskSettings.h"
+#include "EqSettings.h"
+#include "Equalizer.h"
+#include "Griz.h"
+#include "GrizSettings.h"
+#include "SignalChain.h"
+#include "ZigZ.h"
+#include "ZigZSettings.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <span>
 
 namespace aion {
 inline constexpr unsigned droneCapacity = 20;
@@ -43,6 +57,34 @@ enum class DroneParam : std::uint16_t {
 };
 inline constexpr unsigned droneParamCount = static_cast<unsigned>(DroneParam::muted) + 1;
 
+// Per-drone effect chain. It reuses the loop effect settings/kernels, but owns
+// its own bounded state so a drone chain can never touch a loop track's FX.
+// The chain order is the same append-only SignalChain routing text; letters
+// whose native kernel is not yet wired for drones (D delay, B reverb, A arp,
+// V/AFX) keep their position as metadata, exactly like unported loop codes.
+struct DroneFxSettings {
+    SignalChain chain{{}, 0}; // Empty is exact bypass.
+    EqSettings equalizer{};
+    CompressorSettings compressor{};
+    DriveBank drives = defaultDriveBank();
+    DuskSettings dusk{};
+    ZigZSettings zigZ{};
+    GrizSettings griz{};
+    // Message owner bumps this for every chain edit. The audio owner applies
+    // the complete new settings once, then renders with them.
+    std::uint32_t revision = 0;
+    bool operator==(const DroneFxSettings&) const noexcept = default;
+};
+inline bool validDroneFxSettings(const DroneFxSettings& fx) noexcept {
+    if (fx.chain.size > fx.chain.codes.size()) return false;
+    if (fx.chain.size && !validSignalChain(fx.chain)) return false;
+    for (unsigned i = 0; i < fx.chain.codes.size(); ++i)
+        if (i >= fx.chain.size && fx.chain.codes[i]) return false;
+    return validEqSettings(fx.equalizer) && validCompressorSettings(fx.compressor)
+        && validDriveBank(fx.drives) && validDuskSettings(fx.dusk)
+        && validZigZSettings(fx.zigZ) && validGrizSettings(fx.griz);
+}
+
 struct DroneRenderSettings {
     float volume = 0.25f, detune = 10.0f, subMix = 0.5f, noiseMix = 0.1f, unison = 0.35f;
     float cutoff = 800.0f, resonance = 10.0f, envMod = 1000.0f, drive = 0.0f;
@@ -57,6 +99,8 @@ struct DroneRenderSettings {
     // Bumped by the message owner for clear/copy so the audio owner can release
     // voices that belonged to the old destination content.
     std::uint32_t editEpoch = 0;
+    // Effects run after the voice mix for this drone, on its own bus.
+    DroneFxSettings fx{};
     std::array<float, droneStepCapacity> steps{};
     std::array<float, droneStepCapacity> gates{};
     std::array<float, droneStepCapacity> vels{};
@@ -425,6 +469,7 @@ public:
     void prepare(double sampleRate) noexcept {
         rate = sampleRate > 0 ? sampleRate : 48000.0;
         reset();
+        prepareFx();
     }
     void reset() noexcept {
         voices.fill({});
@@ -432,10 +477,24 @@ public:
         serialCounter = 0;
         blockSettings.fill({});
         blockSettingsValid = false;
+        blockFxActive = false;
         bpm = 120;
         syncOrigin = 0;
         syncEnabled = false;
         currentFrame = 0;
+        for (auto& runtime : fxRuntimes) {
+            if (!runtime.prepared) continue;
+            runtime.equalizer.reset();
+            runtime.compressor.reset();
+            for (auto& drive : runtime.drives) drive.reset();
+            runtime.dusk.reset();
+            runtime.zigZ.reset();
+            runtime.griz.reset();
+            runtime.revision = 0xffffffffu;
+            runtime.appliedChain = SignalChain{{}, 0};
+            runtime.muted = false;
+            runtime.forceApply = false;
+        }
     }
     // Message owner only: exactly one writer. Publishes one complete snapshot.
     void publish(const Settings& settings) noexcept {
@@ -448,6 +507,23 @@ public:
         const Settings& next = snapshot.read();
         std::copy(next.begin(), next.end(), blockSettings.begin());
         blockSettingsValid = true;
+        // The common bypass case keeps the original direct voice sum: no
+        // per-sample chain walk at all when no drone has a chain.
+        blockFxActive = false;
+        for (const auto& settings : blockSettings) {
+            if (settings.fx.chain.size) { blockFxActive = true; break; }
+        }
+        // A chain edit that arrives with the new order already empty still has
+        // to retire the old stage tails exactly once.
+        for (unsigned d = 0; d < droneCapacity; ++d) {
+            auto& runtime = fxRuntimes[d];
+            const auto& fx = blockSettings[d].fx;
+            if (!runtime.prepared || fx.chain.size) continue;
+            if (!runtime.forceApply && fx.revision == runtime.revision) continue;
+            applyFxSettings(d, fx);
+            runtime.revision = fx.revision;
+            runtime.forceApply = false;
+        }
     }
     void setClock(double tempo, double origin, bool synced) noexcept {
         bpm = std::isfinite(tempo) && tempo >= 10.0 && tempo <= 999.0 ? tempo : 120.0;
@@ -469,6 +545,7 @@ public:
             if (settings.editEpoch != track.editEpoch) {
                 track.editEpoch = settings.editEpoch;
                 releaseTrack(d);
+                fxRuntimes[d].forceApply = true;
             }
             if (settings.playing) {
                 const double stepFrames = stepFramesFor(settings);
@@ -492,18 +569,41 @@ public:
                 if (track.driftPhase >= 1) track.driftPhase -= 1;
             }
         }
-        double left = 0, right = 0;
+        // The direct sum keeps the accepted analog slice's arithmetic exactly
+        // when no chain is active.
+        if (!blockFxActive) {
+            double left = 0, right = 0;
+            for (auto& voice : voices) {
+                if (!voice.active) continue;
+                const auto& settings = blockSettings[voice.track];
+                double out = voiceSample(voice, settings, frame);
+                out *= settings.muted ? 0.0 : static_cast<double>(settings.volume);
+                left += out * voice.leftGain;
+                right += out * voice.rightGain;
+                if (!voice.amp.active()) voice.active = false;
+            }
+            return {static_cast<float>(left), static_cast<float>(right)};
+        }
+        std::array<Sample, droneCapacity> droneBus{};
         for (auto& voice : voices) {
             if (!voice.active) continue;
             const auto& settings = blockSettings[voice.track];
             double out = voiceSample(voice, settings, frame);
             out *= settings.muted ? 0.0 : static_cast<double>(settings.volume);
-            left += out * voice.leftGain;
-            right += out * voice.rightGain;
+            auto& bus = droneBus[voice.track];
+            bus.left += static_cast<float>(out * voice.leftGain);
+            bus.right += static_cast<float>(out * voice.rightGain);
             if (!voice.amp.active()) voice.active = false;
         }
+        // Each drone's chain processes only its own bus, then the buses sum.
+        float left = 0, right = 0;
+        for (unsigned d = 0; d < droneCapacity; ++d) {
+            const auto processed = processFx(d, droneBus[d]);
+            left += processed.left;
+            right += processed.right;
+        }
         // Keep one bounded bus stage: substantial dry tone, gentle saturation.
-        return {static_cast<float>(left), static_cast<float>(right)};
+        return {left, right};
     }
     // Audio owner diagnostics for focused tests.
     unsigned activeVoices(unsigned track = droneCapacity) const noexcept {
@@ -516,6 +616,126 @@ public:
     bool trackRunning(unsigned track) const noexcept { return tracks[track].running; }
 
 private:
+    // Per-drone FX state. Every owner is prepared off audio in prepareFx(); the
+    // callback only calls set/process/reset, all of which are fixed-work and
+    // allocation-free once prepared.
+    struct FxRuntime {
+        Equalizer equalizer; bool eqReady = false;
+        Compressor compressor; bool compReady = false;
+        std::array<Drive, 3> drives{}; std::array<bool, 3> drivesReady{};
+        Dusk dusk; bool duskReady = false;
+        ZigZ zigZ; bool zigZReady = false;
+        Griz griz; bool grizReady = false;
+        std::uint32_t revision = 0xffffffffu;
+        SignalChain appliedChain{{}, 0};
+        bool forceApply = false, prepared = false, muted = false;
+    };
+    static void resetFxStages(FxRuntime& runtime) noexcept {
+        runtime.equalizer.reset();
+        runtime.compressor.reset();
+        for (auto& drive : runtime.drives) drive.reset();
+        runtime.dusk.reset();
+        runtime.zigZ.reset();
+        runtime.griz.reset();
+    }
+    void prepareFx() noexcept {
+        const Settings& current = snapshot.read();
+        for (unsigned d = 0; d < droneCapacity; ++d) {
+            auto& runtime = fxRuntimes[d];
+            const auto& fx = current[d].fx;
+            runtime.eqReady = runtime.equalizer.prepare(rate, fx.equalizer.values);
+            runtime.compReady = runtime.compressor.prepare(rate, fx.compressor.values);
+            for (unsigned k = 0; k < 3; ++k)
+                runtime.drivesReady[k] = runtime.drives[k].prepare(rate, static_cast<DriveKind>(k), fx.drives[k]);
+            runtime.duskReady = runtime.dusk.prepare(rate, fx.dusk);
+            runtime.zigZReady = runtime.zigZ.prepare(rate, fx.zigZ);
+            runtime.grizReady = runtime.griz.prepare(rate, fx.griz);
+            runtime.appliedChain = fx.chain;
+            runtime.revision = fx.revision;
+            runtime.forceApply = false;
+            runtime.prepared = true;
+        }
+    }
+    // Audio owner only. Applies one complete published chain edit, then drops
+    // the state of stages the new chain no longer uses so bypass/clear cannot
+    // leave an old tail behind.
+    void applyFxSettings(unsigned d, const DroneFxSettings& fx) noexcept {
+        auto& runtime = fxRuntimes[d];
+        if (runtime.eqReady) (void)runtime.equalizer.configure(fx.equalizer.values);
+        if (runtime.compReady) (void)runtime.compressor.setTargets(fx.compressor.values);
+        for (unsigned k = 0; k < 3; ++k)
+            if (runtime.drivesReady[k]) (void)runtime.drives[k].set(fx.drives[k]);
+        if (runtime.duskReady) (void)runtime.dusk.set(fx.dusk);
+        if (runtime.zigZReady) (void)runtime.zigZ.set(fx.zigZ);
+        if (runtime.grizReady) (void)runtime.griz.set(fx.griz);
+        const bool eqUsed = fx.chain.contains('Q') && fx.equalizer.enabled;
+        const bool compUsed = fx.chain.contains('C') && fx.compressor.enabled;
+        const bool duskUsed = fx.chain.contains('K') && fx.dusk.enabled;
+        const bool zigZUsed = fx.chain.contains('Z') && fx.zigZ.enabled;
+        const bool grizUsed = fx.chain.contains('G') && fx.griz.enabled;
+        if (!eqUsed) runtime.equalizer.reset();
+        if (!compUsed) runtime.compressor.reset();
+        for (unsigned k = 0; k < 3; ++k) {
+            const char code = driveCodes[k];
+            if (!(fx.chain.contains(code) && fx.drives[k].enabled)) runtime.drives[k].reset();
+        }
+        if (!duskUsed) runtime.dusk.reset();
+        if (!zigZUsed) runtime.zigZ.reset();
+        if (!grizUsed) runtime.griz.reset();
+        runtime.appliedChain = fx.chain;
+    }
+    Sample processFx(unsigned d, Sample input) noexcept {
+        auto& runtime = fxRuntimes[d];
+        if (!runtime.prepared) return input;
+        const auto& settings = blockSettings[d];
+        // An independent drone mute silences its whole bus. Drop the chain state
+        // once so unmuting starts clean instead of replaying a stale filter tail.
+        if (settings.muted) {
+            if (!runtime.muted) { runtime.muted = true; resetFxStages(runtime); }
+            return {};
+        }
+        if (runtime.muted) { runtime.muted = false; runtime.forceApply = true; }
+        const auto& fx = settings.fx;
+        if (runtime.forceApply || fx.revision != runtime.revision) {
+            applyFxSettings(d, fx);
+            runtime.revision = fx.revision;
+            runtime.forceApply = false;
+        }
+        if (!fx.chain.size) return input;
+        float left = input.left, right = input.right;
+        for (const char code : fx.chain.text()) {
+            if (code == 'Q' && fx.equalizer.enabled && runtime.eqReady) {
+                runtime.equalizer.process(&left, &right, &left, &right, 1);
+            } else if (code == 'C' && fx.compressor.enabled && runtime.compReady) {
+                runtime.compressor.process(&left, &right, 2, &left, &right, 1);
+            } else if (code == 'K' && fx.dusk.enabled && runtime.duskReady) {
+                const float inLeft[1]{left}, inRight[1]{right}; float outLeft[1]{}, outRight[1]{};
+                if (runtime.dusk.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),
+                        std::span<float>(outLeft, 1), std::span<float>(outRight, 1))) {
+                    left = outLeft[0]; right = outRight[0];
+                }
+            } else if (code == 'Z' && fx.zigZ.enabled && runtime.zigZReady) {
+                const float inLeft[1]{left}, inRight[1]{right}; float outLeft[1]{}, outRight[1]{};
+                if (runtime.zigZ.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),
+                        std::span<float>(outLeft, 1), std::span<float>(outRight, 1))) {
+                    left = outLeft[0]; right = outRight[0];
+                }
+            } else if (code == 'G' && fx.griz.enabled && runtime.grizReady) {
+                const float inLeft[1]{left}, inRight[1]{right}; float outLeft[1]{}, outRight[1]{};
+                if (runtime.griz.process(std::span<const float>(inLeft, 1), std::span<const float>(inRight, 1),
+                        std::span<float>(outLeft, 1), std::span<float>(outRight, 1))) {
+                    left = outLeft[0]; right = outRight[0];
+                }
+            } else {
+                for (unsigned k = 0; k < 3; ++k) {
+                    if (code != driveCodes[k] || !fx.drives[k].enabled || !runtime.drivesReady[k]) continue;
+                    const auto out = runtime.drives[k].tick(left, right);
+                    left = out[0]; right = out[1];
+                }
+            }
+        }
+        return {left, right};
+    }
     struct TrackState {
         bool running = false;
         std::uint32_t editEpoch = 0;
@@ -691,13 +911,14 @@ private:
     }
 
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
-    bool syncEnabled = false, blockSettingsValid = false;
+    bool syncEnabled = false, blockSettingsValid = false, blockFxActive = false;
     std::uint64_t currentFrame = 0, serialCounter = 0;
     std::uint64_t randomState = 0x2545f4914f6cdd1dull;
     Settings blockSettings{};
     std::array<DroneVoice, droneVoiceCapacity> voices{};
     std::array<TrackState, droneCapacity> tracks{};
     std::array<double, droneCapacity> lastFrequency{};
+    std::array<FxRuntime, droneCapacity> fxRuntimes{};
     DroneTripleBuffer<Settings> snapshot;
 };
 } // namespace aion

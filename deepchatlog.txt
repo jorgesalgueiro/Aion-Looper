@@ -20003,4 +20003,75 @@ ACCEPTANCE CHECKLIST:
 - Previously passed Windows checks are reused: core-project-open, processor-project-64/128, js-native-metronome, arp contracts.
 - The remaining notRun checks (master-record 64/128, full-preset build/UI 64/128/Standalone) run to completion.
 - Fresh independent audio/state/concurrency audit after the gate passes; do not commit or push on a failed gate.
-REMAINING: Linux gate, full-preset UI/Standalone gate, then independent acceptance before guarded commit/push.
+REMAINING: Linux gate, full-preset UI/Standalone gate, then independent acceptance before guarded commit/push.AUTHOR: independent audit, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone shared-FX integration, DroneId 0 first
+FEATURE SCOPE: apply a drone's retained chain (signalChain/fxStateMask/fxParams/activePresets) to its bus through the existing loop FX DSP and preset library, with no new visible controls.
+SOURCE CHECKPOINT: 32048502c2cdcc6c4116175dd3155831adce6bab plus the accepted analog drone slice.
+ACTIVE ASSIGNMENT: Extend the drone render snapshot and Processor drone session so DroneId 0's chain is prepared into bounded per-track FX storage and processed on its bus by reusing the existing loop FX kernels and preset library; add chain get/edit actions to the existing "drone" request and DroneState with older-state defaults, exact copy semantics and malformed-state rejection.
+ACCEPTANCE CHECKLIST:
+- Empty chain is exact passthrough; a non-empty DroneId 0 chain audibly processes the drone bus and bypass/clear recovers cleanly.
+- 64/128 Windows/Linux PCM and exact state roundtrip; unknown/malformed chain state rejected without mutation.
+- Zero tracked callback new/delete, FX storage prepared off audio, one message writer.
+- Reuse passing Windows checks; rerun the isolated Linux gate and full-preset UI/Standalone after the change.
+- Fresh independent audio/state/concurrency audit before guarded commit/push.
+REMAINING: DroneId 1-19 chain rollout after DroneId 0 is accepted; dedicated percussion and texture layers stay later slices.AUTHOR: SubQ Savant implementation session, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone shared-FX integration, DroneId 0 first
+FEATURE SCOPE: per-drone chain applied to its bus through the shared loop effect kernels and preset library; no new visible controls.
+SOURCE CHECKPOINT: 32048502c2cdcc6c4116175dd3155831adce6bab plus the accepted analog drone slice (HEAD abe65cf).
+ACTIVE ASSIGNMENT: candidate complete; awaiting deterministic validation and independent audit.
+OUTCOME:
+- DroneBank: DroneFxSettings travels in the published snapshot. Per-drone FX ownership (Equalizer, Compressor, three Drive, Dusk, ZigZ, Griz) is prepared in prepare() off audio. Each drone bus runs its own SignalChain order and the buses then sum; an empty chain keeps the accepted direct-sum arithmetic exactly. Chain edits apply once from a revision; removed/disabled stages reset; mute resets and silences the bus.
+- Processor: the "drone" request gains chainGet/chainSet/chainPreset/chainPresetById/chainReset. chainSet edits order and per-effect enabled/preset/values. Factory and user chain presets reuse the shared library. DroneState v2 stores the exact chain; missing/v1 defaults to bypass; malformed chain rejects the bank without mutation. Copy carries the complete chain with a fresh revision.
+- Processed letters now: Q C T O F K Z G. D delay, B reverb, A arp and V file-defined FX keep their chain position as metadata until their worker storage is integrated.
+REPRODUCER/COVERAGE:
+- tests/DuskProcessorTests.cpp droneProcessorTests: chain get/edit/preset/reset, fxMask, complete copy without aliasing, v2 roundtrip, older-state default, malformed chain rejection, plus droneFxBusTests (exact empty passthrough, audible processing, clean clear recovery).
+LOCAL EVIDENCE:
+- Windows Debug aion_dusk_processor_tests built (build/tmp/final-build.log).
+- --drone 64 and --drone 128 PASS on the final binary.
+- build/tmp/final-64.log: --project-save 64 full PASS.
+- WSL g++ syntax of DroneBank.h OK; core probes drone_fx_probe and drone_mute_probe PASS.
+HONEST LIMITS:
+- --project-save 128 fails the reconfigure admission check "a full-preset change is still being applied". HEAD without this change fails identically (build/tmp/baseline-128-head.log; candidate build/tmp/dusk-final-128.log), so it is pre-existing, not a drone assertion.
+- Linux gate and full-preset UI/Standalone were not run in this session.
+REMAINING:
+- DroneId 1-19 rollout; D/B/A/V worker storage; fresh independent audio/state/concurrency audit; package only at release.
+AUTHOR: independent audit session, 22 December 2026.
+SOURCE CHECKPOINT: abe65cf148d9bdf61f7536eb435c020e04d2e427 plus the uncommitted drone shared-FX candidate.
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone shared-FX chain restore applies the restored chain exactly once (DroneId 0 path).
+
+ACTIVE ASSIGNMENT: make the drone FX revision epoch strictly monotonic across restores and prove it with a regression.
+- Defect: readDrones() resets the staged DroneSession and assigns revisions 1..count (Processor.cpp:9048), while the DroneBank FxRuntime keeps the revisions applied by the previous restore. After project A rendered, every slot is id+1; loading project B reuses id+1, so beginBlock()/processFx() skip applyFxSettings and B's values/presets never reach the stages (order comes from the snapshot, values do not). The comment at Processor.cpp:9045-9047 states the opposite guarantee.
+- Fix: derive restored revisions from a source that cannot collide with live runtime revisions (for example seed the restore counter from the current droneSession.chainRevision before readDrones, or use one monotonic counter shared by chainSet, copy and restore) for both setStateInformation (Processor.cpp:6596-6615) and project-open adoption (Processor.cpp:5437). Keep revisions out of saved state and keep chainSet/copy monotonic.
+- Regression in tests/DuskProcessorTests.cpp droneProcessorTests: restore state A with drone 0 chain "Q" and one EQ value, run a block; restore state B with the same order and a different EQ value, run blocks; prove B's value is the configured/audible one (PCM or an owner readback), not only the 'drone get' snapshot. Keep the exact roundtrip, malformed rejection, copy isolation and older-state checks.
+
+ACCEPTANCE CHECKLIST:
+- Consecutive restores with equal chain order but different values apply the second values to the audio stage.
+- v2 exact roundtrip, malformed Chain rejection, copy with fresh revision and v1/absent-bank defaults still pass.
+- --project-save 64 and 128 pass (droneProcessorTests + droneFxBusTests).
+- No new callback allocation, no protected-file change, fresh independent audio/state/concurrency review before commit.
+
+EVIDENCE: build/agent-automation/runs/audit-4a313824f8e2402696f935a670513346/audit-report.json; validation-af04263705c243b9af8721f95a79d6c3.json (passed, no drift).
+HONEST LIMITS: the defect was established by code inspection, not by a new executable reproducer; the regression is part of this assignment. Compressor insertion transitions/priming and the non-EQ drone stages remain unverified.AUTHOR: implementation session, 22 December 2026.
+SOURCE CHECKPOINT: abe65cf148d9bdf61f7536eb435c020e04d2e427 plus the uncommitted drone shared-FX candidate and this revision repair.
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone shared-FX chain restore applies the restored chain exactly once (DroneId 0 path).
+
+ACTIVE ASSIGNMENT: COMPLETE (candidate). Drone FX revisions are strictly monotonic across restores.
+- readDrones() now stages values only. assignDroneFxRevisions() runs at both adoption sites (setStateInformation and adoptProjectOpenMessageState), seeding from the live droneSession.chainRevision before assigning 1..count, so a restore can never reuse a revision the FxRuntime already applied.
+- chainSet and copy still increment that same counter; revisions stay out of saved state.
+- Regression droneRestoreRevisionTest in tests/DuskProcessorTests.cpp droneProcessorTests: save A (chain Q, EQ low-shelf +24), render; save B (same order, EQ -24), render; restore A then B and assert B's PCM energy matches the live B value, not A. A negative run with the base ignored fails (restoredB=416.59 vs live B=15.86); evidence retained.
+
+ACCEPTANCE CHECKLIST:
+- Consecutive restores, equal order/different values, second values audible: PASS (PCM).
+- v2 exact roundtrip, malformed Chain rejection, copy fresh revision, v1/absent-bank defaults: PASS.
+- --project-save 64 and 128 pass (droneProcessorTests + droneFxBusTests): PASS.
+- No new callback allocation, no protected-file change. Fresh independent audio/state/concurrency review still required before commit.
+
+EVIDENCE (all under build/dev-logs/):
+- drone-revision-win-build (incremental build of build/windows).
+- drone-revision-projsave64 and drone-revision-projsave128 (exit 0).
+- drone-revision-neg-run (exit 1, expected without the fix).
+HONEST LIMITS: compressor insertion transitions/priming and non-EQ drone stages remain unverified.
