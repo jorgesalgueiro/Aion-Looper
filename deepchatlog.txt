@@ -20242,3 +20242,66 @@ REMAINING (not run here): coordinator full preflight and fresh independent accep
 
 OWNER PARALLEL WORK RESERVATION — 22 December 2026:
 The owner authorized a second exact Go Savant HIGH writer in the separate codex/sampler-tracker-20261222 worktree (build/parallel-sampler-source). Its current task is the native sampler foundation; tracker remains planning until sampler review. The main native-drone preview retains priority. Do not assign a duplicate sampler/tracker implementation in this checkout. State/evidence/control are under build/agent-automation/parallel-sampler/ and state.json parallelWork. That writer stops at a candidate: no commit, merge or publication. Fresh independent validation/review and a safe main-checkout integration checkpoint are mandatory before inclusion. Never inspect an unfinished side branch as accepted or merge while either checkout's writer is active. Both checkouts share the main heavy-work lock and RAM admission; no simultaneous builds. Main owner pause/stop also stops the side worker. After the preview, choose actual audible drone work or arrange independent review/integration of the side candidate when ready, preserving the existing guards.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone preview artifact delivery and guarded publication
+ACTIVE ASSIGNMENT: The drone rack UI/publisher slice is independently accepted; after the coordinator's guarded push of the accepted checkpoint, deliver the owner-requested native drone preview. Prepare clean accepted-source Windows and Linux Release packages sequentially under the shared heavy-work lock and RAM guard (one heavy job, one compiler, at least 4 GiB free), run the visible-window drone smoke (play/stop, note generation/editing, CLR retaining pitches, GET copy, supported FX toggles, nonzero audio at 64/128), verify package identity with source/notices/manifests/sidecars, obtain independent approval of the exact artifact-manifest digest, then publish through the guarded previewPublisher. If required native UI wiring is missing, fix/review/push it first and rebuild. Keep previewPublisher opt-in and never bypass a refusal.
+ACCEPTANCE CHECKLIST:
+- Clean accepted-source Windows and Linux Release builds, sequential, with retained logs and RAM admission evidence.
+- Actual WebView drone smoke at 64/128 proving play/stop, note generation/editing, CLR retaining pitches, copy direction, supported FX routing and nonzero drone audio; hardware/listening checks stated honestly.
+- Package identity, source-archive privacy (VocalPitch/Harmony/voice/output/signalsmith), notices, manifest and sidecars verified.
+- Fresh independent approval of the exact manifest digest; previewPublisher stays disabled by default and any refusal leaves ready_publish.
+- Guarded publication only, then return to one actual missing audible drone feature.
+OWNER PARALLEL WORK: the sampler-tracker writer in the separate worktree shares the heavy-work lock and RAM admission; no simultaneous builds, no merge while its writer is active, and main owner pause/stop still applies.TASK TYPE: implementation
+FEATURE IDENTITY: Native drone preview artifact delivery and guarded publication
+STATUS: candidate, blocked before the manifest; no publication attempted, previewPublisher disabled
+SOURCE CHECKPOINT: a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8 (accepted, pushed HEAD)
+
+OUTCOME: clean isolated Windows and Linux Standalone Release builds from the exact accepted commit, sequential under the shared heavy-work lock and RAM guard. Visible-window WebView2 drone smoke PASS at negotiated 64 and 128 sample device buffers: play/stop, nonzero master audio (0.0120/0.0114), note generation, step edit, CLR retaining pitches, complete GET copy, supported FX toggle, plus 20 cards, shared CLI, GUI name and native save. Both preview archives built with verified sidecars, CRCs, source identity a0b0c33 and PE/ELF payloads; Linux ldd resolved.
+
+BLOCKER: preview_publisher prepare REFUSED - the accepted HEAD tracks private research docs matching its exclusion patterns (docs/DEEPSEEK_FULL_PRESETS_PROMPT.txt, docs/DEEPSEEK_FULL_PRESET_CATALOG_PROMPT.txt, docs/DEEPSEEK_FULL_PRESET_TRANSACTION_PROMPT.txt). They are inside each package's included source archive, so neither package nor a manifest may be published as-is. No manifest or approval exists.
+
+REQUIRED DECISION (owner/supervisor): untrack those three docs in a new accepted commit and rebuild, or explicitly approve a reviewed source-archive exclusion policy. I cannot push or edit protected files.
+
+EVIDENCE: build/release-20261221-source/{dist,release-evidence,release-notes.txt}; build/agent-automation/native-drone-preview/candidate-handoff.txt; build/agent-automation/logs drone-preview-* logs. Not validated: listening/hardware, Linux desktop, DAW formats. The Windows build log ends in a Get-FileHash wrapper error; the build succeeded and the hash was captured with certutil.
+
+NEXT: after the decision, re-prepare the manifest, get fresh independent approval of its exact digest, then guarded publication and return to one missing audible drone feature.
+AUTHOR: Echo, explicit owner approval, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Privacy-safe native drone preview repackaging and publication
+SOURCE CHECKPOINT: a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8
+ACTIVE ASSIGNMENT: Apply the approved source-export exclusion policy in build/agent-automation/native-drone-preview/source-export-policy.approved.json. Keep protected files, Git tracking and all buildable source intact. Repair corresponding-source packaging and publisher privacy enforcement, then repackage the accepted native-drone preview and prepare its exact artifact manifest. Stop at a candidate for fresh independent review; never self-approve. The owner authorizes guarded publication after approval, then continued audible app work. The separate sampler agent owns build/parallel-sampler-source; do not duplicate or edit its work.
+ACCEPTANCE CHECKLIST:
+- Exclude only docs/DEEPSEEK_*, deepchat.txt and deepchatlog.txt from public corresponding-source archives. Verify the exact accepted-commit file set minus these reviewed non-build omissions, included hashes and absence of build/resource/licence dependencies. Do not edit/untrack protected files or print excluded contents.
+- Preserve existing PRIVATE_PATTERNS refusals; explicitly reject handoff history in outer and nested archives. Retain all source, headers, resources, build scripts, dependency pins, licences and notices needed to build. Add focused positive and refusal tests for the actual packaging repair without weakening checks.
+- Reuse binaries/audio evidence only with unchanged exact source/binary/runner scope and honest provenance. Repackage both platforms, verify CRCs, file hashes, source identity, PE/ELF, sidecars and exact new manifest digest. Evidence lives in build/release-20261221-source/{dist,release-evidence,release-notes.txt} and native-drone-preview/candidate-handoff.txt.
+- Retain the blocked audit unchanged at runs/audit-2fc7e3c34e814eef8b766d29ce2fe8bd. Fresh independent review must inspect code and actual archives and produce independent-approval.json bound to the exact manifest/report digests. Publication stays disabled until approval; use preview_publisher guards for pushed source, green CI, pause and remote asset verification.
+- Keep exact Go Savant HIGH, UI freeze, private/protected files and shared RAM/heavy-job guard. No repeated broad builds unless input changes require them. Record pending listening/hardware/Linux-desktop checks honestly. Candidate handoff must give the independent reviewer precise artifact-review/publication instructions and an actual next audible app assignment excluding sampler/tracker.
+OWNER DECISION: Approved the proposed exclusion policy verbatim; repackage, independently review, publish, resume both agents and open logs. This resolves the privacy decision only, not candidate acceptance.
+REVIEW/PUBLISH HANDOFF: Fresh independent auditor must inspect the exact resulting artifacts and manifest, write the publisher-format independent approval only if justified, and authorize guarded publication of this accepted source after all checks. Keep policy/source/binary identities explicit if packaging tooling differs from the accepted binary source. Never manufacture approval or bypass publish guards.
+AUTHOR: SubQ Savant 1.4 Free / implementation worker, 22 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Privacy-safe native drone preview repackaging and publication
+SOURCE CHECKPOINT: a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8
+ACTIVE ASSIGNMENT: Candidate complete; fresh independent review required. No
+publication attempted; previewPublisher remains disabled.
+
+OUTCOME: Applied the owner-approved source-export policy. Corresponding source is
+the exact a0b0c33 tracked tree minus only docs/DEEPSEEK_* (three), deepchat.txt and
+deepchatlog.txt: 690 entries, every included blob hash/mode verified, no build input
+references an omission. Repaired tools/PackagePreview.py and preview_publisher
+privacy enforcement (outer and nested handoff history refused; PRIVATE_PATTERNS
+retained). Repackaged both platforms with the unchanged built binaries.
+
+ARTIFACTS: win64 zip sha256 4897e0b0c7132974b7b87a7e9908c9c2bfc7e79087d889874f75eeef3f6e50dd;
+linux-x64 tar.gz sha256 e22e9ef2fea24ef6cd9ad44ec9fbd1386d0d8dfa43058fb25edbd262b319b87a;
+sidecars verified. Manifest tag v0.4.3-preview.20261222, exact digest
+513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e, verified at
+build/release-20261221-source/build/agent-automation/native-drone-preview/release-manifest.json.
+
+NEXT: A fresh independent reviewer must inspect the code and actual archives and
+write independent-approval.json bound to that exact digest, then guarded
+publication may proceed. Precise review/publication instructions and the next
+audible app assignment (native drone D Delay) are in
+build/agent-automation/native-drone-preview/candidate-handoff.txt.
+
+NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.

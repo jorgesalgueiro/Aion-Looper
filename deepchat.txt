@@ -1,10 +1,13 @@
-TASK TYPE: implementation
-FEATURE IDENTITY: Native drone preview artifact delivery and guarded publication
-ACTIVE ASSIGNMENT: The drone rack UI/publisher slice is independently accepted; after the coordinator's guarded push of the accepted checkpoint, deliver the owner-requested native drone preview. Prepare clean accepted-source Windows and Linux Release packages sequentially under the shared heavy-work lock and RAM guard (one heavy job, one compiler, at least 4 GiB free), run the visible-window drone smoke (play/stop, note generation/editing, CLR retaining pitches, GET copy, supported FX toggles, nonzero audio at 64/128), verify package identity with source/notices/manifests/sidecars, obtain independent approval of the exact artifact-manifest digest, then publish through the guarded previewPublisher. If required native UI wiring is missing, fix/review/push it first and rebuild. Keep previewPublisher opt-in and never bypass a refusal.
+AUTHOR: Independent audit 8a7dc301 / SubQ Savant 1.4 Free HIGH, 22 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - audited preview artifacts (release-manifest sha256 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e) awaiting independent approval and guarded publication.
+FEATURE IDENTITY: Guarded publication of the independently audited native drone preview v0.4.3-preview.20261222.
+SOURCE CHECKPOINT: a0b0c339d987d7d1f4e8a48cf69dee5aaf81eda8
+ACTIVE ASSIGNMENT: Bind independent approval to the exact manifest digest 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e and publish the audited preview with build/agent-automation/preview_publisher.py (dry run first, then real) from build/release-20261221-source using the coordinator state dir with enabled=true, phase=ready_publish and auditedCommit=a0b0c33. The publisher must re-check owner pause/stop, origin/main at a0b0c33, green CI check-runs, manifest/approval digests, asset sizes/digests, repository identity and the exact v0.4.3-preview.20261222 target; record the published URL.
 ACCEPTANCE CHECKLIST:
-- Clean accepted-source Windows and Linux Release builds, sequential, with retained logs and RAM admission evidence.
-- Actual WebView drone smoke at 64/128 proving play/stop, note generation/editing, CLR retaining pitches, copy direction, supported FX routing and nonzero drone audio; hardware/listening checks stated honestly.
-- Package identity, source-archive privacy (VocalPitch/Harmony/voice/output/signalsmith), notices, manifest and sidecars verified.
-- Fresh independent approval of the exact manifest digest; previewPublisher stays disabled by default and any refusal leaves ready_publish.
-- Guarded publication only, then return to one actual missing audible drone feature.
-OWNER PARALLEL WORK: the sampler-tracker writer in the separate worktree shares the heavy-work lock and RAM admission; no simultaneous builds, no merge while its writer is active, and main owner pause/stop still applies.
+- independent-approval.json cites exactly 513eedfd4d886e776bbf63af74e3f9530608bb9871b9d9b54f755234e200674e and its report cites the same digest
+- publisher verify passes for the release checkout and manifest; no privacy/pause/cost/identity guard is bypassed
+- dry run changes nothing remotely; real publish creates v0.4.3-preview.20261222 with the two audited assets and sidecars
+- published URL recorded in candidate-handoff.txt and deepchat.txt
+- after publication, start the next audible feature (native drone D Delay) rather than another acceptance-only verification
+NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.
