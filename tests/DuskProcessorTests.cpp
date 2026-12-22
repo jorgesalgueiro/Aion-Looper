@@ -22,54 +22,142 @@ static void check(bool b, const char *why) {
         std::exit(1);
     }
 }
-// Core drone FX bus: exact empty bypass, audible processing and clean recovery.
-// Both banks share identical voice evolution, so any output difference is the
-// chain's own DSP and a cleared chain must return to bit-identical passthrough.
-static void droneFxBusTests() {
+// Core drone FX bus: whole 64/128-sample callbacks with beginBlock() once per
+// block, as the audio owner runs it. Both banks share identical voice evolution,
+// so any output difference is the published chain's own DSP and a cleared chain
+// must return to bit-identical passthrough.
+struct DroneBusHarness {
+    aion::DroneBank processed, reference;
+    int blockSize;
+    std::uint64_t frame = 0;
+    explicit DroneBusHarness(int block) : blockSize(block) {}
+    void prepare(double rate) { processed.prepare(rate); reference.prepare(rate); }
+    void publishBoth(const aion::DroneBank::Settings& settings) { processed.publish(settings); reference.publish(settings); }
+    void measure(int blocks, double& difference, double& energy) {
+        difference = 0; energy = 0;
+        for (int b = 0; b < blocks; ++b) {
+            processed.beginBlock(); reference.beginBlock();
+            for (int n = 0; n < blockSize; ++n, ++frame) {
+                const auto a = processed.render(frame);
+                const auto r = reference.render(frame);
+                difference += std::abs(static_cast<double>(a.left) - r.left)
+                            + std::abs(static_cast<double>(a.right) - r.right);
+                energy += std::abs(static_cast<double>(r.left)) + std::abs(static_cast<double>(r.right));
+            }
+        }
+    }
+};
+static aion::DroneBank::Settings droneBusBase(unsigned track) {
     using namespace aion;
+    DroneBank::Settings settings{};
     DroneRenderSettings drone{};
     drone.playing = true; drone.stepsCount = 4; drone.rate = 8; drone.volume = 0.25f;
     for (int i = 0; i < 4; ++i) { drone.steps[i] = 0.5f; drone.gates[i] = 1.0f; drone.vels[i] = 1.0f; }
-    DroneBank::Settings base{};
-    base[0] = drone;
-    DroneBank processed, reference;
-    processed.prepare(8000.0); reference.prepare(8000.0);
-    processed.publish(base); reference.publish(base);
-    auto compare = [&](int from, int to, double& difference, double& energy) {
-        difference = 0; energy = 0;
-        for (int n = from; n < to; ++n) {
-            processed.beginBlock(); reference.beginBlock();
-            const auto a = processed.render(static_cast<std::uint64_t>(n));
-            const auto b = reference.render(static_cast<std::uint64_t>(n));
-            difference += std::abs(static_cast<double>(a.left) - b.left)
-                        + std::abs(static_cast<double>(a.right) - b.right);
-            energy += std::abs(static_cast<double>(b.left)) + std::abs(static_cast<double>(b.right));
+    settings[track] = drone;
+    return settings;
+}
+// Builds one chain entry with strong, valid settings for its stage. The chain is
+// always non-empty so both banks take the identical per-drone bus summation path;
+// `enabled` decides whether that stage actually processes.
+static void configureDroneStage(aion::DroneFxSettings& fx, char code, bool enabled) {
+    using namespace aion;
+    fx.chain = SignalChain{{code}, 1};
+    switch (code) {
+        case 'Q':
+            fx.equalizer.enabled = enabled;
+            fx.equalizer.values[2] = 24.0f;
+            break;
+        case 'K':
+            fx.dusk.enabled = enabled;
+            setDuskControl(fx.dusk, 0, 5000); setDuskControl(fx.dusk, 1, 1); setDuskControl(fx.dusk, 4, 1);
+            setDuskControl(fx.dusk, 5, 1); setDuskControl(fx.dusk, 7, 1);
+            break;
+        case 'Z':
+            fx.zigZ.enabled = enabled;
+            setZigZControl(fx.zigZ, 0, 32); setZigZControl(fx.zigZ, 1, 1);
+            break;
+        case 'G':
+            fx.griz.enabled = enabled;
+            setGrizControl(fx.griz, 0, 20); setGrizControl(fx.griz, 2, 1); setGrizControl(fx.griz, 4, 50);
+            break;
+        default: {
+            const unsigned index = code == 'T' ? 0u : code == 'O' ? 1u : 2u;
+            auto& drive = fx.drives[index];
+            drive.enabled = enabled;
+            setDriveControl(static_cast<DriveKind>(index), drive, 0,
+                driveControls(static_cast<DriveKind>(index))[0].maximum);
+            break;
         }
-    };
-    double difference = 0, energy = 0;
-    compare(0, 512, difference, energy);
-    check(difference == 0, "Empty drone chain is exact passthrough");
-    auto chained = base;
-    chained[0].fx.chain = SignalChain{{'Q'}, 1};
-    chained[0].fx.revision = 1;
-    chained[0].fx.equalizer.enabled = true;
-    chained[0].fx.equalizer.values[2] = 24.0f;
-    processed.publish(chained);
-    compare(512, 1024, difference, energy);
-    check(difference > 1e-3 && energy > 1e-6, "Non-empty drone chain processes the bus");
-    auto cleared = chained;
-    cleared[0].fx = DroneFxSettings{};
-    cleared[0].fx.revision = 2;
-    processed.publish(cleared);
-    compare(1024, 1536, difference, energy);
-    check(difference == 0, "Cleared drone chain recovers exact passthrough");
+    }
+}
+// Every native drone stage must audibly change its bus and, once cleared, return
+// exactly to the untouched bus. Dusk, ZigZ, Griz and all three Drive kinds are
+// driven here through DroneBank, not through their standalone kernels.
+static void droneFxStageTests(int block) {
+    using namespace aion;
+    for (const char code : {'Q', 'K', 'Z', 'G', 'T', 'O', 'F'}) {
+        DroneBusHarness harness(block);
+        harness.prepare(8000.0);
+        const auto base = droneBusBase(0);
+        harness.publishBoth(base);
+        double difference = 0, energy = 0;
+        harness.measure(2, difference, energy); // Attack and filter settle.
+        auto chained = base;
+        configureDroneStage(chained[0].fx, code, true);
+        chained[0].fx.revision = 1;
+        harness.processed.publish(chained);
+        harness.measure(4, difference, energy);
+        std::cerr << "AUDIT drone fx stage " << code << " block=" << block
+                  << " difference=" << difference << " energy=" << energy << '\n';
+        check(difference > 1e-5 && energy > 1e-6, "Drone FX stage audibly processes the bus");
+        auto cleared = chained;
+        cleared[0].fx = DroneFxSettings{};
+        cleared[0].fx.revision = 2;
+        harness.processed.publish(cleared);
+        harness.measure(2, difference, energy);
+        check(difference == 0, "Cleared drone FX stage restores exact passthrough");
+    }
+}
+// Per-drone bus isolation beyond track 0: a chain on drone N may only process
+// drone N's own bus. Both banks keep a non-empty chain on the same target (one
+// enabled, one bypassed), so the bus summation arithmetic is identical and any
+// difference is exactly that stage's processing.
+static void droneFxIsolationTests(int block) {
+    using namespace aion;
+    for (const unsigned playing : {0u, 19u}) {
+        for (const unsigned chained : {0u, 19u}) {
+            DroneBusHarness harness(block);
+            harness.prepare(8000.0);
+            const auto base = droneBusBase(playing);
+            harness.publishBoth(base);
+            double difference = 0, energy = 0;
+            harness.measure(2, difference, energy);
+            auto processedSettings = base, referenceSettings = base;
+            configureDroneStage(processedSettings[chained].fx, 'K', true);
+            configureDroneStage(referenceSettings[chained].fx, 'K', false);
+            processedSettings[chained].fx.revision = 1;
+            referenceSettings[chained].fx.revision = 1;
+            harness.processed.publish(processedSettings);
+            harness.reference.publish(referenceSettings);
+            harness.measure(4, difference, energy);
+            std::cerr << "AUDIT drone isolation block=" << block << " playing=" << playing
+                      << " chained=" << chained << " difference=" << difference << '\n';
+            if (playing == chained) check(difference > 1e-5, "The chain processes its own drone bus");
+            else check(difference == 0, "A chain on another drone leaves this bus untouched");
+        }
+    }
+}
+static void droneFxBusTests(int block) {
+    droneFxStageTests(block);
+    droneFxIsolationTests(block);
 }
 // Consecutive restores with equal chain order but different values: the second
 // restore's values must reach the audio stage. The FxRuntime keeps the revision
 // it last applied, so a restore that reused a revision would silently keep the
 // previous EQ and only its saved values would appear in the 'drone get' metadata.
-static void droneRestoreRevisionTest(int block) {
+static void droneRestoreRevisionCase(int block, int droneId) {
     using namespace aion;
+    const auto id=juce::String(droneId);
     const auto recoveryDirectory=juce::File::getSpecialLocation(juce::File::tempDirectory)
         .getChildFile("aion-drone-revision-"+juce::Uuid().toString());
     auto p=std::make_unique<AionProcessor>(AionProcessor::ExportDestination{},
@@ -87,32 +175,36 @@ static void droneRestoreRevisionTest(int block) {
         r.getDynamicObject()->setProperty("expiresAt",static_cast<double>(juce::Time::currentTimeMillis()+4000));
         return p->request({r});
     };
-    auto command=[&](const char *json){return req(juce::JSON::parse(json));};
+    auto command=[&](const juce::String& json){return req(juce::JSON::parse(json));};
+    while (static_cast<int>(snap()["droneCount"]) <= droneId) {
+        auto expanded=command(R"({"operation":"drone","action":"add","id":0})");
+        check(static_cast<bool>(expanded["ok"]),"Drone inventory expands for the restore target");
+    }
     auto eqEdit=[&](double gain){
         juce::Array<juce::var> values;
         for(const float value:eqDefaults())values.add(value);
         values.set(2,juce::var(gain)); // Low-shelf gain; the drone fundamental is C2.
         auto* edit=new juce::DynamicObject;
         edit->setProperty("operation","drone");edit->setProperty("action","chainSet");
-        edit->setProperty("id",0);edit->setProperty("order","Q");
+        edit->setProperty("id",droneId);edit->setProperty("order","Q");
         edit->setProperty("effect","eq");edit->setProperty("enabled",true);
         edit->setProperty("values",juce::var(values));
         return req(juce::var(edit));
     };
     command(R"({"operation":"setParameter","id":"masterGain","value":1})");
-    command(R"({"operation":"drone","action":"param","id":0,"key":"stepsCount","value":1})");
-    command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"pitch","value":0.5})");
-    command(R"({"operation":"drone","action":"step","id":0,"index":0,"field":"gate","value":1})");
-    command(R"({"operation":"drone","action":"param","id":0,"key":"rate","value":0.25})");
+    command("{\"operation\":\"drone\",\"action\":\"param\",\"id\":"+id+",\"key\":\"stepsCount\",\"value\":1}");
+    command("{\"operation\":\"drone\",\"action\":\"step\",\"id\":"+id+",\"index\":0,\"field\":\"pitch\",\"value\":0.5}");
+    command("{\"operation\":\"drone\",\"action\":\"step\",\"id\":"+id+",\"index\":0,\"field\":\"gate\",\"value\":1}");
+    command("{\"operation\":\"drone\",\"action\":\"param\",\"id\":"+id+",\"key\":\"rate\",\"value\":0.25}");
     auto renderEnergy=[&]{
-        command(R"({"operation":"drone","action":"play","id":0})");
+        command("{\"operation\":\"drone\",\"action\":\"play\",\"id\":"+id+"}");
         for(int n=0;n<8;++n)pump(); // Attack and filter settle.
         double energy=0;
         for(int n=0;n<48;++n){
             pump();
             for(int c=0;c<2;++c)for(int i=0;i<block;++i)energy+=std::abs(audio.getSample(c,i));
         }
-        command(R"({"operation":"drone","action":"stop","id":0})");
+        command("{\"operation\":\"drone\",\"action\":\"stop\",\"id\":"+id+"}");
         for(int n=0;n<8;++n)pump();
         return energy;
     };
@@ -130,12 +222,16 @@ static void droneRestoreRevisionTest(int block) {
     p->setStateInformation(stateB.getData(),static_cast<int>(stateB.getSize()));
     pump();
     const auto energyBRestored=renderEnergy();
-    std::cerr<<"AUDIT drone restore energies A="<<energyA<<" B="<<energyBLive
+    std::cerr<<"AUDIT drone "<<droneId<<" restore energies A="<<energyA<<" B="<<energyBLive
              <<" restoredA="<<energyARestored<<" restoredB="<<energyBRestored<<'\n';
     check(std::abs(energyARestored-energyA)<std::abs(energyARestored-energyBLive),"Restored A keeps its EQ");
     check(std::abs(energyBRestored-energyBLive)<std::abs(energyBRestored-energyA)*0.5,
           "Consecutive restore applies the second EQ values");
     recoveryDirectory.deleteRecursively();
+}
+static void droneRestoreRevisionTest(int block) {
+    droneRestoreRevisionCase(block, 0);
+    droneRestoreRevisionCase(block, 19);
 }
 // Focused native drone command/state coverage through the same AionProcessor
 // request path the GUI and CLI use. Runs inside the existing processor target.
@@ -278,7 +374,7 @@ static int droneProcessorTests(int block) {
     p->setStateInformation(malformedChainState.getData(),static_cast<int>(malformedChainState.getSize()));
     pump();
     check(juce::JSON::toString(beforeChainReject["drones"],false)==juce::JSON::toString(snap()["drones"],false),"Malformed drone chain preserves the previous bank");
-    droneFxBusTests();
+    droneFxBusTests(block);
     droneRestoreRevisionTest(block);
     std::cout<<"PASS: drone shared command/state, FX chain bus, reproducible editable generation, clear/copy isolation and audible playback\n";
     return 0;

@@ -1,8 +1,10 @@
 TASK TYPE: implementation
-FEATURE IDENTITY: Drone shared-FX rollout to DroneId 1-19 and native non-EQ stages (K/Z/G and T/O/F drives) with audible PCM coverage.
-ACTIVE ASSIGNMENT: Finish the drone shared-FX feature accepted for DroneId 0 by (a) adding focused PCM regressions that drive Dusk, ZigZ, Griz and each Drive stage through the DroneBank bus and assert audible change plus exact bypass recovery, and (b) exercising DroneId 1-19 so the per-drone bus isolation and revision application are proven beyond track 0. Do not change the accepted revision-repair logic; only repair a real defect a new reproducer exposes.
+FEATURE IDENTITY: Drone shared-FX state isolation across every DroneId and simultaneous drones, plus multi-stage restore revisions.
+ACTIVE ASSIGNMENT: Extend tests/DuskProcessorTests.cpp to close the audit notes. Play two drones at once (0 and 19) with the same chain enabled on both and prove each bus is processed independently with no shared filter/drive state; sweep DroneId 1-18 with a chain on a non-playing drone and assert zero crosstalk into the playing bus; assert the non-chained bus is exactly zero rather than only bank equality; add Dusk/ZigZ/Griz restore-revision cases at DroneId 19 so consecutive restore values are proven beyond EQ. If a case exposes shared per-drone runtime state in source/core/DroneBank.h, repair it with a retained failing-before log; otherwise leave production source unchanged.
 ACCEPTANCE CHECKLIST:
-- New PCM test renders each of K/Z/G/T/O/F audible vs bypass and restores exact passthrough after reset, at 64 and 128 blocks.
-- DroneId 19 chain edit and restore applies exactly once, with a retained negative run for any fix.
-- Existing droneProcessorTests, droneFxBusTests and droneRestoreRevisionTest stay green; no callback allocation; no protected-file change.
-- Fresh independent audio/state/concurrency review before commit.
+- --drone 64 and 128 PASS with the new AUDIT lines
+- project-save 64/128 PASS
+- no schema/ID/UI change
+- mapped validation receipt passed and drift-free
+- fresh independent audio/state/concurrency review before commit.
+SOURCE CHECKPOINT: working tree based on deca4f1 (uncommitted).

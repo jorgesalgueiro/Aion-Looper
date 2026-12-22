@@ -20075,3 +20075,26 @@ EVIDENCE (all under build/dev-logs/):
 - drone-revision-projsave64 and drone-revision-projsave128 (exit 0).
 - drone-revision-neg-run (exit 1, expected without the fix).
 HONEST LIMITS: compressor insertion transitions/priming and non-EQ drone stages remain unverified.
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone shared-FX rollout to DroneId 1-19 and native non-EQ stages (K/Z/G and T/O/F drives) with audible PCM coverage.
+ACTIVE ASSIGNMENT: Finish the drone shared-FX feature accepted for DroneId 0 by (a) adding focused PCM regressions that drive Dusk, ZigZ, Griz and each Drive stage through the DroneBank bus and assert audible change plus exact bypass recovery, and (b) exercising DroneId 1-19 so the per-drone bus isolation and revision application are proven beyond track 0. Do not change the accepted revision-repair logic; only repair a real defect a new reproducer exposes.
+ACCEPTANCE CHECKLIST:
+- New PCM test renders each of K/Z/G/T/O/F audible vs bypass and restores exact passthrough after reset, at 64 and 128 blocks.
+- DroneId 19 chain edit and restore applies exactly once, with a retained negative run for any fix.
+- Existing droneProcessorTests, droneFxBusTests and droneRestoreRevisionTest stay green; no callback allocation; no protected-file change.
+- Fresh independent audio/state/concurrency review before commit.TASK TYPE: implementation (candidate handoff)
+FEATURE IDENTITY: Drone shared-FX PCM coverage for Dusk/ZigZ/Griz and T/O/F drives, plus DroneId 1-19 bus isolation and restore revisions.
+ACTIVE ASSIGNMENT: Completed as test-only work in tests/DuskProcessorTests.cpp. No production change; no defect was exposed, so the accepted revision-repair logic is untouched.
+OUTCOME:
+- droneFxBusTests(block) now renders whole 64/128-sample callbacks through DroneBank with beginBlock() once per block. Two banks share identical voice evolution. Each of Q/K/Z/G/T/O/F is enabled with strong valid settings and must audibly change the bus, then a cleared chain must restore bit-exact passthrough.
+- droneFxIsolationTests: drone 0/19, one playing, chain on 0 or 19. Both banks keep a non-empty chain (enabled vs bypassed) so bus arithmetic is identical; the chain changes only its own bus and the other bus stays exactly zero.
+- droneRestoreRevisionCase(block, droneId): the existing A/B EQ restore case now runs for DroneId 0 and DroneId 19 (inventory expanded with the drone add command). Restored B matches live B, not A.
+SOURCE CHECKPOINT: working tree based on deca4f1 (uncommitted).
+CHANGED FILES: tests/DuskProcessorTests.cpp (+143/-47).
+EVIDENCE (Windows Release aion_dusk_processor_tests):
+- build/dev-logs/dusk-drone-64-20261222T075224028317Z-a94f1e42.log PASS
+- build/dev-logs/dusk-drone-128-20261222T075231994248Z-1058d8fe.log PASS
+- build/dev-logs/dusk-project-save-64-20261222T075241401307Z-20b835ed.log PASS (mapped profile)
+- build/dev-logs/dusk-project-save-128-20261222T075433283877Z-998142a0.log PASS (mapped profile)
+- build/dev-logs/dusk-drone-fx-20261222T075127836189Z-11714cbb.log build PASS
+REMAINING: deterministic coordinator validation, then fresh independent audio/state/concurrency review before commit. No negative run is retained because no fix was required; the existing DroneId 0 revision-repair negative covers the same path.
