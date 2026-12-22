@@ -20098,3 +20098,49 @@ EVIDENCE (Windows Release aion_dusk_processor_tests):
 - build/dev-logs/dusk-project-save-128-20261222T075433283877Z-998142a0.log PASS (mapped profile)
 - build/dev-logs/dusk-drone-fx-20261222T075127836189Z-11714cbb.log build PASS
 REMAINING: deterministic coordinator validation, then fresh independent audio/state/concurrency review before commit. No negative run is retained because no fix was required; the existing DroneId 0 revision-repair negative covers the same path.
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone shared-FX state isolation across every DroneId and simultaneous drones, plus multi-stage restore revisions.
+ACTIVE ASSIGNMENT: Extend tests/DuskProcessorTests.cpp to close the audit notes. Play two drones at once (0 and 19) with the same chain enabled on both and prove each bus is processed independently with no shared filter/drive state; sweep DroneId 1-18 with a chain on a non-playing drone and assert zero crosstalk into the playing bus; assert the non-chained bus is exactly zero rather than only bank equality; add Dusk/ZigZ/Griz restore-revision cases at DroneId 19 so consecutive restore values are proven beyond EQ. If a case exposes shared per-drone runtime state in source/core/DroneBank.h, repair it with a retained failing-before log; otherwise leave production source unchanged.
+ACCEPTANCE CHECKLIST:
+- --drone 64 and 128 PASS with the new AUDIT lines
+- project-save 64/128 PASS
+- no schema/ID/UI change
+- mapped validation receipt passed and drift-free
+- fresh independent audio/state/concurrency review before commit.
+SOURCE CHECKPOINT: working tree based on deca4f1 (uncommitted).TASK TYPE: implementation
+FEATURE IDENTITY: Drone shared-FX state isolation across every DroneId and simultaneous drones, plus multi-stage restore revisions.
+ACTIVE ASSIGNMENT: COMPLETED as a candidate. Extended tests/DuskProcessorTests.cpp; production source unchanged.
+SOURCE CHECKPOINT: working tree at HEAD 6d7faf6 plus this test-only edit (uncommitted).
+OUTCOME (author-run, not independent):
+- Two drones sound at once (0 and 19) with the same chain on both (K/Dusk and T/Drive). Combined PCM equals the sum of each bus rendered in isolation; max error 9.3e-10 (K) and 3.0e-8 (T) at 64, 3.7e-9 and 3.0e-8 at 128. No shared filter/drive state was exposed.
+- Crosstalk sweep: chain enabled on silent DroneId 1-18 while 0 or 19 plays. Every sample delta is exactly 0 (max=0) in all 72 cases.
+- The chained-but-voiceless bus renders exactly zero (peak=0), asserted directly instead of only bank equality.
+- Restore revisions now cover Q at 0/19 and Dusk/ZigZ/Griz at 19. Each stage uses a metric it moves (level for Q, power for K/G, stereo side energy for Z); restored states are closer to their own saved values than to the other.
+CHANGED FILES: tests/DuskProcessorTests.cpp only (+210/-37). No schema/ID/UI change. source/core/DroneBank.h unchanged because no shared per-drone runtime state was found, so no failing-before log was required.
+EVIDENCE:
+- --drone 64 PASS: build/dev-logs/dusk-drone-64-20261222090639.log
+- --drone 128 PASS: build/dev-logs/dusk-drone-128-20261222090656.log
+- --project-save 64 PASS: build/dev-logs/dusk-project-save-64-20261222090714.log
+- --project-save 128 FAILS intermittently here at pre-existing assertions ("reconfigure-during-capture save admitted", "external CLI recover reports the opened recovery archive"). Reproduced with unmodified HEAD test source: build/dev-logs/dusk-project-save-128-head-20261222092527.log. Candidate runs: ...128-20261222091655, ...128-rerun-20261222091754, ...128-rerun2-20261222091841, ...128-final-20261222093155. Not attributable to this test-only drone edit; 128 project-save acceptance remains open for the coordinator.
+ACCEPTANCE CHECKLIST: --drone 64/128 PASS; project-save 64 PASS; project-save 128 blocked by pre-existing flake; no schema/ID/UI change; mapped receipt pending coordinator; fresh independent audio/state/concurrency review not yet done.
+NEXT ASSIGNMENT: deterministic coordinator validation, then a fresh independent audit. Do not rerun unchanged passing drone matrices.
+TASK TYPE: implementation
+FEATURE IDENTITY: Drone shared-FX state isolation across every DroneId and simultaneous drones, plus multi-stage restore revisions.
+ACTIVE ASSIGNMENT: COMPLETED as a candidate. Extended tests/DuskProcessorTests.cpp; production source unchanged.
+SOURCE CHECKPOINT: working tree at HEAD 6d7faf6 plus this test-only edit (uncommitted).
+OUTCOME (author-run, not independent):
+- Two drones sound at once (0 and 19) with the same chain on both (K/Dusk and T/Drive). Combined PCM equals the sum of each bus rendered in isolation; max error 9.3e-10 (K) and 3.0e-8 (T) at 64, 3.7e-9 and 3.0e-8 at 128. No shared filter/drive state was exposed.
+- Crosstalk sweep: chain enabled on silent DroneId 1-18 while 0 or 19 plays. Every sample delta is exactly 0 (max=0) in all 72 cases.
+- The chained-but-voiceless bus renders exactly zero (peak=0), asserted directly instead of only bank equality.
+- Restore revisions now cover Q at 0/19 and Dusk/ZigZ/Griz at 19. Each stage uses a metric it moves (level for Q, power for K/G, stereo side energy for Z); restored states are closer to their own saved values than to the other.
+CHANGED FILES: tests/DuskProcessorTests.cpp only (+210/-37). No schema/ID/UI change. source/core/DroneBank.h unchanged because no shared per-drone runtime state was found, so no failing-before log was required.
+EVIDENCE:
+- --drone 64 PASS: build/dev-logs/dusk-drone-64-20261222090639.log
+- --drone 128 PASS: build/dev-logs/dusk-drone-128-20261222090656.log
+- --project-save 64 PASS: build/dev-logs/dusk-project-save-64-20261222090714.log
+- --project-save 128 FAILS intermittently here at pre-existing assertions ("reconfigure-during-capture save admitted", "external CLI recover reports the opened recovery archive"). Reproduced with unmodified HEAD test source: build/dev-logs/dusk-project-save-128-head-20261222092527.log. Candidate runs: ...128-20261222091655, ...128-rerun-20261222091754, ...128-rerun2-20261222091841, ...128-final-20261222093155. Not attributable to this test-only drone edit; 128 project-save acceptance remains open for the coordinator.
+ACCEPTANCE CHECKLIST: --drone 64/128 PASS; project-save 64 PASS; project-save 128 blocked by pre-existing flake; no schema/ID/UI change; mapped receipt pending coordinator; fresh independent audio/state/concurrency review not yet done.
+NEXT ASSIGNMENT: deterministic coordinator validation, then a fresh independent audit. Do not rerun unchanged passing drone matrices.
+
+OWNER NEXT-TASK ORDER — 22 December 2026:
+The owner explicitly requests: after this candidate passes independent review, guarded-push it, update the preview for testing native drones, then continue audible app features instead of more test-only assignments. Do not accept or skip a failure to meet that request. Review this candidate normally, including the owner policy edit. If accepting, use build/agent-automation/native-drone-preview-task.txt as nextAssignment (canonical valid template), adding the actual newly accepted checkpoint context. This is one coherent preview-delivery task: clean accepted-source sequential builds, actual existing drone UI/audio evidence, source/asset manifests, fresh independent approval and guarded artifact publication before the next worker. If native UI binding is missing, repair/review/push that real product gap and rebuild before publication. Keep current RAM bounds and every check/review/publish guard. No more acceptance-only variations of already-working drone isolation after its real gaps are closed.

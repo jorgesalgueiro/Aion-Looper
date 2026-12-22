@@ -1,3 +1,23 @@
+# Owner native-drone preview and audible-feature priority — 22 December 2026
+
+Finish and independently resolve the currently owned drone-isolation candidate.
+After its guarded push, the next task is the owner-requested native-drone preview
+delivery, as specified by build/agent-automation/native-drone-preview-task.txt.
+Prepare clean accepted-source Windows/Linux packages, test actual native drone
+controls/audio and package identity, obtain independent approval of the artifact
+manifest and publisher integration, then publish before dispatching the next app
+feature. If required native UI wiring is missing, fix/review/push it first and
+rebuild; a CLI-only implementation is not proof the owner can use the drone UI.
+
+After preview publication, return to actual missing audible functionality in the
+approved drone roadmap. Stop successive test-only coverage variations unless a
+concrete new product defect or relevant integration/release gate requires them.
+Preserve note generation, non-destructive clear, complete copy, existing controls,
+private/protected files, exact Go Savant HIGH, one writer and independent review.
+Keep the RAM-recovery bounds: one heavy job/one compiler, no concurrent Windows
+and Linux builds, project-local /MP1 and at least 4 GiB free RAM before heavy work.
+No check, failed evidence, identity/privacy/pause/cost or publish guard is waived.
+
 # Owner product-progress correction — 21 December 2026
 
 The finite five-workflow batch is COMPLETED, independently accepted in commits
