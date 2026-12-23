@@ -1,17 +1,14 @@
-AUTHOR: audit, 23 December 2026.
-TASK TYPE: implementation
-FEATURE IDENTITY: Native drone preview delivery with independently reviewed artifact publishing
-SOURCE CHECKPOINT: The exact accepted and guarded-pushed HEAD after this MidiProcessor test repair; do not reuse an older base.
-
-ACTIVE ASSIGNMENT: Deliver the native-drone preview from a clean frozen accepted checkout. Rebuild and rerun the full aion_midi_processor_tests at 64/128 (already passing on this repair), then prepare Windows x64 and Linux x64 Standalone Release packages with tools/PackagePreview.py and the working helpers in build/release-20261221-logs/. Build sequentially under the RAM guards (one heavy job/one compiler, project-local /MP1, >=4 GiB free, never Windows and Linux together). Prove the existing drone UI controls operate the native bank in the release build with nonzero native audio at 64/128 (visible WebView2 launch smoke; hidden WebViews deliberately unload). Retain one bounded release manifest with the exact source commit and per-file hashes. Obtain fresh independent approval of the exact manifest digest, then use the guarded publisher to upload the distinctly tagged prerelease, verifying owner pause/stop, already-pushed accepted source, required CI, asset digests, independent approval and the exact release target. Record the release URL locally and in the handoff. Only then dispatch the next missing audible drone feature from the approved roadmap.
-
+SOURCE CHECKPOINT: 75f24ec38772cd83e7cf60681ee4276eac5abbbe (origin/main).
+AUTHOR: audit session, 23 December 2026.
+TASK TYPE: verification
+VERIFICATION BASIS: integration-gate - the exact preview manifest fd71c258506e38c4e23e1fa22fa697ee1f6511fe1d440615659deaf0ec52001e and its Windows/Linux assets are independently approved; guarded publication and its CI/remote-digest checks remain.
+FEATURE IDENTITY: Guarded publication of the native-drone preview v0.4.3-preview.20261223.
+ACTIVE ASSIGNMENT: From this accepted audit only, enable previewPublisher and set the task to ready_publish, write independent-approval.json for the exact manifest digest (reviewer identity, report path and report SHA256), run the guarded dry-run, then publish v0.4.3-preview.20261223 and verify the remote target and asset sizes/digests. Record the URL and do not dispatch the next app worker until publication succeeds.
+PREREQUISITES: place an identical copy of audit-report.json inside build/release-20261223-source (project_path confines the approval report to --source) and archive the existing published.json record for v0.4.3-preview.20261222 before publishing (publish_preview refuses a record file holding another release tag).
 ACCEPTANCE CHECKLIST:
-- Full aion_midi_processor_tests passes at 64/128 at the repaired HEAD; no assertion is weakened.
-- Clean isolated Windows and Linux Standalone Release builds from the exact accepted source, sequential with RAM admission; committed source and notices, per-file SHA256 manifests and checksum sidecars in both packages; archive CRCs, source identity, binary formats and resolved Linux dependencies verified.
-- Visible Windows WebView2/CLI/project-save smoke plus actual drone play/stop, note generation/editing, CLR retaining pitches, complete copy and supported FX with nonzero native audio at 64/128; if UI wiring is missing, repair it through review/push and rebuild from that accepted commit first.
-- A fresh independent reviewer approves the exact release-manifest digest; the publisher refuses on owner pause/stop, dirty or unpushed source, missing CI, stale/missing manifest, digest mismatch or missing approval.
-- A distinctly tagged prerelease is published with Windows/Linux assets and checksums; remote target and asset sizes/digests match the reviewed local files; the URL is recorded.
-- No private/untracked research, voice.wav or derived audio is packaged; protected files stay untouched; no new visible controls or layout changes.
-- Afterwards assign one actual missing audible drone feature (real native UI/FX gaps first, then dedicated percussion); do not queue another acceptance-only verification.
-
-NOT RUN: Linux build, packaging, drone smoke, manifest approval, publication.
+- dry-run prints tag v0.4.3-preview.20261223, commit 75f24ec and manifestSha256 fd71c258... with no remote mutation;
+- the publisher enforces owner pause/stop, pushed source, fixed remote identity, green CI, prerelease target and asset digests; no guard is bypassed;
+- the remote release targets 75f24ec as a prerelease with all four assets whose size and sha256 match the reviewed local files;
+- published.json records exactly one v0.4.3-preview.20261223 entry with its URL; the prior 20261222 record is archived, not lost;
+- retain the publish log and URL in the handoff, then dispatch one actual missing audible drone feature from the approved roadmap (finish real native FX gaps such as B reverb, A arp and V AFX worker storage before dedicated percussion), not another coverage-only task.
+NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.

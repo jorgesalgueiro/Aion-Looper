@@ -20871,4 +20871,47 @@ ACCEPTANCE CHECKLIST:
 
 EVIDENCE: build/agent-automation/native-drone-preview/release-evidence-6ec3e58/windows-midi-processor-tests-20261223T121002083346Z-ea52bf4f.log (fails at line 275) and windows-midi-processor-tests-diagnostic-20261223T123938816610Z-75d3910c.log (fails at line 437 after the diagnostic 275 comparison).
 
-NOT RUN: Linux build, packaging, manifest, drone smoke, publication.
+NOT RUN: Linux build, packaging, manifest, drone smoke, publication.AUTHOR: audit, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone preview delivery with independently reviewed artifact publishing
+SOURCE CHECKPOINT: The exact accepted and guarded-pushed HEAD after this MidiProcessor test repair; do not reuse an older base.
+
+ACTIVE ASSIGNMENT: Deliver the native-drone preview from a clean frozen accepted checkout. Rebuild and rerun the full aion_midi_processor_tests at 64/128 (already passing on this repair), then prepare Windows x64 and Linux x64 Standalone Release packages with tools/PackagePreview.py and the working helpers in build/release-20261221-logs/. Build sequentially under the RAM guards (one heavy job/one compiler, project-local /MP1, >=4 GiB free, never Windows and Linux together). Prove the existing drone UI controls operate the native bank in the release build with nonzero native audio at 64/128 (visible WebView2 launch smoke; hidden WebViews deliberately unload). Retain one bounded release manifest with the exact source commit and per-file hashes. Obtain fresh independent approval of the exact manifest digest, then use the guarded publisher to upload the distinctly tagged prerelease, verifying owner pause/stop, already-pushed accepted source, required CI, asset digests, independent approval and the exact release target. Record the release URL locally and in the handoff. Only then dispatch the next missing audible drone feature from the approved roadmap.
+
+ACCEPTANCE CHECKLIST:
+- Full aion_midi_processor_tests passes at 64/128 at the repaired HEAD; no assertion is weakened.
+- Clean isolated Windows and Linux Standalone Release builds from the exact accepted source, sequential with RAM admission; committed source and notices, per-file SHA256 manifests and checksum sidecars in both packages; archive CRCs, source identity, binary formats and resolved Linux dependencies verified.
+- Visible Windows WebView2/CLI/project-save smoke plus actual drone play/stop, note generation/editing, CLR retaining pitches, complete copy and supported FX with nonzero native audio at 64/128; if UI wiring is missing, repair it through review/push and rebuild from that accepted commit first.
+- A fresh independent reviewer approves the exact release-manifest digest; the publisher refuses on owner pause/stop, dirty or unpushed source, missing CI, stale/missing manifest, digest mismatch or missing approval.
+- A distinctly tagged prerelease is published with Windows/Linux assets and checksums; remote target and asset sizes/digests match the reviewed local files; the URL is recorded.
+- No private/untracked research, voice.wav or derived audio is packaged; protected files stay untouched; no new visible controls or layout changes.
+- Afterwards assign one actual missing audible drone feature (real native UI/FX gaps first, then dedicated percussion); do not queue another acceptance-only verification.
+
+NOT RUN: Linux build, packaging, drone smoke, manifest approval, publication.AUTHOR: SubQ Savant 1.4 Free / implementation worker, 23 December 2026.
+TASK TYPE: implementation
+FEATURE IDENTITY: Native drone preview delivery with independently reviewed artifact publishing
+SOURCE CHECKPOINT: 75f24ec38772cd83e7cf60681ee4276eac5abbbe (accepted, pushed origin/main)
+
+ACTIVE ASSIGNMENT: CANDIDATE ONLY. Release artifacts and manifest are prepared and verified; independent approval and publication are still required, so previewPublisher remains disabled and nothing was published.
+
+OUTCOME
+- Frozen clean worktree build/release-20261223-source at 75f24ec.
+- Full aion_midi_processor_tests built and passed at 64/128 (direct executable, exit 0; no assertion changed).
+- Isolated Windows Release Standalone built; visible WebView2 drone smoke PASS at 64 and 128 (nonzero master audio, play/stop, generation, step edit, pitch-retaining CLR, complete copy, Q FX).
+- Native WSL Linux Release Standalone built sequentially, ldd resolved, both packages produced by tools/PackagePreview.py at the exact checkpoint.
+- Smoke harness repair only (build/, not product): generation is now checked after CLR (a restored session can already hold the repeated pattern) and the step click waits for the UI's polled model. No product DSP/UI change.
+
+ARTIFACTS
+- build/release-20261223-dist/Aion-Looper-0.4.3-75f24ec38772-win64-Standalone-preview.zip sha256 81443fc775065674012df2496984e915611c0ea42ce68ddcea9e26b46b7ace0f
+- ...linux-x64-Standalone-preview.tar.gz sha256 9c2b779bf2df244163fb177c3678d597622ea3a547929806bca64ee6c523c240
+- Manifest (tag v0.4.3-preview.20261223): build/agent-automation/native-drone-preview/release-manifest-75f24ec.json exact sha256 fd71c258506e38c4e23e1fa22fa697ee1f6511fe1d440615659deaf0ec52001e
+- verify PASS: python build/agent-automation/preview_publisher.py verify --source build/release-20261223-source --manifest <that path>
+
+EVIDENCE: build/release-20261223-logs/ (all run_logged logs); release-evidence-75f24ec and summary.txt inside the frozen worktree; Linux ldd in the Linux build log.
+
+REMAINING (supervisor/independent)
+1. Fresh independent review of the exact manifest digest and artifacts; write independent-approval.json only if justified.
+2. Enable previewPublisher / ready_publish state, then guarded dry-run and publish v0.4.3-preview.20261223; record URL.
+3. Then dispatch one missing audible drone feature.
+
+NOT VALIDATED: listening, physical hardware, Linux desktop interaction, DAW formats.
