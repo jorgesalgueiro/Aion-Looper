@@ -5435,6 +5435,7 @@ bool AionProcessor::adoptProjectOpenMessageState(){
         mixerSettings=staged.mixer;
         inputFxLibrary=staged.inputFxLibrary;
         const auto droneChainRevision=droneSession.chainRevision;
+        discardDroneDelayReplacements();
         droneDelayRestoreRefused=reconcileRestoredDroneDelays(staged.drone);
         droneSession=std::move(staged.drone);assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
         eqSettings=staged.eq;eqRestorePending=false;eqPending.fill(0);eqClearing.fill(false);
@@ -6221,6 +6222,7 @@ void AionProcessor::timerCallback(){
     serviceProjectInspect();
     serviceProjectOpen();
     serviceProjectOpenBarrierReceipts();
+    {if(droneDelayServicePending.load(std::memory_order_acquire)){std::lock_guard guard(midiSettingsMutex);serviceDroneDelayReplacements();}}
     const auto written=exportWriteResult->load(std::memory_order_acquire);
     if(written>0){exportWriteResult->store(0);exportBusy=false;exportStatus=written==1?"WAV saved":"WAV export failed: could not write the selected file";}
     // This shared service also owns meter generations. Keep it scheduled until
@@ -6324,6 +6326,10 @@ void AionProcessor::prepareToPlay(double rate, int) {
       for(unsigned id=0;id<aion::LoopBank::trackCount;++id)
        if(reverbOwner.track(id)->pending)reverbSettings[id]=reverbOwner.track(id)->committed;
      engine.prepare(rate,aion::LoopBank::defaultFrames,latency);
+     // prepare rebuilds every D ring from the published state, so an unfinished
+     // live replacement is retired with it instead of committing into the new
+     // generation.
+     pendingDroneDelay.fill({});
      (void)engine.configureMixer(mixerSettings);
      // A reconfigure retires preparation/admission with the old generation. An
      // open chooser stays message-owned and its completion will fail the
@@ -6617,6 +6623,7 @@ void AionProcessor::setStateInformation(const void* data, int size) {
             mixerSettings=restoredMixer;
             inputFxLibrary=restoredLibrary;
             const auto droneChainRevision=droneSession.chainRevision;
+            discardDroneDelayReplacements();
             droneDelayRestoreRefused=reconcileRestoredDroneDelays(restoredDrones);
             droneSession=restoredDrones;assignDroneFxRevisions(droneSession,droneChainRevision);publishDroneSettings();
             duskSettings=restoredDusks;duskRestorePending=true;duskRestoreFailed=false;duskPending.fill({});duskLastRequest.fill(0);duskAccepted.fill(false);
@@ -8734,8 +8741,41 @@ void AionProcessor::publishDroneSettings() {
     engine.publishDroneSettings(settings);
 }
 
+void AionProcessor::serviceDroneDelayReplacements() {
+    // Message owner, already under midiSettingsMutex. Commit only after the
+    // audio owner adopted the prepared ring; the old ring is destroyed by
+    // DroneBank::commitDelayReplacement on this thread.
+    bool anyPending=false;
+    for(unsigned id=0;id<droneSession.count;++id){
+        auto& pending=pendingDroneDelay[id];
+        if(!pending.active){continue;}
+        anyPending=true;
+        aion::DelaySettings adopted;
+        if(!engine.droneBank().commitDelayReplacement(id,adopted))continue;
+        auto& model=droneSession.drones[id];
+        model.render.fx=pending.fx;
+        model.render.fx.delay=adopted;
+        model.render.fx.revision=++droneSession.chainRevision;
+        model.signalChain=juce::String::fromUTF8(model.render.fx.chain.codes.data(),static_cast<int>(model.render.fx.chain.size));
+        model.fxStateMask=static_cast<int>(droneFxMask(model.render.fx));
+        pending.active=false;
+        anyPending=false;
+        for(const auto& other:pendingDroneDelay)anyPending|=other.active;
+        droneDelayRestoreRefused&=~(1u<<id);
+        publishDroneSettings();
+    }
+    droneDelayServicePending.store(anyPending,std::memory_order_release);
+}
+
+void AionProcessor::discardDroneDelayReplacements() {
+    engine.droneBank().discardDelayReplacements();
+    for(auto& pending:pendingDroneDelay)pending.active=false;
+    droneDelayServicePending.store(false,std::memory_order_release);
+}
+
 void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
     std::lock_guard guard(midiSettingsMutex);
+    serviceDroneDelayReplacements();
     result.setProperty("droneCount",static_cast<int>(droneSession.count));
     juce::Array<juce::var> list;
     for(unsigned id=0;id<droneSession.count;++id){
@@ -8756,6 +8796,7 @@ void AionProcessor::droneSnapshot(juce::DynamicObject& result) {
         entry->setProperty("fxMask",model.fxStateMask);
         entry->setProperty("chain",droneChainValue(settings.fx));
         entry->setProperty("delayRestoreRefused",id<32&&((droneDelayRestoreRefused>>id)&1u)!=0);
+        entry->setProperty("delayPending",pendingDroneDelay[id].active);
         entry->setProperty("midiEnabled",model.midiEnabled);
         auto* params=new juce::DynamicObject();
         for(unsigned p=0;p<aion::droneParamCount;++p)
@@ -8778,12 +8819,16 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     if(!idValue.isInt()){result.setProperty("error","Expected integer drone id");return false;}
     const int requestedId=static_cast<int>(idValue);
     std::lock_guard guard(midiSettingsMutex);
+    serviceDroneDelayReplacements();
     if(action=="add"){
         if(droneSession.count>=aion::droneCapacity){result.setProperty("error","Drone capacity reached");return false;}
         droneSession.count=std::min<unsigned>(aion::droneCapacity,droneSession.count+5);
         publishDroneSettings();result.setProperty("droneCount",static_cast<int>(droneSession.count));return true;
     }
     if(action=="stopAll"||action=="clearAll"){
+        // Clear All is the FX authority: drop unfinished D replacements first so
+        // a late adoption cannot republish cleared chain settings.
+        if(action=="clearAll")discardDroneDelayReplacements();
         for(unsigned i=0;i<droneSession.count;++i){
             if(action=="stopAll"){droneSession.drones[i].render.playing=false;++droneSession.drones[i].render.stopEpoch;}
             else aion::droneClear(droneSession.drones[i].render,++droneSession.editEpoch);
@@ -8798,6 +8843,7 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
     auto& settings=model.render;
     if(action=="chainGet"||action=="chainSet"||action=="chainPreset"||action=="chainPresetById"||action=="chainReset"){
         if(action=="chainGet"){result.setProperty("chain",droneChainValue(settings.fx));return true;}
+        if(pendingDroneDelay[id].active){result.setProperty("error","Wait for the drone delay replacement");return false;}
         auto next=settings.fx;
         if(action=="chainReset"){
             next=aion::DroneFxSettings{};
@@ -8918,14 +8964,21 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
             if(action=="chainPresetById"&&next.chain.text()!=order){result.setProperty("error","Chain preset needs letters this drone does not support");return false;}
         }
         if(!aion::validDroneFxSettings(next)){result.setProperty("error","Invalid drone chain settings");return false;}
-        // The D ring is prepare-time storage. Refuse an edit it cannot render
-        // instead of accepting state that the audio owner would silently bypass.
-        // Restore adoption refuses an unrenderable saved D, and chainReset keeps
-        // the prepare-bound repeat mode, so chainPreset/chainReset only reach
-        // this guard defensively; a D-targeted edit reaches it directly.
+        // The D ring is prepare-time storage. If the installed ring cannot
+        // render this edit, build a complete candidate off audio and swap it in
+        // at the next safe audio boundary. Until that swap is acknowledged the
+        // published state keeps the old, honest D settings.
         if(!engine.droneBank().canRenderDelay(id,next.delay)){
-            result.setProperty("error","Delay repeat mode needs a fresh audio prepare; reduce exact repeats or reload the session");
-            return false;
+            if(!engine.droneBank().prepareDelayReplacement(id,next.delay)){
+                result.setProperty("error","Delay repeat mode needs a fresh audio prepare; reduce exact repeats or reload the session");
+                return false;
+            }
+            pendingDroneDelay[id].active=true;
+            pendingDroneDelay[id].fx=next;
+            droneDelayServicePending.store(true,std::memory_order_release);
+            result.setProperty("queued",true);
+            result.setProperty("chain",droneChainValue(settings.fx));
+            return true;
         }
         next.revision=++droneSession.chainRevision;
         droneDelayRestoreRefused&=~(1u<<id);
@@ -8978,7 +9031,10 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         if(name.getNumBytesAsUTF8()>256){result.setProperty("error","Drone name is too long");return false;}
         model.name=name;return true;
     }
-    if(action=="clear"){aion::droneClear(settings,++droneSession.editEpoch);publishDroneSettings();return true;}
+    if(action=="clear"){
+        if(pendingDroneDelay[id].active){result.setProperty("error","Wait for the drone delay replacement");return false;}
+        aion::droneClear(settings,++droneSession.editEpoch);publishDroneSettings();return true;
+    }
     if(action=="copy"){
         const auto targetValue=request.getProperty("target",{});
         if(!targetValue.isInt()){result.setProperty("error","Expected copy target");return false;}
@@ -8988,6 +9044,10 @@ bool AionProcessor::droneRequest(const juce::var& request,juce::DynamicObject& r
         }
         const DroneModel source=model;
         auto& destination=droneSession.drones[static_cast<unsigned>(target)];
+        if(pendingDroneDelay[static_cast<unsigned>(target)].active){
+            result.setProperty("error","Wait for the target drone delay replacement");
+            return false;
+        }
         // The destination's own D ring must be able to render the copied delay.
         if(!engine.droneBank().canRenderDelay(static_cast<unsigned>(target),source.render.fx.delay)){
             result.setProperty("error","Copy needs a fresh audio prepare for the target delay; reload the session");
@@ -9151,14 +9211,25 @@ void AionProcessor::assignDroneFxRevisions(DroneSession& session,std::uint32_t b
 std::uint32_t AionProcessor::reconcileRestoredDroneDelays(DroneSession& restored) {
     // Saved-state validation stays complete: readDrones() accepts every valid
     // saved D setting. This is an adoption policy, not a parser relaxation.
-    // The D ring is prepare-time storage owned by the audio callback. A restore
-    // cannot resize it, so an unrenderable restored repeat mode/count would leave
-    // the published chain claiming a mode the audio owner bypasses.
+    // A restored D the installed ring cannot render is prepared off audio as a
+    // bounded candidate. The saved D is only published after the audio owner
+    // adopts it; until then this drone keeps the ring it actually renders.
     std::uint32_t refused=0;
     for(unsigned id=0;id<restored.count;++id){
         auto& delay=restored.drones[id].render.fx.delay;
         if(!engine.droneBank().delayStorageReady(id))continue; // prepare will size from published state.
         if(engine.droneBank().canRenderDelay(id,delay))continue;
+        if(engine.droneBank().prepareDelayReplacement(id,delay)){
+            pendingDroneDelay[id].active=true;
+            pendingDroneDelay[id].fx=restored.drones[id].render.fx;
+            droneDelayServicePending.store(true,std::memory_order_release);
+            bool kept=false;
+            if(id<droneSession.count&&engine.droneBank().canRenderDelay(id,droneSession.drones[id].render.fx.delay)){
+                delay=droneSession.drones[id].render.fx.delay;kept=true;
+            }else if(engine.droneBank().preparedDelaySettings(id,delay))kept=true;
+            if(!kept)delay.enabled=false;
+            continue;
+        }
         // Refuse only the unrenderable D portion: keep the D settings the audio
         // owner is already rendering. Notes, parameters, other FX and the chain
         // order of this drone are still adopted from the saved state.

@@ -69,6 +69,27 @@ void Delay::armFirstEchoFade() noexcept {
  if(!prepared||!target.enabled||echoFadeRemaining||history>=static_cast<std::size_t>(delayA))return;
  echoFadeArmed=true;
 }
+void Delay::adopt(Delay& other) noexcept {
+ // std::vector::swap is noexcept for the ordinary allocator, so the audio owner
+ // can exchange the complete prepared ring without allocating or freeing.
+ ring.swap(other.ring);
+ std::swap(target,other.target);
+ std::swap(write,other.write);std::swap(history,other.history);
+ std::swap(rate,other.rate);std::swap(delayA,other.delayA);std::swap(delayB,other.delayB);
+ std::swap(wanted,other.wanted);std::swap(fade,other.fade);std::swap(fadeLength,other.fadeLength);
+ std::swap(smoothing,other.smoothing);std::swap(mix,other.mix);std::swap(feedback,other.feedback);
+ std::swap(depth,other.depth);std::swap(enable,other.enable);std::swap(g,other.g);
+ std::swap(gTarget,other.gTarget);std::swap(a1,other.a1);
+ std::swap(cachedDamp,other.cachedDamp);std::swap(cachedPanSpeed,other.cachedPanSpeed);
+ std::swap(ic1,other.ic1);std::swap(ic2,other.ic2);
+ std::swap(tapIc1,other.tapIc1);std::swap(tapIc2,other.tapIc2);std::swap(tapGain,other.tapGain);
+ std::swap(preparedRepeats,other.preparedRepeats);
+ std::swap(sine,other.sine);std::swap(cosine,other.cosine);
+ std::swap(rotationSin,other.rotationSin);std::swap(rotationCos,other.rotationCos);
+ std::swap(phaseAge,other.phaseAge);std::swap(prepared,other.prepared);
+ std::swap(asleep,other.asleep);std::swap(echoFadeArmed,other.echoFadeArmed);
+ std::swap(echoFadeRemaining,other.echoFadeRemaining);
+}
 double Delay::damp(double input,double& state1,double& state2) noexcept {
  const double v1=a1*(state1+g*(input-state2)),v2=state2+g*v1;
  state1=clean(2*v1-state1);state2=clean(2*v2-state2);

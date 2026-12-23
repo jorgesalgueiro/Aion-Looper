@@ -1414,6 +1414,15 @@ private:
     // Drones whose restored D repeat mode/count could not be rendered by this
     // session's prepared ring and were refused. Bit id, message-owned, never saved.
     std::uint32_t droneDelayRestoreRefused=0;
+    // Deferred complete FX edit waiting for the audio owner to adopt a freshly
+    // prepared D ring. Message-owned under midiSettingsMutex.
+    struct PendingDroneDelay { bool active=false; aion::DroneFxSettings fx{}; };
+    std::array<PendingDroneDelay,aion::droneCapacity> pendingDroneDelay{};
+    // Fast message-side check so the 25ms timer only takes the settings mutex
+    // while a D handoff is actually outstanding.
+    std::atomic<bool> droneDelayServicePending{false};
+    void serviceDroneDelayReplacements();
+    void discardDroneDelayReplacements();
     std::uint64_t droneRandomSeed=0x2545f4914f6cdd1dull;
     void publishDroneSettings();
     void droneSnapshot(juce::DynamicObject&);

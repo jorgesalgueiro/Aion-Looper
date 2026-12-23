@@ -1,11 +1,10 @@
-AUTHOR: audit a7dc39c16cdd4084becb6106c61eadb3, 23 December 2026.
-SOURCE CHECKPOINT: ffc6cc26b7f6aef41fde5bf9c1e2872c3082d34a plus the accepted drone D capacity/restore change.
+AUTHOR: independent HIGH audit, 23 December 2026.
+SOURCE CHECKPOINT: d47cb07c09a487760dff6099f2f9ced39835a19e plus the audited uncommitted drone D replacement change (accepted).
 TASK TYPE: implementation
-FEATURE IDENTITY: a drone D repeat mode or exact-count change still needs a session reload; saved exact D is refused on restore instead of being adopted.
-ACTIVE ASSIGNMENT: implement a bounded off-audio prepared replacement for one drone's D ring. Build a candidate Delay for the requested mode/count on the message/worker owner, then swap it at a safe command boundary; never allocate, lock or free on the audio callback. Until the swap is proven, keep today's honest refusal instead of a silent D bypass.
+FEATURE IDENTITY: Project restore only re-adopts the first unrenderable saved drone D; other saved exact-D drones stay on a downgraded ring until the user re-requests each one.
+ACTIVE ASSIGNMENT: Once the single bounded D replacement candidate commits, automatically reconcile the remaining restored drones' saved exact D through the same prepare/adopt/commit path, keeping one candidate and honest published state throughout.
 ACCEPTANCE CHECKLIST:
-- exact -> feedback and feedback -> exact(N) are accepted after replacement for N up to delayMaximumRepeats; a rejected candidate leaves the old ring and published state byte-for-byte unchanged.
-- A restored exact/3 adopts the saved D after replacement; a load with no replacement available still refuses only D and keeps the status text.
-- Copy with an exact/3 source and feedback/1 target either prepares the target or refuses with no partial destination mutation.
-- Zero callback new/delete; the old ring is destroyed off audio; exact and feedback modes keep 64/128 stereo PCM and exact state roundtrip.
-- Windows --drone/--project-save 64/128 and the isolated Linux core gate pass; fresh independent HIGH audio/state review before any push.
+- Drive restore reconciliation from the commit completion so every saved unrenderable D is queued in turn, without a user chainSet.
+- Preserve one bounded candidate, discard on prepare/clearAll/state reload, timer service, and zero callback new/delete/free.
+- Add a --drone 64/128 regression that restores two or more unrenderable exact-D drones and asserts all eventually adopt with nonzero replaced PCM and cleared delayRestoreRefused.
+- Fresh independent HIGH audio/state/concurrency review; coordinator reruns Windows project-save 64/128 and the Linux isolated gate before push.

@@ -34,7 +34,9 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <span>
+#include <thread>
 
 namespace aion {
 inline constexpr unsigned droneCapacity = 20;
@@ -475,7 +477,11 @@ class DroneBank {
 public:
     using Settings = std::array<DroneRenderSettings, droneCapacity>;
     DroneBank() = default;
+    ~DroneBank() { discardDelayReplacements(); }
     void prepare(double sampleRate) noexcept {
+        // A fresh prepare is the new storage authority: retire any candidate or
+        // adopted ring left from an unfinished live replacement first.
+        discardDelayReplacements();
         rate = sampleRate > 0 ? sampleRate : 48000.0;
         reset();
         prepareFx();
@@ -516,6 +522,7 @@ public:
     }
     // Audio owner only, once per callback before the first render().
     void beginBlock() noexcept {
+        serviceDelayReplacements();
         const Settings& next = snapshot.read();
         std::copy(next.begin(), next.end(), blockSettings.begin());
         blockSettingsValid = true;
@@ -569,6 +576,80 @@ public:
         if (drone >= droneCapacity || !preparedDelayValid[drone]) return false;
         out = preparedDelay[drone];
         return true;
+    }
+    // Message owner only. Build one complete D ring off audio for a mode/count
+    // the installed ring cannot render. Returns false when a candidate is
+    // already in flight for this drone or preparation fails; the published ring
+    // and mirror are then untouched.
+    bool prepareDelayReplacement(unsigned drone, const DelaySettings& settings) noexcept {
+        if (drone >= droneCapacity) return false;
+        auto& slot = delayReplacements[drone];
+        if (slot.state.load(std::memory_order_acquire) != 0) return false;
+        if (replacementCount >= maxPendingDelayReplacements) return false;
+        auto* candidate = new (std::nothrow) Delay;
+        if (!candidate) return false;
+        // Storage size depends on sample rate and repeat count, not tempo. The
+        // audio owner re-derives the synchronized read position at the real bpm
+        // on its first tick after adoption.
+        if (!candidate->prepare(rate, settings, 120.0)) { delete candidate; return false; }
+        slot.target = settings;
+        slot.candidate = candidate;
+        slot.state.store(1, std::memory_order_release);
+        ++replacementCount;
+        return true;
+    }
+    // Message owner only. True once the audio owner adopted the candidate.
+    bool delayReplacementRetired(unsigned drone) const noexcept {
+        return drone < droneCapacity && delayReplacements[drone].state.load(std::memory_order_acquire) == 3;
+    }
+    // Message owner only. Consume an adopted candidate and publish its settings
+    // to the mirror. The previous ring is destroyed here, never on audio.
+    bool commitDelayReplacement(unsigned drone, DelaySettings& out) noexcept {
+        if (drone >= droneCapacity) return false;
+        auto& slot = delayReplacements[drone];
+        if (slot.state.load(std::memory_order_acquire) != 3) return false;
+        Delay* previous = slot.candidate;
+        slot.candidate = nullptr;
+        out = slot.target;
+        slot.state.store(0, std::memory_order_release);
+        preparedDelay[drone] = out;
+        preparedDelayValid[drone] = true;
+        if (replacementCount) --replacementCount;
+        delete previous;
+        return true;
+    }
+    // Message/prepare owner only. Cancel an unadopted candidate or retire an
+    // adopted one. An adoption already in progress is bounded and completes
+    // before the slot is reclaimed.
+    void discardDelayReplacements() noexcept {
+        for (unsigned drone = 0; drone < droneCapacity; ++drone) {
+            auto& slot = delayReplacements[drone];
+            for (;;) {
+                const unsigned state = slot.state.load(std::memory_order_acquire);
+                if (state == 0) break;
+                if (state == 2) { std::this_thread::yield(); continue; }
+                if (state == 1) {
+                    unsigned expected = 1;
+                    if (!slot.state.compare_exchange_strong(expected, 4, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+                    delete slot.candidate;
+                    slot.candidate = nullptr;
+                    slot.target = {};
+                    if (replacementCount) --replacementCount;
+                    slot.state.store(0, std::memory_order_release);
+                    break;
+                }
+                if (state == 3) {
+                    Delay* previous = slot.candidate;
+                    slot.candidate = nullptr;
+                    preparedDelay[drone] = slot.target;
+                    preparedDelayValid[drone] = true;
+                    if (replacementCount) --replacementCount;
+                    slot.state.store(0, std::memory_order_release);
+                    delete previous;
+                    break;
+                }
+            }
+        }
     }
 
     struct Sample { float left = 0, right = 0; };
@@ -745,6 +826,13 @@ public:
     }
 
 private:
+    // One in-flight D ring handoff per drone. state: 0 free, 1 pending,
+    // 2 audio adopting, 3 adopted (message may destroy the old ring).
+    struct DelayReplacement {
+        std::atomic<unsigned> state{0};
+        Delay* candidate = nullptr;
+        DelaySettings target{};
+    };
     // Per-drone FX state. Every owner is prepared off audio in prepareFx(); the
     // callback only calls set/process/reset, all of which are fixed-work and
     // allocation-free once prepared.
@@ -792,6 +880,22 @@ private:
             runtime.revision = fx.revision;
             runtime.forceApply = false;
             runtime.prepared = true;
+        }
+    }
+    // Audio owner only. A prepared replacement is fully built off audio; this
+    // swaps it in with noexcept moves only. The old ring travels back inside the
+    // candidate for the message owner to destroy.
+    void serviceDelayReplacements() noexcept {
+        for (unsigned d = 0; d < droneCapacity; ++d) {
+            auto& slot = delayReplacements[d];
+            unsigned expected = 1;
+            if (!slot.state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel, std::memory_order_acquire)) continue;
+            Delay* incoming = slot.candidate;
+            auto& runtime = fxRuntimes[d];
+            runtime.delay.adopt(*incoming);
+            runtime.delayReady = true;
+            runtime.delayBpm = -1;
+            slot.state.store(3, std::memory_order_release);
         }
     }
     // Audio owner only. Applies one complete published chain edit, then drops
@@ -1111,6 +1215,7 @@ private:
             if (voice.active && voice.track == track && voice.serial <= serial) voice.amp.noteOff();
     }
 
+    static constexpr unsigned maxPendingDelayReplacements = 1;
     double rate = 48000.0, bpm = 120.0, syncOrigin = 0;
     double syncLoopFrames = 0;
     bool syncEnabled = false, blockSettingsValid = false, blockFxActive = false;
@@ -1126,6 +1231,8 @@ private:
     // the thread that runs prepare() writes it; the audio owner never touches it.
     std::array<DelaySettings, droneCapacity> preparedDelay{};
     std::array<bool, droneCapacity> preparedDelayValid{};
+    std::array<DelayReplacement, droneCapacity> delayReplacements{};
+    unsigned replacementCount = 0; // Message-owned; one bounded candidate.
     DroneTripleBuffer<Settings> snapshot;
 };
 } // namespace aion

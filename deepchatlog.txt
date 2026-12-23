@@ -20721,3 +20721,30 @@ CHANGED: source/core/DroneBank.h, source/plugin/Processor.h, source/plugin/Proce
 COVERAGE: Debug --drone 64/128 and --project-save 64 PASS: exact/3 restore refused, unrelated drones exact roundtrip, prepared D editable, exact/3 still rejected, copy exact/3→feedback/1 refused, canRenderDelay 3/4/2+feedback.
 EVIDENCE: build/drone-restore-logs/*.log.
 REMAINING: --project-save 128, --reaper-export 64/128, --master-record 64/128, Release core --project-open/--project-save 128, Linux isolation, fresh independent HIGH audio/state review. No protected-file changes.
+AUTHOR: audit a7dc39c16cdd4084becb6106c61eadb3, 23 December 2026.
+SOURCE CHECKPOINT: ffc6cc26b7f6aef41fde5bf9c1e2872c3082d34a plus the accepted drone D capacity/restore change.
+TASK TYPE: implementation
+FEATURE IDENTITY: a drone D repeat mode or exact-count change still needs a session reload; saved exact D is refused on restore instead of being adopted.
+ACTIVE ASSIGNMENT: implement a bounded off-audio prepared replacement for one drone's D ring. Build a candidate Delay for the requested mode/count on the message/worker owner, then swap it at a safe command boundary; never allocate, lock or free on the audio callback. Until the swap is proven, keep today's honest refusal instead of a silent D bypass.
+ACCEPTANCE CHECKLIST:
+- exact -> feedback and feedback -> exact(N) are accepted after replacement for N up to delayMaximumRepeats; a rejected candidate leaves the old ring and published state byte-for-byte unchanged.
+- A restored exact/3 adopts the saved D after replacement; a load with no replacement available still refuses only D and keeps the status text.
+- Copy with an exact/3 source and feedback/1 target either prepares the target or refuses with no partial destination mutation.
+- Zero callback new/delete; the old ring is destroyed off audio; exact and feedback modes keep 64/128 stereo PCM and exact state roundtrip.
+- Windows --drone/--project-save 64/128 and the isolated Linux core gate pass; fresh independent HIGH audio/state review before any push.AUTHOR: SubQ Savant 1.4 Free implementation, 23 December 2026.
+SOURCE CHECKPOINT: ffc6cc26b7f6aef41fde5bf9c1e2872c3082d34a plus the accepted drone D capacity/restore change; this candidate is uncommitted.
+TASK TYPE: implementation
+FEATURE IDENTITY: A drone D repeat mode or exact-count change still needed a session reload; saved exact D was refused on restore instead of being adopted.
+ACTIVE ASSIGNMENT: Candidate handoff for fresh independent HIGH audio/state review. Supervisor owns acceptance and next dispatch.
+OUTCOME (implemented, not yet independently accepted):
+- Delay::adopt swaps a complete prepared ring/state using noexcept vector and scalar swaps. No callback allocation, free or lock.
+- DroneBank owns one bounded off-audio candidate. Message prepare allocates/prepares; audio beginBlock CAS-adopts; message commit destroys the old ring and updates the render mirror. A second candidate is refused until commit.
+- Processor queues the complete FX edit for chainSet, adopts restored exact D after the swap, keeps the honest D-only refusal when no candidate is available, and refuses copy into an incompatible target before mutation.
+CHANGED FILES: source/core/Delay.{h,cpp}, source/core/DroneBank.h, source/plugin/Processor.{h,cpp}, tests/DuskProcessorTests.cpp.
+VERIFIED EVIDENCE:
+- aion_dusk_processor_tests --drone 64 and 128 PASS. Logs: build/agent-automation/runs/drone-delay-replacement/drone-final2-64-20261223T072512021308Z-fff4c8d7.log and drone-final2-128-20261223T072551606326Z-0b76e4d7.log. Both show nonzero replaced exact/feedback PCM and zero watched callback allocation/free.
+- Coverage includes maximum exact/10, feedback->exact, exact->feedback, restore adoption, bounded second-candidate refusal and copy refusal.
+UNRESOLVED / NOT RUN:
+- --project-save 128 still fails at "reconfigure-during-capture save admitted". Diagnostic reply: "Project save refused: a full-preset change is still being applied" (drone-project-save-128-diagnostic-20261223T070947851056Z-38f63661.log). Reproduced with and without a temporary full-preset settle wait; latest fail drone-project-save-128-wait-20261223T074327335502Z-33bab3a0.log. This path is unrelated to drone D; an earlier 128 run with an added debug print passed. No D suppression or test relaxation is retained. Project-save 64 passed only with that temporary wait, which was reverted to avoid unrelated test changes.
+- Linux core gate not run locally; untracked owner source files (VocalPitchShifter etc.) block linux_gate's clean snapshot.
+NEXT: Fresh HIGH review of audio ownership/state adoption. Coordinator reruns mapped Windows/Linux gates. Do not push until accepted.

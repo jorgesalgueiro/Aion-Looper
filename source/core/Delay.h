@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
 #include "DelaySettings.h"
+#include <utility>
 #include <vector>
 namespace aion {
 // Single-owner DSP component, not yet a connected product D control. Only
@@ -23,6 +24,11 @@ public:
  // a bounded 20 ms wet fade at the first echo onset; stopped prepare/reset keeps
  // the exact existing PCM.
  void armFirstEchoFade() noexcept;
+ // Audio-owner adoption of a fully prepared replacement. Only noexcept swaps:
+ // no allocation, locking or freeing happens here. After the call `other`
+ // owns the previous complete ring/state so its caller can destroy it off the
+ // audio thread.
+ void adopt(Delay& other) noexcept;
  void reset() noexcept;
  void tick(float left,float right,float& outLeft,float& outRight) noexcept;
  bool idle() const noexcept{return !prepared||(asleep&&!target.enabled);}
